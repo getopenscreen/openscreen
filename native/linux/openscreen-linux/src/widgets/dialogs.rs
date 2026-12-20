@@ -59,7 +59,10 @@ use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
 use openscreen_core::secrets::{
     llm_secret_account, resolve_provider_api_key, SecretStore, SecretString,
 };
-use openscreen_core::stt::{SILERO_VAD_MODEL, WHISPER_LANGUAGES, WHISPER_MODEL};
+use openscreen_core::stt::{
+    resolve_model_paths, WhisperCatalogEntry, SILERO_VAD_MODEL, WHISPER_DOWNLOAD_CATALOG,
+    WHISPER_LANGUAGES, WHISPER_MODEL,
+};
 
 use crate::audio::LiveAudioWorker;
 use crate::capture::resolve_effective_recordings_dir;
@@ -125,72 +128,24 @@ fn attach_escape_to_close(widget: &impl IsA<gtk4::Widget>, dialog: &adw::Dialog)
 // Whisper Model Catalog (5 canonical models: tiny, base, small, medium, large-v3-turbo)
 // =============================================================================
 
-/// Entry in the Linux Whisper Model Manager catalog (`dlg.settings.stt`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WhisperCatalogEntry {
-    pub id: &'static str,
-    pub display_name: &'static str,
-    pub filename_prefix: &'static str,
-    pub target_filename: &'static str,
-    pub size_label: &'static str,
-    pub shared_index: Option<usize>,
-    pub download_url: &'static str,
-    pub approximate_bytes: u64,
-}
+/// Canonical 5-model Whisper catalog sourced directly from `openscreen_core::stt`.
+pub const LINUX_WHISPER_MODELS: &[WhisperCatalogEntry] = WHISPER_DOWNLOAD_CATALOG;
 
-pub const LINUX_WHISPER_MODELS: &[WhisperCatalogEntry] = &[
-    WhisperCatalogEntry {
-        id: "tiny",
-        display_name: "Tiny",
-        filename_prefix: "ggml-tiny",
-        target_filename: "ggml-tiny.bin",
-        size_label: "75 MB",
-        shared_index: Some(0),
-        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
-        approximate_bytes: 77_700_000,
-    },
-    WhisperCatalogEntry {
-        id: "base",
-        display_name: "Base",
-        filename_prefix: "ggml-base",
-        target_filename: "ggml-base.bin",
-        size_label: "142 MB",
-        shared_index: Some(1),
-        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-        approximate_bytes: 147_900_000,
-    },
-    WhisperCatalogEntry {
-        id: "small",
-        display_name: "Small",
-        filename_prefix: "ggml-small",
-        target_filename: WHISPER_MODEL.file,
-        size_label: "264 MB",
-        shared_index: Some(2),
-        download_url: WHISPER_MODEL.url,
-        approximate_bytes: WHISPER_MODEL.approximate_bytes,
-    },
-    WhisperCatalogEntry {
-        id: "medium",
-        display_name: "Medium",
-        filename_prefix: "ggml-medium",
-        target_filename: "ggml-medium.bin",
-        size_label: "769 MB",
-        shared_index: Some(3),
-        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
-        approximate_bytes: 769_000_000,
-    },
-    WhisperCatalogEntry {
-        id: "large-v3-turbo",
-        display_name: "Large v3 Turbo",
-        filename_prefix: "ggml-large-v3-turbo",
-        target_filename: "ggml-large-v3-turbo-q5_0.bin",
-        size_label: "574 MB",
-        shared_index: None,
-        download_url:
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
-        approximate_bytes: 574_000_000,
-    },
-];
+fn find_installed_silero_vad(config_dir: &Path) -> Option<(PathBuf, u64)> {
+    let primary = resolve_model_paths(&default_stt_models_dir(config_dir)).vad_path;
+    if primary.is_file() {
+        let bytes = std::fs::metadata(&primary).map(|m| m.len()).unwrap_or(0);
+        return Some((primary, bytes));
+    }
+    for dir in whisper_search_dirs(config_dir) {
+        let cand = dir.join(SILERO_VAD_MODEL.file);
+        if cand.is_file() {
+            let bytes = std::fs::metadata(&cand).map(|m| m.len()).unwrap_or(0);
+            return Some((cand, bytes));
+        }
+    }
+    None
+}
 
 fn whisper_search_dirs(config_dir: &Path) -> [PathBuf; 3] {
     let stt_root = default_stt_models_dir(config_dir);
@@ -3793,12 +3748,12 @@ pub fn build_ai_settings_dialog(
                 info.append(&meta_l);
                 row.append(&info);
 
-                if is_active {
+                if installed.is_some() && is_active {
                     let active_badge = gtk4::Label::new(Some(if fr { "Actif" } else { "Active" }));
                     active_badge.add_css_class("openscreen-badge-accent");
                     active_badge.set_valign(gtk4::Align::Center);
                     row.append(&active_badge);
-                } else {
+                } else if installed.is_some() {
                     let activate_btn =
                         gtk4::Button::with_label(if fr { "Activer" } else { "Activate" });
                     activate_btn.add_css_class("openscreen-seg-btn");
@@ -3999,6 +3954,179 @@ pub fn build_ai_settings_dialog(
                 }
 
                 list_b.append(&row);
+            }
+
+            // Silero VAD row (`openscreen_core::stt::SILERO_VAD_MODEL`)
+            {
+                let vad_installed = find_installed_silero_vad(&dir_ref);
+                let vad_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                vad_row.add_css_class("openscreen-card");
+
+                let vad_info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                vad_info.set_hexpand(true);
+                let vad_title = gtk4::Label::new(Some(&format!(
+                    "Silero VAD ({})",
+                    SILERO_VAD_MODEL.id
+                )));
+                vad_title.add_css_class("heading");
+                vad_title.set_xalign(0.0);
+
+                let vad_meta_txt = match &vad_installed {
+                    Some((_, bytes)) => {
+                        if fr {
+                            format!(
+                                "✓ Installé · {} sur le disque · Détection de voix",
+                                format_bytes_human(*bytes)
+                            )
+                        } else {
+                            format!(
+                                "✓ Installed · {} on disk · Voice activity detection",
+                                format_bytes_human(*bytes)
+                            )
+                        }
+                    }
+                    None => {
+                        if fr {
+                            format!(
+                                "Non installé · ~{}",
+                                format_bytes_human(SILERO_VAD_MODEL.approximate_bytes)
+                            )
+                        } else {
+                            format!(
+                                "Not installed · ~{}",
+                                format_bytes_human(SILERO_VAD_MODEL.approximate_bytes)
+                            )
+                        }
+                    }
+                };
+                let vad_meta = gtk4::Label::new(Some(&vad_meta_txt));
+                vad_meta.add_css_class("caption");
+                vad_meta.add_css_class("openscreen-muted");
+                vad_meta.set_xalign(0.0);
+                vad_info.append(&vad_title);
+                vad_info.append(&vad_meta);
+                vad_row.append(&vad_info);
+
+                if let Some((vad_path, _)) = vad_installed {
+                    let del_vad = gtk4::Button::with_label(if fr { "Supprimer" } else { "Delete" });
+                    del_vad.add_css_class("openscreen-danger-btn");
+                    del_vad.set_valign(gtk4::Align::Center);
+                    del_vad.set_sensitive(!is_busy);
+                    {
+                        let st_c = status_l.clone();
+                        let slot = Rc::clone(&self_slot);
+                        del_vad.connect_clicked(move |_| {
+                            let freed = std::fs::metadata(&vad_path).map(|m| m.len()).unwrap_or(0);
+                            match std::fs::remove_file(&vad_path) {
+                                Ok(()) => st_c.set_text(&if fr {
+                                    format!(
+                                        "Silero VAD supprimé ({} libérés).",
+                                        format_bytes_human(freed)
+                                    )
+                                } else {
+                                    format!(
+                                        "Deleted Silero VAD ({} freed).",
+                                        format_bytes_human(freed)
+                                    )
+                                }),
+                                Err(err) => st_c.set_text(&format!("Delete failed: {err}")),
+                            }
+                            if let Some(f) = slot.borrow().clone() {
+                                f();
+                            }
+                        });
+                    }
+                    vad_row.append(&del_vad);
+                } else {
+                    let dl_vad = gtk4::Button::with_label(if fr { "Télécharger" } else { "Download" });
+                    dl_vad.add_css_class("openscreen-seg-btn");
+                    dl_vad.set_valign(gtk4::Align::Center);
+                    dl_vad.set_sensitive(!is_busy);
+                    {
+                        let dir_c = dir_ref.clone();
+                        let busy_c = Rc::clone(&busy_ref);
+                        let cancel_c = Arc::clone(&cancel_ref);
+                        let dl_r_c = dl_r.clone();
+                        let dl_p_c = dl_p.clone();
+                        let st_c = status_l.clone();
+                        let slot = Rc::clone(&self_slot);
+                        let dw = d_weak.clone();
+                        dl_vad.connect_clicked(move |_| {
+                            if busy_c.get() {
+                                return;
+                            }
+                            busy_c.set(true);
+                            cancel_c.store(false, Ordering::Relaxed);
+                            dl_r_c.set_visible(true);
+                            dl_p_c.set_fraction(0.0);
+                            dl_p_c.set_text(Some("Downloading Silero VAD…"));
+                            if let Some(f) = slot.borrow().clone() {
+                                f();
+                            }
+                            let (tx, rx) = mpsc::channel::<(Option<u64>, Option<anyhow::Result<()>>)>();
+                            let dest = resolve_model_paths(&default_stt_models_dir(&dir_c)).vad_path;
+                            let cancel_w = Arc::clone(&cancel_c);
+                            std::thread::spawn(move || {
+                                let tx_p = tx.clone();
+                                let res = stream_download_file_with_curl(
+                                    SILERO_VAD_MODEL.url,
+                                    &dest,
+                                    SILERO_VAD_MODEL.approximate_bytes,
+                                    &cancel_w,
+                                    SILERO_VAD_MODEL.id,
+                                    &mut |_lbl, done, _total| {
+                                        let _ = tx_p.send((Some(done), None));
+                                    },
+                                );
+                                let _ = tx.send((None, Some(res)));
+                            });
+                            let busy_p = Rc::clone(&busy_c);
+                            let dl_r_p = dl_r_c.clone();
+                            let dl_p_p = dl_p_c.clone();
+                            let st_p = st_c.clone();
+                            let slot_p = Rc::clone(&slot);
+                            let dw_p = dw.clone();
+                            gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+                                if dw_p.upgrade().is_none() {
+                                    return gtk4::glib::ControlFlow::Break;
+                                }
+                                while let Ok((prog, done_res)) = rx.try_recv() {
+                                    if let Some(done) = prog {
+                                        let frac = (done as f64
+                                            / SILERO_VAD_MODEL.approximate_bytes.max(1) as f64)
+                                            .clamp(0.0, 1.0);
+                                        dl_p_p.set_fraction(frac);
+                                        dl_p_p.set_text(Some(&format!(
+                                            "Silero VAD · {:.0}%",
+                                            frac * 100.0
+                                        )));
+                                    }
+                                    if let Some(res) = done_res {
+                                        busy_p.set(false);
+                                        dl_r_p.set_visible(false);
+                                        match res {
+                                            Ok(()) => st_p.set_text(if fr {
+                                                "✓ Silero VAD installé."
+                                            } else {
+                                                "✓ Silero VAD installed."
+                                            }),
+                                            Err(err) => st_p.set_text(&format!(
+                                                "Download failed: {err:#}"
+                                            )),
+                                        }
+                                        if let Some(f) = slot_p.borrow().clone() {
+                                            f();
+                                        }
+                                        return gtk4::glib::ControlFlow::Break;
+                                    }
+                                }
+                                gtk4::glib::ControlFlow::Continue
+                            });
+                        });
+                    }
+                    vad_row.append(&dl_vad);
+                }
+                list_b.append(&vad_row);
             }
             apply_interactive_cursors(&list_b);
 

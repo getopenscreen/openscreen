@@ -23,9 +23,9 @@ public struct FloatingInspectorView: View {
     @State private var showFacetHelpPopover = false
     @State private var webcamCropThumb: NSImage?
     @State private var camBgCustomTab: BackgroundKind = .solid
-    @State private var webcamCropPanStart: WebcamCropNormalizedRect?
-    @State private var webcamCropCornerStart: WebcamCropNormalizedRect?
-    @State private var webcamCropPinchStartZoom: Double?
+    @State private var webcamCropPanStart: WebcamCropRect?
+    @State private var webcamCropHandleStart: WebcamCropRect?
+    @State private var webcamCropPinchStart: WebcamCropRect?
 
     public init(
         controller: AppDocumentController,
@@ -57,21 +57,9 @@ public struct FloatingInspectorView: View {
         return String(format: "%.2fs – %.2fs · %.2fs", s, e, max(0.0, e - s))
     }
 
-    private let solidSwatches: [String] = [
-        "#0f172a", "#18181b", "#1e1b4b", "#064e3b",
-        "#7c2d12", "#881337", "#e2e8f0", "#ffffff",
-    ]
-
     private let annotationColorSwatches: [String] = [
         "#ffffff", "#0a0d12", "#10b981", "#3b82f6",
         "#f59e0b", "#ef4444", "#a855f7",
-    ]
-
-    private let gradientLabels: [(Int, String, Color, Color, String)] = [
-        (0, "Obsidian", Color(hex: "#0a0d12"), Color(hex: "#192030"), "linear-gradient(135deg, #0a0d12 0%, #192030 100%)"),
-        (1, "Cobalt", Color(hex: "#0f172a"), Color(hex: "#1e3a8a"), "linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)"),
-        (2, "Emerald", Color(hex: "#064e3b"), Color(hex: "#0f172a"), "linear-gradient(135deg, #064e3b 0%, #0f172a 100%)"),
-        (3, "Ultraviolet", Color(hex: "#3b0764"), Color(hex: "#0a0d12"), "linear-gradient(135deg, #3b0764 0%, #0a0d12 100%)"),
     ]
 
     private let webcamAnchors: [(id: String, symbol: String)] = [
@@ -80,15 +68,17 @@ public struct FloatingInspectorView: View {
         ("BottomLeft", "↙"), ("BottomCenter", "↓"), ("BottomRight", "↘"),
     ]
 
-    // Exact `WALLPAPER_ORDER` from `src/lib/wallpaper.ts`:
-    // [11, 1, 3, 4, 5, 6, 7, 8, 9, 10, 2, 12, 13, 14, 15, 16, 17, 18]
-    private let wallpaperNames: [String] = [
-        "wallpaper11.jpg", "wallpaper1.jpg", "wallpaper3.jpg", "wallpaper4.jpg",
-        "wallpaper5.jpg", "wallpaper6.jpg", "wallpaper7.jpg", "wallpaper8.jpg",
-        "wallpaper9.jpg", "wallpaper10.jpg", "wallpaper2.jpg", "wallpaper12.jpg",
-        "wallpaper13.jpg", "wallpaper14.jpg", "wallpaper15.jpg", "wallpaper16.jpg",
-        "wallpaper17.jpg", "wallpaper18.jpg",
-    ]
+    // Exact `WALLPAPER_ORDER` from `openscreen-app::catalogs::WALLPAPER_ORDER` via `os_app_ui_catalogs_json`.
+    private static let canonicalWallpaperNames: [String] = {
+        let fallback: [UInt8] = [11, 1, 3, 4, 5, 6, 7, 8, 9, 10, 2, 12, 13, 14, 15, 16, 17, 18]
+        let order = (try? OpenScreenAppServices.uiCatalogs().wallpaperOrder) ?? fallback
+        let resolved = order.count == 18 ? order : fallback
+        return resolved.map { "wallpaper\($0).jpg" }
+    }()
+
+    private var wallpaperNames: [String] {
+        Self.canonicalWallpaperNames
+    }
 
     private var showingNarration: Bool {
         guard controller.selectedFacet == .transcript && !showCaptionsSubpane else { return false }
@@ -572,8 +562,11 @@ public struct FloatingInspectorView: View {
                                         .resizable()
                                         .scaledToFill()
                                 } else {
+                                    let stops = BackgroundPaletteCatalog.gradientStops(
+                                        BackgroundPaletteCatalog.gradPresets[idx % BackgroundPaletteCatalog.gradPresets.count]
+                                    )
                                     LinearGradient(
-                                        colors: [gradientLabels[idx % 4].2, gradientLabels[idx % 4].3],
+                                        colors: [Color(hex: stops.startHex), Color(hex: stops.endHex)],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     )
@@ -591,38 +584,115 @@ public struct FloatingInspectorView: View {
                     }
                 }
             } else if controller.composition.backgroundKind == .gradient {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
-                    ForEach(gradientLabels, id: \.0) { idx, name, c1, c2, css in
-                        let active = controller.composition.backgroundGradientIndex == idx
-                            || controller.composition.wallpaperValue.caseInsensitiveCompare(css) == .orderedSame
-                        Button {
-                            controller.mutateComposition { comp in
-                                comp.backgroundGradientIndex = idx
-                                comp.wallpaperValue = css
+                let presets = BackgroundPaletteCatalog.gradPresets
+                let currentGradCss = controller.composition.wallpaperValue
+                let seedHex = (try? OpenScreenEngine.gradientSeedColor(css: currentGradCss))
+                    ?? BackgroundPaletteCatalog.gradientSeedColor(currentGradCss)
+                VStack(alignment: .leading, spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
+                        ForEach(Array(presets.enumerated()), id: \.offset) { idx, css in
+                            let stops = BackgroundPaletteCatalog.gradientStops(css)
+                            let active = controller.composition.wallpaperValue.caseInsensitiveCompare(css) == .orderedSame
+                                || (!controller.composition.wallpaperValue.contains("gradient") && controller.composition.backgroundGradientIndex == idx)
+                            Button {
+                                controller.mutateComposition { comp in
+                                    comp.backgroundGradientIndex = idx
+                                    comp.wallpaperValue = css
+                                }
+                            } label: {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(LinearGradient(
+                                        colors: [Color(hex: stops.startHex), Color(hex: stops.endHex)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ))
+                                    .frame(height: 28)
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
                             }
-                        } label: {
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(LinearGradient(colors: [c1, c2], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .frame(height: 30)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
+                            .buttonStyle(.osPlain)
+                            .help(osNative: "\(stops.startHex) → \(stops.endHex)")
                         }
-                        .buttonStyle(.osPlain)
-                        .help(osNative: name)
+                    }
+
+                    // One-color gradient seed picker (`os_style_one_color_gradient`)
+                    HStack(spacing: 8) {
+                        Text(i18n.string("inspector.customGradient", fallback: i18n.currentLocale.hasPrefix("fr") ? "Dégradé sur mesure" : "Custom gradient"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                        Spacer()
+                        Text(seedHex.uppercased())
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(p.muted)
+                        ColorPicker(
+                            "",
+                            selection: Binding(
+                                get: { BackgroundPaletteCatalog.swiftUIColor(hex: seedHex) },
+                                set: { newColor in
+                                    let nsColor = NSColor(newColor)
+                                    let hex = BackgroundPaletteCatalog.hexString(from: nsColor)
+                                    let css = (try? OpenScreenEngine.oneColorGradientCSS(hex: hex))
+                                        ?? BackgroundPaletteCatalog.oneColorGradient(hex: hex)
+                                    controller.mutateComposition { comp in
+                                        comp.backgroundKind = .gradient
+                                        comp.wallpaperValue = css
+                                    }
+                                }
+                            ),
+                            supportsOpacity: false
+                        )
+                        .labelsHidden()
+                        .frame(width: 28, height: 22)
+                        .osInteractiveCursor()
                     }
                 }
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 8), spacing: 5) {
-                    ForEach(solidSwatches, id: \.self) { hex in
-                        let active = controller.composition.backgroundColorHex.lowercased() == hex.lowercased()
-                        Button {
-                            controller.mutateComposition { $0.backgroundColorHex = hex }
-                        } label: {
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color(hex: hex))
-                                .aspectRatio(1, contentMode: .fit)
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
+                VStack(alignment: .leading, spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 8), spacing: 5) {
+                        ForEach(BackgroundPaletteCatalog.colorPalette, id: \.self) { hex in
+                            let active = controller.composition.backgroundColorHex.lowercased() == hex.lowercased()
+                            Button {
+                                controller.mutateComposition { comp in
+                                    comp.backgroundColorHex = hex
+                                    comp.wallpaperValue = hex
+                                }
+                            } label: {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color(hex: hex))
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
+                            }
+                            .buttonStyle(.osPlain)
                         }
-                        .buttonStyle(.osPlain)
+                    }
+
+                    // Custom solid color picker
+                    HStack(spacing: 8) {
+                        Text(i18n.string("inspector.customColor", fallback: i18n.currentLocale.hasPrefix("fr") ? "Couleur personnalisée" : "Custom color"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                        Spacer()
+                        Text(controller.composition.backgroundColorHex.uppercased())
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(p.muted)
+                        ColorPicker(
+                            "",
+                            selection: Binding(
+                                get: { BackgroundPaletteCatalog.swiftUIColor(hex: controller.composition.backgroundColorHex) },
+                                set: { newColor in
+                                    let nsColor = NSColor(newColor)
+                                    let hex = BackgroundPaletteCatalog.hexString(from: nsColor)
+                                    controller.mutateComposition { comp in
+                                        comp.backgroundKind = .solid
+                                        comp.backgroundColorHex = hex
+                                        comp.wallpaperValue = hex
+                                    }
+                                }
+                            ),
+                            supportsOpacity: false
+                        )
+                        .labelsHidden()
+                        .frame(width: 28, height: 22)
+                        .osInteractiveCursor()
                     }
                 }
             }
@@ -635,14 +705,17 @@ public struct FloatingInspectorView: View {
                         ForEach(BackgroundMotion.allCases, id: \.self) { m in
                             let active = controller.composition.backgroundMotion == m
                             let label = (m == .none) ? i18n.string("inspector.levelNone") : m.rawValue.capitalized
-                            Button(label) {
+                            Button {
                                 controller.mutateComposition { $0.backgroundMotion = m }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 30)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }
@@ -667,83 +740,123 @@ public struct FloatingInspectorView: View {
                 let isFrench = i18n.currentLocale.hasPrefix("fr")
                 Text(i18n.string("inspector.frame")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
 
-                // Aspect ratio format selector (`Original` + `16:9` / `9:16` / `1:1` / `4:3`)
+                // Aspect ratio format selector (`Auto` + exact 7 fixed presets + dynamic `Original` row)
                 VStack(alignment: .leading, spacing: 5) {
-                    let isOriginal = controller.composition.isOriginalAspectRatio
-                    let originalLabel = i18n.string("settings.effects.formatOriginal", fallback: "Original")
-                    Button {
-                        controller.mutateComposition { $0.aspectRatio = "native" }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(originalLabel)
+                    let isAuto = controller.composition.isOriginalAspectRatio
+                    let autoAvailable = controller.isAutoFormatAvailable
+                    let nativeFormats = controller.nativeFormatOptions
+                    let autoLabel = i18n.string("settings.effects.formatAuto", fallback: "Auto")
+                    let fillAvail = controller.formatFillAvailability
+                    let fillEnabled = (fillAvail == .available)
+
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
+                        Button {
+                            controller.selectAspectRatio("auto")
+                        } label: {
+                            Text(autoLabel)
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(isOriginal ? p.fgEmphasis : p.fg2)
-                            Spacer(minLength: 4)
-                            if let summary = controller.sourceAspectSummary {
-                                Text(summary)
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(isOriginal ? p.brand : p.muted)
-                            }
+                                .foregroundStyle(isAuto ? p.fgEmphasis : (autoAvailable ? p.fg2 : p.muted.opacity(0.6)))
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                                .background(isAuto ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(isAuto ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 10)
-                        .frame(maxWidth: .infinity, minHeight: 28)
-                        .background(isOriginal ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(isOriginal ? p.brand : p.border, lineWidth: 1))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.osPlain)
+                        .buttonStyle(.osPlain)
+                        .disabled(!autoAvailable && !isAuto)
+                        .help(osNative: controller.autoFormatDimensionsLabel ?? autoLabel)
 
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
-                        ForEach(["16:9", "9:16", "1:1", "4:3", "4:5", "21:9"], id: \.self) { ratio in
-                            let active = !isOriginal && controller.composition.aspectRatio == ratio
-                            Button(ratio) {
-                                controller.mutateComposition { $0.aspectRatio = ratio }
-                            }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
-                            .buttonStyle(.osPlain)
-                        }
-                    }
-                }
-
-                // Recording fill (`Fit` / `Fill`) wired to `composition.formatFollowCursor`
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(i18n.string("settings.effects.recording", fallback: isFrench ? "Remplissage" : "Recording fill"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.fg2)
-                        Spacer()
-                        if controller.composition.isOriginalAspectRatio {
-                            Text(isFrench ? "Format fixe" : "Fixed format")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(p.muted)
-                        }
-                    }
-                    HStack(spacing: 2) {
-                        ForEach([
-                            (RecordingFillMode.fit, i18n.string("settings.effects.recordingFit", fallback: isFrench ? "Ajuster" : "Fit")),
-                            (RecordingFillMode.fill, i18n.string("settings.effects.recordingFill", fallback: isFrench ? "Remplir" : "Fill")),
-                        ], id: \.0) { mode, label in
-                            let active = controller.recordingFillMode == mode
+                        ForEach(["16:9", "9:16", "1:1", "4:3", "4:5", "16:10", "10:16"], id: \.self) { ratio in
+                            let active = !isAuto && controller.composition.aspectRatio == ratio
                             Button {
-                                controller.setRecordingFillMode(mode)
+                                controller.selectAspectRatio(ratio)
                             } label: {
-                                Text(label)
-                                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                                    .foregroundStyle(active ? p.fgEmphasis : p.muted)
-                                    .frame(maxWidth: .infinity, minHeight: 26)
-                                    .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                                Text(ratio)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.osPlain)
                         }
                     }
-                    .padding(3)
-                    .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-                    .opacity(controller.composition.isOriginalAspectRatio ? 0.65 : 1.0)
+
+                    // Dynamic `Original` native clip ratio row
+                    if !nativeFormats.isEmpty {
+                        HStack(spacing: 5) {
+                            Text(i18n.string("settings.effects.formatOriginal", fallback: "Original"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(p.muted)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 4) {
+                                    ForEach(nativeFormats) { option in
+                                        let active = !isAuto && controller.composition.aspectRatio == option.token
+                                        Button {
+                                            controller.selectAspectRatio(option.token)
+                                        } label: {
+                                            Text(option.label)
+                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                                .padding(.horizontal, 8)
+                                                .frame(height: 24)
+                                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.osPlain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Recording: Whole | Follow cursor (strictly gated on `formatFillAvailability`)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Text(i18n.string("settings.effects.recording", fallback: isFrench ? "Enregistrement" : "Recording"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.fg2)
+                            Spacer()
+                            if !fillEnabled {
+                                let reason: String = {
+                                    switch fillAvail {
+                                    case .auto: return isFrench ? "Mode auto" : "Auto format"
+                                    case .sameAspect: return isFrench ? "Même ratio" : "Same aspect"
+                                    case .unsupportedLayout: return isFrench ? "Disposition fixe" : "Fixed layout"
+                                    case .deviceFrame: return isFrench ? "Cadre actif" : "Frame active"
+                                    case .available: return ""
+                                    }
+                                }()
+                                Text(reason)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(p.muted)
+                            }
+                        }
+                        HStack(spacing: 2) {
+                            ForEach([
+                                (RecordingFillMode.fit, i18n.string("settings.effects.recordingWhole", fallback: isFrench ? "Entier" : "Whole")),
+                                (RecordingFillMode.fill, i18n.string("settings.effects.recordingFollow", fallback: isFrench ? "Suivre le curseur" : "Follow cursor")),
+                            ], id: \.0) { mode, label in
+                                let active = fillEnabled && controller.recordingFillMode == mode
+                                Button {
+                                    controller.setRecordingFillMode(mode)
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                        .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                                        .frame(maxWidth: .infinity, minHeight: 26)
+                                        .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.osPlain)
+                                .disabled(!fillEnabled)
+                            }
+                        }
+                        .padding(3)
+                        .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                        .opacity(fillEnabled ? 1.0 : 0.55)
+                    }
                 }
 
                 // 5 Frame style tiles (`None`, `Window`, `Laptop`, `Phone`, `Screen`)
@@ -769,20 +882,23 @@ public struct FloatingInspectorView: View {
                             let isLight = controller.composition.framePreset == .windowLight
                                 || controller.composition.frameTheme.lowercased() == "light"
                             let active = (themeTag == "Light") ? isLight : !isLight
-                            Button(label) {
+                            Button {
                                 controller.mutateComposition { comp in
                                     comp.frameTheme = themeTag
                                     if comp.framePreset == .windowDark || comp.framePreset == .windowLight {
                                         comp.framePreset = .window
                                     }
                                 }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 26)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                            .padding(.horizontal, 12)
-                            .frame(height: 26)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }
@@ -793,17 +909,20 @@ public struct FloatingInspectorView: View {
                     HStack(spacing: 5) {
                         ForEach(shadowLevels, id: \.tag) { item in
                             let active = controller.composition.shadowLevel == item.tag
-                            Button(item.label) {
+                            Button {
                                 controller.mutateComposition { comp in
                                     comp.shadowLevel = item.tag
                                     comp.shadowIntensity = item.tag == "None" ? 0 : (item.tag == "Light" ? 0.3 : (item.tag == "Strong" ? 0.9 : 0.6))
                                 }
+                            } label: {
+                                Text(item.label)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }
@@ -873,22 +992,19 @@ public struct FloatingInspectorView: View {
 
     private func bgTabButton(_ label: String, kind: BackgroundKind, palette p: ResolvedThemePalette) -> some View {
         let active = controller.composition.backgroundKind == kind
-        return Button(label) {
+        return Button {
+            // Non-mutating tab switch: only switch the visible background picker tab
             controller.mutateComposition { comp in
                 comp.backgroundKind = kind
-                if kind == .gradient, !comp.wallpaperValue.contains("gradient") {
-                    let idx = max(0, min(gradientLabels.count - 1, comp.backgroundGradientIndex))
-                    comp.wallpaperValue = gradientLabels[idx].4
-                } else if kind == .image,
-                          comp.wallpaperValue.hasPrefix("#") || comp.wallpaperValue.contains("gradient") {
-                    comp.wallpaperValue = comp.customBackgroundPath ?? "/wallpapers/wallpaper11.jpg"
-                }
             }
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                .frame(maxWidth: .infinity, minHeight: 28)
+                .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
         }
-        .font(.system(size: 12, weight: active ? .semibold : .medium))
-        .foregroundStyle(active ? p.fgEmphasis : p.muted)
-        .frame(maxWidth: .infinity, minHeight: 28)
-        .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 8))
         .buttonStyle(.osPlain)
     }
 
@@ -901,7 +1017,34 @@ public struct FloatingInspectorView: View {
             ("Medium", i18n.string("inspector.levelMedium")),
             ("Strong", i18n.string("inspector.levelStrong")),
         ]
+        let hasWebcamTrack = controller.document.assets.contains { asset in
+            if let cam = asset.cameraTrack {
+                return cam.visible && !cam.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return false
+        }
         return VStack(alignment: .leading, spacing: 12) {
+            if !hasWebcamTrack {
+                HStack(spacing: 8) {
+                    LucideIconView("video-off", size: 14, strokeWidth: 1.8, fallback: "video.slash")
+                        .foregroundStyle(p.muted)
+                    Text(i18n.string(
+                        "inspector.noWebcamTrack",
+                        fallback: i18n.currentLocale.hasPrefix("fr")
+                            ? "Aucune piste webcam dans ce projet."
+                            : "No webcam track found in this project."
+                    ))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.muted)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.borderSoft, lineWidth: 1))
+                .accessibilityIdentifier("no-webcam-notice")
+            }
+
             HStack(spacing: 6) {
                 Text(i18n.string("inspector.preset")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                 Text(i18n.layoutPresetLabel(controller.composition.layoutPreset))
@@ -966,40 +1109,60 @@ public struct FloatingInspectorView: View {
                 HStack(spacing: 5) {
                     ForEach(shadowLevels, id: \.tag) { item in
                         let active = controller.composition.webcamShadow == item.tag
-                        Button(item.label) {
+                        Button {
                             controller.mutateComposition { $0.webcamShadow = item.tag }
+                        } label: {
+                            Text(item.label)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 28)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.osPlain)
                     }
                 }
             }
 
-            // Camera shape: Circle (50%), Rounded (32%), Square (0%)
+            // Camera shape: canonical v2.5 `Square` | `Original` (`WebcamMaskProportion` + `Roundness 0..100%`)
             VStack(alignment: .leading, spacing: 6) {
+                let isFrench = i18n.currentLocale.hasPrefix("fr")
                 Text(i18n.string("inspector.cameraShape")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                 HStack(spacing: 6) {
                     ForEach([
-                        (WebcamShape.circle, i18n.string("inspector.shapeCircle")),
-                        (WebcamShape.rounded, i18n.string("inspector.shapeRounded")),
-                        (WebcamShape.square, i18n.string("inspector.shapeSquare")),
-                    ], id: \.0) { shape, label in
-                        let active = controller.composition.webcamShape == shape
-                        Button(label) {
-                            controller.mutateComposition { $0.webcamShape = shape }
+                        (WebcamMaskProportion.square, i18n.string("inspector.shapeSquare", fallback: isFrench ? "Carré" : "Square")),
+                        (WebcamMaskProportion.rectangle, i18n.string("inspector.shapeOriginal", fallback: isFrench ? "Original" : "Original")),
+                    ], id: \.0) { proportion, label in
+                        let active = controller.composition.webcamMaskProportion == proportion
+                        Button {
+                            controller.mutateComposition { $0.selectWebcamMaskProportion(proportion) }
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.osPlain)
                     }
                 }
+
+                sliderRow(
+                    i18n.string("inspector.roundness"),
+                    value: Binding(
+                        get: { controller.composition.resolvedWebcamRoundness },
+                        set: { val in controller.composition.setWebcamRoundness(val) }
+                    ),
+                    range: 0...1,
+                    suffix: "%",
+                    scale: 100,
+                    resetValue: controller.composition.webcamMaskProportion.defaultRoundness,
+                    undoComposition: true,
+                    palette: p
+                )
             }
 
             sliderRow(
@@ -1022,14 +1185,17 @@ public struct FloatingInspectorView: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 3), spacing: 5) {
                         ForEach(webcamAnchors, id: \.id) { anchor in
                             let active = controller.composition.webcamAnchor == anchor.id
-                            Button(anchor.symbol) {
+                            Button {
                                 controller.mutateComposition { $0.webcamAnchor = anchor.id }
+                            } label: {
+                                Text(anchor.symbol)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(active ? p.brand : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 26)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(active ? p.brand : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 26)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }
@@ -1075,16 +1241,53 @@ public struct FloatingInspectorView: View {
         }
     }
 
+    private static func resizeFreeCropRect(
+        start: WebcamCropRect,
+        handle: WebcamCropHandle,
+        dx: Double,
+        dy: Double,
+        minSide: Double = 0.15
+    ) -> WebcamCropRect {
+        var left = start.x
+        var top = start.y
+        var right = start.x + start.width
+        var bottom = start.y + start.height
+        switch handle {
+        case .topLeft: left += dx; top += dy
+        case .top: top += dy
+        case .topRight: right += dx; top += dy
+        case .right: right += dx
+        case .bottomRight: right += dx; bottom += dy
+        case .bottom: bottom += dy
+        case .bottomLeft: left += dx; bottom += dy
+        case .left: left += dx
+        }
+        switch handle {
+        case .topLeft, .bottomLeft, .left:
+            left = min(right - minSide, max(0.0, left))
+        case .topRight, .bottomRight, .right:
+            right = max(left + minSide, min(1.0, right))
+        case .top, .bottom:
+            break
+        }
+        switch handle {
+        case .topLeft, .top, .topRight:
+            top = min(bottom - minSide, max(0.0, top))
+        case .bottomLeft, .bottom, .bottomRight:
+            bottom = max(top + minSide, min(1.0, bottom))
+        case .left, .right:
+            break
+        }
+        return WebcamCropRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
     @MainActor
     private func webcamCropFramingSection(palette p: ResolvedThemePalette) -> some View {
         let isFrench = i18n.currentLocale.hasPrefix("fr")
         let comp = controller.composition
-        let norm = WebcamCropMath.normalizedRect(
-            cropX: comp.webcamCropX,
-            cropY: comp.webcamCropY,
-            zoom: comp.webcamCropZoom
-        )
-        let zoomPct = Int((min(3.0, max(1.0, comp.webcamCropZoom)) * 100.0).rounded())
+        let activeCrop = comp.webcamCropRegion.map {
+            WebcamCropRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height)
+        } ?? .full
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -1094,8 +1297,8 @@ public struct FloatingInspectorView: View {
                 Spacer()
                 Button {
                     webcamCropPanStart = nil
-                    webcamCropCornerStart = nil
-                    webcamCropPinchStartZoom = nil
+                    webcamCropHandleStart = nil
+                    webcamCropPinchStart = nil
                     controller.mutateComposition { $0.resetWebcamCrop() }
                 } label: {
                     HStack(spacing: 4) {
@@ -1122,17 +1325,13 @@ public struct FloatingInspectorView: View {
             GeometryReader { geo in
                 let boxW = max(1, geo.size.width)
                 let boxH = max(1, geo.size.height)
-                let rectX = CGFloat(norm.x) * boxW
-                let rectY = CGFloat(norm.y) * boxH
-                let rectW = CGFloat(norm.size) * boxW
-                let rectH = CGFloat(norm.size) * boxH
+                let rectX = CGFloat(activeCrop.x) * boxW
+                let rectY = CGFloat(activeCrop.y) * boxH
+                let rectW = CGFloat(activeCrop.width) * boxW
+                let rectH = CGFloat(activeCrop.height) * boxH
                 let cropCGRect = CGRect(x: rectX, y: rectY, width: rectW, height: rectH)
 
                 ZStack(alignment: .topLeading) {
-                    // Underlying webcam thumbnail or styled framing canvas (raw source coordinates).
-                    // SwiftUI `.clipped()`/`.clipShape()` clip painting only, NOT hit-testing; keep
-                    // hit-testing disabled on the aspect-filled image so its vertical overflow can
-                    // never occlude the `Reset` button above the crop box.
                     Color.clear
                         .frame(width: boxW, height: boxH)
                         .overlay {
@@ -1161,7 +1360,6 @@ public struct FloatingInspectorView: View {
 
                     // Framing rectangle: rule-of-thirds guides, border, corner brackets + pan gesture
                     ZStack {
-                        // Subtle rule-of-thirds lines
                         Path { path in
                             path.move(to: CGPoint(x: rectW / 3.0, y: 0))
                             path.addLine(to: CGPoint(x: rectW / 3.0, y: rectH))
@@ -1184,15 +1382,18 @@ public struct FloatingInspectorView: View {
                         DragGesture(minimumDistance: 1, coordinateSpace: .named("webcamCropBox"))
                             .onChanged { value in
                                 if webcamCropPanStart == nil {
-                                    webcamCropPanStart = norm
+                                    webcamCropPanStart = activeCrop
                                     controller.beginCompositionDragUndo()
                                 }
-                                let start = webcamCropPanStart ?? norm
+                                let start = webcamCropPanStart ?? activeCrop
                                 let dx = Double(value.translation.width / boxW)
                                 let dy = Double(value.translation.height / boxH)
-                                let updated = WebcamCropMath.panFromRect(start: start, deltaX: dx, deltaY: dy)
-                                controller.composition.webcamCropX = updated.cropX
-                                controller.composition.webcamCropY = updated.cropY
+                                controller.composition.setWebcamCropRect(
+                                    x: start.x + dx,
+                                    y: start.y + dy,
+                                    width: start.width,
+                                    height: start.height
+                                )
                             }
                             .onEnded { _ in
                                 webcamCropPanStart = nil
@@ -1204,22 +1405,35 @@ public struct FloatingInspectorView: View {
                     }
                     .offset(x: rectX, y: rectY)
 
-                    // Four interactive corner drag handles to zoom/scale the framing crop
-                    ForEach(WebcamCropCorner.allCases) { corner in
+                    // Free-aspect drag handles (4 corners + 4 edges, min side 0.15)
+                    ForEach(WebcamCropHandle.allCases) { handle in
+                        let isCorner = handle == .topLeft || handle == .topRight || handle == .bottomLeft || handle == .bottomRight
                         let handlePos: CGPoint = {
-                            switch corner {
+                            switch handle {
                             case .topLeft: return CGPoint(x: rectX, y: rectY)
+                            case .top: return CGPoint(x: rectX + rectW * 0.5, y: rectY)
                             case .topRight: return CGPoint(x: rectX + rectW, y: rectY)
-                            case .bottomLeft: return CGPoint(x: rectX, y: rectY + rectH)
+                            case .right: return CGPoint(x: rectX + rectW, y: rectY + rectH * 0.5)
                             case .bottomRight: return CGPoint(x: rectX + rectW, y: rectY + rectH)
+                            case .bottom: return CGPoint(x: rectX + rectW * 0.5, y: rectY + rectH)
+                            case .bottomLeft: return CGPoint(x: rectX, y: rectY + rectH)
+                            case .left: return CGPoint(x: rectX, y: rectY + rectH * 0.5)
                             }
                         }()
                         ZStack {
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: 9, height: 9)
-                                .overlay(Circle().stroke(p.brand, lineWidth: 1.5))
-                                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                            if isCorner {
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: 9, height: 9)
+                                    .overlay(Circle().stroke(p.brand, lineWidth: 1.5))
+                                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                            } else {
+                                let isHorizontal = (handle == .top || handle == .bottom)
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(Color.white.opacity(0.95))
+                                    .frame(width: isHorizontal ? 14 : 4, height: isHorizontal ? 4 : 14)
+                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(p.brand.opacity(0.85), lineWidth: 1))
+                            }
                         }
                         .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
@@ -1227,25 +1441,23 @@ public struct FloatingInspectorView: View {
                         .gesture(
                             DragGesture(minimumDistance: 1, coordinateSpace: .named("webcamCropBox"))
                                 .onChanged { value in
-                                    if webcamCropCornerStart == nil {
-                                        webcamCropCornerStart = norm
+                                    if webcamCropHandleStart == nil {
+                                        webcamCropHandleStart = activeCrop
                                         controller.beginCompositionDragUndo()
                                     }
-                                    let start = webcamCropCornerStart ?? norm
+                                    let start = webcamCropHandleStart ?? activeCrop
                                     let dx = Double(value.translation.width / boxW)
                                     let dy = Double(value.translation.height / boxH)
-                                    let updated = WebcamCropMath.resizeFromCorner(
-                                        start: start,
-                                        corner: corner,
-                                        deltaX: dx,
-                                        deltaY: dy
+                                    let updated = Self.resizeFreeCropRect(start: start, handle: handle, dx: dx, dy: dy)
+                                    controller.composition.setWebcamCropRect(
+                                        x: updated.x,
+                                        y: updated.y,
+                                        width: updated.width,
+                                        height: updated.height
                                     )
-                                    controller.composition.webcamCropZoom = updated.zoom
-                                    controller.composition.webcamCropX = updated.cropX
-                                    controller.composition.webcamCropY = updated.cropY
                                 }
                                 .onEnded { _ in
-                                    webcamCropCornerStart = nil
+                                    webcamCropHandleStart = nil
                                     controller.commitCompositionDragUndo()
                                 }
                         )
@@ -1254,39 +1466,30 @@ public struct FloatingInspectorView: View {
                             y: min(boxH - 6, max(6, handlePos.y))
                         )
                     }
-
-                    // Live zoom percentage badge
-                    Text("\(zoomPct)%")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.75), in: Capsule())
-                        .padding(8)
-                        .frame(width: boxW, height: boxH, alignment: .bottomTrailing)
-                        .allowsHitTesting(false)
                 }
                 .coordinateSpace(name: "webcamCropBox")
                 .gesture(
                     MagnificationGesture()
                         .onChanged { scale in
-                            if webcamCropPinchStartZoom == nil {
-                                webcamCropPinchStartZoom = controller.composition.webcamCropZoom
+                            if webcamCropPinchStart == nil {
+                                webcamCropPinchStart = activeCrop
                                 controller.beginCompositionDragUndo()
                             }
-                            let baseZoom = webcamCropPinchStartZoom ?? 1.0
-                            let proposed = baseZoom * Double(scale)
-                            let clamped = WebcamCropMath.clampedPanForZoom(
-                                cropX: controller.composition.webcamCropX,
-                                cropY: controller.composition.webcamCropY,
-                                zoom: proposed
+                            let start = webcamCropPinchStart ?? activeCrop
+                            let factor = max(0.15, Double(scale))
+                            let nw = min(1.0, max(0.15, start.width / factor))
+                            let nh = min(1.0, max(0.15, start.height / factor))
+                            let cx = start.x + start.width * 0.5
+                            let cy = start.y + start.height * 0.5
+                            controller.composition.setWebcamCropRect(
+                                x: cx - nw * 0.5,
+                                y: cy - nh * 0.5,
+                                width: nw,
+                                height: nh
                             )
-                            controller.composition.webcamCropZoom = clamped.zoom
-                            controller.composition.webcamCropX = clamped.cropX
-                            controller.composition.webcamCropY = clamped.cropY
                         }
                         .onEnded { _ in
-                            webcamCropPinchStartZoom = nil
+                            webcamCropPinchStart = nil
                             controller.commitCompositionDragUndo()
                         }
                 )
@@ -1301,62 +1504,47 @@ public struct FloatingInspectorView: View {
             )
             .zIndex(1)
 
-            // Crop zoom slider (`1.00×` .. `3.00×`)
-            sliderRow(
-                isFrench ? "Zoom du recadrage" : "Crop zoom",
-                value: Binding(
-                    get: { controller.composition.webcamCropZoom },
-                    set: { newZoom in
-                        let clamped = WebcamCropMath.clampedPanForZoom(
-                            cropX: controller.composition.webcamCropX,
-                            cropY: controller.composition.webcamCropY,
-                            zoom: newZoom
-                        )
-                        controller.composition.webcamCropZoom = clamped.zoom
-                        controller.composition.webcamCropX = clamped.cropX
-                        controller.composition.webcamCropY = clamped.cropY
-                    }
-                ),
-                range: WebcamCropMath.minZoom...WebcamCropMath.maxZoom,
-                suffix: "×",
-                scale: 1,
-                resetValue: 1.0,
-                undoComposition: true,
-                palette: p
-            )
-
             Text(i18n.string("inspector.webcamCropHint"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(p.muted)
         }
     }
 
+    @ViewBuilder
     private func zoom3DTiltGlyph(_ preset: Zoom3DTiltPreset, active: Bool, palette p: ResolvedThemePalette) -> some View {
         let strokeColor = active ? p.fgEmphasis : p.muted
-        let angle: Double
-        let axis: (x: CGFloat, y: CGFloat, z: CGFloat)
-        switch preset {
-        case .off:
-            angle = 0
-            axis = (0, 1, 0)
-        case .orbit:
-            angle = 24
-            axis = (0.45, 1.0, 0)
-        case .left:
-            angle = -28
-            axis = (0, 1, 0)
-        case .right:
-            angle = 28
-            axis = (0, 1, 0)
+        if preset == .orbit {
+            ZStack {
+                Ellipse()
+                    .strokeBorder(
+                        strokeColor.opacity(0.85),
+                        style: StrokeStyle(lineWidth: 1.2, dash: [2.5, 2.0])
+                    )
+                    .frame(width: 22, height: 11)
+                    .rotationEffect(.degrees(-14))
+                Circle()
+                    .fill(active ? p.brand : strokeColor)
+                    .frame(width: 4.5, height: 4.5)
+                    .offset(x: 8, y: -3)
+            }
+            .frame(width: 24, height: 13)
+        } else {
+            let angle: Double = {
+                switch preset {
+                case .left: return -28
+                case .right: return 28
+                default: return 0
+                }
+            }()
+            RoundedRectangle(cornerRadius: 2.5)
+                .stroke(strokeColor, lineWidth: 1.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 2.5)
+                        .fill(active ? p.brand.opacity(0.22) : Color.clear)
+                )
+                .frame(width: 18, height: 11)
+                .rotation3DEffect(.degrees(angle), axis: (0, 1, 0), perspective: 0.6)
         }
-        return RoundedRectangle(cornerRadius: 2.5)
-            .stroke(strokeColor, lineWidth: 1.5)
-            .background(
-                RoundedRectangle(cornerRadius: 2.5)
-                    .fill(active ? p.brand.opacity(0.22) : Color.clear)
-            )
-            .frame(width: 18, height: 11)
-            .rotation3DEffect(.degrees(angle), axis: axis, perspective: 0.6)
     }
 
     private func layoutMiniGlyph(_ preset: LayoutPresetModel, active: Bool, palette p: ResolvedThemePalette) -> some View {
@@ -1469,8 +1657,11 @@ public struct FloatingInspectorView: View {
                                         .resizable()
                                         .scaledToFill()
                                 } else {
+                                    let stops = BackgroundPaletteCatalog.gradientStops(
+                                        BackgroundPaletteCatalog.gradPresets[idx % BackgroundPaletteCatalog.gradPresets.count]
+                                    )
                                     LinearGradient(
-                                        colors: [gradientLabels[idx % 4].2, gradientLabels[idx % 4].3],
+                                        colors: [Color(hex: stops.startHex), Color(hex: stops.endHex)],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     )
@@ -1524,13 +1715,16 @@ public struct FloatingInspectorView: View {
 
     private func camBgTabButton(_ label: String, kind: BackgroundKind, palette p: ResolvedThemePalette) -> some View {
         let active = camBgCustomTab == kind
-        return Button(label) {
+        return Button {
             camBgCustomTab = kind
+        } label: {
+            Text(label)
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .background(active ? p.surface1 : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
         }
-        .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-        .foregroundStyle(active ? p.fgEmphasis : p.muted)
-        .frame(maxWidth: .infinity, minHeight: 24)
-        .background(active ? p.surface1 : Color.clear, in: RoundedRectangle(cornerRadius: 7))
         .buttonStyle(.osPlain)
     }
 
@@ -1594,7 +1788,10 @@ public struct FloatingInspectorView: View {
                 Spacer()
                 Toggle("", isOn: Binding(
                     get: { controller.composition.voiceEnhance },
-                    set: { val in controller.mutateComposition { $0.voiceEnhance = val } }
+                    set: { val in
+                        controller.mutateComposition { $0.voiceEnhance = val }
+                        LiveAudioEngine.shared.setVoiceEnhanceEnabled(val)
+                    }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
@@ -1609,6 +1806,7 @@ public struct FloatingInspectorView: View {
                     controller.outputGain = 1.0
                     controller.muteRecording = false
                     controller.mutateComposition { $0.voiceEnhance = false }
+                    LiveAudioEngine.shared.setVoiceEnhanceEnabled(false)
                     controller.refreshAudioMix(force: true)
                 } label: {
                     Text(i18n.string("inspector.resetAudio"))
@@ -1643,51 +1841,51 @@ public struct FloatingInspectorView: View {
                 .osInteractiveCursor()
             }
 
-            HStack {
-                Text(i18n.string("inspector.autoHideCursor")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { controller.composition.cursorAutoHide },
-                    set: { val in controller.mutateComposition { $0.cursorAutoHide = val } }
-                ))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
-                .osInteractiveCursor()
-            }
+            if controller.composition.editableCursorEnabled {
+                HStack {
+                    Text(i18n.string("inspector.autoHideCursor")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { controller.composition.cursorAutoHide },
+                        set: { val in controller.mutateComposition { $0.cursorAutoHide = val } }
+                    ))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                    .osInteractiveCursor()
+                }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text(i18n.string("inspector.cursorStyle")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
-                    ForEach(catalog.themes) { theme in
-                        let active = normalizedTheme == theme.id
-                        Button {
-                            controller.mutateComposition { $0.cursorTheme = theme.id }
-                        } label: {
-                            Group {
-                                if let sprite = catalog.sprite(theme: theme.id, state: "arrow") {
-                                    Image(nsImage: sprite.image)
-                                        .resizable()
-                                        .interpolation(.high)
-                                        .antialiased(true)
-                                        .scaledToFit()
-                                        .frame(width: 22, height: 22)
-                                } else {
-                                    StageCursorArrowShape()
-                                        .fill(Color.black)
-                                        .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.0))
-                                        .frame(width: 11, height: 17)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(i18n.string("inspector.cursorStyle")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+                        ForEach(catalog.themes) { theme in
+                            let active = normalizedTheme == theme.id
+                            Button {
+                                controller.mutateComposition { $0.cursorTheme = theme.id }
+                            } label: {
+                                Group {
+                                    if let sprite = catalog.sprite(theme: theme.id, state: "arrow") {
+                                        Image(nsImage: sprite.image)
+                                            .resizable()
+                                            .interpolation(.high)
+                                            .antialiased(true)
+                                            .scaledToFit()
+                                            .frame(width: 22, height: 22)
+                                    } else {
+                                        StageCursorArrowShape()
+                                            .fill(Color.black)
+                                            .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.0))
+                                            .frame(width: 11, height: 17)
+                                    }
                                 }
+                                .frame(maxWidth: .infinity, minHeight: 38)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 1.5 : 1))
                             }
-                            .frame(maxWidth: .infinity, minHeight: 38)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 1.5 : 1))
+                            .buttonStyle(.osPlain)
+                            .help(osNative: theme.label)
                         }
-                        .buttonStyle(.osPlain)
-                        .help(osNative: theme.label)
                     }
                 }
-            }
 
-            if controller.composition.editableCursorEnabled {
                 HStack {
                     Text(i18n.string("inspector.cursor3d")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
                     Spacer()
@@ -1759,35 +1957,36 @@ public struct FloatingInspectorView: View {
                         }
                     }
                 }
-            }
 
-            sliderRow(i18n.string("inspector.size"), value: $controller.composition.cursorScale, range: 1.5...6.0, suffix: "×", scale: 1, resetValue: 3.6, undoComposition: true, palette: p)
-            sliderRow(i18n.string("inspector.smoothing"), value: $controller.composition.cursorSmoothing, range: 0...1, suffix: "%", scale: 100, resetValue: 0.3, undoComposition: true, palette: p)
-            sliderRow(i18n.string("inspector.motionBlur"), value: $controller.composition.cursorMotionBlur, range: 0...1, suffix: "%", scale: 100, resetValue: 0.35, undoComposition: true, palette: p)
+                sliderRow(i18n.string("inspector.size"), value: $controller.composition.cursorScale, range: 1.5...6.0, suffix: "×", scale: 1, resetValue: 3.6, undoComposition: true, palette: p)
+                sliderRow(i18n.string("inspector.smoothing"), value: $controller.composition.cursorSmoothing, range: 0...1, suffix: "%", scale: 100, resetValue: 0.3, undoComposition: true, palette: p)
+                sliderRow(i18n.string("inspector.motionBlur"), value: $controller.composition.cursorMotionBlur, range: 0...1, suffix: "%", scale: 100, resetValue: 0.35, undoComposition: true, palette: p)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(i18n.string("inspector.clickBounce")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                HStack(spacing: 5) {
-                    ForEach([
-                        (0.0, i18n.string("inspector.levelNone")),
-                        (1.0, i18n.string("inspector.levelLight")),
-                        (2.0, i18n.string("inspector.levelStrong")),
-                    ], id: \.0) { level, label in
-                        let active = abs(controller.composition.cursorClickBounce - level) < 0.05
-                        Button(label) {
-                            controller.mutateComposition { $0.cursorClickBounce = level }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(i18n.string("inspector.clickBounce")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                    HStack(spacing: 5) {
+                        ForEach([
+                            (0.0, i18n.string("inspector.levelNone")),
+                            (1.0, i18n.string("inspector.levelLight")),
+                            (2.0, i18n.string("inspector.levelStrong")),
+                        ], id: \.0) { level, label in
+                            let active = abs(controller.composition.cursorClickBounce - level) < 0.05
+                            Button {
+                                controller.mutateComposition { $0.cursorClickBounce = level }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.osPlain)
                         }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 28)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
-                        .buttonStyle(.osPlain)
                     }
                 }
-            }
 
-            if controller.composition.editableCursorEnabled {
                 HStack {
                     Text(i18n.string("inspector.clickImpact")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
                     Spacer()
@@ -2169,7 +2368,13 @@ public struct FloatingInspectorView: View {
                     ForEach(Zoom3DTiltPreset.allCases) { preset in
                         let active = activeTilt == preset
                         Button {
-                            controller.updateZoomRegion(id: id) { $0.rotationPreset = preset.modelValue }
+                            controller.updateZoomRegion(id: id) {
+                                $0.rotationPreset = preset.modelValue
+                                // Approved V3 refinement: selecting Orbit auto-switches focus mode to Auto.
+                                if preset == .orbit {
+                                    $0.focusMode = "auto"
+                                }
+                            }
                         } label: {
                             VStack(spacing: 4) {
                                 zoom3DTiltGlyph(preset, active: active, palette: p)
@@ -2197,14 +2402,17 @@ public struct FloatingInspectorView: View {
                 HStack(spacing: 6) {
                     ForEach([("manual", i18n.string("inspector.manual")), ("auto", i18n.string("inspector.auto"))], id: \.0) { modeVal, label in
                         let active = (zoom.focusMode ?? "manual").lowercased() == modeVal
-                        Button(label) {
+                        Button {
                             controller.updateZoomRegion(id: id) { $0.focusMode = modeVal }
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.osPlain)
                     }
                 }
@@ -2216,14 +2424,17 @@ public struct FloatingInspectorView: View {
                 HStack(spacing: 6) {
                     ForEach([(false, i18n.string("inspector.visible")), (true, i18n.string("inspector.hidden"))], id: \.0) { shouldHide, label in
                         let active = cursorHidden == shouldHide
-                        Button(label) {
+                        Button {
                             controller.updateZoomRegion(id: id) { $0.hideCursor = shouldHide }
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.osPlain)
                     }
                 }
@@ -2487,7 +2698,7 @@ public struct FloatingInspectorView: View {
             HStack(spacing: 3) {
                 ForEach(typeTabs, id: \.type) { item in
                     let active = ann.type == item.type
-                    Button(item.label) {
+                    Button {
                         controller.mutate { doc in
                             doc.annotations[idx].type = item.type
                             if item.type == .figure && doc.annotations[idx].figureData == nil {
@@ -2497,11 +2708,14 @@ public struct FloatingInspectorView: View {
                                 doc.annotations[idx].blurData = BlurDataModel()
                             }
                         }
+                    } label: {
+                        Text(item.label)
+                            .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
                     }
-                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? p.fgEmphasis : p.muted)
-                    .frame(maxWidth: .infinity, minHeight: 28)
-                    .background(active ? p.surfaceHi : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                     .buttonStyle(.osPlain)
                 }
             }
@@ -2530,14 +2744,17 @@ public struct FloatingInspectorView: View {
                         HStack(spacing: 5) {
                             ForEach([24.0, 32.0, 48.0, 72.0], id: \.self) { sz in
                                 let active = abs(ann.style.fontSize - sz) < 0.5
-                                Button("\(Int(sz))") {
+                                Button {
                                     controller.mutate { $0.annotations[idx].style.fontSize = sz }
+                                } label: {
+                                    Text("\(Int(sz))")
+                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                        .frame(maxWidth: .infinity, minHeight: 28)
+                                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                        .contentShape(Rectangle())
                                 }
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                                 .buttonStyle(.osPlain)
                             }
                         }
@@ -2551,24 +2768,30 @@ public struct FloatingInspectorView: View {
                     HStack(spacing: 5) {
                         let isBold = (ann.style.fontWeight ?? "bold").lowercased() == "bold"
                         let isItalic = (ann.style.fontStyle ?? "normal").lowercased() == "italic"
-                        Button("B") {
+                        Button {
                             controller.mutate { $0.annotations[idx].style.fontWeight = isBold ? "normal" : "bold" }
+                        } label: {
+                            Text("B")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(isBold ? p.fgEmphasis : p.fg2)
+                                .frame(width: 32, height: 28)
+                                .background(isBold ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(isBold ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(isBold ? p.fgEmphasis : p.fg2)
-                        .frame(width: 32, height: 28)
-                        .background(isBold ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(isBold ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.osPlain)
 
-                        Button("I") {
+                        Button {
                             controller.mutate { $0.annotations[idx].style.fontStyle = isItalic ? "normal" : "italic" }
+                        } label: {
+                            Text("I")
+                                .font(.system(size: 12).italic())
+                                .foregroundStyle(isItalic ? p.fgEmphasis : p.fg2)
+                                .frame(width: 32, height: 28)
+                                .background(isItalic ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(isItalic ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 12).italic())
-                        .foregroundStyle(isItalic ? p.fgEmphasis : p.fg2)
-                        .frame(width: 32, height: 28)
-                        .background(isItalic ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(isItalic ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.osPlain)
 
                         Spacer(minLength: 4)
@@ -2629,14 +2852,17 @@ public struct FloatingInspectorView: View {
                                     if bgVal.contains("255,255,255") { return cur.contains("255,255,255") || cur == "#ffffff" || cur == "light" }
                                     return !cur.isEmpty && cur != "none" && cur != "transparent" && !cur.contains("255,255,255") && cur != "#ffffff" && cur != "light"
                                 }()
-                                Button(label) {
+                                Button {
                                     controller.mutate { $0.annotations[idx].style.backgroundColor = bgVal }
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                        .frame(maxWidth: .infinity, minHeight: 28)
+                                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                        .contentShape(Rectangle())
                                 }
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                                 .buttonStyle(.osPlain)
                             }
                         }
@@ -2658,14 +2884,17 @@ public struct FloatingInspectorView: View {
                             ], id: \.0) { animTag, label in
                                 let active = currentAnim == animTag
                                     || (animTag == "slide-left" && currentAnim == "slide")
-                                Button(label) {
+                                Button {
                                     controller.mutate { $0.annotations[idx].style.textAnimation = animTag }
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                        .frame(maxWidth: .infinity, minHeight: 28)
+                                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                        .contentShape(Rectangle())
                                 }
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                                 .buttonStyle(.osPlain)
                             }
                         }
@@ -2679,18 +2908,21 @@ public struct FloatingInspectorView: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
                         ForEach(arrowDirs, id: \.dir) { item in
                             let active = fig.arrowDirection == item.dir
-                            Button(item.glyph) {
+                            Button {
                                 controller.mutate { doc in
                                     var updated = doc.annotations[idx].figureData ?? FigureDataModel()
                                     updated.arrowDirection = item.dir
                                     doc.annotations[idx].figureData = updated
                                 }
+                            } label: {
+                                Text(item.glyph)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(active ? p.brand : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 30)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(active ? p.brand : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }
@@ -2735,18 +2967,21 @@ public struct FloatingInspectorView: View {
                         ForEach([("blur", i18n.string("inspector.blurSmooth")), ("mosaic", i18n.string("inspector.blurMosaic"))], id: \.0) { styleVal, label in
                             let currentType = blur.type.lowercased()
                             let active = currentType == styleVal || (styleVal == "blur" && currentType == "smooth")
-                            Button(label) {
+                            Button {
                                 controller.mutate { doc in
                                     var updated = doc.annotations[idx].blurData ?? BlurDataModel()
                                     updated.type = styleVal
                                     doc.annotations[idx].blurData = updated
                                 }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 30)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }
@@ -2755,18 +2990,21 @@ public struct FloatingInspectorView: View {
                     HStack(spacing: 6) {
                         ForEach([("rectangle", i18n.string("inspector.shapeRect")), ("oval", i18n.string("inspector.shapeOval"))], id: \.0) { shapeVal, label in
                             let active = blur.shape.lowercased() == shapeVal
-                            Button(label) {
+                            Button {
                                 controller.mutate { doc in
                                     var updated = doc.annotations[idx].blurData ?? BlurDataModel()
                                     updated.shape = shapeVal
                                     doc.annotations[idx].blurData = updated
                                 }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 30)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }

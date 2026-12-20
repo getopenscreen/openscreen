@@ -660,6 +660,50 @@ public enum OpenScreenAppServices {
         }
         return consumeOwnedString(owned)
     }
+
+    // MARK: Canonical UI Catalogs & Shortcut Defaults / Conflicts
+
+    public static func uiCatalogsJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_ui_catalogs_json(&owned))
+        return consumeOwnedString(owned)
+    }
+
+    public static func uiCatalogs() throws -> UiCatalogsDTO {
+        let json = try uiCatalogsJSON()
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(UiCatalogsDTO.self, from: data)
+    }
+
+    public static func defaultShortcutsJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_shortcuts_defaults_json(&owned))
+        return consumeOwnedString(owned)
+    }
+
+    public static func defaultShortcuts() throws -> ShortcutMapDTO {
+        let json = try defaultShortcutsJSON()
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ShortcutMapDTO.self, from: data)
+    }
+
+    public static func fixedShortcutConflictLabel(for binding: ShortcutBindingDTO) throws -> String? {
+        let payload = try bridgeEncoder.encode(binding)
+        guard let raw = String(data: payload, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try raw.withCString { ptr in
+            try checkStatus(os_app_shortcuts_fixed_conflict_json(ptr, raw.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "null" {
+            return nil
+        }
+        guard let data = trimmed.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(String.self, from: data)
+    }
 }
 
 // MARK: - OpenScreenDocument Transcript Extensions (`os_app_transcript_*`)

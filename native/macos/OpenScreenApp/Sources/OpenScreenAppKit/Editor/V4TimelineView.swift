@@ -997,14 +997,14 @@ public struct V4TimelineView: View {
             HStack {
                 Text(i18n.string("timeline.changeLayout"))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(p.muted)
+                    .foregroundStyle(p.fg2)
                 Spacer()
                 Text(formatDetailedTimecode(controller.timelineSec))
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(p.muted)
+                    .foregroundStyle(p.fg)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(p.surface2, in: Capsule())
+                    .background(p.surfaceHi, in: Capsule())
             }
 
             VStack(spacing: 4) {
@@ -1017,8 +1017,8 @@ public struct V4TimelineView: View {
                         HStack(spacing: 10) {
                             TimelineLayoutPresetGlyph(preset: preset, active: isCurrent, palette: p)
                             Text(i18n.layoutPresetLabel(preset))
-                                .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
-                                .foregroundStyle(isCurrent ? p.fgEmphasis : p.fg)
+                                .font(.system(size: 12.5, weight: isCurrent ? .semibold : .medium))
+                                .foregroundStyle(p.fgEmphasis)
                             Spacer()
                             if isCurrent {
                                 Image(systemName: "checkmark")
@@ -1028,7 +1028,14 @@ public struct V4TimelineView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
-                        .background(isCurrent ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                        .background(
+                            isCurrent ? p.accentSoft : p.surface2.opacity(0.65),
+                            in: RoundedRectangle(cornerRadius: 7)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(isCurrent ? p.brand.opacity(0.65) : p.borderSoft, lineWidth: 1)
+                        )
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.osPlain)
@@ -1036,7 +1043,7 @@ public struct V4TimelineView: View {
             }
 
             if let activeRegion {
-                Divider().overlay(p.borderSoft)
+                Divider().overlay(p.border)
                 Button {
                     controller.deleteLayoutRegion(id: activeRegion.id)
                     showLayoutPopover = false
@@ -1056,7 +1063,9 @@ public struct V4TimelineView: View {
             }
         }
         .padding(12)
-        .frame(width: 244)
+        .frame(width: 248)
+        .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.borderHi, lineWidth: 1))
         .openScreenNativePopoverBackground(solidFill: p.surface1)
     }
 

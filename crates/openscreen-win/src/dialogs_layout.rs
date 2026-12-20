@@ -2456,15 +2456,16 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             y = trim_y + 71.0;
 
             // Exact v2.5.0 single horizontal row (`y=673..704`):
-            // inline `Ratio` label + 7 pills (`Free`..`21:9`) + inline `Rotation` label + `0°`/`180°`
+            // inline `Ratio` label + Free + canonical aspect presets + inline `Rotation` label + `0°`/`180°`
             let ratios: &[(&str, Option<f32>)] = &[
                 (state.tr("settings.crop.free", "Free"), None),
                 ("16:9", Some(16.0 / 9.0)),
                 ("9:16", Some(9.0 / 16.0)),
                 ("1:1", Some(1.0)),
                 ("4:3", Some(4.0 / 3.0)),
-                ("3:4", Some(3.0 / 4.0)),
-                ("21:9", Some(21.0 / 9.0)),
+                ("4:5", Some(4.0 / 5.0)),
+                ("16:10", Some(16.0 / 10.0)),
+                ("10:16", Some(10.0 / 16.0)),
             ];
             let ratio_lbl_w = 40.0_f32;
             let rot_lbl_w = 56.0_f32;
@@ -4646,14 +4647,21 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 .iter()
                 .filter(|c| !c.text.trim().is_empty())
                 .count();
-            let total_speech_sec: f64 = state
+            // Fold from +0.0 (not `Iterator::sum()`, which seeds with -0.0 and prints `~-0.0s`).
+            let raw_speech_sec: f64 = state
                 .avatar_studio_cues
                 .iter()
                 .filter(|c| !c.text.trim().is_empty())
                 .map(AvatarStudioCueDraft::estimated_dur_sec)
-                .sum();
+                .fold(0.0_f64, |acc, d| acc + d);
+            let total_speech_sec = if raw_speech_sec <= 0.0 {
+                0.0
+            } else {
+                raw_speech_sec
+            };
             let effective_span_sec = clip_dur.max(max_cue_end);
-            let idle_sec = (effective_span_sec - total_speech_sec).max(0.0);
+            let raw_idle_sec = (effective_span_sec - total_speech_sec).max(0.0);
+            let idle_sec = if raw_idle_sec <= 0.0 { 0.0 } else { raw_idle_sec };
             let stats_lbl = if is_fr {
                 format!(
                     "{non_empty_cues} bloc(s) · ~{total_speech_sec:.1}s parole · ~{idle_sec:.1}s Idle · {} {}",

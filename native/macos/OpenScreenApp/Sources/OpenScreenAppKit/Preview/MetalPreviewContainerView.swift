@@ -1190,7 +1190,7 @@ struct PreviewStageLayout {
             camera = CGRect(x: pipX, y: pipY, width: pipDiam, height: pipDiam)
             screenVisible = true
             cameraVisible = (effectivePreset == .pictureInPicture)
-            cameraCornerRadius = pipDiam * (comp.webcamShape == .circle ? 0.5 : (comp.webcamShape == .rounded ? 0.32 : 0))
+            cameraCornerRadius = pipDiam * 0.5 * CGFloat(comp.resolvedWebcamRoundness)
         }
     }
 
@@ -1233,6 +1233,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             let webcamSize: Double
             let webcamAnchor: String
             let webcamShape: WebcamShape
+            let webcamRoundness: Double
             let hasCamera: Bool
             let cropRegion: AxcutClipCropRegionModel?
             let sourceWidth: UInt32?
@@ -1352,7 +1353,9 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             host.isContinuousDisplayLinkEnabled = false
             return
         }
-        let animatedBg = controller.composition.backgroundMotion != .none && !controller.isEmptyProject
+        let animatedBg = controller.composition.backgroundMotion != .none
+            && controller.composition.backgroundKind != .solid
+            && !controller.isEmptyProject
         host.isContinuousDisplayLinkEnabled = controller.playing || controller.isScrubbing || animatedBg
     }
 
@@ -1529,8 +1532,10 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 }
                 let activeLayout = ctrl.activeLayoutPreset(at: ctrl.timelineSec)
                 let effectiveScreen = screenBuffer ?? (activeLayout == .cameraOnly ? webcamBuffer : nil)
-                let animOverride: Double? = (!playing && ctrl.composition.backgroundMotion != .none)
-                    ? max(0.0, tickStart - coord.animStartHostTime)
+                let animOverride: Double? = (!playing
+                    && ctrl.composition.backgroundMotion != .none
+                    && ctrl.composition.backgroundKind != .solid)
+                    ? max(0.0, ctrl.programmeTime(ctrl.timelineSec))
                     : nil
 
                 if let quad = try? compositor.compose(
@@ -1655,6 +1660,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             webcamSize: comp.webcamSize,
             webcamAnchor: comp.webcamAnchor,
             webcamShape: comp.webcamShape,
+            webcamRoundness: comp.resolvedWebcamRoundness,
             hasCamera: clip?.camera != nil,
             cropRegion: clip?.cropRegion,
             sourceWidth: clip?.sourceVideo?.width,
@@ -1699,7 +1705,7 @@ public struct MetalPreviewContainerView: View {
     @State private var footageQuad: PreviewFootageQuad = .invalid
     @State private var reticleDragStart: (id: String, cx: Double, cy: Double)?
     @State private var annotationDragStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
-    @State private var annotationResizeStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
+    @State private var annotationResizeStart: (id: String, x: Double, y: Double, w: Double, h: Double, fontSize: Double)?
     private struct LiveClipStageKey: Equatable {
         let startSec: Double?
         let path: String?
@@ -1825,7 +1831,11 @@ public struct MetalPreviewContainerView: View {
                     // Transient interactive gizmos ONLY (zoom focus framing box + invisible annotation
                     // hit/selection/resize handles) aligned to `footageQuad` above the live Metal layer.
                     ZStack(alignment: .topLeading) {
-                        if case .zoom = controller.selection, let zoom = selectedOrActiveZoom, layout.screenVisible {
+                        if case .zoom = controller.selection,
+                           let zoom = selectedOrActiveZoom,
+                           (zoom.focusMode ?? "manual").lowercased() != "auto",
+                           !controller.allZoomsAutoFocused,
+                           layout.screenVisible {
                             zoomFocusFramingOverlay(zoom, screenSize: activeScreenRect.size)
                         }
                         ForEach(activeAnnotations) { ann in
@@ -2103,13 +2113,14 @@ public struct MetalPreviewContainerView: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
-                    let start: (x: Double, y: Double, w: Double, h: Double)
+                    let start: (x: Double, y: Double, w: Double, h: Double, fontSize: Double)
                     if let existing = annotationResizeStart, existing.id == ann.id {
-                        start = (existing.x, existing.y, existing.w, existing.h)
+                        start = (existing.x, existing.y, existing.w, existing.h, existing.fontSize)
                     } else {
                         controller.beginCompositionDragUndo()
-                        annotationResizeStart = (ann.id, ann.position.x, ann.position.y, ann.size.width, ann.size.height)
-                        start = (ann.position.x, ann.position.y, ann.size.width, ann.size.height)
+                        let baseFontSize = ann.style.fontSize
+                        annotationResizeStart = (ann.id, ann.position.x, ann.position.y, ann.size.width, ann.size.height, baseFontSize)
+                        start = (ann.position.x, ann.position.y, ann.size.width, ann.size.height, baseFontSize)
                     }
                     let dxPct = Double(value.translation.width / max(1, w)) * 100.0
                     let dyPct = Double(value.translation.height / max(1, h)) * 100.0
@@ -2136,6 +2147,10 @@ public struct MetalPreviewContainerView: View {
                     controller.updateAnnotationRegion(id: ann.id, recordUndo: false) { region in
                         region.position = Point2DModel(x: nextX, y: nextY)
                         region.size = Size2DModel(width: nextW, height: nextH)
+                        if region.type == .text && start.h > 0.1 {
+                            let scale = max(0.2, nextH / start.h)
+                            region.style.fontSize = min(160.0, max(12.0, start.fontSize * scale))
+                        }
                     }
                 }
                 .onEnded { _ in

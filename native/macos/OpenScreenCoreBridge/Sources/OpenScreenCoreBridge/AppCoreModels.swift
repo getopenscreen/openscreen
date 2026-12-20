@@ -710,3 +710,85 @@ public struct CursorThemeCatalogEntryDTO: Codable, Equatable, Identifiable, Send
         self.sprites = sprites
     }
 }
+
+// MARK: - Canonical UI Catalogs Snapshot (`os_app_ui_catalogs_json`) DTOs
+
+public struct GradientPresetSpecDTO: Codable, Equatable, Sendable {
+    public let css: String
+    public let startRgb: UInt32
+    public let endRgb: UInt32
+    public let angleDeg: Float
+}
+
+public struct ColorPresetDTO: Codable, Equatable, Sendable {
+    public let hex: String
+    public let rgb: UInt32
+}
+
+public struct ShadowLevelsDTO: Codable, Equatable, Sendable {
+    public let none: Double
+    public let light: Double
+    public let medium: Double
+    public let strong: Double
+}
+
+public struct StyleRangesDTO: Codable, Equatable, Sendable {
+    public let screenPaddingPctMin: UInt32
+    public let screenPaddingPctMax: UInt32
+    public let screenPaddingPctDefault: UInt32
+    public let screenRoundnessPxMin: UInt32
+    public let screenRoundnessPxMax: UInt32
+    public let screenRoundnessPxDefault: UInt32
+    public let camSizePctMin: UInt32
+    public let camSizePctMax: UInt32
+    public let camSizePctDefault: UInt32
+    public let camRoundnessPctMin: UInt32
+    public let camRoundnessPctMax: UInt32
+    public let camRoundnessDefaultSquare: Double
+    public let camRoundnessDefaultRectangle: Double
+    public let camCropMinSide: Double
+    public let cursorSizeMin: Double
+    public let cursorSizeMax: Double
+    public let cursorSizeDefault: Double
+}
+
+public struct CatalogLanguageDTO: Codable, Equatable, Sendable {
+    public let code: String
+    public let label: String
+}
+
+public struct CaptionAnchorSpecDTO: Codable, Equatable, Sendable {
+    public let anchorV: String
+    public let anchorH: String
+    public let enLabel: String
+    public let frLabel: String
+}
+
+public struct CaptionCatalogDTO: Codable, Equatable, Sendable {
+    public let textColors: [String]
+    public let plateColors: [String]
+    public let fontFamilies: [String]
+    public let languages: [CatalogLanguageDTO]
+    public let anchors: [CaptionAnchorSpecDTO]
+}
+
+public struct FalMediaModelSpecDTO: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    public let hint: String
+}
+
+public struct UiCatalogsDTO: Codable, Equatable, Sendable {
+    public let wallpaperOrder: [UInt8]
+    public let gradients: [GradientPresetSpecDTO]
+    public let solidColors: [ColorPresetDTO]
+    public let colorFieldPresets: [ColorPresetDTO]
+    public let aspectPresets: [String]
+    public let annotationColors: [String]
+    public let webcamBgColors: [String]
+    public let shadowLevels: ShadowLevelsDTO
+    public let ranges: StyleRangesDTO
+    public let captionCatalog: CaptionCatalogDTO
+    public let falVoiceModels: [FalMediaModelSpecDTO]
+    public let falLipSyncModels: [FalMediaModelSpecDTO]
+}

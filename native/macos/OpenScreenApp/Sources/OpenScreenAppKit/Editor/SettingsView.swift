@@ -52,6 +52,23 @@ public struct WhisperModelOption: Identifiable, Equatable, Sendable {
     public let fileName: String
     public let sizeLabel: String
     public let fallbackURL: String
+    public let dtwCompatible: Bool
+
+    public init(
+        id: String,
+        label: String,
+        fileName: String,
+        sizeLabel: String,
+        fallbackURL: String,
+        dtwCompatible: Bool = false
+    ) {
+        self.id = id
+        self.label = label
+        self.fileName = fileName
+        self.sizeLabel = sizeLabel
+        self.fallbackURL = fallbackURL
+        self.dtwCompatible = dtwCompatible
+    }
 }
 
 public struct FalMediaModelOption: Identifiable, Equatable, Sendable {
@@ -85,26 +102,55 @@ public final class SettingsViewModel: ObservableObject {
         [featuredFalProvider] + canonicalEightProviders
     }
 
-    public static let whisperModels: [WhisperModelOption] = [
-        WhisperModelOption(id: "tiny", label: "Tiny", fileName: "ggml-tiny.bin", sizeLabel: "75 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin"),
-        WhisperModelOption(id: "base", label: "Base", fileName: "ggml-base.bin", sizeLabel: "142 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"),
-        WhisperModelOption(id: "small", label: "Small", fileName: "ggml-small.bin", sizeLabel: "264 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"),
-        WhisperModelOption(id: "medium", label: "Medium", fileName: "ggml-medium.bin", sizeLabel: "769 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin"),
-    ]
+    public static let sileroVadFileName = "ggml-silero-v6.2.0.bin"
 
-    public static let falVoiceModels: [FalMediaModelOption] = [
-        FalMediaModelOption(id: "minimax-2.8-hd", label: "MiniMax Speech 2.8 HD", hint: "Best voice cloning & multilingual speech"),
-        FalMediaModelOption(id: "chatterbox-multilingual", label: "Chatterbox Multilingual", hint: "Fast open-source voice cloning (23 languages)"),
-        FalMediaModelOption(id: "qwen3-tts-1.7b", label: "Qwen 3 TTS 1.7B", hint: "Natural voice cloning & expressive cadence"),
-        FalMediaModelOption(id: "elevenlabs-v4-turbo", label: "ElevenLabs v4 Turbo", hint: "Fast preset voice (no cloning)"),
-        FalMediaModelOption(id: "elevenlabs-v4", label: "ElevenLabs v4", hint: "Expressive preset voice (no cloning)"),
-    ]
+    public static let whisperModels: [WhisperModelOption] = {
+        if let manifest = try? OpenScreenEngine.sttModelManifest(),
+           let catalog = manifest.whisperCatalog,
+           !catalog.isEmpty {
+            return catalog.map { entry in
+                WhisperModelOption(
+                    id: entry.id,
+                    label: entry.displayName,
+                    fileName: entry.targetFilename,
+                    sizeLabel: entry.sizeLabel,
+                    fallbackURL: entry.downloadUrl,
+                    dtwCompatible: entry.dtwCompatible
+                )
+            }
+        }
+        return [
+            WhisperModelOption(id: "tiny", label: "Tiny", fileName: "ggml-tiny.bin", sizeLabel: "75 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin", dtwCompatible: false),
+            WhisperModelOption(id: "base", label: "Base", fileName: "ggml-base.bin", sizeLabel: "142 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin", dtwCompatible: false),
+            WhisperModelOption(id: "small", label: "Small", fileName: "ggml-small-q8_0.bin", sizeLabel: "264 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q8_0.bin", dtwCompatible: true),
+            WhisperModelOption(id: "medium", label: "Medium", fileName: "ggml-medium.bin", sizeLabel: "769 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin", dtwCompatible: false),
+            WhisperModelOption(id: "large-v3-turbo", label: "Large v3 Turbo", fileName: "ggml-large-v3-turbo-q5_0.bin", sizeLabel: "574 MB", fallbackURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", dtwCompatible: false),
+        ]
+    }()
 
-    public static let falLipSyncModels: [FalMediaModelOption] = [
-        FalMediaModelOption(id: "sync-lipsync-v2", label: "Sync LipSync v2", hint: "Clean & natural webcam lip-sync"),
-        FalMediaModelOption(id: "sync-lipsync-v2-pro", label: "Sync LipSync v2 Pro", hint: "Studio-grade detail & facial alignment"),
-        FalMediaModelOption(id: "sync-lipsync-1.9", label: "Sync LipSync 1.9", hint: "Fast economical lip-sync"),
-    ]
+    public static let falVoiceModels: [FalMediaModelOption] = {
+        if let catalog = try? OpenScreenAppServices.uiCatalogs().falVoiceModels, !catalog.isEmpty {
+            return catalog.map { FalMediaModelOption(id: $0.id, label: $0.label, hint: $0.hint) }
+        }
+        return [
+            FalMediaModelOption(id: "minimax-2.8-hd", label: "MiniMax Speech 2.8 HD", hint: "Best voice cloning & multilingual speech"),
+            FalMediaModelOption(id: "chatterbox-multilingual", label: "Chatterbox Multilingual", hint: "Fast open-source voice cloning (23 languages)"),
+            FalMediaModelOption(id: "qwen3-tts-1.7b", label: "Qwen 3 TTS 1.7B", hint: "Natural voice cloning & expressive cadence"),
+            FalMediaModelOption(id: "elevenlabs-v4-turbo", label: "ElevenLabs v4 Turbo", hint: "Fast preset voice (no cloning)"),
+            FalMediaModelOption(id: "elevenlabs-v4", label: "ElevenLabs v4", hint: "Expressive preset voice (no cloning)"),
+        ]
+    }()
+
+    public static let falLipSyncModels: [FalMediaModelOption] = {
+        if let catalog = try? OpenScreenAppServices.uiCatalogs().falLipSyncModels, !catalog.isEmpty {
+            return catalog.map { FalMediaModelOption(id: $0.id, label: $0.label, hint: $0.hint) }
+        }
+        return [
+            FalMediaModelOption(id: "sync-lipsync-v2", label: "Sync LipSync v2", hint: "Clean & natural webcam lip-sync"),
+            FalMediaModelOption(id: "sync-lipsync-v2-pro", label: "Sync LipSync v2 Pro", hint: "Studio-grade detail & facial alignment"),
+            FalMediaModelOption(id: "sync-lipsync-1.9", label: "Sync LipSync 1.9", hint: "Fast economical lip-sync"),
+        ]
+    }()
 
     public static let falVideoResolutions: [String] = ["480p", "720p", "1080p"]
 
@@ -1031,16 +1077,19 @@ public struct SettingsView: View {
                 HStack(spacing: 6) {
                     ForEach(SettingsViewModel.transcriptionLanguages, id: \.code) { item in
                         let selected = activeLang == item.code
-                        Button(item.label) {
+                        Button {
                             services.settings.ttsAudioConfig.sttLanguage = item.code
                             services.settings.audioConfig.sttLanguage = item.code
                             services.saveSettings()
+                        } label: {
+                            Text(item.label)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .background(selected ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? p.fgEmphasis : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                        .background(selected ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.osPlain)
                     }
                 }
@@ -1350,15 +1399,18 @@ public struct SettingsView: View {
                     HStack(spacing: 6) {
                         ForEach(SettingsViewModel.falVideoResolutions, id: \.self) { res in
                             let active = vm.falVideoResolution == res
-                            Button(res) {
+                            Button {
                                 vm.falVideoResolution = res
                                 vm.persistFalMediaPreferences()
+                            } label: {
+                                Text(res)
+                                    .font(.system(size: 12, weight: active ? .semibold : .medium, design: .monospaced))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 30)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 12, weight: active ? .semibold : .medium, design: .monospaced))
-                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }
@@ -1414,15 +1466,18 @@ public struct SettingsView: View {
                             ("cut_off", i18n.string("settings.timingCutOff")),
                         ], id: \.0) { tag, label in
                             let active = vm.falLipSyncTiming == tag
-                            Button(label) {
+                            Button {
                                 vm.falLipSyncTiming = tag
                                 vm.persistFalMediaPreferences()
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 30)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 12, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                             .buttonStyle(.osPlain)
                         }
                     }

@@ -663,6 +663,7 @@ pub enum TimelinePillKind {
     Speed,
     Audio,
     Layout,
+    ShaderEffect,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1442,6 +1443,24 @@ pub enum InspectorControlAction {
         preset: CamLayoutPreset,
     },
     RemoveLayoutChange(String),
+    SetShaderEffectParamNumber {
+        range_id: String,
+        name: String,
+        value: f64,
+    },
+    ToggleShaderEffectParamBool {
+        range_id: String,
+        name: String,
+    },
+    SetShaderEffectParamColor {
+        range_id: String,
+        name: String,
+        hex: String,
+    },
+    SetShaderEffectTarget {
+        range_id: String,
+        target: openscreen_core::document::ShaderEffectTarget,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1813,6 +1832,9 @@ pub struct HudPilotState {
     /// When `true`, `recompute_layout` anchors the pill to its user-dragged / pivoted screen
     /// position rather than re-centering at the bottom of `bounds`.
     pub bar_pinned: bool,
+    /// Saved horizontal bar screen position before toggling H → V so V → H restores the exact
+    /// anchor even if the tall vertical bar had to be clamped upward inside the work area (`hud_05`).
+    pub pre_vertical_bar_pos: Option<(f32, f32)>,
     /// Live Windows OS accessibility preferences (`EnableTransparency` / `SPI_GETHIGHCONTRAST`).
     pub accessibility: AccessibilityPrefs,
 }
@@ -1898,6 +1920,7 @@ impl HudPilotState {
             available_update_version: None,
             update_btn: zero,
             bar_pinned: false,
+            pre_vertical_bar_pos: None,
             accessibility: AccessibilityPrefs::default(),
         };
         hud.recompute_layout();
@@ -2023,6 +2046,7 @@ impl HudPilotState {
         let dx = clamped_x - self.bar_rect.x;
         let dy = clamped_y - self.bar_rect.y;
         self.bar_pinned = true;
+        self.pre_vertical_bar_pos = None;
         self.translate_contents_by(dx, dy);
         self.reanchor_canvas_in_work_area(work);
     }
@@ -2030,18 +2054,44 @@ impl HudPilotState {
     /// Pivot Horizontal ↔ Vertical IN PLACE around the orientation toggle button, clamping the
     /// resulting pill cleanly inside `work` (no teleport, no off-screen clipping at 720p!).
     pub fn toggle_orientation_in_place(&mut self, work: RectF, margin: f32) {
-        let pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-        let pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
-        self.bounds.width = HUD_CANVAS_W.min(work.width.max(320.0));
-        self.bounds.height = HUD_CANVAS_H.min(work.height.max(240.0));
-        self.vertical_layout = !self.vertical_layout;
-        self.bar_pinned = false;
-        self.recompute_layout();
-        let new_pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
-        let new_pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
-        let target_x = self.bar_rect.x + (pivot_x - new_pivot_x);
-        let target_y = self.bar_rect.y + (pivot_y - new_pivot_y);
-        self.move_bar_to_screen(target_x, target_y, work, margin);
+        if !self.vertical_layout {
+            // Leaving horizontal mode: remember where the horizontal bar sat so toggling back
+            // restores it instead of jumping upward from a clamped vertical pivot (`hud_05`).
+            let saved_h = (self.bar_rect.x, self.bar_rect.y);
+            let pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
+            let pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            self.bounds.width = HUD_CANVAS_W.min(work.width.max(320.0));
+            self.bounds.height = HUD_CANVAS_H.min(work.height.max(240.0));
+            self.vertical_layout = true;
+            self.bar_pinned = false;
+            self.recompute_layout();
+            let new_pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
+            let new_pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            let target_x = self.bar_rect.x + (pivot_x - new_pivot_x);
+            let target_y = self.bar_rect.y + (pivot_y - new_pivot_y);
+            self.move_bar_to_screen(target_x, target_y, work, margin);
+            self.pre_vertical_bar_pos = Some(saved_h);
+        } else {
+            let restore = self.pre_vertical_bar_pos.take();
+            let pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
+            let pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+            self.bounds.width = HUD_CANVAS_W.min(work.width.max(320.0));
+            self.bounds.height = HUD_CANVAS_H.min(work.height.max(240.0));
+            self.vertical_layout = false;
+            self.bar_pinned = false;
+            self.recompute_layout();
+            let (target_x, target_y) = if let Some((hx, hy)) = restore {
+                (hx, hy)
+            } else {
+                let new_pivot_x = self.layout_toggle_btn.x + self.layout_toggle_btn.width * 0.5;
+                let new_pivot_y = self.layout_toggle_btn.y + self.layout_toggle_btn.height * 0.5;
+                (
+                    self.bar_rect.x + (pivot_x - new_pivot_x),
+                    self.bar_rect.y + (pivot_y - new_pivot_y),
+                )
+            };
+            self.move_bar_to_screen(target_x, target_y, work, margin);
+        }
     }
 
     /// Clamp the visible HUD pill (`bar_rect`) strictly inside `work` with `margin` DIPs,
@@ -3444,62 +3494,16 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
     )
 }
 
-fn hex_to_hsl(hex: &str) -> (f32, f32, f32) {
-    let (r8, g8, b8) = parse_hex_rgb(hex).unwrap_or((16, 185, 129));
-    let r = r8 as f32 / 255.0;
-    let g = g8 as f32 / 255.0;
-    let b = b8 as f32 / 255.0;
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) * 0.5;
-    let d = max - min;
-    if d <= 1e-6 {
-        return (0.0, 0.0, l * 100.0);
-    }
-    let s = d / (1.0 - (2.0 * l - 1.0).abs());
-    let h = if (max - r).abs() <= 1e-6 {
-        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) * 60.0
-    } else if (max - g).abs() <= 1e-6 {
-        ((b - r) / d + 2.0) * 60.0
-    } else {
-        ((r - g) / d + 4.0) * 60.0
-    };
-    (h.rem_euclid(360.0), (s * 100.0).clamp(0.0, 100.0), (l * 100.0).clamp(0.0, 100.0))
-}
-
-fn hsl_to_hex(h: f32, s: f32, l: f32) -> String {
-    let h = h.rem_euclid(360.0);
-    let sat = (s / 100.0).clamp(0.0, 1.0);
-    let lig = (l / 100.0).clamp(0.0, 1.0);
-    let a = sat * lig.min(1.0 - lig);
-    let ch = |k: f32| -> u8 {
-        let p = (k + h / 30.0).rem_euclid(12.0);
-        let v = lig - a * (p - 3.0).min(9.0 - p).clamp(-1.0, 1.0);
-        (v * 255.0).round().clamp(0.0, 255.0) as u8
-    };
-    rgb_to_hex(ch(0.0), ch(8.0), ch(4.0))
-}
-
 /// Exact port of Legacy `src/lib/gradientBuilder.ts:10-22` (`oneColorGradient`):
-/// holds lightness within `[35, 85]`, steps `±12` lightness and `+18°` hue at `135deg`.
+/// delegates to shared SSOT `openscreen_core::style_math::one_color_gradient`.
 pub fn one_color_gradient(hex: &str) -> String {
     const ANGLE_DEG: i32 = 135;
     const L_MIN: f32 = 35.0;
     const L_MAX: f32 = 85.0;
     const HUE_TURN: f32 = 18.0;
     const LIGHTNESS_STEP: f32 = 12.0;
-    let (h, s, l) = hex_to_hsl(hex);
-    let from = l.clamp(L_MIN, L_MAX);
-    let to = if from - LIGHTNESS_STEP >= L_MIN {
-        from - LIGHTNESS_STEP
-    } else {
-        from + LIGHTNESS_STEP
-    };
-    format!(
-        "linear-gradient({ANGLE_DEG}deg, {}, {})",
-        hsl_to_hex(h, s, from),
-        hsl_to_hex((h + HUE_TURN).rem_euclid(360.0), s, to)
-    )
+    let _ = (ANGLE_DEG, L_MIN, L_MAX, HUE_TURN, LIGHTNESS_STEP);
+    openscreen_core::style_math::one_color_gradient(hex)
 }
 
 pub fn two_stop_gradient(angle_deg: f32, stop1: &str, stop2: &str) -> String {
@@ -3509,44 +3513,17 @@ pub fn two_stop_gradient(angle_deg: f32, stop1: &str, stop2: &str) -> String {
     format!("linear-gradient({deg}deg, {c1}, {c2})")
 }
 
-/// Parses CSS `linear-gradient(...)` angle (default `135.0`) and first/last `#rrggbb` stops.
+/// Parses CSS `linear-gradient(...)` angle (default `135.0`) and first/last `#rrggbb` stops
+/// via shared SSOT `openscreen_core::style_math::parse_css_gradient_stops_and_angle`.
 pub fn parse_css_gradient_stops_and_angle(css: &str) -> Option<(f32, u32, u32)> {
-    let trimmed = css.trim();
-    let inner = trimmed
-        .strip_prefix("linear-gradient(")
-        .and_then(|s| s.strip_suffix(')'))?;
-    let mut angle = 135.0_f32;
-    let mut stops = Vec::new();
-    for (idx, part) in inner.split(',').enumerate() {
-        let p = part.trim();
-        if idx == 0 && !p.starts_with('#') {
-            let lower = p.to_ascii_lowercase();
-            if let Some(d) = lower.strip_suffix("deg").and_then(|s| s.trim().parse::<f32>().ok()) {
-                if d.is_finite() {
-                    angle = d.rem_euclid(360.0);
-                    continue;
-                }
-            }
-        }
-        if let Some(tok) = p.split_whitespace().next() {
-            if tok.starts_with('#') {
-                if let Some(u) = parse_hex_u32(tok) {
-                    stops.push(u);
-                }
-            }
-        }
-    }
-    if stops.len() >= 2 {
-        Some((angle, stops[0], *stops.last().unwrap_or(&stops[0])))
-    } else {
-        None
-    }
+    openscreen_core::style_math::parse_css_gradient_stops_and_angle(css)
+        .map(|s| (s.angle_deg, s.start_rgb, s.end_rgb))
 }
 
-/// Exact port of Legacy `gradientSeedColor` (`gradientBuilder.ts:25-28`).
+/// Exact port of Legacy `gradientSeedColor` (`gradientBuilder.ts:25-28`):
+/// delegates to shared SSOT `openscreen_core::style_math::gradient_seed_color`.
 pub fn gradient_seed_color(wallpaper: &str) -> Option<String> {
-    let (_, first, _) = parse_css_gradient_stops_and_angle(wallpaper)?;
-    Some(format!("#{first:06x}"))
+    openscreen_core::style_math::gradient_seed_color(wallpaper)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4190,6 +4167,7 @@ pub struct EditorPilotState {
     pub cursor_click_volume_db: f32,
     pub cursor_as_arrow: Vec<String>,
     pub recorded_cursor_types: Vec<String>,
+    pub has_recorded_cursor_data: bool,
     pub auto_enhance_popover_open: bool,
     pub add_audio_popover_open: bool,
     pub layout_change_popover_open: bool,
@@ -4281,6 +4259,76 @@ pub enum CopiedRegion {
     AudioTrack(openscreen_core::document::AxcutAudioTrack),
 }
 
+/// Collect distinct non-arrow cursor types from cursor sidecars, falling back to
+/// `legacyEditor.cursorTypes` when a project/fixture explicitly declares them.
+pub fn doc_recorded_cursor_types(doc: &AxcutDocument) -> Vec<String> {
+    let from_sidecar = openscreen_app::scene_assets::collect_recorded_cursor_types(doc);
+    if !from_sidecar.is_empty() {
+        return from_sidecar;
+    }
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("cursorTypes"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            let mut out = Vec::new();
+            for item in arr {
+                if let Some(s) = item.as_str().map(|s| s.trim().to_ascii_lowercase()) {
+                    if !s.is_empty() && s != "arrow" && s != "default" && !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+            out
+        })
+        .unwrap_or_default()
+}
+
+/// Whether `doc` has recorded cursor telemetry so the Cursor inspector rail tab should be shown
+/// (`cur_06`). Explicit `legacyEditor.hasCursor` overrides sidecar probing.
+pub fn doc_has_recorded_cursor_data(doc: &AxcutDocument, recorded_types: &[String]) -> bool {
+    if let Some(explicit) = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("hasCursor"))
+        .and_then(|v| v.as_bool())
+    {
+        return explicit;
+    }
+    if !recorded_types.is_empty() {
+        return true;
+    }
+    for asset in &doc.assets {
+        let p = std::path::Path::new(&asset.original_path);
+        let mut candidates = vec![
+            std::path::PathBuf::from(format!("{}.cursor.json", asset.original_path)),
+            p.with_extension("cursor.json"),
+        ];
+        if let (Some(parent), Some(stem)) = (p.parent(), p.file_stem()) {
+            candidates.push(parent.join(format!("{}.cursor.json", stem.to_string_lossy())));
+        }
+        for cand in candidates {
+            if let Ok(raw) = std::fs::read_to_string(&cand) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let has_samples = val
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty())
+                        || val
+                            .get("samples")
+                            .and_then(|s| s.as_array())
+                            .is_some_and(|a| !a.is_empty());
+                    if has_samples {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 impl EditorPilotState {
     pub fn new(doc: AxcutDocument, theme: ThemeMode, locale: impl Into<String>) -> Self {
         let locale_str = locale.into();
@@ -4357,17 +4405,7 @@ impl EditorPilotState {
         let shadow_level = legacy
             .and_then(|m| m.get("shadowIntensity"))
             .and_then(|v| v.as_f64())
-            .map(|s| {
-                if s <= 0.05 {
-                    ShadowLevelKind::None
-                } else if s < 0.5 {
-                    ShadowLevelKind::Light
-                } else if s < 0.8 {
-                    ShadowLevelKind::Medium
-                } else {
-                    ShadowLevelKind::Strong
-                }
-            })
+            .map(ShadowLevelKind::from_intensity)
             .unwrap_or(ShadowLevelKind::Medium);
         let frame_style = match legacy.and_then(|m| m.get("frame")).and_then(|v| v.as_str()) {
             Some("window") | Some("browser") | Some("window-light") | Some("window-dark") => {
@@ -4443,7 +4481,8 @@ impl EditorPilotState {
                     .collect()
             })
             .unwrap_or_default();
-        let recorded_cursor_types = openscreen_app::scene_assets::collect_recorded_cursor_types(&doc);
+        let recorded_cursor_types = doc_recorded_cursor_types(&doc);
+        let has_recorded_cursor_data = doc_has_recorded_cursor_data(&doc, &recorded_cursor_types);
         let cursor_motion_blur_pct = legacy
             .and_then(|m| m.get("cursorMotionBlur"))
             .and_then(|v| v.as_f64())
@@ -4505,17 +4544,7 @@ impl EditorPilotState {
         let cam_shadow_level = legacy
             .and_then(|m| m.get("webcamShadowIntensity"))
             .and_then(|v| v.as_f64())
-            .map(|s| {
-                if s <= 0.05 {
-                    ShadowLevelKind::None
-                } else if s < 0.35 {
-                    ShadowLevelKind::Light
-                } else if s < 0.65 {
-                    ShadowLevelKind::Medium
-                } else {
-                    ShadowLevelKind::Strong
-                }
-            })
+            .map(ShadowLevelKind::from_intensity)
             .unwrap_or(ShadowLevelKind::Medium);
         let cam_bg_mode = legacy
             .and_then(|m| m.get("webcamBackgroundMode"))
@@ -4844,6 +4873,7 @@ impl EditorPilotState {
             cursor_click_volume_db,
             cursor_as_arrow,
             recorded_cursor_types,
+            has_recorded_cursor_data,
             auto_enhance_popover_open: false,
             add_audio_popover_open: false,
             layout_change_popover_open: false,
@@ -6847,16 +6877,8 @@ impl EditorPilotState {
         self.stt_language = loaded.tts_audio_config.stt_language.clone();
         self.media_transcript_lang = self.stt_language.clone();
         self.auto_transcribe_import = loaded.tts_audio_config.auto_transcribe_import;
-        // `voice_enhance_enabled` is per-project when stored in `legacyEditor.voiceEnhance`, falling back to global preference.
-        if self
-            .doc
-            .legacy_editor
-            .as_ref()
-            .and_then(|v| v.get("voiceEnhance"))
-            .is_none()
-        {
-            self.voice_enhance_enabled = loaded.tts_audio_config.voice_enhance_enabled;
-        }
+        // `voice_enhance_enabled` is strictly per-project (`legacyEditor.voiceEnhance`, default false);
+        // never let global `tts-config.json` bleed into an open project's Voice Enhance state.
         // `mute_recording` is strictly per-project (`legacyEditor.recordingMuted`, default false);
         // never let global `tts-config.json` overwrite an open project's mute state.
         let saved_tts_enabled =
@@ -7246,12 +7268,7 @@ impl EditorPilotState {
             FrameThemeKind::Dark => "dark",
             FrameThemeKind::Light => "light",
         };
-        let shadow_val = match self.shadow_level {
-            ShadowLevelKind::None => 0.0_f64,
-            ShadowLevelKind::Light => 0.35,
-            ShadowLevelKind::Medium => 0.65,
-            ShadowLevelKind::Strong => 0.95,
-        };
+        let shadow_val = self.shadow_level.intensity();
         set_legacy_editor_field(&mut self.doc, "frame", serde_json::json!(frame_str));
         set_legacy_editor_field(&mut self.doc, "frameTheme", serde_json::json!(frame_theme_str));
         set_legacy_editor_field(&mut self.doc, "shadowIntensity", serde_json::json!(shadow_val));
@@ -7344,6 +7361,9 @@ impl EditorPilotState {
     }
 
     pub fn auto_dims_label(&self) -> String {
+        if let Some((w, h)) = openscreen_core::style_math::auto_format_dims(&self.doc) {
+            return format!("{w}×{h}");
+        }
         let (rw, rh) = self.reference_video_dims();
         let ratio = self.resolved_auto_aspect_ratio();
         let to_even = |val: f32| -> u32 { (((val / 2.0).round() * 2.0) as i32).max(2) as u32 };
@@ -7357,32 +7377,37 @@ impl EditorPilotState {
     }
 
     pub fn format_fill_available(&self) -> bool {
-        if self.aspect_ratio.eq_ignore_ascii_case("auto")
-            || self.aspect_ratio.eq_ignore_ascii_case("native")
-        {
-            return false;
-        }
-        // Device frames & block camera layouts (`dual-frame` / `vertical-stack`) constrain the
-        // screen box to their frame/slot geometry — Format Fill ("Follow cursor") only applies
-        // when no device frame is active and the layout is not a block layout.
-        if self.frame_style != FrameStyleKind::None
-            || matches!(
-                self.cam_layout_preset,
-                CamLayoutPreset::DualFrame | CamLayoutPreset::VerticalStack
-            )
-        {
-            return false;
-        }
-        let target_ar = match openscreen_core::scene::parse_aspect_ratio_token(&self.aspect_ratio) {
-            Some(ar) => ar,
-            None => return false,
+        let mut doc = self.doc.clone();
+        set_legacy_editor_field(&mut doc, "aspectRatio", serde_json::json!(self.aspect_ratio));
+        let frame_str = match self.frame_style {
+            FrameStyleKind::None => "none",
+            FrameStyleKind::Window => "window",
+            FrameStyleKind::Browser => "monitor",
+            FrameStyleKind::Laptop => "laptop",
+            FrameStyleKind::Phone => "phone",
         };
-        let (rw, rh) = self.reference_video_dims();
-        let src_ar = (rw as f32) / (rh.max(1) as f32);
-        ((src_ar / target_ar) - 1.0).abs() >= 0.01
+        set_legacy_editor_field(&mut doc, "frame", serde_json::json!(frame_str));
+        set_legacy_editor_field(
+            &mut doc,
+            "webcamLayoutPreset",
+            serde_json::json!(self.cam_layout_preset.as_str()),
+        );
+        set_legacy_editor_field(
+            &mut doc,
+            "showWebcam",
+            serde_json::json!(self.cam_layout_preset != CamLayoutPreset::NoWebcam),
+        );
+        openscreen_core::style_math::format_fill_availability(&doc).is_available()
     }
 
     pub fn original_format_info(&self) -> Option<(String, String)> {
+        if let Some(first) = openscreen_core::style_math::collect_native_formats(&self.doc)
+            .into_iter()
+            .next()
+        {
+            let label = format!("{} · {}×{}", first.token, first.width, first.height);
+            return Some((first.token, label));
+        }
         let (rw, rh) = self.reference_video_dims();
         if rw == 0 || rh == 0 {
             return None;
@@ -7860,17 +7885,7 @@ impl EditorPilotState {
         self.shadow_level = legacy
             .and_then(|m| m.get("shadowIntensity"))
             .and_then(|v| v.as_f64())
-            .map(|s| {
-                if s <= 0.05 {
-                    ShadowLevelKind::None
-                } else if s < 0.5 {
-                    ShadowLevelKind::Light
-                } else if s < 0.8 {
-                    ShadowLevelKind::Medium
-                } else {
-                    ShadowLevelKind::Strong
-                }
-            })
+            .map(ShadowLevelKind::from_intensity)
             .unwrap_or(ShadowLevelKind::Medium);
         self.frame_style = match legacy.and_then(|m| m.get("frame")).and_then(|v| v.as_str()) {
             Some("window") | Some("browser") | Some("window-light") | Some("window-dark") => {
@@ -7911,6 +7926,12 @@ impl EditorPilotState {
             .and_then(|m| m.get("voiceEnhance"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        self.recorded_cursor_types = doc_recorded_cursor_types(&self.doc);
+        self.has_recorded_cursor_data =
+            doc_has_recorded_cursor_data(&self.doc, &self.recorded_cursor_types);
+        if !self.has_recorded_cursor_data && self.facet == InspectorFacet::Cursor {
+            self.facet = InspectorFacet::Effects;
+        }
         self.output_gain_pct = legacy
             .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
             .and_then(|v| v.as_f64())
@@ -8024,17 +8045,7 @@ impl EditorPilotState {
         self.cam_shadow_level = legacy
             .and_then(|m| m.get("webcamShadowIntensity"))
             .and_then(|v| v.as_f64())
-            .map(|s| {
-                if s <= 0.05 {
-                    ShadowLevelKind::None
-                } else if s < 0.35 {
-                    ShadowLevelKind::Light
-                } else if s < 0.65 {
-                    ShadowLevelKind::Medium
-                } else {
-                    ShadowLevelKind::Strong
-                }
-            })
+            .map(ShadowLevelKind::from_intensity)
             .unwrap_or(ShadowLevelKind::Medium);
         self.cam_bg_mode = legacy
             .and_then(|m| m.get("webcamBackgroundMode"))
@@ -8170,12 +8181,7 @@ impl EditorPilotState {
     /// Persist all native camera layout, framing, anchor, shape, and ONNX background fields back to
     /// `doc.legacy_editor` and flag `dirty` + `scene_dirty` for immediate GPU compositor sync.
     pub fn sync_camera_to_doc(&mut self) {
-        let shadow_val = match self.cam_shadow_level {
-            ShadowLevelKind::None => 0.0,
-            ShadowLevelKind::Light => 0.25,
-            ShadowLevelKind::Medium => 0.5,
-            ShadowLevelKind::Strong => 0.85,
-        };
+        let shadow_val = self.cam_shadow_level.intensity();
         let shape_str = match self.cam_mask_shape {
             CamMaskShape::Square => "square",
             CamMaskShape::Rectangle => "rectangle",
@@ -8456,6 +8462,10 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::SetAnnotationBlurType(_)
         | InspectorControlAction::SetAnnotationBlurShape(_)
         | InspectorControlAction::SetAnnotationImagePath(_) => Some("Update annotation"),
+        InspectorControlAction::SetShaderEffectParamNumber { .. }
+        | InspectorControlAction::ToggleShaderEffectParamBool { .. }
+        | InspectorControlAction::SetShaderEffectParamColor { .. }
+        | InspectorControlAction::SetShaderEffectTarget { .. } => Some("Update shader effect"),
         _ => None,
     }
 }
@@ -8621,12 +8631,7 @@ impl EditorPilotState {
             }
             InspectorControlAction::SetShadowLevel(s) => {
                 self.shadow_level = s;
-                let intensity = match s {
-                    ShadowLevelKind::None => 0.0,
-                    ShadowLevelKind::Light => 0.35,
-                    ShadowLevelKind::Medium => 0.65,
-                    ShadowLevelKind::Strong => 0.95,
-                };
+                let intensity = s.intensity();
                 set_legacy_editor_field(
                     &mut self.doc,
                     "shadowIntensity",
@@ -9630,16 +9635,14 @@ impl EditorPilotState {
             }
             InspectorControlAction::SetZoom3dCamera(mode) => {
                 if let Some(sel) = self.selected_id.clone() {
+                    let preset = match mode {
+                        "orbit" => Some(Rotation3DPreset::Orbit),
+                        "left" => Some(Rotation3DPreset::Left),
+                        "right" => Some(Rotation3DPreset::Right),
+                        _ => None,
+                    };
                     if pill_ops::edit_zoom(&mut self.doc, &sel, |z| {
-                        z.rotation_preset = match mode {
-                            "orbit" => {
-                                z.focus_mode = Some(ZoomFocusMode::Auto);
-                                Some(Rotation3DPreset::Orbit)
-                            }
-                            "left" => Some(Rotation3DPreset::Left),
-                            "right" => Some(Rotation3DPreset::Right),
-                            _ => None,
-                        };
+                        openscreen_core::style_math::apply_zoom_rotation_preset(z, preset);
                     }) {
                         self.dirty = true;
                         self.scene_dirty = true;
@@ -9868,6 +9871,20 @@ impl EditorPilotState {
                             let max_t = raw_timeline_duration_sec(&self.doc).max(0.0);
                             self.timeline_sec = self.timeline_sec.clamp(0.0, max_t);
                             self.sync_legacy_speed_regions();
+                        }
+                    } else if self
+                        .doc
+                        .shader_effect_ranges
+                        .as_ref()
+                        .is_some_and(|rs| rs.iter().any(|r| r.id == sel))
+                    {
+                        if self
+                            .apply_command(DocumentCommand::RemoveShaderEffectRange {
+                                range_id: sel,
+                            })
+                            .is_ok()
+                        {
+                            self.selected_id = None;
                         }
                     } else {
                         let prev = self.doc.clone();
@@ -10136,12 +10153,7 @@ impl EditorPilotState {
                     FrameStyleKind::Laptop => "laptop",
                     FrameStyleKind::Phone => "phone",
                 };
-                let shadow_val = match preset.shadow {
-                    ShadowLevelKind::None => 0.0_f64,
-                    ShadowLevelKind::Light => 0.35,
-                    ShadowLevelKind::Medium => 0.6,
-                    ShadowLevelKind::Strong => 0.9,
-                };
+                let shadow_val = preset.shadow.intensity();
                 remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
                 set_legacy_editor_field(&mut self.doc, "wallpaper", serde_json::json!(preset.wallpaper));
                 set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(preset.padding_pct as f64));
@@ -10901,6 +10913,85 @@ impl EditorPilotState {
                     self.selected_id = None;
                     self.dirty = true;
                     self.scene_dirty = true;
+                }
+            }
+            InspectorControlAction::SetShaderEffectParamNumber {
+                range_id,
+                name,
+                value,
+            } => {
+                if let Some(ranges) = self.doc.shader_effect_ranges.as_mut() {
+                    if let Some(range) = ranges.iter_mut().find(|r| r.id == range_id) {
+                        range.values.insert(
+                            name,
+                            openscreen_core::document::ShaderEffectValue::Number(value),
+                        );
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ToggleShaderEffectParamBool { range_id, name } => {
+                let default_val = self
+                    .doc
+                    .shader_effect_ranges
+                    .as_ref()
+                    .and_then(|rs| rs.iter().find(|r| r.id == range_id))
+                    .and_then(|r| {
+                        self.doc
+                            .shader_effects
+                            .as_ref()
+                            .and_then(|fx| fx.iter().find(|d| d.id == r.effect_id))
+                    })
+                    .and_then(|def| {
+                        def.params.iter().find_map(|p| match p {
+                            openscreen_core::document::ShaderEffectParam::Toggle {
+                                name: pn,
+                                default,
+                                ..
+                            } if pn == &name => Some(*default),
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or(false);
+                if let Some(ranges) = self.doc.shader_effect_ranges.as_mut() {
+                    if let Some(range) = ranges.iter_mut().find(|r| r.id == range_id) {
+                        let cur = match range.values.get(&name) {
+                            Some(openscreen_core::document::ShaderEffectValue::Toggle(b)) => *b,
+                            _ => default_val,
+                        };
+                        range.values.insert(
+                            name,
+                            openscreen_core::document::ShaderEffectValue::Toggle(!cur),
+                        );
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetShaderEffectParamColor {
+                range_id,
+                name,
+                hex,
+            } => {
+                if let Some(ranges) = self.doc.shader_effect_ranges.as_mut() {
+                    if let Some(range) = ranges.iter_mut().find(|r| r.id == range_id) {
+                        range.values.insert(
+                            name,
+                            openscreen_core::document::ShaderEffectValue::Color(hex),
+                        );
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetShaderEffectTarget { range_id, target } => {
+                if let Some(ranges) = self.doc.shader_effect_ranges.as_mut() {
+                    if let Some(range) = ranges.iter_mut().find(|r| r.id == range_id) {
+                        range.target = target;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
                 }
             }
             InspectorControlAction::UnsavedDiscard
@@ -12028,7 +12119,12 @@ pub fn create_demo_project_document() -> AxcutDocument {
         waveform_path: None,
         duration_sec: Some(12.4),
         size_bytes: Some(4_820_000),
-        video: None,
+        video: Some(openscreen_core::document::AxcutAssetVideo {
+            codec: "h264".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+        }),
         audio: None,
         transcription_failure: None,
         camera_track: None,
@@ -12979,8 +13075,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let inspector_facet_btns: Vec<(InspectorFacet, RectF)> = if show_right_inspector {
         ALL_INSPECTOR_FACETS
             .iter()
+            .copied()
+            .filter(|f| *f != InspectorFacet::Cursor || state.has_recorded_cursor_data)
             .enumerate()
-            .map(|(i, &facet)| {
+            .map(|(i, facet)| {
                 (
                     facet,
                     RectF {
@@ -12997,7 +13095,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     };
     let rail_edit_clip_btn = RectF {
         x: rail_btn_x,
-        y: rail.y + 6.0 + (ALL_INSPECTOR_FACETS.len() as f32) * rail_step,
+        y: rail.y + 6.0 + (inspector_facet_btns.len() as f32) * rail_step,
         width: rail_btn_w,
         height: rail_btn_h,
     };
@@ -13641,9 +13739,28 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     // Bottom-anchored lanes matching V4Timeline.tsx flex-direction: column-reverse.
     let dock_bottom = timeline_dock.y + timeline_dock.height;
     let nav_band_h = 36.0_f32; // 14px nav thumb + 8px bottom + 14px top gap
+    let tracks_y = scrub_track.y + scrub_track.height;
+    let editing = state.mode == EditorWorkspaceMode::Edit;
+    let track_viewport_h = (dock_bottom - tracks_y - if editing { 28.0 } else { 0.0 }).max(0.0);
+    let annotations = pill_ops::annotation_rows(&state.doc.annotations);
+    let extra_rows = annotations.iter().map(|(row, _)| *row).max().unwrap_or(0);
+    let has_shader_ranges = state
+        .doc
+        .shader_effect_ranges
+        .as_ref()
+        .is_some_and(|rs| !rs.is_empty());
+    let normal_audio_row_h = if audio_row_count == 1 { 32.0 } else { 24.0 };
+    let normal_audio_h = audio_row_count as f32 * (normal_audio_row_h + audio_row_gap) - audio_row_gap;
+    let normal_stack_h = 66.0
+        + 6.0
+        + normal_audio_h
+        + if show_layout_lane { 28.0 + 5.0 } else { 0.0 }
+        + (4 + extra_rows + usize::from(has_shader_ranges)) as f32 * (24.0 + 5.0);
+    let compact_lanes = timeline_dock.height < 320.0
+        || (editing && normal_stack_h > track_viewport_h - 4.0);
     let clip_h = if state.mode == EditorWorkspaceMode::Media {
         65.0_f32.min((timeline_dock.height - 96.0).max(40.0))
-    } else if timeline_dock.height < 320.0 {
+    } else if compact_lanes {
         48.0
     } else {
         66.0
@@ -13663,7 +13780,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             height: clip_h,
         }
     };
-    let compact_lanes = timeline_dock.height < 320.0;
     let effect_h = if compact_lanes { 20.0 } else { 24.0 };
     let lane_gap = if compact_lanes { 3.0 } else { 5.0 };
     let audio_row_h = match (compact_lanes, audio_row_count) {
@@ -13700,8 +13816,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let lane_zoom_rect = effect_lane();
     let lane_trim_rect = effect_lane();
     let lane_speed_rect = effect_lane();
-    let annotations = pill_ops::annotation_rows(&state.doc.annotations);
-    let extra_rows = annotations.iter().map(|(row, _)| *row).max().unwrap_or(0);
+    let lane_shader_rect = has_shader_ranges.then(&mut effect_lane);
     let annotation_step = effect_h + lane_gap;
     let mut lane_ann_rect = effect_lane();
     lane_ann_rect.y -= extra_rows as f32 * annotation_step;
@@ -13709,13 +13824,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
 
     // Scroll only the track stack. The ruler, toolbar and navigator stay pinned.
     // In a column-reverse timeline, zero is the bottom (footage) edge.
-    let tracks_y = scrub_track.y + scrub_track.height;
-    let editing = state.mode == EditorWorkspaceMode::Edit;
     let track_viewport = RectF {
         x: 0.0,
         y: tracks_y,
         width: w,
-        height: (dock_bottom - tracks_y - if editing { 28.0 } else { 0.0 }).max(0.0),
+        height: track_viewport_h,
     };
     let max_track_scroll = if editing { (tracks_y + 3.0 - lane_ann_rect.y).max(0.0) } else { 0.0 };
     let offset = state.timeline_scroll_y.clamp(0.0, max_track_scroll);
@@ -13952,6 +14065,36 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                     height: effect_h - 2.0,
                 },
             });
+        }
+        if let Some(shader_lane) = lane_shader_rect.map(shifted) {
+            if let Some(ranges) = &state.doc.shader_effect_ranges {
+                for range in ranges {
+                    let (px, pw) = span_x_for(range.start_ms / 1000.0, range.end_ms / 1000.0);
+                    if pw <= 0.0 {
+                        continue;
+                    }
+                    let label = state
+                        .doc
+                        .shader_effects
+                        .as_ref()
+                        .and_then(|defs| defs.iter().find(|d| d.id == range.effect_id))
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| range.effect_id.clone());
+                    pills.push(TimelinePillRect {
+                        id: range.id.clone(),
+                        kind: TimelinePillKind::ShaderEffect,
+                        label,
+                        selected: state.selected_id.as_deref() == Some(range.id.as_str()),
+                        is_synth_speech: false,
+                        rect: RectF {
+                            x: px,
+                            y: shader_lane.y + 1.0,
+                            width: pw,
+                            height: shader_lane.height - 2.0,
+                        },
+                    });
+                }
+            }
         }
         for group in pills::speed_pills(&state.doc.timeline.speed_ranges) {
             let (px, pw) = span_x_for(group.start, group.end);
@@ -19700,5 +19843,327 @@ mod zoom_3d_parity_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ssot_catalogs_shadow_levels_and_mixed_format_fill_match_shared_crates() {
+        use openscreen_app::catalogs;
+
+        assert_eq!(crate::bitmap_cache::WALLPAPER_ORDER, catalogs::WALLPAPER_ORDER);
+        assert_eq!(GRAD_PRESETS.len(), catalogs::GRADIENT_PRESETS.len());
+        for (a, b) in GRAD_PRESETS.iter().zip(catalogs::GRADIENT_PRESETS.iter()) {
+            assert_eq!(a.0, b.css);
+            assert_eq!(a.1, b.start_rgb);
+            assert_eq!(a.2, b.end_rgb);
+        }
+        assert_eq!(COLOR_PALETTE, catalogs::SOLID_COLOR_PRESETS);
+        assert_eq!(COLOR_FIELD_PRESETS, catalogs::COLOR_FIELD_PRESETS);
+        assert_eq!(ASPECT_PRESETS[0], "Auto");
+        assert_eq!(&ASPECT_PRESETS[1..], catalogs::FIXED_ASPECT_RATIO_PRESETS);
+
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        for (lvl, expected) in [
+            (ShadowLevelKind::None, 0.0),
+            (ShadowLevelKind::Light, 0.3),
+            (ShadowLevelKind::Medium, 0.6),
+            (ShadowLevelKind::Strong, 0.9),
+        ] {
+            st.apply_panel_action(InspectorControlAction::SetShadowLevel(lvl));
+            assert_eq!(
+                st.doc.legacy_editor.as_ref().unwrap()["shadowIntensity"].as_f64(),
+                Some(expected),
+                "screen shadow drift for {lvl:?}"
+            );
+            st.apply_panel_action(InspectorControlAction::SetCamShadow(lvl));
+            assert_eq!(
+                st.doc.legacy_editor.as_ref().unwrap()["webcamShadowIntensity"].as_f64(),
+                Some(expected),
+                "camera shadow drift for {lvl:?}"
+            );
+        }
+
+        // Single 16:9 clip in 1:1 allows Format Fill; adding a 9:16 clip makes it Mixed -> false.
+        let mut mixed_doc = create_demo_project_document();
+        let mut single_st = EditorPilotState::new(mixed_doc.clone(), ThemeMode::Dark, "en");
+        single_st.apply_panel_action(InspectorControlAction::SetAspectRatio("1:1".into()));
+        single_st.frame_style = FrameStyleKind::None;
+        single_st.cam_layout_preset = CamLayoutPreset::PictureInPicture;
+        assert!(single_st.format_fill_available(), "single 16:9 clip in 1:1 allows format fill");
+
+        let mut second_asset = mixed_doc.assets[0].clone();
+        second_asset.id = "asset_portrait".into();
+        second_asset.video.as_mut().expect("demo asset has video").width = 1080;
+        second_asset.video.as_mut().expect("demo asset has video").height = 1920;
+        mixed_doc.assets.push(second_asset);
+        let mut second_clip = mixed_doc.timeline.clips[0].clone();
+        second_clip.id = "clip_portrait".into();
+        second_clip.asset_id = "asset_portrait".into();
+        second_clip.timeline_start_sec = 10.0;
+        second_clip.timeline_end_sec = 15.0;
+        mixed_doc.timeline.clips.push(second_clip);
+        let mut mixed_st = EditorPilotState::new(mixed_doc, ThemeMode::Dark, "en");
+        mixed_st.apply_panel_action(InspectorControlAction::SetAspectRatio("1:1".into()));
+        mixed_st.frame_style = FrameStyleKind::None;
+        mixed_st.cam_layout_preset = CamLayoutPreset::PictureInPicture;
+        assert!(!mixed_st.format_fill_available(), "mixed clip shapes must disable format fill");
+    }
+
+    #[test]
+    fn cursor_rail_hidden_without_data_and_override_grid_shown_with_types() {
+        let mut no_cur_doc = create_demo_project_document();
+        set_legacy_editor_field(&mut no_cur_doc, "hasCursor", serde_json::json!(false));
+        let st = EditorPilotState::new(no_cur_doc, ThemeMode::Dark, "en");
+        assert!(!st.has_recorded_cursor_data);
+        let lay = compute_editor_layout(&st, 1440.0, 900.0);
+        assert!(
+            lay.inspector_facet_btns
+                .iter()
+                .all(|(f, _)| *f != InspectorFacet::Cursor),
+            "rail.Cursor must be hidden when no cursor data exists (cur_06)"
+        );
+
+        let mut cur_doc = create_demo_project_document();
+        set_legacy_editor_field(&mut cur_doc, "hasCursor", serde_json::json!(true));
+        set_legacy_editor_field(
+            &mut cur_doc,
+            "cursorTypes",
+            serde_json::json!(["arrow", "pointer", "text", "open-hand"]),
+        );
+        let mut cur_st = EditorPilotState::new(cur_doc, ThemeMode::Dark, "en");
+        assert!(cur_st.has_recorded_cursor_data);
+        cur_st.facet = InspectorFacet::Cursor;
+        cur_st.cursor_visible = true;
+        let cur_lay = compute_editor_layout(&cur_st, 1440.0, 900.0);
+        assert!(
+            cur_lay
+                .inspector_facet_btns
+                .iter()
+                .any(|(f, _)| *f == InspectorFacet::Cursor),
+            "rail.Cursor must be visible when cursor data exists"
+        );
+        assert!(cur_lay.inspector_controls.iter().any(|c| c.id == "cur.types.hdr"));
+        assert!(cur_lay.inspector_controls.iter().any(|c| c.id == "cur.type.pointer"));
+        assert!(cur_lay.inspector_controls.iter().any(|c| c.id == "cur.type.text"));
+    }
+
+    #[test]
+    fn timeline_exposes_unclipped_annotations_and_shader_effect_pill_and_inspector() {
+        use openscreen_core::document::{
+            AxcutAnnotationRegion, AxcutShaderEffect, AxcutShaderEffectRange, AnnotationType,
+            ShaderEffectParam, ShaderEffectTarget, ShaderEffectValue,
+        };
+        let mut doc = create_demo_project_document();
+        doc.annotations = vec![
+            AxcutAnnotationRegion {
+                id: "ann_text".into(),
+                start_ms: 500.0,
+                end_ms: 4500.0,
+                clip_id: None,
+                source_start_sec: None,
+                source_end_sec: None,
+                kind: AnnotationType::Text,
+                content: "Hello".into(),
+                position: openscreen_core::document::Point2D { x: 10.0, y: 10.0 },
+                size: openscreen_core::document::Size2D { width: 20.0, height: 10.0 },
+                style: serde_json::from_value(serde_json::json!({})).unwrap(),
+                z_index: 1,
+                text_content: Some("Hello".into()),
+                image_content: None,
+                space: None,
+                annotation_source: None,
+                figure_data: None,
+                blur_data: None,
+            },
+            AxcutAnnotationRegion {
+                id: "ann_arrow".into(),
+                start_ms: 1000.0,
+                end_ms: 5000.0,
+                clip_id: None,
+                source_start_sec: None,
+                source_end_sec: None,
+                kind: AnnotationType::Figure,
+                content: "Arrow".into(),
+                position: openscreen_core::document::Point2D { x: 30.0, y: 30.0 },
+                size: openscreen_core::document::Size2D { width: 20.0, height: 10.0 },
+                style: serde_json::from_value(serde_json::json!({})).unwrap(),
+                z_index: 2,
+                text_content: None,
+                image_content: None,
+                space: None,
+                annotation_source: None,
+                figure_data: None,
+                blur_data: None,
+            },
+            AxcutAnnotationRegion {
+                id: "ann_image".into(),
+                start_ms: 1500.0,
+                end_ms: 5500.0,
+                clip_id: None,
+                source_start_sec: None,
+                source_end_sec: None,
+                kind: AnnotationType::Image,
+                content: "Image".into(),
+                position: openscreen_core::document::Point2D { x: 50.0, y: 50.0 },
+                size: openscreen_core::document::Size2D { width: 15.0, height: 15.0 },
+                style: serde_json::from_value(serde_json::json!({})).unwrap(),
+                z_index: 3,
+                text_content: None,
+                image_content: None,
+                space: None,
+                annotation_source: None,
+                figure_data: None,
+                blur_data: None,
+            },
+        ];
+        doc.shader_effects = Some(vec![AxcutShaderEffect {
+            id: "fx_glow".into(),
+            name: "Neon Glow".into(),
+            description: "Soft glow".into(),
+            contract: 1,
+            code: "fn main() {}".into(),
+            params: vec![
+                ShaderEffectParam::Number {
+                    name: "intensity".into(),
+                    label: "Intensity".into(),
+                    default: 0.5,
+                    min: 0.0,
+                    max: 1.0,
+                },
+                ShaderEffectParam::Toggle {
+                    name: "invert".into(),
+                    label: "Invert".into(),
+                    default: false,
+                },
+            ],
+            image: None,
+            origin: openscreen_core::document::RegionOrigin::Agent,
+            cost: None,
+        }]);
+        doc.shader_effect_ranges = Some(vec![AxcutShaderEffectRange {
+            id: "fxr_1".into(),
+            start_ms: 2000.0,
+            end_ms: 6000.0,
+            clip_id: None,
+            source_start_sec: None,
+            source_end_sec: None,
+            effect_id: "fx_glow".into(),
+            values: Default::default(),
+            animate: None,
+            target: ShaderEffectTarget::Image,
+        }]);
+
+        let mut st = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        let lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let uia = build_uia_tree(&st, &lay);
+        fn collect_nodes<'a>(n: &'a UiAutomationNode, out: &mut Vec<&'a UiAutomationNode>) {
+            out.push(n);
+            for c in &n.children {
+                collect_nodes(c, out);
+            }
+        }
+        let mut nodes = Vec::new();
+        collect_nodes(&uia, &mut nodes);
+        for pill_id in [
+            "timeline.pill.ann_text",
+            "timeline.pill.ann_arrow",
+            "timeline.pill.ann_image",
+            "timeline.pill.fxr_1",
+        ] {
+            let node = nodes
+                .iter()
+                .find(|n| n.automation_id == pill_id)
+                .unwrap_or_else(|| panic!("missing UIA node {pill_id}"));
+            assert!(
+                node.bounds.height >= 16.0,
+                "{pill_id} clipped to height {}",
+                node.bounds.height
+            );
+        }
+
+        // Selecting fxr_1 renders dynamic params, target selector, and delete button.
+        st.selected_id = Some("fxr_1".into());
+        let sel_lay = compute_editor_layout(&st, 1440.0, 900.0);
+        assert!(sel_lay.inspector_controls.iter().any(|c| c.id == "sel.shader.name" && c.label == "Neon Glow"));
+        assert!(sel_lay.inspector_controls.iter().any(|c| c.id == "sel.shader.param.0"));
+        assert!(sel_lay.inspector_controls.iter().any(|c| c.id == "sel.shader.param.1"));
+        assert!(sel_lay.inspector_controls.iter().any(|c| c.id == "sel.shader.target.Both"));
+        assert!(sel_lay.inspector_controls.iter().any(|c| c.id == "sel.shader.delete"));
+
+        st.apply_panel_action(InspectorControlAction::SetShaderEffectParamNumber {
+            range_id: "fxr_1".into(),
+            name: "intensity".into(),
+            value: 0.8,
+        });
+        assert_eq!(
+            st.doc.shader_effect_ranges.as_ref().unwrap()[0].values.get("intensity"),
+            Some(&ShaderEffectValue::Number(0.8))
+        );
+        st.apply_panel_action(InspectorControlAction::SetShaderEffectTarget {
+            range_id: "fxr_1".into(),
+            target: ShaderEffectTarget::Both,
+        });
+        assert_eq!(
+            st.doc.shader_effect_ranges.as_ref().unwrap()[0].target,
+            ShaderEffectTarget::Both
+        );
+        st.apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
+        assert!(
+            st.doc
+                .shader_effect_ranges
+                .as_ref()
+                .is_none_or(|rs| rs.is_empty())
+        );
+    }
+
+    #[test]
+    fn hud_orientation_toggle_roundtrip_during_recording_restores_y() {
+        let work = RectF { x: 0.0, y: 0.0, width: 1280.0, height: 720.0 };
+        let mut hud = HudPilotState::bottom_centered_in_work_area(0.0, 0.0, 1280.0, 720.0, true);
+        hud.recording = true;
+        hud.recompute_layout();
+        let initial_y = hud.bar_rect.y;
+        hud.toggle_orientation_in_place(work, 8.0);
+        assert!(hud.vertical_layout);
+        hud.toggle_orientation_in_place(work, 8.0);
+        assert!(!hud.vertical_layout);
+        assert!(
+            (hud.bar_rect.y - initial_y).abs() < 1.0,
+            "HUD vertical jump after H->V->H during recording: initial_y={initial_y} after={}",
+            hud.bar_rect.y
+        );
+    }
+
+    #[test]
+    fn edit_clip_ratios_avatar_studio_zero_and_voice_enhance_default() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        assert!(!st.voice_enhance_enabled);
+
+        st.editing_clip_id = Some(st.doc.timeline.clips[0].id.clone());
+        st.dialog = ActiveDialog::EditClip;
+        let clip_lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let labels: Vec<&str> = clip_lay
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.clip.ratio.") && c.id != "dlg.clip.ratioHdr")
+            .map(|c| c.label.as_str())
+            .collect();
+        assert!(labels.contains(&"16:10"), "Edit Clip ratios missing 16:10: {labels:?}");
+        assert!(labels.contains(&"10:16"), "Edit Clip ratios missing 10:16: {labels:?}");
+        assert!(!labels.contains(&"21:9"), "Edit Clip ratios should not include 21:9: {labels:?}");
+
+        st.dialog = ActiveDialog::AvatarScriptStudio;
+        st.avatar_studio_cues.clear();
+        let av_lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let stats = av_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.avst.stats")
+            .expect("dlg.avst.stats");
+        assert!(
+            stats.label.contains("~0.0s"),
+            "Avatar Studio stats should format zero as ~0.0s, got {:?}",
+            stats.label
+        );
+        assert!(!stats.label.contains("-0.0s") && !stats.label.contains("~~"));
     }
 }

@@ -347,6 +347,10 @@ public struct ShortcutsModalView: View {
     }
 
     public static func defaultShortcutMap() -> ShortcutMapDTO {
+        if let rustDefaults = try? OpenScreenAppServices.defaultShortcuts(),
+           !rustDefaults.bindings.isEmpty {
+            return rustDefaults
+        }
         var map = ShortcutMapDTO()
         for action in configurableActions {
             setBinding(defaultBinding(for: action), for: action, in: &map)
@@ -381,6 +385,9 @@ public struct ShortcutsModalView: View {
     }
 
     public static func fixedConflictLabel(for binding: ShortcutBindingDTO) -> String? {
+        if let label = try? OpenScreenAppServices.fixedShortcutConflictLabel(for: binding) {
+            return label?.replacingOccurrences(of: "Ctrl + ", with: "Cmd + ")
+        }
         switch (binding.ctrl, binding.shift, binding.alt, binding.vk) {
         case (true, false, false, 0x5A): return "Undo (Cmd + Z)"
         case (true, false, false, 0x4D): return "Transcript microphone (Cmd + M)"
@@ -1508,8 +1515,8 @@ public struct EditClipModalView: View {
                 }
             }
             .padding(.horizontal, 22)
-            .padding(.top, 14)
-            .padding(.bottom, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 14)
             .frame(width: bounds.width, alignment: .top)
         }
         .background(p.surface)

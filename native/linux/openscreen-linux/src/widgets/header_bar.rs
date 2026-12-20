@@ -375,9 +375,10 @@ impl HeaderBarWidget {
             {
                 let anchor = wordmark_btn.downgrade();
                 let cat_ref = Rc::clone(&current_catalog);
+                let diag_cb = Rc::clone(&callbacks.on_save_diagnostics);
                 Rc::new(move || {
                     if let Some(widget) = anchor.upgrade() {
-                        present_about_dialog(&widget, &cat_ref.borrow());
+                        present_about_dialog(&widget, &cat_ref.borrow(), Some(Rc::clone(&diag_cb)));
                     }
                 })
             },
@@ -1314,10 +1315,14 @@ fn trigger_preset_rebuild(slot: &PresetRebuildSlot) {
     }
 }
 
-pub fn present_about_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCatalog) {
+pub fn present_about_dialog(
+    anchor: &impl IsA<gtk4::Widget>,
+    catalog: &LocaleCatalog,
+    on_save_diagnostics: Option<Rc<dyn Fn()>>,
+) {
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t_or("common.actions.about", "About OpenScreen"));
-    dialog.set_content_width(360);
+    dialog.set_content_width(380);
 
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     card.add_css_class("openscreen-modal-card");
@@ -1358,16 +1363,38 @@ pub fn present_about_dialog(anchor: &impl IsA<gtk4::Widget>, catalog: &LocaleCat
     lic.set_halign(gtk4::Align::Center);
     card.append(&lic);
 
+    let actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    actions_row.set_halign(gtk4::Align::Center);
+    actions_row.set_margin_top(4);
+
+    if let Some(diag_cb) = on_save_diagnostics {
+        let diag_btn = gtk4::Button::with_label(
+            &catalog.t_or("common.actions.saveDiagnostics", "Save Diagnostics"),
+        );
+        diag_btn.add_css_class("openscreen-seg-btn");
+        diag_btn.set_tooltip_text(Some(
+            &catalog.t_or("common.actions.saveDiagnostics", "Save Diagnostics"),
+        ));
+        {
+            let d_ref = dialog.clone();
+            diag_btn.connect_clicked(move |_| {
+                diag_cb();
+                d_ref.close();
+            });
+        }
+        actions_row.append(&diag_btn);
+    }
+
     let close_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.close", "Close"));
     close_btn.add_css_class("openscreen-seg-btn");
-    close_btn.set_halign(gtk4::Align::Center);
     {
         let d_ref = dialog.clone();
         close_btn.connect_clicked(move |_| {
             d_ref.close();
         });
     }
-    card.append(&close_btn);
+    actions_row.append(&close_btn);
+    card.append(&actions_row);
 
     let key_c = gtk4::EventControllerKey::new();
     {

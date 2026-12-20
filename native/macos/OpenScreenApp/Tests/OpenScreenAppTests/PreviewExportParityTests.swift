@@ -738,7 +738,7 @@ final class PreviewExportParityTests: XCTestCase {
         controller.composition.shadowIntensity = 0.55
         controller.composition.motionBlur = 0.35
         controller.composition.layoutPreset = webcamPath == nil ? .noWebcam : .pictureInPicture
-        controller.composition.webcamShape = .rounded
+        controller.composition.webcamShape = .rectangle
         controller.composition.webcamAnchor = "BottomRight"
         controller.composition.editableCursorEnabled = true
         controller.composition.cursor3D = true

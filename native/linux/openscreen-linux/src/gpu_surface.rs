@@ -396,8 +396,11 @@ fn sync_pip_hit_rect_norm(
     let webcam_size_preset = le
         .and_then(|v| v.get("webcamSizePreset"))
         .and_then(|v| v.as_f64())
-        .unwrap_or(24.0)
-        .clamp(10.0, 50.0);
+        .unwrap_or(openscreen_app::catalogs::DEFAULT_STYLE_RANGES.cam_size_pct_default as f64)
+        .clamp(
+            openscreen_app::catalogs::DEFAULT_STYLE_RANGES.cam_size_pct_min as f64,
+            openscreen_app::catalogs::DEFAULT_STYLE_RANGES.cam_size_pct_max as f64,
+        );
     let webcam_reactive_zoom = le
         .and_then(|v| v.get("webcamReactiveZoom"))
         .and_then(|v| v.as_bool())
@@ -413,7 +416,7 @@ fn sync_pip_hit_rect_norm(
         1.0
     };
     let base_h = (vh * (webcam_size_preset / 100.0) * 0.62 * reactive_mul).clamp(42.0, vh * 0.48);
-    let (pip_w, pip_h) = if webcam_shape == "original" {
+    let (pip_w, pip_h) = if matches!(webcam_shape, "rectangle" | "original") {
         ((base_h * (16.0 / 9.0)).min(vw * 0.48), base_h)
     } else {
         (base_h, base_h)
@@ -1902,30 +1905,18 @@ pub(crate) fn parse_linear_gradient_spec(
             return Some((angle, stops));
         }
     }
-    let trimmed = spec.trim();
-    let inner = trimmed
-        .strip_prefix("linear-gradient(")
-        .and_then(|s| s.strip_suffix(')'))?;
-    let mut angle = 135.0;
-    let mut stops = Vec::new();
-    for (idx, part) in inner.split(',').enumerate() {
-        let p = part.trim();
-        if idx == 0 && !p.starts_with('#') {
-            let lower = p.to_ascii_lowercase();
-            if let Some(deg_s) = lower.strip_suffix("deg") {
-                if let Ok(d) = deg_s.trim().parse::<f64>() {
-                    angle = d;
-                    continue;
-                }
-            }
-        }
-        if let Some(tok) = p.split_whitespace().next() {
-            if let Some(rgb) = parse_hex_rgb(tok) {
-                stops.push(rgb);
-            }
-        }
-    }
-    (stops.len() >= 2).then_some((angle, stops))
+    let parsed = openscreen_core::style_math::parse_css_gradient_stops_and_angle(spec)?;
+    let unpack = |rgb: u32| -> (f64, f64, f64) {
+        (
+            ((rgb >> 16) & 0xff) as f64 / 255.0,
+            ((rgb >> 8) & 0xff) as f64 / 255.0,
+            (rgb & 0xff) as f64 / 255.0,
+        )
+    };
+    Some((
+        parsed.angle_deg as f64,
+        vec![unpack(parsed.start_rgb), unpack(parsed.end_rgb)],
+    ))
 }
 
 pub(crate) fn paint_linear_gradient(

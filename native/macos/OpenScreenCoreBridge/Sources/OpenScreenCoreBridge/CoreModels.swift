@@ -74,9 +74,22 @@ public struct STTModelSpecDTO: Codable, Equatable, Identifiable, Sendable {
     public let approximateBytes: UInt64
 }
 
+public struct WhisperCatalogEntryDTO: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let filenamePrefix: String
+    public let targetFilename: String
+    public let sizeLabel: String
+    public let sharedIndex: Int?
+    public let downloadUrl: String
+    public let approximateBytes: UInt64
+    public let dtwCompatible: Bool
+}
+
 public struct STTModelManifestDTO: Codable, Equatable, Sendable {
     public let models: [STTModelSpecDTO]
     public let ctcAligners: [STTModelSpecDTO]
+    public let whisperCatalog: [WhisperCatalogEntryDTO]?
 }
 
 public struct ProjectSummaryDTO: Codable, Equatable, Identifiable, Sendable {
@@ -359,4 +372,66 @@ public struct SttTranscribeResponseDTO: Codable, Equatable, Sendable {
     public let assetPath: String
     public let detectedLanguage: String?
     public let segments: [SttPhraseSegmentDTO]
+}
+
+// MARK: - Canonical Style Math, Output Format & Coalesced Timeline Pills DTOs
+
+public struct GradientStopsDTO: Codable, Equatable, Sendable {
+    public let angleDeg: Float
+    public let startRgb: UInt32
+    public let endRgb: UInt32
+}
+
+public struct NativeFormatEntryDTO: Codable, Equatable, Sendable {
+    public let token: String
+    public let ratio: Double
+    public let width: UInt32
+    public let height: UInt32
+    public let clipCount: Int
+}
+
+public enum FormatFillAvailabilityDTO: String, Codable, Equatable, Sendable {
+    case none
+    case mixed
+    case layout
+    case frame
+    case available
+
+    public var isAvailable: Bool { self == .available }
+}
+
+public struct OutputFormatInfoDTO: Codable, Equatable, Sendable {
+    public let nativeFormats: [NativeFormatEntryDTO]
+    public let autoDims: [UInt32]?
+    public let formatFillAvailability: FormatFillAvailabilityDTO
+    public let isAutoAvailable: Bool
+}
+
+public struct RegionPillDTO: Codable, Equatable, Sendable {
+    public let start: Double
+    public let end: Double
+    public let ids: [String]
+    public let identity: String
+}
+
+public struct TrimPillDTO: Codable, Equatable, Sendable {
+    public let start: Double
+    public let end: Double
+    public let ids: [String]
+}
+
+public struct SpeedPillDTO: Codable, Equatable, Sendable {
+    public let start: Double
+    public let end: Double
+    public let ids: [String]
+    public let identity: String
+}
+
+public struct TimelinePillsDTO: Codable, Equatable, Sendable {
+    public let zooms: [RegionPillDTO]
+    public let annotations: [RegionPillDTO]
+    public let layouts: [RegionPillDTO]
+    public let trims: [TrimPillDTO]
+    public let speeds: [SpeedPillDTO]
+    public let coalesceEpsilonSec: Double
 }

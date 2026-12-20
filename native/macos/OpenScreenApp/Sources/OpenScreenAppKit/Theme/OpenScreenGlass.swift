@@ -255,19 +255,12 @@ public enum OpenScreenFloatingGlassHost {
 
     /// Detaches an embedded content view from an existing floating glass root view before rebuilding.
     public static func detachContentView(_ contentView: NSView, from rootView: NSView?) {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *), let glassView = rootView as? NSGlassEffectView {
-            if glassView.contentView === contentView {
-                glassView.contentView = nil
-            }
-        }
-        #endif
         contentView.removeFromSuperview()
     }
 
     /// Synchronizes an existing floating glass root view + embedded `NSHostingView` after
     /// `panel.setFrame(...)` changes dimensions (e.g. Camera Eye, Recording controls, Update
-    /// pill, or Device Settings popover layout) so `NSGlassEffectView` / `NSVisualEffectView`
+    /// pill, or Device Settings popover layout) so `ContinuousVisualEffectNSView`
     /// never clips its rounded corners or caches stale backing-surface geometry.
     public static func syncPanelRootView(
         _ rootView: NSView?,
@@ -284,24 +277,6 @@ public enum OpenScreenFloatingGlassHost {
             embeddedView.frame = bounds
         }
         configureEmbeddedHostingLayer(embeddedView, cornerRadius: cornerRadius)
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *), let glassView = rootView as? NSGlassEffectView {
-            if !glassView.wantsLayer {
-                glassView.wantsLayer = true
-            }
-            glassView.cornerRadius = cornerRadius
-            if let layer = glassView.layer {
-                layer.backgroundColor = NSColor.clear.cgColor
-                layer.isOpaque = false
-                layer.cornerRadius = cornerRadius
-                layer.cornerCurve = .continuous
-                layer.masksToBounds = cornerRadius > 0
-            }
-            if glassView.contentView !== embeddedView {
-                glassView.contentView = embeddedView
-            }
-        }
-        #endif
         if let vfx = rootView as? ContinuousVisualEffectNSView {
             vfx.targetCornerRadius = cornerRadius
             vfx.applyContinuousCornerMaskIfNeeded()
@@ -362,26 +337,8 @@ public enum OpenScreenFloatingGlassHost {
             return opaqueView
         }
 
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            let glassView = NSGlassEffectView(frame: bounds)
-            glassView.autoresizingMask = [.width, .height]
-            glassView.wantsLayer = true
-            glassView.style = .regular
-            glassView.cornerRadius = cornerRadius
-            glassView.tintColor = tintColor
-            if let layer = glassView.layer {
-                layer.backgroundColor = NSColor.clear.cgColor
-                layer.isOpaque = false
-                layer.cornerRadius = cornerRadius
-                layer.cornerCurve = .continuous
-                layer.masksToBounds = cornerRadius > 0
-            }
-            glassView.contentView = embeddedView
-            return glassView
-        }
-        #endif
-
+        // Always use ContinuousVisualEffectNSView + smoked tint + 1pt specular rim
+        // to avoid the macOS 26.5 NSGlassEffectView vertical refraction seam.
         let vfx = ContinuousVisualEffectNSView(frame: bounds)
         vfx.autoresizingMask = [.width, .height]
         vfx.material = .hudWindow
@@ -421,17 +378,8 @@ public struct OpenScreenGlassContainer<Content: View>: View {
     }
 
     public var body: some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26, *), !reduceTransparency, colorSchemeContrast != .increased {
-            GlassEffectContainer(spacing: spacing) {
-                content
-            }
-        } else {
-            content
-        }
-        #else
+        // Avoid macOS 26.5 GlassEffectContainer vertical refraction seam.
         content
-        #endif
     }
 }
 
@@ -551,15 +499,9 @@ public struct OpenScreenGlassSurface: ViewModifier {
         if forceOpaque {
             opaqueSurface(content, highContrast: highContrast)
         } else {
-            #if compiler(>=6.2)
-            if #available(macOS 26, *) {
-                tahoeLiquidGlassSurface(content)
-            } else {
-                legacyMaterialSurface(content)
-            }
-            #else
+            // Use clean native material + smoked tint + 1pt specular rim across all macOS versions
+            // to eliminate the macOS 26.5 `.glassEffect` vertical refraction seam.
             legacyMaterialSurface(content)
-            #endif
         }
     }
 
@@ -581,38 +523,6 @@ public struct OpenScreenGlassSurface: ViewModifier {
                 .shadow(color: .black.opacity(isDark ? 0.42 : 0.14), radius: shadowRadius, y: shadowY)
         }
     }
-
-    #if compiler(>=6.2)
-    @available(macOS 26, *)
-    @ViewBuilder
-    private func tahoeLiquidGlassSurface(_ content: Content) -> some View {
-        let resolvedTint: Color = {
-            if let tintColor {
-                return tintColor
-            }
-            switch role {
-            case .floatingHud:
-                return Color(red: 0.06, green: 0.08, blue: 0.12).opacity(0.62)
-            case .popoverChrome:
-                return isDark
-                    ? Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.42)
-                    : Color.white.opacity(0.28)
-            case .controlPill:
-                return isDark
-                    ? Color(red: 0.13, green: 0.16, blue: 0.22).opacity(0.38)
-                    : Color.white.opacity(0.45)
-            }
-        }()
-        let glass = interactive ? Glass.regular.tint(resolvedTint).interactive() : Glass.regular.tint(resolvedTint)
-        if isCapsule {
-            content
-                .glassEffect(glass, in: Capsule(style: .continuous))
-        } else {
-            content
-                .glassEffect(glass, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
-    }
-    #endif
 
     @ViewBuilder
     private func legacyMaterialSurface(_ content: Content) -> some View {
@@ -665,7 +575,8 @@ public struct OpenScreenNativePopoverBackground: ViewModifier {
         if reduceTransparency || colorSchemeContrast == .increased {
             content.background(solidFill)
         } else {
-            content.background(Color.clear)
+            // Provide sufficient smoked opacity so dark-mode popovers never wash out over bright footage.
+            content.background(solidFill.opacity(0.92))
         }
     }
 }

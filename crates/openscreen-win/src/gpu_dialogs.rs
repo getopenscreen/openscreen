@@ -3,7 +3,7 @@
 use anyhow::Result;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1SolidColorBrush, D2D1_ELLIPSE,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
@@ -697,19 +697,22 @@ impl ZeroCopyGpuPipeline {
                 4.0,
                 &pv_inner,
             );
-            for (i, hex) in [0xff5f57_u32, 0xfebc2e, 0x28c840].iter().enumerate() {
-                let b = self.make_brush(RgbaColor::from_hex(*hex, 0.9))?;
-                self.d2d_context.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: frame_r.x + 12.0 + (i as f32) * 11.0,
-                            y: hdr_y + 11.0,
-                        },
-                        radiusX: 3.5,
-                        radiusY: 3.5,
-                    },
-                    &b,
-                );
+            // Native Windows caption glyphs (minimize, maximize, close) on the right edge.
+            let win_btn_col = tokens.muted.with_alpha(0.85);
+            let win_btn_w = 20.0_f32;
+            let right_edge = frame_r.x + frame_r.width - 4.0;
+            for (i, glyph) in ["\u{2014}", "\u{25A1}", "\u{00D7}"].iter().enumerate() {
+                let bx = right_edge - ((3 - i) as f32) * win_btn_w;
+                self.draw_text(
+                    glyph,
+                    RectF { x: bx, y: hdr_y, width: win_btn_w, height: 22.0 },
+                    9.5,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    win_btn_col,
+                    &state.locale,
+                )?;
             }
             let body_y = if state.edit_clip_rotation_deg == 180 {
                 frame_r.y + 12.0

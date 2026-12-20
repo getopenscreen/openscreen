@@ -15,8 +15,16 @@ public final class VoiceEnhanceDSPProcessor: @unchecked Sendable {
     public static let highPassCutoffHz: Double = 85.0
     public static let gainLinear: Float = 1.496 // +3.5 dB
 
+    private static let coreConstants: (hpfHz: Double, boost: Float) = {
+        let c = OpenScreenEngine.voiceEnhanceConstants()
+        let hpf = (c.hpfHz.isFinite && c.hpfHz > 1.0) ? Double(c.hpfHz) : highPassCutoffHz
+        let boost = (c.boost.isFinite && c.boost > 0.0) ? c.boost : gainLinear
+        return (hpf, boost)
+    }()
+
     private var sampleRate: Double
     private var alpha: Float
+    private let boostLinear: Float
     private var prevIn: [Float]
     private var prevOut: [Float]
 
@@ -25,6 +33,7 @@ public final class VoiceEnhanceDSPProcessor: @unchecked Sendable {
         let ch = max(1, channels)
         self.sampleRate = sr
         self.alpha = Self.computeAlpha(sampleRate: sr)
+        self.boostLinear = Self.coreConstants.boost
         self.prevIn = [Float](repeating: 0.0, count: ch)
         self.prevOut = [Float](repeating: 0.0, count: ch)
     }
@@ -32,7 +41,7 @@ public final class VoiceEnhanceDSPProcessor: @unchecked Sendable {
     public static func computeAlpha(sampleRate: Double) -> Float {
         let sr = sampleRate > 1.0 ? sampleRate : 48_000.0
         let dt = 1.0 / sr
-        let rc = 1.0 / (2.0 * Double.pi * highPassCutoffHz)
+        let rc = 1.0 / (2.0 * Double.pi * coreConstants.hpfHz)
         return Float(rc / (rc + dt))
     }
 
@@ -63,7 +72,7 @@ public final class VoiceEnhanceDSPProcessor: @unchecked Sendable {
         var pIn = prevIn[channel]
         var pOut = prevOut[channel]
         let a = alpha
-        let boost = Self.gainLinear
+        let boost = boostLinear
         for i in 0..<frameCount {
             let x = samples[i]
             let y = a * (pOut + x - pIn)
@@ -85,7 +94,7 @@ public final class VoiceEnhanceDSPProcessor: @unchecked Sendable {
         let ch = min(max(1, channels), prevIn.count)
         guard frameCount > 0 else { return }
         let a = alpha
-        let boost = Self.gainLinear
+        let boost = boostLinear
         for frame in 0..<frameCount {
             let base = frame * channels
             for c in 0..<ch {

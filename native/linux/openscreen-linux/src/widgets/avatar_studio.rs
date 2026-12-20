@@ -69,10 +69,23 @@ pub struct AvatarStudioDeps {
     pub on_doc_changed: Rc<dyn Fn()>,
 }
 
+fn normalize_non_negative_zero(sec: f64) -> f64 {
+    if !sec.is_finite() || sec <= 0.0 || sec.abs() < 0.05 {
+        0.0
+    } else {
+        sec
+    }
+}
+
 fn format_timecode(sec: f64) -> String {
-    let s = sec.max(0.0);
-    let mins = (s / 60.0).floor() as u64;
-    let rem = s - (mins as f64) * 60.0;
+    let s = if sec.is_finite() && sec > 0.0 {
+        sec
+    } else {
+        0.0
+    };
+    let tenths = (s * 10.0).round() as u64;
+    let mins = tenths / 600;
+    let rem = (tenths % 600) as f64 / 10.0;
     format!("{mins}:{rem:04.1}")
 }
 
@@ -563,7 +576,7 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
 
     let timeline_canvas = gtk4::DrawingArea::new();
     timeline_canvas.set_hexpand(true);
-    timeline_canvas.set_content_height(86);
+    timeline_canvas.set_content_height(98);
     mark_custom_cursor(&timeline_canvas);
     timeline_canvas.set_cursor_from_name(Some("default"));
     {
@@ -582,10 +595,10 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
             cr.rectangle(0.0, 0.0, wf, hf);
             let _ = cr.fill();
 
-            // Ruler ticks
-            let ruler_h = 22.0;
+            // Ruler ticks (extra vertical headroom so ascenders/descenders never clip)
+            let ruler_h = 28.0;
             cr.set_source_rgba(0.60, 0.66, 0.74, 0.80);
-            cr.set_font_size(10.0);
+            cr.set_font_size(10.5);
             let ticks = 8usize;
             for i in 0..=ticks {
                 let frac = i as f64 / ticks as f64;
@@ -593,13 +606,19 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
                 cr.move_to(tx, 0.0);
                 cr.line_to(tx, 6.0);
                 let _ = cr.stroke();
-                let lx = if i == ticks { (tx - 34.0).max(4.0) } else { tx + 2.0 };
-                cr.move_to(lx, 16.0);
-                let _ = cr.show_text(&format_timecode(frac * scale_dur));
+                let label = format_timecode(normalize_non_negative_zero(frac * scale_dur));
+                let lx = if i == ticks {
+                    let tw = cr.text_extents(&label).map_or(32.0, |e| e.width());
+                    (tx - tw - 2.0).max(4.0)
+                } else {
+                    tx + 2.0
+                };
+                cr.move_to(lx, 21.0);
+                let _ = cr.show_text(&label);
             }
 
             // Idle Loop baseline lane
-            let lane_y = ruler_h + 10.0;
+            let lane_y = ruler_h + 6.0;
             let lane_h = (hf - lane_y - 12.0).max(34.0);
             cr.set_source_rgba(0.14, 0.17, 0.24, 0.90);
             cr.rectangle(4.0, lane_y, (wf - 8.0).max(10.0), lane_h);
@@ -894,7 +913,9 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
                 .iter()
                 .map(AvatarStudioCueDraft::estimated_end_sec)
                 .fold(0.0_f64, f64::max);
-            let overflow = (max_end - clip_dur).max(0.0);
+            let total_speech = normalize_non_negative_zero(total_speech);
+            let idle_sec = normalize_non_negative_zero(idle_sec);
+            let overflow = normalize_non_negative_zero(max_end - clip_dur);
             if overflow > 0.1 {
                 note_l.set_text(&if fr {
                     format!("Dépasse le clip de +{overflow:.1}s — la dernière image écran sera figée.")

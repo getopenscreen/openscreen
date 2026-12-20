@@ -942,6 +942,7 @@ impl ZeroCopyGpuPipeline {
                 TimelinePillKind::Speed => tokens.speed,
                 TimelinePillKind::Audio => audio_pink,
                 TimelinePillKind::Layout => tokens.brand,
+                TimelinePillKind::ShaderEffect => RgbaColor::from_hex(0xa855f7, 1.0),
             };
             let top_col = if pill.kind == TimelinePillKind::Clip && pill.is_synth_speech {
                 match tokens.mode {
@@ -1400,6 +1401,7 @@ impl ZeroCopyGpuPipeline {
                     TimelinePillKind::Audio => VectorIcon::Music,
                     TimelinePillKind::Clip => VectorIcon::Film,
                     TimelinePillKind::Layout => VectorIcon::PanelsTopLeft,
+                    TimelinePillKind::ShaderEffect => VectorIcon::Sparkles,
                 };
                 self.draw_vec_icon(
                     icon,

@@ -696,9 +696,8 @@ public enum BackgroundMotion: String, CaseIterable, Codable, Sendable {
 }
 
 public enum WebcamShape: String, CaseIterable, Codable, Sendable {
-    case circle
-    case rounded
     case square
+    case rectangle
 }
 
 /// Canonical v2.5 Camera Shape proportions (`Square` | `Original` / `"rectangle"`),
@@ -741,7 +740,7 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var customBackgroundPath: String?
     public var layoutPreset: LayoutPresetModel = .pictureInPicture
     public var webcamSize: Double = 0.24
-    public var webcamShape: WebcamShape = .rounded
+    public var webcamShape: WebcamShape = .rectangle
     /// Optional explicit v2.5 continuous corner rounding (`0.0...1.0`) persisted to `legacyEditor["webcamRoundness"]`.
     /// When `nil`, falls back to legacy `webcamShape` defaults so pre-existing callers & tests remain intact.
     public var webcamRoundness: Double? = nil
@@ -787,8 +786,8 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     /// Canonical v2.5 camera mask proportion (`Square` vs `Original` / `"rectangle"`).
     public var webcamMaskProportion: WebcamMaskProportion {
         switch webcamShape {
-        case .square, .circle: return .square
-        case .rounded: return .rectangle
+        case .square: return .square
+        case .rectangle: return .rectangle
         }
     }
 
@@ -797,27 +796,24 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         if let explicit = webcamRoundness, explicit.isFinite {
             return min(1.0, max(0.0, explicit))
         }
-        switch webcamShape {
-        case .circle: return 1.0
-        case .rounded: return 0.40
-        case .square: return 0.0
-        }
+        return webcamMaskProportion.defaultRoundness
     }
 
     /// Selects v2.5 Camera Shape (`Square` or `Original`/`rectangle`).
-    /// If roundness was untouched (still at the previous shape's default), follows the new shape's default
-    /// (`0.70` for Square, `0.40` for Original); if user-tuned, preserves the custom roundness.
+    /// Uses `openscreen-core` `os_style_resolve_webcam_roundness` so untouched roundness follows
+    /// the new shape's default (`0.70` for Square, `0.40` for Original) while custom tuning persists.
     public mutating func selectWebcamMaskProportion(_ target: WebcamMaskProportion) {
         let previous = webcamMaskProportion
         let current = resolvedWebcamRoundness
-        let untouched = (webcamRoundness == nil)
-            || abs(current - previous.defaultRoundness) < 0.005
-            || (previous == .square && webcamShape == .square && abs(current - 0.0) < 0.005)
-        webcamShape = (target == .square) ? .square : .rounded
-        if untouched {
+        webcamShape = (target == .square) ? .square : .rectangle
+        if webcamRoundness == nil {
             webcamRoundness = target.defaultRoundness
         } else {
-            webcamRoundness = current
+            webcamRoundness = OpenScreenEngine.resolveWebcamRoundness(
+                oldShape: previous.rawValue,
+                newShape: target.rawValue,
+                current: current
+            )
         }
     }
 
@@ -1019,9 +1015,13 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         default: layoutPreset = .pictureInPicture
         }
         switch appearance.camShape {
-        case "Square": webcamShape = .square
-        case "Circle": webcamShape = .circle
-        default: webcamShape = .rounded
+        case "Square":
+            webcamShape = .square
+        case "Circle":
+            webcamShape = .square
+            webcamRoundness = 1.0
+        default:
+            webcamShape = .rectangle
         }
         switch appearance.camAnchor {
         case "TopLeft": webcamAnchor = "TopLeft"

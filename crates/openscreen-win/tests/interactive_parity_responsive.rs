@@ -197,6 +197,7 @@ fn responsive_all_modals_fit_viewport_and_export_scrolls_cleanly() {
     for &(w, h) in &sizes {
         for dlg in dialogs {
             let mut state = demo_state("en");
+    state.has_recorded_cursor_data = true;
             state.dialog = dlg;
             if dlg == ActiveDialog::Export {
                 state.export_format = "gif".into();
@@ -297,6 +298,7 @@ fn responsive_record_and_media_tabs_preserve_all_controls_at_compact_sizes() {
 #[test]
 fn cursor_consistency_across_all_surfaces_and_drag_release() {
     let mut state = demo_state("en");
+    state.has_recorded_cursor_data = true;
     state.cam_layout_preset = CamLayoutPreset::PictureInPicture;
     state.cam_pip_enabled = true;
     state.doc.annotations.push(AxcutAnnotationRegion {
@@ -541,6 +543,7 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
 fn tooltips_and_help_popovers_including_settings_sync_mode_and_modals() {
     // 1. All 5 Inspector facets `?` button + open popover click absorption & Arrow cursor
     let mut state = demo_state("en");
+    state.has_recorded_cursor_data = true;
     for facet in [
         InspectorFacet::Effects,
         InspectorFacet::Layout,
@@ -702,6 +705,7 @@ fn tooltips_and_help_popovers_including_settings_sync_mode_and_modals() {
 fn layout_zero_gap_seam_clip_badges_and_transcript_floating_toolbar() {
     // 1. Layout lane zero-gap interior boundary slide + pinned outer edges + live Inspector range
     let mut state = demo_state("en");
+    state.has_recorded_cursor_data = true;
     state.doc = openscreen_core::layout_regions::add_layout_change(
         &state.doc,
         4.0,

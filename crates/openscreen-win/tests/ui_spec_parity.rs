@@ -206,6 +206,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
 
     // ── 2. Editor Top Bar, Wordmark Menu & Presets ──
     let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, locale);
+    state.has_recorded_cursor_data = true;
     state.mode = EditorWorkspaceMode::Edit;
     state.chat_open = true;
     state.inspector_open = true;

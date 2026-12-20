@@ -265,6 +265,11 @@ pub struct ProjectsReadReport {
     pub errors: Vec<FailedProjectRead>,
 }
 
+struct ProjectsWithPaths {
+    documents: Vec<(AxcutDocument, PathBuf)>,
+    errors: Vec<FailedProjectRead>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OpenInEditorMarker {
@@ -623,6 +628,76 @@ impl ProjectStore {
             .copied()
     }
 
+    fn document_matches_id(raw: &str, project_id: &str) -> bool {
+        #[derive(Deserialize)]
+        struct ProjectIdField {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct DocIdHeader {
+            project: ProjectIdField,
+        }
+        if let Ok(header) = serde_json::from_str::<DocIdHeader>(raw) {
+            return header.project.id == project_id;
+        }
+        parse_document_file(raw).is_ok_and(|doc| doc.project.id == project_id)
+    }
+
+    fn save_target_for(&self, project_id: &str, existing_path: &Path) -> PathBuf {
+        let is_openscreen = existing_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(PROJECT_FILE_EXTENSION));
+        if is_openscreen {
+            existing_path.to_path_buf()
+        } else {
+            self.file_for(project_id)
+        }
+    }
+
+    fn resolve_project_files(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let mut openscreen_paths = Vec::new();
+        let mut legacy_paths = Vec::new();
+        if !self.projects_root.exists() {
+            return Ok((openscreen_paths, legacy_paths));
+        }
+        for entry in fs::read_dir(&self.projects_root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(stem) = name.strip_suffix(PROJECT_FILE_EXTENSION) {
+                if is_safe_project_id(stem) {
+                    openscreen_paths.push(path);
+                }
+            } else if let Some(stem) = name.strip_suffix(LEGACY_PROJECT_FILE_EXTENSION) {
+                if is_safe_project_id(stem) {
+                    legacy_paths.push(path);
+                }
+            }
+        }
+        openscreen_paths.sort();
+        legacy_paths.sort();
+        Ok((openscreen_paths, legacy_paths))
+    }
+
+    fn scan_project_file(&self, project_id: &str) -> Result<Option<(String, PathBuf)>> {
+        let (openscreen_paths, legacy_paths) = self.resolve_project_files()?;
+        for path in openscreen_paths.into_iter().chain(legacy_paths) {
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if Self::document_matches_id(&raw, project_id) {
+                return Ok(Some((raw, path)));
+            }
+        }
+        Ok(None)
+    }
+
     fn read_project_raw(&self, project_id: &str) -> Result<(String, PathBuf)> {
         validate_project_id(project_id)?;
         let canonical = self.file_for(project_id);
@@ -636,14 +711,17 @@ impl ProjectStore {
         }
         let legacy = self.legacy_file_for(project_id);
         match fs::read_to_string(&legacy) {
-            Ok(raw) => Ok((raw, legacy)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                bail!("project `{project_id}` not found")
-            }
+            Ok(raw) => return Ok((raw, legacy)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                Err(err).with_context(|| format!("failed to read project {}", legacy.display()))
+                return Err(err)
+                    .with_context(|| format!("failed to read project {}", legacy.display()))
             }
         }
+        if let Some(found) = self.scan_project_file(project_id)? {
+            return Ok(found);
+        }
+        bail!("project `{project_id}` not found")
     }
 
     fn parse_and_relink(&self, raw: &str, file_path: &Path) -> Result<AxcutDocument> {
@@ -685,7 +763,15 @@ impl ProjectStore {
         validate_project_id(&doc.project.id)?;
         doc.project.updated_at = now_iso8601();
         validate_document(&doc)?;
-        let target = self.file_for(&doc.project.id);
+        let canonical = self.file_for(&doc.project.id);
+        let target = if canonical.is_file() {
+            canonical
+        } else {
+            match self.scan_project_file(&doc.project.id)? {
+                Some((_, existing_path)) => self.save_target_for(&doc.project.id, &existing_path),
+                None => canonical,
+            }
+        };
         let json = serde_json::to_string_pretty(&doc)?;
         self.touch_generation(&doc.project.id);
         write_file_atomic(&target, json.as_bytes())?;
@@ -706,7 +792,7 @@ impl ProjectStore {
         if self.current_generation(&doc.project.id) != Some(version.generation) {
             return Ok(SaveIfUnchangedOutcome::Conflict);
         }
-        let Ok((disk_raw, _)) = self.read_project_raw(&doc.project.id) else {
+        let Ok((disk_raw, existing_path)) = self.read_project_raw(&doc.project.id) else {
             return Ok(SaveIfUnchangedOutcome::Conflict);
         };
         if disk_raw != version.raw {
@@ -714,48 +800,48 @@ impl ProjectStore {
         }
         doc.project.updated_at = now_iso8601();
         validate_document(&doc)?;
-        let target = self.file_for(&doc.project.id);
+        let target = self.save_target_for(&doc.project.id, &existing_path);
         let json = serde_json::to_string_pretty(&doc)?;
         self.touch_generation(&doc.project.id);
         write_file_atomic(&target, json.as_bytes())?;
         Ok(SaveIfUnchangedOutcome::Saved(Box::new(doc)))
     }
 
-    pub fn read_all_projects_report(&self) -> Result<ProjectsReadReport> {
+    fn read_all_projects_with_paths(&self) -> Result<ProjectsWithPaths> {
         let mut documents = Vec::new();
         let mut errors = Vec::new();
         if !self.projects_root.exists() {
-            return Ok(ProjectsReadReport { documents, errors });
+            return Ok(ProjectsWithPaths { documents, errors });
         }
 
-        // Collect canonical `.openscreen` files first; keep `.axcut` only if no `.openscreen` shares its id.
-        let mut by_id: HashMap<String, PathBuf> = HashMap::new();
-        for entry in fs::read_dir(&self.projects_root)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
+        // Collect canonical `.openscreen` files first; keep `.axcut` only if no `.openscreen` shares its stem.
+        let (openscreen_paths, legacy_paths) = self.resolve_project_files()?;
+        let mut by_stem: HashMap<String, PathBuf> = HashMap::new();
+        for path in openscreen_paths {
+            if let Some(stem) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(PROJECT_FILE_EXTENSION))
+            {
+                by_stem.insert(stem.to_string(), path);
             }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if let Some(id) = name.strip_suffix(PROJECT_FILE_EXTENSION) {
-                if is_safe_project_id(id) {
-                    by_id.insert(id.to_string(), path);
-                }
-            } else if let Some(id) = name.strip_suffix(LEGACY_PROJECT_FILE_EXTENSION) {
-                if is_safe_project_id(id) {
-                    by_id.entry(id.to_string()).or_insert(path);
-                }
+        }
+        for path in legacy_paths {
+            if let Some(stem) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(LEGACY_PROJECT_FILE_EXTENSION))
+            {
+                by_stem.entry(stem.to_string()).or_insert(path);
             }
         }
 
-        for path in by_id.into_values() {
+        for path in by_stem.into_values() {
             match fs::read_to_string(&path)
                 .map_err(anyhow::Error::from)
                 .and_then(|raw| self.parse_and_relink(&raw, &path))
             {
-                Ok(doc) => documents.push(doc),
+                Ok(doc) => documents.push((doc, path)),
                 Err(err) => errors.push(FailedProjectRead {
                     file_path: path,
                     error: format!("{err:#}"),
@@ -763,16 +849,24 @@ impl ProjectStore {
             }
         }
 
-        documents.sort_by(|a, b| b.project.updated_at.cmp(&a.project.updated_at));
-        Ok(ProjectsReadReport { documents, errors })
+        documents.sort_by(|a, b| b.0.project.updated_at.cmp(&a.0.project.updated_at));
+        Ok(ProjectsWithPaths { documents, errors })
+    }
+
+    pub fn read_all_projects_report(&self) -> Result<ProjectsReadReport> {
+        let report = self.read_all_projects_with_paths()?;
+        Ok(ProjectsReadReport {
+            documents: report.documents.into_iter().map(|(doc, _)| doc).collect(),
+            errors: report.errors,
+        })
     }
 
     pub fn list_projects(&self) -> Result<Vec<ProjectSummary>> {
-        let report = self.read_all_projects_report()?;
+        let report = self.read_all_projects_with_paths()?;
         Ok(report
             .documents
-            .iter()
-            .map(|doc| ProjectSummary::from_document(doc, self.file_for(&doc.project.id)))
+            .into_iter()
+            .map(|(doc, path)| ProjectSummary::from_document(&doc, path))
             .collect())
     }
 
@@ -1167,6 +1261,63 @@ mod tests {
             relinked.assets[0].original_path,
             actual_video.to_string_lossy().as_ref()
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_filename_projects_list_resolve_and_save_in_place() {
+        let dir = temp_test_dir("custom_filename");
+        let store = ProjectStore::new(&dir);
+
+        let custom_doc = create_empty_document(
+            "proj_custom",
+            "Custom Named Demo",
+            "2026-06-01T00:00:00Z",
+        );
+        let custom_path = dir.join("my-demo-project.openscreen");
+        write_file_atomic(
+            &custom_path,
+            serde_json::to_string_pretty(&custom_doc).unwrap().as_bytes(),
+        )
+        .unwrap();
+
+        // list_projects reports the real on-disk file path rather than `<id>.openscreen`.
+        let listed = store.list_projects().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "proj_custom");
+        assert_eq!(listed[0].file_path, custom_path);
+
+        // get_project resolves by id across custom filenames.
+        let loaded = store.get_project("proj_custom").unwrap();
+        assert_eq!(loaded.project.title, "Custom Named Demo");
+
+        // save_project_if_unchanged updates the real file in place without creating `<id>.openscreen`.
+        let (mut to_edit, ver) = store.get_project_for_update("proj_custom").unwrap();
+        to_edit.project.title = "Updated In Place".to_string();
+        match store.save_project_if_unchanged(to_edit, &ver).unwrap() {
+            SaveIfUnchangedOutcome::Saved(saved) => {
+                assert_eq!(saved.project.title, "Updated In Place");
+            }
+            other => panic!("expected Saved, got {other:?}"),
+        }
+        assert!(custom_path.is_file());
+        assert!(!store.file_for("proj_custom").exists());
+        assert_eq!(
+            store.get_project("proj_custom").unwrap().project.title,
+            "Updated In Place"
+        );
+
+        // save_project also updates the custom filename in place.
+        let mut again = store.get_project("proj_custom").unwrap();
+        again.project.title = "Saved Directly".to_string();
+        store.save_project(again).unwrap();
+        assert!(custom_path.is_file());
+        assert!(!store.file_for("proj_custom").exists());
+        assert_eq!(
+            store.get_project("proj_custom").unwrap().project.title,
+            "Saved Directly"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

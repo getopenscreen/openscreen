@@ -199,6 +199,73 @@ public final class OpenScreenEngine {
         }
         return try bridgeDecoder.decode(SttTranscribeResponseDTO.self, from: respData)
     }
+
+    // MARK: Voice Enhance DSP & Style Math (`os_audio_*`, `os_style_*`)
+
+    public static func voiceEnhanceConstants() -> (hpfHz: Float, boost: Float) {
+        var hpf: Float = 85.0
+        var boost: Float = 1.496
+        os_audio_voice_enhance_constants(&hpf, &boost)
+        return (hpf, boost)
+    }
+
+    public static func oneColorGradientCSS(hex: String) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try hex.withCString { ptr in
+            try checkStatus(os_style_one_color_gradient(ptr, hex.utf8.count, &owned))
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public static func gradientSeedColor(css: String) throws -> String? {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        let status = css.withCString { ptr in
+            os_style_gradient_seed_color(ptr, css.utf8.count, &owned)
+        }
+        if status.code == NotFound {
+            os_str_free(status.message)
+            os_str_free(owned)
+            return nil
+        }
+        try checkStatus(status)
+        return consumeOwnedString(owned)
+    }
+
+    public static func parseGradient(css: String) throws -> GradientStopsDTO? {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        let status = css.withCString { ptr in
+            os_style_parse_gradient_json(ptr, css.utf8.count, &owned)
+        }
+        if status.code == NotFound {
+            os_str_free(status.message)
+            os_str_free(owned)
+            return nil
+        }
+        try checkStatus(status)
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(GradientStopsDTO.self, from: data)
+    }
+
+    public static func resolveWebcamRoundness(
+        oldShape: String,
+        newShape: String,
+        current: Double
+    ) -> Double {
+        oldShape.withCString { oldPtr in
+            newShape.withCString { newPtr in
+                os_style_resolve_webcam_roundness(
+                    oldPtr,
+                    oldShape.utf8.count,
+                    newPtr,
+                    newShape.utf8.count,
+                    current
+                )
+            }
+        }
+    }
 }
 
 public final class OpenScreenDocument {
@@ -322,6 +389,34 @@ public final class OpenScreenDocument {
             throw OpenScreenCoreError.invalidUtf8
         }
         return try bridgeDecoder.decode(ExportPlanDTO.self, from: planData)
+    }
+
+    public func outputFormatInfoJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_document_output_format_info_json(handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func outputFormatInfo() throws -> OutputFormatInfoDTO {
+        let json = try outputFormatInfoJSON()
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(OutputFormatInfoDTO.self, from: data)
+    }
+
+    public func timelinePillsJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_document_timeline_pills_json(handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func timelinePills() throws -> TimelinePillsDTO {
+        let json = try timelinePillsJSON()
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(TimelinePillsDTO.self, from: data)
     }
 }
 

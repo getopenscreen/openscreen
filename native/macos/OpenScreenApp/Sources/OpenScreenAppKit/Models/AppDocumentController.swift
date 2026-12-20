@@ -990,8 +990,7 @@ public final class AppDocumentController: ObservableObject {
         legacy["webcamAnchor"] = .string(anchorKebab)
         let shapeStr: String = {
             switch comp.webcamShape {
-            case .circle: return "circle"
-            case .rounded: return "rectangle"
+            case .rectangle: return "rectangle"
             case .square: return "square"
             }
         }()
@@ -1139,23 +1138,21 @@ public final class AppDocumentController: ObservableObject {
         if case let .string(shape) = legacy["webcamMaskShape"] {
             switch shape.lowercased() {
             case "circle":
-                next.webcamShape = .circle
+                next.webcamShape = .square
                 next.webcamRoundness = legacyRoundness ?? 1.0
             case "square":
                 next.webcamShape = .square
-                if let r = legacyRoundness {
-                    next.webcamRoundness = r
-                }
+                next.webcamRoundness = legacyRoundness ?? WebcamMaskProportion.square.defaultRoundness
             case "rectangle", "original", "rounded":
-                next.webcamShape = .rounded
-                next.webcamRoundness = legacyRoundness ?? 0.40
+                next.webcamShape = .rectangle
+                next.webcamRoundness = legacyRoundness ?? WebcamMaskProportion.rectangle.defaultRoundness
             default:
-                next.webcamShape = .rounded
-                next.webcamRoundness = legacyRoundness ?? 0.40
+                next.webcamShape = .rectangle
+                next.webcamRoundness = legacyRoundness ?? WebcamMaskProportion.rectangle.defaultRoundness
             }
         } else if let r = legacyRoundness {
             next.webcamRoundness = r
-            next.webcamShape = r >= 0.95 ? .circle : (r <= 0.05 ? .square : .rounded)
+            next.webcamShape = r >= 0.7 ? .square : .rectangle
         }
         if case let .string(camBg) = legacy["webcamBackgroundMode"] {
             switch camBg.lowercased() {
@@ -2479,16 +2476,20 @@ public final class AppDocumentController: ObservableObject {
 
     // MARK: - Canonical Pill & Layout Mutations (`openscreen-core::commands` SSOT)
 
+    private var coreTimelinePillsSnapshot: TimelinePillsDTO? {
+        try? coreDocument?.timelinePills()
+    }
+
     public var coalescedZoomPills: [CoalescedZoomPill] {
-        TimelinePillCoalescer.coalesceZooms(document.zoomRanges)
+        TimelinePillCoalescer.coalesceZooms(document.zoomRanges, corePills: coreTimelinePillsSnapshot?.zooms)
     }
 
     public var coalescedAnnotationPills: [CoalescedAnnotationPill] {
-        TimelinePillCoalescer.coalesceAnnotations(document.annotations)
+        TimelinePillCoalescer.coalesceAnnotations(document.annotations, corePills: coreTimelinePillsSnapshot?.annotations)
     }
 
     public var coalescedLayoutPills: [CoalescedLayoutPill] {
-        TimelinePillCoalescer.coalesceLayouts(document.layoutRegions ?? [])
+        TimelinePillCoalescer.coalesceLayouts(document.layoutRegions ?? [], corePills: coreTimelinePillsSnapshot?.layouts)
     }
 
     public func siblingZoomIds(for id: String) -> [String] {

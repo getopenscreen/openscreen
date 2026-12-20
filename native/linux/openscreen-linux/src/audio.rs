@@ -17,6 +17,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use openscreen_app::settings_store::resolve_ffmpeg_executable;
+use openscreen_core::audio_dsp::{
+    VoiceEnhanceDsp as CoreVoiceEnhanceDsp,
+    VOICE_ENHANCE_BOOST as CORE_VOICE_ENHANCE_BOOST,
+    VOICE_ENHANCE_HPF_HZ as CORE_VOICE_ENHANCE_HPF_HZ,
+};
 use openscreen_core::audio_live::{
     heard_ceiling_in_kept_span, mix_pcm_buffers, next_kept_raw_start_for_doc, resolve_audio_mix,
     AtomicPlaybackClock, AudioMixerPlan, MasterAvClock,
@@ -25,10 +30,15 @@ use openscreen_core::document::AxcutDocument;
 
 pub const SAMPLE_RATE_HZ: u32 = 48_000;
 pub const CHANNELS: u8 = 2;
-/// Voice Enhance 1st-order high-pass cutoff frequency (Hz), matching Export & Windows WASAPI.
+/// Voice Enhance 1st-order high-pass cutoff frequency (Hz), matching `openscreen_core::audio_dsp`.
 pub const VOICE_ENHANCE_HPF_HZ: f32 = 85.0;
-/// Voice Enhance presence lift (`+3.5 dB` linear gain), matching Export & Windows WASAPI.
+/// Voice Enhance presence lift (`+3.5 dB` linear gain), matching `openscreen_core::audio_dsp`.
 pub const VOICE_ENHANCE_BOOST: f32 = 1.496;
+
+const _: () = {
+    assert!(VOICE_ENHANCE_HPF_HZ == CORE_VOICE_ENHANCE_HPF_HZ);
+    assert!(VOICE_ENHANCE_BOOST == CORE_VOICE_ENHANCE_BOOST);
+};
 
 /// Read `legacyEditor["voiceEnhance"]` (defaults to `false`).
 pub fn doc_voice_enhance_enabled(doc: &AxcutDocument) -> bool {
@@ -39,47 +49,33 @@ pub fn doc_voice_enhance_enabled(doc: &AxcutDocument) -> bool {
         .unwrap_or(false)
 }
 
-/// Real-time Voice Enhance DSP matching Export (`crates/compositor/src/audio.rs:74-92`)
-/// and Windows WASAPI live preview (`audio_wasapi.rs:908-924`):
-/// 85 Hz 1st-order high-pass rumble removal + `+3.5 dB` (`1.496`) boost + `tanh()` soft-clipper.
-#[derive(Debug, Clone)]
+/// Real-time Voice Enhance DSP delegating to the canonical SSOT implementation in
+/// `openscreen_core::audio_dsp::VoiceEnhanceDsp` (85 Hz 1st-order HPF + `+3.5 dB` boost + `tanh`).
+#[derive(Debug, Clone, Copy)]
 pub struct VoiceEnhanceDsp {
-    alpha: f32,
-    prev_in: [f32; 2],
-    prev_out: [f32; 2],
+    inner: CoreVoiceEnhanceDsp,
 }
 
 impl VoiceEnhanceDsp {
     pub fn new(sample_rate: u32) -> Self {
-        let dt = 1.0_f32 / sample_rate.max(8_000) as f32;
-        let rc = 1.0_f32 / (std::f32::consts::TAU * VOICE_ENHANCE_HPF_HZ);
-        let alpha = rc / (rc + dt);
         Self {
-            alpha,
-            prev_in: [0.0; 2],
-            prev_out: [0.0; 2],
+            inner: CoreVoiceEnhanceDsp::new(sample_rate.max(8_000) as f32),
         }
     }
 
     pub fn alpha(&self) -> f32 {
-        self.alpha
+        self.inner.alpha()
     }
 
     pub fn reset(&mut self) {
-        self.prev_in = [0.0; 2];
-        self.prev_out = [0.0; 2];
+        self.inner.reset();
     }
 
     pub fn process_interleaved(&mut self, samples: &mut [f32], channels: usize) {
-        let ch = channels.clamp(1, 2);
-        for frame in samples.chunks_mut(ch) {
-            for (c, sample) in frame.iter_mut().enumerate() {
-                let x = *sample;
-                let y = self.alpha * (self.prev_out[c] + x - self.prev_in[c]);
-                self.prev_in[c] = x;
-                self.prev_out[c] = y;
-                *sample = (y * VOICE_ENHANCE_BOOST).tanh();
-            }
+        if channels.clamp(1, 2) == 1 {
+            self.inner.process_mono(samples);
+        } else {
+            self.inner.process_interleaved_stereo(samples);
         }
     }
 }

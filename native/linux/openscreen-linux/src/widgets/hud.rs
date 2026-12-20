@@ -1358,22 +1358,58 @@ impl HudWindowWidget {
         lang_scroll.set_propagate_natural_height(true);
         lang_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
         let lang_list = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-        for &code in SUPPORTED_LOCALES {
-            let item = gtk4::Button::with_label(locale_display_name(code));
-            item.add_css_class("flat");
+        let lang_checks: Rc<Vec<(&'static str, gtk4::Label, gtk4::Button)>> = Rc::new(
+            SUPPORTED_LOCALES
+                .iter()
+                .map(|&code| {
+                    let item = gtk4::Button::new();
+                    item.add_css_class("flat");
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.set_hexpand(true);
+                    let name_lbl = gtk4::Label::new(Some(locale_display_name(code)));
+                    name_lbl.set_xalign(0.0);
+                    name_lbl.set_hexpand(true);
+                    let check_lbl = gtk4::Label::new(Some(if code == catalog.locale {
+                        "✓"
+                    } else {
+                        ""
+                    }));
+                    check_lbl.add_css_class("openscreen-badge-accent");
+                    check_lbl.set_width_chars(2);
+                    if code == catalog.locale {
+                        item.add_css_class("openscreen-hud-btn-active");
+                    }
+                    row.append(&name_lbl);
+                    row.append(&check_lbl);
+                    item.set_child(Some(&row));
+                    lang_list.append(&item);
+                    (code, check_lbl, item)
+                })
+                .collect(),
+        );
+        for &(code, _, ref item) in lang_checks.iter() {
             let pop_ref = lang_popover.clone();
             let lbl_ref = lang_code_lbl.clone();
             let loc_cb = Rc::clone(&opts.on_locale_changed);
             let rt_lang = Rc::clone(&runtime);
+            let checks_ref = Rc::clone(&lang_checks);
             item.connect_clicked(move |_| {
                 lbl_ref.set_text(locale_short_code(code));
                 rt_lang.borrow_mut().locale = code.to_string();
+                for &(c, ref chk, ref btn) in checks_ref.iter() {
+                    if c == code {
+                        chk.set_text("✓");
+                        btn.add_css_class("openscreen-hud-btn-active");
+                    } else {
+                        chk.set_text("");
+                        btn.remove_css_class("openscreen-hud-btn-active");
+                    }
+                }
                 let next_cat = LocaleCatalog::load_default(code);
                 apply_gtk_locale_direction(&next_cat);
                 loc_cb(code.to_string());
                 pop_ref.popdown();
             });
-            lang_list.append(&item);
         }
         lang_scroll.set_child(Some(&lang_list));
         lang_popover.set_child(Some(&lang_scroll));

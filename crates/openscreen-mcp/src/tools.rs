@@ -24,7 +24,72 @@ use openscreen_core::store::{next_unique_id, ProjectStore, SaveIfUnchangedOutcom
 use openscreen_core::timeline::{pills, resequence_clips, SpanBounds};
 
 mod narration;
+mod timeline;
 mod transcript;
+
+fn shader_effect_params_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Shader parameter declarations exposed as `params.<name>` in WGSL.",
+        "items": {
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": { "type": "string", "enum": ["number"] },
+                        "name": { "type": "string" },
+                        "label": { "type": "string" },
+                        "default": { "type": "number" },
+                        "min": { "type": "number" },
+                        "max": { "type": "number" }
+                    },
+                    "required": ["type", "name", "default", "min", "max"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": { "type": "string", "enum": ["toggle"] },
+                        "name": { "type": "string" },
+                        "label": { "type": "string" },
+                        "default": { "type": "boolean" }
+                    },
+                    "required": ["type", "name", "default"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": { "type": "string", "enum": ["color"] },
+                        "name": { "type": "string" },
+                        "label": { "type": "string" },
+                        "default": { "type": "string" }
+                    },
+                    "required": ["type", "name", "default"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": { "type": "string", "enum": ["point"] },
+                        "name": { "type": "string" },
+                        "label": { "type": "string" },
+                        "default": {
+                            "type": "object",
+                            "properties": {
+                                "x": { "type": "number" },
+                                "y": { "type": "number" }
+                            },
+                            "required": ["x", "y"]
+                        }
+                    },
+                    "required": ["type", "name", "default"],
+                    "additionalProperties": false
+                }
+            ]
+        }
+    })
+}
 
 pub const MCP_EDITS_SETTING: &str = "mcpEditsEnabled";
 
@@ -434,6 +499,7 @@ impl McpCoreContext {
 pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
     let mut tools = Vec::from(narration::definitions());
     tools.extend(transcript::definitions());
+    tools.extend(timeline::definitions());
     tools.extend([
         McpToolDefinition {
             name: "listProjects",
@@ -759,7 +825,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                 "type": "object",
                 "properties": {
                     "code": { "type": "string" },
-                    "params": { "type": "array" },
+                    "params": shader_effect_params_schema(),
                     "image": { "type": "boolean" }
                 },
                 "required": ["code"]
@@ -1123,6 +1189,8 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
         "createProject" | "importRecording" | "transcribeFile" | "transcribeClip" | "getCaptionSettings"
         | "setCaptionSettings" | "exportCaptions" => transcript::call(ctx, name, args),
+        "addAnnotation" | "moveAnnotation" | "moveZoom" | "setLayoutRegion"
+        | "removeLayoutRegion" => timeline::call(ctx, name, args),
         "listProjects" => {
             let open_id = ctx.store.project_open_in_editor()?;
             let projects: Vec<Value> = ctx
@@ -2522,6 +2590,272 @@ mod tests {
         let final_doc = store.get_project("p_fx").unwrap();
         assert!(final_doc.shader_effect_ranges.as_deref().unwrap_or(&[]).is_empty());
         assert!(final_doc.shader_effects.as_deref().unwrap_or(&[]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_shader_effect_schema_documents_exact_param_variants() {
+        let defs = list_tool_definitions();
+        let tool = defs
+            .iter()
+            .find(|d| d.name == "checkShaderEffect")
+            .expect("checkShaderEffect tool must be listed");
+        let variants = tool.input_schema["properties"]["params"]["items"]["oneOf"]
+            .as_array()
+            .expect("params.items.oneOf must list parameter variants");
+        let types: Vec<&str> = variants
+            .iter()
+            .filter_map(|v| v["properties"]["type"]["enum"][0].as_str())
+            .collect();
+        assert_eq!(types, vec!["number", "toggle", "color", "point"]);
+        let num_req: Vec<&str> = variants[0]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(num_req.contains(&"min"));
+        assert!(num_req.contains(&"max"));
+        assert!(num_req.contains(&"default"));
+    }
+
+    #[test]
+    fn timeline_mcp_tools_cover_annotations_zoom_move_layout_and_custom_filename() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_mcp_timeline_{}",
+            next_unique_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = openscreen_core::document::create_empty_document(
+            "proj_custom",
+            "Timeline MCP",
+            "2026-12-20T00:00:00Z",
+        );
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        let custom_path = dir.join("my-demo-project.openscreen");
+        openscreen_core::store::write_file_atomic(
+            &custom_path,
+            serde_json::to_string_pretty(&doc).unwrap().as_bytes(),
+        )
+        .unwrap();
+
+        let ctx = McpCoreContext::new(ProjectStore::new(&dir), true);
+
+        // Custom-filename project works through listProjects, getProjectSummary,
+        // validateDocument, buildScene, and createCheckpoint.
+        let listed = call_tool(&ctx, "listProjects", &json!({}));
+        assert!(!listed.is_error, "{}", listed.content[0].text);
+        let listed_val: Value = serde_json::from_str(&listed.content[0].text).unwrap();
+        assert_eq!(
+            listed_val["projects"][0]["filePath"].as_str().unwrap(),
+            custom_path.to_string_lossy().as_ref()
+        );
+        assert!(!call_tool(&ctx, "getProjectSummary", &json!({ "projectId": "proj_custom" })).is_error);
+        assert!(!call_tool(&ctx, "validateDocument", &json!({ "projectId": "proj_custom" })).is_error);
+        assert!(!call_tool(&ctx, "buildScene", &json!({ "projectId": "proj_custom" })).is_error);
+        assert!(!call_tool(&ctx, "createCheckpoint", &json!({ "projectId": "proj_custom" })).is_error);
+
+        // addAnnotation for all 4 kinds (text, figure, blur, image)
+        let ann_text = call_tool(
+            &ctx,
+            "addAnnotation",
+            &json!({
+                "projectId": "proj_custom",
+                "kind": "text",
+                "startMs": 500,
+                "endMs": 2500,
+                "content": "Hello",
+                "x": 15,
+                "y": 25,
+                "width": 30,
+                "height": 12
+            }),
+        );
+        assert!(!ann_text.is_error, "{}", ann_text.content[0].text);
+        let text_id = serde_json::from_str::<Value>(&ann_text.content[0].text).unwrap()
+            ["annotationId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let ann_fig = call_tool(
+            &ctx,
+            "addAnnotation",
+            &json!({
+                "projectId": "proj_custom",
+                "kind": "figure",
+                "startMs": 1000,
+                "endMs": 3000,
+                "figureData": { "arrowDirection": "up-right", "color": "#ff0000", "strokeWidth": 6 }
+            }),
+        );
+        assert!(!ann_fig.is_error, "{}", ann_fig.content[0].text);
+
+        let ann_blur = call_tool(
+            &ctx,
+            "addAnnotation",
+            &json!({
+                "projectId": "proj_custom",
+                "kind": "blur",
+                "startMs": 2000,
+                "endMs": 4000,
+                "blurData": { "type": "blur", "shape": "oval", "color": "black", "intensity": 18, "blockSize": 10 }
+            }),
+        );
+        assert!(!ann_blur.is_error, "{}", ann_blur.content[0].text);
+
+        let ann_img = call_tool(
+            &ctx,
+            "addAnnotation",
+            &json!({
+                "projectId": "proj_custom",
+                "kind": "image",
+                "startMs": 3000,
+                "endMs": 5000,
+                "content": "https://example.com/logo.png"
+            }),
+        );
+        assert!(!ann_img.is_error, "{}", ann_img.content[0].text);
+
+        // moveAnnotation updates range + position + size + content.
+        let moved_ann = call_tool(
+            &ctx,
+            "moveAnnotation",
+            &json!({
+                "projectId": "proj_custom",
+                "id": text_id,
+                "startMs": 1500,
+                "endMs": 4500,
+                "x": 40,
+                "y": 60,
+                "width": 35,
+                "height": 18,
+                "content": "Moved!"
+            }),
+        );
+        assert!(!moved_ann.is_error, "{}", moved_ann.content[0].text);
+        let moved_ann_val: Value = serde_json::from_str(&moved_ann.content[0].text).unwrap();
+        assert_eq!(moved_ann_val["startMs"], 1500.0);
+        assert_eq!(moved_ann_val["endMs"], 4500.0);
+        assert_eq!(moved_ann_val["position"]["x"], 40.0);
+        assert_eq!(moved_ann_val["size"]["width"], 35.0);
+
+        // addZoom + moveZoom (time range, focus, depth, rotationPreset)
+        let added_zoom = call_tool(
+            &ctx,
+            "addZoom",
+            &json!({ "projectId": "proj_custom", "startMs": 1000, "endMs": 2000, "depth": 2 }),
+        );
+        assert!(!added_zoom.is_error, "{}", added_zoom.content[0].text);
+        let zoom_id = serde_json::from_str::<Value>(&added_zoom.content[0].text).unwrap()["zoomId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let moved_zoom = call_tool(
+            &ctx,
+            "moveZoom",
+            &json!({
+                "projectId": "proj_custom",
+                "id": zoom_id,
+                "startMs": 2500,
+                "endMs": 5500,
+                "cx": 0.25,
+                "cy": 0.75,
+                "depth": 4,
+                "rotationPreset": "orbit"
+            }),
+        );
+        assert!(!moved_zoom.is_error, "{}", moved_zoom.content[0].text);
+        let moved_zoom_val: Value = serde_json::from_str(&moved_zoom.content[0].text).unwrap();
+        assert_eq!(moved_zoom_val["startMs"], 2500.0);
+        assert_eq!(moved_zoom_val["endMs"], 5500.0);
+        assert_eq!(moved_zoom_val["depth"], 4);
+        assert_eq!(moved_zoom_val["focus"]["cx"], 0.25);
+        assert_eq!(moved_zoom_val["rotationPreset"], "orbit");
+
+        // setLayoutRegion over range [2, 6] creates 3 runs (pip / camera-only / pip).
+        let set_lr = call_tool(
+            &ctx,
+            "setLayoutRegion",
+            &json!({
+                "projectId": "proj_custom",
+                "startSec": 2.0,
+                "endSec": 6.0,
+                "preset": "camera-only"
+            }),
+        );
+        assert!(!set_lr.is_error, "{}", set_lr.content[0].text);
+        let lr_val: Value = serde_json::from_str(&set_lr.content[0].text).unwrap();
+        let lr_id = lr_val["layoutRegionId"].as_str().unwrap().to_owned();
+        assert_eq!(lr_val["startSec"], 2.0);
+        assert_eq!(lr_val["endSec"], 6.0);
+        assert_eq!(lr_val["totalLayoutRegions"], 3);
+
+        // setLayoutRegion by id switches preset via SetLayoutPreset.
+        let upd_lr = call_tool(
+            &ctx,
+            "setLayoutRegion",
+            &json!({
+                "projectId": "proj_custom",
+                "id": lr_id,
+                "preset": "dual-frame"
+            }),
+        );
+        assert!(!upd_lr.is_error, "{}", upd_lr.content[0].text);
+        let upd_lr_val: Value = serde_json::from_str(&upd_lr.content[0].text).unwrap();
+        assert_eq!(upd_lr_val["preset"], "dual-frame");
+
+        // removeLayoutRegion removes the layout change.
+        let rem_lr = call_tool(
+            &ctx,
+            "removeLayoutRegion",
+            &json!({ "projectId": "proj_custom", "id": lr_id }),
+        );
+        assert!(!rem_lr.is_error, "{}", rem_lr.content[0].text);
+
+        // All changes persisted to the custom filename without creating proj_custom.openscreen.
+        assert!(custom_path.is_file());
+        assert!(!dir.join("proj_custom.openscreen").exists());
+        let saved = ctx.store.get_project("proj_custom").unwrap();
+        assert_eq!(saved.annotations.len(), 4);
+        assert_eq!(
+            saved
+                .annotations
+                .iter()
+                .find(|a| a.id == text_id)
+                .unwrap()
+                .content,
+            "Moved!"
+        );
+        assert_eq!(saved.zoom_ranges.len(), 1);
+        assert_eq!(saved.zoom_ranges[0].rotation_preset, Some(openscreen_core::document::Rotation3DPreset::Orbit));
+
+        // Invalid annotation kind is rejected cleanly.
+        let bad_ann = call_tool(
+            &ctx,
+            "addAnnotation",
+            &json!({
+                "projectId": "proj_custom",
+                "kind": "hologram",
+                "startMs": 0,
+                "endMs": 1000
+            }),
+        );
+        assert!(bad_ann.is_error);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

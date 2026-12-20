@@ -235,6 +235,18 @@ impl TimelineEdit {
                             }
                         }
                     }
+                    Lane::ShaderEffect => {
+                        if let Some(ranges) = &mut next.shader_effect_ranges {
+                            if let Some(r) = ranges.iter_mut().find(|r| r.id == id) {
+                                r.start_ms = (span.start * 1000.0).max(0.0);
+                                r.end_ms = (span.end * 1000.0).max(r.start_ms + 50.0);
+                            } else {
+                                return Ok(());
+                            }
+                        } else {
+                            return Ok(());
+                        }
+                    }
                     Lane::Clip => return Ok(()),
                 }
                 history.push_snapshot("Adjust timeline", std::mem::replace(doc, next));

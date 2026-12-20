@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import OpenScreenCoreBridge
 import SwiftUI
 
 // MARK: - Timeline Zoom & Navigator Viewport Math
@@ -610,13 +611,37 @@ public struct CoalescedLayoutPill: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Coalesces touching identical clip-split fragments (within `50ms`, matching
-/// `openscreen_core::timeline::pills::DEFAULT_COALESCE_EPSILON_SEC`) into single visual pills
-/// while preserving all constituent fragment IDs for selection, editing, drag/resize, and delete.
+/// Coalesces touching identical clip-split fragments (within `1ms`, matching
+/// `openscreen_core::timeline::pills::DEFAULT_COALESCE_EPSILON_SEC = 0.001`) into single visual
+/// pills while preserving all constituent fragment IDs for selection, editing, drag/resize, and delete.
+/// Prefer `coalesceZooms(_:corePills:)` / `coalesceAnnotations(_:corePills:)` / `coalesceLayouts(_:corePills:)`
+/// backed directly by `os_document_timeline_pills_json`.
 public enum TimelinePillCoalescer {
-    public static let epsilonMs: Double = 50.0
+    public static let epsilonMs: Double = 1.0
 
-    public static func coalesceZooms(_ zooms: [AxcutZoomRegionModel]) -> [CoalescedZoomPill] {
+    public static func coalesceZooms(
+        _ zooms: [AxcutZoomRegionModel],
+        corePills: [RegionPillDTO]? = nil
+    ) -> [CoalescedZoomPill] {
+        if let corePills {
+            let coreIdCount = corePills.reduce(0) { $0 + $1.ids.count }
+            if coreIdCount == zooms.count {
+                let byId = Dictionary(uniqueKeysWithValues: zooms.map { ($0.id, $0) })
+                let mapped = corePills.compactMap { pill -> CoalescedZoomPill? in
+                    guard let firstId = pill.ids.first, let rep = byId[firstId] else { return nil }
+                    return CoalescedZoomPill(
+                        id: firstId,
+                        ids: pill.ids,
+                        startMs: pill.start * 1000.0,
+                        endMs: pill.end * 1000.0,
+                        representative: rep
+                    )
+                }
+                if mapped.count == corePills.count {
+                    return mapped
+                }
+            }
+        }
         let sorted = zooms.sorted {
             if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
             return $0.id < $1.id
@@ -648,7 +673,29 @@ public enum TimelinePillCoalescer {
         return result
     }
 
-    public static func coalesceAnnotations(_ annotations: [AxcutAnnotationRegionModel]) -> [CoalescedAnnotationPill] {
+    public static func coalesceAnnotations(
+        _ annotations: [AxcutAnnotationRegionModel],
+        corePills: [RegionPillDTO]? = nil
+    ) -> [CoalescedAnnotationPill] {
+        if let corePills {
+            let coreIdCount = corePills.reduce(0) { $0 + $1.ids.count }
+            if coreIdCount == annotations.count {
+                let byId = Dictionary(uniqueKeysWithValues: annotations.map { ($0.id, $0) })
+                let mapped = corePills.compactMap { pill -> CoalescedAnnotationPill? in
+                    guard let firstId = pill.ids.first, let rep = byId[firstId] else { return nil }
+                    return CoalescedAnnotationPill(
+                        id: firstId,
+                        ids: pill.ids,
+                        startMs: pill.start * 1000.0,
+                        endMs: pill.end * 1000.0,
+                        representative: rep
+                    )
+                }
+                if mapped.count == corePills.count {
+                    return mapped
+                }
+            }
+        }
         let sorted = annotations.sorted {
             if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
             return $0.id < $1.id
@@ -681,7 +728,30 @@ public enum TimelinePillCoalescer {
         return result
     }
 
-    public static func coalesceLayouts(_ regions: [LayoutRegionModel]) -> [CoalescedLayoutPill] {
+    public static func coalesceLayouts(
+        _ regions: [LayoutRegionModel],
+        corePills: [RegionPillDTO]? = nil
+    ) -> [CoalescedLayoutPill] {
+        if let corePills {
+            let coreIdCount = corePills.reduce(0) { $0 + $1.ids.count }
+            if coreIdCount == regions.count {
+                let byId = Dictionary(uniqueKeysWithValues: regions.map { ($0.id, $0) })
+                let mapped = corePills.compactMap { pill -> CoalescedLayoutPill? in
+                    guard let firstId = pill.ids.first, let rep = byId[firstId] else { return nil }
+                    return CoalescedLayoutPill(
+                        id: firstId,
+                        ids: pill.ids,
+                        startMs: pill.start * 1000.0,
+                        endMs: pill.end * 1000.0,
+                        preset: rep.preset,
+                        representative: rep
+                    )
+                }
+                if mapped.count == corePills.count {
+                    return mapped
+                }
+            }
+        }
         let sorted = regions.sorted {
             if abs($0.startMs - $1.startMs) > 0.001 { return $0.startMs < $1.startMs }
             return $0.id < $1.id

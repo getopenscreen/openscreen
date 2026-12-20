@@ -3760,7 +3760,7 @@ impl ZeroCopyGpuPipeline {
         self.stroke_round(win_rect, rad, &app_border, 1.0);
 
         if state.frame_style != FrameStyleKind::None && win_rect.height > 110.0 {
-            // Subtle macOS/Win window header bar respecting Dark/Light frame theme (`P2-11`)
+            // Native Windows window header bar respecting Dark/Light frame theme (`P2-11`)
             let hdr = RectF {
                 x: win_rect.x,
                 y: win_rect.y,
@@ -3768,32 +3768,38 @@ impl ZeroCopyGpuPipeline {
                 height: 28.0,
             };
             self.fill_round(hdr, rad.min(10.0), &app_chrome);
-            for (i, hex) in [0xff5f57_u32, 0xfebc2e, 0x28c840].iter().enumerate() {
-                let b = self.make_brush(RgbaColor::from_hex(*hex, 0.95))?;
-                self.d2d_context.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: win_rect.x + 16.0 + (i as f32) * 14.0,
-                            y: win_rect.y + 14.0,
-                        },
-                        radiusX: 4.5,
-                        radiusY: 4.5,
-                    },
-                    &b,
-                );
+            let cap_btn_w = 26.0_f32;
+            let cap_right = win_rect.x + win_rect.width - 4.0;
+            let cap_col = if dark_frame {
+                RgbaColor::from_hex(0xcbd5e1, 0.9)
+            } else {
+                RgbaColor::from_hex(0x334155, 0.9)
+            };
+            for (i, glyph) in ["\u{2014}", "\u{25A1}", "\u{00D7}"].iter().enumerate() {
+                let bx = cap_right - ((3 - i) as f32) * cap_btn_w;
+                self.draw_text(
+                    glyph,
+                    RectF { x: bx, y: win_rect.y, width: cap_btn_w, height: 28.0 },
+                    10.5,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    cap_col,
+                    &state.locale,
+                )?;
             }
             self.draw_text(
                 &state.doc.project.title,
                 RectF {
-                    x: win_rect.x + 68.0,
+                    x: win_rect.x + 12.0,
                     y: win_rect.y,
-                    width: win_rect.width - 136.0,
+                    width: (win_rect.width - cap_btn_w * 3.0 - 20.0).max(40.0),
                     height: 28.0,
                 },
                 11.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 FontFamilyKind::Mono,
-                TextAlignKind::Center,
+                TextAlignKind::Natural,
                 app_chrome_title_col,
                 &state.locale,
             )?;
@@ -5451,8 +5457,17 @@ impl ZeroCopyGpuPipeline {
             // Off-screen vertical culling: skip scrolled-out inspector controls so DirectWrite
             // layout & D2D geometry work stays O(visible) during scrubbing (`#200`, `#201`).
             if let Some(clip) = clip_rect {
+                let bottom_edge = clip.y + clip.height;
                 if ctrl.rect.y + ctrl.rect.height < clip.y - 2.0
-                    || ctrl.rect.y > clip.y + clip.height + 2.0
+                    || ctrl.rect.y > bottom_edge + 2.0
+                {
+                    continue;
+                }
+                // Avoid clipping a section header down to a 1–2 px crossbar sliver (e.g. "Frame"
+                // peeking under Blur background as a stray `-` glyph).
+                if ctrl.kind == PanelControlKind::SectionHeader
+                    && ctrl.rect.height <= 24.0
+                    && ctrl.rect.y + ctrl.rect.height.min(12.0) > bottom_edge
                 {
                     continue;
                 }

@@ -63,7 +63,8 @@ final class Wave3ParityTests: XCTestCase {
 
         // 4. Picture In Picture: screen visible + square corner camera bubble
         controller.composition.layoutPreset = .pictureInPicture
-        controller.composition.webcamShape = .circle
+        controller.composition.webcamShape = .square
+        controller.composition.webcamRoundness = 1.0
         let pipLayout = PreviewStageLayout(size: stageSize, composition: controller.composition, hasCamera: true)
         XCTAssertTrue(pipLayout.screenVisible)
         XCTAssertTrue(pipLayout.cameraVisible)

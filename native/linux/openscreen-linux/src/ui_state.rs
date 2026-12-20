@@ -105,6 +105,7 @@ pub enum TimelineSelection {
     Annotation(String),
     AudioTrack(String),
     LayoutRegion(String),
+    ShaderEffect(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +117,7 @@ pub enum TimelineTrackLane {
     Annotation,
     AudioTrack,
     Layout,
+    ShaderEffect,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -321,6 +323,32 @@ impl V4TimelineModel {
             }
         }
 
+        // Lane 6 (y = 264, h = 22): Off-Menu Shader Effect ranges (if any)
+        if let Some(fx_ranges) = &doc.shader_effect_ranges {
+            let fx_defs = doc.shader_effects.as_deref().unwrap_or(&[]);
+            for range in fx_ranges {
+                let s = (range.start_ms / 1000.0).max(0.0);
+                let e = (range.end_ms / 1000.0).max(s + 0.05);
+                let (x, w) = make_span_x(s, e);
+                let label = fx_defs
+                    .iter()
+                    .find(|d| d.id == range.effect_id)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_else(|| range.effect_id.clone());
+                pills.push(TimelinePill {
+                    id: range.id.clone(),
+                    lane: TimelineTrackLane::ShaderEffect,
+                    label,
+                    start_sec: s,
+                    end_sec: e,
+                    x,
+                    y: 264.0,
+                    width: w,
+                    height: 22.0,
+                });
+            }
+        }
+
         // Bottom Primary Clip Track (y = 240, h = 66, 3px gap inset) matching v2.5.0 02_editor_dark.png (y=796..861)
         for c in &doc.timeline.clips {
             let (raw_x, raw_w) = make_span_x(c.timeline_start_sec, c.timeline_end_sec);
@@ -477,24 +505,11 @@ pub fn toggle_transcript_word_trim_via_app(
 }
 
 fn shadow_level_to_intensity(level: openscreen_app::style_types::ShadowLevelKind) -> f64 {
-    match level {
-        openscreen_app::style_types::ShadowLevelKind::None => 0.0,
-        openscreen_app::style_types::ShadowLevelKind::Light => 0.25,
-        openscreen_app::style_types::ShadowLevelKind::Medium => 0.5,
-        openscreen_app::style_types::ShadowLevelKind::Strong => 0.85,
-    }
+    level.intensity()
 }
 
 fn shadow_intensity_to_level(intensity: f64) -> openscreen_app::style_types::ShadowLevelKind {
-    if intensity <= 0.05 {
-        openscreen_app::style_types::ShadowLevelKind::None
-    } else if intensity <= 0.37 {
-        openscreen_app::style_types::ShadowLevelKind::Light
-    } else if intensity <= 0.67 {
-        openscreen_app::style_types::ShadowLevelKind::Medium
-    } else {
-        openscreen_app::style_types::ShadowLevelKind::Strong
-    }
+    openscreen_app::style_types::ShadowLevelKind::from_intensity(intensity)
 }
 
 /// Apply a `StylePresetAppearance` directly into `doc.legacy_editor` using strictly canonical
@@ -557,7 +572,7 @@ pub fn apply_style_preset_to_doc(doc: &mut AxcutDocument, style: &StylePresetApp
             serde_json::json!(cam_preset_val != "no-webcam"),
         );
         let cam_shape_val = match style.cam_shape {
-            openscreen_app::style_types::CamMaskShape::Rectangle => "original",
+            openscreen_app::style_types::CamMaskShape::Rectangle => "rectangle",
             openscreen_app::style_types::CamMaskShape::Square => "square",
         };
         obj.insert("webcamMaskShape".into(), serde_json::json!(cam_shape_val));
@@ -693,7 +708,7 @@ pub fn extract_style_preset_from_doc(doc: &AxcutDocument) -> StylePresetAppearan
             style.cam_preset = openscreen_app::style_types::CamLayoutPreset::from_key(cp);
         }
         if let Some(sh) = obj.get("webcamMaskShape").and_then(|v| v.as_str()) {
-            style.cam_shape = if sh == "original" {
+            style.cam_shape = if matches!(sh, "rectangle" | "original") {
                 openscreen_app::style_types::CamMaskShape::Rectangle
             } else {
                 openscreen_app::style_types::CamMaskShape::Square
@@ -1839,12 +1854,12 @@ mod tests {
         assert_eq!(le["wallpaperMotion"], "aurora");
         assert!((le["backgroundBlur"].as_f64().unwrap() - 0.5).abs() < 1e-6);
         assert!((le["motionBlurAmount"].as_f64().unwrap() - 0.4).abs() < 1e-6);
-        assert!((le["shadowIntensity"].as_f64().unwrap() - 0.85).abs() < 1e-6);
+        assert!((le["shadowIntensity"].as_f64().unwrap() - 0.9).abs() < 1e-6);
         assert_eq!(le["webcamLayoutPreset"], "dual-frame");
-        assert_eq!(le["webcamMaskShape"], "original");
+        assert_eq!(le["webcamMaskShape"], "rectangle");
         assert_eq!(le["webcamAnchor"], "top-left");
         assert_eq!(le["webcamBackgroundMode"], "transparent");
-        assert!((le["webcamShadowIntensity"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+        assert!((le["webcamShadowIntensity"].as_f64().unwrap() - 0.3).abs() < 1e-6);
         assert_eq!(le["cursorTheme"], "prism-glow");
         assert_eq!(le["cursorModel3d"], true);
         assert!((le["cursorSmoothing"].as_f64().unwrap() - 0.3).abs() < 1e-6);

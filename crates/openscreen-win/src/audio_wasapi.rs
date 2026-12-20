@@ -538,10 +538,9 @@ pub struct SharedAudioMixerState {
     pub channels: u16,
     pub phase: f64,
     pub output_gain_linear: f32,
-    /// Lightweight voice-enhance DSP (85 Hz high-pass rumble filter + speech presence boost + soft limiter).
+    /// Lightweight voice-enhance DSP (shared SSOT `openscreen_core::audio_dsp::VoiceEnhanceDsp`).
     pub voice_enhance_enabled: bool,
-    hp_prev_in: [f32; 2],
-    hp_prev_out: [f32; 2],
+    voice_enhance_dsp: openscreen_core::audio_dsp::VoiceEnhanceDsp,
     /// Per-asset decoded PCM keyed by `asset_id` (supports multi-clip + voiceover/TTS/music tracks).
     pub asset_pcm: HashMap<String, Arc<DecodedAssetPcm>>,
     /// Resolved audio source file path last decoded into `asset_pcm[asset_id]` (allows instant
@@ -610,8 +609,9 @@ impl SharedAudioMixerState {
             phase: 0.0,
             output_gain_linear: initial_gain,
             voice_enhance_enabled: false,
-            hp_prev_in: [0.0; 2],
-            hp_prev_out: [0.0; 2],
+            voice_enhance_dsp: openscreen_core::audio_dsp::VoiceEnhanceDsp::new(
+                sample_rate.max(8_000) as f32,
+            ),
             asset_pcm: HashMap::new(),
             asset_pcm_source: HashMap::new(),
             asset_waveform_peaks: HashMap::new(),
@@ -905,21 +905,14 @@ impl SharedAudioMixerState {
                 rendered_frames += sub_frames;
             }
 
-            // Optional Voice Enhance DSP (`E-9`): 85 Hz 1st-order high-pass rumble removal
-            // + gentle speech loudness/presence lift (+3.5 dB) + smooth tanh soft-limiter.
+            // Optional Voice Enhance DSP (`E-9`): shared SSOT (`openscreen_core::audio_dsp`)
+            // so live WASAPI preview and compositor export emit identical samples.
             if self.voice_enhance_enabled {
-                let dt = 1.0_f32 / self.sample_rate.max(8_000) as f32;
-                let rc = 1.0_f32 / (std::f32::consts::TAU * 85.0);
-                let alpha = rc / (rc + dt);
-                const BOOST: f32 = 1.496; // +3.5 dB
-                for i in 0..frames {
-                    for c in 0..ch.min(2) {
-                        let x = out_pcm[i * ch + c];
-                        let y = alpha * (self.hp_prev_out[c] + x - self.hp_prev_in[c]);
-                        self.hp_prev_in[c] = x;
-                        self.hp_prev_out[c] = y;
-                        out_pcm[i * ch + c] = (y * BOOST).tanh();
-                    }
+                if ch == 2 {
+                    self.voice_enhance_dsp
+                        .process_interleaved_stereo(&mut out_pcm[..frames * 2]);
+                } else {
+                    self.voice_enhance_dsp.process_mono(&mut out_pcm[..frames]);
                 }
             }
 
@@ -2599,6 +2592,29 @@ mod tests {
         let _ = mixer_dc.render_block(&mut buf_dc);
         let tail_abs = buf_dc[buf_dc.len() - 2].abs();
         assert!(tail_abs < 0.05, "85 Hz HPF must reject DC rumble, got tail={tail_abs}");
+
+        // SSOT parity check: `openscreen_core::audio_dsp::VoiceEnhanceDsp` matches the canonical
+        // 85 Hz 1st-order HPF + +3.5 dB boost (1.496x) + tanh limiter formula sample-for-sample.
+        {
+            let dt = 1.0_f32 / sr as f32;
+            let rc = 1.0_f32 / (std::f32::consts::TAU * 85.0);
+            let alpha = rc / (rc + dt);
+            const BOOST: f32 = 1.496;
+            let mut ref_buf = vec![0.15_f32, -0.35, 0.5, -0.1, 0.25, 0.0, -0.6, 0.4];
+            let mut ssot_buf = ref_buf.clone();
+            let mut prev_in = 0.0_f32;
+            let mut prev_out = 0.0_f32;
+            for s in &mut ref_buf {
+                let x = *s;
+                let y = alpha * (prev_out + x - prev_in);
+                prev_in = x;
+                prev_out = y;
+                *s = (y * BOOST).tanh();
+            }
+            let mut dsp = openscreen_core::audio_dsp::VoiceEnhanceDsp::new(sr as f32);
+            dsp.process_mono(&mut ssot_buf);
+            assert_eq!(ssot_buf, ref_buf, "VoiceEnhanceDsp must match canonical 85 Hz / 1.496 formula");
+        }
 
         // 2. D-4: extract_media_to_16khz_mono_wav resamples a 48 kHz stereo WAV to 16 kHz mono PCM16 WAV.
         let dir = std::env::temp_dir().join(format!(

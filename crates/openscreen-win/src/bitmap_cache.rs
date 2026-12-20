@@ -12,8 +12,8 @@ pub const ELEVENLABS_GUIDE_STEP1_PNG: &[u8] =
 pub const ELEVENLABS_GUIDE_STEP2_PNG: &[u8] =
     include_bytes!("../../../public/guides/elevenlabs-api-step2.png");
 
-/// Exact wallpaper picker order matching `src/lib/wallpaper.ts` (`WALLPAPER_ORDER`).
-pub const WALLPAPER_ORDER: [u8; 18] = [11, 1, 3, 4, 5, 6, 7, 8, 9, 10, 2, 12, 13, 14, 15, 16, 17, 18];
+/// Canonical wallpaper picker order shared via `openscreen_app::catalogs` (matches `src/lib/wallpaper.ts`).
+pub use openscreen_app::catalogs::WALLPAPER_ORDER;
 
 /// Locate the `public/` directory containing `wallpapers/thumbs/wallpaper11.jpg` and `cursors/`.
 pub fn resolve_public_dir(custom: Option<&Path>) -> Option<PathBuf> {

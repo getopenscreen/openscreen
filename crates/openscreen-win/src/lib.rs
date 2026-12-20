@@ -136,7 +136,12 @@ mod tests {
             waveform_path: None,
             duration_sec: Some(20.0),
             size_bytes: None,
-            video: None,
+            video: Some(openscreen_core::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+            }),
             audio: None,
             transcription_failure: None,
             camera_track: None,
@@ -238,6 +243,7 @@ mod tests {
 
         // Editor layout + hit-testing + RTL UIA tree
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "ar");
+        state.has_recorded_cursor_data = true;
         state.timeline_sec = 5.0;
         let layout = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(layout.rtl);
@@ -2316,10 +2322,19 @@ mod tests {
         state.frame_style = FrameStyleKind::Laptop;
         assert!(!state.format_fill_available(), "Laptop frame disables format fill");
         state.frame_style = FrameStyleKind::None;
+        state.doc.assets[0].camera_track = Some(openscreen_core::document::AxcutCameraTrack {
+            source_path: "cam.mp4".into(),
+            offset_ms: 0,
+            visible: true,
+            width: Some(1280),
+            height: Some(720),
+            ..Default::default()
+        });
         state.cam_layout_preset = CamLayoutPreset::DualFrame;
         assert!(!state.format_fill_available(), "DualFrame disables format fill");
         state.cam_layout_preset = CamLayoutPreset::VerticalStack;
         assert!(!state.format_fill_available(), "VerticalStack disables format fill");
+        state.doc.assets[0].camera_track = None;
         state.cam_layout_preset = CamLayoutPreset::PictureInPicture;
 
         // 3. Wave 3 (`D-1`): Export dialog quality cards reflect shared `compute_export_dimensions` for 9:16.
@@ -2330,7 +2345,7 @@ mod tests {
             .iter()
             .find(|c| c.id == "dlg.q.1080p")
             .expect("dlg.q.1080p card");
-        assert_eq!(card_1080.value_label, "1080 × 1920");
+        assert_eq!(card_1080.value_label, "1080 × 1920 · Upscale");
         state.dialog = ActiveDialog::None;
 
         // 4. Wave 3 (`C-1`, `C-2`, `C-5`): Clip delete badge hit-test + DeleteSelectedRegion + Undo.
@@ -7012,7 +7027,12 @@ mod tests {
             waveform_path: None,
             duration_sec: Some(10.0),
             size_bytes: None,
-            video: None,
+            video: Some(openscreen_core::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+            }),
             audio: None,
             transcription_failure: None,
             camera_track: None,

@@ -2341,6 +2341,8 @@ final class EditorToolTipContainerView: NSView, OSNativeToolTipHost {
     private var registeredEntries: [RegisteredEntry] = []
     private var pendingSyncWorkItem: DispatchWorkItem?
     private var scrollObserver: NSObjectProtocol?
+    private var hoverTrackingArea: NSTrackingArea?
+    private var lastAppliedHostingToolTip: String?
     private(set) var lastSyncDiagnostics: String = "not-synced"
 
     var registeredToolTipCount: Int {
@@ -2430,6 +2432,42 @@ final class EditorToolTipContainerView: NSView, OSNativeToolTipHost {
             }
         }
         scheduleToolTipSync(delay: 0.12)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        let pt = convert(event.locationInWindow, from: nil)
+        let hitView = hostingView.hitTest(pt)
+        let resolved: String? = (hitView is NarrationTextView)
+            ? nil
+            : toolTipText(atContainerPoint: pt)
+        if lastAppliedHostingToolTip != resolved {
+            lastAppliedHostingToolTip = resolved
+            hostingView.toolTip = resolved
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if lastAppliedHostingToolTip != nil {
+            lastAppliedHostingToolTip = nil
+            hostingView.toolTip = nil
+        }
     }
 
     override func layout() {

@@ -504,11 +504,71 @@ fn main() -> glib::ExitCode {
                             if let Some(ed) = ed_opt {
                                 ed.window.present();
                                 let cat = ed.catalog.borrow().clone();
-                                present_about_dialog(&ed.window, &cat);
+                                let ed_diag = Rc::clone(&ed);
+                                present_about_dialog(
+                                    &ed.window,
+                                    &cat,
+                                    Some(Rc::new(move || ed_diag.save_diagnostics())),
+                                );
                             } else if let Some(h) = hud_opt {
                                 h.restore_wayland_safe();
                                 let cat = LocaleCatalog::load_default(&h.current_locale());
-                                present_about_dialog(&h.window, &cat);
+                                let cfg_diag = cfg_dir.clone();
+                                let hud_notice = h.status_notice.clone();
+                                present_about_dialog(
+                                    &h.window,
+                                    &cat,
+                                    Some(Rc::new(move || {
+                                        let s = load_persisted_settings(&cfg_diag);
+                                        let snap = DiagnosticsSnapshot {
+                                            app_version: env!("CARGO_PKG_VERSION").to_string(),
+                                            onnx_ready: onnx_segmentation_ready(),
+                                            capture_helper_found: discover_pipewire_helper()
+                                                .map(|p| p.display().to_string()),
+                                            ffmpeg_found: resolve_ffmpeg_executable()
+                                                .map(|p| p.display().to_string()),
+                                            mcp_running: false,
+                                            mcp_port: s.mcp_settings.port,
+                                            mcp_token_present: false,
+                                            recordings_dir: resolve_effective_recordings_dir(
+                                                &cfg_diag,
+                                                s.recordings_dir
+                                                    .as_deref()
+                                                    .or(s.recording_prefs.recordings_dir.as_deref()),
+                                            )
+                                            .display()
+                                            .to_string(),
+                                            settings_dir: cfg_diag.display().to_string(),
+                                            llm_provider: s.llm_config.provider.clone(),
+                                            model_id: s.llm_config.model.clone(),
+                                            allow_agent_edits: s
+                                                .llm_config
+                                                .allow_agent_edits
+                                                .unwrap_or(true),
+                                            tts_provider_idx: 5,
+                                            tts_voice: s.tts_audio_config.tts_voice.clone(),
+                                            stt_language: s.tts_audio_config.stt_language.clone(),
+                                            rec_countdown_sec: s.rec_countdown_sec,
+                                            project_title: "HUD".to_string(),
+                                            project_path: None,
+                                            clips: 0,
+                                            assets: 0,
+                                            zoom_ranges: 0,
+                                            annotations: 0,
+                                            audio_tracks: 0,
+                                            wallpaper: String::new(),
+                                            captions_enabled: false,
+                                        };
+                                        let bytes = build_diagnostics_zip_from_snapshot(&snap);
+                                        let _ = std::fs::create_dir_all(&cfg_diag);
+                                        let out_zip = cfg_diag.join("openscreen-linux-diagnostics.zip");
+                                        let _ = std::fs::write(&out_zip, bytes);
+                                        hud_notice.set_text(&format!(
+                                            "Diagnostics saved: {}",
+                                            out_zip.display()
+                                        ));
+                                    })),
+                                );
                             }
                         }
                         TrayAction::SaveDiagnostics => {

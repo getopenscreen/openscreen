@@ -24,11 +24,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
+use openscreen_app::catalogs::{DEFAULT_STYLE_RANGES, WALLPAPER_ORDER};
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::scene_assets::{collect_recorded_cursor_types, resolve_scene_asset_path};
 use openscreen_app::settings_store::{
     onnx_segmentation_ready, PersistedNativeSettings, CURSOR_THEME_IDS, TRANSLATION_LANGUAGES,
 };
+use openscreen_app::style_types::ShadowLevelKind;
 use openscreen_app::transcript_ops::translate_segments_via_llm;
 use openscreen_core::captions::{
     apply_named_caption_style, delete_caption_translation, format_subtitle_file, raw_caption_cues,
@@ -37,13 +39,17 @@ use openscreen_core::captions::{
 };
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{
-    AnnotationType, ArrowDirection, AxcutClipCropRegion, AxcutDocument, AxcutTranscript, BlurData,
-    BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset, TextAnimationKind,
+    AnnotationType, ArrowDirection, AudioTrackKind, AxcutClipCropRegion, AxcutDocument,
+    AxcutTranscript, BlurData, BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset,
+    ShaderEffectParam, ShaderEffectTarget, ShaderEffectValue, TextAnimationKind,
     TranscriptSegmentKind, ZoomFocusMode,
 };
 use openscreen_core::export::sanitize_export_filename;
 use openscreen_core::scene::effective_zoom_scale;
 use openscreen_core::store::write_file_atomic;
+use openscreen_core::style_math::{
+    self, CropHandle, FormatFillAvailability, NormalizedCropRect, WEBCAM_FREE_MIN_CROP_SIZE,
+};
 use openscreen_core::timeline::pills;
 
 use crate::ai_client::resolve_provider_auth;
@@ -107,7 +113,7 @@ const WEBCAM_BG_COLOR_PRESETS: &[&str] = &[
     "#10b981", "#0f172a", "#1e293b", "#3b82f6", "#6366f1", "#ec4899", "#f97316", "#ffffff",
 ];
 
-const WEBCAM_MIN_CROP_SIZE: f64 = 0.15;
+const WEBCAM_MIN_CROP_SIZE: f64 = WEBCAM_FREE_MIN_CROP_SIZE;
 
 const CANONICAL_CURSOR_TYPES: &[&str] = &[
     "pointer",
@@ -300,209 +306,66 @@ fn rgba_to_hex(rgba: gtk4::gdk::RGBA) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn hex_to_hsl(hex: &str) -> (f64, f64, f64) {
-    let (r, g, b) = parse_hex_rgb(hex).unwrap_or((0.23, 0.51, 0.96));
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) * 0.5;
-    let d = max - min;
-    if d.abs() < 1e-9 {
-        return (0.0, 0.0, l * 100.0);
-    }
-    let s = d / (1.0 - (2.0 * l - 1.0).abs());
-    let h = if (max - r).abs() < 1e-9 {
-        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) * 60.0
-    } else if (max - g).abs() < 1e-9 {
-        ((b - r) / d + 2.0) * 60.0
-    } else {
-        ((r - g) / d + 4.0) * 60.0
-    };
-    (h, s * 100.0, l * 100.0)
-}
-
-fn hsl_to_hex(h: f64, s: f64, l: f64) -> String {
-    let sat = s / 100.0;
-    let lig = l / 100.0;
-    let a = sat * lig.min(1.0 - lig);
-    let chan = |k: f64| -> u8 {
-        let p = (k + h / 30.0).rem_euclid(12.0);
-        let v = lig - a * (p - 3.0).min(9.0 - p).clamp(-1.0, 1.0);
-        (v * 255.0).round().clamp(0.0, 255.0) as u8
-    };
-    format!("#{:02x}{:02x}{:02x}", chan(0.0), chan(8.0), chan(4.0))
-}
-
-/// Exact v2.5 `src/lib/gradientBuilder.ts` one-color harmonious gradient generator.
+/// Delegates to the canonical SSOT implementation in `openscreen_core::style_math`.
 fn one_color_gradient(hex: &str) -> String {
-    const ANGLE_DEG: f64 = 135.0;
-    const L_MIN: f64 = 35.0;
-    const L_MAX: f64 = 85.0;
-    const HUE_TURN: f64 = 18.0;
-    const LIGHTNESS_STEP: f64 = 12.0;
-    let (h, s, l) = hex_to_hsl(hex);
-    let from = l.clamp(L_MIN, L_MAX);
-    let to = if from - LIGHTNESS_STEP >= L_MIN {
-        from - LIGHTNESS_STEP
-    } else {
-        from + LIGHTNESS_STEP
-    };
-    format!(
-        "linear-gradient({ANGLE_DEG:.0}deg, {}, {})",
-        hsl_to_hex(h, s, from),
-        hsl_to_hex(h + HUE_TURN, s, to)
-    )
+    // Delegates to openscreen_core::style_math (135 deg, L [35, 85], +18 deg hue, ±12 step).
+    style_math::one_color_gradient(hex)
 }
 
 fn extract_gradient_stops_and_angle(wp: &str) -> Option<(f64, String, String)> {
-    let inner = wp
-        .trim()
-        .strip_prefix("linear-gradient(")?
-        .strip_suffix(')')?;
-    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-    if parts.len() < 3 {
-        return None;
-    }
-    let angle = parts[0]
-        .strip_suffix("deg")
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(135.0)
-        .clamp(0.0, 360.0);
-    let s1_raw = parts[1].split_whitespace().next()?;
-    let s2_raw = parts.last()?.split_whitespace().next()?;
-    let s1 = normalize_hex_color(s1_raw)?;
-    let s2 = normalize_hex_color(s2_raw)?;
-    Some((angle, s1, s2))
+    let parsed = style_math::parse_css_gradient_stops_and_angle(wp)?;
+    Some((
+        parsed.angle_deg as f64,
+        format!("#{:06x}", parsed.start_rgb),
+        format!("#{:06x}", parsed.end_rgb),
+    ))
 }
 
 fn gradient_seed_color(wp: &str) -> Option<String> {
-    extract_gradient_stops_and_angle(wp).map(|(_, s1, _)| s1)
+    style_math::gradient_seed_color(wp)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NativeFormatEntry {
-    token: String,
-    width: u32,
-    height: u32,
-    clip_count: usize,
-}
-
-fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
-    }
-    a.max(1)
-}
-
-fn clip_post_crop_dims(doc: &AxcutDocument) -> Vec<(u32, u32)> {
-    let mut out = Vec::new();
-    for clip in &doc.timeline.clips {
-        let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) else {
-            continue;
-        };
-        let Some(video) = asset.video.as_ref() else {
-            continue;
-        };
-        if video.width == 0 || video.height == 0 {
-            continue;
-        }
-        let cw = clip.crop_region.map_or(1.0, |c| c.width).clamp(0.05, 1.0);
-        let ch = clip.crop_region.map_or(1.0, |c| c.height).clamp(0.05, 1.0);
-        let w = ((video.width as f64 * cw).round() as u32).max(2);
-        let h = ((video.height as f64 * ch).round() as u32).max(2);
-        out.push((w, h));
-    }
-    out
-}
-
-fn collect_native_formats(doc: &AxcutDocument) -> Vec<NativeFormatEntry> {
-    let mut out: Vec<NativeFormatEntry> = Vec::new();
-    for (w, h) in clip_post_crop_dims(doc) {
-        let g = gcd_u32(w, h);
-        let rw = w / g;
-        let rh = h / g;
-        let token = format!("{rw}:{rh}");
-        if let Some(existing) = out.iter_mut().find(|e| {
-            let ea = e.width as f64 / e.height.max(1) as f64;
-            let ba = w as f64 / h.max(1) as f64;
-            (ea - ba).abs() < 0.015
-        }) {
-            existing.clip_count += 1;
-        } else {
-            out.push(NativeFormatEntry {
-                token,
-                width: w,
-                height: h,
-                clip_count: 1,
-            });
-        }
-    }
-    out
+fn collect_native_formats(doc: &AxcutDocument) -> Vec<style_math::NativeFormatEntry> {
+    style_math::collect_native_formats(doc)
 }
 
 fn is_auto_format_available(doc: &AxcutDocument) -> bool {
-    collect_native_formats(doc).len() <= 1
+    style_math::is_auto_format_available(doc)
 }
 
 fn auto_format_dims(doc: &AxcutDocument) -> Option<(u32, u32)> {
-    let first = clip_post_crop_dims(doc).into_iter().next()?;
-    let ar = openscreen_core::scene::compute_auto_aspect_ratio(doc);
-    if !ar.is_finite() || ar <= 0.05 {
-        return Some(first);
-    }
-    let h = first.1.max(2);
-    let w = (((h as f64 * ar as f64) / 2.0).round() as u32 * 2).max(2);
-    Some((w, h))
+    style_math::auto_format_dims(doc)
 }
 
 fn apply_aspect_ratio_selection(doc: &mut AxcutDocument, token: &str) {
     set_legacy_editor_field(doc, "aspectRatio", serde_json::json!(token));
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FormatFillAvailability {
-    Available,
-    Disabled,
-}
-
 fn format_fill_availability(doc: &AxcutDocument) -> FormatFillAvailability {
-    let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
-    let fmt = le
-        .and_then(|m| m.get("aspectRatio"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("auto");
-    let frame = le
-        .and_then(|m| m.get("frame"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("none");
-    if fmt.eq_ignore_ascii_case("auto")
-        || fmt.eq_ignore_ascii_case("native")
-        || frame != "none"
-    {
-        return FormatFillAvailability::Disabled;
-    }
-    let Some(target_ar) = openscreen_core::scene::parse_aspect_ratio_token(fmt) else {
-        return FormatFillAvailability::Disabled;
-    };
-    let dims = clip_post_crop_dims(doc);
-    if let Some((w, h)) = dims.first() {
-        let src_ar = *w as f32 / (*h).max(1) as f32;
-        if (src_ar - target_ar).abs() < 0.02 {
-            return FormatFillAvailability::Disabled;
-        }
-    }
-    FormatFillAvailability::Available
+    style_math::format_fill_availability(doc)
 }
 
 fn apply_zoom_rotation_preset(
     z: &mut openscreen_core::document::AxcutZoomRegion,
     rot: Option<Rotation3DPreset>,
 ) {
-    z.rotation_preset = rot;
-    if rot == Some(Rotation3DPreset::Orbit) {
-        z.focus_mode = Some(ZoomFocusMode::Auto);
-    }
+    style_math::apply_zoom_rotation_preset(z, rot);
+}
+
+fn doc_has_camera_track(doc: &AxcutDocument) -> bool {
+    doc.timeline.clips.iter().any(|c| {
+        if c.inserted_speech
+            .as_ref()
+            .is_some_and(|m| m.has_generated_webcam())
+        {
+            return true;
+        }
+        doc.assets
+            .iter()
+            .find(|a| a.id == c.asset_id)
+            .and_then(|a| a.camera_track.as_ref())
+            .is_some_and(|ct| !ct.source_path.trim().is_empty())
+    })
 }
 
 struct EffectsControls {
@@ -573,6 +436,7 @@ struct LayoutControls {
     bg_wallpaper_buttons: Vec<(String, gtk4::Button)>,
     crop_box: gtk4::DrawingArea,
     crop_reset_btn: gtk4::Button,
+    no_webcam_notice: gtk4::Box,
     no_webcam_text: Rc<RefCell<String>>,
 }
 
@@ -1480,9 +1344,9 @@ impl FloatingInspectorWidget {
         let shadow = le
             .and_then(|m| m.get("shadowIntensity"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(0.5);
+            .unwrap_or(ShadowLevelKind::Medium.intensity());
         for &(val, ref btn) in &self.effects_controls.shadow_buttons {
-            if (shadow - val).abs() < 0.12 && !btn.is_active() {
+            if (shadow - val).abs() < 0.14 && !btn.is_active() {
                 btn.set_active(true);
             }
         }
@@ -1490,16 +1354,22 @@ impl FloatingInspectorWidget {
         let pad = le
             .and_then(|m| m.get("padding"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(45.0)
-            .clamp(0.0, 100.0);
+            .unwrap_or(DEFAULT_STYLE_RANGES.screen_padding_pct_default as f64)
+            .clamp(
+                DEFAULT_STYLE_RANGES.screen_padding_pct_min as f64,
+                DEFAULT_STYLE_RANGES.screen_padding_pct_max as f64,
+            );
         if (self.effects_controls.pad_scale.value() - pad).abs() > 0.25 {
             self.effects_controls.pad_scale.set_value(pad);
         }
         let rad = le
             .and_then(|m| m.get("borderRadius"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(12.0)
-            .clamp(0.0, 48.0);
+            .unwrap_or(DEFAULT_STYLE_RANGES.screen_roundness_px_default as f64)
+            .clamp(
+                DEFAULT_STYLE_RANGES.screen_roundness_px_min as f64,
+                DEFAULT_STYLE_RANGES.screen_roundness_px_max as f64,
+            );
         if (self.effects_controls.rad_scale.value() - rad).abs() > 0.25 {
             self.effects_controls.rad_scale.set_value(rad);
         }
@@ -1544,9 +1414,9 @@ impl FloatingInspectorWidget {
         let wsh = le
             .and_then(|m| m.get("webcamShadowIntensity"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(0.5);
+            .unwrap_or(ShadowLevelKind::Medium.intensity());
         for &(val, ref btn) in &self.layout_controls.shadow_buttons {
-            if (wsh - val).abs() < 0.12 && !btn.is_active() {
+            if (wsh - val).abs() < 0.14 && !btn.is_active() {
                 btn.set_active(true);
             }
         }
@@ -1554,7 +1424,7 @@ impl FloatingInspectorWidget {
             .and_then(|m| m.get("webcamMaskShape"))
             .and_then(|v| v.as_str())
             .unwrap_or("square");
-        if shape == "original" {
+        if matches!(shape, "rectangle" | "original") {
             if !self.layout_controls.shape_original.is_active() {
                 self.layout_controls.shape_original.set_active(true);
             }
@@ -1582,11 +1452,17 @@ impl FloatingInspectorWidget {
         let size = le
             .and_then(|m| m.get("webcamSizePreset"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(24.0)
-            .clamp(10.0, 50.0);
+            .unwrap_or(DEFAULT_STYLE_RANGES.cam_size_pct_default as f64)
+            .clamp(
+                DEFAULT_STYLE_RANGES.cam_size_pct_min as f64,
+                DEFAULT_STYLE_RANGES.cam_size_pct_max as f64,
+            );
         if (self.layout_controls.size_scale.value() - size).abs() > 0.25 {
             self.layout_controls.size_scale.set_value(size);
         }
+        self.layout_controls
+            .no_webcam_notice
+            .set_visible(!doc_has_camera_track(doc));
 
         // Sync ONNX AI Webcam Background mode, blur intensity, and custom color/image
         let bg_mode = read_webcam_bg_mode(doc);
@@ -1977,6 +1853,14 @@ impl FloatingInspectorWidget {
                         &cat.t_or("timeline.layouts.title", "Layout"),
                     );
                     self.populate_layout_region_controls(&cat, region_id);
+                }
+                TimelineSelection::ShaderEffect(fx_range_id) => {
+                    self.set_selection_header(
+                        VectorIcon::Wand2,
+                        "applications-graphics-symbolic",
+                        &cat.t_or("timeline.labels.effect", "Effect"),
+                    );
+                    self.populate_shader_effect_controls(&cat, fx_range_id);
                 }
             }
             apply_interactive_cursors(&self.selection_body);
@@ -3366,6 +3250,84 @@ impl FloatingInspectorWidget {
         mute_row.append(&msw);
         self.selection_body.append(&mute_row);
 
+        let is_voiceover = track.kind == AudioTrackKind::Voiceover;
+        let max_fade_sec = ((track.end_ms - track.start_ms) / 1000.0).clamp(0.5, 10.0);
+
+        let (fade_in_row, fade_in_scale) = make_labeled_scale_unit(
+            &cat.t_or("settings.audioTrack.fadeIn", "Fade in"),
+            0.0,
+            max_fade_sec,
+            (track.fade_in_ms as f64 / 1000.0).clamp(0.0, max_fade_sec),
+            " s",
+        );
+        {
+            let sess = self.session.clone();
+            let tid = track_id.to_string();
+            fade_in_scale.connect_value_changed(move |s| {
+                let ms = (s.value().max(0.0) * 1000.0).round() as u64;
+                sess.commit_slider("Audio track fade in", |d| {
+                    if let Some(t) = d.audio_tracks.iter_mut().find(|t| t.id == tid) {
+                        t.fade_in_ms = ms;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            });
+        }
+        self.selection_body.append(&fade_in_row);
+
+        let (fade_out_row, fade_out_scale) = make_labeled_scale_unit(
+            &cat.t_or("settings.audioTrack.fadeOut", "Fade out"),
+            0.0,
+            max_fade_sec,
+            (track.fade_out_ms as f64 / 1000.0).clamp(0.0, max_fade_sec),
+            " s",
+        );
+        {
+            let sess = self.session.clone();
+            let tid = track_id.to_string();
+            fade_out_scale.connect_value_changed(move |s| {
+                let ms = (s.value().max(0.0) * 1000.0).round() as u64;
+                sess.commit_slider("Audio track fade out", |d| {
+                    if let Some(t) = d.audio_tracks.iter_mut().find(|t| t.id == tid) {
+                        t.fade_out_ms = ms;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            });
+        }
+        self.selection_body.append(&fade_out_row);
+
+        if !is_voiceover {
+            let loop_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let ll = gtk4::Label::new(Some(&cat.t_or("settings.audioTrack.loop", "Loop")));
+            ll.set_hexpand(true);
+            ll.set_xalign(0.0);
+            let lsw = gtk4::Switch::new();
+            lsw.set_active(track.loop_enabled);
+            {
+                let sess = self.session.clone();
+                let tid = track_id.to_string();
+                lsw.connect_state_set(move |_, active| {
+                    sess.commit("Loop audio track", |d| {
+                        if let Some(t) = d.audio_tracks.iter_mut().find(|t| t.id == tid) {
+                            t.loop_enabled = active;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    gtk4::glib::Propagation::Proceed
+                });
+            }
+            loop_row.append(&ll);
+            loop_row.append(&lsw);
+            self.selection_body.append(&loop_row);
+        }
+
         let del_btn =
             gtk4::Button::with_label(&cat.t_or("settings.audioTrack.remove", "Remove track"));
         del_btn.add_css_class("openscreen-danger-btn");
@@ -3378,6 +3340,265 @@ impl FloatingInspectorWidget {
                     let before = d.audio_tracks.len();
                     d.audio_tracks.retain(|t| t.id != tid);
                     d.audio_tracks.len() < before
+                }) {
+                    clear_cb();
+                }
+            });
+        }
+        self.selection_body.append(&del_btn);
+    }
+
+    fn populate_shader_effect_controls(&self, cat: &LocaleCatalog, fx_range_id: &str) {
+        let (range, def) = {
+            let d = self.session.doc.borrow();
+            let Some(r) = d
+                .shader_effect_ranges
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|r| r.id == fx_range_id)
+                .cloned()
+            else {
+                return;
+            };
+            let def = d
+                .shader_effects
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|e| e.id == r.effect_id)
+                .cloned();
+            (r, def)
+        };
+
+        let title_text = def
+            .as_ref()
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| range.effect_id.clone());
+        let name_lbl = gtk4::Label::new(Some(&title_text));
+        name_lbl.add_css_class("heading");
+        name_lbl.set_xalign(0.0);
+        name_lbl.set_wrap(true);
+        self.selection_body.append(&name_lbl);
+
+        if let Some(ref fx_def) = def {
+            if !fx_def.description.trim().is_empty() {
+                let desc_lbl = gtk4::Label::new(Some(&fx_def.description));
+                desc_lbl.add_css_class("caption");
+                desc_lbl.add_css_class("openscreen-muted");
+                desc_lbl.set_xalign(0.0);
+                desc_lbl.set_wrap(true);
+                self.selection_body.append(&desc_lbl);
+            }
+
+            // Dynamic parameter controls (`number`, `toggle`, `color`)
+            for param in &fx_def.params {
+                match param {
+                    ShaderEffectParam::Number {
+                        name,
+                        label,
+                        default,
+                        min,
+                        max,
+                    } => {
+                        let lo = min.min(*max);
+                        let hi = max.max(*min).max(lo + 0.01);
+                        let cur = match range.values.get(name) {
+                            Some(ShaderEffectValue::Number(v)) if v.is_finite() => *v,
+                            _ => *default,
+                        }
+                        .clamp(lo, hi);
+                        let disp_lbl = if label.trim().is_empty() {
+                            name.as_str()
+                        } else {
+                            label.as_str()
+                        };
+                        let (row, scale) = make_labeled_scale_unit(disp_lbl, lo, hi, cur, "");
+                        let sess = self.session.clone();
+                        let rid = fx_range_id.to_string();
+                        let pname = name.clone();
+                        scale.connect_value_changed(move |s| {
+                            let val = s.value();
+                            sess.commit_slider("Shader effect parameter", |d| {
+                                if let Some(r) = d
+                                    .shader_effect_ranges
+                                    .iter_mut()
+                                    .flatten()
+                                    .find(|r| r.id == rid)
+                                {
+                                    r.values.insert(pname.clone(), ShaderEffectValue::Number(val));
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                        });
+                        self.selection_body.append(&row);
+                    }
+                    ShaderEffectParam::Toggle {
+                        name,
+                        label,
+                        default,
+                    } => {
+                        let cur = match range.values.get(name) {
+                            Some(ShaderEffectValue::Toggle(v)) => *v,
+                            _ => *default,
+                        };
+                        let disp_lbl = if label.trim().is_empty() {
+                            name.as_str()
+                        } else {
+                            label.as_str()
+                        };
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        let lbl = gtk4::Label::new(Some(disp_lbl));
+                        lbl.set_hexpand(true);
+                        lbl.set_xalign(0.0);
+                        let sw = gtk4::Switch::new();
+                        sw.set_active(cur);
+                        let sess = self.session.clone();
+                        let rid = fx_range_id.to_string();
+                        let pname = name.clone();
+                        sw.connect_state_set(move |_, active| {
+                            sess.commit("Shader effect toggle", |d| {
+                                if let Some(r) = d
+                                    .shader_effect_ranges
+                                    .iter_mut()
+                                    .flatten()
+                                    .find(|r| r.id == rid)
+                                {
+                                    r.values
+                                        .insert(pname.clone(), ShaderEffectValue::Toggle(active));
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            gtk4::glib::Propagation::Proceed
+                        });
+                        row.append(&lbl);
+                        row.append(&sw);
+                        self.selection_body.append(&row);
+                    }
+                    ShaderEffectParam::Color {
+                        name,
+                        label,
+                        default,
+                    } => {
+                        let cur_hex = match range.values.get(name) {
+                            Some(ShaderEffectValue::Color(s)) if !s.trim().is_empty() => {
+                                s.trim().to_string()
+                            }
+                            _ => default.clone(),
+                        };
+                        let disp_lbl = if label.trim().is_empty() {
+                            name.as_str()
+                        } else {
+                            label.as_str()
+                        };
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        let lbl = gtk4::Label::new(Some(disp_lbl));
+                        lbl.set_hexpand(true);
+                        lbl.set_xalign(0.0);
+                        let dlg = gtk4::ColorDialog::new();
+                        dlg.set_with_alpha(false);
+                        let btn = gtk4::ColorDialogButton::new(Some(dlg));
+                        btn.set_rgba(&hex_to_rgba(&cur_hex));
+                        set_color_btn_tooltip(&btn, &format!("Pick color for {disp_lbl}"));
+                        let sess = self.session.clone();
+                        let rid = fx_range_id.to_string();
+                        let pname = name.clone();
+                        btn.connect_rgba_notify(move |b| {
+                            let hex = rgba_to_hex(b.rgba());
+                            sess.commit("Shader effect color", |d| {
+                                if let Some(r) = d
+                                    .shader_effect_ranges
+                                    .iter_mut()
+                                    .flatten()
+                                    .find(|r| r.id == rid)
+                                {
+                                    r.values.insert(pname.clone(), ShaderEffectValue::Color(hex));
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                        });
+                        row.append(&lbl);
+                        row.append(&btn);
+                        self.selection_body.append(&row);
+                    }
+                    ShaderEffectParam::Point { .. } => {}
+                }
+            }
+        }
+
+        // Target selector: image | text | both
+        let target_lbl = gtk4::Label::new(Some(&cat.t_or("settings.effects.target", "Applies to")));
+        target_lbl.add_css_class("heading");
+        target_lbl.set_xalign(0.0);
+        self.selection_body.append(&target_lbl);
+
+        let target_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let mut first_t: Option<gtk4::ToggleButton> = None;
+        for (tgt, label) in [
+            (ShaderEffectTarget::Image, "Image"),
+            (ShaderEffectTarget::Text, "Text"),
+            (ShaderEffectTarget::Both, "Both"),
+        ] {
+            let b = gtk4::ToggleButton::with_label(label);
+            b.add_css_class("openscreen-seg-btn");
+            b.set_hexpand(true);
+            if let Some(f) = &first_t {
+                b.set_group(Some(f));
+            } else {
+                first_t = Some(b.clone());
+            }
+            if range.target == tgt {
+                b.set_active(true);
+            }
+            let sess = self.session.clone();
+            let rid = fx_range_id.to_string();
+            b.connect_toggled(move |btn| {
+                if !btn.is_active() {
+                    return;
+                }
+                sess.commit("Shader effect target", |d| {
+                    if let Some(r) = d
+                        .shader_effect_ranges
+                        .iter_mut()
+                        .flatten()
+                        .find(|r| r.id == rid)
+                    {
+                        r.target = tgt;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            });
+            target_row.append(&b);
+        }
+        self.selection_body.append(&target_row);
+
+        let del_btn = gtk4::Button::with_label(&cat.t_or("common.actions.delete", "Delete effect"));
+        del_btn.add_css_class("openscreen-danger-btn");
+        {
+            let sess = self.session.clone();
+            let rid = fx_range_id.to_string();
+            let clear_cb = Rc::clone(&self.on_clear_selection);
+            del_btn.connect_clicked(move |_| {
+                if sess.commit("Remove shader effect", |d| {
+                    let before = d.shader_effect_ranges.as_ref().map_or(0, Vec::len);
+                    if let Some(ranges) = &mut d.shader_effect_ranges {
+                        ranges.retain(|r| r.id != rid);
+                    }
+                    let after = d.shader_effect_ranges.as_ref().map_or(0, Vec::len);
+                    if after < before {
+                        openscreen_core::ai::prune_unused_shader_effects(d);
+                        true
+                    } else {
+                        false
+                    }
                 }) {
                     clear_cb();
                 }
@@ -3562,33 +3783,17 @@ fn read_webcam_mirrored(doc: &AxcutDocument) -> bool {
 }
 
 fn clamp_webcam_crop(crop: AxcutClipCropRegion) -> AxcutClipCropRegion {
-    let w = if crop.width.is_finite() {
-        crop.width.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)
-    } else {
-        1.0
-    };
-    let h = if crop.height.is_finite() {
-        crop.height.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)
-    } else {
-        1.0
-    };
-    let max_x = (1.0 - w).max(0.0);
-    let max_y = (1.0 - h).max(0.0);
-    let x = if crop.x.is_finite() {
-        crop.x.clamp(0.0, max_x)
-    } else {
-        0.0
-    };
-    let y = if crop.y.is_finite() {
-        crop.y.clamp(0.0, max_y)
-    } else {
-        0.0
-    };
+    let n = style_math::clamp_free_webcam_crop(NormalizedCropRect {
+        x: crop.x,
+        y: crop.y,
+        width: crop.width,
+        height: crop.height,
+    });
     AxcutClipCropRegion {
-        x,
-        y,
-        width: w,
-        height: h,
+        x: n.x,
+        y: n.y,
+        width: n.width,
+        height: n.height,
     }
 }
 
@@ -3671,13 +3876,22 @@ fn pan_webcam_crop(
     dy_norm: f64,
     mirrored: bool,
 ) -> AxcutClipCropRegion {
-    let s = clamp_webcam_crop(start);
     let eff_dx = if mirrored { -dx_norm } else { dx_norm };
+    let n = style_math::pan_free_webcam_crop(
+        NormalizedCropRect {
+            x: start.x,
+            y: start.y,
+            width: start.width,
+            height: start.height,
+        },
+        eff_dx,
+        dy_norm,
+    );
     AxcutClipCropRegion {
-        x: (s.x + eff_dx).clamp(0.0, (1.0 - s.width).max(0.0)),
-        y: (s.y + dy_norm).clamp(0.0, (1.0 - s.height).max(0.0)),
-        width: s.width,
-        height: s.height,
+        x: n.x,
+        y: n.y,
+        width: n.width,
+        height: n.height,
     }
 }
 
@@ -3699,58 +3913,33 @@ fn resize_webcam_crop_corner(
     mirrored: bool,
 ) -> AxcutClipCropRegion {
     let s = clamp_webcam_crop(start);
-    let side = s.width.min(s.height).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
-    let vx = if mirrored {
-        (1.0 - s.x - side).clamp(0.0, (1.0 - side).max(0.0))
-    } else {
-        s.x
+    let (handle, eff_dx) = match (mode, mirrored) {
+        (WebcamCropDragMode::Nw, false) => (CropHandle::Nw, dx_norm),
+        (WebcamCropDragMode::Nw, true) => (CropHandle::Ne, -dx_norm),
+        (WebcamCropDragMode::Ne, false) => (CropHandle::Ne, dx_norm),
+        (WebcamCropDragMode::Ne, true) => (CropHandle::Nw, -dx_norm),
+        (WebcamCropDragMode::Sw, false) => (CropHandle::Sw, dx_norm),
+        (WebcamCropDragMode::Sw, true) => (CropHandle::Se, -dx_norm),
+        (WebcamCropDragMode::Se, false) => (CropHandle::Se, dx_norm),
+        (WebcamCropDragMode::Se, true) => (CropHandle::Sw, -dx_norm),
+        (WebcamCropDragMode::Move | WebcamCropDragMode::None, _) => return s,
     };
-    let vy = s.y;
-
-    let (new_vx, new_vy, new_side) = match mode {
-        WebcamCropDragMode::Nw => {
-            let ax = vx + side;
-            let ay = vy + side;
-            let max_s = ax.min(ay).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
-            let ns = (side - 0.5 * (dx_norm + dy_norm)).clamp(WEBCAM_MIN_CROP_SIZE, max_s);
-            (ax - ns, ay - ns, ns)
-        }
-        WebcamCropDragMode::Ne => {
-            let ax = vx;
-            let ay = vy + side;
-            let max_s = (1.0 - ax).min(ay).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
-            let ns = (side + 0.5 * (dx_norm - dy_norm)).clamp(WEBCAM_MIN_CROP_SIZE, max_s);
-            (ax, ay - ns, ns)
-        }
-        WebcamCropDragMode::Sw => {
-            let ax = vx + side;
-            let ay = vy;
-            let max_s = ax.min(1.0 - ay).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
-            let ns = (side + 0.5 * (-dx_norm + dy_norm)).clamp(WEBCAM_MIN_CROP_SIZE, max_s);
-            (ax - ns, ay, ns)
-        }
-        WebcamCropDragMode::Se => {
-            let ax = vx;
-            let ay = vy;
-            let max_s = (1.0 - ax).min(1.0 - ay).clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
-            let ns = (side + 0.5 * (dx_norm + dy_norm)).clamp(WEBCAM_MIN_CROP_SIZE, max_s);
-            (ax, ay, ns)
-        }
-        WebcamCropDragMode::Move | WebcamCropDragMode::None => (vx, vy, side),
-    };
-
-    let max_off = (1.0 - new_side).max(0.0);
-    let new_x = if mirrored {
-        (1.0 - new_vx - new_side).clamp(0.0, max_off)
-    } else {
-        new_vx.clamp(0.0, max_off)
-    };
-    let new_y = new_vy.clamp(0.0, max_off);
+    let n = style_math::resize_free_webcam_crop(
+        NormalizedCropRect {
+            x: s.x,
+            y: s.y,
+            width: s.width,
+            height: s.height,
+        },
+        handle,
+        eff_dx,
+        dy_norm,
+    );
     AxcutClipCropRegion {
-        x: new_x,
-        y: new_y,
-        width: new_side,
-        height: new_side,
+        x: n.x,
+        y: n.y,
+        width: n.width,
+        height: n.height,
     }
 }
 
@@ -4193,6 +4382,10 @@ fn selection_exists_in_doc(doc: &AxcutDocument, sel: &TimelineSelection) -> bool
             .layout_regions
             .as_ref()
             .is_some_and(|v| v.iter().any(|r| r.id == *id)),
+        TimelineSelection::ShaderEffect(id) => doc
+            .shader_effect_ranges
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|r| r.id == *id)),
     }
 }
 
@@ -4561,7 +4754,7 @@ fn build_effects_page(
 
     let mut wallpaper_buttons = Vec::new();
     let wp_btns_rc: Rc<RefCell<Vec<(String, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
-    for idx in 1..=18usize {
+    for (slot, &idx) in WALLPAPER_ORDER.iter().enumerate() {
         let wp_spec = format!("/wallpapers/wallpaper{idx}.jpg");
         let thumb_spec = format!("/wallpapers/thumbs/wallpaper{idx}.jpg");
         let btn = gtk4::Button::new();
@@ -4597,8 +4790,9 @@ fn build_effects_page(
                 true
             });
         });
-        let col = (idx % 8) as i32;
-        let row = (idx / 8) as i32;
+        let pos = slot + 1;
+        let col = (pos % 8) as i32;
+        let row = (pos / 8) as i32;
         swatch_grid.attach(&btn, col, row, 1, 1);
         wp_btns_rc.borrow_mut().push((wp_spec.clone(), btn.clone()));
         wallpaper_buttons.push((wp_spec, btn));
@@ -5289,10 +5483,10 @@ fn build_effects_page(
     let mut first_sh: Option<gtk4::ToggleButton> = None;
     let mut shadow_buttons = Vec::new();
     for (i, (key, fb, val)) in [
-        ("settings.effects.shadowNone", "None", 0.0),
-        ("settings.effects.shadowLight", "Light", 0.25),
-        ("settings.effects.shadowMedium", "Medium", 0.5),
-        ("settings.effects.shadowStrong", "Strong", 0.85),
+        ("settings.effects.shadowNone", "None", ShadowLevelKind::None.intensity()),
+        ("settings.effects.shadowLight", "Light", ShadowLevelKind::Light.intensity()),
+        ("settings.effects.shadowMedium", "Medium", ShadowLevelKind::Medium.intensity()),
+        ("settings.effects.shadowStrong", "Strong", ShadowLevelKind::Strong.intensity()),
     ]
     .into_iter()
     .enumerate()
@@ -5329,9 +5523,9 @@ fn build_effects_page(
         "Padding",
         cat,
         reg,
-        0.0,
-        100.0,
-        45.0,
+        DEFAULT_STYLE_RANGES.screen_padding_pct_min as f64,
+        DEFAULT_STYLE_RANGES.screen_padding_pct_max as f64,
+        DEFAULT_STYLE_RANGES.screen_padding_pct_default as f64,
         "%",
     );
     {
@@ -5351,9 +5545,9 @@ fn build_effects_page(
         "Roundness",
         cat,
         reg,
-        0.0,
-        48.0,
-        12.0,
+        DEFAULT_STYLE_RANGES.screen_roundness_px_min as f64,
+        DEFAULT_STYLE_RANGES.screen_roundness_px_max as f64,
+        DEFAULT_STYLE_RANGES.screen_roundness_px_default as f64,
         "px",
     );
     {
@@ -5458,6 +5652,33 @@ fn build_layout_page(
         reg,
     ));
     page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    // Notice shown when the active project has no webcam track (`cam_12`).
+    let no_webcam_notice = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    no_webcam_notice.add_css_class("openscreen-card");
+    no_webcam_notice.set_widget_name("no-webcam-notice");
+    no_webcam_notice.append(&lucide_image(
+        VectorIcon::CameraOff,
+        14,
+        "#828c99",
+        "camera-disabled-symbolic",
+    ));
+    let no_webcam_lbl = gtk4::Label::new(Some(&cat.t_or(
+        "settings.layout.noWebcamTrack",
+        "No webcam track in this clip.",
+    )));
+    no_webcam_lbl.add_css_class("caption");
+    no_webcam_lbl.add_css_class("openscreen-muted");
+    no_webcam_lbl.set_xalign(0.0);
+    no_webcam_lbl.set_wrap(true);
+    reg.bind_label(
+        &no_webcam_lbl,
+        "settings.layout.noWebcamTrack",
+        "No webcam track in this clip.",
+    );
+    no_webcam_notice.append(&no_webcam_lbl);
+    no_webcam_notice.set_visible(!doc_has_camera_track(&session.doc.borrow()));
+    page.append(&no_webcam_notice);
 
     let preset_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let p_l = gtk4::Label::new(Some(&cat.t_or("settings.layout.preset", "Preset")));
@@ -5598,10 +5819,10 @@ fn build_layout_page(
     let mut first_ws: Option<gtk4::ToggleButton> = None;
     let mut shadow_buttons = Vec::new();
     for (i, (key, fb, val)) in [
-        ("settings.effects.shadowNone", "None", 0.0),
-        ("settings.effects.shadowLight", "Light", 0.25),
-        ("settings.effects.shadowMedium", "Medium", 0.5),
-        ("settings.effects.shadowStrong", "Strong", 0.85),
+        ("settings.effects.shadowNone", "None", ShadowLevelKind::None.intensity()),
+        ("settings.effects.shadowLight", "Light", ShadowLevelKind::Light.intensity()),
+        ("settings.effects.shadowMedium", "Medium", ShadowLevelKind::Medium.intensity()),
+        ("settings.effects.shadowStrong", "Strong", ShadowLevelKind::Strong.intensity()),
     ]
     .into_iter()
     .enumerate()
@@ -5659,14 +5880,26 @@ fn build_layout_page(
         "settings.layout.shapes.original",
         "Original",
     );
-    for (btn, val) in [(&shape_square, "square"), (&shape_original, "original")] {
+    for (btn, val) in [(&shape_square, "square"), (&shape_original, "rectangle")] {
         let sess = session.clone();
         btn.connect_toggled(move |b| {
             if !b.is_active() {
                 return;
             }
             sess.commit("Camera shape", |d| {
+                let le = d.legacy_editor.as_ref().and_then(|v| v.as_object());
+                let old_shape = le
+                    .and_then(|m| m.get("webcamMaskShape"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("square");
+                let cur_round = le
+                    .and_then(|m| m.get("webcamRoundness"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(style_math::DEFAULT_WEBCAM_ROUNDNESS_SQUARE);
+                let next_round =
+                    style_math::resolve_webcam_roundness_for_shape(old_shape, val, cur_round);
                 set_legacy_editor_field(d, "webcamMaskShape", serde_json::json!(val));
+                set_legacy_editor_field(d, "webcamRoundness", serde_json::json!(next_round));
                 true
             });
         });
@@ -5777,9 +6010,9 @@ fn build_layout_page(
         "Camera size",
         cat,
         reg,
-        10.0,
-        50.0,
-        24.0,
+        DEFAULT_STYLE_RANGES.cam_size_pct_min as f64,
+        DEFAULT_STYLE_RANGES.cam_size_pct_max as f64,
+        DEFAULT_STYLE_RANGES.cam_size_pct_default as f64,
         "%",
     );
     {
@@ -6654,6 +6887,7 @@ fn build_layout_page(
             bg_wallpaper_buttons,
             crop_box,
             crop_reset_btn,
+            no_webcam_notice,
             no_webcam_text,
         },
     )
@@ -8560,5 +8794,46 @@ mod tests {
         );
         assert!((scene.effects.blur - 0.5).abs() < 1e-4);
         assert!((scene.effects.motion_blur - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ssot_catalogs_and_style_math_match_shared_crates() {
+        let cat_grads: Vec<&str> = openscreen_app::catalogs::GRADIENT_PRESETS
+            .iter()
+            .map(|g| g.css)
+            .collect();
+        assert_eq!(GRADIENT_PRESETS, cat_grads.as_slice());
+
+        let cat_solids: Vec<&str> = openscreen_app::catalogs::SOLID_COLOR_PRESETS
+            .iter()
+            .map(|&(hex, _)| hex)
+            .collect();
+        assert_eq!(SOLID_COLOR_PRESETS, cat_solids.as_slice());
+
+        assert_eq!(
+            ASPECT_RATIO_PRESETS,
+            openscreen_app::catalogs::FIXED_ASPECT_RATIO_PRESETS
+        );
+        assert_eq!(WALLPAPER_ORDER.len(), 18);
+        assert_eq!(WALLPAPER_ORDER[0], 11);
+        assert_eq!(ShadowLevelKind::None.intensity(), 0.0);
+        assert_eq!(ShadowLevelKind::Light.intensity(), 0.3);
+        assert_eq!(ShadowLevelKind::Medium.intensity(), 0.6);
+        assert_eq!(ShadowLevelKind::Strong.intensity(), 0.9);
+        assert_eq!(DEFAULT_STYLE_RANGES.screen_roundness_px_max, 64);
+        assert_eq!(DEFAULT_STYLE_RANGES.screen_roundness_px_default, 40);
+        assert_eq!(DEFAULT_STYLE_RANGES.cam_size_pct_min, 15);
+        assert_eq!(DEFAULT_STYLE_RANGES.cam_size_pct_max, 60);
+        assert_eq!(DEFAULT_STYLE_RANGES.cam_size_pct_default, 40);
+        assert_eq!(WEBCAM_MIN_CROP_SIZE, 0.15);
+
+        // Verify free-aspect resize allows independent width/height instead of forcing square.
+        let free = resize_webcam_crop_corner(FULL_FRAME, WebcamCropDragMode::Se, -0.4, -0.1, false);
+        assert!((free.width - 0.6).abs() < 1e-6);
+        assert!((free.height - 0.9).abs() < 1e-6);
+
+        // Verify no-webcam-notice helper reacts to camera_track presence.
+        let empty = create_empty_document("cam_chk", "Cam Check", "2026-01-01T00:00:00Z");
+        assert!(!doc_has_camera_track(&empty));
     }
 }

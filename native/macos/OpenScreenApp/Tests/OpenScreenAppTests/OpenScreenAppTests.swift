@@ -1182,14 +1182,14 @@ final class OpenScreenAppTests: XCTestCase {
         controller.composition.layoutPreset = .dualFrame
         XCTAssertEqual(controller.composition.layoutPreset, .dualFrame)
         controller.composition.layoutPreset = .pictureInPicture
-        controller.composition.webcamShape = .rounded
+        controller.composition.webcamShape = .rectangle
         controller.composition.webcamAnchor = "BottomLeft"
         controller.composition.webcamMirror = true
         controller.composition.webcamSize = 0.28
         controller.composition.webcamNormalizedX = 0.18
         controller.composition.webcamNormalizedY = 0.82
         XCTAssertEqual(controller.composition.webcamMirror, true)
-        XCTAssertEqual(controller.composition.webcamShape, .rounded)
+        XCTAssertEqual(controller.composition.webcamShape, .rectangle)
 
         // S03: Transcript & Captions — v9 transcript word stream, seek, non-destructive trim, inline edit, revert, filler/silence cuts
         let v9FixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project-with-v9-transcripts.openscreen")

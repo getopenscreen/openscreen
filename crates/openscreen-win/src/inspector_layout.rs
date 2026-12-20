@@ -553,6 +553,236 @@ pub(crate) fn build_inspector_controls(
             .iter()
             .enumerate()
             .find(|(_, r)| r.ids.iter().any(|x| x == sel_id));
+        let sel_shader_range = state
+            .doc
+            .shader_effect_ranges
+            .as_ref()
+            .and_then(|rs| rs.iter().find(|r| r.id == sel_id));
+        if let Some(range) = sel_shader_range {
+            use openscreen_core::document::{
+                ShaderEffectParam, ShaderEffectTarget, ShaderEffectValue,
+            };
+            y = body_rect.y + 18.0;
+            let fx_def = state
+                .doc
+                .shader_effects
+                .as_ref()
+                .and_then(|defs| defs.iter().find(|d| d.id == range.effect_id));
+            let fx_name = fx_def
+                .map(|d| d.name.as_str())
+                .unwrap_or(range.effect_id.as_str());
+            controls.push(PanelControl {
+                id: "sel.shader.name".into(),
+                rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: fx_name.to_string(),
+                value_label: format!(
+                    "{} – {}",
+                    format_timecode(range.start_ms / 1000.0),
+                    format_timecode(range.end_ms / 1000.0),
+                ),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::InlineSectionHeader,
+                action: InspectorControlAction::None,
+            });
+            y += 28.0;
+            if let Some(def) = fx_def {
+                for (pi, param) in def.params.iter().enumerate() {
+                    match param {
+                        ShaderEffectParam::Number {
+                            name,
+                            label,
+                            default,
+                            min,
+                            max,
+                        } => {
+                            let cur = match range.values.get(name) {
+                                Some(ShaderEffectValue::Number(v)) => *v,
+                                _ => *default,
+                            };
+                            let span = (max - min).max(1e-6);
+                            let frac = ((cur - min) / span).clamp(0.0, 1.0) as f32;
+                            let disp_lbl = if label.is_empty() { name } else { label };
+                            controls.push(PanelControl {
+                                id: format!("sel.shader.param.{pi}"),
+                                rect: RectF { x: ix, y, width: iw, height: 42.0 },
+                                kind: PanelControlKind::Slider,
+                                label: disp_lbl.to_string(),
+                                value_label: format!("{cur:.2}"),
+                                active: false,
+                                slider_frac: frac,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::SetShaderEffectParamNumber {
+                                    range_id: range.id.clone(),
+                                    name: name.clone(),
+                                    value: cur,
+                                },
+                            });
+                            y += 50.0;
+                        }
+                        ShaderEffectParam::Toggle {
+                            name,
+                            label,
+                            default,
+                        } => {
+                            let cur = match range.values.get(name) {
+                                Some(ShaderEffectValue::Toggle(b)) => *b,
+                                _ => *default,
+                            };
+                            let disp_lbl = if label.is_empty() { name } else { label };
+                            controls.push(PanelControl {
+                                id: format!("sel.shader.param.{pi}"),
+                                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                                kind: PanelControlKind::ToggleRow,
+                                label: disp_lbl.to_string(),
+                                value_label: if cur { "On" } else { "Off" }.into(),
+                                active: cur,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::ToggleShaderEffectParamBool {
+                                    range_id: range.id.clone(),
+                                    name: name.clone(),
+                                },
+                            });
+                            y += 38.0;
+                        }
+                        ShaderEffectParam::Color {
+                            name,
+                            label,
+                            default,
+                        } => {
+                            let cur = match range.values.get(name) {
+                                Some(ShaderEffectValue::Color(hex)) => hex.as_str(),
+                                _ => default.as_str(),
+                            };
+                            let disp_lbl = if label.is_empty() { name } else { label };
+                            controls.push(PanelControl {
+                                id: format!("sel.shader.param.{pi}.hdr"),
+                                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                                kind: PanelControlKind::SectionHeader,
+                                label: disp_lbl.to_string(),
+                                value_label: cur.to_string(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            y += 22.0;
+                            let sw_gap = 5.0_f32;
+                            let sw_w = ((iw - sw_gap * 7.0) / 8.0).max(16.0);
+                            for (si, &hex_str) in openscreen_app::catalogs::ANNOTATION_COLOR_PRESETS
+                                .iter()
+                                .take(8)
+                                .enumerate()
+                            {
+                                let rgb = parse_hex_u32(hex_str).unwrap_or(0xffffff);
+                                controls.push(PanelControl {
+                                    id: format!("sel.shader.param.{pi}.c.{si}"),
+                                    rect: RectF {
+                                        x: ix + (si as f32) * (sw_w + sw_gap),
+                                        y,
+                                        width: sw_w,
+                                        height: 22.0,
+                                    },
+                                    kind: PanelControlKind::Swatch,
+                                    label: hex_str.to_string(),
+                                    value_label: String::new(),
+                                    active: cur.eq_ignore_ascii_case(hex_str),
+                                    slider_frac: 0.0,
+                                    swatch_colors: Some([rgb, rgb]),
+                                    visual: ControlVisual::SolidSwatch(rgb),
+                                    action: InspectorControlAction::SetShaderEffectParamColor {
+                                        range_id: range.id.clone(),
+                                        name: name.clone(),
+                                        hex: hex_str.to_string(),
+                                    },
+                                });
+                            }
+                            y += 30.0;
+                        }
+                        ShaderEffectParam::Point { name, label, .. } => {
+                            let disp_lbl = if label.is_empty() { name } else { label };
+                            controls.push(PanelControl {
+                                id: format!("sel.shader.param.{pi}"),
+                                rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                                kind: PanelControlKind::SectionHeader,
+                                label: disp_lbl.to_string(),
+                                value_label: "point".into(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            y += 24.0;
+                        }
+                    }
+                }
+            }
+            controls.push(PanelControl {
+                id: "sel.shader.targetHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr_bi("settings.shader.target", "Target", "Cible").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            let tw = (iw - 10.0) / 3.0;
+            for (ti, (tgt, lbl)) in [
+                (ShaderEffectTarget::Image, "Image"),
+                (ShaderEffectTarget::Text, "Text"),
+                (ShaderEffectTarget::Both, "Both"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                controls.push(PanelControl {
+                    id: format!("sel.shader.target.{lbl}"),
+                    rect: RectF {
+                        x: ix + (ti as f32) * (tw + 5.0),
+                        y,
+                        width: tw,
+                        height: 28.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: (*lbl).to_string(),
+                    value_label: String::new(),
+                    active: range.target == *tgt,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetShaderEffectTarget {
+                        range_id: range.id.clone(),
+                        target: *tgt,
+                    },
+                });
+            }
+            y += 40.0;
+            controls.push(PanelControl {
+                id: "sel.shader.delete".into(),
+                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                kind: PanelControlKind::ActionButton,
+                label: state.tr("common.actions.delete", "Delete").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DangerOutline,
+                action: InspectorControlAction::DeleteSelectedRegion,
+            });
+            y += 42.0;
+            return (controls, (y - body_rect.y + 12.0).max(body_rect.height));
+        }
         if let Some((seg_idx, run)) = sel_layout {
             y = body_rect.y + 18.0;
             let cur_preset = core_to_cam_preset(run.member.preset);

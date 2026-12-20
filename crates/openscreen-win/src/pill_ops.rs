@@ -139,6 +139,13 @@ fn lane(doc: &AxcutDocument, kind: Kind) -> Vec<Pill> {
             .iter()
             .map(|a| Pill::new(vec![a.id.clone()], a.start_ms / 1000., a.end_ms / 1000.))
             .collect(),
+        Kind::ShaderEffect => doc
+            .shader_effect_ranges
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|r| Pill::new(vec![r.id.clone()], r.start_ms / 1000., r.end_ms / 1000.))
+            .collect(),
         Kind::Clip | Kind::Layout => vec![],
     }
 }
@@ -515,6 +522,14 @@ pub(crate) fn move_pill(
                 track.end_ms = span.end * 1000.;
                 if track.duration_sec <= 0.0 {
                     track.duration_sec = (span.end - span.start).max(0.1);
+                }
+            }
+        }
+        Kind::ShaderEffect => {
+            if let Some(ranges) = doc.shader_effect_ranges.as_mut() {
+                if let Some(range) = ranges.iter_mut().find(|r| r.id == id) {
+                    range.start_ms = span.start * 1000.;
+                    range.end_ms = span.end * 1000.;
                 }
             }
         }

@@ -1871,6 +1871,7 @@ pub fn classify_timeline_press(
             TimelineTrackLane::Annotation => TimelineSelection::Annotation(pill.id.clone()),
             TimelineTrackLane::AudioTrack => TimelineSelection::AudioTrack(pill.id.clone()),
             TimelineTrackLane::Layout => TimelineSelection::LayoutRegion(pill.id.clone()),
+            TimelineTrackLane::ShaderEffect => TimelineSelection::ShaderEffect(pill.id.clone()),
         };
         let clip_id = (pill.lane == TimelineTrackLane::Clip).then(|| pill.id.clone());
         TimelinePressTarget::SelectPill {
@@ -2095,19 +2096,23 @@ fn draw_navigator_cairo(
 // Keep Cairo drawing and pointer hit testing in the same lane coordinates.
 // Only reduce gaps and lane heights. Ruler glyphs stay at native resolution.
 fn lane_count(model: &V4TimelineModel) -> u32 {
-    if model
+    let has_layout = model
         .pills
         .iter()
-        .any(|p| p.lane == TimelineTrackLane::Layout)
-    {
-        6
-    } else {
-        5
-    }
+        .any(|p| p.lane == TimelineTrackLane::Layout);
+    let has_fx = model
+        .pills
+        .iter()
+        .any(|p| p.lane == TimelineTrackLane::ShaderEffect);
+    5 + u32::from(has_layout) + u32::from(has_fx)
 }
 
 pub fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
     let scale = ((height - 153.) / (318. - 153.)).clamp(0., 1.);
+    let has_layout = model
+        .pills
+        .iter()
+        .any(|p| p.lane == TimelineTrackLane::Layout);
     let count = f64::from(lane_count(model));
     let top = 38. + 42. * scale;
     let step = (16. + 11. * scale) * 5. / count;
@@ -2116,7 +2121,11 @@ pub fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
             pill.y = top + step * count + scale * 4.;
             pill.height = 30. + 30. * scale;
         } else {
-            let lane = ((pill.y - 90.) / 29.).round();
+            let lane = if pill.lane == TimelineTrackLane::ShaderEffect && !has_layout {
+                5.0
+            } else {
+                ((pill.y - 90.) / 29.).round()
+            };
             pill.y = top + lane * step;
             pill.height = (14. + 6. * scale).min(step - 1.);
         }
@@ -2413,6 +2422,7 @@ fn draw_timeline_static_lanes_fitted(
             TimelineTrackLane::Zoom => ((0.439, 0.647, 0.988), (0.247, 0.518, 0.965)),
             TimelineTrackLane::AudioTrack => ((0.16, 0.72, 0.52), (0.09, 0.58, 0.40)),
             TimelineTrackLane::Layout => ((0.55, 0.62, 0.72), (0.42, 0.49, 0.59)),
+            TimelineTrackLane::ShaderEffect => ((0.70, 0.42, 0.96), (0.55, 0.28, 0.85)),
             TimelineTrackLane::Clip => ((0.36, 0.84, 0.60), (0.16, 0.69, 0.48)),
         };
         let g = gtk4::cairo::LinearGradient::new(pill.x, pill.y, pill.x, pill.y + pill.height);

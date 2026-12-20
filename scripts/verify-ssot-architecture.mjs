@@ -2426,6 +2426,384 @@ function hasRegisteredRustPixelParityTest(relPath, fullPath, requiredHints) {
 }
 
 // ---------------------------------------------------------------------------
+// Audit Rule 7: direct-ui-doc-mutation (report-only unless --check-audit)
+// ---------------------------------------------------------------------------
+
+const MUTATED_DOC_FIELDS_RUST = new Set([
+	"zoom_ranges",
+	"annotations",
+	"layout_regions",
+	"speed_ranges",
+	"trim_ranges",
+]);
+
+const MUTATING_METHODS_RUST = new Set([
+	"push",
+	"pop",
+	"insert",
+	"remove",
+	"swap_remove",
+	"retain",
+	"clear",
+	"truncate",
+	"drain",
+	"append",
+	"extend",
+	"sort",
+	"sort_by",
+	"sort_by_key",
+]);
+
+const MUTATED_DOC_FIELDS_SWIFT = new Set([
+	"zoomRanges",
+	"annotations",
+	"layoutRegions",
+	"speedRanges",
+	"trimRanges",
+]);
+
+const MUTATING_METHODS_SWIFT = new Set([
+	"append",
+	"insert",
+	"remove",
+	"removeAll",
+	"removeFirst",
+	"removeLast",
+	"sort",
+	"replaceSubrange",
+]);
+
+function isTestOnlyPath(rel) {
+	return (
+		/(?:^|\/)tests\.rs$/.test(rel) ||
+		/_tests?\.rs$/.test(rel) ||
+		/\/tests\//.test(rel) ||
+		/Tests\.swift$/.test(rel)
+	);
+}
+
+function checkDirectUiDocMutations(root, platform, scannedSet, auditFindings) {
+	const rule = "direct-ui-doc-mutation";
+	const targets = [];
+
+	if (platform === "all" || platform === "windows") {
+		for (const full of walkFiles(join(root, WINDOWS_SRC_DIR), ".rs")) {
+			const rel = toPosix(relative(root, full));
+			if (isTestOnlyPath(rel)) continue;
+			targets.push({ plat: "windows", lang: "rust", full, rel });
+		}
+	}
+	if (platform === "all" || platform === "linux") {
+		for (const full of walkFiles(join(root, LINUX_SRC_DIR, "widgets"), ".rs")) {
+			const rel = toPosix(relative(root, full));
+			if (isTestOnlyPath(rel)) continue;
+			targets.push({ plat: "linux", lang: "rust", full, rel });
+		}
+	}
+	if (platform === "all" || platform === "macos") {
+		for (const full of walkFiles(join(root, MACOS_APP_SOURCES_DIR), ".swift")) {
+			const rel = toPosix(relative(root, full));
+			if (isTestOnlyPath(rel)) continue;
+			targets.push({ plat: "macos", lang: "swift", full, rel });
+		}
+	}
+
+	for (const t of targets) {
+		scannedSet.add(t.rel);
+		if (t.lang === "rust") {
+			const { tokens, matchPair, testMask, lineIdx } = getParsedRust(t.full);
+			for (let i = 0; i + 3 < tokens.length; i++) {
+				if (testMask[i]) continue;
+				if (
+					tokens[i].type === "punct" &&
+					tokens[i].value === "." &&
+					tokens[i + 1].type === "ident" &&
+					MUTATED_DOC_FIELDS_RUST.has(tokens[i + 1].value)
+				) {
+					const field = tokens[i + 1].value;
+					const line = tokens[i + 1].line;
+					if (lineIdx.isIgnored(line, rule)) continue;
+
+					// Pattern A: `.<field>.<mutatingMethod>(...)`
+					if (
+						tokens[i + 2].type === "punct" &&
+						tokens[i + 2].value === "." &&
+						tokens[i + 3].type === "ident" &&
+						MUTATING_METHODS_RUST.has(tokens[i + 3].value) &&
+						tokens[i + 4]?.value === "("
+					) {
+						auditFindings.push({
+							rule,
+							platform: t.plat,
+							severity: "info",
+							file: t.rel,
+							line,
+							message: `Direct UI-layer mutation \`.${field}.${tokens[i + 3].value}(...)\` bypasses \`openscreen-core\` commands/pills helpers.`,
+						});
+						continue;
+					}
+
+					// Pattern B: `.<field>[idx] = ...` or `.<field>[idx].sub = ...`
+					if (tokens[i + 2].type === "punct" && tokens[i + 2].value === "[") {
+						const closeIdx = matchPair[i + 2];
+						if (closeIdx !== -1) {
+							let p = closeIdx + 1;
+							while (
+								p + 1 < tokens.length &&
+								tokens[p].value === "." &&
+								tokens[p + 1].type === "ident"
+							) {
+								p += 2;
+							}
+							if (
+								tokens[p]?.type === "punct" &&
+								tokens[p].value === "=" &&
+								tokens[p + 1]?.value !== "="
+							) {
+								auditFindings.push({
+									rule,
+									platform: t.plat,
+									severity: "info",
+									file: t.rel,
+									line,
+									message: `Direct UI-layer indexed write \`.${field}[...] = ...\` bypasses \`openscreen-core\` commands/pills helpers.`,
+								});
+							}
+						}
+					}
+				}
+			}
+		} else {
+			const { tokens, matchPair, lineIdx } = getParsedSwift(t.full);
+			for (let i = 0; i + 3 < tokens.length; i++) {
+				if (
+					tokens[i].type === "punct" &&
+					tokens[i].value === "." &&
+					tokens[i + 1].type === "ident" &&
+					MUTATED_DOC_FIELDS_SWIFT.has(tokens[i + 1].value)
+				) {
+					const field = tokens[i + 1].value;
+					const line = tokens[i + 1].line;
+					if (lineIdx.isIgnored(line, rule)) continue;
+
+					// Pattern A: `.<field>.<mutatingMethod>(...)`
+					if (
+						tokens[i + 2].type === "punct" &&
+						tokens[i + 2].value === "." &&
+						tokens[i + 3].type === "ident" &&
+						MUTATING_METHODS_SWIFT.has(tokens[i + 3].value) &&
+						(tokens[i + 4]?.value === "(" || tokens[i + 4]?.value === "{")
+					) {
+						auditFindings.push({
+							rule,
+							platform: t.plat,
+							severity: "info",
+							file: t.rel,
+							line,
+							message: `Direct Swift UI-layer mutation \`.${field}.${tokens[i + 3].value}(...)\` bypasses \`openscreen-core\` command helpers.`,
+						});
+						continue;
+					}
+
+					// Pattern B: `.<field>[idx] = ...` or `.<field>[idx].sub = ...`
+					if (tokens[i + 2].type === "punct" && tokens[i + 2].value === "[") {
+						const closeIdx = matchPair[i + 2];
+						if (closeIdx !== -1) {
+							let p = closeIdx + 1;
+							while (
+								p + 1 < tokens.length &&
+								tokens[p].value === "." &&
+								tokens[p + 1].type === "ident"
+							) {
+								p += 2;
+							}
+							if (
+								tokens[p]?.type === "punct" &&
+								tokens[p].value === "=" &&
+								tokens[p + 1]?.value !== "="
+							) {
+								auditFindings.push({
+									rule,
+									platform: t.plat,
+									severity: "info",
+									file: t.rel,
+									line,
+									message: `Direct Swift UI-layer indexed write \`.${field}[...] = ...\` bypasses \`openscreen-core\` command helpers.`,
+								});
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Audit Rule 8: orphaned-file (report-only unless --check-audit)
+// ---------------------------------------------------------------------------
+
+function resolveRustCrateRoots(root, crateDir) {
+	const roots = [];
+	const srcDir = join(root, crateDir, "src");
+	for (const entry of ["lib.rs", "main.rs"]) {
+		const candidate = join(srcDir, entry);
+		if (existsSync(candidate)) roots.push(candidate);
+	}
+	const cargoPath = join(root, crateDir, "Cargo.toml");
+	if (existsSync(cargoPath)) {
+		const cargo = readCached(cargoPath);
+		for (const m of cargo.matchAll(/^\s*path\s*=\s*"([^"]+\.rs)"/gm)) {
+			const candidate = resolve(join(root, crateDir), m[1]);
+			if (existsSync(candidate) && !roots.includes(candidate)) roots.push(candidate);
+		}
+	}
+	return roots;
+}
+
+function collectReachableRustFiles(root, crateDir) {
+	const srcDir = join(root, crateDir, "src");
+	if (!existsSync(srcDir)) return { all: [], orphans: [] };
+	const all = walkFiles(srcDir, ".rs");
+	const visited = new Set();
+	const queue = resolveRustCrateRoots(root, crateDir);
+
+	while (queue.length > 0) {
+		const current = resolve(queue.shift());
+		if (visited.has(current) || !existsSync(current)) continue;
+		visited.add(current);
+
+		const src = readCached(current);
+		const isModRs = current.endsWith(`${join("", "mod.rs")}`) || current.endsWith("lib.rs") || current.endsWith("main.rs");
+		const curDir = resolve(current, "..");
+		const stem = relative(curDir, current).replace(/\.rs$/, "");
+		const childDir = isModRs ? curDir : join(curDir, stem);
+
+		// Parse `#[path = "..."] mod foo;` and plain `[pub[(...)]] mod foo;` (skip inline `{ ... }`)
+		const modRe =
+			/(?:#\[\s*path\s*=\s*"([^"]+)"\s*\]\s*(?:#\[[^\]]*\]\s*)*)?\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{])/g;
+		for (const m of src.matchAll(modRe)) {
+			if (m[3] === "{") continue;
+			const explicitPath = m[1];
+			const modName = m[2];
+			const candidates = [];
+			if (explicitPath) {
+				candidates.push(resolve(curDir, explicitPath));
+				candidates.push(resolve(childDir, explicitPath));
+			} else {
+				candidates.push(join(childDir, `${modName}.rs`));
+				candidates.push(join(childDir, modName, "mod.rs"));
+				// Also allow sibling lookup for submodules
+				if (!isModRs) {
+					candidates.push(join(curDir, `${modName}.rs`));
+					candidates.push(join(curDir, modName, "mod.rs"));
+				}
+			}
+			for (const c of candidates) {
+				if (existsSync(c) && !visited.has(resolve(c))) {
+					queue.push(resolve(c));
+					break;
+				}
+			}
+		}
+	}
+
+	const orphans = all.filter((f) => !visited.has(resolve(f)));
+	return { all, orphans };
+}
+
+function checkOrphanedFiles(root, platform, scannedSet, auditFindings) {
+	const rule = "orphaned-file";
+	const rustCrates = [];
+	if (platform === "all" || platform === "core") {
+		rustCrates.push(
+			{ plat: "core", dir: "crates/openscreen-core" },
+			{ plat: "core", dir: "crates/openscreen-app" },
+		);
+	}
+	if (platform === "all" || platform === "windows") {
+		rustCrates.push({ plat: "windows", dir: "crates/openscreen-win" });
+	}
+	if (platform === "all" || platform === "linux") {
+		rustCrates.push({ plat: "linux", dir: "native/linux/openscreen-linux" });
+	}
+
+	for (const crate of rustCrates) {
+		const { all, orphans } = collectReachableRustFiles(root, crate.dir);
+		for (const f of all) scannedSet.add(toPosix(relative(root, f)));
+		for (const orphan of orphans) {
+			const rel = toPosix(relative(root, orphan));
+			auditFindings.push({
+				rule,
+				platform: crate.plat,
+				severity: "info",
+				file: rel,
+				line: 1,
+				message: `Orphaned Rust file: not reachable via \`mod\` / \`#[path]\` / \`Cargo.toml\` from crate entry points.`,
+			});
+		}
+	}
+
+	if (platform === "all" || platform === "macos") {
+		const swiftDirs = [MACOS_APP_SOURCES_DIR, MACOS_BRIDGE_SWIFT_DIR];
+		const macEntryDir = "native/macos/OpenScreenApp/Sources/OpenScreenApp";
+		const allSwift = [
+			...swiftDirs.flatMap((d) => walkFiles(join(root, d), ".swift")),
+			...walkFiles(join(root, macEntryDir), ".swift"),
+			...walkFiles(join(root, MACOS_APP_TESTS_DIR), ".swift"),
+			...walkFiles(join(root, MACOS_BRIDGE_TESTS_DIR), ".swift"),
+		];
+		const contentsByFile = new Map();
+		for (const f of allSwift) {
+			contentsByFile.set(f, stripCComments(readCached(f)));
+		}
+
+		for (const dir of swiftDirs) {
+			for (const f of walkFiles(join(root, dir), ".swift")) {
+				const rel = toPosix(relative(root, f));
+				scannedSet.add(rel);
+				const src = contentsByFile.get(f);
+				if (/@main\b|NSApplicationMain/.test(src)) continue;
+
+				const declNames = [];
+				// Match top-level types even when preceded by stacked attributes (`@MainActor`, `@objc`, etc.)
+				// or access/final modifiers in any order (`public final class Foo`, `public actor Bar`).
+				for (const m of src.matchAll(
+					/^(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?|\b(?:public|internal|open|fileprivate|private|final|nonisolated|indirect)\b)\s+)*(?:struct|class|enum|protocol|actor|typealias)\s+([A-Za-z_][A-Za-z0-9_]*)\b/gm,
+				)) {
+					declNames.push(m[1]);
+				}
+				// Files with only extensions/free functions: skip if no top-level types
+				if (declNames.length === 0) continue;
+
+				let referencedElsewhere = false;
+				for (const name of declNames) {
+					const re = new RegExp(`\\b${name}\\b`);
+					for (const [otherPath, otherSrc] of contentsByFile.entries()) {
+						if (otherPath === f) continue;
+						if (re.test(otherSrc)) {
+							referencedElsewhere = true;
+							break;
+						}
+					}
+					if (referencedElsewhere) break;
+				}
+				if (!referencedElsewhere) {
+					auditFindings.push({
+						rule,
+						platform: "macos",
+						severity: "info",
+						file: rel,
+						line: 1,
+						message: `Potentially orphaned Swift file: none of top-level type(s) [${declNames.slice(0, 5).join(", ")}] are referenced in any other Swift file.`,
+					});
+				}
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Runner & CLI
 // ---------------------------------------------------------------------------
 
@@ -2433,6 +2811,8 @@ function parseArgs(argv) {
 	const opts = {
 		json: false,
 		strict: false,
+		report: false,
+		checkAudit: false,
 		platform: "all",
 		root: DEFAULT_ROOT,
 		help: false,
@@ -2440,6 +2820,8 @@ function parseArgs(argv) {
 	for (const arg of argv) {
 		if (arg === "--json") opts.json = true;
 		else if (arg === "--strict") opts.strict = true;
+		else if (arg === "--report") opts.report = true;
+		else if (arg === "--check-audit") opts.checkAudit = true;
 		else if (arg === "--help" || arg === "-h") opts.help = true;
 		else if (arg.startsWith("--platform=")) opts.platform = arg.slice("--platform=".length);
 		else if (arg.startsWith("--root=")) opts.root = resolve(arg.slice("--root=".length));
@@ -2467,6 +2849,8 @@ function main() {
 				"Options:",
 				"  --json                                   Emit machine-readable JSON report",
 				"  --strict                                 Fail on warnings as well as errors",
+				"  --report                                 Print full findings including audit checks; always exit 0",
+				"  --check-audit                            Promote audit rules (direct-ui-doc-mutation, orphaned-file) to warnings",
 				"  --platform=all|core|macos|windows|linux  Limit scan to one slice (default: all)",
 				"  --root=<path>                            Override repository root directory",
 			].join("\n"),
@@ -2476,6 +2860,7 @@ function main() {
 
 	const t0 = performance.now();
 	const findings = [];
+	const auditFindings = [];
 	const scannedSet = new Set();
 
 	if (opts.platform === "all" || opts.platform === "core") {
@@ -2509,15 +2894,25 @@ function main() {
 		checkPixelParityTests(opts.root, opts.platform, scannedSet, findings);
 	}
 
+	// Non-breaking audit checks (report-only by default so existing CI `--strict` stays green).
+	checkDirectUiDocMutations(opts.root, opts.platform, scannedSet, auditFindings);
+	checkOrphanedFiles(opts.root, opts.platform, scannedSet, auditFindings);
+
+	if (opts.checkAudit) {
+		for (const af of auditFindings) {
+			findings.push({ ...af, severity: "warning" });
+		}
+	}
+
 	const filesScanned = scannedSet.size;
 
-	findings.sort(
-		(a, b) =>
-			a.platform.localeCompare(b.platform) ||
-			a.file.localeCompare(b.file) ||
-			a.line - b.line ||
-			a.rule.localeCompare(b.rule),
-	);
+	const sortFn = (a, b) =>
+		a.platform.localeCompare(b.platform) ||
+		a.file.localeCompare(b.file) ||
+		a.line - b.line ||
+		a.rule.localeCompare(b.rule);
+	findings.sort(sortFn);
+	auditFindings.sort(sortFn);
 
 	const errors = findings.filter((f) => f.severity === "error");
 	const warnings = findings.filter((f) => f.severity === "warning");
@@ -2525,8 +2920,14 @@ function main() {
 	for (const f of findings) {
 		byRule[f.rule] = (byRule[f.rule] ?? 0) + 1;
 	}
+	const auditByRule = {};
+	const auditByPlatform = { core: 0, windows: 0, linux: 0, macos: 0 };
+	for (const af of auditFindings) {
+		auditByRule[af.rule] = (auditByRule[af.rule] ?? 0) + 1;
+		auditByPlatform[af.platform] = (auditByPlatform[af.platform] ?? 0) + 1;
+	}
 	const durationMs = Math.round(performance.now() - t0);
-	const ok = errors.length === 0 && (!opts.strict || warnings.length === 0);
+	const ok = opts.report || (errors.length === 0 && (!opts.strict || warnings.length === 0));
 
 	if (opts.json) {
 		console.log(
@@ -2540,8 +2941,15 @@ function main() {
 						byRule,
 						durationMs,
 					},
+					auditSummary: {
+						total: auditFindings.length,
+						byRule: auditByRule,
+						byPlatform: auditByPlatform,
+						enforced: opts.checkAudit,
+					},
 					violations: errors,
 					warnings,
+					auditFindings,
 				},
 				null,
 				2,
@@ -2552,13 +2960,22 @@ function main() {
 			const tag = f.severity === "error" ? "ERROR" : "WARN ";
 			console.log(`${tag} [${f.rule}] ${f.file}:${f.line} — ${f.message}`);
 		}
-		if (findings.length > 0) console.log("");
+		if (opts.report && !opts.checkAudit) {
+			for (const af of auditFindings) {
+				console.log(`AUDIT [${af.rule}] ${af.file}:${af.line} — ${af.message}`);
+			}
+		}
+		if (findings.length > 0 || (opts.report && auditFindings.length > 0)) console.log("");
 		const ruleSummary = Object.entries(byRule)
 			.sort(([a], [b]) => a.localeCompare(b))
 			.map(([k, v]) => `${k}=${v}`)
 			.join(", ");
+		const auditSummary = Object.entries(auditByRule)
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([k, v]) => `${k}=${v}`)
+			.join(", ");
 		console.log(
-			`verify-ssot-architecture: scanned ${filesScanned} files in ${durationMs}ms — ${errors.length} error(s), ${warnings.length} warning(s)${ruleSummary ? ` (${ruleSummary})` : ""}`,
+			`verify-ssot-architecture: scanned ${filesScanned} files in ${durationMs}ms — ${errors.length} error(s), ${warnings.length} warning(s)${ruleSummary ? ` (${ruleSummary})` : ""}${!opts.checkAudit && auditSummary ? ` | audit: ${auditSummary}` : ""}`,
 		);
 	}
 

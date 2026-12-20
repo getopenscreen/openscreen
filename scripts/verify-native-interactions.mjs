@@ -1215,6 +1215,64 @@ function checkSwiftFile(relPath, source, findings) {
 			}
 		}
 	}
+
+	// Rule 6b: swiftui-button-outer-frame (warning until Step 4 clears existing Swift hits)
+	// Detects `Button("...") { ... }` (or `Button(titleVar) { ... }`) without a `label:` closure
+	// where `.frame` / `.padding` / `.background` is applied *outside* the Button rather than
+	// inside its `label:` closure (shrinks the clickable hit area to just the inner text label).
+	const OUTER_HIT_AREA_MODIFIERS = new Set(["frame", "padding", "background"]);
+	for (let i = 0; i + 3 < tokens.length; i++) {
+		if (tokens[i].type !== "ident" || tokens[i].value !== "Button") continue;
+		if (i > 0 && tokens[i - 1].type === "punct" && tokens[i - 1].value === ".") continue;
+		if (tokens[i + 1].type !== "punct" || tokens[i + 1].value !== "(") continue;
+		const parenClose = matchPair[i + 1];
+		if (parenClose === -1) continue;
+
+		// Skip `Button(action: { ... }) { ... }` or `Button(..., label: { ... })`
+		let hasActionOrLabelArg = false;
+		for (let k = i + 2; k + 1 < parenClose; k++) {
+			if (
+				tokens[k].type === "ident" &&
+				(tokens[k].value === "action" || tokens[k].value === "label") &&
+				tokens[k + 1].type === "punct" &&
+				tokens[k + 1].value === ":"
+			) {
+				hasActionOrLabelArg = true;
+				break;
+			}
+		}
+		if (hasActionOrLabelArg) continue;
+
+		// Require a trailing action closure `{ ... }` immediately after `)`
+		const braceOpen = parenClose + 1;
+		if (braceOpen >= tokens.length || tokens[braceOpen].type !== "punct" || tokens[braceOpen].value !== "{") {
+			continue;
+		}
+		const braceClose = matchPair[braceOpen];
+		if (braceClose === -1) continue;
+
+		// Skip if followed by a `label: { ... }` trailing closure
+		if (
+			tokens[braceClose + 1]?.type === "ident" &&
+			tokens[braceClose + 1]?.value === "label" &&
+			tokens[braceClose + 2]?.type === "punct" &&
+			tokens[braceClose + 2]?.value === ":"
+		) {
+			continue;
+		}
+
+		const outerChain = collectSwiftModifierChain(tokens, matchPair, braceClose + 1);
+		const badMods = outerChain.filter((m) => OUTER_HIT_AREA_MODIFIERS.has(m.name));
+		if (badMods.length > 0) {
+			const modList = [...new Set(badMods.map((m) => `.${m.name}`))].join(", ");
+			report(
+				"swiftui-button-outer-frame",
+				tokens[i].line,
+				`\`Button(...) { ... }\` places ${modList} outside the button instead of inside a \`label: { ... }\` closure (causes inner-text-only hit area).`,
+				"warning",
+			);
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -3360,6 +3418,7 @@ function parseArgs(argv) {
 	const opts = {
 		json: false,
 		strict: false,
+		report: false,
 		platform: "all",
 		root: DEFAULT_ROOT,
 		help: false,
@@ -3367,6 +3426,7 @@ function parseArgs(argv) {
 	for (const arg of argv) {
 		if (arg === "--json") opts.json = true;
 		else if (arg === "--strict") opts.strict = true;
+		else if (arg === "--report") opts.report = true;
 		else if (arg === "--help" || arg === "-h") opts.help = true;
 		else if (arg.startsWith("--platform=")) opts.platform = arg.slice("--platform=".length);
 		else if (arg.startsWith("--root=")) opts.root = resolve(arg.slice("--root=".length));
@@ -3392,6 +3452,7 @@ function main() {
 				"Options:",
 				"  --json                           Emit machine-readable JSON report",
 				"  --strict                         Fail on warnings as well as errors",
+				"  --report                         Print all findings (errors + warnings); always exit 0",
 				"  --platform=all|macos|linux|windows  Limit scan to one platform (default: all)",
 				"  --root=<path>                    Override repository root directory",
 			].join("\n"),
@@ -3440,7 +3501,7 @@ function main() {
 		byRule[f.rule] = (byRule[f.rule] ?? 0) + 1;
 	}
 	const durationMs = Math.round(performance.now() - t0);
-	const ok = errors.length === 0 && (!opts.strict || warnings.length === 0);
+	const ok = opts.report || (errors.length === 0 && (!opts.strict || warnings.length === 0));
 
 	if (opts.json) {
 		console.log(

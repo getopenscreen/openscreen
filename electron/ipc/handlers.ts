@@ -1472,7 +1472,11 @@ async function startCursorRecording(recordingId?: number) {
 		// The callback re-checks the live mirror: turning the option off mid-take
 		// must stop keys reaching the overlay without discarding cursor telemetry.
 		onKeyEvent: (event) => {
-			if (keystrokeKeysEnabled) broadcastKeystroke(event.vk, event.modifiers);
+			// Paused takes do not record video, so they must not paint keys either:
+			// drop them while paused and let Resume re-show the overlay.
+			if (keystrokeKeysEnabled && !nativeWindowsIsPaused) {
+				broadcastKeystroke(event.vk, event.modifiers);
+			}
 		},
 		captureKeys: keystrokeKeysEnabled,
 	});
@@ -1526,6 +1530,8 @@ async function startKeystrokeKeyCapture(): Promise<void> {
 			// A session Stop already tore down can still have queued key lines. Drop
 			// them so no key paints on the overlay after the take ends.
 			if (generation !== keystrokeKeyGeneration) return;
+			// Paused takes do not record video, so they must not paint keys either.
+			if (nativeWindowsIsPaused) return;
 			broadcastKeystroke(event.vk, event.modifiers);
 		},
 	});
@@ -3956,6 +3962,11 @@ export function registerIpcHandlers(
 			proc.stdin.write("pause\n");
 			nativeWindowsIsPaused = true;
 			nativeWindowsPauseStartedAtMs = Date.now();
+			// Pause only pauses the video helper; the keyboard hook keeps running.
+			// Hide the overlay so keys pressed while paused neither show nor land
+			// in a take (and so the user is not shown a live feed for a paused
+			// recording). Resume re-shows it.
+			hideKeystrokeOverlay();
 			return { success: true };
 		} catch (error) {
 			return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -3978,6 +3989,15 @@ export function registerIpcHandlers(
 			proc.stdin.write("resume\n");
 			completeNativeWindowsCursorPauseRange();
 			nativeWindowsIsPaused = false;
+			// Re-show the overlay Pause hid, but only while a protected, opted-in
+			// take is still live (Stop clears takeRecordingBounds and hides).
+			if (
+				appRecording &&
+				recordingPrefs.get().keystrokeOverlayEnabled &&
+				!keystrokeOverlayBlocker()
+			) {
+				void showKeystrokeOverlay(takeRecordingBounds ?? getSelectedSourceBounds());
+			}
 			return { success: true };
 		} catch (error) {
 			return { success: false, error: error instanceof Error ? error.message : String(error) };

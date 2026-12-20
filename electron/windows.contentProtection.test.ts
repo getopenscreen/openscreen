@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 
 const electron = vi.hoisted(() => {
 	class FakeWindow {
+		constructor(readonly options: { type?: string }) {}
+
 		webContents = { on: vi.fn(), send: vi.fn() };
 		setContentProtection = vi.fn();
 		setAutoHideMenuBar = vi.fn();
@@ -93,6 +95,17 @@ describe("HUD content protection on Windows (#1105)", () => {
 		const win = createNotesWindow() as unknown as InstanceType<typeof electron.FakeWindow>;
 		expect(win.setContentProtection).toHaveBeenCalledWith(true);
 	});
+});
+
+it("keeps Notes above other apps' full-screen Spaces on macOS", async () => {
+	const { createNotesWindow } = await load("darwin", "15.5.0");
+	const win = createNotesWindow() as unknown as InstanceType<typeof electron.FakeWindow>;
+	expect(win.options.type).toBe("panel");
+	expect(win.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, {
+		visibleOnFullScreen: true,
+		skipTransformProcessType: true,
+	});
+	expect(win.setContentProtection).toHaveBeenCalledWith(true);
 });
 
 describe("HUD content protection on macOS", () => {

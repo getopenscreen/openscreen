@@ -1086,6 +1086,7 @@ export function createNotesWindow(): BrowserWindow {
 	const min = { width: 360, height: NOTES_WINDOW_MIN_HEIGHT };
 	const max = { width: 640, height: 720 };
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		width: size.width,
 		// On Wayland it opens taller than the screen, so mutter can only put it at the top edge,
 		// clear of the HUD bar, and shrinks once placed (notesPlacement.ts).
@@ -1115,6 +1116,7 @@ export function createNotesWindow(): BrowserWindow {
 		win.setAutoHideMenuBar(true);
 	}
 	keepAlwaysOnTop(win);
+	followAcrossSpaces(win);
 
 	applyContentProtection(win, "Notes");
 	win.once("ready-to-show", () => {

@@ -110,6 +110,7 @@ final class PermissionsAndUpdaterTests: XCTestCase {
         XCTAssertFalse(NativeUpdateController.isInApplicationsFolder(bundleURL: URL(fileURLWithPath: "/Users/test/Downloads/OpenScreen.app")))
     }
 
+    @MainActor
     func testPermissionsShouldShowAtLaunchMatchesV25Rules() {
         let legacyMissing = PermissionsSnapshot(
             screen: .notDetermined,
@@ -176,6 +177,7 @@ final class PermissionsAndUpdaterTests: XCTestCase {
         XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: modernAllAsked, requestedScreen: false, completed: false))
     }
 
+    @MainActor
     func testShouldIncludePickerWindowFiltersSystemChromeAndFallsBackToAppName() {
         let ownIDs: Set<CGWindowID> = [42]
         let ownBid = "com.getopenscreen.app"

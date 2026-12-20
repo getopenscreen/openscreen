@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import OpenScreenAppKit
@@ -250,5 +251,38 @@ final class PermissionsAndUpdaterTests: XCTestCase {
             ownBundleIdentifier: ownBid, windowLayer: 0, width: 1280, height: 800,
             title: "Apple", appName: "Safari"
         ), "Apple")
+    }
+
+    @MainActor
+    func testLiveAudioEngineReconnectsOnSampleRateOrChannelMismatch() {
+        let fmt44Stereo = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
+        let fmt48Stereo = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let fmt48Mono = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+
+        XCTAssertTrue(LiveAudioEngine.shouldReconnectPlayerConnection(
+            connectedSampleRate: nil,
+            connectedChannelCount: nil,
+            fileFormat: fmt48Stereo
+        ))
+        XCTAssertTrue(LiveAudioEngine.shouldReconnectPlayerConnection(
+            connectedSampleRate: 48_000,
+            connectedChannelCount: 2,
+            fileFormat: fmt44Stereo
+        ))
+        XCTAssertTrue(LiveAudioEngine.shouldReconnectPlayerConnection(
+            connectedSampleRate: 48_000,
+            connectedChannelCount: 2,
+            fileFormat: fmt48Mono
+        ))
+        XCTAssertFalse(LiveAudioEngine.shouldReconnectPlayerConnection(
+            connectedSampleRate: 48_000,
+            connectedChannelCount: 2,
+            fileFormat: fmt48Stereo
+        ))
+        XCTAssertFalse(LiveAudioEngine.shouldReconnectPlayerConnection(
+            connectedSampleRate: 44_100,
+            connectedChannelCount: 2,
+            fileFormat: fmt44Stereo
+        ))
     }
 }

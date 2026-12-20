@@ -472,6 +472,45 @@ public final class LiveAudioEngine: ObservableObject {
     private let clockQueue = DispatchQueue(label: "com.getopenscreen.audio.masterclock", qos: .userInteractive)
     private var primaryAudioFile: AVAudioFile?
     private var primaryAudioURL: URL?
+    private var primaryConnectedFormat: AVAudioFormat?
+    private var auxiliaryConnectedFormats: [String: AVAudioFormat] = [:]
+
+    public static func shouldReconnectPlayerConnection(
+        connectedSampleRate: Double?,
+        connectedChannelCount: AVAudioChannelCount?,
+        fileFormat: AVAudioFormat
+    ) -> Bool {
+        guard let sr = connectedSampleRate, let ch = connectedChannelCount else { return true }
+        return abs(sr - fileFormat.sampleRate) > 0.5 || ch != fileFormat.channelCount
+    }
+
+    private func ensurePlayerGraphFormat(
+        player: AVAudioPlayerNode,
+        timePitch: AVAudioUnitTimePitch,
+        currentFormat: AVAudioFormat?,
+        targetFormat: AVAudioFormat
+    ) -> AVAudioFormat {
+        guard Self.shouldReconnectPlayerConnection(
+            connectedSampleRate: currentFormat?.sampleRate,
+            connectedChannelCount: currentFormat?.channelCount,
+            fileFormat: targetFormat
+        ) else {
+            return targetFormat
+        }
+        player.stop()
+        let wasRunning = engine.isRunning
+        if wasRunning {
+            engine.pause()
+        }
+        engine.disconnectNodeOutput(player)
+        engine.disconnectNodeOutput(timePitch)
+        engine.connect(player, to: timePitch, format: targetFormat)
+        engine.connect(timePitch, to: preEnhanceMixer, format: targetFormat)
+        if wasRunning {
+            try? engine.start()
+        }
+        return targetFormat
+    }
 
     public init() {
         engine.attach(primaryPlayer)
@@ -691,6 +730,12 @@ public final class LiveAudioEngine: ObservableObject {
             primarySchedule = nil
             return
         }
+        primaryConnectedFormat = ensurePlayerGraphFormat(
+            player: primaryPlayer,
+            timePitch: primaryTimePitch,
+            currentFormat: primaryConnectedFormat,
+            targetFormat: file.processingFormat
+        )
         startEngineIfNeeded()
         guard engine.isRunning else { return }
         primaryPlayer.stop()
@@ -752,6 +797,12 @@ public final class LiveAudioEngine: ObservableObject {
             auxiliarySchedules.removeValue(forKey: trackId)
             return
         }
+        auxiliaryConnectedFormats[trackId] = ensurePlayerGraphFormat(
+            player: pair.player,
+            timePitch: pair.pitch,
+            currentFormat: auxiliaryConnectedFormats[trackId],
+            targetFormat: file.processingFormat
+        )
         startEngineIfNeeded()
         guard engine.isRunning else { return }
         pair.player.stop()

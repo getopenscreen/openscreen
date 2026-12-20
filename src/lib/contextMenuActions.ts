@@ -17,7 +17,7 @@ export type Translate = (key: string) => string;
 
 /** One icon size for every row of every menu, as in the app menu. */
 export function menuIcon(Icon: LucideIcon) {
-	return createElement(Icon, { size: 14, "aria-hidden": true });
+	return createElement(Icon, { size: 15, "aria-hidden": true });
 }
 
 /** The name of the file manager, in the label of the action that opens it. */

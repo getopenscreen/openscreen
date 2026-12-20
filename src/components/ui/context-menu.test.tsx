@@ -132,6 +132,40 @@ describe("ContextMenu", () => {
 		expect(opener).toHaveFocus();
 		opener.remove();
 	});
+
+	it("closes on Escape even when focus moved to body, and stops modals underneath from hearing it", () => {
+		const onClose = vi.fn();
+		const modalListener = vi.fn();
+		document.addEventListener("keydown", modalListener);
+		render(<ContextMenu x={0} y={0} entries={[item("a")]} onClose={onClose} />);
+		document.body.focus();
+		fireEvent.keyDown(document.body, { key: "Escape" });
+		document.removeEventListener("keydown", modalListener);
+		expect(onClose).toHaveBeenCalledTimes(1);
+		expect(modalListener).not.toHaveBeenCalled();
+	});
+
+	it("does not steal focus back to the opener after clicking an item", () => {
+		const opener = document.createElement("button");
+		document.body.appendChild(opener);
+		opener.focus();
+		const onClose = vi.fn();
+		const { unmount } = render(<ContextMenu x={0} y={0} entries={[item("a")]} onClose={onClose} />);
+		fireEvent.click(screen.getByRole("menuitem", { name: "Label a" }));
+		unmount();
+		expect(onClose).toHaveBeenCalledTimes(1);
+		expect(opener).not.toHaveFocus();
+		opener.remove();
+	});
+
+	it("stays open when scrolling inside the menu and closes when scrolling outside", () => {
+		const onClose = vi.fn();
+		render(<ContextMenu x={0} y={0} entries={[item("a")]} onClose={onClose} />);
+		fireEvent.wheel(screen.getByRole("menuitem"));
+		expect(onClose).not.toHaveBeenCalled();
+		fireEvent.wheel(document.body);
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe("useContextMenu", () => {

@@ -72,6 +72,7 @@ interface ContextMenuProps {
 export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 	const items = useMemo(() => normalizeContextMenuEntries(entries), [entries]);
 	const menuRef = useRef<HTMLDivElement | null>(null);
+	const restoreFocusRef = useRef(true);
 	const [position, setPosition] = useState({ left: x, top: y });
 	const hasActions = items.some((entry) => !isSeparator(entry));
 
@@ -91,10 +92,13 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 	// Focus moves into the menu and goes back to whatever had it when the menu goes.
 	useEffect(() => {
 		if (!hasActions) return;
+		restoreFocusRef.current = true;
 		const opener = document.activeElement;
 		menuRef.current?.focus();
 		return () => {
-			if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+			if (restoreFocusRef.current && opener instanceof HTMLElement && opener.isConnected) {
+				opener.focus();
+			}
 		};
 	}, [hasActions]);
 
@@ -104,15 +108,29 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 			if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
 			onClose();
 		};
+		const closeOnWheelOutside = (event: WheelEvent) => {
+			if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+			onClose();
+		};
+		// Captured on the document so Escape closes the menu even after a click on padding or a
+		// separator drops focus to <body> (issue #1015), without reaching a dialog underneath.
+		const onDocKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			event.stopPropagation();
+			onClose();
+		};
 		document.addEventListener("pointerdown", closeOutside, true);
 		document.addEventListener("contextmenu", closeOutside, true);
-		window.addEventListener("wheel", onClose, { passive: true });
+		document.addEventListener("keydown", onDocKeyDown, true);
+		window.addEventListener("wheel", closeOnWheelOutside, { passive: true });
 		window.addEventListener("blur", onClose);
 		window.addEventListener("resize", onClose);
 		return () => {
 			document.removeEventListener("pointerdown", closeOutside, true);
 			document.removeEventListener("contextmenu", closeOutside, true);
-			window.removeEventListener("wheel", onClose);
+			document.removeEventListener("keydown", onDocKeyDown, true);
+			window.removeEventListener("wheel", closeOnWheelOutside);
 			window.removeEventListener("blur", onClose);
 			window.removeEventListener("resize", onClose);
 		};
@@ -158,6 +176,7 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 						role="menuitem"
 						className={`${styles.row}${entry.danger ? ` ${styles.danger}` : ""}`}
 						onClick={() => {
+							restoreFocusRef.current = false;
 							onClose();
 							void entry.onSelect();
 						}}

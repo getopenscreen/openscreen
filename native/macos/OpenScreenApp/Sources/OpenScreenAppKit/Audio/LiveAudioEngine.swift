@@ -484,12 +484,30 @@ public final class LiveAudioEngine: ObservableObject {
         return abs(sr - fileFormat.sampleRate) > 0.5 || ch != fileFormat.channelCount
     }
 
+    public func resolvedMixFormat() -> AVAudioFormat {
+        let hw = engine.outputNode.outputFormat(forBus: 0)
+        let sr = hw.sampleRate > 0 ? hw.sampleRate : 48_000.0
+        let ch: AVAudioChannelCount = hw.channelCount >= 2 ? 2 : max(1, hw.channelCount)
+        return AVAudioFormat(standardFormatWithSampleRate: sr, channels: ch)
+            ?? AVAudioFormat(standardFormatWithSampleRate: 48_000.0, channels: 2)!
+    }
+
+    public func currentMixBusSampleRates() -> (preOut: Double, mainOut: Double, hwOut: Double) {
+        (
+            preEnhanceMixer.outputFormat(forBus: 0).sampleRate,
+            engine.mainMixerNode.outputFormat(forBus: 0).sampleRate,
+            engine.outputNode.outputFormat(forBus: 0).sampleRate
+        )
+    }
+
     private func ensurePlayerGraphFormat(
         player: AVAudioPlayerNode,
         timePitch: AVAudioUnitTimePitch,
         currentFormat: AVAudioFormat?,
         targetFormat: AVAudioFormat
     ) -> AVAudioFormat {
+        timePitch.pitch = 0.0
+        timePitch.bypass = false
         guard Self.shouldReconnectPlayerConnection(
             connectedSampleRate: currentFormat?.sampleRate,
             connectedChannelCount: currentFormat?.channelCount,
@@ -513,12 +531,18 @@ public final class LiveAudioEngine: ObservableObject {
     }
 
     public init() {
+        primaryTimePitch.pitch = 0.0
+        primaryTimePitch.overlap = 8.0
+        primaryTimePitch.bypass = false
         engine.attach(primaryPlayer)
         engine.attach(primaryTimePitch)
         engine.attach(preEnhanceMixer)
-        engine.connect(primaryPlayer, to: primaryTimePitch, format: nil)
-        engine.connect(primaryTimePitch, to: preEnhanceMixer, format: nil)
-        engine.connect(preEnhanceMixer, to: engine.mainMixerNode, format: nil)
+        let mixFormat = resolvedMixFormat()
+        engine.connect(primaryPlayer, to: primaryTimePitch, format: mixFormat)
+        engine.connect(primaryTimePitch, to: preEnhanceMixer, format: mixFormat)
+        engine.connect(preEnhanceMixer, to: engine.mainMixerNode, format: mixFormat)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: mixFormat)
+        primaryConnectedFormat = mixFormat
         refreshOutputDevices()
         installVoiceEnhanceNodeIfNeeded()
     }
@@ -553,10 +577,12 @@ public final class LiveAudioEngine: ObservableObject {
                 if wasRunning {
                     self.engine.pause()
                 }
+                let mixFormat = self.resolvedMixFormat()
                 self.engine.attach(unit)
                 self.engine.disconnectNodeOutput(self.preEnhanceMixer)
-                self.engine.connect(self.preEnhanceMixer, to: unit, format: nil)
-                self.engine.connect(unit, to: self.engine.mainMixerNode, format: nil)
+                self.engine.connect(self.preEnhanceMixer, to: unit, format: mixFormat)
+                self.engine.connect(unit, to: self.engine.mainMixerNode, format: mixFormat)
+                self.engine.connect(self.engine.mainMixerNode, to: self.engine.outputNode, format: mixFormat)
                 self.voiceEnhanceNode = unit
                 self.voiceEnhanceUnit = au
                 if wasRunning {
@@ -767,10 +793,15 @@ public final class LiveAudioEngine: ObservableObject {
         }
         let player = AVAudioPlayerNode()
         let pitch = AVAudioUnitTimePitch()
+        pitch.pitch = 0.0
+        pitch.overlap = 8.0
+        pitch.bypass = false
+        let mixFormat = resolvedMixFormat()
         engine.attach(player)
         engine.attach(pitch)
-        engine.connect(player, to: pitch, format: nil)
-        engine.connect(pitch, to: preEnhanceMixer, format: nil)
+        engine.connect(player, to: pitch, format: mixFormat)
+        engine.connect(pitch, to: preEnhanceMixer, format: mixFormat)
+        auxiliaryConnectedFormats[trackId] = mixFormat
         let pair = (player, pitch)
         auxiliaryNodes[trackId] = pair
         return pair

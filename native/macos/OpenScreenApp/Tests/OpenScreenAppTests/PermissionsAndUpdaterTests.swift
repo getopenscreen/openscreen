@@ -285,4 +285,18 @@ final class PermissionsAndUpdaterTests: XCTestCase {
             fileFormat: fmt44Stereo
         ))
     }
+
+    @MainActor
+    func testLiveAudioEngineLocksMixBusSampleRateAcrossNodes() {
+        let engine = LiveAudioEngine()
+        let expectedSr = engine.resolvedMixFormat().sampleRate
+        let rates = engine.currentMixBusSampleRates()
+        XCTAssertGreaterThan(expectedSr, 0)
+        XCTAssertEqual(rates.preOut, expectedSr, accuracy: 0.5)
+        XCTAssertEqual(rates.mainOut, expectedSr, accuracy: 0.5)
+        if rates.hwOut > 0 {
+            XCTAssertEqual(rates.preOut, rates.hwOut, accuracy: 0.5)
+            XCTAssertEqual(rates.mainOut, rates.hwOut, accuracy: 0.5)
+        }
+    }
 }

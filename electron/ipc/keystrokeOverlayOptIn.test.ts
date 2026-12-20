@@ -47,21 +47,21 @@ describe("keystroke overlay is opt-in", () => {
 
 	it("gates the cursor session's key callback on the live option and pause state", () => {
 		const body = fnBody(handlers, "startCursorRecording");
-		expect(body).toContain("if (keystrokeKeysEnabled && !nativeWindowsIsPaused)");
+		expect(body).toContain("if (keystrokeKeysEnabled && !keystrokeOverlayPaused)");
 		expect(body).toContain("broadcastKeystroke(event.vk, event.modifiers)");
 		expect(body).toContain("captureKeys: keystrokeKeysEnabled");
 	});
 
 	it("drops key-only capture events while the take is paused", () => {
 		const body = fnBody(handlers, "startKeystrokeKeyCapture");
-		const pauseGuard = body.indexOf("if (nativeWindowsIsPaused) return;");
+		const pauseGuard = body.indexOf("if (keystrokeOverlayPaused) return;");
 		const broadcast = body.indexOf("broadcastKeystroke(event.vk, event.modifiers)");
 		expect(pauseGuard, "no pause guard").toBeGreaterThan(-1);
 		expect(broadcast, "no key broadcast").toBeGreaterThan(-1);
 		expect(pauseGuard).toBeLessThan(broadcast);
 	});
 
-	it("hides the overlay on pause and re-shows it on resume for an active take", () => {
+	it("suspends the overlay and keyboard-only capture on pause, and restores them on resume", () => {
 		const pause = handlers.slice(
 			handlers.indexOf('ipcMain.handle("pause-native-windows-recording"'),
 		);
@@ -70,7 +70,7 @@ describe("keystroke overlay is opt-in", () => {
 			pause.indexOf('ipcMain.handle("resume-native-windows-recording"'),
 		);
 		expect(pauseBody).toContain("nativeWindowsIsPaused = true;");
-		expect(pauseBody).toContain("hideKeystrokeOverlay();");
+		expect(pauseBody).toContain("suspendKeystrokeOverlay();");
 		const resume = handlers.slice(
 			handlers.indexOf('ipcMain.handle("resume-native-windows-recording"'),
 		);
@@ -79,9 +79,38 @@ describe("keystroke overlay is opt-in", () => {
 			resume.indexOf('ipcMain.handle("stop-native-windows-recording"'),
 		);
 		expect(resumeBody).toContain("nativeWindowsIsPaused = false;");
-		expect(resumeBody).toContain("recordingPrefs.get().keystrokeOverlayEnabled");
-		expect(resumeBody).toContain("!keystrokeOverlayBlocker()");
-		expect(resumeBody).toContain("showKeystrokeOverlay");
+		expect(resumeBody).toContain("resumeKeystrokeOverlay();");
+
+		const suspend = handlers.slice(handlers.indexOf("const suspendKeystrokeOverlay"));
+		const suspendBody = suspend.slice(0, suspend.indexOf("const resumeKeystrokeOverlay"));
+		expect(suspendBody).toContain("keystrokeOverlayPaused = true;");
+		expect(suspendBody).toContain("hideKeystrokeOverlay();");
+		// Stopping the helper invalidates key lines already queued in its pipe, so a
+		// key pressed during pause cannot paint after Resume.
+		expect(suspendBody).toContain("stopKeystrokeKeyCapture()");
+
+		const resumeHelper = suspend.slice(suspend.indexOf("const resumeKeystrokeOverlay"));
+		const resumeHelperBody = resumeHelper.slice(0, resumeHelper.indexOf("// Browser-capture"));
+		expect(resumeHelperBody).toContain("keystrokeOverlayPaused = false;");
+		expect(resumeHelperBody).toContain("!appRecording || !keystrokeKeysEnabled");
+		expect(resumeHelperBody).toContain("showKeystrokeOverlay");
+		expect(resumeHelperBody).toContain("startKeystrokeKeyCapture()");
+	});
+
+	it("applies the same pause handling to browser capture", () => {
+		expect(handlers).toContain('ipcMain.handle("set-keystroke-overlay-paused"');
+		const browserPause = handlers.slice(
+			handlers.indexOf('ipcMain.handle("set-keystroke-overlay-paused"'),
+		);
+		const browserPauseBody = browserPause.slice(0, browserPause.indexOf("});"));
+		expect(browserPauseBody).toContain("suspendKeystrokeOverlay()");
+		expect(browserPauseBody).toContain("resumeKeystrokeOverlay()");
+
+		const preload = read("electron/preload.ts");
+		expect(preload).toContain('ipcRenderer.invoke("set-keystroke-overlay-paused", paused)');
+		const renderer = read("src/hooks/useScreenRecorder.ts");
+		expect(renderer).toContain("window.electronAPI.setKeystrokeOverlayPaused?.(true)");
+		expect(renderer).toContain("window.electronAPI.setKeystrokeOverlayPaused?.(false)");
 	});
 
 	it("tears down an active overlay and key-only capture when the option turns off mid-take", () => {

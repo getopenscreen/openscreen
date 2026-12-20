@@ -834,6 +834,13 @@ let cursorRecordingSession: CursorRecordingSession | null = null;
  * those helpers can decide whether to install the low-level keyboard hook.
  */
 let keystrokeKeysEnabled = false;
+/**
+ * True while the live take is paused (native Windows pause or browser MediaRecorder
+ * pause). The overlay is hidden and keys are dropped: a paused take records no
+ * video, so it must not paint badges either. Reset by setAppRecording on every
+ * take start/stop so a stale pause can never suppress the next take.
+ */
+let keystrokeOverlayPaused = false;
 
 /**
  * The overlay is click-through, so on Windows before 11 22H2 (or with the
@@ -1474,7 +1481,7 @@ async function startCursorRecording(recordingId?: number) {
 		onKeyEvent: (event) => {
 			// Paused takes do not record video, so they must not paint keys either:
 			// drop them while paused and let Resume re-show the overlay.
-			if (keystrokeKeysEnabled && !nativeWindowsIsPaused) {
+			if (keystrokeKeysEnabled && !keystrokeOverlayPaused) {
 				broadcastKeystroke(event.vk, event.modifiers);
 			}
 		},
@@ -1531,7 +1538,7 @@ async function startKeystrokeKeyCapture(): Promise<void> {
 			// them so no key paints on the overlay after the take ends.
 			if (generation !== keystrokeKeyGeneration) return;
 			// Paused takes do not record video, so they must not paint keys either.
-			if (nativeWindowsIsPaused) return;
+			if (keystrokeOverlayPaused) return;
 			broadcastKeystroke(event.vk, event.modifiers);
 		},
 	});
@@ -2218,6 +2225,9 @@ export function registerIpcHandlers(
 		if (recording && !preparing && recordingId !== undefined)
 			recordingCompletion.started(recordingId);
 		appRecording = recording;
+		// A take start/stop owns the pause state: a Stop while paused must not leave
+		// the next take suppressed, and a new take always starts unpaused.
+		keystrokeOverlayPaused = false;
 		if (!recording && !preparing) cameraPreview.setCaptureAllowed(true);
 		if (!preparing) mcpAppRecorder.recordingChanged(recording, recordingId);
 		onRecordingStateChange?.(recording, sourceName, preparing);
@@ -2604,6 +2614,38 @@ export function registerIpcHandlers(
 	// Seed the mirror from the persisted value: onChange only fires on later edits,
 	// so without this a restored "on" setting would still skip the hook on startup.
 	keystrokeKeysEnabled = recordingPrefs.get().keystrokeOverlayEnabled && !keystrokeOverlayBlocker();
+
+	// Pause/resume handling shared by the native Windows helper pause and the
+	// browser-capture path (whose pause only pauses MediaRecorder, so the renderer
+	// reports it explicitly). The keyboard helper keeps observing keys during a
+	// native pause; hiding the overlay and dropping events stops them reaching the
+	// screen, and stopping the keyboard-only session invalidates key lines already
+	// queued in its pipe so they cannot paint after Resume.
+	const suspendKeystrokeOverlay = () => {
+		keystrokeOverlayPaused = true;
+		hideKeystrokeOverlay();
+		void stopKeystrokeKeyCapture();
+	};
+	const resumeKeystrokeOverlay = () => {
+		keystrokeOverlayPaused = false;
+		if (!appRecording || !keystrokeKeysEnabled) return;
+		void showKeystrokeOverlay(takeRecordingBounds ?? getSelectedSourceBounds());
+		// No-op when an editable-overlay cursor session already carries the hook.
+		void startKeystrokeKeyCapture();
+	};
+
+	// Browser-capture Pause/Resume on Windows: MediaRecorder pause never reaches
+	// the main process, so the renderer reports it to keep the overlay in step.
+	// A no-op elsewhere (the overlay is Windows-only).
+	ipcMain.handle("set-keystroke-overlay-paused", async (_, paused: boolean) => {
+		if (process.platform !== "win32") return { success: true };
+		if (typeof paused !== "boolean") {
+			return { success: false, error: "paused must be a boolean" };
+		}
+		if (paused) suspendKeystrokeOverlay();
+		else resumeKeystrokeOverlay();
+		return { success: true };
+	});
 
 	// One-shot capability query for the Record-mode row: the same pre-flight check
 	// that gates the overlay and its keyboard hook, so the UI cannot offer a
@@ -3963,10 +4005,8 @@ export function registerIpcHandlers(
 			nativeWindowsIsPaused = true;
 			nativeWindowsPauseStartedAtMs = Date.now();
 			// Pause only pauses the video helper; the keyboard hook keeps running.
-			// Hide the overlay so keys pressed while paused neither show nor land
-			// in a take (and so the user is not shown a live feed for a paused
-			// recording). Resume re-shows it.
-			hideKeystrokeOverlay();
+			// Hide the overlay and suppress keys while paused; Resume re-shows it.
+			suspendKeystrokeOverlay();
 			return { success: true };
 		} catch (error) {
 			return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -3991,13 +4031,7 @@ export function registerIpcHandlers(
 			nativeWindowsIsPaused = false;
 			// Re-show the overlay Pause hid, but only while a protected, opted-in
 			// take is still live (Stop clears takeRecordingBounds and hides).
-			if (
-				appRecording &&
-				recordingPrefs.get().keystrokeOverlayEnabled &&
-				!keystrokeOverlayBlocker()
-			) {
-				void showKeystrokeOverlay(takeRecordingBounds ?? getSelectedSourceBounds());
-			}
+			resumeKeystrokeOverlay();
 			return { success: true };
 		} catch (error) {
 			return { success: false, error: error instanceof Error ? error.message : String(error) };

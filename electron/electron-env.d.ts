@@ -202,6 +202,11 @@ interface Window {
 			success: boolean;
 			error?: string;
 		}>;
+		/** Browser-capture pause/resume notification for the Windows keystroke overlay. */
+		setKeystrokeOverlayPaused?: (paused: boolean) => Promise<{
+			success: boolean;
+			error?: string;
+		}>;
 		startNativeMacRecording: (
 			request: import("../src/lib/nativeMacRecording").NativeMacRecordingRequest,
 		) => Promise<import("../src/lib/nativeMacRecording").NativeMacRecordingStartResult>;

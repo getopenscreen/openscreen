@@ -343,6 +343,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	resumeNativeWindowsRecording: () => {
 		return ipcRenderer.invoke("resume-native-windows-recording");
 	},
+	setKeystrokeOverlayPaused: (paused: boolean) => {
+		return ipcRenderer.invoke("set-keystroke-overlay-paused", paused);
+	},
 	startNativeMacRecording: (request: NativeMacRecordingRequest) => {
 		return ipcRenderer.invoke("start-native-mac-recording", request);
 	},

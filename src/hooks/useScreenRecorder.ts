@@ -2483,6 +2483,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				}
 				segmentStartedAt.current = Date.now();
 				setPaused(false);
+				// Browser capture pauses MediaRecorder in the renderer; tell main so the
+				// Windows keystroke overlay follows the take's pause state too.
+				void window.electronAPI.setKeystrokeOverlayPaused?.(false);
 			} catch (error) {
 				console.error("Failed to resume recording:", error);
 			}
@@ -2502,6 +2505,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				activeWebcamRecorder.pause();
 			}
 			setPaused(true);
+			void window.electronAPI.setKeystrokeOverlayPaused?.(true);
 		} catch (error) {
 			console.error("Failed to pause recording:", error);
 		}

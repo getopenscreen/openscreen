@@ -68,6 +68,25 @@ fn format_export_dims(state: &EditorPilotState, quality: &str) -> String {
     }
 }
 
+/// Format duration/wall-time as `hh:mm:ss` (matching v2.5 `ExportDialog.tsx`'s `formatHms`).
+pub(crate) fn format_hms(total_seconds: f64) -> String {
+    let s = if total_seconds.is_finite() {
+        total_seconds.max(0.0).round() as u64
+    } else {
+        0
+    };
+    let h = s / 3600;
+    let m = (s % 3600) / 60;
+    let sec = s % 60;
+    format!("{h:02}:{m:02}:{sec:02}")
+}
+
+/// Shared vertical offset inside the Export modal where the inline status card
+/// (CPU notice / progress bar / Done / Error) begins, matching `build_dialog_layout`.
+pub(crate) const fn export_status_anchor_y(is_gif: bool) -> f32 {
+    if is_gif { 424.0 } else { 313.0 }
+}
+
 pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayoutResult {
     let mut ctrls = Vec::new();
     match state.dialog {

@@ -11,30 +11,126 @@ public extension Notification.Name {
     static let openScreenExportActivityDidChange = Notification.Name("com.getopenscreen.exportActivityDidChange")
 }
 
-private final class ExportProgressThrottle: @unchecked Sendable {
-    private let lock = NSLock()
-    private let minIntervalSec: CFTimeInterval
-    private var lastEmitHostTime: CFTimeInterval = 0
+public enum NativeExportPhase: Equatable, Sendable {
+    case idle
+    case preparing
+    case rendering
+    case writing
+    case done
+    case error
+}
 
-    init(minIntervalSec: CFTimeInterval = 0.10) {
-        self.minIntervalSec = minIntervalSec
+/// Pure, testable state snapshot for export progress (`0% -> 99% -> 100%`) with monotonic clamping
+/// and ETA estimation, shared across `NativeExportCoordinator` and `ExportSheetView`.
+public struct ExportProgressSnapshot: Equatable, Sendable {
+    public var phase: NativeExportPhase
+    public var currentFrame: UInt64
+    public var totalFrames: UInt64
+    public var elapsedSec: Double
+
+    public init(
+        phase: NativeExportPhase = .idle,
+        currentFrame: UInt64 = 0,
+        totalFrames: UInt64 = 0,
+        elapsedSec: Double = 0.0
+    ) {
+        self.phase = phase
+        self.currentFrame = currentFrame
+        self.totalFrames = totalFrames
+        self.elapsedSec = elapsedSec
     }
 
-    func shouldEmit(frame: UInt64, total: UInt64) -> Bool {
-        if frame == 0 || frame >= total {
-            lock.lock()
-            lastEmitHostTime = CACurrentMediaTime()
-            lock.unlock()
-            return true
+    public var isBusy: Bool {
+        phase == .preparing || phase == .rendering || phase == .writing
+    }
+
+    public var fraction: Double {
+        switch phase {
+        case .idle, .preparing, .error:
+            return 0.0
+        case .writing:
+            return 0.99
+        case .done:
+            return 1.0
+        case .rendering:
+            guard totalFrames > 0 else { return 0.0 }
+            return min(0.99, max(0.0, Double(currentFrame) / Double(totalFrames)))
         }
-        let now = CACurrentMediaTime()
-        lock.lock()
-        defer { lock.unlock() }
-        if (now - lastEmitHostTime) >= minIntervalSec {
-            lastEmitHostTime = now
-            return true
+    }
+
+    public var percentage: Int {
+        Int((fraction * 100.0).rounded())
+    }
+
+    public var etaSeconds: Double? {
+        guard phase == .rendering, currentFrame > 0, totalFrames > currentFrame, elapsedSec >= 0.4 else {
+            return nil
         }
-        return false
+        let fpsRate = Double(currentFrame) / max(0.05, elapsedSec)
+        guard fpsRate > 0.01 else { return nil }
+        return Double(totalFrames - currentFrame) / fpsRate
+    }
+
+    public mutating func begin(totalFrames: UInt64) {
+        self.phase = .preparing
+        self.currentFrame = 0
+        self.totalFrames = max(1, totalFrames)
+        self.elapsedSec = 0.0
+    }
+
+    public mutating func advance(frame: UInt64, elapsedSec: Double) {
+        guard frame >= currentFrame else { return }
+        let clampedTotal = max(1, totalFrames)
+        self.currentFrame = min(frame, clampedTotal)
+        self.elapsedSec = max(self.elapsedSec, elapsedSec)
+        if frame >= clampedTotal {
+            self.phase = .writing
+        } else {
+            self.phase = .rendering
+        }
+    }
+
+    public mutating func finish(elapsedSec: Double) {
+        self.phase = .done
+        self.currentFrame = self.totalFrames
+        self.elapsedSec = max(self.elapsedSec, elapsedSec)
+    }
+
+    public mutating func fail() {
+        self.phase = .error
+    }
+
+    public mutating func reset() {
+        self.phase = .idle
+        self.currentFrame = 0
+        self.totalFrames = 0
+        self.elapsedSec = 0.0
+    }
+}
+
+/// Shared `hh:mm:ss` formatter matching v2.5 `ExportDialog.tsx`'s `formatHms`.
+public enum ExportRecapFormatter {
+    public static func formatHms(_ totalSeconds: Double) -> String {
+        let s = totalSeconds.isFinite ? max(0, Int(totalSeconds.rounded())) : 0
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let sec = s % 60
+        return String(format: "%02d:%02d:%02d", h, m, sec)
+    }
+}
+
+/// One-time GitHub star prompt policy matching v2.5 `electron/star-prompt.ts`.
+public enum ExportStarPromptPolicy {
+    public static let repoURL = URL(string: "https://github.com/getopenscreen/openscreen")!
+    public static let successfulExportsKey = "openscreen-successful-exports"
+    public static let starPromptDismissedKey = "openscreen-star-prompt-dismissed"
+
+    public static func shouldOffer(
+        successfulExports: Int,
+        dismissed: Bool,
+        recording: Bool = false
+    ) -> Bool {
+        !dismissed && !recording && successfulExports == 1
     }
 }
 
@@ -202,15 +298,44 @@ public final class NativeExportCoordinator: ObservableObject {
         }
     }
     @Published public var progress: Double = 0.0
+    @Published public var progressSnapshot: ExportProgressSnapshot = ExportProgressSnapshot()
     @Published public var statusText: String = ""
     @Published public var exportedURL: URL?
+    @Published public var lastVideoDurationSec: Double = 0.0
+    @Published public var lastWallDurationSec: Double = 0.0
+    @Published public var showStarPrompt: Bool = false
     @Published public var lastExportPlan: ExportPlanDTO?
     @Published public var errorMessage: String?
 
+    private let userDefaults: UserDefaults
     private var exportTask: Task<Void, Never>?
     private var activeRender: NativeRenderJob?
+    private var exportStartTime: CFTimeInterval = 0
 
-    public init() {}
+    public init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+    }
+
+    public func recordSuccessfulExport(recording: Bool = false) {
+        let next = userDefaults.integer(forKey: ExportStarPromptPolicy.successfulExportsKey) + 1
+        userDefaults.set(next, forKey: ExportStarPromptPolicy.successfulExportsKey)
+        let dismissed = userDefaults.bool(forKey: ExportStarPromptPolicy.starPromptDismissedKey)
+        showStarPrompt = ExportStarPromptPolicy.shouldOffer(
+            successfulExports: next,
+            dismissed: dismissed,
+            recording: recording
+        )
+    }
+
+    public func openGitHubRepoAndDismissStarPrompt() {
+        dismissStarPrompt()
+        NSWorkspace.shared.open(ExportStarPromptPolicy.repoURL)
+    }
+
+    public func dismissStarPrompt() {
+        userDefaults.set(true, forKey: ExportStarPromptPolicy.starPromptDismissedKey)
+        showStarPrompt = false
+    }
 
     public func cancel() {
         activeRender?.cancel()
@@ -218,6 +343,8 @@ public final class NativeExportCoordinator: ObservableObject {
         exportTask?.cancel()
         exportTask = nil
         isExporting = false
+        progressSnapshot.reset()
+        progress = 0.0
         statusText = LocalizationManager.shared.string("export.cancelled")
     }
 
@@ -236,6 +363,9 @@ public final class NativeExportCoordinator: ObservableObject {
         progress = 0
         errorMessage = nil
         exportedURL = nil
+        showStarPrompt = false
+        lastVideoDurationSec = 0.0
+        lastWallDurationSec = 0.0
         let dims: (width: UInt32, height: UInt32) = {
             if format == .gif {
                 return controller.resolvedGifExportDimensions(preset: gifSizePreset)
@@ -255,13 +385,25 @@ public final class NativeExportCoordinator: ObservableObject {
             let plan = try OpenScreenDocument(json: snapshot).exportPlan(config)
             lastExportPlan = plan
             let total = max(1, plan.totalFrames)
-            let progressThrottle = ExportProgressThrottle(minIntervalSec: 0.10)
+            lastVideoDurationSec = max(0.0, plan.totalDurationSec)
+            exportStartTime = CACurrentMediaTime()
+            progressSnapshot.begin(totalFrames: total)
+            // Rust `export_project_native_cancellable` already applies `ExportProgressThrottle` (100ms).
+            // Avoid a second 100ms throttle here so clock jitter never drops alternating progress ticks.
             let job = NativeRenderJob { [weak self] frame in
-                guard progressThrottle.shouldEmit(frame: frame, total: total) else { return }
                 Task { @MainActor [weak self] in
                     guard let self, self.isExporting else { return }
-                    self.progress = min(0.99, Double(frame) / Double(total))
-                    self.statusText = "Rendering \(frame) / \(total)"
+                    let elapsed = max(0.0, CACurrentMediaTime() - self.exportStartTime)
+                    self.progressSnapshot.advance(frame: frame, elapsedSec: elapsed)
+                    self.progress = self.progressSnapshot.fraction
+                    if self.progressSnapshot.phase == .writing {
+                        self.statusText = LocalizationManager.shared.string(
+                            "export.writingFile",
+                            fallback: "Finalizing file…"
+                        )
+                    } else {
+                        self.statusText = "Rendering \(self.progressSnapshot.currentFrame) / \(total)"
+                    }
                 }
             }
             activeRender = job
@@ -273,11 +415,16 @@ public final class NativeExportCoordinator: ObservableObject {
                         try job.render(snapshot: snapshot, config: config, loopGIF: gifLoop)
                     }.value
                     guard !Task.isCancelled, let self else { return }
-                    self.progress = 1
+                    let elapsed = max(0.0, CACurrentMediaTime() - self.exportStartTime)
+                    self.progressSnapshot.finish(elapsedSec: elapsed)
+                    self.progress = 1.0
+                    self.lastWallDurationSec = elapsed
                     self.exportedURL = destinationURL
+                    self.recordSuccessfulExport()
                     self.statusText = LocalizationManager.shared.string("export.complete")
                 } catch {
                     guard !Task.isCancelled else { return }
+                    self?.progressSnapshot.fail()
                     self?.errorMessage = error.localizedDescription
                     self?.statusText = LocalizationManager.shared.string("export.failed")
                 }
@@ -285,6 +432,7 @@ public final class NativeExportCoordinator: ObservableObject {
                 self?.isExporting = false
             }
         } catch {
+            progressSnapshot.fail()
             errorMessage = error.localizedDescription
             statusText = LocalizationManager.shared.string("export.failed")
         }
@@ -383,6 +531,9 @@ public struct ExportSheetView: View {
                     exportMiddleBody(palette: p)
                 }
 
+                // Pinned live status block (outside ScrollView so progress bar is ALWAYS visible even in compact windows)
+                exportStatusSection(palette: p)
+
                 // Pinned Footer: right-aligned Cancel + solid mint Export MP4 / GIF
                 HStack(spacing: 10) {
                     Spacer()
@@ -408,13 +559,17 @@ public struct ExportSheetView: View {
                     } label: {
                         HStack(spacing: 7) {
                             LucideIconView("download", size: 14, strokeWidth: 2.0, fallback: "square.and.arrow.up")
-                            Text(format == .mp4 ? i18n.string("export.exportMp4") : i18n.string("export.exportGif"))
+                            Text(exportPrimaryButtonTitle)
                         }
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(p.accentOn)
+                        .foregroundStyle(coordinator.isExporting ? p.muted : p.accentOn)
                         .padding(.horizontal, 16)
                         .frame(height: 36)
-                        .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+                        .background(coordinator.isExporting ? p.surface2 : p.brand, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(coordinator.isExporting ? p.border : Color.clear, lineWidth: 1)
+                        )
                     }
                     .buttonStyle(.osPlain)
                     .disabled(coordinator.isExporting || controller.isEmptyProject)
@@ -590,25 +745,224 @@ public struct ExportSheetView: View {
                         .osInteractiveCursor()
                 }
             }
+        }
+    }
 
-            if coordinator.isExporting {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: coordinator.progress).tint(p.brand)
-                    Text(coordinator.statusText).font(.caption).foregroundStyle(p.muted)
-                }
-            } else if let url = coordinator.exportedURL {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(p.brand)
-                    Text(url.lastPathComponent).font(.caption).foregroundStyle(p.fg).lineLimit(1)
-                    Spacer()
-                    Button(i18n.string("recordings.open")) { NSWorkspace.shared.open(url) }
-                        .buttonStyle(.osBordered)
-                    Button(i18n.string("export.revealFinder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                        .buttonStyle(.osBordered)
-                }
-            } else if let err = coordinator.errorMessage {
-                Text(err).font(.caption).foregroundStyle(p.danger)
+    private var exportPrimaryButtonTitle: String {
+        if coordinator.isExporting {
+            switch coordinator.progressSnapshot.phase {
+            case .preparing:
+                return i18n.string("export.starting", fallback: "Starting…")
+            case .writing:
+                return i18n.string("export.saving", fallback: "Saving…")
+            default:
+                return i18n.string("export.rendering", fallback: "Rendering…")
             }
+        }
+        return format == .mp4 ? i18n.string("export.exportMp4") : i18n.string("export.exportGif")
+    }
+
+    @ViewBuilder
+    private func exportStatusSection(palette p: ResolvedThemePalette) -> some View {
+        if coordinator.isExporting {
+            let snap = coordinator.progressSnapshot
+            let fraction = snap.fraction
+            let pct = snap.percentage
+            let isFr = i18n.currentLocale.hasPrefix("fr")
+            let phaseTitle: String = {
+                switch snap.phase {
+                case .preparing:
+                    return i18n.string("export.preparing")
+                case .writing:
+                    return i18n.string("export.writingFile", fallback: isFr ? "Finalisation du fichier…" : "Finalizing file…")
+                default:
+                    return format == .gif
+                        ? i18n.string("export.renderingGif", fallback: isFr ? "Rendu du GIF…" : "Rendering GIF…")
+                        : i18n.string("export.renderingFrames", fallback: isFr ? "Rendu de la vidéo…" : "Rendering video…")
+                }
+            }()
+            let detailLine: String = {
+                if snap.phase == .preparing {
+                    return i18n.string(
+                        "export.preparingEncoder",
+                        fallback: isFr ? "Préparation de la timeline et de l’encodeur…" : "Preparing timeline and encoder…"
+                    )
+                }
+                if snap.phase == .writing {
+                    let total = snap.totalFrames
+                    return isFr
+                        ? "\(total) images · Finalisation…"
+                        : "Frame \(total) of \(total) · Finalizing…"
+                }
+                if let eta = snap.etaSeconds {
+                    if eta < 1.5 {
+                        return isFr
+                            ? "\(snap.currentFrame) / \(snap.totalFrames) images · Presque terminé"
+                            : "Frame \(snap.currentFrame) of \(snap.totalFrames) · Almost done"
+                    }
+                    let etaInt = Int(eta.rounded())
+                    return isFr
+                        ? "\(snap.currentFrame) / \(snap.totalFrames) images · environ \(etaInt) s restantes"
+                        : "Frame \(snap.currentFrame) of \(snap.totalFrames) · about \(etaInt)s left"
+                }
+                return "\(snap.currentFrame) / \(snap.totalFrames)"
+            }()
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(phaseTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.fgEmphasis)
+                    Spacer()
+                    Text("\(pct)%")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(p.brand)
+                }
+
+                // Explicit 8pt rounded progress track matching v2.5 `ExportDialog.tsx` and Windows `gpu_dialogs.rs`
+                GeometryReader { geo in
+                    let trackW = max(20, geo.size.width)
+                    let fillW = pct > 0 ? max(6, trackW * CGFloat(min(1.0, max(0.0, fraction)))) : 0
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(p.border)
+                            .frame(height: 8)
+                        if fillW > 0 {
+                            Capsule()
+                                .fill(p.brand)
+                                .frame(width: fillW, height: 8)
+                                .animation(.easeOut(duration: 0.15), value: fraction)
+                        }
+                    }
+                }
+                .frame(height: 8)
+
+                Text(detailLine)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(p.muted)
+                    .lineLimit(1)
+            }
+            .padding(14)
+            .background(p.surface2, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.borderHi, lineWidth: 1))
+        } else if let url = coordinator.exportedURL {
+            let isFr = i18n.currentLocale.hasPrefix("fr")
+            let videoHms = ExportRecapFormatter.formatHms(coordinator.lastVideoDurationSec)
+            let wallHms = ExportRecapFormatter.formatHms(coordinator.lastWallDurationSec)
+            let titleText = format == .gif
+                ? i18n.string("export.exportedGif", fallback: isFr ? "GIF exporté" : "GIF exported")
+                : i18n.string("export.exportedVideo", fallback: isFr ? "Vidéo exportée" : "Video exported")
+            let ofLabel = format == .gif
+                ? (isFr ? "de GIF exporté en" : "of GIF exported in")
+                : i18n.string("export.exportedVideoOf", fallback: isFr ? "de vidéo exportée en" : "of video exported in")
+            let recapText = "\(videoHms) \(ofLabel) \(wallHms)"
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(p.brand)
+                        Text(titleText)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.brand)
+                    }
+                    Spacer()
+                    Text(recapText)
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(p.muted)
+                }
+
+                Text("\(i18n.string("export.savedTo", fallback: isFr ? "Enregistré dans" : "Saved to")) \(url.path)")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(p.fg)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                HStack(spacing: 8) {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } label: {
+                        HStack(spacing: 6) {
+                            LucideIconView("folder-open", size: 13, strokeWidth: 2.0, fallback: "folder")
+                            Text(i18n.string("export.revealFinder", fallback: isFr ? "Afficher dans le Finder" : "Show in folder"))
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.osBordered)
+
+                    Button(i18n.string("recordings.open")) {
+                        NSWorkspace.shared.open(url)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .buttonStyle(.osBordered)
+                }
+
+                if coordinator.showStarPrompt {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(
+                            i18n.string(
+                                "export.starPrompt",
+                                fallback: isFr
+                                    ? "OpenScreen est gratuit et sous licence MIT. Une étoile sur GitHub aide d’autres personnes à le découvrir."
+                                    : "OpenScreen is free and MIT licensed. A star on GitHub helps other people find it."
+                            )
+                        )
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.fgEmphasis)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                coordinator.openGitHubRepoAndDismissStarPrompt()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 11))
+                                    Text(
+                                        i18n.string(
+                                            "export.starOnGithub",
+                                            fallback: isFr ? "Mettre une étoile sur GitHub" : "Star on GitHub"
+                                        )
+                                    )
+                                }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.accentOn)
+                                .padding(.horizontal, 12)
+                                .frame(height: 28)
+                                .background(p.brand, in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.osPlain)
+
+                            Button {
+                                coordinator.dismissStarPrompt()
+                            } label: {
+                                Text(
+                                    i18n.string(
+                                        "export.starPromptNoThanks",
+                                        fallback: isFr ? "Non merci" : "No thanks"
+                                    )
+                                )
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.fg2)
+                                .padding(.horizontal, 12)
+                                .frame(height: 28)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.osPlain)
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.borderHi, lineWidth: 1))
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.brand.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.brand.opacity(0.55), lineWidth: 1))
+        } else if let err = coordinator.errorMessage {
+            Text(err).font(.caption).foregroundStyle(p.danger)
         }
     }
 

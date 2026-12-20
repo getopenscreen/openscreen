@@ -228,6 +228,8 @@ impl TranscriptPaneWidget {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         root.set_vexpand(true);
         let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        header.set_margin_start(12);
+        header.set_margin_end(12);
         let title = gtk4::Label::new(None);
         title.set_xalign(0.0);
         title.set_hexpand(true);
@@ -256,7 +258,7 @@ impl TranscriptPaneWidget {
             .left_margin(GUTTER)
             .top_margin(10)
             .bottom_margin(20)
-            .right_margin(8)
+            .right_margin(12)
             .pixels_above_lines(6)
             .pixels_below_lines(6)
             .pixels_inside_wrap(9)
@@ -286,6 +288,7 @@ impl TranscriptPaneWidget {
             .vexpand(true)
             .hexpand(true)
             .hscrollbar_policy(gtk4::PolicyType::Never)
+            .overlay_scrolling(false)
             .child(&view)
             .build();
         overlay.set_child(Some(&scroll));

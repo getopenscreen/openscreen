@@ -65,26 +65,99 @@ pub fn resolve_preferred_whisper_model_hint(configured_model: Option<&str>) -> S
     WHISPER_MODEL.file.to_string()
 }
 
-fn whisper_search_dirs(config_or_models_dir: &Path) -> Vec<PathBuf> {
-    let stt_root = crate::settings_store::default_stt_models_dir(config_or_models_dir);
-    let mut dirs = vec![
-        stt_root.join(WHISPER_MODEL.cache_dir),
-        stt_root.clone(),
-        config_or_models_dir.join("models"),
-        config_or_models_dir.to_path_buf(),
-    ];
-    if let Some(parent) = config_or_models_dir.parent() {
-        dirs.push(parent.join("stt-models").join(WHISPER_MODEL.cache_dir));
-        dirs.push(parent.join("stt-models"));
+fn push_unique_dir(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dirs.iter().any(|existing| existing == &dir) {
+        dirs.push(dir);
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_xdg_stt_search_dirs(
+    xdg_config_home: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut add_root = |root: PathBuf| {
+        push_unique_dir(
+            &mut dirs,
+            root.join("stt-models").join(WHISPER_MODEL.cache_dir),
+        );
+        push_unique_dir(&mut dirs, root.join("stt-models"));
+    };
+
+    if let Some(xdg_cfg) = xdg_config_home.map(str::trim).filter(|s| !s.is_empty()) {
+        add_root(PathBuf::from(xdg_cfg).join("openscreen"));
+    }
+    if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        add_root(PathBuf::from(h).join(".config").join("openscreen"));
+    }
+    if let Some(xdg_data) = xdg_data_home.map(str::trim).filter(|s| !s.is_empty()) {
+        add_root(PathBuf::from(xdg_data).join("openscreen"));
+    }
+    if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        add_root(
+            PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("openscreen"),
+        );
     }
     dirs
 }
 
-/// Discover a DTW-safe `ggml-small*.bin` model across BOTH
-/// `<config>/stt-models/whisper-ggml/` AND `<config>/stt-models/` (plus legacy
-/// fallback dirs). Never returns an incompatible Tiny/Base/Medium/Large model.
-pub fn discover_local_whisper_model(
+fn base_whisper_search_dirs(config_or_models_dir: &Path) -> Vec<PathBuf> {
+    let stt_root = crate::settings_store::default_stt_models_dir(config_or_models_dir);
+    let mut dirs = Vec::new();
+    push_unique_dir(&mut dirs, stt_root.join(WHISPER_MODEL.cache_dir));
+    push_unique_dir(&mut dirs, stt_root);
+    push_unique_dir(&mut dirs, config_or_models_dir.join("models"));
+    push_unique_dir(&mut dirs, config_or_models_dir.to_path_buf());
+    if let Some(parent) = config_or_models_dir.parent() {
+        push_unique_dir(
+            &mut dirs,
+            parent.join("stt-models").join(WHISPER_MODEL.cache_dir),
+        );
+        push_unique_dir(&mut dirs, parent.join("stt-models"));
+    }
+    dirs
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn whisper_search_dirs_with_xdg(
     config_or_models_dir: &Path,
+    xdg_config_home: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut dirs = base_whisper_search_dirs(config_or_models_dir);
+    for extra in linux_xdg_stt_search_dirs(xdg_config_home, xdg_data_home, home) {
+        push_unique_dir(&mut dirs, extra);
+    }
+    dirs
+}
+
+fn whisper_search_dirs(config_or_models_dir: &Path) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let xdg_cfg = std::env::var("XDG_CONFIG_HOME").ok();
+        let xdg_data = std::env::var("XDG_DATA_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        whisper_search_dirs_with_xdg(
+            config_or_models_dir,
+            xdg_cfg.as_deref(),
+            xdg_data.as_deref(),
+            home.as_deref(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        base_whisper_search_dirs(config_or_models_dir)
+    }
+}
+
+fn discover_local_whisper_model_in_dirs(
+    dirs: &[PathBuf],
     configured_model: Option<&str>,
 ) -> Option<PathBuf> {
     if let Some(raw) = configured_model.map(str::trim).filter(|s| !s.is_empty()) {
@@ -94,10 +167,9 @@ pub fn discover_local_whisper_model(
         }
     }
 
-    let dirs = whisper_search_dirs(config_or_models_dir);
     let preferred = resolve_preferred_whisper_model_hint(configured_model);
 
-    for dir in &dirs {
+    for dir in dirs {
         let cand = dir.join(&preferred);
         if cand.is_file() && is_dtw_safe_whisper_model_name(&preferred) {
             return Some(cand);
@@ -105,7 +177,7 @@ pub fn discover_local_whisper_model(
     }
 
     if !preferred.eq_ignore_ascii_case(WHISPER_MODEL.file) {
-        for dir in &dirs {
+        for dir in dirs {
             let cand = dir.join(WHISPER_MODEL.file);
             if cand.is_file() {
                 return Some(cand);
@@ -113,7 +185,7 @@ pub fn discover_local_whisper_model(
         }
     }
 
-    for dir in &dirs {
+    for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -132,6 +204,33 @@ pub fn discover_local_whisper_model(
         matches.sort();
         if let Some(first) = matches.into_iter().next() {
             return Some(first);
+        }
+    }
+    None
+}
+
+/// Discover a DTW-safe `ggml-small*.bin` model across BOTH
+/// `<config>/stt-models/whisper-ggml/` AND `<config>/stt-models/` (plus legacy
+/// fallback dirs, and on Linux all standard XDG config/data `openscreen/stt-models`
+/// directories). Never returns an incompatible Tiny/Base/Medium/Large model.
+pub fn discover_local_whisper_model(
+    config_or_models_dir: &Path,
+    configured_model: Option<&str>,
+) -> Option<PathBuf> {
+    let dirs = whisper_search_dirs(config_or_models_dir);
+    discover_local_whisper_model_in_dirs(&dirs, configured_model)
+}
+
+/// Discover an installed Silero VAD `.bin` model across `config_or_models_dir` and
+/// the same Linux XDG `openscreen/stt-models` fallback directories used for Whisper.
+pub fn discover_local_vad_model(config_or_models_dir: &Path) -> Option<PathBuf> {
+    if let Some(existing) = crate::settings_store::resolve_installed_vad_model(config_or_models_dir) {
+        return Some(existing);
+    }
+    for dir in whisper_search_dirs(config_or_models_dir) {
+        let cand = dir.join(SILERO_VAD_MODEL.file);
+        if cand.is_file() {
+            return Some(cand);
         }
     }
     None
@@ -168,7 +267,7 @@ pub fn ensure_local_stt_models(
         whisper_dest
     };
 
-    let vad_path = if let Some(existing_vad) = cfg::resolve_installed_vad_model(config_dir) {
+    let vad_path = if let Some(existing_vad) = discover_local_vad_model(config_dir) {
         Some(existing_vad)
     } else {
         let vad_dest = stt_root
@@ -594,12 +693,18 @@ mod tests {
 
         // 1. Only incompatible tiny/base models exist -> discovery MUST return None
         // so fresh/legacy installs auto-download the DTW-safe canonical Small model.
+        // Use the scoped base dirs so host-installed models in `~/.config/openscreen`
+        // cannot affect this isolated unit test on developer machines.
+        let scoped_dirs = base_whisper_search_dirs(&base);
         std::fs::write(ggml_dir.join("ggml-tiny.bin"), b"tiny").unwrap();
         std::fs::write(stt_root.join("ggml-base.bin"), b"base").unwrap();
-        assert_eq!(discover_local_whisper_model(&base, None), None);
-        assert_eq!(discover_local_whisper_model(&base, Some("Base")), None);
+        assert_eq!(discover_local_whisper_model_in_dirs(&scoped_dirs, None), None);
         assert_eq!(
-            discover_local_whisper_model(&base, Some("ggml-base.bin")),
+            discover_local_whisper_model_in_dirs(&scoped_dirs, Some("Base")),
+            None
+        );
+        assert_eq!(
+            discover_local_whisper_model_in_dirs(&scoped_dirs, Some("ggml-base.bin")),
             None
         );
 
@@ -638,6 +743,116 @@ mod tests {
             ensure_local_stt_models(&base, Some("ggml-small.bin"), &cancel).unwrap();
         assert_eq!(ensured_w, nested_small_fp16);
         assert_eq!(ensured_v, Some(root_vad));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn model_discovery_checks_linux_xdg_config_and_data_dirs() {
+        let base = std::env::temp_dir().join(format!(
+            "openscreen_xdg_stt_test_{}",
+            openscreen_core::store::next_unique_id("xdg")
+        ));
+        let home = base.join("home");
+        let xdg_cfg = base.join("xdg_config");
+        let xdg_data = base.join("xdg_data");
+        // Simulate Linux native passing `~/.local/share/openscreen/config` as config_dir.
+        let passed_cfg = home
+            .join(".local")
+            .join("share")
+            .join("openscreen")
+            .join("config");
+        std::fs::create_dir_all(&passed_cfg).unwrap();
+
+        let search_dirs = whisper_search_dirs_with_xdg(
+            &passed_cfg,
+            Some(xdg_cfg.to_str().unwrap()),
+            Some(xdg_data.to_str().unwrap()),
+            Some(home.to_str().unwrap()),
+        );
+        // Verify all 4 canonical Linux XDG roots (both whisper-ggml/ and stt-models/) are searched.
+        for root in [
+            xdg_cfg.join("openscreen"),
+            home.join(".config").join("openscreen"),
+            xdg_data.join("openscreen"),
+            home.join(".local").join("share").join("openscreen"),
+        ] {
+            assert!(
+                search_dirs.contains(&root.join("stt-models").join(WHISPER_MODEL.cache_dir)),
+                "missing whisper-ggml dir for {}",
+                root.display()
+            );
+            assert!(
+                search_dirs.contains(&root.join("stt-models")),
+                "missing stt-models dir for {}",
+                root.display()
+            );
+        }
+
+        // Case 1: Model only exists in `~/.local/share/openscreen/stt-models/`.
+        let home_data_root = home
+            .join(".local")
+            .join("share")
+            .join("openscreen")
+            .join("stt-models");
+        std::fs::create_dir_all(&home_data_root).unwrap();
+        let home_data_model = home_data_root.join(WHISPER_MODEL.file);
+        std::fs::write(&home_data_model, b"small-home-data").unwrap();
+        assert_eq!(
+            discover_local_whisper_model_in_dirs(&search_dirs, None),
+            Some(home_data_model)
+        );
+
+        // Case 2: Model in `$XDG_DATA_HOME/openscreen/stt-models/whisper-ggml/` overrides `~/.local/share`.
+        let xdg_data_ggml = xdg_data
+            .join("openscreen")
+            .join("stt-models")
+            .join(WHISPER_MODEL.cache_dir);
+        std::fs::create_dir_all(&xdg_data_ggml).unwrap();
+        let xdg_data_model = xdg_data_ggml.join(WHISPER_MODEL.file);
+        std::fs::write(&xdg_data_model, b"small-xdg-data").unwrap();
+        // Note: `passed_cfg`'s parent IS `~/.local/share/openscreen`, so explicit parent dir
+        // takes precedence when `passed_cfg` lives inside `~/.local/share/openscreen`.
+        // Verify with an unrelated `passed_cfg` directory.
+        let other_cfg = base.join("other_cfg");
+        std::fs::create_dir_all(&other_cfg).unwrap();
+        let other_dirs = whisper_search_dirs_with_xdg(
+            &other_cfg,
+            Some(xdg_cfg.to_str().unwrap()),
+            Some(xdg_data.to_str().unwrap()),
+            Some(home.to_str().unwrap()),
+        );
+        assert_eq!(
+            discover_local_whisper_model_in_dirs(&other_dirs, None),
+            Some(xdg_data_model)
+        );
+
+        // Case 3: Model in `~/.config/openscreen/stt-models/whisper-ggml/` (real vivobook layout).
+        let home_cfg_ggml = home
+            .join(".config")
+            .join("openscreen")
+            .join("stt-models")
+            .join(WHISPER_MODEL.cache_dir);
+        std::fs::create_dir_all(&home_cfg_ggml).unwrap();
+        let home_cfg_model = home_cfg_ggml.join(WHISPER_MODEL.file);
+        std::fs::write(&home_cfg_model, b"small-home-cfg").unwrap();
+        assert_eq!(
+            discover_local_whisper_model_in_dirs(&other_dirs, None),
+            Some(home_cfg_model)
+        );
+
+        // Case 4: Model in `$XDG_CONFIG_HOME/openscreen/stt-models/whisper-ggml/` has highest XDG priority.
+        let xdg_cfg_ggml = xdg_cfg
+            .join("openscreen")
+            .join("stt-models")
+            .join(WHISPER_MODEL.cache_dir);
+        std::fs::create_dir_all(&xdg_cfg_ggml).unwrap();
+        let xdg_cfg_model = xdg_cfg_ggml.join(WHISPER_MODEL.file);
+        std::fs::write(&xdg_cfg_model, b"small-xdg-cfg").unwrap();
+        assert_eq!(
+            discover_local_whisper_model_in_dirs(&other_dirs, None),
+            Some(xdg_cfg_model)
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

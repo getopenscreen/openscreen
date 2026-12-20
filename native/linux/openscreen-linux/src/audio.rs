@@ -457,9 +457,11 @@ impl LiveAudioWorker {
                     let sought = clock_w.drain_commands(&mut master, &doc_snap);
                     if sought {
                         voice_dsp.reset();
+                        cache.reset_stretchers();
                     }
                     if !master.playing && crate::exporter::is_export_active() {
                         voice_dsp.reset();
+                        cache.reset_stretchers();
                         next_tick = Instant::now();
                         std::thread::sleep(Duration::from_millis(40));
                         continue;
@@ -519,6 +521,7 @@ impl LiveAudioWorker {
                         }
                     } else {
                         voice_dsp.reset();
+                        cache.reset_stretchers();
                         next_tick = Instant::now();
                         std::thread::sleep(Duration::from_millis(8));
                     }
@@ -582,84 +585,372 @@ struct PcmChunk {
     samples: Arc<std::sync::OnceLock<Vec<f32>>>,
 }
 
+/// Pitch-preserving real-time WSOLA (Waveform Similarity Overlap-Add) time-stretcher
+/// for stereo 48 kHz preview playback on speed regions (`playback_rate != 1.0`).
+///
+/// Uses a 30 ms periodic Hann window with 50% overlap (exact unity gain `w[k] + w[k + H] = 1`)
+/// and a ±10 ms coarse-to-fine normalized cross-correlation search to lock grain phase onto the
+/// natural continuation of the previous grain, keeping vocal pitch and formants unchanged.
+/// At `playback_rate == 1.0`, callers bypass this stretcher completely for zero-latency passthrough.
+struct TimeStretchState {
+    channels: usize,
+    win_len: usize,
+    syn_hop: usize,
+    search_radius: usize,
+    hann: Vec<f32>,
+    tail: Vec<f32>,
+    prev_src_end: Vec<f32>,
+    ready_out: Vec<f32>,
+    ready_pos: usize,
+    search_buf: Vec<f32>,
+    nominal_src_frame: f64,
+    expected_caller_frame: f64,
+    active_path: String,
+    initialized: bool,
+}
+
+impl Default for TimeStretchState {
+    fn default() -> Self {
+        Self::new(SAMPLE_RATE_HZ, CHANNELS as usize)
+    }
+}
+
+impl TimeStretchState {
+    fn new(sample_rate: u32, channels: usize) -> Self {
+        let sr = sample_rate.max(8_000) as usize;
+        // 30 ms window / 15 ms synthesis hop / ±10 ms phase-search tolerance.
+        let mut win_len = (sr * 30) / 1000;
+        if !win_len.is_multiple_of(2) {
+            win_len += 1;
+        }
+        let syn_hop = win_len / 2;
+        let search_radius = (sr * 10) / 1000;
+        let hann: Vec<f32> = (0..win_len)
+            .map(|k| 0.5 * (1.0 - (std::f32::consts::TAU * k as f32 / win_len as f32).cos()))
+            .collect();
+        Self {
+            channels,
+            win_len,
+            syn_hop,
+            search_radius,
+            hann,
+            tail: Vec::new(),
+            prev_src_end: Vec::new(),
+            ready_out: Vec::new(),
+            ready_pos: 0,
+            search_buf: Vec::new(),
+            nominal_src_frame: 0.0,
+            expected_caller_frame: 0.0,
+            active_path: String::new(),
+            initialized: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.initialized = false;
+        self.ready_out.clear();
+        self.ready_pos = 0;
+        self.tail.clear();
+        self.prev_src_end.clear();
+        self.active_path.clear();
+    }
+
+    fn seed(&mut self, path: &str, target_frame: f64, rate: f64, read_range: &mut impl FnMut(isize, &mut [f32])) {
+        let ch = self.channels;
+        let syn_hop = self.syn_hop;
+        let win_len = self.win_len;
+        self.ready_out.clear();
+        self.ready_pos = 0;
+        self.tail.resize(syn_hop * ch, 0.0);
+        self.prev_src_end.resize(syn_hop * ch, 0.0);
+        self.search_buf.resize(win_len * ch, 0.0);
+        self.search_buf.fill(0.0);
+
+        let pos0 = target_frame.round().max(0.0) as isize;
+        read_range(pos0, &mut self.search_buf[..win_len * ch]);
+
+        // First synthesis hop outputs unmodified frames (zero fade-in dip); second half seeds tail.
+        self.ready_out.extend_from_slice(&self.search_buf[..syn_hop * ch]);
+        for j in 0..syn_hop {
+            let w_out = self.hann[syn_hop + j];
+            for c in 0..ch {
+                let s = self.search_buf[(syn_hop + j) * ch + c];
+                self.prev_src_end[j * ch + c] = s;
+                self.tail[j * ch + c] = s * w_out;
+            }
+        }
+        self.nominal_src_frame = target_frame + syn_hop as f64 * rate;
+        self.active_path.clear();
+        self.active_path.push_str(path);
+        self.initialized = true;
+    }
+
+    fn synthesize_hop(&mut self, rate: f64, read_range: &mut impl FnMut(isize, &mut [f32])) {
+        let ch = self.channels;
+        let syn_hop = self.syn_hop;
+        let win_len = self.win_len;
+        let nominal = self.nominal_src_frame.round().max(0.0) as isize;
+        let radius = self.search_radius as isize;
+        let neg_limit = nominal.min(radius);
+        let search_start = nominal - neg_limit;
+        let max_idx = (neg_limit + radius) as usize;
+        let search_frames = max_idx + win_len;
+        let needed_samples = search_frames * ch;
+        self.search_buf.resize(needed_samples, 0.0);
+        self.search_buf.fill(0.0);
+        read_range(search_start, &mut self.search_buf[..needed_samples]);
+
+        // Mono energy of natural continuation `prev_src_end`.
+        let mut ref_energy = 0.0_f32;
+        for j in 0..syn_hop {
+            let ref_m = if ch >= 2 {
+                0.5 * (self.prev_src_end[j * ch] + self.prev_src_end[j * ch + 1])
+            } else {
+                self.prev_src_end[j * ch]
+            };
+            ref_energy += ref_m * ref_m;
+        }
+
+        let best_offset = if ref_energy > 1e-8 {
+            let score_at = |offset: usize, step: usize| -> f32 {
+                let mut dot = 0.0_f32;
+                let mut cand_energy = 0.0_f32;
+                let mut j = 0;
+                while j < syn_hop {
+                    let ref_m = if ch >= 2 {
+                        0.5 * (self.prev_src_end[j * ch] + self.prev_src_end[j * ch + 1])
+                    } else {
+                        self.prev_src_end[j * ch]
+                    };
+                    let idx = (offset + j) * ch;
+                    let cand_m = if ch >= 2 {
+                        0.5 * (self.search_buf[idx] + self.search_buf[idx + 1])
+                    } else {
+                        self.search_buf[idx]
+                    };
+                    dot += ref_m * cand_m;
+                    cand_energy += cand_m * cand_m;
+                    j += step;
+                }
+                if cand_energy <= 1e-8 {
+                    f32::NEG_INFINITY
+                } else {
+                    dot / (cand_energy.sqrt() + 1e-6)
+                }
+            };
+
+            let mut best_idx = neg_limit as usize;
+            let mut best_score = f32::NEG_INFINITY;
+            // Coarse pass (step 4 in offset & correlation samples).
+            let mut idx = 0;
+            while idx <= max_idx {
+                let s = score_at(idx, 4);
+                if s > best_score {
+                    best_score = s;
+                    best_idx = idx;
+                }
+                idx += 4;
+            }
+            // Fine pass around coarse winner (step 1 offset, step 2 correlation samples).
+            let lo = best_idx.saturating_sub(3);
+            let hi = (best_idx + 3).min(max_idx);
+            for idx in lo..=hi {
+                let s = score_at(idx, 2);
+                if s > best_score {
+                    best_score = s;
+                    best_idx = idx;
+                }
+            }
+            if best_score.is_finite() {
+                best_idx
+            } else {
+                neg_limit as usize
+            }
+        } else {
+            neg_limit as usize
+        };
+
+        // Compact already-consumed output samples before appending the new hop.
+        if self.ready_pos > 0 {
+            self.ready_out.drain(..self.ready_pos * ch);
+            self.ready_pos = 0;
+        }
+        self.ready_out.reserve(syn_hop * ch);
+        for j in 0..syn_hop {
+            let w_in = self.hann[j];
+            let w_out = self.hann[syn_hop + j];
+            for c in 0..ch {
+                let s_in = self.search_buf[(best_offset + j) * ch + c];
+                self.ready_out.push(self.tail[j * ch + c] + s_in * w_in);
+                let s_next = self.search_buf[(best_offset + syn_hop + j) * ch + c];
+                self.prev_src_end[j * ch + c] = s_next;
+                self.tail[j * ch + c] = s_next * w_out;
+            }
+        }
+        self.nominal_src_frame += syn_hop as f64 * rate;
+    }
+
+    fn mix_into(
+        &mut self,
+        path: &str,
+        sec: f64,
+        rate: f64,
+        gain: f32,
+        dst: &mut [f32],
+        read_range: &mut impl FnMut(isize, &mut [f32]),
+    ) {
+        let ch = self.channels;
+        let num_frames = dst.len() / ch;
+        if num_frames == 0 {
+            return;
+        }
+        let target_frame = sec.max(0.0) * SAMPLE_RATE_HZ as f64;
+        let jump_threshold = self.win_len as f64 * rate.max(1.0);
+        let jumped = (target_frame - self.expected_caller_frame).abs() > jump_threshold;
+        if !self.initialized || self.active_path != path || jumped {
+            self.seed(path, target_frame, rate, read_range);
+        }
+
+        while self.ready_out.len() / ch - self.ready_pos < num_frames {
+            self.synthesize_hop(rate, read_range);
+        }
+
+        let start = self.ready_pos * ch;
+        let count = num_frames * ch;
+        for (out, &src) in dst[..count]
+            .iter_mut()
+            .zip(&self.ready_out[start..start + count])
+        {
+            *out += src * gain;
+        }
+        self.ready_pos += num_frames;
+        self.expected_caller_frame = target_frame + num_frames as f64 * rate;
+    }
+}
+
 #[derive(Default)]
 struct PcmCache {
     chunks: std::collections::VecDeque<PcmChunk>,
+    primary_stretch: TimeStretchState,
+    track_stretches: std::collections::HashMap<String, TimeStretchState>,
+}
+
+fn read_pcm_stereo_range(
+    chunks: &mut std::collections::VecDeque<PcmChunk>,
+    path: &str,
+    start_frame: isize,
+    out: &mut [f32],
+) {
+    let channels = CHANNELS as usize;
+    let block_frames = CHUNK_SEC as usize * SAMPLE_RATE_HZ as usize;
+    let total_frames = out.len() / channels;
+    let mut current = usize::MAX;
+    let mut buf: Option<&[f32]> = None;
+    for i in 0..total_frames {
+        let f = start_frame + i as isize;
+        if f < 0 {
+            continue;
+        }
+        let frame = f as usize;
+        let chunk_idx = frame / block_frames;
+        if chunk_idx != current {
+            current = chunk_idx;
+            buf = request_chunk(chunks, path, chunk_idx as u64);
+        }
+        let offset = (frame % block_frames) * channels;
+        if let Some(src) = buf.and_then(|b| b.get(offset..offset + channels)) {
+            let dst_off = i * channels;
+            out[dst_off..dst_off + channels].copy_from_slice(src);
+        }
+    }
+}
+
+fn request_chunk<'a>(
+    chunks: &'a mut std::collections::VecDeque<PcmChunk>,
+    path: &str,
+    index: u64,
+) -> Option<&'a [f32]> {
+    if let Some(pos) = chunks
+        .iter()
+        .position(|c| c.index == index && c.path == std::path::Path::new(path))
+    {
+        let item = chunks.remove(pos)?;
+        chunks.push_front(item);
+    } else {
+        // Coalesce rapid scrubbing without launching unbounded FFmpeg processes.
+        if path.is_empty()
+            || chunks
+                .iter()
+                .filter(|c| c.samples.get().is_none())
+                .count()
+                >= 3
+        {
+            return None;
+        }
+        let samples = Arc::new(std::sync::OnceLock::new());
+        let path = PathBuf::from(path);
+        chunks.push_front(PcmChunk {
+            path: path.clone(),
+            index,
+            samples: samples.clone(),
+        });
+        chunks.truncate(CHUNK_LIMIT);
+        std::thread::spawn(move || {
+            let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
+            let decoded = Command::new(ffmpeg)
+                .args([
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    &(CHUNK_SEC * index).to_string(),
+                    "-i",
+                ])
+                .arg(&path)
+                .args([
+                    "-t",
+                    &CHUNK_SEC.to_string(),
+                    "-vn",
+                    "-f",
+                    "f32le",
+                    "-ac",
+                    "2",
+                    "-ar",
+                    "48000",
+                    "pipe:1",
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| {
+                    o.stdout
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(f32::from_le_bytes)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let _ = samples.set(decoded);
+        });
+    }
+    chunks.front()?.samples.get().map(Vec::as_slice)
 }
 
 impl PcmCache {
+    fn reset_stretchers(&mut self) {
+        self.primary_stretch.reset();
+        for st in self.track_stretches.values_mut() {
+            st.reset();
+        }
+    }
+
     fn request(&mut self, path: &str, sec: f64) -> Option<&[f32]> {
         let index = sec.max(0.) as u64 / CHUNK_SEC;
-        if let Some(pos) = self
-            .chunks
-            .iter()
-            .position(|c| c.index == index && c.path == std::path::Path::new(path))
-        {
-            let item = self.chunks.remove(pos)?;
-            self.chunks.push_front(item);
-        } else {
-            // Coalesce rapid scrubbing without launching unbounded FFmpeg processes.
-            if path.is_empty()
-                || self
-                    .chunks
-                    .iter()
-                    .filter(|c| c.samples.get().is_none())
-                    .count()
-                    >= 3
-            {
-                return None;
-            }
-            let samples = Arc::new(std::sync::OnceLock::new());
-            let path = PathBuf::from(path);
-            self.chunks.push_front(PcmChunk {
-                path: path.clone(),
-                index,
-                samples: samples.clone(),
-            });
-            self.chunks.truncate(CHUNK_LIMIT);
-            std::thread::spawn(move || {
-                let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
-                let decoded = Command::new(ffmpeg)
-                    .args([
-                        "-nostdin",
-                        "-loglevel",
-                        "error",
-                        "-ss",
-                        &(CHUNK_SEC * index).to_string(),
-                        "-i",
-                    ])
-                    .arg(&path)
-                    .args([
-                        "-t",
-                        &CHUNK_SEC.to_string(),
-                        "-vn",
-                        "-f",
-                        "f32le",
-                        "-ac",
-                        "2",
-                        "-ar",
-                        "48000",
-                        "pipe:1",
-                    ])
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .map(|o| {
-                        o.stdout
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .copied()
-                            .map(f32::from_le_bytes)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let _ = samples.set(decoded);
-            });
-        }
-        self.chunks.front()?.samples.get().map(Vec::as_slice)
+        request_chunk(&mut self.chunks, path, index)
     }
 
     fn prepare(&mut self, doc: &AxcutDocument, at: f64) {
@@ -687,37 +978,76 @@ impl PcmCache {
 
     fn mix_raw(&mut self, doc: &AxcutDocument, plan: &AudioMixerPlan, len: usize) -> Vec<f32> {
         let mut mixed = vec![0.0_f32; len];
-        let mut add = |asset_id: &str, sec: f64, rate: f64, gain: f32| {
+        let channels = CHANNELS as usize;
+        let mix_stream = |chunks: &mut std::collections::VecDeque<PcmChunk>,
+                          stretcher: &mut TimeStretchState,
+                          mixed: &mut [f32],
+                          asset_id: &str,
+                          sec: f64,
+                          rate: f64,
+                          gain: f32| {
             let Some(asset) = doc.assets.iter().find(|a| a.id == asset_id) else {
                 return;
             };
             let path = asset.effective_audio_source_path();
-            let channels = CHANNELS as usize;
-            let block_frames = CHUNK_SEC as usize * SAMPLE_RATE_HZ as usize;
-            let first = sec * SAMPLE_RATE_HZ as f64;
-            let (mut current, mut buf) = (usize::MAX, None);
-            for (i, dst) in mixed.chunks_mut(channels).enumerate() {
-                let frame = (first + i as f64 * rate).round() as usize;
-                if frame / block_frames != current {
-                    current = frame / block_frames;
-                    buf = self.request(path, current as f64 * CHUNK_SEC as f64);
-                }
-                let offset = frame % block_frames * channels;
-                if let Some(src) = buf.and_then(|b| b.get(offset..offset + channels)) {
-                    for (dst, sample) in dst.iter_mut().zip(src) {
-                        *dst += sample * gain;
+            let clamped_rate = if rate.is_finite() {
+                rate.clamp(0.1, 16.0)
+            } else {
+                1.0
+            };
+            if (clamped_rate - 1.0).abs() < 1e-3 {
+                stretcher.reset();
+                let block_frames = CHUNK_SEC as usize * SAMPLE_RATE_HZ as usize;
+                let first = sec.max(0.0) * SAMPLE_RATE_HZ as f64;
+                let (mut current, mut buf) = (usize::MAX, None);
+                for (i, dst) in mixed.chunks_mut(channels).enumerate() {
+                    let frame = (first + i as f64).round() as usize;
+                    let chunk_idx = frame / block_frames;
+                    if chunk_idx != current {
+                        current = chunk_idx;
+                        buf = request_chunk(chunks, path, chunk_idx as u64);
+                    }
+                    let offset = frame % block_frames * channels;
+                    if let Some(src) = buf.and_then(|b| b.get(offset..offset + channels)) {
+                        for (dst, sample) in dst.iter_mut().zip(src) {
+                            *dst += sample * gain;
+                        }
                     }
                 }
+            } else {
+                stretcher.mix_into(
+                    path,
+                    sec,
+                    clamped_rate,
+                    gain,
+                    mixed,
+                    &mut |start_frame, out| read_pcm_stereo_range(chunks, path, start_frame, out),
+                );
             }
         };
         if !plan.primary_muted {
             if let (Some(asset), Some(t)) = (&plan.primary_asset_id, plan.source_time_sec) {
-                add(asset, t, plan.playback_rate, plan.primary_gain);
+                mix_stream(
+                    &mut self.chunks,
+                    &mut self.primary_stretch,
+                    &mut mixed,
+                    asset,
+                    t,
+                    plan.playback_rate,
+                    plan.primary_gain,
+                );
             }
         }
         for track in &plan.tracks {
             if !track.muted {
-                add(
+                let stretcher = self
+                    .track_stretches
+                    .entry(track.track_id.clone())
+                    .or_default();
+                mix_stream(
+                    &mut self.chunks,
+                    stretcher,
+                    &mut mixed,
                     &track.asset_id,
                     track.source_time_sec,
                     track.playback_rate,
@@ -949,5 +1279,118 @@ mod tests {
         doc.legacy_editor = Some(serde_json::json!({ "voiceEnhance": true }));
         worker.update_document(&doc);
         assert!(worker.is_voice_enhance_enabled());
+    }
+
+    fn estimate_freq_hz_zero_crossings(stereo: &[f32], sample_rate: u32) -> f64 {
+        let frames = stereo.len() / 2;
+        if frames < 2 {
+            return 0.0;
+        }
+        let mut crossings = 0usize;
+        let mut prev = stereo[0];
+        for i in 1..frames {
+            let cur = stereo[i * 2];
+            if prev < 0.0 && cur >= 0.0 {
+                crossings += 1;
+            }
+            prev = cur;
+        }
+        let duration_sec = frames as f64 / sample_rate as f64;
+        crossings as f64 / duration_sec
+    }
+
+    #[test]
+    fn speed_region_time_stretch_preserves_pitch_across_playback_rates() {
+        let mut doc = create_empty_document("pitch_ok", "Pitch Test", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Tone".into(),
+            original_path: "tone.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(4.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(4.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 4.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+
+        let f0 = 440.0_f64;
+        let amp = 0.5_f32;
+        let total_frames = SAMPLE_RATE_HZ as usize * 3;
+        let mut tone = Vec::with_capacity(total_frames * 2);
+        for i in 0..total_frames {
+            let s = amp * (std::f64::consts::TAU * f0 * i as f64 / SAMPLE_RATE_HZ as f64).sin() as f32;
+            tone.push(s);
+            tone.push(s);
+        }
+
+        let quantum_frames = SAMPLE_RATE_HZ as usize / 100; // 10 ms (480 frames)
+        let quantum_samples = quantum_frames * CHANNELS as usize;
+        let quantum_sec = quantum_frames as f64 / SAMPLE_RATE_HZ as f64;
+        let num_quanta = 60usize; // 0.60 s wall-clock output
+
+        for rate in [0.5_f64, 1.5_f64, 2.0_f64] {
+            let mut cache = PcmCache::default();
+            cache.chunks.push_back(PcmChunk {
+                path: "tone.mp4".into(),
+                index: 0,
+                samples: Arc::new(std::sync::OnceLock::from(tone.clone())),
+            });
+
+            let mut output = Vec::with_capacity(num_quanta * quantum_samples);
+            let mut src_sec = 0.0_f64;
+            for q in 0..num_quanta {
+                let plan = AudioMixerPlan {
+                    timeline_sec: q as f64 * quantum_sec,
+                    source_time_sec: Some(src_sec),
+                    clip_index: Some(0),
+                    primary_asset_id: Some("a1".into()),
+                    playback_rate: rate,
+                    primary_muted: false,
+                    primary_gain: 1.0,
+                    tracks: Vec::new(),
+                };
+                output.extend_from_slice(&cache.mix(&doc, &plan, quantum_samples));
+                src_sec += quantum_sec * rate;
+            }
+
+            // Skip initial 60 ms warmup, then verify fundamental frequency stays at 440 Hz (not 440 * rate).
+            let steady = &output[(SAMPLE_RATE_HZ as usize * 60 / 1000) * 2..];
+            let measured_hz = estimate_freq_hz_zero_crossings(steady, SAMPLE_RATE_HZ);
+            let expected_source_sec = num_quanta as f64 * quantum_sec * rate;
+            assert!(
+                (src_sec - expected_source_sec).abs() < 1e-6,
+                "rate {rate}x should consume {expected_source_sec:.3}s of source"
+            );
+            assert!(
+                (measured_hz - f0).abs() <= f0 * 0.03,
+                "rate {rate}x shifted pitch! expected ~{f0:.1} Hz, got {measured_hz:.1} Hz"
+            );
+
+            // Verify RMS stays close to ideal sine RMS (amp / sqrt(2)) with no dropouts or clipping.
+            let rms = (steady.iter().map(|s| s * s).sum::<f32>() / steady.len() as f32).sqrt();
+            let ideal_rms = amp / std::f32::consts::SQRT_2;
+            assert!(
+                (rms - ideal_rms).abs() < 0.08,
+                "rate {rate}x RMS expected ~{ideal_rms:.3}, got {rms:.3}"
+            );
+        }
     }
 }

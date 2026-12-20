@@ -416,7 +416,13 @@ impl Drag {
         }
     }
 
-    pub fn draw(&self, model: &V4TimelineModel, cr: &gtk4::cairo::Context, width: f64) {
+    pub fn draw(
+        &self,
+        model: &V4TimelineModel,
+        cr: &gtk4::cairo::Context,
+        width: f64,
+        is_light: bool,
+    ) {
         if self.delta.abs() < 3. {
             return;
         }
@@ -425,8 +431,9 @@ impl Drag {
         }
         let p = &self.pill;
         let _ = cr.save();
-        cr.set_source_rgba(0.04, 0.06, 0.10, 0.65);
-        cr.rectangle(p.x, p.y, p.width, p.height);
+        let src_radius = super::pill_corner_radius(p.lane, p.width, p.height);
+        cr.set_source_rgba(0.04, 0.06, 0.10, 0.45);
+        super::rounded_rect_path(cr, p.x, p.y, p.width, p.height, src_radius);
         let _ = cr.fill();
         let (x, w) = if p.lane == Lane::Clip {
             let i = self.destination(model, width);
@@ -440,7 +447,7 @@ impl Drag {
                 .map(|q| if model.rtl { q.x + q.width } else { q.x })
                 .unwrap_or(if model.rtl { 20. } else { width - 20. });
             cr.set_source_rgb(0.82, 0.96, 1.);
-            cr.rectangle(marker - 2., p.y - 6., 4., p.height + 12.);
+            super::rounded_rect_path(cr, marker - 2., p.y - 6., 4., p.height + 12., 2.0);
             let _ = cr.fill();
             (p.x + self.delta, p.width)
         } else {
@@ -454,22 +461,33 @@ impl Drag {
             (x, (span.end - span.start) * scale)
         };
         let y = if p.lane == Lane::Clip { p.y - 5. } else { p.y };
-        if p.lane == Lane::Trim {
-            cr.set_source_rgba(0.95, 0.32, 0.31, 0.94);
-        } else {
-            cr.set_source_rgba(0.14, 0.78, 0.56, 0.94);
-        }
-        cr.rectangle(x, y, w, p.height);
+        let radius = super::pill_corner_radius(p.lane, w, p.height);
+        let (c_top, c_bot) = super::pill_lane_colors(p.lane, is_light);
+        let g = gtk4::cairo::LinearGradient::new(x, y, x, y + p.height);
+        g.add_color_stop_rgba(0.0, c_top.0, c_top.1, c_top.2, 0.96);
+        g.add_color_stop_rgba(1.0, c_bot.0, c_bot.1, c_bot.2, 0.96);
+        super::rounded_rect_path(cr, x, y, w, p.height, radius);
+        let _ = cr.set_source(&g);
         let _ = cr.fill_preserve();
-        cr.set_source_rgb(0.9, 1., 1.);
+        if p.lane == Lane::Layout {
+            cr.set_source_rgba(0.20, 0.83, 0.60, if is_light { 0.65 } else { 0.55 });
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
+        }
         cr.set_line_width(1.5);
         let _ = cr.stroke();
         if w > 60. {
-            cr.rectangle(x, y, w, p.height);
+            let _ = cr.save();
+            super::rounded_rect_path(cr, x, y, w, p.height, radius);
             cr.clip();
             cr.move_to(x + 8., y + p.height * 0.5 + 4.);
-            cr.set_source_rgb(0.05, 0.06, 0.1);
+            if p.lane == Lane::Layout && !is_light {
+                cr.set_source_rgba(0.86, 0.96, 0.92, 0.96);
+            } else {
+                cr.set_source_rgb(0.05, 0.06, 0.1);
+            }
             let _ = cr.show_text(&p.label);
+            let _ = cr.restore();
         }
         let _ = cr.restore();
     }

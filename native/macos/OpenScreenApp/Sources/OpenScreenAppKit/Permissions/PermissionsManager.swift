@@ -110,21 +110,29 @@ public final class PermissionsManager: ObservableObject {
         defaults.set(true, forKey: completedKey)
     }
 
-    /// Mirrors v2.5.0 `macPermissions.ts` `shouldShowAtLaunch`.
+    /// Returns true when the permissions window should reopen at launch.
+    /// On macOS 15.2+ (`screenRequired == false`) or after legacy Screen Recording is granted,
+    /// keeps reopening until either all permissions are granted or the user explicitly closes
+    /// the window (`completed == true`). App termination (e.g. System Settings' "Quit & Reopen")
+    /// does not mark `completed`.
     public static func shouldShowAtLaunch(
         snapshot: PermissionsSnapshot,
         requestedScreen: Bool,
         completed: Bool
     ) -> Bool {
+        let missingOptionalOrSystem =
+            snapshot.accessibility != .granted
+            || snapshot.microphone != .granted
+            || snapshot.camera != .granted
+            || snapshot.systemAudio == .notDetermined
         if !snapshot.screenRequired {
             if completed { return false }
-            return [snapshot.systemAudio, snapshot.accessibility, snapshot.microphone, snapshot.camera]
-                .contains(.notDetermined)
+            return missingOptionalOrSystem
         }
         if snapshot.screen != .granted || snapshot.screenRequiresRelaunch {
             return true
         }
-        return requestedScreen && !completed
+        return !completed && (missingOptionalOrSystem || requestedScreen)
     }
 
     public func noteWindowClosed(defaults: UserDefaults = .standard) {
@@ -466,6 +474,21 @@ public struct PermissionsView: View {
 public final class PermissionsWindowController: NSObject, NSWindowDelegate {
     public static let shared = PermissionsWindowController()
     private var window: NSWindow?
+    private var isAppTerminating = false
+    private var terminateObserver: NSObjectProtocol?
+
+    private override init() {
+        super.init()
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isAppTerminating = true
+            }
+        }
+    }
 
     public func show() {
         let appearance = NSAppearance(named: AppServicesStore.shared.darkMode ? .darkAqua : .aqua)
@@ -506,7 +529,9 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        PermissionsManager.shared.noteWindowClosed()
+        if !isAppTerminating {
+            PermissionsManager.shared.noteWindowClosed()
+        }
         PermissionsManager.shared.stopPolling()
     }
 }

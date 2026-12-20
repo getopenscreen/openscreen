@@ -595,6 +595,7 @@ impl ChatStripPanelWidget {
         body_scroll.set_propagate_natural_height(false);
         body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
         body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+        body_scroll.set_overlay_scrolling(false);
 
         let body_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         body_vbox.set_margin_top(8);

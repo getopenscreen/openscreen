@@ -573,8 +573,9 @@ impl FloatingInspectorWidget {
         body_box.set_vexpand(true);
         body_box.set_margin_top(12);
         body_box.set_margin_bottom(12);
-        body_box.set_margin_start(12);
-        body_box.set_margin_end(12);
+        // Horizontal padding lives inside each page/scroll child so scrollbars sit flush on the right edge.
+        body_box.set_margin_start(0);
+        body_box.set_margin_end(0);
 
         let stack = gtk4::Stack::new();
         stack.set_vexpand(true);
@@ -639,6 +640,8 @@ impl FloatingInspectorWidget {
 
         let sub_tabs = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
         sub_tabs.add_css_class("openscreen-mode-pill");
+        sub_tabs.set_margin_start(12);
+        sub_tabs.set_margin_end(12);
         let transcript_sub_btn = gtk4::ToggleButton::with_label(
             &catalog_snap.t_or("settings.facets.transcript", "Transcript"),
         );
@@ -1449,7 +1452,7 @@ impl FloatingInspectorWidget {
         let round = le
             .and_then(|m| m.get("webcamRoundness"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(1.0)
+            .unwrap_or_else(|| default_webcam_roundness_for_shape(shape))
             .clamp(0.0, 1.0)
             * 100.0;
         if (self.layout_controls.roundness_scale.value() - round).abs() > 0.5 {
@@ -2685,44 +2688,6 @@ impl FloatingInspectorWidget {
         tc_lbl.set_xalign(0.0);
         text_page.append(&tc_lbl);
         text_page.append(&text_entry);
-
-        // Font size presets: 24 / 32 / 48 / 72
-        let fs_lbl = gtk4::Label::new(Some(&cat.t_or("settings.annotation.size", "Size")));
-        fs_lbl.add_css_class("heading");
-        fs_lbl.set_xalign(0.0);
-        text_page.append(&fs_lbl);
-        let fs_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        let mut first_fs: Option<gtk4::ToggleButton> = None;
-        for sz in [24.0_f64, 32.0, 48.0, 72.0] {
-            let b = gtk4::ToggleButton::with_label(&format!("{sz:.0}"));
-            b.add_css_class("openscreen-seg-btn");
-            b.set_hexpand(true);
-            if let Some(f) = &first_fs {
-                b.set_group(Some(f));
-            } else {
-                first_fs = Some(b.clone());
-            }
-            if (ann.style.font_size - sz).abs() < 4.0 {
-                b.set_active(true);
-            }
-            let sess = self.session.clone();
-            let aid = ann_id.to_string();
-            b.connect_toggled(move |btn| {
-                if !btn.is_active() {
-                    return;
-                }
-                sess.commit("Annotation font size", |d| {
-                    if let Some(a) = d.annotations.iter_mut().find(|a| a.id == aid) {
-                        a.style.font_size = sz;
-                        true
-                    } else {
-                        false
-                    }
-                });
-            });
-            fs_row.append(&b);
-        }
-        text_page.append(&fs_row);
 
         // Text color swatches
         let col_lbl = gtk4::Label::new(Some(
@@ -4403,7 +4368,18 @@ fn camera_preset_label(cat: &LocaleCatalog, preset: &str) -> String {
     }
 }
 
+fn default_webcam_roundness_for_shape(shape: &str) -> f64 {
+    match shape.trim().to_ascii_lowercase().as_str() {
+        "circle" => 1.0,
+        "rectangle" | "original" => style_math::DEFAULT_WEBCAM_ROUNDNESS_RECTANGLE,
+        _ => style_math::DEFAULT_WEBCAM_ROUNDNESS_SQUARE,
+    }
+}
+
 fn wrap_scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
+    let w = child.as_ref();
+    w.set_margin_start(12);
+    w.set_margin_end(10);
     let sc = gtk4::ScrolledWindow::new();
     sc.set_vexpand(true);
     sc.set_hexpand(true);
@@ -4411,6 +4387,7 @@ fn wrap_scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
     sc.set_min_content_height(0);
     sc.set_propagate_natural_width(false);
     sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    sc.set_overlay_scrolling(false);
     sc.set_child(Some(child));
     sc
 }
@@ -6213,7 +6190,7 @@ fn build_layout_page(
                 let cur_round = le
                     .and_then(|m| m.get("webcamRoundness"))
                     .and_then(|v| v.as_f64())
-                    .unwrap_or(style_math::DEFAULT_WEBCAM_ROUNDNESS_SQUARE);
+                    .unwrap_or_else(|| default_webcam_roundness_for_shape(old_shape));
                 let next_round =
                     style_math::resolve_webcam_roundness_for_shape(old_shape, val, cur_round);
                 set_legacy_editor_field(d, "webcamMaskShape", serde_json::json!(val));
@@ -6233,7 +6210,7 @@ fn build_layout_page(
         reg,
         0.0,
         100.0,
-        100.0,
+        style_math::DEFAULT_WEBCAM_ROUNDNESS_SQUARE * 100.0,
         "%",
     );
     {
@@ -9289,5 +9266,20 @@ mod tests {
         // Verify no-webcam-notice helper reacts to camera_track presence.
         let empty = create_empty_document("cam_chk", "Cam Check", "2026-01-01T00:00:00Z");
         assert!(!doc_has_camera_track(&empty));
+
+        // Verify webcam roundness defaults match `openscreen_core::scene` (no 100% desync).
+        assert_eq!(default_webcam_roundness_for_shape("circle"), 1.0);
+        assert_eq!(
+            default_webcam_roundness_for_shape("square"),
+            style_math::DEFAULT_WEBCAM_ROUNDNESS_SQUARE
+        );
+        assert_eq!(
+            default_webcam_roundness_for_shape("rectangle"),
+            style_math::DEFAULT_WEBCAM_ROUNDNESS_RECTANGLE
+        );
+        assert_eq!(
+            default_webcam_roundness_for_shape("original"),
+            style_math::DEFAULT_WEBCAM_ROUNDNESS_RECTANGLE
+        );
     }
 }

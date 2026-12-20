@@ -1944,8 +1944,8 @@ public struct MetalPreviewContainerView: View {
     @State private var viewportRect = OsViewportRect(x: 0, y: 0, width: 640, height: 360, scale: 1)
     @State private var footageQuad: PreviewFootageQuad = .invalid
     @State private var reticleDragStart: (id: String, cx: Double, cy: Double)?
-    @State private var annotationDragStart: (id: String, x: Double, y: Double, w: Double, h: Double)?
-    @State private var annotationResizeStart: (id: String, x: Double, y: Double, w: Double, h: Double, fontSize: Double)?
+    @State private var annotationDragStart: (id: String, drawnRect: CGRect)?
+    @State private var annotationResizeStart: (id: String, drawnRect: CGRect, fontSize: Double)?
     private struct LiveClipStageKey: Equatable {
         let startSec: Double?
         let path: String?
@@ -2303,13 +2303,28 @@ public struct MetalPreviewContainerView: View {
     /// Interactive hit target, selection outline, and resize handles for an active annotation.
     /// The annotation visual itself (text, arrow, privacy blur/mosaic, image) is rendered strictly
     /// by `compositor_macos::Compositor` (SSOT) so preview and export never diverge or double-draw.
+    /// Matches v2.5 `AnnotationOverlay.tsx` + `arrowBounds.ts`:
+    /// - Text: corner-only aspect-locked resize that scales `style.fontSize` (`8...200`) smoothly.
+    /// - Arrow (`.figure`): tight `arrowRect` gimbal with corner-only square-box `arrowBox` scaling.
     private func annotationOverlayView(_ ann: AxcutAnnotationRegionModel, screenSize: CGSize) -> some View {
         let w = max(1, screenSize.width)
         let h = max(1, screenSize.height)
-        let boxW = max(48, CGFloat(ann.size.width / 100.0) * w)
-        let boxH = max(28, CGFloat(ann.size.height / 100.0) * h)
-        let centerX = CGFloat(ann.position.x / 100.0) * w + boxW * 0.5
-        let centerY = CGFloat(ann.position.y / 100.0) * h + boxH * 0.5
+        let storedRect = CGRect(
+            x: CGFloat(ann.position.x / 100.0) * w,
+            y: CGFloat(ann.position.y / 100.0) * h,
+            width: CGFloat(ann.size.width / 100.0) * w,
+            height: CGFloat(ann.size.height / 100.0) * h
+        )
+        let arrowSpec: (direction: String, stroke: Double)? = ann.type == .figure
+            ? (ann.figureData?.arrowDirection ?? "right", ann.figureData?.strokeWidth ?? 4.0)
+            : nil
+        let drawnRect: CGRect = arrowSpec.map {
+            AnnotationGimbalMath.arrowRect(box: storedRect, direction: $0.direction, strokeWidth: $0.stroke)
+        } ?? storedRect
+        let boxW = max(12, drawnRect.width)
+        let boxH = max(12, drawnRect.height)
+        let centerX = drawnRect.midX
+        let centerY = drawnRect.midY
         let isSelected = controller.selection == .annotation(id: ann.id)
         let isDragging = annotationDragStart?.id == ann.id
 
@@ -2333,20 +2348,36 @@ public struct MetalPreviewContainerView: View {
                                 || annotationDragStart?.id == ann.id else {
                                 return
                             }
-                            let start: (x: Double, y: Double, w: Double, h: Double)
+                            let startRect: CGRect
                             if let existing = annotationDragStart, existing.id == ann.id {
-                                start = (existing.x, existing.y, existing.w, existing.h)
+                                startRect = existing.drawnRect
                             } else {
                                 controller.beginCompositionDragUndo()
-                                annotationDragStart = (ann.id, ann.position.x, ann.position.y, ann.size.width, ann.size.height)
-                                start = (ann.position.x, ann.position.y, ann.size.width, ann.size.height)
+                                annotationDragStart = (ann.id, drawnRect)
+                                startRect = drawnRect
                             }
-                            let maxX = max(0.0, 100.0 - start.w)
-                            let maxY = max(0.0, 100.0 - start.h)
-                            let nx = min(maxX, max(0.0, start.x + Double(value.translation.width / w) * 100.0))
-                            let ny = min(maxY, max(0.0, start.y + Double(value.translation.height / h) * 100.0))
+                            let maxX = max(0, w - startRect.width)
+                            let maxY = max(0, h - startRect.height)
+                            let nextDrawn = CGRect(
+                                x: min(maxX, max(0, startRect.origin.x + value.translation.width)),
+                                y: min(maxY, max(0, startRect.origin.y + value.translation.height)),
+                                width: startRect.width,
+                                height: startRect.height
+                            )
+                            let targetBox = arrowSpec.map {
+                                AnnotationGimbalMath.arrowBox(drawn: nextDrawn, direction: $0.direction, strokeWidth: $0.stroke)
+                            } ?? nextDrawn
                             controller.updateAnnotationRegion(id: ann.id, recordUndo: false) { region in
-                                region.position = Point2DModel(x: nx, y: ny)
+                                region.position = Point2DModel(
+                                    x: Double(targetBox.origin.x / w) * 100.0,
+                                    y: Double(targetBox.origin.y / h) * 100.0
+                                )
+                                if arrowSpec != nil {
+                                    region.size = Size2DModel(
+                                        width: Double(targetBox.width / w) * 100.0,
+                                        height: Double(targetBox.height / h) * 100.0
+                                    )
+                                }
                             }
                         }
                         .onEnded { _ in
@@ -2358,13 +2389,13 @@ public struct MetalPreviewContainerView: View {
                 )
 
             if isSelected {
-                annotationResizeHandle(ann, leftEdge: true, topEdge: true, screenWidth: w, screenHeight: h)
+                annotationResizeHandle(ann, drawnRect: drawnRect, arrowSpec: arrowSpec, leftEdge: true, topEdge: true, screenWidth: w, screenHeight: h)
                     .position(x: 0, y: 0)
-                annotationResizeHandle(ann, leftEdge: false, topEdge: true, screenWidth: w, screenHeight: h)
+                annotationResizeHandle(ann, drawnRect: drawnRect, arrowSpec: arrowSpec, leftEdge: false, topEdge: true, screenWidth: w, screenHeight: h)
                     .position(x: boxW, y: 0)
-                annotationResizeHandle(ann, leftEdge: true, topEdge: false, screenWidth: w, screenHeight: h)
+                annotationResizeHandle(ann, drawnRect: drawnRect, arrowSpec: arrowSpec, leftEdge: true, topEdge: false, screenWidth: w, screenHeight: h)
                     .position(x: 0, y: boxH)
-                annotationResizeHandle(ann, leftEdge: false, topEdge: false, screenWidth: w, screenHeight: h)
+                annotationResizeHandle(ann, drawnRect: drawnRect, arrowSpec: arrowSpec, leftEdge: false, topEdge: false, screenWidth: w, screenHeight: h)
                     .position(x: boxW, y: boxH)
             }
         }
@@ -2374,6 +2405,8 @@ public struct MetalPreviewContainerView: View {
 
     private func annotationResizeHandle(
         _ ann: AxcutAnnotationRegionModel,
+        drawnRect: CGRect,
+        arrowSpec: (direction: String, stroke: Double)?,
         leftEdge: Bool,
         topEdge: Bool,
         screenWidth w: CGFloat,
@@ -2392,43 +2425,45 @@ public struct MetalPreviewContainerView: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
-                    let start: (x: Double, y: Double, w: Double, h: Double, fontSize: Double)
+                    let start: (drawnRect: CGRect, fontSize: Double)
                     if let existing = annotationResizeStart, existing.id == ann.id {
-                        start = (existing.x, existing.y, existing.w, existing.h, existing.fontSize)
+                        start = (existing.drawnRect, existing.fontSize)
                     } else {
                         controller.beginCompositionDragUndo()
                         let baseFontSize = ann.style.fontSize
-                        annotationResizeStart = (ann.id, ann.position.x, ann.position.y, ann.size.width, ann.size.height, baseFontSize)
-                        start = (ann.position.x, ann.position.y, ann.size.width, ann.size.height, baseFontSize)
+                        annotationResizeStart = (ann.id, drawnRect, baseFontSize)
+                        start = (drawnRect, baseFontSize)
                     }
-                    let dxPct = Double(value.translation.width / max(1, w)) * 100.0
-                    let dyPct = Double(value.translation.height / max(1, h)) * 100.0
-                    let minW = 8.0
-                    let minH = 5.0
-                    var nextX = start.x
-                    var nextY = start.y
-                    var nextW = start.w
-                    var nextH = start.h
-                    if leftEdge {
-                        let right = start.x + start.w
-                        nextX = min(right - minW, max(0.0, start.x + dxPct))
-                        nextW = max(minW, right - nextX)
-                    } else {
-                        nextW = min(100.0 - start.x, max(minW, start.w + dxPct))
-                    }
-                    if topEdge {
-                        let bottom = start.y + start.h
-                        nextY = min(bottom - minH, max(0.0, start.y + dyPct))
-                        nextH = max(minH, bottom - nextY)
-                    } else {
-                        nextH = min(100.0 - start.y, max(minH, start.h + dyPct))
-                    }
+                    let lockAspect = ann.type == .text || arrowSpec != nil
+                    let minDim = max(12.0, min(w, h) * 0.02)
+                    let nextDrawn = AnnotationGimbalMath.resizedRect(
+                        start: start.drawnRect,
+                        dx: value.translation.width,
+                        dy: value.translation.height,
+                        leftEdge: leftEdge,
+                        topEdge: topEdge,
+                        bounds: CGSize(width: max(1, w), height: max(1, h)),
+                        lockAspectRatio: lockAspect,
+                        minSize: minDim
+                    )
+                    let targetBox = arrowSpec.map {
+                        AnnotationGimbalMath.arrowBox(drawn: nextDrawn, direction: $0.direction, strokeWidth: $0.stroke)
+                    } ?? nextDrawn
                     controller.updateAnnotationRegion(id: ann.id, recordUndo: false) { region in
-                        region.position = Point2DModel(x: nextX, y: nextY)
-                        region.size = Size2DModel(width: nextW, height: nextH)
-                        if region.type == .text && start.h > 0.1 {
-                            let scale = max(0.2, nextH / start.h)
-                            region.style.fontSize = min(160.0, max(12.0, start.fontSize * scale))
+                        region.position = Point2DModel(
+                            x: Double(targetBox.origin.x / max(1, w)) * 100.0,
+                            y: Double(targetBox.origin.y / max(1, h)) * 100.0
+                        )
+                        region.size = Size2DModel(
+                            width: Double(targetBox.width / max(1, w)) * 100.0,
+                            height: Double(targetBox.height / max(1, h)) * 100.0
+                        )
+                        if region.type == .text {
+                            region.style.fontSize = AnnotationGimbalMath.scaledFontSize(
+                                startFont: start.fontSize,
+                                startHeight: Double(start.drawnRect.height),
+                                nextHeight: Double(nextDrawn.height)
+                            )
                         }
                     }
                 }
@@ -2439,6 +2474,102 @@ public struct MetalPreviewContainerView: View {
                     }
                 }
         )
+    }
+}
+
+/// Pure, testable geometry & scaling math matching v2.5 `AnnotationOverlay.tsx` + `arrowBounds.ts`.
+public enum AnnotationGimbalMath {
+    public static let minFontSize: Double = 8.0
+    public static let maxFontSize: Double = 200.0
+
+    public static func arrowExtent(direction: String, strokeWidth: Double) -> (x0: Double, y0: Double, x1: Double, y1: Double) {
+        let base: (Double, Double, Double, Double)
+        switch direction {
+        case "up", "down":
+            base = (35.0, 20.0, 65.0, 80.0)
+        case "left", "right":
+            base = (20.0, 35.0, 80.0, 65.0)
+        case "up-right", "up-left", "down-right", "down-left":
+            base = (25.0, 25.0, 75.0, 75.0)
+        default:
+            base = (20.0, 35.0, 80.0, 65.0)
+        }
+        let half = max(0.0, strokeWidth) * 0.5
+        return (base.0 - half, base.1 - half, base.2 + half, base.3 + half)
+    }
+
+    public static func arrowRect(box: CGRect, direction: String, strokeWidth: Double) -> CGRect {
+        let scale = Double(min(box.width, box.height)) / 100.0
+        let offX = (Double(box.width) - 100.0 * scale) * 0.5
+        let offY = (Double(box.height) - 100.0 * scale) * 0.5
+        let ext = arrowExtent(direction: direction, strokeWidth: strokeWidth)
+        return CGRect(
+            x: Double(box.origin.x) + offX + ext.x0 * scale,
+            y: Double(box.origin.y) + offY + ext.y0 * scale,
+            width: (ext.x1 - ext.x0) * scale,
+            height: (ext.y1 - ext.y0) * scale
+        )
+    }
+
+    public static func arrowBox(drawn: CGRect, direction: String, strokeWidth: Double) -> CGRect {
+        let ext = arrowExtent(direction: direction, strokeWidth: strokeWidth)
+        let spanX = max(1.0, ext.x1 - ext.x0)
+        let scale = Double(drawn.width) / spanX
+        return CGRect(
+            x: Double(drawn.origin.x) - ext.x0 * scale,
+            y: Double(drawn.origin.y) - ext.y0 * scale,
+            width: 100.0 * scale,
+            height: 100.0 * scale
+        )
+    }
+
+    public static func scaledFontSize(startFont: Double, startHeight: Double, nextHeight: Double) -> Double {
+        guard startFont.isFinite, startHeight.isFinite, nextHeight.isFinite, startHeight > 0.1 else {
+            return min(maxFontSize, max(minFontSize, startFont)).rounded()
+        }
+        return min(maxFontSize, max(minFontSize, startFont * nextHeight / startHeight)).rounded()
+    }
+
+    public static func resizedRect(
+        start: CGRect,
+        dx: CGFloat,
+        dy: CGFloat,
+        leftEdge: Bool,
+        topEdge: Bool,
+        bounds: CGSize,
+        lockAspectRatio: Bool,
+        minSize: CGFloat
+    ) -> CGRect {
+        let safeMin = max(1.0, minSize)
+        let right = start.maxX
+        let bottom = start.maxY
+        let rawW = leftEdge ? (start.width - dx) : (start.width + dx)
+        let rawH = topEdge ? (start.height - dy) : (start.height + dy)
+        var nextW = max(safeMin, rawW)
+        var nextH = max(safeMin, rawH)
+
+        if lockAspectRatio && start.height > 0.1 && start.width > 0.1 {
+            let aspect = start.width / start.height
+            let maxW = leftEdge ? right : max(safeMin, bounds.width - start.origin.x)
+            let maxH = topEdge ? bottom : max(safeMin, bounds.height - start.origin.y)
+            let scaleW = rawW / start.width
+            let scaleH = rawH / start.height
+            let chosenScale = abs(scaleW - 1.0) >= abs(scaleH - 1.0) ? scaleW : scaleH
+            let minScale = max(safeMin / start.width, safeMin / start.height)
+            let maxScale = min(maxW / start.width, maxH / start.height)
+            let clampedScale = min(max(minScale, maxScale), max(minScale, chosenScale))
+            nextW = start.width * clampedScale
+            nextH = nextW / aspect
+        } else {
+            let maxW = leftEdge ? right : max(safeMin, bounds.width - start.origin.x)
+            let maxH = topEdge ? bottom : max(safeMin, bounds.height - start.origin.y)
+            nextW = min(maxW, nextW)
+            nextH = min(maxH, nextH)
+        }
+
+        let nextX = leftEdge ? (right - nextW) : start.origin.x
+        let nextY = topEdge ? (bottom - nextH) : start.origin.y
+        return CGRect(x: nextX, y: nextY, width: nextW, height: nextH)
     }
 }
 

@@ -249,6 +249,26 @@ impl ThemeTokensGtkExt for ThemeTokens {
         } else {
             "0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.20)"
         };
+        let hud_bar_shadow = "none";
+        let timeline_border_top = if opaque {
+            format!("{rule_w} solid {shell_rule}")
+        } else {
+            "none".to_string()
+        };
+        let scrollbar_thumb = if opaque {
+            fg.clone()
+        } else if is_dark {
+            "rgba(255, 255, 255, 0.22)".to_string()
+        } else {
+            "rgba(15, 23, 42, 0.22)".to_string()
+        };
+        let scrollbar_thumb_hover = if opaque {
+            brand.clone()
+        } else if is_dark {
+            "rgba(255, 255, 255, 0.36)".to_string()
+        } else {
+            "rgba(15, 23, 42, 0.36)".to_string()
+        };
         let osd_badge_bg = dark_ref
             .surface
             .with_alpha(if opaque { 1.0 } else { 0.86 })
@@ -271,11 +291,7 @@ impl ThemeTokensGtkExt for ThemeTokens {
             .surface_1
             .with_alpha(if opaque { 1.0 } else { 0.96 })
             .to_css_rgba();
-        let osd_popover_shadow = if opaque {
-            "none"
-        } else {
-            "0 12px 32px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14)"
-        };
+        let osd_popover_shadow = "none";
         let scrim_bg = if opaque {
             "rgba(6, 8, 12, 0.88)"
         } else {
@@ -818,7 +834,7 @@ switch:checked {{
 .openscreen-timeline {{
     background-color: {surface};
     background-image: none;
-    border-top: {rule_w} solid {shell_rule};
+    border-top: {timeline_border_top};
 }}
 .openscreen-export-btn {{
     background-color: {brand};
@@ -876,6 +892,7 @@ switch:checked {{
 /* Floating Recording HUD & Camera Bubble: GNOME/Libadwaita `.osd` translucent pill (opaque in High Contrast) */
 window.openscreen-hud-window {{
     background-color: transparent;
+    box-shadow: none;
 }}
 .openscreen-hud-bar,
 .osd.openscreen-hud-bar {{
@@ -885,7 +902,7 @@ window.openscreen-hud-window {{
     border-radius: {r_hud_bar}px;
     padding: 6px {r_hud_pad}px;
     color: #f5f7fa;
-    box-shadow: {osd_shadow};
+    box-shadow: {hud_bar_shadow};
 }}
 .openscreen-hud-bar-vertical,
 .osd.openscreen-hud-bar-vertical {{
@@ -1184,8 +1201,61 @@ button.os-pill-active {{
     border-color: {brand};
     color: {fg_emph};
 }}
+progressbar.openscreen-export-progress trough {{
+    background-color: {surface_3};
+    border: none;
+    border-radius: {r_badge}px;
+    min-height: 8px;
+}}
+progressbar.openscreen-export-progress progress {{
+    background-color: {brand};
+    background-image: none;
+    border: none;
+    border-radius: {r_badge}px;
+    min-height: 8px;
+}}
+.openscreen-export-done-card {{
+    background-color: {accent_soft};
+    border: {panel_border_w} solid {brand};
+    border-radius: {r_panel}px;
+    padding: 14px 16px;
+    color: {fg};
+}}
+.openscreen-star-prompt-card {{
+    background-color: {surface_1};
+    border: {panel_border_w} solid {panel_border_color};
+    border-radius: {r_control_lg}px;
+    padding: 10px 12px;
+    color: {fg_2};
+}}
+scrolledwindow > scrollbar.vertical,
+scrolledwindow > scrollbar.vertical > range > trough {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    margin: 0;
+    padding: 0 2px;
+    min-width: 6px;
+}}
+scrolledwindow > scrollbar.vertical > range > trough > slider {{
+    background-color: {scrollbar_thumb};
+    background-image: none;
+    border: none;
+    border-radius: {r_badge}px;
+    min-width: 6px;
+    min-height: 28px;
+    margin: 2px 0;
+}}
+scrolledwindow > scrollbar.vertical > range > trough > slider:hover,
+scrolledwindow > scrollbar.vertical > range > trough > slider:active {{
+    background-color: {scrollbar_thumb_hover};
+}}
 paned.openscreen-split > separator {{
     background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
     min-width: 6px;
     min-height: 6px;
 }}
@@ -1549,5 +1619,17 @@ mod tests {
         assert!(!hc_css.contains("inset 0 1px 0 rgba(255, 255, 255, 0.20)"));
         assert!(hc_css.contains("background-color: #14181f;"));
         assert!(hc_css.contains("1.5px solid #ffffff"));
+
+        // HUD has zero drop shadow (no edge clipping), split borders are invisible,
+        // export progress bar & slim scrollbar CSS are present.
+        assert!(css.contains("window.openscreen-hud-window {\n    background-color: transparent;\n    box-shadow: none;\n}"));
+        assert!(css.contains(".osd.openscreen-hud-bar {\n    background-color: rgba(20, 24, 31, 0.900);"));
+        assert!(css.contains("box-shadow: none;\n}\n.openscreen-hud-bar-vertical"));
+        assert!(css.contains("paned.openscreen-split > separator {\n    background-color: transparent;\n    background-image: none;\n    border: none;\n    box-shadow: none;"));
+        assert!(css.contains(".openscreen-export-progress progress"));
+        assert!(css.contains(".openscreen-export-done-card"));
+        assert!(css.contains(".openscreen-star-prompt-card"));
+        assert!(css.contains("scrolledwindow > scrollbar.vertical"));
+        assert!(css.contains(".openscreen-timeline {\n    background-color: #14181f;\n    background-image: none;\n    border-top: none;\n}"));
     }
 }

@@ -2740,6 +2740,29 @@ public struct FloatingInspectorView: View {
 
     // MARK: - Full Annotation Inspector (`Text` | `Arrow` | `Blur` | `Image`, P1-9)
 
+    private func applyTextAnnotationFontSize(index idx: Int, newSize: Double) {
+        let clamped = min(AnnotationGimbalMath.maxFontSize, max(AnnotationGimbalMath.minFontSize, newSize)).rounded()
+        controller.mutate { doc in
+            guard idx < doc.annotations.count else { return }
+            let prev = doc.annotations[idx].style.fontSize
+            doc.annotations[idx].style.fontSize = clamped
+            if doc.annotations[idx].type == .text && prev.isFinite && prev > 0.1 {
+                let ratio = min(10.0, max(0.1, clamped / prev))
+                let pos = doc.annotations[idx].position
+                let sz = doc.annotations[idx].size
+                let cx = pos.x + sz.width * 0.5
+                let cy = pos.y + sz.height * 0.5
+                let nw = min(100.0, max(2.0, sz.width * ratio))
+                let nh = min(100.0, max(2.0, sz.height * ratio))
+                doc.annotations[idx].size = Size2DModel(width: nw, height: nh)
+                doc.annotations[idx].position = Point2DModel(
+                    x: min(max(0.0, 100.0 - nw), max(0.0, cx - nw * 0.5)),
+                    y: min(max(0.0, 100.0 - nh), max(0.0, cy - nh * 0.5))
+                )
+            }
+        }
+    }
+
     private func annotationInspectorBody(index idx: Int, palette p: ResolvedThemePalette) -> some View {
         let ann = controller.document.annotations[idx]
         let typeTabs: [(type: AnnotationTypeModel, label: String)] = [
@@ -2799,14 +2822,14 @@ public struct FloatingInspectorView: View {
                     .textFieldStyle(.roundedBorder)
                     .osTextCursor()
 
-                    // Font size presets (`24`, `32`, `48`, `72`)
+                    // Font size presets (`24`, `32`, `48`, `72`) + free numeric field (`8...200`), matching v2.5 `AnnotationSizeControl`
                     VStack(alignment: .leading, spacing: 6) {
                         Text(i18n.string("inspector.fontSize")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                         HStack(spacing: 5) {
                             ForEach([24.0, 32.0, 48.0, 72.0], id: \.self) { sz in
                                 let active = abs(ann.style.fontSize - sz) < 0.5
                                 Button {
-                                    controller.mutate { $0.annotations[idx].style.fontSize = sz }
+                                    applyTextAnnotationFontSize(index: idx, newSize: sz)
                                 } label: {
                                     Text("\(Int(sz))")
                                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
@@ -2818,11 +2841,10 @@ public struct FloatingInspectorView: View {
                                 }
                                 .buttonStyle(.osPlain)
                             }
+                            AnnotationFontSizeField(size: ann.style.fontSize, palette: p) { next in
+                                applyTextAnnotationFontSize(index: idx, newSize: next)
+                            }
                         }
-                        sliderRow(i18n.string("inspector.size"), value: Binding(
-                            get: { ann.style.fontSize },
-                            set: { val in controller.mutate { $0.annotations[idx].style.fontSize = val } }
-                        ), range: 12...96, suffix: "px", scale: 1, palette: p)
                     }
 
                     // Bold / Italic / Alignment row
@@ -3535,5 +3557,62 @@ private struct FloatingFacetRailView: View, Equatable {
         }
         .buttonStyle(.osPlain)
         .help(osNative: help)
+    }
+}
+
+/// Free numeric font-size field (`8...200` px at 1080p reference), matching v2.5
+/// `FloatingInspector.tsx`'s `AnnotationSizeField`. Commits on submit/focus loss so typing
+/// never clobbers the live size to `0` and gimbal drags outside `[12, 96]` stay intact.
+private struct AnnotationFontSizeField: View {
+    let size: Double
+    let palette: ResolvedThemePalette
+    let onCommit: (Double) -> Void
+
+    @State private var draft: String = ""
+    @FocusState private var isFocused: Bool
+
+    private func parsedSize(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else {
+            return nil
+        }
+        return min(AnnotationGimbalMath.maxFontSize, max(AnnotationGimbalMath.minFontSize, value)).rounded()
+    }
+
+    private func commitDraft() {
+        let next = parsedSize(draft)
+        draft = ""
+        if let next, abs(next - size) >= 0.5 {
+            onCommit(next)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            TextField("\(Int(size.rounded()))", text: $draft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(palette.fgEmphasis)
+                .multilineTextAlignment(.trailing)
+                .focused($isFocused)
+                .onSubmit { commitDraft() }
+                .onChange(of: isFocused) { focused in
+                    if !focused { commitDraft() }
+                }
+                .onDisappear { commitDraft() }
+                .osTextCursor()
+                .frame(width: 34)
+            Text("px")
+                .font(.system(size: 10.5))
+                .foregroundStyle(palette.muted)
+        }
+        .padding(.horizontal, 6)
+        .frame(minHeight: 28)
+        .background(palette.surface2, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(isFocused ? palette.brand : palette.border, lineWidth: 1)
+        )
     }
 }

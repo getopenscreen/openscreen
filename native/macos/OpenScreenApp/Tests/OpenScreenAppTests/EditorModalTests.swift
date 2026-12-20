@@ -59,4 +59,101 @@ final class EditorModalTests: XCTestCase {
             XCTAssertEqual(presented, embedded, context)
         }
     }
+
+    func testExportProgressSnapshotMonotonicPhasesAndETA() throws {
+        var snap = ExportProgressSnapshot()
+        XCTAssertEqual(snap.phase, .idle)
+        XCTAssertFalse(snap.isBusy)
+        XCTAssertEqual(snap.percentage, 0)
+
+        snap.begin(totalFrames: 120)
+        XCTAssertEqual(snap.phase, .preparing)
+        XCTAssertTrue(snap.isBusy)
+        XCTAssertEqual(snap.percentage, 0)
+        XCTAssertNil(snap.etaSeconds)
+
+        snap.advance(frame: 60, elapsedSec: 3.0)
+        XCTAssertEqual(snap.phase, .rendering)
+        XCTAssertEqual(snap.currentFrame, 60)
+        XCTAssertEqual(snap.percentage, 50)
+        XCTAssertEqual(try XCTUnwrap(snap.etaSeconds), 3.0, accuracy: 0.01)
+
+        // Out-of-order callback must never regress progress backwards.
+        snap.advance(frame: 40, elapsedSec: 2.0)
+        XCTAssertEqual(snap.currentFrame, 60)
+        XCTAssertEqual(snap.percentage, 50)
+
+        // Final frame enters finalizing (`writing`) state capped at 99% until file commit.
+        snap.advance(frame: 120, elapsedSec: 6.0)
+        XCTAssertEqual(snap.phase, .writing)
+        XCTAssertEqual(snap.percentage, 99)
+
+        snap.finish(elapsedSec: 6.4)
+        XCTAssertEqual(snap.phase, .done)
+        XCTAssertFalse(snap.isBusy)
+        XCTAssertEqual(snap.percentage, 100)
+    }
+
+    @MainActor
+    func testExportRecapFormattingAndOneTimeStarPromptPolicy() throws {
+        XCTAssertEqual(ExportRecapFormatter.formatHms(0), "00:00:00")
+        XCTAssertEqual(ExportRecapFormatter.formatHms(12.4), "00:00:12")
+        XCTAssertEqual(ExportRecapFormatter.formatHms(3661), "01:01:01")
+
+        XCTAssertFalse(ExportStarPromptPolicy.shouldOffer(successfulExports: 0, dismissed: false))
+        XCTAssertTrue(ExportStarPromptPolicy.shouldOffer(successfulExports: 1, dismissed: false))
+        XCTAssertFalse(ExportStarPromptPolicy.shouldOffer(successfulExports: 2, dismissed: false))
+        XCTAssertFalse(ExportStarPromptPolicy.shouldOffer(successfulExports: 1, dismissed: true))
+        XCTAssertFalse(ExportStarPromptPolicy.shouldOffer(successfulExports: 1, dismissed: false, recording: true))
+        XCTAssertEqual(ExportStarPromptPolicy.repoURL.absoluteString, "https://github.com/getopenscreen/openscreen")
+
+        let suiteName = "openscreen-star-prompt-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let coord = NativeExportCoordinator(userDefaults: defaults)
+        coord.recordSuccessfulExport()
+        XCTAssertTrue(coord.showStarPrompt)
+        coord.dismissStarPrompt()
+        XCTAssertFalse(coord.showStarPrompt)
+        // Subsequent exports never re-offer after dismissal.
+        coord.recordSuccessfulExport()
+        XCTAssertFalse(coord.showStarPrompt)
+    }
+
+    func testAnnotationGimbalMathMatchesV25TextAndArrowBounds() {
+        // Canonical text font size scaling bounds (`8...200`, matching v2.5 `SETTING_BOUNDS.annotationFontSize`).
+        XCTAssertEqual(AnnotationGimbalMath.scaledFontSize(startFont: 32, startHeight: 100, nextHeight: 200), 64)
+        XCTAssertEqual(AnnotationGimbalMath.scaledFontSize(startFont: 20, startHeight: 200, nextHeight: 40), 8)
+        XCTAssertEqual(AnnotationGimbalMath.scaledFontSize(startFont: 80, startHeight: 100, nextHeight: 400), 200)
+
+        // Exact round-trip between stored square box and tight arrow gimbal rect (`arrowBounds.ts`).
+        let box = CGRect(x: 100, y: 80, width: 200, height: 200)
+        for dir in ["up", "down", "left", "right", "up-right", "up-left", "down-right", "down-left"] {
+            let drawn = AnnotationGimbalMath.arrowRect(box: box, direction: dir, strokeWidth: 4.0)
+            XCTAssertLessThan(drawn.width, box.width)
+            XCTAssertLessThan(drawn.height, box.height)
+            let roundTripped = AnnotationGimbalMath.arrowBox(drawn: drawn, direction: dir, strokeWidth: 4.0)
+            XCTAssertEqual(roundTripped.origin.x, box.origin.x, accuracy: 0.01, dir)
+            XCTAssertEqual(roundTripped.origin.y, box.origin.y, accuracy: 0.01, dir)
+            XCTAssertEqual(roundTripped.width, box.width, accuracy: 0.01, dir)
+            XCTAssertEqual(roundTripped.height, box.height, accuracy: 0.01, dir)
+        }
+
+        // Aspect-locked corner resize preserves proportions while anchoring the opposite corner.
+        let start = CGRect(x: 100, y: 100, width: 200, height: 100)
+        let grown = AnnotationGimbalMath.resizedRect(
+            start: start,
+            dx: 100,
+            dy: 20,
+            leftEdge: false,
+            topEdge: false,
+            bounds: CGSize(width: 1280, height: 720),
+            lockAspectRatio: true,
+            minSize: 12
+        )
+        XCTAssertEqual(grown.origin.x, 100, accuracy: 0.01)
+        XCTAssertEqual(grown.origin.y, 100, accuracy: 0.01)
+        XCTAssertEqual(grown.width / grown.height, 2.0, accuracy: 0.001)
+    }
 }

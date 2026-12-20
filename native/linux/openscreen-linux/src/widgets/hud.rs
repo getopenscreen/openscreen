@@ -35,7 +35,7 @@ use crate::i18n::{
     apply_gtk_locale_direction, locale_display_name, locale_short_code, LocaleCatalog,
     SUPPORTED_LOCALES,
 };
-use crate::icons::lucide_image;
+use crate::icons::{lucide_image, svg_to_texture};
 use crate::theme::{apply_interactive_cursors, mark_custom_cursor};
 use crate::webcam::{enumerate_v4l2_devices, LiveCameraPreviewStream, WebcamDevice};
 use crate::widgets::app::RecordOptions;
@@ -96,6 +96,47 @@ fn camera_quality_from_index(idx: u32) -> &'static str {
         1 => "1440p",
         _ => "2160p",
     }
+}
+
+fn hud_svg_image(svg: &str, size_px: i32, fallback_icon_name: &str) -> gtk4::Image {
+    let img = if let Some(tex) = svg_to_texture(svg) {
+        gtk4::Image::from_paintable(Some(&tex))
+    } else {
+        gtk4::Image::from_icon_name(fallback_icon_name)
+    };
+    img.set_pixel_size(size_px);
+    img.set_size_request(size_px, size_px);
+    img.set_halign(gtk4::Align::Center);
+    img.set_valign(gtk4::Align::Center);
+    img
+}
+
+/// Exact 6-dot grip handle matching v2.5 `RxDragHandleDots2`, Windows `hud_gpu.rs`, and macOS.
+fn hud_drag_handle_image(size_px: i32, color_hex: &str) -> gtk4::Image {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size_px}" height="{size_px}" viewBox="0 0 24 24" fill="{color_hex}">
+<circle cx="9" cy="6" r="1.6"/>
+<circle cx="15" cy="6" r="1.6"/>
+<circle cx="9" cy="12" r="1.6"/>
+<circle cx="15" cy="12" r="1.6"/>
+<circle cx="9" cy="18" r="1.6"/>
+<circle cx="15" cy="18" r="1.6"/>
+</svg>"#
+    );
+    hud_svg_image(&svg, size_px, "view-grid-symbolic")
+}
+
+/// Exact v2.5 `OrientationIcon` (`src/components/launch/HudIcons.tsx:46-68`).
+fn hud_orientation_image(vertical: bool, size_px: i32, color_hex: &str) -> gtk4::Image {
+    let body = if vertical {
+        r#"<rect x="3" y="7" width="18" height="10" rx="3"/><path d="M12 7v10"/>"#
+    } else {
+        r#"<rect x="7" y="3" width="10" height="18" rx="3"/><path d="M7 12h10"/>"#
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size_px}" height="{size_px}" viewBox="0 0 24 24" fill="none" stroke="{color_hex}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
+    );
+    hud_svg_image(&svg, size_px, "object-rotate-right-symbolic")
 }
 
 struct HudRuntimeState {
@@ -228,7 +269,7 @@ impl HudWindowWidget {
             selected_mic: real_mics.first().map(|m| m.node_name.clone()),
             selected_camera: real_cams.first().map(|c| c.path.clone()),
             camera_quality: initial_cam_quality.clone(),
-            camera_preview_visible: true,
+            camera_preview_visible: false,
             camera_bubble_size_idx: DEFAULT_CAMERA_BUBBLE_SIZE_IDX,
             editable_cursor: true,
             countdown_enabled: initial_countdown,
@@ -274,14 +315,9 @@ impl HudWindowWidget {
         bar_box.add_css_class("osd");
         bar_box.add_css_class("openscreen-hud-bar");
 
-        // 1. Drag handle (6 dots)
+        // 1. Drag handle (6 dots matching v2.5 HudIcons.tsx)
         let drag_handle = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        drag_handle.append(&lucide_image(
-            VectorIcon::LayoutGrid,
-            16,
-            "#64748b",
-            "view-grid-symbolic",
-        ));
+        drag_handle.append(&hud_drag_handle_image(16, "#64748b"));
         drag_handle.set_size_request(24, 24);
         drag_handle.set_halign(gtk4::Align::Center);
         drag_handle.set_valign(gtk4::Align::Center);
@@ -310,14 +346,9 @@ impl HudWindowWidget {
         }
         drag_handle.add_controller(drag_click);
 
-        // 2. Orientation toggle (H / V)
+        // 2. Orientation toggle (H / V — exact v2.5 OrientationIcon)
         let orient_btn = gtk4::Button::new();
-        orient_btn.set_child(Some(&lucide_image(
-            VectorIcon::FoldVertical,
-            16,
-            "#828c99",
-            "object-rotate-right-symbolic",
-        )));
+        orient_btn.set_child(Some(&hud_orientation_image(false, 16, "#828c99")));
         orient_btn.add_css_class("openscreen-hud-btn");
         orient_btn.set_tooltip_text(Some("Switch horizontal / vertical bar"));
 
@@ -398,7 +429,9 @@ impl HudWindowWidget {
 
         let cam_eye_btn = gtk4::ToggleButton::new();
         cam_eye_btn.add_css_class("openscreen-hud-btn");
-        cam_eye_btn.set_active(true);
+        cam_eye_btn.set_active(false);
+        // Floating live camera preview window is disabled on Linux (PipeWire cannot exclude it from capture);
+        // live camera preview lives exclusively inside Device Settings.
         cam_eye_btn.set_visible(false);
         cam_eye_btn.set_child(Some(&lucide_image(
             VectorIcon::Eye,
@@ -771,7 +804,6 @@ impl HudWindowWidget {
         }
         {
             let rt_ref = Rc::clone(&runtime);
-            let pol_ref = Rc::clone(&policy);
             let vu_ref = mic_vu_area.clone();
             settings_popover.connect_closed(move |_| {
                 {
@@ -782,9 +814,8 @@ impl HudWindowWidget {
                     }
                     st.mic_meter = None;
                     st.mic_level = 0.0;
-                    if !pol_ref.borrow().camera_active {
-                        st.cam_stream = None;
-                    }
+                    // Floating camera preview window is disabled on Linux; release preview stream on close.
+                    st.cam_stream = None;
                 }
                 vu_ref.queue_draw();
             });
@@ -1627,7 +1658,6 @@ impl HudWindowWidget {
 
         let cd_key = gtk4::EventControllerKey::new();
         {
-            let pol_ref = Rc::clone(&policy);
             let rt_ref = Rc::clone(&runtime);
             let cd_win_ref = countdown_win.clone();
             let notice_ref = status_notice.clone();
@@ -1638,7 +1668,7 @@ impl HudWindowWidget {
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
-                    if pol_ref.borrow().camera_active && st.cam_stream.is_none() {
+                    if st.popover_open && st.cam_stream.is_none() {
                         if let Some(dev) = st.selected_camera.clone() {
                             st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
                         }
@@ -1802,12 +1832,14 @@ impl HudWindowWidget {
                 hide_btn.clone().upcast(),
                 quit_btn.clone().upcast(),
             ];
+            let orient_btn_ref = orient_btn.clone();
             orient_btn.connect_clicked(move |_| {
                 let vert = {
                     let mut st = rt_ref.borrow_mut();
                     st.vertical = !st.vertical;
                     st.vertical
                 };
+                orient_btn_ref.set_child(Some(&hud_orientation_image(vert, 16, "#828c99")));
                 let orient = if vert {
                     gtk4::Orientation::Vertical
                 } else {
@@ -1955,7 +1987,8 @@ impl HudWindowWidget {
                     if active { "#10b981" } else { "#828c99" },
                     "camera-web-symbolic",
                 )));
-                eye_ref.set_visible(active);
+                // Keep floating camera-preview toggle hidden on Linux (preview stays inside Device Settings).
+                eye_ref.set_visible(false);
 
                 let (pw, ph) = {
                     let mut p = pol_ref.borrow_mut();
@@ -1969,45 +2002,15 @@ impl HudWindowWidget {
                 } else {
                     (pw, ph)
                 };
-                cam_ref.set_visible(w > 0 && h > 0);
+                // Floating live camera preview window is disabled on Linux so it never bakes into
+                // PipeWire captures or gets buried behind other windows on GNOME Wayland.
+                cam_ref.set_visible(false);
                 cam_ref.set_content_width(w);
                 cam_ref.set_content_height(h);
-                if w > 1 && h > 1 {
-                    cam_win_ref.set_default_size(w, h);
-                }
+                cam_win_ref.set_visible(false);
 
-                if active {
-                    let mut st = rt_ref.borrow_mut();
-                    if st.cam_stream.is_none() {
-                        if let Some(dev) = st.selected_camera.clone() {
-                            st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
-                        }
-                    }
-                    drop(st);
-                    if rt_ref.borrow().camera_preview_visible {
-                        cam_win_ref.present();
-                    }
-                    let rt_poll = Rc::clone(&rt_ref);
-                    let pol_poll = Rc::clone(&pol_ref);
-                    let area_poll = cam_ref.clone();
-                    glib::timeout_add_local(Duration::from_millis(66), move || {
-                        if !pol_poll.borrow().camera_active {
-                            return glib::ControlFlow::Break;
-                        }
-                        let st = rt_poll.borrow();
-                        if st.cam_stream.is_some()
-                            || st
-                                .capture
-                                .as_ref()
-                                .is_some_and(PipeWireCaptureProcess::has_webcam_preview)
-                        {
-                            area_poll.queue_draw();
-                        }
-                        glib::ControlFlow::Continue
-                    });
-                } else {
+                if !active && !rt_ref.borrow().popover_open {
                     rt_ref.borrow_mut().cam_stream = None;
-                    cam_win_ref.set_visible(false);
                 }
             });
         }
@@ -2047,11 +2050,8 @@ impl HudWindowWidget {
                         cam_win_ref.set_default_size(w, h);
                     }
                 }
-                if show && pol_ref.borrow().camera_active {
-                    cam_win_ref.present();
-                } else {
-                    cam_win_ref.set_visible(false);
-                }
+                // Floating live camera preview window is disabled on Linux.
+                cam_win_ref.set_visible(false);
             });
         }
 
@@ -2281,9 +2281,9 @@ impl HudWindowWidget {
                             notice_ref.set_text(&format!("Capture failed: {err}"));
                             notice_ref.set_visible(true);
                             pol_ref.borrow_mut().recording = false;
-                            if pol_ref.borrow().camera_active {
+                            {
                                 let mut st = rt_ref.borrow_mut();
-                                if st.cam_stream.is_none() {
+                                if st.popover_open && st.cam_stream.is_none() {
                                     if let Some(dev) = st.selected_camera.clone() {
                                         st.cam_stream =
                                             Some(LiveCameraPreviewStream::start(dev, 320, 180));
@@ -2357,6 +2357,12 @@ impl HudWindowWidget {
                         cd_w.set_visible(false);
                         pol_poll.borrow_mut().recording = false;
                         vis_poll(false, false);
+                        if pol_poll.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
+                            if let Some(w) = hud_ref.upgrade() {
+                                w.set_visible(true);
+                                w.present();
+                            }
+                        }
                         t_cb(false);
                         if cancelled {
                             let cancel_txt = if is_fr {
@@ -2391,6 +2397,12 @@ impl HudWindowWidget {
                         cd_w.set_visible(false);
                         pol_poll.borrow_mut().recording = false;
                         vis_poll(false, false);
+                        if pol_poll.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
+                            if let Some(w) = hud_ref.upgrade() {
+                                w.set_visible(true);
+                                w.present();
+                            }
+                        }
                         t_cb(false);
                         if cancelled {
                             let cancel_txt = if is_fr {
@@ -2455,7 +2467,17 @@ impl HudWindowWidget {
                                             return glib::ControlFlow::Break;
                                         }
                                     }
-                                    pol_poll.borrow_mut().recording = true;
+                                    {
+                                        let mut p = pol_poll.borrow_mut();
+                                        p.recording = true;
+                                        // PipeWire cannot exclude app windows from capture; auto-hide the HUD
+                                        // when recording starts and restore on stop/cancel.
+                                        if p.hide_bar() == HudWindowCommand::Hide {
+                                            if let Some(w) = hud_ref.upgrade() {
+                                                w.set_visible(false);
+                                            }
+                                        }
+                                    }
                                     vis_poll(true, false);
                                     lbl_poll.set_text("00:00");
                                     t_cb(true);
@@ -2512,6 +2534,10 @@ impl HudWindowWidget {
                                 finish_cb(rec, add_to_proj);
                             }
                             Err(err) => {
+                                if pol_ref.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
+                                    win_ref.set_visible(true);
+                                    win_ref.present();
+                                }
                                 notice_ref.set_text(&format!("Save failed: {err}"));
                                 notice_ref.set_visible(true);
                             }
@@ -2560,6 +2586,7 @@ impl HudWindowWidget {
             let vis_fn = Rc::clone(&apply_recording_visuals);
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
             let cd_w = countdown_win.clone();
+            let win_ref = window.clone();
             cancel_btn.connect_clicked(move |_| {
                 {
                     let mut st = rt_ref.borrow_mut();
@@ -2567,14 +2594,21 @@ impl HudWindowWidget {
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
-                    if pol_ref.borrow().camera_active && st.cam_stream.is_none() {
+                    if st.popover_open && st.cam_stream.is_none() {
                         if let Some(dev) = st.selected_camera.clone() {
                             st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
                         }
                     }
                 }
                 cd_w.set_visible(false);
-                pol_ref.borrow_mut().recording = false;
+                {
+                    let mut p = pol_ref.borrow_mut();
+                    p.recording = false;
+                    if p.show_bar() == HudWindowCommand::ShowAndPresent {
+                        win_ref.set_visible(true);
+                        win_ref.present();
+                    }
+                }
                 vis_fn(false, false);
                 toggle_cb(false);
             });
@@ -2832,27 +2866,13 @@ impl HudWindowWidget {
     }
 
     pub fn restore_wayland_safe(&self) {
-        let (cmd, (pw, ph)) = {
-            let mut p = self.policy.borrow_mut();
-            let cmd = p.show_bar();
-            (cmd, p.camera_preview_dimensions())
-        };
+        let cmd = self.policy.borrow_mut().show_bar();
         if cmd == HudWindowCommand::ShowAndPresent {
             self.window.set_visible(true);
             self.window.present();
         }
-        let (w, h) = if pw > 1 && ph > 1 {
-            self.camera_bubble_size()
-        } else {
-            (pw, ph)
-        };
-        if w > 0 && h > 0 {
-            self.camera_preview.set_content_width(w);
-            self.camera_preview.set_content_height(h);
-            if w > 1 && h > 1 {
-                self.floating_camera_win.set_default_size(w, h);
-            }
-        }
+        // Floating live camera preview window remains disabled on Linux.
+        self.floating_camera_win.set_visible(false);
     }
 }
 

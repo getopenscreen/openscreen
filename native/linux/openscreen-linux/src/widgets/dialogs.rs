@@ -43,7 +43,8 @@ use openscreen_app::recordings_store::{
     scan_managed_recordings, DiagnosticsSnapshot, ManagedRecordingBundle,
 };
 use openscreen_app::settings_store::{
-    self, default_stt_models_dir, delete_whisper_model_by_index, download_whisper_model_by_index,
+    self, default_app_config_dir, default_stt_models_dir, delete_whisper_model_by_index,
+    download_whisper_model_by_index, load_persisted_settings, offers_star_prompt,
     probe_stt_runtime, provider_supports_reasoning, save_persisted_settings, tts_secret_account,
     PersistedNativeSettings, FAL_LIPSYNC_MODES, FAL_VIDEO_MODELS, FAL_VIDEO_RESOLUTIONS,
     FAL_VOICE_MODELS, LLM_PROVIDER_SPECS, REASONING_EFFORTS,
@@ -67,7 +68,8 @@ use openscreen_core::stt::{
 use crate::audio::LiveAudioWorker;
 use crate::capture::resolve_effective_recordings_dir;
 use crate::exporter::{
-    dimensions_for, execute_native_export, gif_dimensions_for, ExportFormat, ExportSessionGuard,
+    dimensions_for, execute_native_export_with_stats, gif_dimensions_for, ExportFormat,
+    ExportSessionGuard,
 };
 use crate::gpu_surface::paint_clip_frame;
 use crate::i18n::LocaleCatalog;
@@ -91,6 +93,33 @@ fn render_progress_pct(previous: u8, frames: u64, total: u64) -> u8 {
     previous.max(calculated.min(99) as u8)
 }
 
+const OPENSCREEN_REPO_URL: &str = "https://github.com/getopenscreen/openscreen";
+
+/// `HH:MM:SS` duration formatter matching v2.5 `ExportDialog.tsx:73-79`.
+pub fn format_hms(total_seconds: f64) -> String {
+    let s = if total_seconds.is_finite() {
+        total_seconds.max(0.0).round() as u64
+    } else {
+        0
+    };
+    let h = s / 3600;
+    let m = (s % 3600) / 60;
+    let sec = s % 60;
+    format!("{h:02}:{m:02}:{sec:02}")
+}
+
+fn format_export_recap(
+    video_duration_s: f64,
+    wall_s: f64,
+    of_phrase: &str,
+) -> String {
+    format!(
+        "{} {of_phrase} {}",
+        format_hms(video_duration_s),
+        format_hms(wall_s)
+    )
+}
+
 fn open_path_with_xdg(path: &Path) {
     let _ = Command::new("xdg-open")
         .arg(path)
@@ -98,6 +127,61 @@ fn open_path_with_xdg(path: &Path) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+fn open_external_url_xdg(url: &str) {
+    let _ = Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Reveal an exported file inside its containing folder using `org.freedesktop.FileManager1.ShowItems`
+/// when available, falling back cleanly to `xdg-open <parent_dir>`.
+fn reveal_file_in_folder(path: &Path) {
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(uri) = gtk4::glib::filename_to_uri(&abs, None) {
+        let status = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.FileManager1",
+                "--object-path",
+                "/org/freedesktop/FileManager1",
+                "--method",
+                "org.freedesktop.FileManager1.ShowItems",
+                &format!("['{uri}']"),
+                "",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if status.is_ok_and(|s| s.success()) {
+            return;
+        }
+    }
+    let target = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(path);
+    open_path_with_xdg(target);
+}
+
+fn record_successful_export_and_check_star_prompt(config_dir: &Path) -> bool {
+    let mut settings = load_persisted_settings(config_dir);
+    settings.successful_exports = settings.successful_exports.saturating_add(1);
+    let _ = save_persisted_settings(config_dir, &settings);
+    offers_star_prompt(settings.successful_exports, settings.star_prompt_dismissed, false)
+}
+
+fn dismiss_star_prompt(config_dir: &Path) {
+    let mut settings = load_persisted_settings(config_dir);
+    settings.star_prompt_dismissed = true;
+    let _ = save_persisted_settings(config_dir, &settings);
 }
 
 fn copy_to_clipboard(text: &str) -> bool {
@@ -397,8 +481,8 @@ pub fn build_export_dialog_with_export_hook(
     dialog.set_content_height(520);
 
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    content.add_css_class("openscreen-modal-card");
-    content.set_margin_top(18);
+    // `adw::Dialog` already renders the modal card frame; avoid a nested `.openscreen-modal-card` double border.
+    content.set_margin_top(20);
     content.set_margin_bottom(18);
     content.set_margin_start(22);
     content.set_margin_end(22);
@@ -789,16 +873,76 @@ pub fn build_export_dialog_with_export_hook(
     summary_label.set_xalign(0.0);
     summary_label.set_visible(false);
 
+    // Pinned live export progress section (always visible above footer actions while exporting).
+    let progress_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    progress_box.set_visible(false);
+    let progress_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let progress_status_lbl = gtk4::Label::new(Some(if fr {
+        "Exportation…"
+    } else {
+        "Exporting…"
+    }));
+    progress_status_lbl.add_css_class("caption");
+    progress_status_lbl.set_xalign(0.0);
+    progress_status_lbl.set_hexpand(true);
+    let progress_pct_lbl = gtk4::Label::new(Some("0%"));
+    progress_pct_lbl.add_css_class("caption");
+    progress_pct_lbl.add_css_class("monospace");
+    progress_pct_lbl.add_css_class("openscreen-muted");
+    progress_pct_lbl.set_xalign(1.0);
+    progress_hdr.append(&progress_status_lbl);
+    progress_hdr.append(&progress_pct_lbl);
+
     let progress = gtk4::ProgressBar::new();
+    progress.add_css_class("openscreen-export-progress");
     progress.set_fraction(0.0);
-    progress.set_visible(false);
-    body_box.append(&progress);
+    progress.set_hexpand(true);
+    progress_box.append(&progress_hdr);
+    progress_box.append(&progress);
+
     body_box.append(&summary_label);
 
-    // Post-export completion actions (`dlg.export.post_actions`): Reveal in Folder + Open File
+    // Post-export confirmation card (`dlg.export.post_actions`): recap + Show in folder + Open File + first-export GitHub Star prompt
     let last_exported_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+    let done_card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    done_card.add_css_class("openscreen-export-done-card");
+    done_card.set_visible(false);
+
+    let done_title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    done_title_row.append(&lucide_image(
+        VectorIcon::Check,
+        16,
+        "#10b981",
+        "emblem-ok-symbolic",
+    ));
+    let done_title_lbl = gtk4::Label::new(Some(&catalog.t_or(
+        "editor.exportDialog.exportedVideo",
+        if fr {
+            "Vidéo exportée"
+        } else {
+            "Video exported"
+        },
+    )));
+    done_title_lbl.add_css_class("heading");
+    done_title_lbl.set_xalign(0.0);
+    done_title_row.append(&done_title_lbl);
+    done_card.append(&done_title_row);
+
+    let done_recap_lbl = gtk4::Label::new(None);
+    done_recap_lbl.add_css_class("caption");
+    done_recap_lbl.set_xalign(0.0);
+    done_card.append(&done_recap_lbl);
+
+    let done_path_lbl = gtk4::Label::new(None);
+    done_path_lbl.add_css_class("caption");
+    done_path_lbl.add_css_class("monospace");
+    done_path_lbl.add_css_class("openscreen-muted");
+    done_path_lbl.set_xalign(0.0);
+    done_path_lbl.set_wrap(true);
+    done_path_lbl.set_selectable(true);
+    done_card.append(&done_path_lbl);
+
     let post_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    post_actions_row.set_visible(false);
 
     let reveal_btn = gtk4::Button::new();
     reveal_btn.add_css_class("openscreen-seg-btn");
@@ -810,11 +954,11 @@ pub fn build_export_dialog_with_export_hook(
         "folder-open-symbolic",
     ));
     rev_box.append(&gtk4::Label::new(Some(&catalog.t_or(
-        "editor.exportDialog.revealInFolder",
+        "editor.exportDialog.showInFolder",
         if fr {
             "Afficher dans le dossier"
         } else {
-            "Reveal in Folder"
+            "Show in folder"
         },
     ))));
     reveal_btn.set_child(Some(&rev_box));
@@ -822,11 +966,7 @@ pub fn build_export_dialog_with_export_hook(
         let lp = Rc::clone(&last_exported_path);
         reveal_btn.connect_clicked(move |_| {
             if let Some(ref p) = *lp.borrow() {
-                let target = p
-                    .parent()
-                    .filter(|d| !d.as_os_str().is_empty())
-                    .unwrap_or(p);
-                open_path_with_xdg(target);
+                reveal_file_in_folder(p);
             }
         });
     }
@@ -856,8 +996,77 @@ pub fn build_export_dialog_with_export_hook(
 
     post_actions_row.append(&reveal_btn);
     post_actions_row.append(&open_file_btn);
-    body_box.append(&post_actions_row);
+    done_card.append(&post_actions_row);
 
+    // First-export GitHub Star prompt (`electron/star-prompt.ts` + `ExportDialog.tsx:886-929`)
+    let star_cfg_dir = default_app_config_dir();
+    let star_prompt_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    star_prompt_box.add_css_class("openscreen-star-prompt-card");
+    star_prompt_box.set_visible(false);
+
+    let star_prompt_lbl = gtk4::Label::new(Some(&catalog.t_or(
+        "editor.exportDialog.starPrompt",
+        if fr {
+            "OpenScreen est gratuit et sous licence MIT. Une étoile sur GitHub aide d'autres personnes à le découvrir."
+        } else {
+            "OpenScreen is free and MIT licensed. A star on GitHub helps other people find it."
+        },
+    )));
+    star_prompt_lbl.add_css_class("caption");
+    star_prompt_lbl.set_xalign(0.0);
+    star_prompt_lbl.set_wrap(true);
+    star_prompt_box.append(&star_prompt_lbl);
+
+    let star_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let star_github_btn = gtk4::Button::new();
+    star_github_btn.add_css_class("openscreen-seg-btn");
+    let star_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    star_inner.append(&lucide_image(
+        VectorIcon::Star,
+        14,
+        "#f59e0b",
+        "starred-symbolic",
+    ));
+    star_inner.append(&gtk4::Label::new(Some(&catalog.t_or(
+        "common.actions.starOnGithub",
+        if fr {
+            "Mettre une étoile sur GitHub"
+        } else {
+            "Star on GitHub"
+        },
+    ))));
+    star_github_btn.set_child(Some(&star_inner));
+    {
+        let box_ref = star_prompt_box.clone();
+        let cfg_ref = star_cfg_dir.clone();
+        star_github_btn.connect_clicked(move |_| {
+            open_external_url_xdg(OPENSCREEN_REPO_URL);
+            dismiss_star_prompt(&cfg_ref);
+            box_ref.set_visible(false);
+        });
+    }
+
+    let star_no_thanks_btn = gtk4::Button::with_label(&catalog.t_or(
+        "editor.exportDialog.starPromptNoThanks",
+        if fr { "Non merci" } else { "No thanks" },
+    ));
+    star_no_thanks_btn.add_css_class("flat");
+    {
+        let box_ref = star_prompt_box.clone();
+        let cfg_ref = star_cfg_dir.clone();
+        star_no_thanks_btn.connect_clicked(move |_| {
+            dismiss_star_prompt(&cfg_ref);
+            box_ref.set_visible(false);
+        });
+    }
+    star_actions.append(&star_github_btn);
+    star_actions.append(&star_no_thanks_btn);
+    star_prompt_box.append(&star_actions);
+    done_card.append(&star_prompt_box);
+
+    body_box.append(&done_card);
+
+    content.append(&progress_box);
     content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     let actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -944,19 +1153,46 @@ pub fn build_export_dialog_with_export_hook(
         let q720_ref = q720.clone();
         let qsrc_ref = qsrc.clone();
         let sum_ref = summary_label.clone();
+        let prog_box_ref = progress_box.clone();
         let prog_ref = progress.clone();
-        let post_row_ref = post_actions_row.clone();
+        let prog_status_ref = progress_status_lbl.clone();
+        let prog_pct_ref = progress_pct_lbl.clone();
+        let done_card_ref = done_card.clone();
+        let done_recap_ref = done_recap_lbl.clone();
+        let done_path_ref = done_path_lbl.clone();
+        let star_box_ref = star_prompt_box.clone();
+        let star_cfg_ref = star_cfg_dir.clone();
         let last_path_ref = Rc::clone(&last_exported_path);
         let start_ref = start_btn.clone();
         let cancel_ref = cancel_btn.clone();
         let c_flag = Arc::clone(&cancel_flag);
         let export_hook = on_export_active.clone();
         let cancelled_msg = catalog.t_or("editor.export.canceled", "Export cancelled.");
-        let complete_prefix = catalog.t_or("dialogs.export.complete", "Export complete");
+        let complete_prefix = catalog.t_or(
+            "editor.exportDialog.exportedVideo",
+            if fr {
+                "Vidéo exportée"
+            } else {
+                "Video exported"
+            },
+        );
+        let saved_to_prefix = catalog.t_or(
+            "editor.exportDialog.savedTo",
+            if fr { "Enregistré dans" } else { "Saved to" },
+        );
+        let exported_of_phrase = catalog.t_or(
+            "editor.exportDialog.exportedVideoOf",
+            if fr {
+                "de vidéo exportée en"
+            } else {
+                "of video exported in"
+            },
+        );
         let failed_prefix = catalog.t_or("editor.exportDialog.exportFailed", "Export failed");
 
         start_btn.connect_clicked(move |_| {
-            post_row_ref.set_visible(false);
+            done_card_ref.set_visible(false);
+            star_box_ref.set_visible(false);
             *last_path_ref.borrow_mut() = None;
             let plan = {
                 let mut st = st_ref.borrow_mut();
@@ -1031,8 +1267,9 @@ pub fn build_export_dialog_with_export_hook(
                 st.build_core_export_plan(&doc_ref.borrow())
             };
             sum_ref.set_visible(true);
+            prog_box_ref.set_visible(false);
             prog_ref.set_fraction(0.0);
-            prog_ref.set_visible(true);
+            prog_pct_ref.set_text("0%");
             let plan = match plan {
                 Ok(p) => p,
                 Err(err) => {
@@ -1045,6 +1282,14 @@ pub fn build_export_dialog_with_export_hook(
             c_flag.store(false, Ordering::Relaxed);
             start_ref.set_sensitive(false);
             cancel_ref.grab_focus();
+            prog_status_ref.set_text(if fr {
+                "Préparation de l'export…"
+            } else {
+                "Preparing export…"
+            });
+            prog_pct_ref.set_text("0%");
+            prog_ref.set_fraction(0.0);
+            prog_box_ref.set_visible(true);
             sum_ref.set_text(&format!(
                 "{}×{} @ {}fps ({} clips) → {}",
                 plan.scene.output.width,
@@ -1062,7 +1307,7 @@ pub fn build_export_dialog_with_export_hook(
 
             enum ExportMsg {
                 Progress(u8),
-                Finished(anyhow::Result<bool>),
+                Finished(anyhow::Result<openscreen_app::native_export::NativeExportOutcome>),
             }
 
             let (tx, rx) = mpsc::channel::<ExportMsg>();
@@ -1072,25 +1317,38 @@ pub fn build_export_dialog_with_export_hook(
             std::thread::spawn(move || {
                 let tx_prog = tx.clone();
                 let mut last_sent = 0;
-                let res = execute_native_export(&snapshot, &config, worker_cancel, move |frames| {
-                    let pct = render_progress_pct(last_sent, frames, plan.total_frames);
-                    if pct > last_sent {
-                        last_sent = pct;
-                        let _ = tx_prog.send(ExportMsg::Progress(pct));
-                    }
-                });
+                let res = execute_native_export_with_stats(
+                    &snapshot,
+                    &config,
+                    worker_cancel,
+                    move |frames| {
+                        let pct = render_progress_pct(last_sent, frames, plan.total_frames);
+                        if pct > last_sent {
+                            last_sent = pct;
+                            let _ = tx_prog.send(ExportMsg::Progress(pct));
+                        }
+                    },
+                );
                 let _ = tx.send(ExportMsg::Finished(res));
             });
 
             let st_poll = Rc::clone(&st_ref);
             let sum_poll = sum_ref.clone();
             let prog_poll = prog_ref.clone();
-            let post_poll = post_row_ref.clone();
+            let prog_status_poll = prog_status_ref.clone();
+            let prog_pct_poll = prog_pct_ref.clone();
+            let done_poll = done_card_ref.clone();
+            let done_recap_poll = done_recap_ref.clone();
+            let done_path_poll = done_path_ref.clone();
+            let star_poll = star_box_ref.clone();
+            let star_cfg_poll = star_cfg_ref.clone();
             let last_p_poll = Rc::clone(&last_path_ref);
             let start_poll = start_ref.clone();
             let hook_poll = export_hook.clone();
             let cancelled_c = cancelled_msg.clone();
             let complete_c = complete_prefix.clone();
+            let saved_to_c = saved_to_prefix.clone();
+            let exported_of_c = exported_of_phrase.clone();
             let failed_c = failed_prefix.clone();
 
             // Throttle export UI polling to <=10 Hz (100 ms) to avoid GTK main-thread contention.
@@ -1100,22 +1358,41 @@ pub fn build_export_dialog_with_export_hook(
                         Ok(ExportMsg::Progress(pct)) => {
                             st_poll.borrow_mut().progress_pct = pct;
                             prog_poll.set_fraction(pct as f64 / 100.0);
+                            prog_pct_poll.set_text(&format!("{pct}%"));
+                            prog_status_poll.set_text(if fr {
+                                "Exportation en cours…"
+                            } else {
+                                "Exporting…"
+                            });
                         }
-                        Ok(ExportMsg::Finished(Ok(cancelled))) => {
+                        Ok(ExportMsg::Finished(Ok(outcome))) => {
                             st_poll.borrow_mut().exporting = false;
                             export_guard.take();
                             if let Some(ref hook) = hook_poll {
                                 hook(false);
                             }
-                            if cancelled {
+                            if outcome.cancelled {
+                                prog_status_poll.set_text(&cancelled_c);
                                 sum_poll.set_text(&cancelled_c);
                             } else {
                                 st_poll.borrow_mut().progress_pct = 100;
                                 prog_poll.set_fraction(1.0);
+                                prog_pct_poll.set_text("100%");
+                                prog_status_poll.set_text(&complete_c);
                                 let out_str = st_poll.borrow().output_path.clone();
-                                sum_poll.set_text(&format!("{complete_c}: {out_str}"));
+                                let recap = format_export_recap(
+                                    outcome.video_duration_s,
+                                    outcome.wall_s,
+                                    &exported_of_c,
+                                );
+                                sum_poll.set_text(&format!("{complete_c} · {recap}"));
+                                done_recap_poll.set_text(&recap);
+                                done_path_poll.set_text(&format!("{saved_to_c} {out_str}"));
                                 *last_p_poll.borrow_mut() = Some(PathBuf::from(&out_str));
-                                post_poll.set_visible(true);
+                                star_poll.set_visible(
+                                    record_successful_export_and_check_star_prompt(&star_cfg_poll),
+                                );
+                                done_poll.set_visible(true);
                             }
                             start_poll.set_sensitive(true);
                             start_poll.grab_focus();
@@ -1127,6 +1404,7 @@ pub fn build_export_dialog_with_export_hook(
                             if let Some(ref hook) = hook_poll {
                                 hook(false);
                             }
+                            prog_status_poll.set_text(&failed_c);
                             sum_poll.set_text(&format!("{failed_c}: {err}"));
                             start_poll.set_sensitive(true);
                             start_poll.grab_focus();
@@ -5824,5 +6102,33 @@ mod tests {
         assert_eq!(doc.project.vocabulary, None);
         assert_eq!(load_custom_vocabulary(&doc, &cfg), "");
         let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn export_recap_hms_and_first_export_star_prompt_lifecycle() {
+        use super::{
+            dismiss_star_prompt, format_export_recap, format_hms,
+            record_successful_export_and_check_star_prompt,
+        };
+        assert_eq!(format_hms(0.0), "00:00:00");
+        assert_eq!(format_hms(12.4), "00:00:12");
+        assert_eq!(format_hms(3661.0), "01:01:01");
+        assert_eq!(format_hms(f64::NAN), "00:00:00");
+        assert_eq!(
+            format_export_recap(12.0, 3.0, "of video exported in"),
+            "00:00:12 of video exported in 00:00:03"
+        );
+
+        let cfg = std::env::temp_dir().join(format!("os_star_{}", next_unique_id("s")));
+        // First successful export triggers the prompt exactly once.
+        assert!(record_successful_export_and_check_star_prompt(&cfg));
+        // Second successful export does NOT re-trigger even without explicit dismissal.
+        assert!(!record_successful_export_and_check_star_prompt(&cfg));
+        // Explicit dismissal stays persisted.
+        let cfg2 = std::env::temp_dir().join(format!("os_star_d_{}", next_unique_id("s")));
+        dismiss_star_prompt(&cfg2);
+        assert!(!record_successful_export_and_check_star_prompt(&cfg2));
+        let _ = std::fs::remove_dir_all(&cfg);
+        let _ = std::fs::remove_dir_all(&cfg2);
     }
 }

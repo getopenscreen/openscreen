@@ -15,7 +15,7 @@ use openscreen_app::lucide_data::VectorIcon;
 use openscreen_core::document::AxcutDocument;
 
 use crate::i18n::LocaleCatalog;
-use crate::icons::lucide_image;
+use crate::icons::{lucide_image, svg_to_texture};
 use crate::theme::{
     apply_interactive_cursors, mark_custom_cursor, set_interactive_cursor, RgbaColorGtkExt,
     ThemeTokens,
@@ -513,12 +513,13 @@ impl V4TimelineWidget {
             "Change layout here (C)",
         );
 
-        // Dedicated Split Clip button (kept separate from Scissors / Add Trim)
+        // Dedicated Split Clip button (custom split-halves + blade SVG matching Windows/macOS/v2.5)
         let split_btn = make_tool_btn(
             VectorIcon::SlidersVertical,
             "view-dual-symbolic",
             "Split clip at playhead",
         );
+        split_btn.set_child(Some(&split_clip_image(16, "#8b95a3")));
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let cb = Rc::clone(&on_split_at);
@@ -1018,7 +1019,7 @@ impl V4TimelineWidget {
 
                 draw_timeline_playhead(cr, w, h, model, &tok);
                 if let Some(drag) = movement.borrow().as_ref() {
-                    drag.draw(model, cr, w);
+                    drag.draw(model, cr, w, is_light);
                 }
             });
         }
@@ -2332,11 +2333,7 @@ fn draw_timeline_static_lanes_fitted(
             }
         }
 
-        let radius = if pill.lane == TimelineTrackLane::Clip {
-            10.0
-        } else {
-            6.0_f64.min(pill.height * 0.45).min(pill.width * 0.45)
-        };
+        let radius = pill_corner_radius(pill.lane, pill.width, pill.height);
         rounded_rect_path(cr, pill.x, pill.y, pill.width, pill.height, radius);
 
         if pill.lane == TimelineTrackLane::Clip {
@@ -2436,22 +2433,7 @@ fn draw_timeline_static_lanes_fitted(
             continue;
         }
 
-        let (c_top, c_bot) = match pill.lane {
-            TimelineTrackLane::Annotation => ((0.992, 0.824, 0.471), (0.984, 0.757, 0.200)),
-            TimelineTrackLane::Speed => ((1.000, 0.690, 0.471), (0.984, 0.580, 0.255)),
-            TimelineTrackLane::Trim => ((0.996, 0.596, 0.584), (0.976, 0.455, 0.455)),
-            TimelineTrackLane::Zoom => ((0.439, 0.647, 0.988), (0.247, 0.518, 0.965)),
-            // v2.5 pink/magenta audio bed pill
-            TimelineTrackLane::AudioTrack => ((0.957, 0.447, 0.714), (0.925, 0.282, 0.600)),
-            // v2.5 subtle dark-teal/emerald layout track segments
-            TimelineTrackLane::Layout => if is_light {
-                ((0.835, 0.933, 0.910), (0.765, 0.898, 0.867))
-            } else {
-                ((0.125, 0.255, 0.240), (0.105, 0.215, 0.204))
-            },
-            TimelineTrackLane::ShaderEffect => ((0.70, 0.42, 0.96), (0.55, 0.28, 0.85)),
-            TimelineTrackLane::Clip => ((0.36, 0.84, 0.60), (0.16, 0.69, 0.48)),
-        };
+        let (c_top, c_bot) = pill_lane_colors(pill.lane, is_light);
         let g = gtk4::cairo::LinearGradient::new(pill.x, pill.y, pill.x, pill.y + pill.height);
         g.add_color_stop_rgb(0.0, c_top.0, c_top.1, c_top.2);
         g.add_color_stop_rgb(1.0, c_bot.0, c_bot.1, c_bot.2);
@@ -2598,7 +2580,61 @@ fn draw_timeline_playhead(
     let _ = cr.stroke();
 }
 
-fn rounded_rect_path(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+/// Exact Split-clip-at-playhead icon (two rounded clip halves + vertical blade divider),
+/// matching Windows `gpu_timeline.rs:225-248` and macOS `V4TimelineView`.
+fn split_clip_image(size_px: i32, color_hex: &str) -> gtk4::Image {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size_px}" height="{size_px}" viewBox="0 0 24 24" fill="none" stroke="{color_hex}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<rect x="3" y="6.5" width="6.5" height="11" rx="2"/>
+<rect x="14.5" y="6.5" width="6.5" height="11" rx="2"/>
+<line x1="12" y1="3.5" x2="12" y2="20.5"/>
+</svg>"#
+    );
+    let img = if let Some(tex) = svg_to_texture(&svg) {
+        gtk4::Image::from_paintable(Some(&tex))
+    } else {
+        gtk4::Image::from_icon_name("view-dual-symbolic")
+    };
+    img.set_pixel_size(size_px);
+    img.set_size_request(size_px, size_px);
+    img.set_halign(gtk4::Align::Center);
+    img.set_valign(gtk4::Align::Center);
+    img
+}
+
+pub(super) fn pill_corner_radius(lane: TimelineTrackLane, width: f64, height: f64) -> f64 {
+    if lane == TimelineTrackLane::Clip {
+        10.0_f64.min(height * 0.45).min(width * 0.45)
+    } else {
+        6.0_f64.min(height * 0.45).min(width * 0.45)
+    }
+}
+
+pub(super) fn pill_lane_colors(
+    lane: TimelineTrackLane,
+    is_light: bool,
+) -> ((f64, f64, f64), (f64, f64, f64)) {
+    match lane {
+        TimelineTrackLane::Annotation => ((0.992, 0.824, 0.471), (0.984, 0.757, 0.200)),
+        TimelineTrackLane::Speed => ((1.000, 0.690, 0.471), (0.984, 0.580, 0.255)),
+        TimelineTrackLane::Trim => ((0.996, 0.596, 0.584), (0.976, 0.455, 0.455)),
+        TimelineTrackLane::Zoom => ((0.439, 0.647, 0.988), (0.247, 0.518, 0.965)),
+        // v2.5 pink/magenta audio bed pill
+        TimelineTrackLane::AudioTrack => ((0.957, 0.447, 0.714), (0.925, 0.282, 0.600)),
+        // v2.5 subtle dark-teal/emerald layout track segments
+        TimelineTrackLane::Layout => {
+            if is_light {
+                ((0.835, 0.933, 0.910), (0.765, 0.898, 0.867))
+            } else {
+                ((0.125, 0.255, 0.240), (0.105, 0.215, 0.204))
+            }
+        }
+        TimelineTrackLane::ShaderEffect => ((0.70, 0.42, 0.96), (0.55, 0.28, 0.85)),
+        TimelineTrackLane::Clip => ((0.36, 0.84, 0.60), (0.16, 0.69, 0.48)),
+    }
+}
+
+pub(super) fn rounded_rect_path(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     let deg = std::f64::consts::PI / 180.0;
     cr.new_sub_path();
     cr.arc(x + w - r, y + r, r, -90.0 * deg, 0.0);

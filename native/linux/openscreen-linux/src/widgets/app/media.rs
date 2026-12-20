@@ -401,6 +401,7 @@ pub(super) fn bind_strip(
     doc: Rc<RefCell<AxcutDocument>>,
     history: Rc<RefCell<CommandHistory>>,
     changed: Rc<dyn Fn()>,
+    drop_hover_x: Rc<Cell<Option<f64>>>,
 ) {
     let source = gtk4::DragSource::new();
     source.set_actions(gdk::DragAction::MOVE);
@@ -426,9 +427,39 @@ pub(super) fn bind_strip(
         Item::static_type(),
         gdk::DragAction::COPY | gdk::DragAction::MOVE,
     );
+    {
+        let hx = Rc::clone(&drop_hover_x);
+        let cv = canvas.clone();
+        drop.connect_enter(move |_, x, _| {
+            hx.set(Some(x));
+            cv.queue_draw();
+            gdk::DragAction::COPY | gdk::DragAction::MOVE
+        });
+    }
+    {
+        let hx = Rc::clone(&drop_hover_x);
+        let cv = canvas.clone();
+        drop.connect_motion(move |_, x, _| {
+            hx.set(Some(x));
+            cv.queue_draw();
+            gdk::DragAction::COPY | gdk::DragAction::MOVE
+        });
+    }
+    {
+        let hx = Rc::clone(&drop_hover_x);
+        let cv = canvas.clone();
+        drop.connect_leave(move |_| {
+            hx.set(None);
+            cv.queue_draw();
+        });
+    }
     let parent = parent.downgrade();
     let doc_drop = Rc::clone(&doc);
+    let hx_drop = Rc::clone(&drop_hover_x);
+    let cv_drop = canvas.clone();
     drop.connect_drop(move |target, value, x, _| {
+        hx_drop.set(None);
+        cv_drop.queue_draw();
         let (Ok(item), Some(widget)) = (value.get::<Item>(), target.widget()) else {
             return false;
         };
@@ -490,7 +521,13 @@ pub(super) fn bind_strip(
     canvas.add_controller(motion);
 }
 
-fn draw_arrange_strip(cr: &gtk4::cairo::Context, wf: f64, hf: f64, d: &AxcutDocument) {
+fn draw_arrange_strip(
+    cr: &gtk4::cairo::Context,
+    wf: f64,
+    hf: f64,
+    d: &AxcutDocument,
+    drop_hover_x: Option<f64>,
+) {
     cr.set_source_rgb(0.062, 0.074, 0.102);
     cr.rectangle(0.0, 0.0, wf, hf);
     let _ = cr.fill();
@@ -549,6 +586,40 @@ fn draw_arrange_strip(cr: &gtk4::cairo::Context, wf: f64, hf: f64, d: &AxcutDocu
         let cdur = (c.timeline_end_sec - c.timeline_start_sec).max(0.0);
         cr.move_to(x0 + 44.0, cy + 28.0);
         let _ = cr.show_text(&format_media_duration(cdur));
+    }
+
+    if let Some(hx) = drop_hover_x {
+        let deg = std::f64::consts::PI / 180.0;
+        let zx = (margin - 4.0).max(2.0);
+        let zy = TOP - 5.0;
+        let zw = (usable + 8.0).max(16.0);
+        let zh = HEIGHT + 10.0;
+        let zr = 12.0;
+        cr.new_sub_path();
+        cr.arc(zx + zw - zr, zy + zr, zr, -90.0 * deg, 0.0);
+        cr.arc(zx + zw - zr, zy + zh - zr, zr, 0.0, 90.0 * deg);
+        cr.arc(zx + zr, zy + zh - zr, zr, 90.0 * deg, 180.0 * deg);
+        cr.arc(zx + zr, zy + zr, zr, 180.0 * deg, 270.0 * deg);
+        cr.close_path();
+        cr.set_source_rgba(0.063, 0.725, 0.506, 0.12);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(0.063, 0.725, 0.506, 0.78);
+        cr.set_line_width(1.75);
+        cr.set_dash(&[6.0, 4.0], 0.0);
+        let _ = cr.stroke();
+        cr.set_dash(&[], 0.0);
+
+        let marker_x = hx.clamp(margin, margin + usable);
+        cr.set_source_rgba(0.063, 0.725, 0.506, 0.28);
+        cr.rectangle(marker_x - 5.0, zy - 2.0, 10.0, zh + 4.0);
+        let _ = cr.fill();
+        cr.set_source_rgba(0.20, 0.92, 0.66, 0.98);
+        cr.rectangle(marker_x - 1.5, zy - 4.0, 3.0, zh + 8.0);
+        let _ = cr.fill();
+        cr.arc(marker_x, zy - 4.0, 4.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+        cr.arc(marker_x, zy + zh + 4.0, 4.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
     }
 }
 
@@ -1140,10 +1211,12 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     arrange_canvas.set_hexpand(true);
     arrange_canvas.set_vexpand(false);
     arrange_canvas.set_content_height(116);
+    let drop_hover_x: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
     {
         let doc_ref = Rc::clone(&doc);
+        let hx_ref = Rc::clone(&drop_hover_x);
         arrange_canvas.set_draw_func(move |_area, cr, w, h| {
-            draw_arrange_strip(cr, w as f64, h as f64, &doc_ref.borrow());
+            draw_arrange_strip(cr, w as f64, h as f64, &doc_ref.borrow(), hx_ref.get());
         });
     }
     bind_strip(
@@ -1152,6 +1225,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         Rc::clone(&doc),
         Rc::clone(&history),
         Rc::clone(&on_doc_changed),
+        drop_hover_x,
     );
     arrange_strip.append(&arrange_canvas);
     root.append(&arrange_strip);

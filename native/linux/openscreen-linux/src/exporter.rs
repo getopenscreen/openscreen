@@ -147,12 +147,12 @@ pub fn gif_dimensions_for(doc: &AxcutDocument, size: UiGifSize) -> (u32, u32) {
     (w.max(2), h.max(2))
 }
 
-pub fn execute_native_export(
+pub fn execute_native_export_with_stats(
     doc: &AxcutDocument,
     settings: &ExportDialogState,
     cancel: std::sync::Arc<AtomicBool>,
     progress: impl FnMut(u64),
-) -> Result<bool> {
+) -> Result<openscreen_app::native_export::NativeExportOutcome> {
     use openscreen_app::native_export::{
         export_project_native_cancellable, new_export_control, NativeExportRequest,
     };
@@ -194,7 +194,16 @@ pub fn execute_native_export(
         mute_recording: config.mute_recording,
         out_path: &config.output_path,
     };
-    Ok(export_project_native_cancellable(req, cancel, new_export_control(), progress)?.cancelled)
+    export_project_native_cancellable(req, cancel, new_export_control(), progress)
+}
+
+pub fn execute_native_export(
+    doc: &AxcutDocument,
+    settings: &ExportDialogState,
+    cancel: std::sync::Arc<AtomicBool>,
+    progress: impl FnMut(u64),
+) -> Result<bool> {
+    Ok(execute_native_export_with_stats(doc, settings, cancel, progress)?.cancelled)
 }
 
 impl ExportDialogState {

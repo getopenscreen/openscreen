@@ -8187,7 +8187,8 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 width: layout.viewport.width,
                 height: layout.viewport.height,
             };
-            if let Some((ann_id, handle)) = crate::ui_model::hit_test_preview_annotation(
+            if let Some((ann_id, handle)) = crate::ui_model::hit_test_preview_annotation_in_doc(
+                &ctx.state.doc,
                 &layout.overlays,
                 ctx.state.selected_id.as_deref(),
                 x,
@@ -9162,6 +9163,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         // 100% of the GPU 3D & video engines (`EXP-P0-1`).
                         begin_export_preview_pause(ctx);
                         ctx.state.status_banner = Some("Exporting…".into());
+                        // Ensure the live progress card is painted immediately even before the first worker frame.
+                        ctx.state.dialog_scroll_y = f32::MAX;
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
                         std::thread::spawn(move || {
                             let req = crate::compositor_bridge::NativeExportRequest {
                                 doc: &doc_clone,
@@ -9175,24 +9180,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                 out_path: &out_path,
                             };
                             let job_for_cb = Arc::clone(&job_arc);
-                            let mut last_progress_push: Option<Instant> = None;
+                            // `export_project_native_cancellable` already applies `ExportProgressThrottle` (100ms),
+                            // and `ExportPreviewCoordinator::poll_running_progress` caps UI repaints at ~10 Hz.
+                            // Avoid a second 100ms gate here so jitter never drops alternating ticks.
                             let res = crate::compositor_bridge::export_project_native_cancellable(
                                 req,
                                 cancel_flag,
                                 export_ctrl,
                                 move |frames| {
-                                    let now = Instant::now();
-                                    let final_frame = total_frames > 0 && frames >= total_frames;
-                                    let due = last_progress_push.is_none_or(|t| {
-                                        now.saturating_duration_since(t)
-                                            >= EXPORT_PROGRESS_REPAINT_INTERVAL
-                                    });
-                                    if !due && !final_frame {
-                                        return;
-                                    }
-                                    last_progress_push = Some(now);
                                     if let Ok(mut j) = job_for_cb.lock() {
-                                        j.progress_frames = frames;
+                                        j.progress_frames = j.progress_frames.max(frames);
                                         if j.total_frames > 0 && frames >= j.total_frames {
                                             j.phase = ExportPhase::Writing;
                                         }
@@ -9208,11 +9205,11 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                     }
                                     Ok(outcome) => {
                                         let summary = format!(
-                                            "Exported {} frames ({:.1}s @ {:.1} fps) in {:.1}s",
+                                            "{} of video exported in {} ({} frames @ {:.1} fps)",
+                                            crate::dialogs_layout::format_hms(outcome.video_duration_s),
+                                            crate::dialogs_layout::format_hms(outcome.wall_s),
                                             outcome.frames,
-                                            outcome.video_duration_s,
-                                            outcome.fps,
-                                            outcome.wall_s
+                                            outcome.fps
                                         );
                                         j.phase = ExportPhase::Done;
                                         j.elapsed_sec = outcome.wall_s;
@@ -9248,9 +9245,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::RevealExportFile => {
                     if let Some(path) = &ctx.state.export_last_output_path {
                         use std::os::windows::process::CommandExt;
-                        let arg = format!("/select,{}", path.display());
                         let _ = std::process::Command::new("explorer.exe")
-                            .arg(arg)
+                            .raw_arg(format!("/select,\"{}\"", path.display()))
                             .creation_flags(0x0800_0000)
                             .spawn();
                     } else {

@@ -151,6 +151,19 @@ final class PermissionsAndUpdaterTests: XCTestCase {
         XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: legacyGrantedDone, requestedScreen: true, completed: true))
         XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: legacyGrantedDone, requestedScreen: false, completed: false))
 
+        let legacyMissingOptional = PermissionsSnapshot(
+            screen: .granted,
+            systemAudio: .granted,
+            accessibility: .granted,
+            microphone: .denied,
+            camera: .granted,
+            screenRequired: true,
+            screenRequiresRelaunch: false,
+            macOSMajorVersion: 14
+        )
+        XCTAssertTrue(PermissionsManager.shouldShowAtLaunch(snapshot: legacyMissingOptional, requestedScreen: false, completed: false))
+        XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: legacyMissingOptional, requestedScreen: false, completed: true))
+
         let modernUnasked = PermissionsSnapshot(
             screen: .notDetermined,
             systemAudio: .notDetermined,
@@ -164,7 +177,8 @@ final class PermissionsAndUpdaterTests: XCTestCase {
         XCTAssertTrue(PermissionsManager.shouldShowAtLaunch(snapshot: modernUnasked, requestedScreen: false, completed: false))
         XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: modernUnasked, requestedScreen: false, completed: true))
 
-        let modernAllAsked = PermissionsSnapshot(
+        // After "Quit & Reopen" (`completed == false`), window must reopen while any permission is not granted.
+        let modernPartialAfterQuitReopen = PermissionsSnapshot(
             screen: .notDetermined,
             systemAudio: .requested,
             accessibility: .denied,
@@ -174,7 +188,21 @@ final class PermissionsAndUpdaterTests: XCTestCase {
             screenRequiresRelaunch: false,
             macOSMajorVersion: 15
         )
-        XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: modernAllAsked, requestedScreen: false, completed: false))
+        XCTAssertTrue(PermissionsManager.shouldShowAtLaunch(snapshot: modernPartialAfterQuitReopen, requestedScreen: false, completed: false))
+        XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: modernPartialAfterQuitReopen, requestedScreen: false, completed: true))
+
+        // Once all permissions are granted (and systemAudio was granted or requested), do not reopen.
+        let modernAllGranted = PermissionsSnapshot(
+            screen: .notDetermined,
+            systemAudio: .requested,
+            accessibility: .granted,
+            microphone: .granted,
+            camera: .granted,
+            screenRequired: false,
+            screenRequiresRelaunch: false,
+            macOSMajorVersion: 15
+        )
+        XCTAssertFalse(PermissionsManager.shouldShowAtLaunch(snapshot: modernAllGranted, requestedScreen: false, completed: false))
     }
 
     @MainActor

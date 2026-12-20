@@ -89,8 +89,10 @@ install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.desktop" \
   "$STAGE_DIR/usr/share/applications/com.getopenscreen.OpenScreen.desktop"
 install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.metainfo.xml" \
   "$STAGE_DIR/usr/share/metainfo/com.getopenscreen.OpenScreen.metainfo.xml"
-install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.svg" \
-  "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/com.getopenscreen.OpenScreen.svg"
+for icon_size in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512 1024x1024; do
+  install -D -m 0644 "$ROOT_DIR/icons/icons/png/${icon_size}.png" \
+    "$STAGE_DIR/usr/share/icons/hicolor/${icon_size}/apps/com.getopenscreen.OpenScreen.png"
+done
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
   desktop-file-validate "$STAGE_DIR/usr/share/applications/com.getopenscreen.OpenScreen.desktop"
@@ -120,8 +122,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$DEB_ROOT/opt/OpenScreen" \
     "$DEB_ROOT/usr/bin" \
     "$DEB_ROOT/usr/share/applications" \
-    "$DEB_ROOT/usr/share/metainfo" \
-    "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
+    "$DEB_ROOT/usr/share/metainfo"
 
   cp -a "$STAGE_DIR/usr" "$DEB_ROOT/opt/OpenScreen/"
   printf 'deb\n' > "$DEB_ROOT/opt/OpenScreen/usr/share/openscreen/package-type"
@@ -133,8 +134,10 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     > "$DEB_ROOT/usr/share/applications/com.getopenscreen.OpenScreen.desktop"
   install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.metainfo.xml" \
     "$DEB_ROOT/usr/share/metainfo/com.getopenscreen.OpenScreen.metainfo.xml"
-  install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.svg" \
-    "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/com.getopenscreen.OpenScreen.svg"
+  for icon_size in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512 1024x1024; do
+    install -D -m 0644 "$ROOT_DIR/icons/icons/png/${icon_size}.png" \
+      "$DEB_ROOT/usr/share/icons/hicolor/${icon_size}/apps/com.getopenscreen.OpenScreen.png"
+  done
 
   INSTALLED_KB="$(du -sk "$DEB_ROOT/opt" | awk '{print $1}')"
   cat > "$DEB_ROOT/DEBIAN/control" <<CONTROL
@@ -174,9 +177,9 @@ if [[ -n "$APPIMAGETOOL_BIN" && -x "$APPIMAGETOOL_BIN" ]]; then
   cp -a "$STAGE_DIR/usr" "$APPDIR/"
   install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.desktop" \
     "$APPDIR/com.getopenscreen.OpenScreen.desktop"
-  install -m 0644 "$PACKAGING_DIR/com.getopenscreen.OpenScreen.svg" \
-    "$APPDIR/com.getopenscreen.OpenScreen.svg"
-  ln -sf com.getopenscreen.OpenScreen.svg "$APPDIR/.DirIcon"
+  install -m 0644 "$ROOT_DIR/icons/icons/png/512x512.png" \
+    "$APPDIR/com.getopenscreen.OpenScreen.png"
+  ln -sf com.getopenscreen.OpenScreen.png "$APPDIR/.DirIcon"
   cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/usr/bin/env bash
 set -euo pipefail

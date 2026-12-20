@@ -850,6 +850,13 @@ let keystrokeOverlayPaused = false;
  * Monotonic so a wall-clock correction cannot suppress live keys after Resume.
  */
 let keystrokeResumedAtMonoMs = 0;
+/**
+ * Take token for the editable-cursor session's key callback. Stopping the helper
+ * does not detach its stdout listener, so buffered key lines from a previous take
+ * can arrive after the next take's overlay is visible (e.g. Restart). Bumped on
+ * every start/stop; the callback drops lines whose token is no longer current.
+ */
+let cursorKeyGeneration = 0;
 
 /**
  * The overlay is click-through, so on Windows before 11 22H2 (or with the
@@ -1473,6 +1480,9 @@ async function startCursorRecording(recordingId?: number) {
 		cursorRecordingSession = null;
 	}
 
+	// Invalidate any key lines still queued from a previous cursor session before
+	// this take's session (and its overlay) can receive them.
+	const keyGeneration = ++cursorKeyGeneration;
 	pendingCursorRecordingData = null;
 	cursorRecordingSession = createCursorRecordingSession({
 		getDisplayBounds: getSelectedSourceBounds,
@@ -1488,6 +1498,9 @@ async function startCursorRecording(recordingId?: number) {
 		// The callback re-checks the live mirror: turning the option off mid-take
 		// must stop keys reaching the overlay without discarding cursor telemetry.
 		onKeyEvent: (event) => {
+			// A buffered line from a previous take must not paint on this take's
+			// overlay (Stopping a session does not detach its stdout listener).
+			if (keyGeneration !== cursorKeyGeneration) return;
 			// Paused takes do not record video, so they must not paint keys either:
 			// drop them while paused and let Resume re-show the overlay.
 			if (!keystrokeKeysEnabled || keystrokeOverlayPaused) return;
@@ -1515,6 +1528,9 @@ async function stopCursorRecording() {
 	if (!cursorRecordingSession) {
 		return;
 	}
+	// Invalidate the session's key callback before awaiting teardown, so lines
+	// already buffered on its stdout are dropped.
+	cursorKeyGeneration += 1;
 
 	try {
 		pendingCursorRecordingData = await cursorRecordingSession.stop();

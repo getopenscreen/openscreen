@@ -55,6 +55,10 @@ describe("keystroke overlay is opt-in", () => {
 		expect(pressTimeGuard, "no press-time guard").toBeGreaterThan(-1);
 		expect(broadcast, "no key broadcast").toBeGreaterThan(-1);
 		expect(pressTimeGuard).toBeLessThan(broadcast);
+		// Buffered lines from a previous take must be rejected before broadcasting.
+		const generationGuard = body.indexOf("if (keyGeneration !== cursorKeyGeneration) return;");
+		expect(generationGuard, "no take generation guard").toBeGreaterThan(-1);
+		expect(generationGuard).toBeLessThan(broadcast);
 		expect(body).toContain("captureKeys: keystrokeKeysEnabled");
 	});
 

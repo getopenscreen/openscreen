@@ -369,43 +369,47 @@ describe("resolveRealRevealPath", () => {
 		expect(await resolveRealRevealDirectory(junction, realOptions())).toBeNull();
 	});
 
-	it("rejects an unapproved file behind a symlink whose name contains a literal backslash on POSIX", async () => {
-		if (process.platform === "win32") return;
-		const trickyLink = path.join(recordingsDir, "hidden\\local");
-		await fs.symlink(outsideDir, trickyLink);
-		await fs.writeFile(path.join(outsideDir, "take.mp4"), "x");
-		expect(
-			await resolveRealRevealPath(path.join(trickyLink, "take.mp4"), realOptions()),
-		).toBeNull();
-	});
+	it.skipIf(process.platform === "win32")(
+		"rejects an unapproved file behind a symlink whose name contains a literal backslash on POSIX",
+		async () => {
+			const trickyLink = path.join(recordingsDir, "hidden\\local");
+			await fs.symlink(outsideDir, trickyLink);
+			await fs.writeFile(path.join(outsideDir, "take.mp4"), "x");
+			expect(
+				await resolveRealRevealPath(path.join(trickyLink, "take.mp4"), realOptions()),
+			).toBeNull();
+		},
+	);
 
-	it("does not split a literal backslash inside a POSIX symlink target when checking UNC chains", async () => {
-		if (process.platform === "win32") return;
-		const hop1 = path.join(recordingsDir, "hop1");
-		const hop2 = path.join(outsideDir, "dir\\sub");
-		await fs.symlink(hop2, hop1);
-		const targetFile = path.join(hop1, "take.mp4");
-		const realLstat = fs.lstat.bind(fs);
-		const realReadlink = fs.readlink.bind(fs);
-		const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (p) => {
-			if (path.basename(String(p)) === "dir\\sub") {
-				return { isSymbolicLink: () => true } as Awaited<ReturnType<typeof fs.lstat>>;
+	it.skipIf(process.platform === "win32")(
+		"does not split a literal backslash inside a POSIX symlink target when checking UNC chains",
+		async () => {
+			const hop1 = path.join(recordingsDir, "hop1");
+			const hop2 = path.join(outsideDir, "dir\\sub");
+			await fs.symlink(hop2, hop1);
+			const targetFile = path.join(hop1, "take.mp4");
+			const realLstat = fs.lstat.bind(fs);
+			const realReadlink = fs.readlink.bind(fs);
+			const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (p) => {
+				if (path.basename(String(p)) === "dir\\sub") {
+					return { isSymbolicLink: () => true } as Awaited<ReturnType<typeof fs.lstat>>;
+				}
+				return realLstat(p);
+			});
+			const readlinkSpy = vi.spyOn(fs, "readlink").mockImplementation(async (p) => {
+				if (path.basename(String(p)) === "dir\\sub") {
+					return "\\\\attacker\\share";
+				}
+				return realReadlink(p);
+			});
+			try {
+				expect(await resolveRealRevealPath(targetFile, realOptions())).toBeNull();
+				expect(await hasUncSymlinkAncestor(targetFile)).toBe(true);
+				expect(lstatSpy.mock.calls.some(([p]) => String(p).endsWith("take.mp4"))).toBe(false);
+			} finally {
+				lstatSpy.mockRestore();
+				readlinkSpy.mockRestore();
 			}
-			return realLstat(p);
-		});
-		const readlinkSpy = vi.spyOn(fs, "readlink").mockImplementation(async (p) => {
-			if (path.basename(String(p)) === "dir\\sub") {
-				return "\\\\attacker\\share";
-			}
-			return realReadlink(p);
-		});
-		try {
-			expect(await resolveRealRevealPath(targetFile, realOptions())).toBeNull();
-			expect(await hasUncSymlinkAncestor(targetFile)).toBe(true);
-			expect(lstatSpy.mock.calls.some(([p]) => String(p).endsWith("take.mp4"))).toBe(false);
-		} finally {
-			lstatSpy.mockRestore();
-			readlinkSpy.mockRestore();
-		}
-	});
+		},
+	);
 });

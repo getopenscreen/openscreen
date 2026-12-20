@@ -4979,6 +4979,23 @@ export function registerIpcHandlers(
 				destDir,
 				`.openscreen-copy-${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
 			);
+			const unlinkWithRetry = async (target: string): Promise<boolean> => {
+				const retryable = new Set(["EPERM", "EACCES", "EBUSY"]);
+				for (let attempt = 0; ; attempt++) {
+					try {
+						await fs.unlink(target);
+						return true;
+					} catch (unlinkError) {
+						const code = (unlinkError as NodeJS.ErrnoException)?.code ?? "";
+						if (code === "ENOENT") return true;
+						if (attempt >= 4 || !retryable.has(code)) {
+							console.warn(`Could not remove temporary copy file "${target}":`, unlinkError);
+							return false;
+						}
+						await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt));
+					}
+				}
+			};
 			try {
 				srcHandle = await fs.open(confirmedSource, openFlags);
 				const srcStat = await srcHandle.stat();
@@ -5038,6 +5055,47 @@ export function registerIpcHandlers(
 				await copyFromHandle(srcHandle, dstHandle);
 				await dstHandle.close();
 				dstHandle = null;
+				const writeExclusiveFromSource = async (
+					sourceHandle: Awaited<ReturnType<typeof fs.open>>,
+					mode: number,
+				): Promise<{ success: false; error: string } | null> => {
+					// Free the full staging copy first so filesystems without hard links (e.g. FAT32/exFAT)
+					// do not require space for two full copies simultaneously.
+					if (await unlinkWithRetry(staged)) stagedCreated = false;
+					let exclHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
+					let exclStat: Awaited<ReturnType<typeof fs.stat>> | null = null;
+					try {
+						exclHandle = await fs.open(
+							destination,
+							fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+							mode,
+						);
+						exclStat = await exclHandle.stat();
+						await copyFromHandle(sourceHandle, exclHandle);
+						await exclHandle.close();
+						exclHandle = null;
+						committed = true;
+						return null;
+					} catch (exclError) {
+						await exclHandle?.close().catch(() => undefined);
+						if (exclStat && exclStat.ino !== 0) {
+							// Ownership-aware cleanup: only remove destination if dev/ino still match our newly
+							// created handle (Node exposes no fd-relative unlinkat; never delete a replacement).
+							const current = await fs.lstat(destination).catch(() => null);
+							if (current && current.ino === exclStat.ino && current.dev === exclStat.dev) {
+								await unlinkWithRetry(destination);
+							}
+						} else if (exclStat) {
+							console.warn(
+								`Could not verify ownership to clean up partial raw copy at "${destination}"`,
+							);
+						}
+						if ((exclError as NodeJS.ErrnoException)?.code === "EEXIST") {
+							return { success: false, error: "Destination file changed while saving" };
+						}
+						throw exclError;
+					}
+				};
 				if (replaced && process.platform !== "win32") {
 					await fs
 						.chown(staged, replaced.uid, replaced.gid)
@@ -5070,35 +5128,10 @@ export function registerIpcHandlers(
 					}
 					if (linked) {
 						committed = true;
-						await fs.unlink(staged).catch(() => undefined);
+						if (await unlinkWithRetry(staged)) stagedCreated = false;
 					} else {
-						// Filesystem does not support hard links (e.g. FAT32/exFAT): preserve strict no-replace
-						// semantics with O_CREAT | O_EXCL rather than an overwriting rename, unlinking only the
-						// partial destination we created if the write fails. (Node has no atomic no-replace rename.)
-						let exclHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
-						let exclCreated = false;
-						try {
-							exclHandle = await fs.open(
-								destination,
-								fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
-								createMode,
-							);
-							exclCreated = true;
-							await copyFromHandle(srcHandle, exclHandle);
-							await exclHandle.close();
-							exclHandle = null;
-							committed = true;
-							await fs.unlink(staged).catch(() => undefined);
-						} catch (exclError) {
-							await exclHandle?.close().catch(() => undefined);
-							if (exclCreated) {
-								await fs.unlink(destination).catch(() => undefined);
-							}
-							if ((exclError as NodeJS.ErrnoException)?.code === "EEXIST") {
-								return { success: false, error: "Destination file changed while saving" };
-							}
-							throw exclError;
-						}
+						const fallbackError = await writeExclusiveFromSource(srcHandle, createMode);
+						if (fallbackError) return fallbackError;
 					}
 				} else {
 					const isDestinationChanged = (
@@ -5129,13 +5162,53 @@ export function registerIpcHandlers(
 						} catch (renameError) {
 							const code = (renameError as NodeJS.ErrnoException)?.code ?? "";
 							if (code === "EXDEV" && staged.toLowerCase() !== destination.toLowerCase()) {
-								// MSIX same-directory EXDEV fallback (#1255): re-verify right before copy.
-								if (isDestinationChanged(await fs.lstat(destination).catch(() => null))) {
+								// MSIX same-directory EXDEV fallback (#1255): preserve existing destination via a backup
+								// before overwriting, so a mid-copy failure (e.g. ENOSPC) leaves the previous file intact.
+								const beforeExdev = await fs.lstat(destination).catch(() => null);
+								if (isDestinationChanged(beforeExdev)) {
 									return { success: false, error: "Destination file changed while saving" };
 								}
-								await fs.copyFile(staged, destination);
+								if (!beforeExdev) {
+									const fallbackError = await writeExclusiveFromSource(srcHandle, createMode);
+									if (fallbackError) return fallbackError;
+									break;
+								}
+								if (!beforeExdev.isFile()) {
+									throw renameError;
+								}
+								const backupPath = path.join(
+									destDir,
+									`.openscreen-backup-${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
+								);
+								try {
+									await fs.copyFile(destination, backupPath, fsConstants.COPYFILE_EXCL);
+								} catch (backupError) {
+									await unlinkWithRetry(backupPath);
+									throw backupError;
+								}
+								if (isDestinationChanged(await fs.lstat(destination).catch(() => null))) {
+									await unlinkWithRetry(backupPath);
+									return { success: false, error: "Destination file changed while saving" };
+								}
+								try {
+									await fs.copyFile(staged, destination);
+								} catch (copyError) {
+									// Free staged copy first so restoring the backup has room even after ENOSPC.
+									if (await unlinkWithRetry(staged)) stagedCreated = false;
+									try {
+										await fs.copyFile(backupPath, destination);
+										await unlinkWithRetry(backupPath);
+									} catch (restoreError) {
+										console.error(
+											`Failed to restore destination after copy error; backup kept at "${backupPath}":`,
+											restoreError,
+										);
+									}
+									throw copyError;
+								}
 								committed = true;
-								await fs.unlink(staged).catch(() => undefined);
+								await unlinkWithRetry(backupPath);
+								if (await unlinkWithRetry(staged)) stagedCreated = false;
 								break;
 							}
 							if (attempt >= 5 || !retryableRename.has(code)) throw renameError;
@@ -5147,7 +5220,7 @@ export function registerIpcHandlers(
 				await dstHandle?.close().catch(() => undefined);
 				await srcHandle?.close().catch(() => undefined);
 				if (stagedCreated && !committed) {
-					await fs.unlink(staged).catch(() => undefined);
+					await unlinkWithRetry(staged);
 				}
 			}
 			approveRevealPath(destination);

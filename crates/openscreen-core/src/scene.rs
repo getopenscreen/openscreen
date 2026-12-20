@@ -1347,6 +1347,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .map(|c| c.rotation.unwrap_or(0))
         .collect();
 
+    let aspect = output.width.max(1) as f32 / output.height.max(1) as f32;
     let mut ann_seq = 0usize;
     let mut annotations: Vec<SceneAnnotation> = project_regions_to_source(
         &doc.annotations,
@@ -1358,14 +1359,22 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         },
     )
     .into_iter()
-    .map(|p| build_scene_annotation(&p.region, p.id, p.clip_index, p.start_ms / 1000.0, p.end_ms / 1000.0))
+    .map(|p| {
+        build_scene_annotation(
+            &p.region,
+            p.id,
+            p.clip_index,
+            p.start_ms / 1000.0,
+            p.end_ms / 1000.0,
+            aspect,
+        )
+    })
     .collect();
     annotations.sort_by_key(|a| a.z_index);
 
     let cap_settings = read_caption_settings(doc);
     if cap_settings.enabled {
         let cues = crate::captions::scene_caption_cues(doc, &cap_settings, &visible);
-        let aspect = output.width.max(1) as f32 / output.height.max(1) as f32;
         annotations.extend(caption_cues_to_scene_annotations(&cues, &cap_settings, aspect));
     }
 
@@ -2460,12 +2469,119 @@ fn parse_webcam_crop_pan(val: Option<&Value>) -> Option<SceneCrop> {
     })
 }
 
+fn is_transparent_bg(bg: &str) -> bool {
+    let s = bg.trim().to_ascii_lowercase();
+    if s.is_empty() || s == "transparent" || s == "none" {
+        return true;
+    }
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.len() == 8 {
+            return &hex[6..8] == "00";
+        }
+        if hex.len() == 4 {
+            return &hex[3..4] == "0";
+        }
+    }
+    if let Some(inner) = s.strip_prefix("rgba(").and_then(|rest| rest.strip_suffix(')')) {
+        if let Some(alpha) = inner.split(',').nth(3) {
+            if let Ok(a) = alpha.trim().parse::<f32>() {
+                return a <= 0.001;
+            }
+        }
+    }
+    false
+}
+
+/// Computes the largest uniform font size (as a fraction of `ROUNDNESS_REFERENCE_PX`)
+/// that fits `content` cleanly inside `(box_w_frac, box_h_frac)` at `anchor_aspect`
+/// without warping glyphs or splitting single words across lines.
+pub(crate) fn fit_text_font_size_rel(
+    content: &str,
+    box_w_frac: f32,
+    box_h_frac: f32,
+    anchor_aspect: f32,
+    bold: bool,
+    has_background: bool,
+) -> f32 {
+    let ref_h = ROUNDNESS_REFERENCE_PX;
+    let ref_w = ref_h * anchor_aspect.clamp(0.25, 4.0);
+    let box_w_px = box_w_frac.clamp(0.01, 1.0) * ref_w;
+    let box_h_px = box_h_frac.clamp(0.01, 1.0) * ref_h;
+
+    if content.trim().is_empty() {
+        return (box_h_px * 0.55 / ref_h).clamp(0.01, 0.45);
+    }
+
+    let char_factor = if bold { 0.62_f32 } else { 0.57_f32 };
+    let word_width = |word: &str, font_px: f32| -> f32 {
+        let units: f32 = word
+            .chars()
+            .map(|c| if c as u32 >= 0x2E80 { 1.7_f32 } else { 1.0_f32 })
+            .sum();
+        units * font_px * char_factor
+    };
+
+    let fits = |font_px: f32| -> bool {
+        let avail_w = box_w_px - 2.0 * (0.45 * font_px) - 4.0;
+        if avail_w <= 1.0 {
+            return false;
+        }
+        let pad_v = if has_background { 2.0 * (0.25 * font_px) } else { 0.0 };
+        let avail_h = box_h_px - pad_v - 2.0;
+        if avail_h <= 1.0 {
+            return false;
+        }
+        let space_w = font_px * 0.30;
+        let line_h = font_px * 1.38;
+        let mut total_lines = 0usize;
+
+        for raw_line in content.split('\n') {
+            if raw_line.trim().is_empty() {
+                total_lines += 1;
+                continue;
+            }
+            let mut line_w = 0.0_f32;
+            let mut has_word = false;
+            for word in raw_line.split_whitespace() {
+                let ww = word_width(word, font_px);
+                if ww > avail_w {
+                    return false;
+                }
+                if !has_word {
+                    line_w = ww;
+                    has_word = true;
+                    total_lines += 1;
+                } else if line_w + space_w + ww <= avail_w {
+                    line_w += space_w + ww;
+                } else {
+                    line_w = ww;
+                    total_lines += 1;
+                }
+            }
+        }
+        (total_lines as f32) * line_h <= avail_h
+    };
+
+    let mut lo = 8.0_f32;
+    let mut hi = (box_h_px * 0.92).clamp(8.0, 500.0);
+    for _ in 0..18 {
+        let mid = 0.5 * (lo + hi);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo / ref_h).clamp(0.005, 0.85)
+}
+
 fn build_scene_annotation(
     ann: &AxcutAnnotationRegion,
     id: String,
     clip_index: Option<usize>,
     start_sec: f64,
     end_sec: f64,
+    anchor_aspect: f32,
 ) -> SceneAnnotation {
     let kind = match ann.kind {
         AnnotationType::Text => "text",
@@ -2480,6 +2596,21 @@ fn build_scene_annotation(
         .filter(|s| !s.is_empty())
         .unwrap_or(ann.content.as_str())
         .to_owned();
+    let w = (ann.size.width as f32 / 100.0).clamp(0.01, 1.0);
+    let h = (ann.size.height as f32 / 100.0).clamp(0.01, 1.0);
+    let is_auto_caption = ann.annotation_source.as_deref() == Some("auto-caption");
+    let font_size_rel = if is_auto_caption {
+        (ann.style.font_size as f32 / ROUNDNESS_REFERENCE_PX).clamp(0.005, 0.4)
+    } else {
+        fit_text_font_size_rel(
+            &text_body,
+            w,
+            h,
+            anchor_aspect,
+            matches!(ann.style.font_weight, FontWeightKind::Bold),
+            !is_transparent_bg(&ann.style.background_color),
+        )
+    };
 
     SceneAnnotation {
         id,
@@ -2490,14 +2621,14 @@ fn build_scene_annotation(
         space: ann.space.clone(),
         x: (ann.position.x as f32 / 100.0).clamp(0.0, 1.0),
         y: (ann.position.y as f32 / 100.0).clamp(0.0, 1.0),
-        w: (ann.size.width as f32 / 100.0).clamp(0.01, 1.0),
-        h: (ann.size.height as f32 / 100.0).clamp(0.01, 1.0),
+        w,
+        h,
         z_index: ann.z_index as i32,
         text: (ann.kind == AnnotationType::Text).then(|| SceneAnnotationText {
             content: text_body,
             color: ann.style.color.clone(),
             background_color: ann.style.background_color.clone(),
-            font_size_rel: (ann.style.font_size as f32 / ROUNDNESS_REFERENCE_PX).clamp(0.005, 0.4),
+            font_size_rel,
             font_family: ann.style.font_family.clone(),
             font_weight: match ann.style.font_weight {
                 FontWeightKind::Normal => "normal",
@@ -4586,5 +4717,119 @@ mod tests {
                 "preset '{preset}' expected webcam_reactive_zoom={expected}"
             );
         }
+    }
+
+    #[test]
+    fn fit_text_fills_default_gimbal_box_proportionally() {
+        let rel = fit_text_font_size_rel("Enter text...", 0.30, 0.15, 16.0 / 9.0, false, false);
+        assert!(
+            rel > 0.045 && rel < 0.15,
+            "expected text to fill 0.30x0.15 box proportionally, got font_size_rel={rel}"
+        );
+    }
+
+    #[test]
+    fn fit_text_scales_linearly_with_gimbal_size() {
+        let small = fit_text_font_size_rel("Hello world", 0.25, 0.12, 16.0 / 9.0, true, true);
+        let large = fit_text_font_size_rel("Hello world", 0.50, 0.24, 16.0 / 9.0, true, true);
+        let ratio = large / small;
+        assert!(
+            (ratio - 2.0).abs() < 0.2,
+            "doubling gimbal box should ~double font_size_rel (small={small}, large={large}, ratio={ratio})"
+        );
+    }
+
+    #[test]
+    fn fit_text_wraps_multilines_in_tall_narrow_gimbal_without_chopping_words() {
+        let rel = fit_text_font_size_rel(
+            "Smart text wrapping inside narrow box",
+            0.16,
+            0.40,
+            16.0 / 9.0,
+            false,
+            true,
+        );
+        assert!(rel > 0.02, "expected readable wrapped font size, got {rel}");
+        // Single very long word must be kept smaller than short words in same narrow box.
+        let long_word = fit_text_font_size_rel(
+            "Supercalifragilistic",
+            0.16,
+            0.40,
+            16.0 / 9.0,
+            false,
+            true,
+        );
+        assert!(long_word < rel, "single unbreakable word should fit smaller ({long_word} < {rel})");
+    }
+
+    #[test]
+    fn fit_text_shorter_text_fits_larger_than_longer_text() {
+        let short = fit_text_font_size_rel("Hi", 0.30, 0.15, 16.0 / 9.0, false, false);
+        let long = fit_text_font_size_rel(
+            "This is a much longer annotation sentence that needs to wrap cleanly inside the same box",
+            0.30,
+            0.15,
+            16.0 / 9.0,
+            false,
+            false,
+        );
+        assert!(short > long, "shorter text ({short}) should fit larger than longer text ({long})");
+    }
+
+    #[test]
+    fn build_scene_annotation_preserves_explicit_font_size_for_auto_captions() {
+        use crate::document::{
+            AnnotationStyle, AnnotationType, AxcutAnnotationRegion, FontStyleKind, FontWeightKind,
+            Point2D, Size2D, TextAlignKind, TextDecorationKind,
+        };
+        let mut ann = AxcutAnnotationRegion {
+            id: "cap1".into(),
+            start_ms: 0.0,
+            end_ms: 1000.0,
+            clip_id: None,
+            source_start_sec: None,
+            source_end_sec: None,
+            kind: AnnotationType::Text,
+            space: None,
+            content: "Caption line".into(),
+            position: Point2D { x: 10.0, y: 80.0 },
+            size: Size2D { width: 80.0, height: 15.0 },
+            style: AnnotationStyle {
+                color: "#ffffff".into(),
+                background_color: "rgba(0,0,0,0.7)".into(),
+                last_background_color: None,
+                font_size: 48.0,
+                font_family: "Inter".into(),
+                font_weight: FontWeightKind::Normal,
+                font_style: FontStyleKind::Normal,
+                text_decoration: TextDecorationKind::None,
+                text_align: TextAlignKind::Center,
+                text_animation: None,
+            },
+            z_index: 1,
+            text_content: Some("Caption line".into()),
+            image_content: None,
+            figure_data: None,
+            blur_data: None,
+            annotation_source: Some("auto-caption".into()),
+        };
+        let cap_scene = build_scene_annotation(&ann, "cap1".into(), None, 0.0, 1.0, 16.0 / 9.0);
+        let cap_rel = cap_scene.text.unwrap().font_size_rel;
+        let expected = (48.0_f32 / ROUNDNESS_REFERENCE_PX).clamp(0.005, 0.4);
+        assert!((cap_rel - expected).abs() < 1e-6, "auto-caption expected {expected}, got {cap_rel}");
+
+        ann.annotation_source = None;
+        ann.style.font_size = 24.0;
+        ann.size = Size2D { width: 30.0, height: 15.0 };
+        ann.text_content = Some("Hi".into());
+        ann.content = "Hi".into();
+        let fitted = build_scene_annotation(&ann, "ann1".into(), None, 0.0, 1.0, 16.0 / 9.0)
+            .text
+            .unwrap()
+            .font_size_rel;
+        assert!(
+            fitted > 0.07 && fitted < 0.15,
+            "user annotation should smart-fit its gimbal box, got {fitted}"
+        );
     }
 }

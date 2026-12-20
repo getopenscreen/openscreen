@@ -4945,7 +4945,7 @@ export function registerIpcHandlers(
 
 			const destination = path.resolve(result.filePath);
 			const destDir = path.dirname(destination);
-			if (isUncPath(destination) || (await hasUncSymlinkAncestor(destDir))) {
+			if (isUncPath(destination) || (await hasUncSymlinkAncestor(destination))) {
 				return { success: false, error: "A network location cannot be used" };
 			}
 			const realDestDir = await fs.realpath(destDir).catch(() => null);
@@ -4980,7 +4980,7 @@ export function registerIpcHandlers(
 				const realDestination = await fs
 					.realpath(destination)
 					.catch(() => path.join(realDestDir, path.basename(destination)));
-				const replaced = await fs.stat(destination).then(
+				const replaced = await fs.lstat(destination).then(
 					(stats) => (stats.isFile() ? stats : undefined),
 					() => undefined,
 				);
@@ -4995,10 +4995,13 @@ export function registerIpcHandlers(
 				}
 				// Short random staging name in the destination folder avoids ENAMETOOLONG on names
 				// near 255 bytes; O_EXCL refuses any pre-planted file or link.
+				// For a new destination, derive permissions from the source so a private (0600) recording
+				// stays private under umask 022, without carrying execute bits or read-only staging flags.
+				const createMode = replaced ? 0o600 : (srcStat.mode & 0o666) | 0o200;
 				dstHandle = await fs.open(
 					staged,
 					fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
-					replaced ? 0o600 : 0o666,
+					createMode,
 				);
 				const buffer = Buffer.allocUnsafe(64 * 1024);
 				for (;;) {

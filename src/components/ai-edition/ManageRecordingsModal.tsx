@@ -27,13 +27,18 @@ interface ManageRecordingsModalProps {
 
 const VIDEO_EXTENSIONS = [".mp4", ".webm", ".mov"];
 
+/** The screen video itself, when the take still has one (as opposed to only a sidecar). */
+function findScreenVideo(recording: AiEditionRecording): string | undefined {
+	const lowerStem = recording.stem.toLowerCase();
+	return recording.files.find((file) => {
+		const lower = file.toLowerCase();
+		return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(`${lowerStem}${ext}`));
+	});
+}
+
 /** The screen video, which is what "Show in folder" points at. */
 function screenVideo(recording: AiEditionRecording): string {
-	return (
-		recording.files.find((file) =>
-			VIDEO_EXTENSIONS.some((ext) => file.endsWith(`${recording.stem}${ext}`)),
-		) ?? recording.files[0]
-	);
+	return findScreenVideo(recording) ?? recording.files[0];
 }
 
 /** The camera track recorded beside the screen video, when the take has one. */
@@ -166,21 +171,25 @@ export function ManageRecordingsModal({
 		: undefined;
 
 	/** The right-click menu of one take: its files, and whether it is chosen for deletion. */
-	const rowMenuEntries = (recording: AiEditionRecording) => [
-		...sourceFileEntries({
-			filePath: screenVideo(recording),
-			webcamPath: webcamTrack(recording),
-			onReveal: revealWithFeedback,
-			t,
-		}),
-		{ type: "separator" as const, id: "separator-selection" },
-		!recording.inOpenProject && {
-			id: "toggle-selection",
-			label: selected.has(recording.id) ? t("contextMenu.deselect") : t("contextMenu.select"),
-			icon: menuIcon(selected.has(recording.id) ? Square : Check),
-			onSelect: () => toggle(recording.id),
-		},
-	];
+	const rowMenuEntries = (recording: AiEditionRecording) => {
+		const video = findScreenVideo(recording);
+		return [
+			...sourceFileEntries({
+				filePath: video ?? recording.files[0],
+				webcamPath: webcamTrack(recording),
+				allowRawCopy: Boolean(video),
+				onReveal: revealWithFeedback,
+				t,
+			}),
+			{ type: "separator" as const, id: "separator-selection" },
+			!recording.inOpenProject && {
+				id: "toggle-selection",
+				label: selected.has(recording.id) ? t("contextMenu.deselect") : t("contextMenu.select"),
+				icon: menuIcon(selected.has(recording.id) ? Square : Check),
+				onSelect: () => toggle(recording.id),
+			},
+		];
+	};
 
 	const runDelete = async () => {
 		const seq = confirmSeq.current;

@@ -242,4 +242,37 @@ describe("resolveRealRevealPath", () => {
 	it("reports no UNC symlink ancestor for a normal local directory", async () => {
 		expect(await hasUncSymlinkAncestor(recordingsDir)).toBe(false);
 	});
+
+	it("rejects overlong paths before scanning filesystem prefixes", async () => {
+		const overlong = path.join(recordingsDir, ...Array(2200).fill("a"), "take.mp4");
+		expect(overlong.length).toBeGreaterThan(4096);
+		expect(validateRevealPath(overlong, realOptions())).toBeNull();
+		expect(validateRevealDirectory(overlong, realOptions())).toBeNull();
+		const lstatSpy = vi.spyOn(fs, "lstat");
+		try {
+			expect(await resolveRealRevealPath(overlong, realOptions())).toBeNull();
+			expect(await hasUncSymlinkAncestor(overlong)).toBe(true);
+			expect(lstatSpy).not.toHaveBeenCalled();
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
+
+	it("stops prefix inspection incrementally at the first missing segment", async () => {
+		const deepMissing = path.join(recordingsDir, ...Array(400).fill("a"), "take.mp4");
+		expect(deepMissing.length).toBeLessThanOrEqual(4096);
+		const lstatSpy = vi.spyOn(fs, "lstat");
+		try {
+			expect(await resolveRealRevealPath(deepMissing, realOptions())).toBe(
+				path.resolve(deepMissing),
+			);
+			expect(lstatSpy.mock.calls.length).toBeLessThan(30);
+
+			lstatSpy.mockClear();
+			expect(await hasUncSymlinkAncestor(deepMissing)).toBe(false);
+			expect(lstatSpy.mock.calls.length).toBeLessThan(30);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
 });

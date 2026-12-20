@@ -176,4 +176,24 @@ describe("ManageRecordingsModal right-click menu", () => {
 
 		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 	});
+
+	it("omits raw copy when only a sidecar file remains, while keeping reveal and copy path", async () => {
+		const sidecarOnly = recording("recording-4", ["/recordings/recording-4.mp4.cursor.json"]);
+		const copyToClipboard = vi.fn().mockResolvedValue(undefined);
+		const saveRawCopy = vi.fn().mockResolvedValue({ success: false, canceled: true });
+		setBridge({ copyToClipboard, saveRawCopy });
+		const { onReveal } = renderModal([sidecarOnly]);
+
+		const row = await rowOf(0);
+		fireEvent.contextMenu(row);
+		expect(screen.queryByRole("menuitem", { name: /Save a copy of the original/ })).toBeNull();
+
+		fireEvent.click(screen.getByRole("menuitem", { name: "Reveal in Finder" }));
+		expect(onReveal).toHaveBeenCalledWith("/recordings/recording-4.mp4.cursor.json");
+
+		fireEvent.contextMenu(row);
+		fireEvent.click(screen.getByRole("menuitem", { name: "Copy file path" }));
+		expect(copyToClipboard).toHaveBeenCalledWith("/recordings/recording-4.mp4.cursor.json");
+		expect(saveRawCopy).not.toHaveBeenCalled();
+	});
 });

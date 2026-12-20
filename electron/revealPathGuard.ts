@@ -41,6 +41,9 @@ const RAW_COPY_EXTENSIONS = new Set([
 	".gif",
 ]);
 
+/** Cap input length before scanning path segments (Linux PATH_MAX is 4096). */
+const MAX_REVEAL_PATH_LENGTH = 4096;
+
 /** `\\server\share` and `//server/share`, also `\\?\` device paths: a network or device path. */
 export function isUncPath(filePath: string): boolean {
 	return filePath.startsWith("\\\\") || filePath.startsWith("//");
@@ -60,9 +63,13 @@ function isWithin(candidate: string, dir: string, platform: NodeJS.Platform): bo
 function resolveAbsolute(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const trimmed = value.trim();
-	if (trimmed === "" || trimmed.includes("\0")) return null;
+	if (trimmed === "" || trimmed.length > MAX_REVEAL_PATH_LENGTH || trimmed.includes("\0")) {
+		return null;
+	}
 	if (isUncPath(trimmed) || !path.isAbsolute(trimmed)) return null;
-	return path.resolve(trimmed);
+	const resolved = path.resolve(trimmed);
+	if (resolved.length > MAX_REVEAL_PATH_LENGTH) return null;
+	return resolved;
 }
 
 /**
@@ -116,17 +123,18 @@ async function realPathOrNull(target: string): Promise<string | null> {
 	}
 }
 
-/** Every path prefix below the filesystem root, shallowest first (including `target`). */
-function pathPrefixes(resolved: string): string[] {
+/** Yields each path prefix below the filesystem root, shallowest first (including `resolved`). */
+function* iterPathPrefixes(resolved: string): Generator<string> {
 	const root = path.parse(resolved).root;
-	const rest = resolved.slice(root.length).split(path.sep).filter(Boolean);
-	const prefixes: string[] = [];
-	let current = root;
-	for (const segment of rest) {
-		current = path.join(current, segment);
-		prefixes.push(current);
+	let index = root.length;
+	while (index < resolved.length) {
+		while (index < resolved.length && resolved[index] === path.sep) index++;
+		if (index >= resolved.length) break;
+		let end = resolved.indexOf(path.sep, index);
+		if (end === -1) end = resolved.length;
+		yield resolved.slice(0, end);
+		index = end + 1;
 	}
-	return prefixes;
 }
 
 function errnoCode(error: unknown): string {
@@ -139,9 +147,10 @@ function errnoCode(error: unknown): string {
  * traverses it and triggers SMB authentication on Windows.
  */
 export async function hasUncSymlinkAncestor(target: string): Promise<boolean> {
+	if (target.length > MAX_REVEAL_PATH_LENGTH) return true;
 	const resolved = path.resolve(target);
-	if (isUncPath(resolved)) return true;
-	for (const prefix of pathPrefixes(resolved)) {
+	if (resolved.length > MAX_REVEAL_PATH_LENGTH || isUncPath(resolved)) return true;
+	for (const prefix of iterPathPrefixes(resolved)) {
 		let stats: Awaited<ReturnType<typeof fs.lstat>>;
 		try {
 			stats = await fs.lstat(prefix);
@@ -177,7 +186,8 @@ async function confirmReal(
 ): Promise<string | null> {
 	const platform = options.platform ?? process.platform;
 	const folded = fold(lexical, platform);
-	for (const prefix of pathPrefixes(lexical)) {
+	const resolvedAllowedDirs = options.allowedDirs.map((dir) => path.resolve(dir));
+	for (const prefix of iterPathPrefixes(lexical)) {
 		let prefixStats: Awaited<ReturnType<typeof fs.lstat>>;
 		try {
 			prefixStats = await fs.lstat(prefix);
@@ -191,8 +201,7 @@ async function confirmReal(
 			if (!linkTarget || isUncPath(linkTarget)) return null;
 			const foldedPrefix = fold(prefix, platform);
 			if (foldedPrefix === folded) return null;
-			for (const dir of options.allowedDirs) {
-				const resolvedDir = path.resolve(dir);
+			for (const resolvedDir of resolvedAllowedDirs) {
 				if (
 					isWithin(prefix, resolvedDir, platform) &&
 					foldedPrefix !== fold(resolvedDir, platform)
@@ -214,8 +223,8 @@ async function confirmReal(
 	for (const approved of options.approvedPaths) {
 		if (fold(approvedFolders(approved), platform) === folded) return lexical;
 	}
-	for (const dir of options.allowedDirs) {
-		const realDir = await realPathOrNull(path.resolve(dir));
+	for (const resolvedDir of resolvedAllowedDirs) {
+		const realDir = await realPathOrNull(resolvedDir);
 		if (realDir && isWithin(real, realDir, platform)) return lexical;
 	}
 	return null;

@@ -127,8 +127,8 @@ function errnoCode(error: unknown): string {
 	return (error as NodeJS.ErrnoException)?.code ?? "";
 }
 
-function splitSegments(part: string): string[] {
-	return part.split(/[\\/]+/).filter(Boolean);
+function splitSegments(part: string, platform: NodeJS.Platform): string[] {
+	return (platform === "win32" ? part.split(/[\\/]+/) : part.split(/\/+/)).filter(Boolean);
 }
 
 function isDriveRelative(target: string): boolean {
@@ -143,6 +143,7 @@ function isDriveRelative(target: string): boolean {
  */
 async function walkSafeRealPath(
 	resolved: string,
+	platform: NodeJS.Platform,
 	stopAtLeafSymlink = false,
 ): Promise<SafeWalkResult> {
 	if (resolved.length > MAX_REVEAL_PATH_LENGTH || isUncPath(resolved)) {
@@ -151,7 +152,7 @@ async function walkSafeRealPath(
 	const root = path.parse(resolved).root;
 	let current = root;
 	// Reversed stack so pop() is O(1) and prepending symlink target segments is O(k).
-	const stack = splitSegments(resolved.slice(root.length)).reverse();
+	const stack = splitSegments(resolved.slice(root.length), platform).reverse();
 	let hops = 0;
 	let leafIsSymlink = false;
 
@@ -189,7 +190,7 @@ async function walkSafeRealPath(
 				linkTarget.trim() === "" ||
 				linkTarget.length > MAX_REVEAL_PATH_LENGTH ||
 				isUncPath(linkTarget) ||
-				isDriveRelative(linkTarget)
+				(platform === "win32" && isDriveRelative(linkTarget))
 			) {
 				return { status: "unsafe" };
 			}
@@ -199,7 +200,7 @@ async function walkSafeRealPath(
 				current = targetRoot;
 				targetRest = linkTarget.slice(targetRoot.length);
 			}
-			const targetSegments = splitSegments(targetRest);
+			const targetSegments = splitSegments(targetRest, platform);
 			if (stack.length + targetSegments.length > MAX_REVEAL_PATH_LENGTH) {
 				return { status: "unsafe" };
 			}
@@ -221,10 +222,13 @@ async function walkSafeRealPath(
  * a symlink or chain pointing to a network share (`\\server\share` or `//server/share`) is
  * rejected before any lookup traverses it and triggers SMB authentication on Windows.
  */
-export async function hasUncSymlinkAncestor(target: string): Promise<boolean> {
+export async function hasUncSymlinkAncestor(
+	target: string,
+	platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
 	if (target.length > MAX_REVEAL_PATH_LENGTH) return true;
 	const resolved = path.resolve(target);
-	const walked = await walkSafeRealPath(resolved, false);
+	const walked = await walkSafeRealPath(resolved, platform, false);
 	return walked.status === "unsafe";
 }
 
@@ -256,7 +260,7 @@ async function confirmReal(
 		}
 	}
 	const stopAtLeaf = !(allowApprovedLeafSymlink && isExplicitlyApproved);
-	const walked = await walkSafeRealPath(lexical, stopAtLeaf);
+	const walked = await walkSafeRealPath(lexical, platform, stopAtLeaf);
 	if (walked.status === "unsafe") return null;
 	if (walked.status === "missing") return lexical;
 	if (walked.leafIsSymlink) {
@@ -269,7 +273,7 @@ async function confirmReal(
 	}
 	if (isExplicitlyApproved) return lexical;
 	for (const dir of options.allowedDirs) {
-		const walkedDir = await walkSafeRealPath(path.resolve(dir), false);
+		const walkedDir = await walkSafeRealPath(path.resolve(dir), platform, false);
 		if (walkedDir.status === "ok" && isWithin(walked.realPath, walkedDir.realPath, platform)) {
 			return lexical;
 		}

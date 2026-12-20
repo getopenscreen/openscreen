@@ -74,7 +74,7 @@ import { DocumentService } from "../ai-edition/document-service";
 import { LlmConfigStore } from "../ai-edition/llm-config-store";
 import { StylePresetService } from "../ai-edition/style-preset-service";
 import { AppSettingsStore } from "../app-settings";
-import { renameWithRetry, writeFileReplacing } from "../atomic-rename";
+import { writeFileReplacing } from "../atomic-rename";
 import { bringToFront } from "../bringToFront";
 import { CameraPreviewController } from "../cameraPreview";
 import { createRunnerHost } from "../cli/runnerHost";
@@ -5018,16 +5018,24 @@ export function registerIpcHandlers(
 					createMode,
 				);
 				stagedCreated = true;
-				const buffer = Buffer.allocUnsafe(64 * 1024);
-				for (;;) {
-					const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, null);
-					if (bytesRead === 0) break;
-					let written = 0;
-					while (written < bytesRead) {
-						const result = await dstHandle.write(buffer, written, bytesRead - written);
-						written += result.bytesWritten;
+				const copyFromHandle = async (
+					from: Awaited<ReturnType<typeof fs.open>>,
+					to: Awaited<ReturnType<typeof fs.open>>,
+				): Promise<void> => {
+					const buffer = Buffer.allocUnsafe(64 * 1024);
+					let offset = 0;
+					for (;;) {
+						const { bytesRead } = await from.read(buffer, 0, buffer.length, offset);
+						if (bytesRead === 0) break;
+						offset += bytesRead;
+						let written = 0;
+						while (written < bytesRead) {
+							const result = await to.write(buffer, written, bytesRead - written);
+							written += result.bytesWritten;
+						}
 					}
-				}
+				};
+				await copyFromHandle(srcHandle, dstHandle);
 				await dstHandle.close();
 				dstHandle = null;
 				if (replaced && process.platform !== "win32") {
@@ -5064,25 +5072,76 @@ export function registerIpcHandlers(
 						committed = true;
 						await fs.unlink(staged).catch(() => undefined);
 					} else {
-						if (await fs.lstat(destination).catch(() => null)) {
-							return { success: false, error: "Destination file changed while saving" };
+						// Filesystem does not support hard links (e.g. FAT32/exFAT): preserve strict no-replace
+						// semantics with O_CREAT | O_EXCL rather than an overwriting rename, unlinking only the
+						// partial destination we created if the write fails. (Node has no atomic no-replace rename.)
+						let exclHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
+						let exclCreated = false;
+						try {
+							exclHandle = await fs.open(
+								destination,
+								fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+								createMode,
+							);
+							exclCreated = true;
+							await copyFromHandle(srcHandle, exclHandle);
+							await exclHandle.close();
+							exclHandle = null;
+							committed = true;
+							await fs.unlink(staged).catch(() => undefined);
+						} catch (exclError) {
+							await exclHandle?.close().catch(() => undefined);
+							if (exclCreated) {
+								await fs.unlink(destination).catch(() => undefined);
+							}
+							if ((exclError as NodeJS.ErrnoException)?.code === "EEXIST") {
+								return { success: false, error: "Destination file changed while saving" };
+							}
+							throw exclError;
 						}
-						await renameWithRetry(staged, destination);
-						committed = true;
 					}
 				} else {
-					const currentDest = await fs.lstat(destination).catch(() => null);
-					if (
-						currentDest &&
-						((initialDest.ino !== 0 &&
-							(currentDest.ino !== initialDest.ino || currentDest.dev !== initialDest.dev)) ||
-							currentDest.mtimeMs !== initialDest.mtimeMs ||
-							currentDest.size !== initialDest.size)
-					) {
-						return { success: false, error: "Destination file changed while saving" };
+					const isDestinationChanged = (
+						current: Awaited<ReturnType<typeof fs.lstat>> | null,
+					): boolean =>
+						Boolean(
+							current &&
+								(current.isFile() !== initialDest.isFile() ||
+									current.isSymbolicLink() !== initialDest.isSymbolicLink() ||
+									(initialDest.ino !== 0 &&
+										(current.ino !== initialDest.ino || current.dev !== initialDest.dev)) ||
+									current.mtimeMs !== initialDest.mtimeMs ||
+									current.size !== initialDest.size),
+						);
+					// Re-check destination identity before each rename retry (matching atomic-rename.ts
+					// backoff for transient Windows locks). Node exposes no replace-only-if-unchanged rename,
+					// so this narrows the retry window without making the final check-to-rename atomic.
+					const retryableRename = new Set(["EPERM", "EACCES", "EBUSY"]);
+					for (let attempt = 0; ; attempt++) {
+						const currentDest = await fs.lstat(destination).catch(() => null);
+						if (isDestinationChanged(currentDest)) {
+							return { success: false, error: "Destination file changed while saving" };
+						}
+						try {
+							await fs.rename(staged, destination);
+							committed = true;
+							break;
+						} catch (renameError) {
+							const code = (renameError as NodeJS.ErrnoException)?.code ?? "";
+							if (code === "EXDEV" && staged.toLowerCase() !== destination.toLowerCase()) {
+								// MSIX same-directory EXDEV fallback (#1255): re-verify right before copy.
+								if (isDestinationChanged(await fs.lstat(destination).catch(() => null))) {
+									return { success: false, error: "Destination file changed while saving" };
+								}
+								await fs.copyFile(staged, destination);
+								committed = true;
+								await fs.unlink(staged).catch(() => undefined);
+								break;
+							}
+							if (attempt >= 5 || !retryableRename.has(code)) throw renameError;
+							await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt));
+						}
 					}
-					await renameWithRetry(staged, destination);
-					committed = true;
 				}
 			} finally {
 				await dstHandle?.close().catch(() => undefined);

@@ -286,6 +286,13 @@ fn hex_to_rgba(hex: &str) -> gtk4::gdk::RGBA {
     gtk4::gdk::RGBA::new(r as f32, g as f32, b as f32, 1.0)
 }
 
+fn set_color_btn_tooltip(btn: &gtk4::ColorDialogButton, tip: &str) {
+    btn.set_tooltip_text(Some(tip));
+    if let Some(child) = btn.first_child() {
+        child.set_tooltip_text(Some(tip));
+    }
+}
+
 fn rgba_to_hex(rgba: gtk4::gdk::RGBA) -> String {
     let r = (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8;
     let g = (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -4675,6 +4682,7 @@ fn build_effects_page(
     seed_dialog.set_with_alpha(false);
     let grad_seed_btn = gtk4::ColorDialogButton::new(Some(seed_dialog));
     grad_seed_btn.set_rgba(&hex_to_rgba(&init_seed));
+    set_color_btn_tooltip(&grad_seed_btn, "Pick gradient seed color");
     let grad_seed_entry = gtk4::Entry::new();
     grad_seed_entry.set_text(&init_seed);
     grad_seed_entry.set_width_chars(8);
@@ -4745,6 +4753,7 @@ fn build_effects_page(
     c1_dlg.set_with_alpha(false);
     let grad_c1_btn = gtk4::ColorDialogButton::new(Some(c1_dlg));
     grad_c1_btn.set_rgba(&hex_to_rgba(&init_s1));
+    set_color_btn_tooltip(&grad_c1_btn, "Pick start gradient color");
     let grad_c1_entry = gtk4::Entry::new();
     grad_c1_entry.set_text(&init_s1);
     grad_c1_entry.set_width_chars(7);
@@ -4752,6 +4761,7 @@ fn build_effects_page(
     c2_dlg.set_with_alpha(false);
     let grad_c2_btn = gtk4::ColorDialogButton::new(Some(c2_dlg));
     grad_c2_btn.set_rgba(&hex_to_rgba(&init_s2));
+    set_color_btn_tooltip(&grad_c2_btn, "Pick end gradient color");
     let grad_c2_entry = gtk4::Entry::new();
     grad_c2_entry.set_text(&init_s2);
     grad_c2_entry.set_width_chars(7);
@@ -4843,6 +4853,7 @@ fn build_effects_page(
     col_dlg.set_with_alpha(false);
     let color_dialog_btn = gtk4::ColorDialogButton::new(Some(col_dlg));
     color_dialog_btn.set_rgba(&hex_to_rgba(&init_col));
+    set_color_btn_tooltip(&color_dialog_btn, "Pick custom background color");
     for (idx, &hex) in SOLID_COLOR_PRESETS.iter().enumerate() {
         let btn = gtk4::Button::new();
         btn.add_css_class("openscreen-swatch");

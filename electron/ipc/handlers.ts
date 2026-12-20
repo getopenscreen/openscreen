@@ -1469,9 +1469,11 @@ async function startCursorRecording(recordingId?: number) {
 		// The helper installs WH_KEYBOARD_LL only when it receives --keys. Ask for
 		// it only when the overlay is enabled AND content protection really applies;
 		// otherwise the hook would observe keys whose badges land in the video.
-		onKeyEvent: keystrokeKeysEnabled
-			? (event) => broadcastKeystroke(event.vk, event.modifiers)
-			: undefined,
+		// The callback re-checks the live mirror: turning the option off mid-take
+		// must stop keys reaching the overlay without discarding cursor telemetry.
+		onKeyEvent: (event) => {
+			if (keystrokeKeysEnabled) broadcastKeystroke(event.vk, event.modifiers);
+		},
 		captureKeys: keystrokeKeysEnabled,
 	});
 
@@ -2567,6 +2569,13 @@ export function registerIpcHandlers(
 			// cursor session created on the next take installs the hook only if asked
 			// AND the overlay's content protection will actually take effect.
 			keystrokeKeysEnabled = next.keystrokeOverlayEnabled && !keystrokeOverlayBlocker();
+			// Turning the option off during a take must take effect now, not only on
+			// the next take: drop the visible overlay and the keyboard-only session.
+			// An active cursor session stops forwarding keys through the mirror above.
+			if (previous.keystrokeOverlayEnabled && !next.keystrokeOverlayEnabled) {
+				hideKeystrokeOverlay();
+				void stopKeystrokeKeyCapture();
+			}
 			// Apple's picker bakes the exclusions into the filter it hands back, so a pick made
 			// before "Hide desktop icons" changed would still record the desktop the old way.
 			// Dropping it makes the HUD ask for a new pick instead of ignoring the toggle.

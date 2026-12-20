@@ -636,16 +636,25 @@ export function RecStage({
 								}
 								side="top"
 							>
+								{/* aria-disabled rather than disabled: a disabled button cannot take
+								    keyboard focus, so its tooltip (and the reason it is unavailable)
+								    would be pointer-only. The reason is also linked as description. */}
 								<button
 									type="button"
 									data-testid="rec-keystroke-overlay-button"
 									className={`${styles.recToggleBtn}${prefs.keystrokeOverlayEnabled ? ` ${styles.on}` : ""}`}
 									aria-labelledby={rowLabelId("keystrokeOverlay")}
-									aria-pressed={prefs.keystrokeOverlayEnabled}
-									disabled={!keystrokeOverlayAvailable.available}
-									onClick={() =>
-										updatePrefs({ keystrokeOverlayEnabled: !prefs.keystrokeOverlayEnabled })
+									aria-describedby={
+										keystrokeOverlayAvailable.available
+											? undefined
+											: rowLabelId("keystrokeOverlayUnavailable")
 									}
+									aria-pressed={prefs.keystrokeOverlayEnabled}
+									aria-disabled={!keystrokeOverlayAvailable.available}
+									onClick={() => {
+										if (!keystrokeOverlayAvailable.available) return;
+										updatePrefs({ keystrokeOverlayEnabled: !prefs.keystrokeOverlayEnabled });
+									}}
 								>
 									{keystrokeOverlayAvailable.available
 										? prefs.keystrokeOverlayEnabled
@@ -654,6 +663,11 @@ export function RecStage({
 										: t("rec.keystrokeOverlayUnavailable")}
 								</button>
 							</Tooltip>
+							{keystrokeOverlayAvailable.available ? null : (
+								<span id={rowLabelId("keystrokeOverlayUnavailable")} className="sr-only">
+									{t("rec.keystrokeOverlayUnavailableTip")}
+								</span>
+							)}
 						</div>
 					) : null}
 

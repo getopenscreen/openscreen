@@ -45,10 +45,25 @@ describe("keystroke overlay is opt-in", () => {
 		expect(gate).toContain("stopKeystrokeKeyCapture");
 	});
 
-	it("gates the cursor session's key callback on the option", () => {
+	it("gates the cursor session's key callback on the live option", () => {
 		const body = fnBody(handlers, "startCursorRecording");
-		expect(body).toContain("onKeyEvent: keystrokeKeysEnabled");
+		expect(body).toContain(
+			"if (keystrokeKeysEnabled) broadcastKeystroke(event.vk, event.modifiers)",
+		);
 		expect(body).toContain("captureKeys: keystrokeKeysEnabled");
+	});
+
+	it("tears down an active overlay and key-only capture when the option turns off mid-take", () => {
+		const onChange = handlers.slice(
+			handlers.indexOf("const recordingPrefs = registerRecordingPrefsHandlers("),
+		);
+		const segment = onChange.slice(
+			0,
+			onChange.indexOf("keystrokeKeysEnabled = recordingPrefs.get()"),
+		);
+		expect(segment).toContain("previous.keystrokeOverlayEnabled && !next.keystrokeOverlayEnabled");
+		expect(segment).toContain("hideKeystrokeOverlay()");
+		expect(segment).toContain("stopKeystrokeKeyCapture()");
 	});
 
 	it("seeds and updates the module-level gate from the durable prefs and protection", () => {

@@ -70,18 +70,25 @@ describe("keystroke key capture lifecycle", () => {
 
 	it("does not republish a session whose generation Stop invalidated", () => {
 		// Scope to the continuation after start(): a guard only inside onKeyEvent
-		// must not satisfy this test.
+		// must not satisfy this test. The guard must run BEFORE the publish, or a
+		// stale session would still be published before returning.
 		const continuation = afterStart(start);
-		expect(continuation).toContain("if (generation !== keystrokeKeyGeneration) return;");
-		expect(continuation).toContain("keystrokeKeySession = session");
+		const guard = continuation.indexOf("if (generation !== keystrokeKeyGeneration) return;");
+		const publish = continuation.indexOf("keystrokeKeySession = session");
+		expect(guard, "no completion generation guard").toBeGreaterThan(-1);
+		expect(publish, "no session publish").toBeGreaterThan(-1);
+		expect(guard).toBeLessThan(publish);
 	});
 
 	it("drops key events from a torn-down session", () => {
 		// Scope to the callback only: a guard only in the post-start continuation
-		// must not satisfy this test.
+		// must not satisfy this test. The guard must precede the broadcast.
 		const callback = keyEventCallback(start);
-		expect(callback).toContain("if (generation !== keystrokeKeyGeneration) return;");
-		expect(callback).toContain("broadcastKeystroke(event.vk, event.modifiers)");
+		const guard = callback.indexOf("if (generation !== keystrokeKeyGeneration) return;");
+		const broadcast = callback.indexOf("broadcastKeystroke(event.vk, event.modifiers)");
+		expect(guard, "no key generation guard").toBeGreaterThan(-1);
+		expect(broadcast, "no key broadcast").toBeGreaterThan(-1);
+		expect(guard).toBeLessThan(broadcast);
 	});
 
 	it("owns teardown once: a stale start does not stop the session Stop already stopped", () => {

@@ -8,6 +8,9 @@ describe("keystrokeLabels", () => {
 		expect(baseKeyLabel(0x70)).toBe("F1");
 		expect(baseKeyLabel(0x87)).toBe("F24");
 		expect(baseKeyLabel(0x64)).toBe("Num4");
+		expect(baseKeyLabel(0x6b)).toBe("Num+");
+		expect(baseKeyLabel(0x6d)).toBe("Num-");
+		expect(baseKeyLabel(0x6f)).toBe("Num/");
 	});
 
 	it("names the named and OEM keys the overlay is likely to see", () => {

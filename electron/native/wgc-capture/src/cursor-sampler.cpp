@@ -31,9 +31,8 @@ static std::mutex         g_stdoutMtx;
 // ─────────────────────────────────────────────────────────────────────────────
 // Global keyboard-hook state: keydowns the on-screen keystroke overlay shows.
 // The hook only queues — an LL hook must not block, so the sampling loop drains
-// the queue and writes the JSONL lines. ponytail: the repeat filter is one
-// atomic, so alternating two held keys re-queues a repeat of the first one;
-// a per-key down set is the upgrade if that ever matters.
+// the queue and writes the JSONL lines. Per-key down state suppresses autorepeat
+// without letting another key's press/release re-arm a key that is still held.
 // ─────────────────────────────────────────────────────────────────────────────
 static HHOOK              g_keyHook     = nullptr;
 static std::mutex         g_keyMtx;
@@ -42,7 +41,7 @@ struct KeyPress {
     DWORD modifiers; // Modifier mask captured at event time (see modifierMask).
 };
 static std::vector<KeyPress> g_keyQueue;
-static std::atomic<DWORD> g_lastKeyDown{0};
+static std::atomic<bool>  g_keyDown[256];
 
 // The generic modifier virtual keys are what the renderer's label layer knows.
 // Left/right variants (VK_LSHIFT..VK_RMENU) are normalised here, at the hook,
@@ -84,10 +83,11 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
         if (info && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
             const DWORD vk = normalizeModifierVk(info->vkCode);
             // The LL hook keeps firing while a key is held; the overlay wants one
-            // badge per press, so only a change of key passes the filter. The
-            // normalised code is used so L/R variants of a modifier do not count
-            // as alternating distinct keys.
-            if (g_lastKeyDown.exchange(vk, std::memory_order_relaxed) != vk) {
+            // badge per press, so only that key's up-to-down transition passes.
+            // Tracking each key separately keeps Shift tapped while A is held from
+            // re-arming A's autorepeat. The normalised code is used so L/R variants
+            // of a modifier share one state.
+            if (vk < 256 && !g_keyDown[vk].exchange(true, std::memory_order_relaxed)) {
                 // Capture the modifier state here, at event time, not when the
                 // sampling loop drains the queue (#1633).
                 const DWORD mods = modifierMask();
@@ -95,7 +95,8 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 g_keyQueue.push_back({vk, mods});
             }
         } else if (info && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP)) {
-            g_lastKeyDown.store(0, std::memory_order_relaxed);
+            const DWORD vk = normalizeModifierVk(info->vkCode);
+            if (vk < 256) g_keyDown[vk].store(false, std::memory_order_relaxed);
         }
     }
     return CallNextHookEx(g_keyHook, nCode, wParam, lParam);

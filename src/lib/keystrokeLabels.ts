@@ -40,6 +40,13 @@ const NAMED_KEYS: Record<number, string> = {
 	0x28: "↓",
 	0x2d: "Ins",
 	0x2e: "Del",
+	// Numpad operators, so the overlay names every key the sampler emits.
+	0x6a: "Num*",
+	0x6b: "Num+",
+	0x6c: "Num,",
+	0x6d: "Num-",
+	0x6e: "Num.",
+	0x6f: "Num/",
 };
 
 const OEM_KEYS: Record<number, string> = {

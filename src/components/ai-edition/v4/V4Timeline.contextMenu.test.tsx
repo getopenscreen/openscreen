@@ -89,7 +89,10 @@ const ASSET = {
 	cameraTrack: { sourcePath: "/rec/a1-webcam.webm", startMs: 0, offsetMs: 0, visible: true },
 };
 
-function renderTimeline(assets: Array<Record<string, unknown>> = [ASSET]) {
+function renderTimeline(
+	assets: Array<Record<string, unknown>> = [ASSET],
+	zoomRegions: Array<Record<string, unknown>> = [],
+) {
 	const tl = {
 		clips: [CLIP],
 		transcripts: [],
@@ -101,7 +104,7 @@ function renderTimeline(assets: Array<Record<string, unknown>> = [ASSET]) {
 		shaderEffects: [],
 		layoutSegments: [],
 		hasDoc: true,
-		zoomRegions: [],
+		zoomRegions,
 		trimRanges: [],
 		hasEditRegions: true,
 		selection: null,
@@ -214,5 +217,23 @@ describe("V4Timeline right-click", () => {
 		fireEvent.contextMenu(pillEl);
 		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.delete" }));
 		expect(tl.removeRegion).toHaveBeenCalledWith("annotation", "ann1");
+	});
+
+	it("deletes the pointed region inside a merged zoom pill rather than always the first", () => {
+		const { tl } = renderTimeline(
+			[ASSET],
+			[
+				{ id: "z1", startMs: 0, endMs: 10_000, depth: 2 },
+				{ id: "z2", startMs: 10_000, endMs: 20_000, depth: 2 },
+			],
+		);
+		const zoomPill = document.querySelector<HTMLElement>('[data-region-id="z1"]');
+		if (!zoomPill) throw new Error("timeline did not render the merged zoom pill");
+
+		// clientX 225 / 900px * 60s = 15s, which sits inside z2 (10..20s).
+		fireEvent.contextMenu(zoomPill, { clientX: 225, clientY: 10 });
+		expect(tl.selectRegion).toHaveBeenCalledWith("zoom", "z2", { additive: false });
+		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.delete" }));
+		expect(tl.removeRegion).toHaveBeenCalledWith("zoom", "z2");
 	});
 });

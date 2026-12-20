@@ -82,6 +82,7 @@ function renderPreview(overrides?: {
 	hasAsset?: boolean;
 	playing?: boolean;
 	onTogglePlay?: () => void;
+	playShortcut?: string;
 }) {
 	return render(
 		<Preview
@@ -96,6 +97,7 @@ function renderPreview(overrides?: {
 			onVideoElement={vi.fn()}
 			playing={overrides?.playing ?? false}
 			onTogglePlay={overrides?.onTogglePlay}
+			playShortcut={overrides?.playShortcut}
 		/>,
 	);
 }
@@ -183,5 +185,18 @@ describe("Preview context menu", () => {
 		renderPreview({ hasProject: false, onTogglePlay: vi.fn() });
 		fireEvent.contextMenu(screen.getByTestId("preview"), { clientX: 100, clientY: 100 });
 		expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+	});
+
+	it("targets the last clip at the exact end of the timeline and shows playShortcut", () => {
+		seedStore(10);
+		renderPreview({ playing: false, onTogglePlay: vi.fn(), playShortcut: "Space" });
+		fireEvent.contextMenu(screen.getByTestId("preview"), { clientX: 120, clientY: 80 });
+
+		const playItem = screen.getByRole("menuitem", { name: "contextMenu.play" });
+		expect(playItem).toHaveAttribute("aria-keyshortcuts", "Space");
+		expect(playItem.querySelector("kbd")).toHaveTextContent("Space");
+
+		fireEvent.click(screen.getByRole("menuitem", { name: "contextMenu.showInFolder" }));
+		expect(revealInFolder).toHaveBeenCalledWith("/rec/take2.mp4");
 	});
 });

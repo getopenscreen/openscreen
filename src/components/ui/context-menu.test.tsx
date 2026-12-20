@@ -166,6 +166,34 @@ describe("ContextMenu", () => {
 		fireEvent.wheel(document.body);
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
+
+	it("wraps ArrowUp from the menu container straight to the last item", () => {
+		render(
+			<ContextMenu x={0} y={0} entries={[item("a"), item("b"), item("c")]} onClose={vi.fn()} />,
+		);
+		const menu = screen.getByRole("menu");
+		const items = screen.getAllByRole("menuitem");
+		expect(menu).toHaveAttribute("aria-orientation", "vertical");
+		fireEvent.keyDown(menu, { key: "ArrowUp" });
+		expect(items[2]).toHaveFocus();
+	});
+
+	it("shows an optional shortcut hint without changing the accessible item name", () => {
+		render(
+			<ContextMenu
+				x={0}
+				y={0}
+				entries={[{ id: "a", label: "Label a", shortcut: "Space", onSelect: vi.fn() }]}
+				onClose={vi.fn()}
+			/>,
+		);
+		const row = screen.getByRole("menuitem", { name: "Label a" });
+		expect(row).toHaveAttribute("aria-keyshortcuts", "Space");
+		const badge = row.querySelector("kbd");
+		expect(badge).toHaveTextContent("Space");
+		expect(badge).toHaveAttribute("dir", "ltr");
+		expect(badge).toHaveAttribute("aria-hidden", "true");
+	});
 });
 
 describe("useContextMenu", () => {

@@ -442,10 +442,18 @@ export function OpenProjectModal({
 								</div>
 							);
 						}
+						const menuOpen = rowMenu.state?.data.id === p.id;
 						return (
 							<div
 								key={p.id}
-								style={{ display: "flex", alignItems: "center", gap: 4 }}
+								style={{
+									display: "flex",
+									alignItems: "center",
+									gap: 4,
+									borderRadius: "var(--r-md)",
+									background: menuOpen ? "var(--surface-1)" : "transparent",
+									boxShadow: menuOpen ? "inset 0 0 0 1px var(--accent-border)" : "none",
+								}}
 								onContextMenu={(event) => rowMenu.openAt(event, p)}
 							>
 								<button

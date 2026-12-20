@@ -289,6 +289,7 @@ export function ManageRecordingsModal({
 						const label = new Date(recording.recordedAt).toLocaleString(locale);
 						const locked = recording.inOpenProject;
 						const checked = !locked && selected.has(recording.id);
+						const menuOpen = rowMenu.state?.data.id === recording.id;
 						return (
 							<li
 								key={recording.id}
@@ -299,7 +300,12 @@ export function ManageRecordingsModal({
 									gap: 12,
 									padding: "8px 12px",
 									borderRadius: "var(--r-md)",
-									background: checked ? "var(--accent-soft)" : "transparent",
+									background: checked
+										? "var(--accent-soft)"
+										: menuOpen
+											? "var(--surface-1)"
+											: "transparent",
+									boxShadow: menuOpen ? "inset 0 0 0 1px var(--accent-border)" : "none",
 								}}
 							>
 								<label

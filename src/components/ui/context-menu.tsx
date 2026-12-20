@@ -19,6 +19,8 @@ export interface ContextMenuActionItem {
 	/** Rendered as text, never as markup: it can carry a file name. */
 	label: string;
 	icon?: ReactNode;
+	/** Optional display shortcut (e.g. "Space", "Del"), also announced via aria-keyshortcuts. */
+	shortcut?: string;
 	danger?: boolean;
 	onSelect: () => void | Promise<void>;
 }
@@ -77,6 +79,7 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 	const hasActions = items.some((entry) => !isSeparator(entry));
 
 	// Kept inside the window: measured after layout, before paint.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: re-clamp when item count changes menu height
 	useLayoutEffect(() => {
 		const menu = menuRef.current;
 		if (!menu) return;
@@ -87,7 +90,7 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 			left: Math.max(VIEWPORT_MARGIN_PX, Math.min(x, maxLeft)),
 			top: Math.max(VIEWPORT_MARGIN_PX, Math.min(y, maxTop)),
 		});
-	}, [x, y]);
+	}, [x, y, items.length]);
 
 	// Focus moves into the menu and goes back to whatever had it when the menu goes.
 	useEffect(() => {
@@ -161,8 +164,14 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 			ref={menuRef}
 			className={styles.menu}
 			role="menu"
+			aria-orientation="vertical"
 			tabIndex={-1}
 			style={{ left: position.left, top: position.top }}
+			onPointerDown={(event) => {
+				if (!(event.target instanceof HTMLElement && event.target.closest('[role="menuitem"]'))) {
+					event.preventDefault();
+				}
+			}}
 			onKeyDown={handleKeyDown}
 			onContextMenu={(event) => event.preventDefault()}
 		>
@@ -174,6 +183,7 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 						key={entry.id}
 						type="button"
 						role="menuitem"
+						aria-keyshortcuts={entry.shortcut}
 						className={`${styles.row}${entry.danger ? ` ${styles.danger}` : ""}`}
 						onClick={() => {
 							restoreFocusRef.current = false;
@@ -183,6 +193,11 @@ export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
 					>
 						{entry.icon}
 						<span>{entry.label}</span>
+						{entry.shortcut ? (
+							<kbd aria-hidden="true" dir="ltr" className={styles.shortcut}>
+								{entry.shortcut}
+							</kbd>
+						) : null}
 					</button>
 				),
 			)}

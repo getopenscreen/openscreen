@@ -76,6 +76,8 @@ interface PreviewProps {
 	playing: boolean;
 	/** Starts or pauses playback, for the right-click menu. */
 	onTogglePlay?: () => void;
+	/** Live formatted shortcut shown beside Play/Pause in the right-click menu. */
+	playShortcut?: string;
 }
 
 export function Preview({
@@ -110,6 +112,7 @@ export function Preview({
 	cancelPendingPlaybackRef,
 	playing,
 	onTogglePlay,
+	playShortcut,
 }: PreviewProps) {
 	const te = useScopedT("editor");
 	// Subscribed HERE rather than passed down from NewEditorShell: the playhead is
@@ -227,7 +230,14 @@ export function Preview({
 			clips.find(
 				(c) =>
 					state.currentTimeSec >= c.timelineStartSec && state.currentTimeSec < c.timelineEndSec,
-			) ?? clips[0];
+			) ??
+			[...clips]
+				.reverse()
+				.find(
+					(c) =>
+						state.currentTimeSec >= c.timelineStartSec && state.currentTimeSec <= c.timelineEndSec,
+				) ??
+			clips[0];
 		fileMenu.openAt(event, {
 			assetId: clip?.assetId ?? primaryAssetId ?? state.document?.assets[0]?.id ?? null,
 		});
@@ -240,6 +250,7 @@ export function Preview({
 				id: "toggle-play",
 				label: playing ? te("contextMenu.pause") : te("contextMenu.play"),
 				icon: menuIcon(playing ? Pause : Play),
+				shortcut: playShortcut,
 				onSelect: onTogglePlay,
 			},
 			{ type: "separator", id: "separator-source" },

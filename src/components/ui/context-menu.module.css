@@ -43,6 +43,19 @@
 	text-overflow: ellipsis;
 	min-width: 0;
 }
+.shortcut {
+	margin-inline-start: auto;
+	padding-inline-start: 16px;
+	flex-shrink: 0;
+	white-space: nowrap;
+	color: var(--muted);
+	font: 500 11px var(--font-mono);
+	font-variant-numeric: tabular-nums;
+}
+.danger .shortcut {
+	color: inherit;
+	opacity: 0.8;
+}
 .row:hover,
 .row:focus-visible {
 	background: var(--surface-2);

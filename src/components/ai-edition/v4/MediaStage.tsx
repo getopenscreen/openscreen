@@ -204,7 +204,10 @@ export function MediaStage({
 											asset.id === selectedId ? ` ${styles.selected}` : ""
 										}`}
 										title={asset.originalPath}
-										onContextMenu={(e) => cardMenu.openAt(e, asset)}
+										onContextMenu={(e) => {
+											setSelectedId(asset.id);
+											cardMenu.openAt(e, asset);
+										}}
 										onDragStart={(e) => {
 											e.dataTransfer.setData(ASSET_MIME, asset.id);
 											e.dataTransfer.effectAllowed = "copy";

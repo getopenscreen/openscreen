@@ -640,7 +640,7 @@ interface LanePill {
 type TimelineMenuTarget =
 	| { kind: "clip"; clip: AxcutClip }
 	| { kind: "audio"; track: AxcutAudioTrack }
-	| { kind: "pill"; pill: LanePill };
+	| { kind: "pill"; pill: LanePill; regionId: string };
 
 function LayoutChangeMenu({ tl, onClose }: { tl: TimelineApi; onClose: () => void }) {
 	const t = useScopedT("timeline");
@@ -702,9 +702,20 @@ export function V4Timeline({
 	const t = useScopedT("timeline");
 	const ts = useScopedT("settings");
 	const te = useScopedT("editor");
+	// The live bindings, not the defaults: these keys are remappable, and a menu
+	// that taught the wrong one would be worse than teaching none.
+	const { shortcuts, isMac } = useShortcuts();
 	const menu = useContextMenu<TimelineMenuTarget>();
+	const handleAudioMenu = useCallback(
+		(e: ReactMouseEvent, picked: AxcutAudioTrack) => {
+			tl.selectAudioTrack(picked.id);
+			menu.openAt(e, { kind: "audio", track: picked });
+		},
+		[tl, menu.openAt],
+	);
 	/** The right-click menu of whatever was clicked: what can be done to it, and to its file. */
 	const timelineMenuEntries = (target: TimelineMenuTarget): ContextMenuEntryInput[] => {
+		const deleteShortcut = formatBinding(shortcuts.deleteSelected, isMac);
 		if (target.kind === "clip") {
 			const { clip } = target;
 			const asset = tl.assets.find((a) => a.id === clip.assetId);
@@ -732,6 +743,7 @@ export function V4Timeline({
 					id: "delete-clip",
 					label: t("toolbar.deleteClip"),
 					icon: menuIcon(Trash2),
+					shortcut: deleteShortcut,
 					danger: true,
 					onSelect: () => tl.removeClip(clip.id),
 				},
@@ -760,12 +772,13 @@ export function V4Timeline({
 					id: "delete-audio",
 					label: te("contextMenu.delete"),
 					icon: menuIcon(Trash2),
+					shortcut: deleteShortcut,
 					danger: true,
 					onSelect: () => tl.removeAudioTrack(track.id),
 				},
 			];
 		}
-		const { pill } = target;
+		const { pill, regionId } = target;
 		return [
 			{
 				id: "jump-to-start",
@@ -778,15 +791,13 @@ export function V4Timeline({
 				id: "delete-region",
 				label: te("contextMenu.delete"),
 				icon: menuIcon(Trash2),
+				shortcut: deleteShortcut,
 				danger: true,
 				// The same removal as the inspector's Delete: one shared mutator per kind.
-				onSelect: () => tl.removeRegion(pill.kind, pill.id),
+				onSelect: () => tl.removeRegion(pill.kind, regionId),
 			},
 		];
 	};
-	// The live bindings, not the defaults: these keys are remappable, and a menu
-	// that taught the wrong one would be worse than teaching none.
-	const { shortcuts, isMac } = useShortcuts();
 	// Wheel zoom/pan listens on the whole pane (toolbar down through the nav bar),
 	// not just the lanes — a user scrolling over the ruler or the hint labels
 	// expects the same zoom/pan the lanes give, not silence.
@@ -1966,8 +1977,13 @@ export function V4Timeline({
 				onContextMenu={
 					seg.interactive
 						? (e) => {
-								selectPill(p, false);
-								menu.openAt(e, { kind: "pill", pill: p });
+								const rect = canvasRef.current?.getBoundingClientRect();
+								const atSec =
+									rect && rect.width > 0
+										? ((e.clientX - rect.left) / rect.width) * total
+										: undefined;
+								const regionId = selectPill(p, false, atSec);
+								menu.openAt(e, { kind: "pill", pill: p, regionId });
 							}
 						: undefined
 				}
@@ -2666,10 +2682,7 @@ export function V4Timeline({
 													selected={tl.selectedAudioTrackId === track.id}
 													onStartDrag={startAudioDrag}
 													onSelect={tl.selectAudioTrack}
-													onMenu={(e, picked) => {
-														tl.selectAudioTrack(picked.id);
-														menu.openAt(e, { kind: "audio", track: picked });
-													}}
+													onMenu={handleAudioMenu}
 													label={track.label || asset?.label || ts("audioTrack.defaultLabel")}
 													slipHint={ts("audioTrack.slipHint", {
 														modifier: isMac ? "Option" : "Alt",

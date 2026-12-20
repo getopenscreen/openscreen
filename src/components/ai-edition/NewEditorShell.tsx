@@ -1812,6 +1812,7 @@ export function NewEditorShell() {
 							>
 								<Preview
 									hasProject={hasProject}
+									onTogglePlay={togglePlay}
 									onRecord={() => setMode("rec")}
 									hasAsset={hasAsset}
 									videoSources={videoSources}

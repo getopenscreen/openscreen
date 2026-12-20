@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Działa bez zgodnej karty graficznej — renderowanie na procesorze, więc odtwarzanie jest wolniejsze.",
 		"exportWarning": "Brak zgodnej karty graficznej: ten eksport działa na procesorze i potrwa znacznie dłużej niż zwykle."
+	},
+	"contextMenu": {
+		"showInExplorer": "Pokaż w Eksploratorze plików",
+		"revealInFinder": "Pokaż w Finderze",
+		"showInFolder": "Pokaż w folderze",
+		"showWebcamInFolder": "Pokaż plik kamery w folderze",
+		"showProjectInFolder": "Pokaż plik projektu w folderze",
+		"copyFilePath": "Kopiuj ścieżkę pliku",
+		"copyProjectPath": "Kopiuj ścieżkę pliku projektu",
+		"pathCopied": "Skopiowano ścieżkę",
+		"copyFailed": "Nie udało się skopiować ścieżki",
+		"revealFailed": "Nie udało się pokazać pliku",
+		"saveRawCopy": "Zapisz kopię oryginału…",
+		"rawCopySaved": "Zapisano kopię",
+		"rawCopyFailed": "Nie udało się zapisać kopii",
+		"duplicateClip": "Duplikuj klip",
+		"jumpToStart": "Przejdź na początek",
+		"mute": "Wycisz",
+		"unmute": "Włącz dźwięk",
+		"delete": "Usuń",
+		"play": "Odtwarzaj",
+		"pause": "Wstrzymaj",
+		"openProject": "Otwórz projekt",
+		"select": "Zaznacz",
+		"deselect": "Odznacz"
 	}
 }

@@ -8,11 +8,13 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
 import type { CropRegion } from "@/components/video-editor/types";
 import { useScopedT } from "@/contexts/I18nContext";
 import { type ClipRotation, clipRotation, turnCropRegion } from "@/lib/ai-edition/clipRotation";
 import type { AxcutClip } from "@/lib/ai-edition/schema";
 import { formatSeconds } from "@/lib/ai-edition/timeline/format";
+import { menuIcon, projectFileEntries } from "@/lib/contextMenuActions";
 import type {
 	AiEditionProjectRecordingsResult,
 	AiEditionRecordingsDisposal,
@@ -199,6 +201,30 @@ export function OpenProjectModal({
 		if (!open) arm(null);
 	}, [open]);
 	const recycleBin = getPlatform() === "win32";
+	const rowMenu = useContextMenu<ProjectItem>();
+	/** A project row's right-click menu: open it, find its file, or start deleting it. */
+	const rowMenuEntries = (p: ProjectItem) => [
+		p.id !== activeProjectId && {
+			id: "open-project",
+			label: t("contextMenu.openProject"),
+			icon: menuIcon(FolderOpen),
+			onSelect: () => {
+				onSelect(p.id);
+				onClose();
+			},
+		},
+		{ type: "separator" as const, id: "separator-file" },
+		...projectFileEntries(p.id, t),
+		{ type: "separator" as const, id: "separator-delete" },
+		{
+			id: "delete-project",
+			label: tc("actions.delete"),
+			icon: menuIcon(Trash2),
+			danger: true,
+			// The same armed confirmation as the row's trash button: nothing is deleted yet.
+			onSelect: () => arm(p.id),
+		},
+	];
 	const confirmDelete = async (id: string) => {
 		const disposal: AiEditionRecordingsDisposal = trashFailed
 			? "permanent"
@@ -417,7 +443,11 @@ export function OpenProjectModal({
 							);
 						}
 						return (
-							<div key={p.id} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+							<div
+								key={p.id}
+								style={{ display: "flex", alignItems: "center", gap: 4 }}
+								onContextMenu={(event) => rowMenu.openAt(event, p)}
+							>
 								<button
 									type="button"
 									aria-current={isHighlighted ? "true" : undefined}
@@ -551,6 +581,14 @@ export function OpenProjectModal({
 					{t("openProjectDialog.browseFiles")}
 				</button>
 			</div>
+			{rowMenu.state ? (
+				<ContextMenu
+					x={rowMenu.state.x}
+					y={rowMenu.state.y}
+					entries={rowMenuEntries(rowMenu.state.data)}
+					onClose={rowMenu.close}
+				/>
+			) : null}
 		</ModalShell>
 	);
 }

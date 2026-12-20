@@ -1,0 +1,187 @@
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	type MouseEvent as ReactMouseEvent,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { moveMenuFocus } from "@/lib/menuKeyboard";
+import styles from "./context-menu.module.css";
+
+export interface ContextMenuActionItem {
+	type?: "item";
+	id: string;
+	/** Rendered as text, never as markup: it can carry a file name. */
+	label: string;
+	icon?: ReactNode;
+	danger?: boolean;
+	onSelect: () => void | Promise<void>;
+}
+
+export interface ContextMenuSeparator {
+	type: "separator";
+	id: string;
+}
+
+export type ContextMenuEntry = ContextMenuActionItem | ContextMenuSeparator;
+
+/** What a caller may put in the list: `condition && { … }` leaves a hole, which is dropped. */
+export type ContextMenuEntryInput = ContextMenuEntry | false | null | undefined;
+
+const VIEWPORT_MARGIN_PX = 8;
+
+function isSeparator(entry: ContextMenuEntry): entry is ContextMenuSeparator {
+	return entry.type === "separator";
+}
+
+/**
+ * Drops the holes, then every separator that would sit first, last or next to another, so a
+ * caller can omit the items that do not apply without tracking the separators around them.
+ */
+export function normalizeContextMenuEntries(
+	entries: readonly ContextMenuEntryInput[],
+): ContextMenuEntry[] {
+	const result: ContextMenuEntry[] = [];
+	for (const entry of entries) {
+		if (!entry) continue;
+		if (isSeparator(entry) && (result.length === 0 || isSeparator(result[result.length - 1]))) {
+			continue;
+		}
+		result.push(entry);
+	}
+	while (result.length > 0 && isSeparator(result[result.length - 1])) result.pop();
+	return result;
+}
+
+interface ContextMenuProps {
+	x: number;
+	y: number;
+	entries: readonly ContextMenuEntryInput[];
+	onClose: () => void;
+}
+
+/**
+ * A menu at the pointer. It shows nothing when no item applies: an option that does nothing in
+ * the current context is hidden, not greyed out.
+ */
+export function ContextMenu({ x, y, entries, onClose }: ContextMenuProps) {
+	const items = useMemo(() => normalizeContextMenuEntries(entries), [entries]);
+	const menuRef = useRef<HTMLDivElement | null>(null);
+	const [position, setPosition] = useState({ left: x, top: y });
+	const hasActions = items.some((entry) => !isSeparator(entry));
+
+	// Kept inside the window: measured after layout, before paint.
+	useLayoutEffect(() => {
+		const menu = menuRef.current;
+		if (!menu) return;
+		const rect = menu.getBoundingClientRect();
+		const maxLeft = window.innerWidth - rect.width - VIEWPORT_MARGIN_PX;
+		const maxTop = window.innerHeight - rect.height - VIEWPORT_MARGIN_PX;
+		setPosition({
+			left: Math.max(VIEWPORT_MARGIN_PX, Math.min(x, maxLeft)),
+			top: Math.max(VIEWPORT_MARGIN_PX, Math.min(y, maxTop)),
+		});
+	}, [x, y]);
+
+	// Focus moves into the menu and goes back to whatever had it when the menu goes.
+	useEffect(() => {
+		if (!hasActions) return;
+		const opener = document.activeElement;
+		menuRef.current?.focus();
+		return () => {
+			if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+		};
+	}, [hasActions]);
+
+	useEffect(() => {
+		if (!hasActions) return;
+		const closeOutside = (event: Event) => {
+			if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+			onClose();
+		};
+		document.addEventListener("pointerdown", closeOutside, true);
+		document.addEventListener("contextmenu", closeOutside, true);
+		window.addEventListener("wheel", onClose, { passive: true });
+		window.addEventListener("blur", onClose);
+		window.addEventListener("resize", onClose);
+		return () => {
+			document.removeEventListener("pointerdown", closeOutside, true);
+			document.removeEventListener("contextmenu", closeOutside, true);
+			window.removeEventListener("wheel", onClose);
+			window.removeEventListener("blur", onClose);
+			window.removeEventListener("resize", onClose);
+		};
+	}, [hasActions, onClose]);
+
+	if (!hasActions) return null;
+
+	const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+		// The menu is modal while it is open: a dialog under it must not also hear an arrow key
+		// or Enter (the project list opens its highlighted row on Enter).
+		event.stopPropagation();
+		if (event.key === "Escape" || event.key === "Tab") {
+			event.preventDefault();
+			onClose();
+			return;
+		}
+		if (event.key === "Home" || event.key === "End") {
+			event.preventDefault();
+			const rows = event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]');
+			(event.key === "Home" ? rows[0] : rows[rows.length - 1])?.focus();
+			return;
+		}
+		moveMenuFocus(event);
+	};
+
+	return createPortal(
+		<div
+			ref={menuRef}
+			className={styles.menu}
+			role="menu"
+			tabIndex={-1}
+			style={{ left: position.left, top: position.top }}
+			onKeyDown={handleKeyDown}
+			onContextMenu={(event) => event.preventDefault()}
+		>
+			{items.map((entry) =>
+				isSeparator(entry) ? (
+					<div key={entry.id} className={styles.separator} role="separator" />
+				) : (
+					<button
+						key={entry.id}
+						type="button"
+						role="menuitem"
+						className={`${styles.row}${entry.danger ? ` ${styles.danger}` : ""}`}
+						onClick={() => {
+							onClose();
+							void entry.onSelect();
+						}}
+					>
+						{entry.icon}
+						<span>{entry.label}</span>
+					</button>
+				),
+			)}
+		</div>,
+		document.body,
+	);
+}
+
+/** The position and subject of the open menu, and the handler that opens it. */
+export function useContextMenu<T>() {
+	const [state, setState] = useState<{ x: number; y: number; data: T } | null>(null);
+	const openAt = useCallback((event: ReactMouseEvent, data: T) => {
+		// Stopped here so the surface under this one (the timeline under a clip, the preview
+		// under an overlay) does not open its own menu on top.
+		event.preventDefault();
+		event.stopPropagation();
+		setState({ x: event.clientX, y: event.clientY, data });
+	}, []);
+	const close = useCallback(() => setState(null), []);
+	return { state, openAt, close };
+}

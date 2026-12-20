@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Aucun GPU compatible — rendu sur CPU, la lecture est donc plus lente.",
 		"exportWarning": "Aucun GPU compatible : cet export tourne sur CPU et sera beaucoup plus long que d'habitude."
+	},
+	"contextMenu": {
+		"showInExplorer": "Afficher dans l'Explorateur de fichiers",
+		"revealInFinder": "Afficher dans le Finder",
+		"showInFolder": "Afficher dans le dossier",
+		"showWebcamInFolder": "Afficher le fichier de la webcam dans le dossier",
+		"showProjectInFolder": "Afficher le fichier du projet dans le dossier",
+		"copyFilePath": "Copier le chemin du fichier",
+		"copyProjectPath": "Copier le chemin du fichier du projet",
+		"pathCopied": "Chemin copié",
+		"copyFailed": "Impossible de copier le chemin",
+		"revealFailed": "Impossible d'afficher le fichier",
+		"saveRawCopy": "Enregistrer une copie de l'original…",
+		"rawCopySaved": "Copie enregistrée",
+		"rawCopyFailed": "Impossible d'enregistrer la copie",
+		"duplicateClip": "Dupliquer le clip",
+		"jumpToStart": "Aller au début",
+		"mute": "Couper le son",
+		"unmute": "Réactiver le son",
+		"delete": "Supprimer",
+		"play": "Lecture",
+		"pause": "Pause",
+		"openProject": "Ouvrir le projet",
+		"select": "Sélectionner",
+		"deselect": "Désélectionner"
 	}
 }

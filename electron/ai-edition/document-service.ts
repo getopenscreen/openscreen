@@ -323,6 +323,31 @@ export class DocumentService {
 		return this.fileFor(projectId);
 	}
 
+	/**
+	 * The project's file on disk, for showing it to the user, or null when there is none (an id
+	 * that is not a project id, or a project already deleted). Reads nothing from the file.
+	 */
+	async getProjectFilePath(projectId: string): Promise<string | null> {
+		let candidates: string[];
+		try {
+			candidates = [this.fileFor(projectId), this.legacyFileFor(projectId)];
+		} catch {
+			return null;
+		}
+		const realRoot = await fs.realpath(this.projectsRoot).catch(() => null);
+		if (!realRoot) return null;
+		for (const filePath of candidates) {
+			try {
+				// lstat: a link in the projects folder is not a project file, and is never followed.
+				if (!(await fs.lstat(filePath)).isFile()) continue;
+				if (path.dirname(await fs.realpath(filePath)) === realRoot) return filePath;
+			} catch {
+				// Not here: try the legacy name.
+			}
+		}
+		return null;
+	}
+
 	private legacyFileFor(projectId: string): string {
 		const safe = safeProjectId(projectId);
 		return path.join(this.projectsRoot, `${safe}${LEGACY_PROJECT_FILE_EXTENSION}`);

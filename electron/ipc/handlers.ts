@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
@@ -73,7 +74,7 @@ import { DocumentService } from "../ai-edition/document-service";
 import { LlmConfigStore } from "../ai-edition/llm-config-store";
 import { StylePresetService } from "../ai-edition/style-preset-service";
 import { AppSettingsStore } from "../app-settings";
-import { writeFileReplacing } from "../atomic-rename";
+import { renameWithRetry, writeFileReplacing } from "../atomic-rename";
 import { bringToFront } from "../bringToFront";
 import { CameraPreviewController } from "../cameraPreview";
 import { createRunnerHost } from "../cli/runnerHost";
@@ -191,6 +192,12 @@ import {
 	shouldEnumerateRecordingSources,
 	shouldPersistSelectedSource,
 } from "../recording-source-settings";
+import {
+	isAllowedRawCopyExtension,
+	isUncPath,
+	resolveRealRevealDirectory,
+	resolveRealRevealPath,
+} from "../revealPathGuard";
 import { getSttManager } from "../stt";
 import { countToolCall } from "../usage-ping";
 import { usesWaylandBackend } from "../wayland";
@@ -4616,6 +4623,9 @@ export function registerIpcHandlers(
 					return { success: false, canceled: true, message: "Export canceled" };
 				}
 
+				// The user chose this file, and "Show in Folder" on the finished export will ask
+				// to reveal it.
+				approveFilePath(result.filePath);
 				return { success: true, path: path.normalize(result.filePath) };
 			} catch (error) {
 				console.error("Failed to show save dialog:", error);
@@ -4838,26 +4848,113 @@ export function registerIpcHandlers(
 		}
 	});
 
-	ipcMain.handle("reveal-in-folder", async (_, filePath: string) => {
+	// What "show in folder" and "save a raw copy" may touch: the app's own folders (recordings and
+	// projects), plus every file the user picked or a project declared. The renderer chooses the
+	// path, so it is checked here, not trusted.
+	const revealOptions = () => ({
+		allowedDirs: [...getAllowedReadDirs(), path.join(app.getPath("userData"), "projects")],
+		approvedPaths,
+	});
+
+	ipcMain.handle("reveal-in-folder", async (_, filePath: unknown) => {
+		const resolved = await resolveRealRevealPath(filePath, revealOptions());
+		if (!resolved) {
+			console.warn("Refused to reveal a path outside the app's folders");
+			return { success: false, error: "File path is not allowed" };
+		}
 		try {
-			// showItemInFolder returns nothing, it throws on error
-			shell.showItemInFolder(filePath);
-			return { success: true };
-		} catch (error) {
-			console.error(`Error revealing item in folder: ${filePath}`, error);
-			// Fall back to opening the directory if revealing fails (file moved/deleted
-			// after export, or a path showItemInFolder rejects).
-			try {
-				const openPathResult = await shell.openPath(path.dirname(filePath));
-				if (openPathResult) {
-					// openPath returned an error message
-					return { success: false, error: openPathResult };
-				}
-				return { success: true, message: "Could not reveal item, but opened directory." };
-			} catch (openError) {
-				console.error(`Error opening directory: ${path.dirname(filePath)}`, openError);
-				return { success: false, error: String(error) };
+			if (await fs.lstat(resolved).catch(() => null)) {
+				shell.showItemInFolder(resolved);
+				return { success: true };
 			}
+			// The file moved or was deleted since it was listed or exported: open its folder
+			// instead, when that folder is one the app may show (and is a folder, not a link).
+			const directory = await resolveRealRevealDirectory(path.dirname(resolved), revealOptions());
+			if (!directory || !(await fs.lstat(directory).catch(() => null))?.isDirectory()) {
+				return { success: false, error: "File not found" };
+			}
+			const openPathResult = await shell.openPath(directory);
+			if (openPathResult) {
+				// openPath returned an error message
+				return { success: false, error: openPathResult };
+			}
+			return { success: true, message: "Could not reveal item, but opened directory." };
+		} catch (error) {
+			console.error(`Error revealing item in folder: ${resolved}`, error);
+			return { success: false, error: String(error) };
+		}
+	});
+
+	ipcMain.handle("get-project-file-path", async (_, projectId: unknown) => {
+		const filePath =
+			typeof projectId === "string" ? await aiEditionDocuments.getProjectFilePath(projectId) : null;
+		return filePath ? { success: true, path: filePath } : { success: false };
+	});
+
+	ipcMain.handle("reveal-project-in-folder", async (_, projectId: unknown) => {
+		const filePath =
+			typeof projectId === "string" ? await aiEditionDocuments.getProjectFilePath(projectId) : null;
+		if (!filePath) return { success: false, error: "Project file not found" };
+		shell.showItemInFolder(filePath);
+		return { success: true, path: filePath };
+	});
+
+	ipcMain.handle("open-recordings-folder", async () => {
+		try {
+			await fs.mkdir(RECORDINGS_DIR, { recursive: true });
+			const openPathResult = await shell.openPath(RECORDINGS_DIR);
+			if (openPathResult) return { success: false, error: openPathResult };
+			return { success: true, path: RECORDINGS_DIR };
+		} catch (error) {
+			return { success: false, error: String(error) };
+		}
+	});
+
+	ipcMain.handle("save-raw-copy", async (event, filePath: unknown) => {
+		const source = await resolveRealRevealPath(filePath, revealOptions());
+		if (!source || !isAllowedRawCopyExtension(source)) {
+			return { success: false, error: "File path is not allowed" };
+		}
+		try {
+			// lstat: a link is refused (resolveRealRevealPath did too), only a plain file is copied.
+			if (!(await fs.lstat(source).catch(() => null))?.isFile()) {
+				return { success: false, error: "File not found" };
+			}
+			const extension = path.extname(source).slice(1).toLowerCase();
+			const result = await showSaveDialogOver(BrowserWindow.fromWebContents(event.sender), {
+				title: mainT("dialogs", "fileDialogs.saveRawCopy"),
+				defaultPath: path.join(app.getPath("downloads"), path.basename(source)),
+				filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+				properties: ["createDirectory", "showOverwriteConfirmation"],
+			});
+			if (result.canceled || !result.filePath) return { success: false, canceled: true };
+
+			const destination = path.resolve(result.filePath);
+			if (isUncPath(destination)) {
+				return { success: false, error: "A network location cannot be used" };
+			}
+			// Not onto the recording itself, however the destination is spelled (case, links).
+			const realSource = await fs.realpath(source);
+			const realDestination = await fs.realpath(destination).catch(() => destination);
+			if (realDestination.toLowerCase() === realSource.toLowerCase()) {
+				return { success: false, error: "The copy cannot replace the recording itself" };
+			}
+			// Copied beside the destination and renamed over it, so a failed copy never leaves a
+			// half-written file where the user chose to save. The staging name cannot be guessed and
+			// COPYFILE_EXCL refuses a file or link already there: nothing can be planted to catch it.
+			const staged = `${destination}.copying-${process.pid}-${randomBytes(6).toString("hex")}`;
+			try {
+				await fs.copyFile(source, staged, fsConstants.COPYFILE_EXCL);
+				await renameWithRetry(staged, destination);
+			} catch (error) {
+				await fs.unlink(staged).catch(() => undefined);
+				throw error;
+			}
+			approveFilePath(destination);
+			return { success: true, path: destination };
+		} catch (error) {
+			console.error("Failed to save a raw copy:", error);
+			return { success: false, error: String(error) };
 		}
 	});
 

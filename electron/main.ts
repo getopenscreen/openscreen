@@ -71,6 +71,7 @@ import {
 } from "./permissions";
 import { describeChildProcessGone, describeRenderProcessGone } from "./processGoneLog";
 import { setDisplaySleepBlocked } from "./recording/displaySleepBlocker";
+import { findLatestRecordingFile } from "./recording/latestRecording";
 import { RecordingsDirManager } from "./recording/recordingsDirManager";
 import { offersStarPrompt, REPO_URL, storeReviewUrl } from "./star-prompt";
 import { registerSttIpc, shutdownStt } from "./stt";
@@ -169,11 +170,45 @@ async function ensureRecordingsDir() {
  */
 export async function setRecordingsDir(customDir: string | null): Promise<string> {
 	RECORDINGS_DIR = await recordingsDirManager.setDir(customDir);
+	void refreshLatestRecording();
 	return RECORDINGS_DIR;
 }
 
 export function getRecordingsDirInfo() {
 	return recordingsDirManager.getInfo();
+}
+
+/** The newest take in the recordings folder, for the tray. Null while there is none. */
+let latestRecordingPath: string | null = null;
+/** A take is finalised a moment after the recorder reports it stopped. */
+const LATEST_RECORDING_RECHECK_MS = 5000;
+
+async function refreshLatestRecording() {
+	const latest = await findLatestRecordingFile(RECORDINGS_DIR);
+	if (latest === latestRecordingPath) return;
+	latestRecordingPath = latest;
+	updateTrayMenu(isRecording);
+}
+
+async function openRecordingsFolder() {
+	try {
+		await recordingsDirManager.ensureExists();
+		const failure = await shell.openPath(RECORDINGS_DIR);
+		if (failure) console.warn("[tray] could not open the recordings folder:", failure);
+	} catch (error) {
+		console.warn("[tray] could not open the recordings folder:", error);
+	}
+}
+
+async function revealLatestRecording() {
+	// Looked up again: the take may have been moved or deleted since the menu was built.
+	const latest = await findLatestRecordingFile(RECORDINGS_DIR);
+	if (latest) {
+		shell.showItemInFolder(latest);
+	} else {
+		await openRecordingsFolder();
+	}
+	void refreshLatestRecording();
 }
 
 // The built directory structure
@@ -1041,6 +1076,26 @@ function updateTrayMenu(recording: boolean = false) {
 						showMainWindow();
 					},
 				},
+				{ type: "separator" as const },
+				{
+					label: mainT("common", "actions.openRecordingsFolder") || "Open Recordings Folder",
+					click: () => {
+						void openRecordingsFolder();
+					},
+				},
+				// Hidden, not greyed out, while there is no take to point at.
+				...(latestRecordingPath
+					? [
+							{
+								label:
+									mainT("common", "actions.revealLatestRecording") || "Reveal Latest Recording",
+								click: () => {
+									void revealLatestRecording();
+								},
+							},
+						]
+					: []),
+				{ type: "separator" as const },
 				...(updateBadge
 					? [
 							{
@@ -1546,6 +1601,7 @@ appReady?.then(async () => {
 	configureAboutPanel();
 	setupApplicationMenu();
 	await ensureRecordingsDir();
+	void refreshLatestRecording();
 
 	function switchToHudWrapper() {
 		if (isWindowsUpdatePending()) return;
@@ -1579,6 +1635,10 @@ appReady?.then(async () => {
 			setupApplicationMenu();
 			if (!recording) {
 				showMainWindow();
+				// The take is on disk by now, or a moment from it: look again now and once more
+				// after it has been finalised, so "Reveal Latest Recording" appears for it.
+				void refreshLatestRecording();
+				setTimeout(() => void refreshLatestRecording(), LATEST_RECORDING_RECHECK_MS).unref();
 			}
 		},
 		switchToHudWrapper,

@@ -1,6 +1,7 @@
 import { ArrowDown, Film, Image as ImageIcon, Plus, RotateCw, Search, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { VOCABULARY_MAX_CHARS, withVocabulary } from "@/lib/ai-edition/document/transcript";
@@ -23,6 +24,7 @@ import {
 	transcriptHasSpeech,
 	transcriptionFailureHintKey,
 } from "@/lib/ai-edition/transcription/status";
+import { menuIcon, sourceFileEntries } from "@/lib/contextMenuActions";
 import { formatBytes } from "@/utils/formatBytes";
 import {
 	TranscriptionProgressBar,
@@ -145,6 +147,26 @@ export function MediaStage({
 		setDetailOpen(true);
 	};
 
+	const cardMenu = useContextMenu<AxcutAsset>();
+	/** A card's right-click menu: put it on the timeline, or get at its file. */
+	const cardMenuEntries = (asset: AxcutAsset) => [
+		{
+			id: "add-to-timeline",
+			label: t("mediaStage.addToTimeline"),
+			icon: menuIcon(Plus),
+			onSelect: () =>
+				addSelectedAssetToTimeline(asset, onAddToTimeline, (label) => {
+					toast.success(t("mediaStage.addedToTimeline", { label }));
+				}).catch(() => undefined),
+		},
+		{ type: "separator" as const, id: "separator-file" },
+		...sourceFileEntries({
+			filePath: asset.originalPath,
+			webcamPath: asset.cameraTrack?.sourcePath,
+			t,
+		}),
+	];
+
 	const addSelectedToTimeline = () => {
 		void addSelectedAssetToTimeline(selected, onAddToTimeline, (label) => {
 			toast.success(t("mediaStage.addedToTimeline", { label }));
@@ -182,6 +204,7 @@ export function MediaStage({
 											asset.id === selectedId ? ` ${styles.selected}` : ""
 										}`}
 										title={asset.originalPath}
+										onContextMenu={(e) => cardMenu.openAt(e, asset)}
 										onDragStart={(e) => {
 											e.dataTransfer.setData(ASSET_MIME, asset.id);
 											e.dataTransfer.effectAllowed = "copy";
@@ -561,6 +584,14 @@ export function MediaStage({
 					) : null}
 				</div>
 			</div>
+			{cardMenu.state ? (
+				<ContextMenu
+					x={cardMenu.state.x}
+					y={cardMenu.state.y}
+					entries={cardMenuEntries(cardMenu.state.data)}
+					onClose={cardMenu.close}
+				/>
+			) : null}
 		</div>
 	);
 }

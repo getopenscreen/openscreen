@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "没有兼容的 GPU，正在使用 CPU 渲染，因此播放较慢。",
 		"exportWarning": "没有兼容的 GPU：本次导出将在 CPU 上运行，耗时会比平常长很多。"
+	},
+	"contextMenu": {
+		"showInExplorer": "在文件资源管理器中显示",
+		"revealInFinder": "在访达中显示",
+		"showInFolder": "在文件夹中显示",
+		"showWebcamInFolder": "在文件夹中显示摄像头文件",
+		"showProjectInFolder": "在文件夹中显示项目文件",
+		"copyFilePath": "复制文件路径",
+		"copyProjectPath": "复制项目文件路径",
+		"pathCopied": "路径已复制",
+		"copyFailed": "无法复制路径",
+		"revealFailed": "无法显示文件",
+		"saveRawCopy": "另存原始文件的副本…",
+		"rawCopySaved": "副本已保存",
+		"rawCopyFailed": "无法保存副本",
+		"duplicateClip": "复制片段",
+		"jumpToStart": "跳到开头",
+		"mute": "静音",
+		"unmute": "取消静音",
+		"delete": "删除",
+		"play": "播放",
+		"pause": "暂停",
+		"openProject": "打开项目",
+		"select": "选择",
+		"deselect": "取消选择"
 	}
 }

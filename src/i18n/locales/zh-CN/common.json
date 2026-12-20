@@ -19,6 +19,8 @@
 		"upload": "上传",
 		"export": "导出",
 		"showInFolder": "在文件夹中显示",
+		"openRecordingsFolder": "打开录制文件夹",
+		"revealLatestRecording": "显示最新录制",
 		"file": "文件",
 		"edit": "编辑",
 		"view": "视图",

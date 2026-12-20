@@ -19,6 +19,8 @@
 		"upload": "読み込む",
 		"export": "エクスポート",
 		"showInFolder": "フォルダに表示",
+		"openRecordingsFolder": "録画フォルダーを開く",
+		"revealLatestRecording": "最新の録画を表示",
 		"file": "ファイル",
 		"edit": "編集",
 		"view": "表示",

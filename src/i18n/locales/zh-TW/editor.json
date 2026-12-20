@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "沒有相容的 GPU，正在使用 CPU 算繪，因此播放較慢。",
 		"exportWarning": "沒有相容的 GPU：這次匯出將在 CPU 上執行，耗時會比平常長很多。"
+	},
+	"contextMenu": {
+		"showInExplorer": "在檔案總管中顯示",
+		"revealInFinder": "在 Finder 中顯示",
+		"showInFolder": "在資料夾中顯示",
+		"showWebcamInFolder": "在資料夾中顯示網路攝影機檔案",
+		"showProjectInFolder": "在資料夾中顯示專案檔案",
+		"copyFilePath": "複製檔案路徑",
+		"copyProjectPath": "複製專案檔案路徑",
+		"pathCopied": "已複製路徑",
+		"copyFailed": "無法複製路徑",
+		"revealFailed": "無法顯示檔案",
+		"saveRawCopy": "另存原始檔案的副本…",
+		"rawCopySaved": "已儲存副本",
+		"rawCopyFailed": "無法儲存副本",
+		"duplicateClip": "複製片段",
+		"jumpToStart": "跳到開頭",
+		"mute": "靜音",
+		"unmute": "取消靜音",
+		"delete": "刪除",
+		"play": "播放",
+		"pause": "暫停",
+		"openProject": "開啟專案",
+		"select": "選取",
+		"deselect": "取消選取"
 	}
 }

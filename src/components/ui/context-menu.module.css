@@ -1,0 +1,64 @@
+/* A right-click menu: one small surface, placed at the pointer by context-menu.tsx. It is
+   portalled to <body>, so it sits above the editor's modals (z-index 100) and is not clipped by
+   a scrolling timeline. The rows are the app menu's, so the two read as one family. */
+.menu {
+	position: fixed;
+	z-index: 1000;
+	width: max-content;
+	min-width: 200px;
+	max-width: calc(100vw - 16px);
+	padding: 5px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	box-shadow: var(--elev-pop);
+	/* Painted at the pointer by a layout effect; until it is measured it must not flash at the
+	   unclamped spot. */
+	outline: none;
+}
+.row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 7px 9px;
+	border: 0;
+	background: transparent;
+	color: var(--fg-2);
+	border-radius: var(--r-sm);
+	cursor: pointer;
+	text-align: left;
+	font: 500 12.5px var(--font-body);
+	/* One line per row, in every locale: the menu grows to fit instead. */
+	white-space: nowrap;
+	transition: background var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
+}
+.row:hover,
+.row:focus-visible {
+	background: var(--surface-2);
+	color: var(--fg);
+	outline: none;
+}
+.row svg {
+	color: var(--muted);
+	flex-shrink: 0;
+}
+.row:hover svg,
+.row:focus-visible svg {
+	color: var(--fg);
+}
+.danger,
+.danger svg {
+	color: var(--danger);
+}
+.danger:hover,
+.danger:focus-visible,
+.danger:hover svg,
+.danger:focus-visible svg {
+	color: var(--danger);
+}
+.separator {
+	height: 1px;
+	margin: 4px 2px;
+	background: var(--border-soft);
+}

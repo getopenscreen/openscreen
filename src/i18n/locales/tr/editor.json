@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Uyumlu GPU yok — işleme CPU üzerinde yapılıyor, bu yüzden oynatma daha yavaş.",
 		"exportWarning": "Uyumlu GPU yok: bu dışa aktarma CPU üzerinde çalışır ve normalden çok daha uzun sürer."
+	},
+	"contextMenu": {
+		"showInExplorer": "Dosya Gezgini'nde göster",
+		"revealInFinder": "Finder'da göster",
+		"showInFolder": "Klasörde Göster",
+		"showWebcamInFolder": "Web kamerası dosyasını klasörde göster",
+		"showProjectInFolder": "Proje dosyasını klasörde göster",
+		"copyFilePath": "Dosya yolunu kopyala",
+		"copyProjectPath": "Proje dosyasının yolunu kopyala",
+		"pathCopied": "Yol kopyalandı",
+		"copyFailed": "Yol kopyalanamadı",
+		"revealFailed": "Dosya gösterilemedi",
+		"saveRawCopy": "Orijinalin bir kopyasını kaydet…",
+		"rawCopySaved": "Kopya kaydedildi",
+		"rawCopyFailed": "Kopya kaydedilemedi",
+		"duplicateClip": "Klibi çoğalt",
+		"jumpToStart": "Başa git",
+		"mute": "Sesi kapat",
+		"unmute": "Sesi aç",
+		"delete": "Sil",
+		"play": "Oynat",
+		"pause": "Duraklat",
+		"openProject": "Projeyi aç",
+		"select": "Seç",
+		"deselect": "Seçimi kaldır"
 	}
 }

@@ -19,6 +19,8 @@
 		"upload": "업로드",
 		"export": "내보내기",
 		"showInFolder": "폴더에 표시",
+		"openRecordingsFolder": "녹화 폴더 열기",
+		"revealLatestRecording": "최근 녹화 보기",
 		"file": "파일",
 		"edit": "편집",
 		"view": "보기",

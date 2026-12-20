@@ -1,6 +1,8 @@
-import { FolderSearch, Loader2, Trash2 } from "lucide-react";
+import { Check, FolderSearch, Loader2, Square, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
+import { menuIcon, sourceFileEntries } from "@/lib/contextMenuActions";
 import type {
 	AiEditionRecording,
 	AiEditionRecordingsDeleteResult,
@@ -31,6 +33,11 @@ function screenVideo(recording: AiEditionRecording): string {
 			VIDEO_EXTENSIONS.some((ext) => file.endsWith(`${recording.stem}${ext}`)),
 		) ?? recording.files[0]
 	);
+}
+
+/** The camera track recorded beside the screen video, when the take has one. */
+function webcamTrack(recording: AiEditionRecording): string | undefined {
+	return recording.files.find((file) => /-webcam\.[^./\\]+$/i.test(file));
 }
 
 const mutedLine = {
@@ -90,6 +97,7 @@ export function ManageRecordingsModal({
 	}, [open, reload, resetConfirm]);
 
 	const recordings = listing?.recordings ?? [];
+	const rowMenu = useContextMenu<AiEditionRecording>();
 	// The open project's takes are held by its preview: they are listed but never deletable.
 	const selectable = recordings.filter((r) => !r.inOpenProject);
 	const chosen = selectable.filter((r) => selected.has(r.id));
@@ -111,6 +119,23 @@ export function ManageRecordingsModal({
 		resetConfirm();
 		setSelected(new Set(ids));
 	};
+
+	/** The right-click menu of one take: its files, and whether it is chosen for deletion. */
+	const rowMenuEntries = (recording: AiEditionRecording) => [
+		...sourceFileEntries({
+			filePath: screenVideo(recording),
+			webcamPath: webcamTrack(recording),
+			onReveal,
+			t,
+		}),
+		{ type: "separator" as const, id: "separator-selection" },
+		!recording.inOpenProject && {
+			id: "toggle-selection",
+			label: selected.has(recording.id) ? t("contextMenu.deselect") : t("contextMenu.select"),
+			icon: menuIcon(selected.has(recording.id) ? Square : Check),
+			onSelect: () => toggle(recording.id),
+		},
+	];
 
 	const runDelete = async () => {
 		const seq = confirmSeq.current;
@@ -267,6 +292,7 @@ export function ManageRecordingsModal({
 						return (
 							<li
 								key={recording.id}
+								onContextMenu={(event) => rowMenu.openAt(event, recording)}
 								style={{
 									display: "flex",
 									alignItems: "center",
@@ -340,6 +366,14 @@ export function ManageRecordingsModal({
 					})}
 				</ul>
 			)}
+			{rowMenu.state ? (
+				<ContextMenu
+					x={rowMenu.state.x}
+					y={rowMenu.state.y}
+					entries={rowMenuEntries(rowMenu.state.data)}
+					onClose={rowMenu.close}
+				/>
+			) : null}
 		</ModalShell>
 	);
 }

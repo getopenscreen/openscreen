@@ -1283,7 +1283,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     let title_str = catalog.t_or("editor.editClipDialog.title", "Edit clip");
     dialog.set_title(&title_str);
     dialog.set_content_width(740);
-    dialog.set_content_height(648);
+    dialog.set_content_height(624);
 
     let read_clip_meta = |d: &AxcutDocument, cid: &str| {
         let clip = d.timeline.clips.iter().find(|c| c.id == cid);
@@ -2512,7 +2512,7 @@ pub fn build_ai_settings_dialog(
     let dlg_title = catalog.t_or("editor.providerSettings.title", "AI settings");
     dialog.set_title(&dlg_title);
     dialog.set_content_width(740);
-    dialog.set_content_height(680);
+    dialog.set_content_height(624);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     outer.add_css_class("openscreen-modal-card");

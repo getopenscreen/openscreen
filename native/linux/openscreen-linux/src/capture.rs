@@ -1162,6 +1162,22 @@ pub fn probe_video_metadata(path: &Path) -> Option<ProbedVideoMeta> {
     })
 }
 
+impl FinishedRecording {
+    pub fn from_import(path: PathBuf, meta: Option<ProbedVideoMeta>) -> Self {
+        Self {
+            screen_path: path,
+            webcam_path: None,
+            cursor_sidecar_path: None,
+            duration_sec: meta.map(|m| m.duration_sec).unwrap_or(5.0).max(0.5),
+            width: meta.map(|m| m.width).unwrap_or(1920),
+            height: meta.map(|m| m.height).unwrap_or(1080),
+            fps: meta.map(|m| m.fps).unwrap_or(30.0),
+            source_label: "Imported".to_string(),
+            auto_zoom: false,
+        }
+    }
+}
+
 /// **T-001**: Append a finished recording (asset + clip + optional camera track + auto-zooms)
 /// onto the end of an existing `AxcutDocument`'s timeline without clobbering existing clips.
 pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecording) -> String {

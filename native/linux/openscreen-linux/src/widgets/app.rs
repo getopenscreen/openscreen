@@ -1140,18 +1140,7 @@ impl OpenScreenAppWindow {
                         return;
                     };
                     let meta = probe_video_metadata(&path);
-                    let dur = meta.map(|m| m.duration_sec).unwrap_or(5.0).max(0.5);
-                    let rec = FinishedRecording {
-                        screen_path: path,
-                        webcam_path: None,
-                        cursor_sidecar_path: None,
-                        duration_sec: dur,
-                        width: meta.map(|m| m.width).unwrap_or(1920),
-                        height: meta.map(|m| m.height).unwrap_or(1080),
-                        fps: meta.map(|m| m.fps).unwrap_or(30.0),
-                        source_label: "Imported".to_string(),
-                        auto_zoom: false,
-                    };
+                    let rec = FinishedRecording::from_import(path, meta);
                     let asset_id = {
                         let mut d = d_ref.borrow_mut();
                         let clip_id = append_recording_to_document(&mut d, &rec);

@@ -5,6 +5,7 @@
 //! - `--hud`: forces floating HUD launch.
 //! - `--editor`: opens Studio directly (loads most recent real project or empty workspace).
 //! - `--project <path>` or positional `<file.openscreen>`: opens that project in Studio.
+//! - Positional video file: imports the clip into a new unsaved Studio project.
 //! - `--demo`: opt-in demo project ONLY (ZERO hardcoded demo fallback in normal runs).
 //! - Starts `org.kde.StatusNotifierItem` tray & `org.freedesktop.portal.GlobalShortcuts`.
 
@@ -27,11 +28,11 @@ use openscreen_core::document::{
     create_empty_document, parse_document_file, AssetKind, AxcutAsset, AxcutClip, AxcutDocument,
     RegionOrigin,
 };
-use openscreen_core::store::{now_iso8601, ProjectStore};
+use openscreen_core::store::{next_unique_id, now_iso8601, ProjectStore};
 
 use openscreen_linux::capture::{
-    create_and_save_project_from_recording, discover_pipewire_helper,
-    resolve_effective_recordings_dir,
+    append_recording_to_document, create_and_save_project_from_recording, discover_pipewire_helper,
+    probe_video_metadata, resolve_effective_recordings_dir, FinishedRecording,
 };
 use openscreen_linux::desktop::{
     bind_global_shortcuts_portal, default_openscreen_shortcuts, emit_tray_layout_updated,
@@ -173,6 +174,28 @@ fn load_most_recent_real_project(projects_root: &Path) -> Option<AxcutDocument> 
     store.get_project(&latest.id).ok()
 }
 
+fn open_launch_file(path: &Path) -> Option<(AxcutDocument, Option<PathBuf>)> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    if matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi"
+    ) {
+        let path = path.canonicalize().ok()?;
+        let meta = probe_video_metadata(&path)?;
+        let title = path.file_stem()?.to_string_lossy();
+        let mut doc = create_empty_document(next_unique_id("proj"), title.as_ref(), now_iso8601());
+        let rec = FinishedRecording::from_import(path, Some(meta));
+        append_recording_to_document(&mut doc, &rec);
+        // Saving this document must never overwrite the source video.
+        return Some((doc, None));
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    Some((parse_document_file(&raw).ok()?, Some(path.to_path_buf())))
+}
+
 fn create_opt_in_demo_document() -> AxcutDocument {
     let mut doc = create_empty_document("demo_linux", "Linux Demo (Opt-In)", now_iso8601());
     doc.assets.push(AxcutAsset {
@@ -247,14 +270,17 @@ fn main() -> glib::ExitCode {
 
         let projects_root = default_projects_dir();
         let config_dir = default_app_config_dir();
-        let initial_doc = if let Some(path) = launch.project_path.as_deref() {
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|raw| parse_document_file(&raw).ok())
+        let (initial_doc, initial_path) = if let Some(path) = launch.project_path.as_deref() {
+            let Some((doc, project_path)) = open_launch_file(path) else {
+                eprintln!("Could not open {}", path.display());
+                app.quit();
+                return;
+            };
+            (Some(doc), project_path)
         } else if launch.demo_mode {
-            Some(create_opt_in_demo_document())
+            (Some(create_opt_in_demo_document()), None)
         } else {
-            load_most_recent_real_project(&projects_root)
+            (load_most_recent_real_project(&projects_root), None)
         };
 
         // Shared slots between HUD, Editor, Tray, and Global Shortcuts
@@ -349,7 +375,7 @@ fn main() -> glib::ExitCode {
                     let open_fn = Rc::clone(&open_studio);
                     let ed_slot_studio = Rc::clone(&editor_slot);
                     let init = initial_doc.clone();
-                    let init_path = launch.project_path.clone();
+                    let init_path = initial_path.clone();
                     Rc::new(move || {
                         if ed_slot_studio.borrow().is_some() {
                             open_fn(None, None);
@@ -666,7 +692,7 @@ fn main() -> glib::ExitCode {
         if start_hud {
             hud.window.present();
         } else {
-            open_studio(initial_doc.clone(), launch.project_path.clone());
+            open_studio(initial_doc.clone(), initial_path);
             if let Some(out_dir) = launch.capture_screens_dir.clone() {
                 // Disable GTK/Adwaita modal fade-in animations so 18..22 capture at 100% opacity
                 if let Some(gtk_settings) = gtk4::Settings::default() {
@@ -967,6 +993,38 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positional_mp4_is_an_import_not_a_project_save_target() {
+        let path = std::env::temp_dir().join(format!("{}.MP4", next_unique_id("cli")));
+        assert!(open_launch_file(&path).is_none());
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=160x90:d=2",
+                "-c:v",
+                "mpeg4",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let launch = parse_launch_args(&["openscreen-linux".into(), path.display().to_string()]);
+        assert!(!should_start_hud(&launch));
+        let (doc, target) = open_launch_file(launch.project_path.as_deref().unwrap()).unwrap();
+        assert!(target.is_none());
+        assert_eq!(doc.timeline.clips.len(), 1);
+        assert_eq!(doc.timeline.clips[0].timeline_end_sec, 2.0);
+        assert_eq!(
+            doc.assets[0].original_path,
+            path.canonicalize().unwrap().display().to_string()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn cli_startup_defaults_to_hud_with_no_demo_fallback() {

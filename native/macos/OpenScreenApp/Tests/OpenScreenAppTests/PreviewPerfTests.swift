@@ -16,6 +16,40 @@ private final class ExportNoticeCounter {
 }
 
 final class PreviewPerfTests: XCTestCase {
+    func testFragmentedPreviewCopyPreservesSourceAndReleasesFile() throws {
+        let env = ProcessInfo.processInfo.environment
+        let ffmpeg = (env["OPENSCREEN_FFMPEG_BIN"].map { URL(fileURLWithPath: $0) }
+            ?? Bundle.main.url(forAuxiliaryExecutable: "ffmpeg"))
+        guard let ffmpeg, FileManager.default.isExecutableFile(atPath: ffmpeg.path) else {
+            throw XCTSkip("Set OPENSCREEN_FFMPEG_BIN to exercise the packaged video remuxer.")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("source.mp4")
+        try writeSyntheticColorCodedMP4(to: original, frameCount: 60, fps: 30, keyFrameInterval: 30)
+        XCTAssertNil(try PreviewMP4Copy.prepare(source: original, ffmpeg: ffmpeg))
+        let fragmented = root.appendingPathComponent("fragmented clip.mp4")
+        let process = Process()
+        process.executableURL = ffmpeg
+        process.arguments = ["-nostdin", "-v", "error", "-i", original.path, "-c", "copy",
+                             "-movflags", "frag_keyframe+empty_moov", fragmented.path]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let before = try Data(contentsOf: fragmented)
+        let output: URL
+        do {
+            let copy = try XCTUnwrap(PreviewMP4Copy.prepare(source: fragmented, ffmpeg: ffmpeg))
+            output = copy.url
+            let player = ZeroCopyPreviewPlayer(generatePausedStillImages: false)
+            player.loadIfNeeded(path: output.path)
+            XCTAssertNotNil(player.decodeSynchronouslyForBenchmark(atSourceSec: 1.3, keyframeFast: true))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        XCTAssertEqual(try Data(contentsOf: fragmented), before)
+    }
+
     // MARK: - 1. MAC-P0-2: GOP Intermediate Frame Cache Hits on Backward Scrub (Zero Reader Rebuilds) + NV12 Zero-Copy
 
     func testBackwardScrubAcrossGopHitsIntermediateCacheWithZeroReaderRebuilds() throws {

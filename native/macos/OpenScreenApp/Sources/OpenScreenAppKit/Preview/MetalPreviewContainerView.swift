@@ -9,6 +9,43 @@ import OpenScreenCoreBridge
 import QuartzCore
 import SwiftUI
 
+// Some fragmented Windows captures report zero duration for both the movie
+// and its video track in AVFoundation. Keep a video-only, seekable copy for
+// the lifetime of the preview asset. The project still references the original.
+final class PreviewMP4Copy {
+    let url: URL
+
+    private init(url: URL) { self.url = url }
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    static func prepare(
+        source: URL,
+        ffmpeg: URL? = Bundle.main.url(forAuxiliaryExecutable: "ffmpeg")
+    ) throws -> PreviewMP4Copy? {
+        guard source.isFileURL, source.pathExtension.lowercased() == "mp4",
+              let ffmpeg, FileManager.default.isExecutableFile(atPath: ffmpeg.path),
+              try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+        else { return nil }
+        let file = try FileHandle(forReadingFrom: source)
+        defer { try? file.close() }
+        guard let header = try file.read(upToCount: 128 * 1024),
+              header.range(of: Data("mvex".utf8)) != nil else { return nil }
+
+        let copy = PreviewMP4Copy(url: FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen-preview-\(UUID().uuidString).mp4"))
+        let process = Process()
+        process.executableURL = ffmpeg
+        process.arguments = [
+            "-nostdin", "-v", "error", "-n", "-protocol_whitelist", "file",
+            "-f", "mov", "-i", source.path, "-map", "0:v:0", "-c:v", "copy",
+            "-map_metadata", "-1", copy.url.path,
+        ]
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? copy : nil
+    }
+}
+
 /// Non-blocking zero-copy VideoToolbox hardware video decoder with:
 /// - Zero main-thread blocking (`copyPixelBuffer` returns in < 0.05ms with cached or held `CVPixelBuffer`)
 /// - 100% zero-copy scrub decode via persistent `AVAssetReader` + `AVAssetReaderTrackOutput`
@@ -25,6 +62,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
 
     private struct CachedAssetEntry {
         let asset: AVURLAsset
+        let previewCopy: PreviewMP4Copy?
         let videoTrack: AVAssetTrack?
         let durationSec: Double
         let nominalFrameDurationSec: Double
@@ -40,6 +78,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     private var player: AVPlayer?
     private var videoOutput: AVPlayerItemVideoOutput?
     private var asset: AVURLAsset?
+    private var previewCopy: PreviewMP4Copy?
     private var videoTrack: AVAssetTrack?
     private var loadedPath: String?
 
@@ -158,6 +197,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
                 path: oldPath,
                 entry: CachedAssetEntry(
                     asset: oldAsset,
+                    previewCopy: previewCopy,
                     videoTrack: videoTrack,
                     durationSec: coordinator.assetDurationSec,
                     nominalFrameDurationSec: coordinator.nominalFrameDurationSec,
@@ -169,6 +209,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         player = nil
         videoOutput = nil
         asset = nil
+        previewCopy = nil
         videoTrack = nil
         playbackActive = false
         playbackSeekInFlight = false
@@ -205,6 +246,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         if let pooled {
             coordinator.restoreCacheSnapshot(pooled.cacheSnapshot)
             self.asset = pooled.asset
+            self.previewCopy = pooled.previewCopy
             self.videoTrack = pooled.videoTrack
         }
         let loadGen = coordinator.loadGeneration
@@ -228,17 +270,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             urlAsset = AVURLAsset(url: url)
         }
 
-        let item = AVPlayerItem(asset: urlAsset)
-        let attrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-        ]
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
-        item.add(output)
-        let avPlayer = AVPlayer(playerItem: item)
-        avPlayer.isMuted = true
-        avPlayer.automaticallyWaitsToMinimizeStalling = false
+        let (avPlayer, output) = makePlayer(for: urlAsset)
 
         lock.lock()
         guard self.loadedPath == path, self.coordinator.loadGeneration == loadGen else {
@@ -269,7 +301,31 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             }
             self.lock.unlock()
 
-            let meta = Self.loadAssetMetadata(loadedAsset)
+            var meta = Self.loadAssetMetadata(loadedAsset)
+            if meta.durationSec == 0, meta.track != nil,
+               let copy = try? PreviewMP4Copy.prepare(source: loadedAsset.url) {
+                let flat = AVURLAsset(url: copy.url)
+                let recovered = Self.loadAssetMetadata(flat)
+                if recovered.durationSec > 0, recovered.track != nil {
+                    let (replacement, output) = self.makePlayer(for: flat)
+                    self.lock.lock()
+                    guard self.loadedPath == path, self.coordinator.loadGeneration == loadGen else {
+                        self.lock.unlock()
+                        return
+                    }
+                    let previous = self.player
+                    self.playbackSeekGeneration &+= 1
+                    self.playbackSeekInFlight = false
+                    self.playbackActive = false
+                    self.asset = flat
+                    self.previewCopy = copy
+                    self.player = replacement
+                    self.videoOutput = output
+                    self.lock.unlock()
+                    previous?.pause()
+                    meta = recovered
+                }
+            }
 
             self.lock.lock()
             guard self.loadedPath == path, self.coordinator.loadGeneration == loadGen else {
@@ -409,6 +465,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
                     path: target.path,
                     entry: CachedAssetEntry(
                         asset: urlAsset,
+                        previewCopy: existing?.previewCopy,
                         videoTrack: meta.track,
                         durationSec: meta.durationSec,
                         nominalFrameDurationSec: meta.frameDurationSec,
@@ -437,6 +494,20 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             assetPoolOrder.remove(at: idx)
         }
         return assetPool.removeValue(forKey: path)
+    }
+
+    private func makePlayer(for asset: AVURLAsset) -> (AVPlayer, AVPlayerItemVideoOutput) {
+        let item = AVPlayerItem(asset: asset)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+        ])
+        item.add(output)
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        return (player, output)
     }
 
     private static func loadAssetMetadata(

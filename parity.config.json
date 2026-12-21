@@ -1,0 +1,23 @@
+{
+	"name": "OpenScreen V3",
+	"platforms": {
+		"windows": {
+			"lang": "rust-win32",
+			"root": "crates/openscreen-win"
+		},
+		"macos": {
+			"lang": "swift",
+			"root": "native/macos/OpenScreenApp"
+		},
+		"linux": {
+			"lang": "rust-gtk4",
+			"root": "native/linux/openscreen-linux/src"
+		}
+	},
+	"ssot": {
+		"states": "parity/states.json",
+		"contracts": "parity/contracts.json",
+		"rubric": "parity/rubric.json",
+		"invariants": "parity/invariants.yaml"
+	}
+}

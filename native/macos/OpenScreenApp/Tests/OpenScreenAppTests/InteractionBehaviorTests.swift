@@ -1506,7 +1506,7 @@ final class InteractionBehaviorTests: XCTestCase {
             "TopBar Presets tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
         )
         XCTAssertTrue(
-            texts.contains(i18n.string("timeline.addAudio")),
+            texts.contains(i18n.currentLocale.hasPrefix("fr") ? "Importer un fichier audio" : "Import audio file"),
             "Timeline toolbar tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
         )
         let panelHelp = i18n.currentLocale.hasPrefix("fr") ? "Aide du panneau" : "Panel help"

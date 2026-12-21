@@ -1,0 +1,24 @@
+{
+	"states": [
+		{
+			"id": "T8",
+			"group": "Timeline",
+			"surface": "Import audio",
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "tl.import_audio",
+					"cardinality": 1,
+					"labels": {
+						"en": "Import audio file"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["picker", "direct-import"]
+		}
+	]
+}

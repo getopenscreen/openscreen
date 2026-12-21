@@ -24,7 +24,8 @@ use openscreen_win::theme::ThemeMode;
 use openscreen_win::ui_model::{
     compute_editor_layout, create_demo_project_document, ActiveDialog, AppMenuAction, DropdownKind,
     EditorPilotState, EditorWorkspaceMode, HudPilotState, HudPopoverAction, HudPopoverKind,
-    InspectorControlAction, InspectorFacet, RectF, SettingsTab, TimelineToolKind, TranscriptSubtab,
+    hit_test_editor_ui, InspectorControlAction, InspectorFacet, RectF, SettingsTab, TimelineToolKind,
+    TranscriptSubtab, UiControlHit,
 };
 
 fn rect_visible_in(r: RectF, w: f32, h: f32) -> bool {
@@ -414,20 +415,11 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         wired.insert("stage.empty_state".into());
     }
 
-    // Add Audio popover menu (Import Audio File + Record Voiceover)
+    // A stale popover flag must not bring back the legacy voiceover menu.
     state.add_audio_popover_open = true;
     let aa_layout = compute_editor_layout(&state, w, h);
-    let add_audio_menu_ok = aa_layout
-        .add_audio_popover_panel
-        .is_some_and(|r| rect_visible_in(r, w, h))
-        && aa_layout.add_audio_popover_controls.iter().any(|c| {
-            c.action == InspectorControlAction::TimelineImportAudioFile
-                && rect_visible_in(c.rect, w, h)
-        })
-        && aa_layout.add_audio_popover_controls.iter().any(|c| {
-            c.action == InspectorControlAction::TimelineToggleVoiceoverRecord
-                && rect_visible_in(c.rect, w, h)
-        });
+    assert!(aa_layout.add_audio_popover_panel.is_none());
+    assert!(aa_layout.add_audio_popover_controls.is_empty());
     state.add_audio_popover_open = false;
 
     for (tool, r) in &tl_layout.timeline_tools {
@@ -443,9 +435,11 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
             TimelineToolKind::ChangeLayout => { wired.insert("tl.change_layout_menu".into()); }
             TimelineToolKind::ClearTimeline => { wired.insert("tl.clear_timeline".into()); }
             TimelineToolKind::AddAudio => {
-                if add_audio_menu_ok {
-                    wired.insert("tl.add_audio_menu".into());
-                }
+                assert!(matches!(
+                    hit_test_editor_ui(&state, &tl_layout, r.x + r.width / 2., r.y + r.height / 2.),
+                    Some(UiControlHit::TimelineTool(TimelineToolKind::AddAudio))
+                ));
+                wired.insert("tl.import_audio".into());
             }
         }
     }

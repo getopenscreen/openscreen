@@ -205,7 +205,10 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.timeline.auto_zoom_item;
     let _ = &win.timeline.smart_cuts_item;
     let _ = &win.timeline.trim_btn;
-    let _ = &win.timeline.add_audio_btn;
+    assert_eq!(
+        win.timeline.add_audio_btn.tooltip_text().as_deref(),
+        Some("Import audio file")
+    );
     let _ = &win.timeline.zoom_btn;
     let _ = &win.timeline.split_btn;
     let _ = &win.timeline.clear_timeline_btn;
@@ -223,7 +226,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "tl.auto_enhance_menu",
         "tl.add_trim",
         "tl.add_annotation",
-        "tl.add_audio_menu",
+        "tl.import_audio",
         "tl.add_speed",
         "tl.add_zoom",
         "tl.auto_focus_all",

@@ -1,0 +1,16 @@
+invariants:
+  - id: timeline-audio
+    domain: timeline
+    description: Adding audio opens the file picker directly on every desktop.
+    states: [T8]
+    files:
+      - crates/openscreen-app/src/ui_spec.rs
+      - crates/openscreen-win/src/win_shell.rs
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift
+      - native/linux/openscreen-linux/src/widgets/timeline/tools.rs
+      - crates/openscreen-win/tests/ui_spec_parity.rs
+      - native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift
+      - native/linux/openscreen-linux/src/ui_parity.rs
+    checks:
+      - { kind: contract, id: audio-picker }
+      - { kind: contract, id: audio-control-spec }

@@ -203,7 +203,7 @@ final class UiSpecParityTests: XCTestCase {
             "tl.auto_enhance_menu",
             "tl.add_trim",
             "tl.add_annotation",
-            "tl.add_audio_menu",
+            "tl.import_audio",
             "tl.add_speed",
             "tl.add_zoom",
             "tl.auto_focus_all",

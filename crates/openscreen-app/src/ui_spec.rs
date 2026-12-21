@@ -371,7 +371,7 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
                 ctrl("tl.auto_enhance_menu", "Toolbar", "Auto-enhance popover (Auto-zooms + Smart cuts)", None, Menu, All, &[WhenEditMode], &[], None),
                 ctrl("tl.add_trim", "Toolbar", "Add trim range (scissors)", None, Button, All, &[WhenEditMode], &[], None),
                 ctrl("tl.add_annotation", "Toolbar", "Add annotation", None, Button, All, &[WhenEditMode], &[], None),
-                ctrl("tl.add_audio_menu", "Toolbar", "Add audio menu (Music/SFX + Voiceover)", None, Menu, All, &[WhenEditMode], &[], None),
+                ctrl("tl.import_audio", "Toolbar", "Import audio file", None, Button, All, &[WhenEditMode], &[], None),
                 ctrl("tl.add_speed", "Toolbar", "Add speed range", None, Button, All, &[WhenEditMode], &[], None),
                 ctrl("tl.add_zoom", "Toolbar", "Add zoom range", None, Button, All, &[WhenEditMode], &[], None),
                 ctrl("tl.auto_focus_all", "Toolbar", "Auto-focus all zoom regions", None, Toggle, All, &[WhenEditMode], &[], None),

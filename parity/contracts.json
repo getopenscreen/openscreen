@@ -1,0 +1,61 @@
+{
+	"contracts": [
+		{
+			"id": "audio-picker",
+			"commandId": "tl.import_audio",
+			"states": ["T8"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/src/win_shell.rs"],
+					"pattern": "TimelineToolKind::AddAudio => \\{[^}]*import_audio_track_dialog\\(ctx\\)",
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift"
+					],
+					"pattern": "\"audio-lines\",[^}]*importAudioFileFromPanel\\(\\)",
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/timeline/tools.rs"],
+					"pattern": "Tool::Audio => \\{[\\s\\S]{1,600}gtk4::FileDialog::builder\\(\\)",
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "audio-control-spec",
+			"catalogId": "tl.import_audio",
+			"states": ["T8"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/tests/ui_spec_parity.rs"],
+					"pattern": "\"tl\\.import_audio\"",
+					"min": 1,
+					"max": 1,
+					"forbid": ["\"tl\\.add_audio_menu\""]
+				},
+				"macos": {
+					"files": ["native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift"],
+					"pattern": "\"tl\\.import_audio\"",
+					"min": 1,
+					"max": 1,
+					"forbid": ["\"tl\\.add_audio_menu\""]
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/ui_parity.rs"],
+					"pattern": "\"tl\\.import_audio\"",
+					"min": 1,
+					"max": 1,
+					"forbid": ["\"tl\\.add_audio_menu\""]
+				}
+			}
+		}
+	],
+	"interactions": [],
+	"pipelines": []
+}

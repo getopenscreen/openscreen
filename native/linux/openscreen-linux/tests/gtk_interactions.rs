@@ -1402,7 +1402,9 @@ fn responsive_layout_and_dialog_clamping_math_across_resolutions() {
 
     // Dialog clamping keeps wide/tall dialogs comfortably inside 960x680 and 1024x680 windows.
     assert_eq!(clamp_dialog_content_size(920, 600, 960, 680), (912, 600));
-    assert_eq!(clamp_dialog_content_size(920, 648, 1024, 680), (920, 624));
+    // Allow 64 px for the dialog chrome, including the bottom action row.
+    assert_eq!(clamp_dialog_content_size(920, 648, 1024, 680), (920, 616));
+    assert_eq!(clamp_dialog_content_size(920, 680, 1280, 720), (920, 656));
     assert_eq!(clamp_dialog_content_size(740, 610, 1440, 900), (740, 610));
 }
 

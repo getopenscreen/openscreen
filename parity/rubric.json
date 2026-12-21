@@ -1,0 +1,14 @@
+{
+	"adaptations": [
+		{
+			"id": "picker",
+			"description": "Use the native audio file picker on each desktop."
+		}
+	],
+	"redLines": [
+		{
+			"id": "direct-import",
+			"description": "One click must open the file picker. Record Voiceover must not appear."
+		}
+	]
+}

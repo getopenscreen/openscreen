@@ -997,10 +997,10 @@
           ]
         },
         {
-          "id": "tl.add_audio_menu",
+          "id": "tl.import_audio",
           "group": "Toolbar",
-          "label": "Add audio menu (Music/SFX + Voiceover)",
-          "kind": "menu",
+          "label": "Import audio file",
+          "kind": "button",
           "scope": "all",
           "visibility": [
             "when_edit_mode"

@@ -617,6 +617,7 @@ fn check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(app: &a
             config_dir: cfg.clone(),
             on_doc_changed: Rc::new(|| {}),
             on_open_avatar_studio: Rc::new(|| {}),
+            initial_tab: Default::default(),
         },
         &catalog,
     );
@@ -1534,6 +1535,7 @@ fn check_responsive_window_resize_and_dialogs_across_resolutions(app: &adw::Appl
                     config_dir: cfg.clone(),
                     on_doc_changed: Rc::new(|| {}),
                     on_open_avatar_studio: Rc::new(|| {}),
+                    initial_tab: Default::default(),
                 },
                 &catalog,
             ),

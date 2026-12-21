@@ -1540,7 +1540,6 @@ fn move_path_to_recycle_bin(path: &std::path::Path) -> Result<(), String> {
 
 /// Pre-flight reachability & >= 500 MiB free disk space check before recording (`F3-2`).
 fn preflight_recording_dir(dir: &std::path::Path) -> Result<(), String> {
-    const MIN_FREE_BYTES: u64 = 500 * 1024 * 1024;
     if let Err(err) = std::fs::create_dir_all(dir) {
         return Err(format!(
             "Can't reach the recordings folder ({}): {err}",
@@ -1567,10 +1566,15 @@ fn preflight_recording_dir(dir: &std::path::Path) -> Result<(), String> {
             dir.display()
         ));
     }
-    if free_bytes_available < MIN_FREE_BYTES {
-        let mb = free_bytes_available / (1024 * 1024);
+    check_recording_space(free_bytes_available)
+}
+
+fn check_recording_space(free_bytes_available: u64) -> Result<(), String> {
+    const MIN_FREE_MIB: u64 = 500;
+    let mib = free_bytes_available / (1024 * 1024);
+    if mib < MIN_FREE_MIB {
         return Err(format!(
-            "Not enough disk space to start recording (only {mb} MB free; need at least 500 MB)"
+            "Not enough disk space to start recording. {mib} MiB available. Free up space until at least {MIN_FREE_MIB} MiB is available."
         ));
     }
     Ok(())
@@ -12872,9 +12876,22 @@ fn start_wgc_recording(
     ctx.state.presets_menu_open = false;
     ctx.uia_deferred = true;
     if let Err(msg) = preflight_recording_dir(&ctx.state.effective_recordings_dir()) {
-        ctx.state.status_banner = Some(msg.clone());
-        ctx.hud.status_notice = Some(msg);
-        ctx.hud_needs_paint = true;
+        // Record has no Edit preview banner, and the HUD is still hidden at this point.
+        if launched_from_editor {
+            use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK};
+            let body: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                let _ = MessageBoxW(
+                    editor_hwnd,
+                    PCWSTR(body.as_ptr()),
+                    windows::core::w!("OpenScreen"),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        } else {
+            ctx.hud.status_notice = Some(msg);
+            ctx.hud_needs_paint = true;
+        }
         ctx.needs_render = true;
         return;
     }
@@ -15334,6 +15351,15 @@ mod perf_regression_tests {
     use super::*;
     use crate::ui_model::{compute_editor_layout, EditorPilotState};
     use openscreen_core::document::create_empty_document;
+
+    #[test]
+    fn recording_space_error_reports_available_space_and_required_minimum() {
+        let threshold = 500 * 1024 * 1024;
+        assert!(check_recording_space(threshold).is_ok());
+        let msg = check_recording_space(threshold - 1).unwrap_err();
+        assert!(msg.contains("499 MiB"));
+        assert!(msg.contains("500 MiB"));
+    }
 
     #[test]
     fn win_p0_3_rc_editor_layout_zero_clone_reuse() {

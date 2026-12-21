@@ -557,6 +557,15 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertTrue(unbundled.excludedBundleIDs.isEmpty)
     }
 
+    func testStoppedPickerSourceDoesNotAuthorizeAnotherRecording() {
+        let needsSelection = NativeScreenCaptureManager.needsSourceSelection
+        XCTAssertTrue(needsSelection(true, false, false))
+        XCTAssertTrue(needsSelection(true, false, true))
+        XCTAssertFalse(needsSelection(true, true, true))
+        XCTAssertFalse(needsSelection(false, false, true))
+        XCTAssertTrue(needsSelection(false, false, false))
+    }
+
     func testCaptureWindowExclusionResolver() {
         let windows = [
             CaptureWindowInfo(windowID: 101, bundleID: "com.getopenscreen.OpenScreen", layer: 3),

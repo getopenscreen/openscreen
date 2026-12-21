@@ -168,6 +168,11 @@ public final class SourceSelectorWindowController {
         i18n: LocalizationManager = .shared,
         onSelected: @escaping (CaptureSourceDescriptor?) -> Void
     ) {
+        // Studio, the HUD and the menu bar must all use the same permission scope.
+        if PermissionsManager.usesSystemPickerByDefault() {
+            capture.presentSystemContentPicker(onSelected: onSelected)
+            return
+        }
         let view = SourceSelectorView(capture: capture, i18n: i18n) { [weak self] chosen in
             self?.window?.close()
             self?.window = nil
@@ -175,6 +180,7 @@ public final class SourceSelectorWindowController {
         }
         let hosting = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: hosting)
+        win.isReleasedWhenClosed = false
         win.title = i18n.string("rec.picker.windowTitle")
         win.styleMask = [.titled, .closable]
         win.allowsToolTipsWhenApplicationIsInactive = true

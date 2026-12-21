@@ -1291,6 +1291,21 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var pendingPickerFilter: SCContentFilter?
     private var pendingSystemPickerCompletion: ((CaptureSourceDescriptor?) -> Void)?
 
+    // A source title survives Stop for the editor. It is not a grant for another stream.
+    nonisolated static func needsSourceSelection(
+        systemPicker: Bool, hasFilter: Bool, hasSource: Bool
+    ) -> Bool {
+        systemPicker ? !hasFilter : !hasSource
+    }
+
+    public var needsSourceSelection: Bool {
+        Self.needsSourceSelection(
+            systemPicker: PermissionsManager.usesSystemPickerByDefault(),
+            hasFilter: pendingPickerFilter != nil,
+            hasSource: selectedSource != nil
+        )
+    }
+
     private let writerQueue = DispatchQueue(label: "com.getopenscreen.capture.writer")
 
     public override init() {
@@ -1634,6 +1649,10 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 fallbackBounds = fallback
                 fallbackDisplayID = CGMainDisplayID()
             } else {
+                // Never fall back to global screen access if the picker grant expired.
+                guard !PermissionsManager.usesSystemPickerByDefault() else {
+                    throw CaptureError.sourceNotFound(selectedSource?.id ?? "system-picker")
+                }
                 let content: SCShareableContent
                 do {
                     content = try await fetchFreshShareableContent()
@@ -1909,6 +1928,15 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     public func restartRecording() async {
         let wasAppend = appendToCurrentProjectOnStop
         await cancelRecording()
+        if PermissionsManager.usesSystemPickerByDefault() {
+            presentSystemContentPicker { [weak self] source in
+                guard source != nil else { return }
+                Task { @MainActor in
+                    await self?.startRecording(appendToCurrentProject: wasAppend)
+                }
+            }
+            return
+        }
         await startRecording(appendToCurrentProject: wasAppend)
     }
 

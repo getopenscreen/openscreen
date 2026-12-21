@@ -310,19 +310,9 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            if capture.selectedSource == nil {
-                if PermissionsManager.usesSystemPickerByDefault() {
-                    capture.presentSystemContentPicker { chosen in
-                        if chosen != nil {
-                            beginCapture()
-                        }
-                    }
-                } else {
-                    SourceSelectorWindowController.shared.show(capture: capture) { chosen in
-                        if chosen != nil {
-                            beginCapture()
-                        }
-                    }
+            if capture.needsSourceSelection {
+                SourceSelectorWindowController.shared.show(capture: capture) { chosen in
+                    if chosen != nil { beginCapture() }
                 }
             } else {
                 beginCapture()
@@ -379,11 +369,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         hud.onOpenSourceSelector = {
-            if PermissionsManager.usesSystemPickerByDefault() {
-                capture.presentSystemContentPicker()
-            } else {
-                SourceSelectorWindowController.shared.show(capture: capture) { _ in }
-            }
+            SourceSelectorWindowController.shared.show(capture: capture) { _ in }
         }
 
         hud.onToggleNotes = {

@@ -870,6 +870,20 @@ impl SharedAudioMixerState {
         }
     }
 
+    // WASAPI can negotiate a different rate both at startup and after an endpoint switch.
+    // WSOLA windows and the neural resamplers are measured in output frames.
+    fn set_output_sample_rate(&mut self, rate: u32) {
+        let rate = rate.max(8_000);
+        if self.sample_rate == rate {
+            return;
+        }
+        self.sample_rate = rate;
+        self.primary_wsola = RealtimeWsola::new(rate);
+        self.track_wsolas.clear();
+        self.voice_enhance_dsp = openscreen_core::audio_dsp::VoiceEnhanceDsp::new(rate as f32);
+        self.voice_enhance_warmed = false;
+    }
+
     /// Reset all active WSOLA pitch-preserving time-stretchers (call on seek / clip switch).
     pub fn reset_time_stretchers(&mut self) {
         self.primary_wsola.reset();
@@ -1385,7 +1399,7 @@ pub mod wasapi {
             // Verify COM + endpoint initialization on startup so missing endpoints surface cleanly.
             let endpoint = probe_default_render_endpoint()?;
             let atomic_clock = if let Ok(mut guard) = state.lock() {
-                guard.sample_rate = endpoint.sample_rate;
+                guard.set_output_sample_rate(endpoint.sample_rate);
                 guard.atomic_clock.set_wasapi_active(true);
                 Arc::clone(&guard.atomic_clock)
             } else {
@@ -1435,8 +1449,9 @@ pub mod wasapi {
                             let buffer_frames = client.GetBufferSize()?;
                             let render_client: IAudioRenderClient = client.GetService()?;
                             if let Ok(mut guard) = state.lock() {
-                                guard.sample_rate = mix_sr;
+                                guard.set_output_sample_rate(mix_sr);
                             }
+                            super::warm_up_voice_enhance_async(&state);
                             atomic_clock.set_wasapi_active(true);
                             client.Start()?;
 
@@ -2418,6 +2433,9 @@ pub fn warm_up_voice_enhance_async(audio: &Arc<Mutex<SharedAudioMixerState>>) {
             dsp.warm_up_mono();
         }
         if let Ok(mut g) = audio_bg.lock() {
+            if g.sample_rate != sample_rate {
+                return;
+            }
             if g.voice_enhance_enabled {
                 g.voice_enhance_dsp = dsp;
                 g.voice_enhance_warmed = true;
@@ -3279,13 +3297,22 @@ mod tests {
 
     #[test]
     fn wsola_preserves_440hz_pitch_and_scales_duration_at_1x_1_5x_2x() {
-        let sr = 48_000usize;
+        check_wsola_at_endpoint_rate(48_000);
+    }
+
+    #[test]
+    fn wsola_reconfigures_for_44100hz_wasapi_endpoint() {
+        check_wsola_at_endpoint_rate(44_100);
+    }
+
+    fn check_wsola_at_endpoint_rate(sr: usize) {
+        let source_sr = 48_000usize;
         let clip_dur_sec = 1.5_f64;
-        let total_src = (sr as f64 * clip_dur_sec) as usize;
+        let total_src = (source_sr as f64 * clip_dur_sec) as usize;
         let sine: Vec<f32> = (0..total_src)
-            .map(|i| 0.4 * (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / (sr as f32)).sin())
+            .map(|i| 0.4 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / source_sr as f32).sin())
             .collect();
-        let pcm = Arc::new(DecodedAssetPcm::from_mono(sine, sr as u32));
+        let pcm = Arc::new(DecodedAssetPcm::from_mono(sine, source_sr as u32));
 
         let mut durations = Vec::new();
         let mut f0s = Vec::new();
@@ -3328,11 +3355,13 @@ mod tests {
                 });
             }
 
-            let mut mixer = SharedAudioMixerState::new(doc, sr as u32);
+            let mut mixer = SharedAudioMixerState::new(doc, source_sr as u32);
+            mixer.set_output_sample_rate(sr as u32);
+            assert_eq!(mixer.voice_enhance_dsp.sample_rate_hz(), sr as f32);
             mixer.asset_pcm.insert("a1".into(), Arc::clone(&pcm));
             mixer.clock.playing = true;
 
-            let block_frames = 480usize; // 10 ms WASAPI blocks
+            let block_frames = sr / 100; // 10 ms WASAPI blocks
             let max_blocks = 200usize; // 2.0 s cap
             let mut left_out = Vec::new();
             let mut last_nonzero_frame = 0usize;
@@ -3363,7 +3392,7 @@ mod tests {
             let win = 8192.min(last_nonzero_frame.saturating_sub(mid_start));
             let f0 = measure_fundamental_hz(&left_out[mid_start..mid_start + win], sr as f64);
             assert!(
-                (f0 - 440.0).abs() <= 15.0,
+                (f0 - 440.0).abs() <= 8.0,
                 "rate={rate}x: expected pitch ~440 Hz, got f0={f0:.1} Hz"
             );
             durations.push((rate, dur_sec));

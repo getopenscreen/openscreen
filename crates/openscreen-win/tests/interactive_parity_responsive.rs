@@ -507,17 +507,19 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
         NativeCursorKind::Arrow
     );
 
-    // AppMenu disabled items -> Arrow & ignored by hit_test_editor_ui
+    // The final flag describes a separator after the row, not whether it is enabled.
     state.selected_id = None;
     state.dirty = false;
     state.app_menu_open = true;
     let menu_lay = compute_editor_layout(&state, 1440.0, 900.0);
-    if let Some((_, _, rect, false)) = menu_lay.app_menu_items.iter().find(|(_, _, _, en)| !en) {
+    assert!(!menu_lay.app_menu_items.is_empty());
+    for (id, _, rect, _) in &menu_lay.app_menu_items {
         assert_eq!(
             resolve_editor_cursor(&state, &menu_lay, rect.x + 12.0, rect.y + 8.0),
-            NativeCursorKind::Arrow
+            NativeCursorKind::Hand,
+            "{id:?}"
         );
-        assert!(hit_test_editor_ui(&state, &menu_lay, rect.x + 12.0, rect.y + 8.0).is_none());
+        assert!(hit_test_editor_ui(&state, &menu_lay, rect.x + 12.0, rect.y + 8.0).is_some());
     }
     state.app_menu_open = false;
 

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
 	clampHudBoundsToWorkArea,
 	clampHudContentToWorkArea,
+	HUD_DEFAULT_BOTTOM_MARGIN,
 	hudBarAnchor,
+	hudDefaultBoundsForWorkArea,
 	hudDragDestination,
 	hudResizeBounds,
 	NOTES_WINDOW_HEIGHT,
@@ -302,6 +304,42 @@ describe("hud content rect parsing", () => {
 		expect(parseHudContentRect({ x: 0, y: 0, width: Number.NaN, height: 64 })).toBeNull();
 		expect(parseHudContentRect({ x: 0, y: 0, width: 0, height: 64 })).toBeNull();
 		expect(parseHudContentRect({ x: 0, y: 0, width: 560 })).toBeNull();
+	});
+});
+
+describe("hud default bounds for work area", () => {
+	it("bottom-centres the window before the renderer reports a content rect", () => {
+		const bounds = hudDefaultBoundsForWorkArea({ width: 820, height: 560 }, null, WORK_AREA);
+		expect(bounds).toEqual({
+			x: 550,
+			y: WORK_AREA.height - 560 - HUD_DEFAULT_BOTTOM_MARGIN,
+			width: 820,
+			height: 560,
+		});
+	});
+
+	it("bottom-centres the visible bar on a secondary display with negative coordinates", () => {
+		const left = { x: -1512, y: 25, width: 1512, height: 957 };
+		const bounds = hudDefaultBoundsForWorkArea(
+			{ width: WINDOW.width, height: WINDOW.height },
+			BAR,
+			left,
+		);
+		expect(bounds.x + BAR.x + BAR.width / 2).toBe(left.x + left.width / 2);
+		expect(bounds.y + BAR.y + BAR.height).toBe(
+			left.y + left.height - HUD_DEFAULT_BOTTOM_MARGIN - BAR_BOTTOM_INSET,
+		);
+	});
+
+	it("clamps a tall stack inside a short work area", () => {
+		const short = { x: 0, y: 25, width: 1280, height: 400 };
+		const tallStack = { x: 185, y: 120, width: 560, height: 556 };
+		const bounds = hudDefaultBoundsForWorkArea(
+			{ width: WINDOW.width, height: WINDOW.height },
+			tallStack,
+			short,
+		);
+		expect(bounds.y + tallStack.y).toBe(short.y);
 	});
 });
 

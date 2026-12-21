@@ -21,6 +21,8 @@ vi.mock("electron", () => ({
 	ipcMain: { on: vi.fn() },
 	screen: {
 		getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+		getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+		getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
 		on: vi.fn(),
 	},
 }));

@@ -23,9 +23,20 @@ const electron = vi.hoisted(() => {
 		isDestroyed() {
 			return false;
 		}
+		isMinimized() {
+			return false;
+		}
 	}
+	const getPrimaryDisplay = vi.fn(() => ({
+		id: 1,
+		workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+	}));
+	const getDisplayNearestPoint = vi.fn(() => ({
+		id: 2,
+		workArea: { x: 1920, y: 0, width: 1920, height: 1080 },
+	}));
 	const handlers = new Map<string, () => void>();
-	return { FakeWindow, handlers };
+	return { FakeWindow, getPrimaryDisplay, getDisplayNearestPoint, handlers };
 });
 
 vi.mock("electron", () => ({
@@ -35,7 +46,13 @@ vi.mock("electron", () => ({
 		on: (channel: string, handler: () => void) => electron.handlers.set(channel, handler),
 	},
 	screen: {
-		getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+		getPrimaryDisplay: electron.getPrimaryDisplay,
+		getCursorScreenPoint: () => ({ x: 2000, y: 500 }),
+		getDisplayNearestPoint: electron.getDisplayNearestPoint,
+		getDisplayMatching: () => ({
+			id: 1,
+			workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+		}),
 		on: vi.fn(),
 	},
 }));
@@ -60,6 +77,8 @@ async function createHudOn(platform: NodeJS.Platform, wayland = false) {
 	});
 	vi.resetModules();
 	electron.handlers.clear();
+	electron.getPrimaryDisplay.mockClear();
+	electron.getDisplayNearestPoint.mockClear();
 	const { createHudOverlayWindow } = await import("./windows");
 	return createHudOverlayWindow() as unknown as InstanceType<typeof electron.FakeWindow>;
 }
@@ -99,5 +118,13 @@ describe("Initial HUD visibility", () => {
 		expect(win.show).not.toHaveBeenCalled();
 		paintHandler?.();
 		expect(win.show).toHaveBeenCalledOnce();
+	});
+
+	it("leaves HUD placement to the primary display and skips cursor-display moves on Wayland", async () => {
+		await createHudOn("linux", true);
+		expect(electron.getPrimaryDisplay).toHaveBeenCalledOnce();
+		expect(electron.getDisplayNearestPoint).not.toHaveBeenCalled();
+		const { moveHudToCursorDisplay } = await import("./windows");
+		expect(moveHudToCursorDisplay()).toBe(false);
 	});
 });

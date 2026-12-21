@@ -17,6 +17,7 @@ import {
 	type HudContentRect,
 	hudBarAnchor,
 	hudContentScreenRect,
+	hudDefaultBoundsForWorkArea,
 	hudDragDestination,
 	hudResizeBounds,
 	NOTES_WINDOW_MIN_HEIGHT,
@@ -509,25 +510,65 @@ function showInitialWindow(win: BrowserWindow, wayland: boolean, show: () => voi
 	}
 }
 
+function hudTargetDisplay(wayland: boolean): Electron.Display {
+	if (wayland) {
+		return screen.getPrimaryDisplay();
+	}
+	return screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+}
+
+/**
+ * Moves the HUD to the bottom-centre of the cursor's display when it sits on a
+ * different display, updating its home anchor so later resizes stay there.
+ *
+ * No-op when the HUD is missing, minimized, being dragged, already on the
+ * cursor's display, or running on Wayland (where clients cannot read the global
+ * cursor or place their own windows).
+ */
+export function moveHudToCursorDisplay(): boolean {
+	const win = hudOverlayWindow;
+	if (!win || win.isDestroyed() || win.isMinimized() || hudDragOrigin) return false;
+	if (usesWaylandBackend(process.platform, app.commandLine, process.env)) return false;
+
+	const bounds = hudBounds(win);
+	const reference = hudContentRect ? hudContentScreenRect(bounds, hudContentRect) : bounds;
+	const currentDisplay = screen.getDisplayMatching(reference);
+	const targetDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+	if (currentDisplay.id === targetDisplay.id) return false;
+
+	const next = hudDefaultBoundsForWorkArea(
+		{ width: bounds.width, height: bounds.height },
+		hudContentRect,
+		targetDisplay.workArea,
+	);
+	setUnresizableWindowBounds(win, next);
+	hudBarHome = hudBarAnchor(next, hudContentRect);
+	reassertAlwaysOnTop(win);
+	return true;
+}
+
 /**
  * Frameless transparent HUD overlay, always-on-top, centred at the bottom of the
- * primary display. Follows the user across macOS Spaces so it isn't lost on switch.
+ * display under the cursor (the primary display on Wayland, where global cursor
+ * coordinates are unavailable). Follows the user across macOS Spaces so it isn't
+ * lost on switch.
  */
 export function createHudOverlayWindow(): BrowserWindow {
-	const primaryDisplay = screen.getPrimaryDisplay();
-	const { workArea } = primaryDisplay;
-
 	// Close to what the renderer asks for on its very first measurement, so the HUD
 	// doesn't visibly resize itself the instant it becomes visible. Windows and macOS
 	// keep room for popovers above the bar; Linux fits the visible stack instead.
 	// The compact Wayland window keeps panels outside it so it can start bar-sized.
 	const isLinux = process.platform === "linux";
 	const wayland = usesWaylandBackend(process.platform, app.commandLine, process.env);
+	const { workArea } = hudTargetDisplay(wayland);
 	const windowWidth = isLinux ? 600 : 820;
 	const windowHeight = wayland ? 90 : isLinux ? 190 : 560;
 
-	const x = Math.floor(workArea.x + (workArea.width - windowWidth) / 2);
-	const y = Math.floor(workArea.y + workArea.height - windowHeight - 5);
+	const { x, y } = hudDefaultBoundsForWorkArea(
+		{ width: windowWidth, height: windowHeight },
+		null,
+		workArea,
+	);
 
 	const win = new BrowserWindow({
 		...overlayWindowOptions(),

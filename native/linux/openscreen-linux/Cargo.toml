@@ -1,6 +1,6 @@
 [package]
 name = "openscreen-linux"
-version = "3.0.0-rc.2"
+version = "3.0.0-rc.3"
 edition = "2021"
 publish = false
 license = "MIT"

@@ -35,6 +35,32 @@ pub(crate) fn hud_device_settings_footer() -> String {
     format!("OpenScreen Native · v{}", crate::settings_store::APP_VERSION)
 }
 
+// Show the destination layout, as in HudIcons.tsx and the GTK recording bar.
+fn orientation_icon(button: RectF, vertical: bool) -> (RectF, D2D_POINT_2F, D2D_POINT_2F) {
+    let cx = button.x + button.width * 0.5;
+    let cy = button.y + button.height * 0.5;
+    let scale = 16.0 / 24.0;
+    let (w, h) = if vertical { (18.0, 10.0) } else { (10.0, 18.0) };
+    let width = w * scale;
+    let height = h * scale;
+    let rect = RectF { x: cx - width * 0.5, y: cy - height * 0.5, width, height };
+    let (dx, dy) = if vertical { (0.0, height * 0.5) } else { (width * 0.5, 0.0) };
+    (rect, D2D_POINT_2F { x: cx - dx, y: cy - dy }, D2D_POINT_2F { x: cx + dx, y: cy + dy })
+}
+
+#[test]
+fn hud_orientation_icon_shows_the_next_layout_and_divides_its_short_axis() {
+    let button = RectF { x: 34.0, y: 17.0, width: 32.0, height: 34.0 };
+    let (tall, left, right) = orientation_icon(button, false);
+    assert!(tall.height > tall.width);
+    assert_eq!((left.y, right.y), (34.0, 34.0));
+    assert!((right.x - left.x - tall.width).abs() < 0.001);
+    let (wide, top, bottom) = orientation_icon(button, true);
+    assert!(wide.width > wide.height);
+    assert_eq!((top.x, bottom.x), (50.0, 50.0));
+    assert!((bottom.y - top.y - wide.height).abs() < 0.001);
+}
+
 fn format_mm_ss(sec: f64) -> String {
     let total = sec.max(0.0).floor() as u64;
     let m = total / 60;
@@ -171,13 +197,10 @@ impl ZeroCopyGpuPipeline {
         if lay_hov {
             self.fill_round(lay_r, r_btn, &hover_wash_b);
         }
-        self.draw_vec_icon(
-            VectorIcon::PanelsTopLeft,
-            lay_r.x + lay_r.width * 0.5,
-            lay_r.y + lay_r.height * 0.5,
-            15.0,
-            if lay_hov { hud_bright } else { muted },
-        );
+        let (icon, start, end) = orientation_icon(lay_r, hud.vertical_layout);
+        let brush = self.make_brush(if lay_hov { hud_bright } else { muted })?;
+        self.stroke_round(icon, 2.0, &brush, 1.5);
+        self.d2d_context.DrawLine(start, end, &brush, 1.5, None);
 
         // 3. Source selector button (`Monitor` + label in H mode, icon-only in V mode)
         let locked = hud.recording || hud.saving;

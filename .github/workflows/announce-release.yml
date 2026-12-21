@@ -47,27 +47,22 @@ on:
 
 permissions:
   contents: read
+  issues: read
 
 jobs:
   announce:
     name: Announce ${{ inputs.tag || github.event.release.tag_name }}
     runs-on: ubuntu-latest
-    environment: release
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # Resolved once, in one place, because the channel selection below needs to
-      # branch on `kind` and a step cannot read an `env:` entry declared beside it.
-      # On a release event `inputs.*` are empty strings, which GitHub expressions
-      # treat as falsy, so `||` picks the event side without any explicit test.
       - name: Resolve what is being announced
         id: ctx
+        env:
+          KIND: ${{ inputs.kind || (github.event.release.prerelease && 'rc' || 'stable') }}
         run: |
-          {
-            echo "tag=${{ inputs.tag || github.event.release.tag_name }}"
-            echo "kind=${{ inputs.kind || (github.event.release.prerelease && 'rc' || 'stable') }}"
-          } >> "$GITHUB_OUTPUT"
+          echo "kind=$KIND" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: ./.github/actions/setup
@@ -82,8 +77,8 @@ jobs:
           DISCORD_RC_TESTING_CHANNEL_ID: ${{ steps.ctx.outputs.kind == 'rc' && vars.DISCORD_RC_TESTING_CHANNEL_ID || '' }}
           # Only used to list the closed issues of the matching milestone; the
           # announcement still posts without it, just without that section.
-          GITHUB_TOKEN: ${{ secrets.OPENSCREEN_RELEASE_TOKEN }}
-          STABLE_TAG: ${{ steps.ctx.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+          STABLE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
           EXTRA: ${{ inputs.release_notes_extra }}
           KIND: ${{ steps.ctx.outputs.kind }}
           # Every path that ends without posting exits 0 by default, which is what

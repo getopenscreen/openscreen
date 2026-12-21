@@ -82,9 +82,10 @@ jobs:
             release/v3-win/*.sha256
 
   build-macos:
-    name: macOS Apple Silicon (Developer ID Signed + Notarized DMG & ZIP)
+    name: macOS Apple Silicon (DMG & ZIP)
     runs-on: macos-latest
-    environment: release
+    # Only an explicit unsigned QA dispatch can run without release credentials.
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.notarize_macos == false && 'native-qa' || 'release' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -117,6 +118,7 @@ jobs:
       - run: node scripts/fetch-onnxruntime.mjs
       - name: Resolve macOS signing secrets
         id: signing
+        if: github.event_name == 'push' || inputs.notarize_macos == true
         env:
           MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
           MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
@@ -165,9 +167,9 @@ jobs:
       - name: Package, Developer ID sign, and notarize macOS app
         env:
           MAC_CSC_NAME: ${{ steps.signing.outputs.enabled == 'true' && secrets.MAC_CSC_NAME || '' }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_ID: ${{ steps.signing.outputs.enabled == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ steps.signing.outputs.enabled == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ steps.signing.outputs.enabled == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
         run: |
           chmod +x native/macos/scripts/package-macos-native.sh
           EXTRA_ARGS=()
@@ -180,7 +182,7 @@ jobs:
             --out-dir "${RUNNER_TEMP}/v3-mac" \
             "${EXTRA_ARGS[@]}"
       - name: Delete temporary signing keychain
-        if: always()
+        if: always() && steps.signing.outputs.enabled == 'true'
         run: |
           security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/certificate.p12"

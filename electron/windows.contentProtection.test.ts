@@ -1,16 +1,28 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const electron = vi.hoisted(() => {
-	class FakeWindow {
-		constructor(readonly options: { type?: string }) {}
+const electron = await vi.hoisted(async () => {
+	const { EventEmitter } = await import("node:events");
+	class FakeWindow extends EventEmitter {
+		constructor(readonly options: { type?: string }) {
+			super();
+		}
 
 		webContents = { on: vi.fn(), send: vi.fn() };
 		setContentProtection = vi.fn();
 		setAutoHideMenuBar = vi.fn();
 		setVisibleOnAllWorkspaces = vi.fn();
 		setAlwaysOnTop = vi.fn();
-		once = vi.fn();
-		on = vi.fn();
+		isDestroyed = () => false;
+		isMinimized = () => false;
+		isVisible = () => this.visible;
+		visible = false;
+		show() {
+			this.visible = true;
+		}
+		hide() {
+			this.visible = false;
+		}
+		destroy = vi.fn();
 		loadURL = vi.fn();
 		loadFile = vi.fn();
 	}
@@ -106,6 +118,34 @@ it("keeps Notes above other apps' full-screen Spaces on macOS", async () => {
 		skipTransformProcessType: true,
 	});
 	expect(win.setContentProtection).toHaveBeenCalledWith(true);
+});
+
+describe("Notes during a legacy macOS display recording", () => {
+	it("starts hidden and survives close and reopen until the take ends", async () => {
+		const { createNotesWindow, reserveNotesForCapture } = await load("darwin", "26.6.2");
+		const notes = createNotesWindow(false);
+		const release = reserveNotesForCapture(notes);
+		const win = notes as unknown as InstanceType<typeof electron.FakeWindow>;
+		win.emit("ready-to-show");
+		expect(win.isVisible()).toBe(false);
+		win.show();
+		const preventDefault = vi.fn();
+		win.emit("close", { preventDefault });
+		expect(preventDefault).toHaveBeenCalledOnce();
+		expect(win.isVisible()).toBe(false);
+		win.show();
+		release();
+		expect(win.listenerCount("close")).toBe(0);
+		expect(win.destroy).not.toHaveBeenCalled();
+	});
+
+	it("disposes of the hidden window when recording ends or fails", async () => {
+		const { createNotesWindow, reserveNotesForCapture } = await load("darwin", "26.6.2");
+		const notes = createNotesWindow(false);
+		const release = reserveNotesForCapture(notes);
+		release();
+		expect(notes.destroy).toHaveBeenCalledOnce();
+	});
 });
 
 describe("HUD content protection on macOS", () => {

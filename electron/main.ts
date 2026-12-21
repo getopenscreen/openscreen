@@ -91,6 +91,7 @@ import {
 	createNotesWindow,
 	createSourceSelectorWindow,
 	getCameraPreviewWindow,
+	reserveNotesForCapture,
 } from "./windows";
 import { isWindowsUpdatePending } from "./windows-update";
 
@@ -1203,9 +1204,9 @@ function createSourceSelectorWindowWrapper() {
 	return sourceSelectorWindow;
 }
 
-function createNotesWindowWrapper() {
+function createNotesWindowWrapper(showOnReady = true) {
 	{
-		notesWindow = createNotesWindow();
+		notesWindow = createNotesWindow(showOnReady);
 		notesWindow.on("closed", () => {
 			notesWindow = null;
 			if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1583,6 +1584,7 @@ appReady?.then(async () => {
 		},
 		switchToHudWrapper,
 		() => editorHasUnsavedChanges,
+		() => reserveNotesForCapture(notesWindow ?? createNotesWindowWrapper(false)),
 	);
 
 	// Native STT (whisper.cpp + forced alignment) — single instance per app.

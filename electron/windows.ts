@@ -1079,8 +1079,22 @@ export function parkCameraPreviewWindow(win: BrowserWindow): void {
 	setUnresizableWindowBounds(win, { ...win.getBounds(), width: 1, height: 1 });
 }
 
-// Frameless Notes Window for taking notes during a recording.
-export function createNotesWindow(): BrowserWindow {
+// The legacy macOS display filter takes window IDs at start. Keep that same
+// window through close/reopen, then give a visible Notes window back to the user.
+export function reserveNotesForCapture(win: BrowserWindow) {
+	const hideOnClose = (event: Electron.Event) => {
+		event.preventDefault();
+		win.hide();
+	};
+	win.on("close", hideOnClose);
+	return () => {
+		if (win.isDestroyed()) return;
+		win.removeListener("close", hideOnClose);
+		if (!win.isVisible() && !win.isMinimized()) win.destroy();
+	};
+}
+
+export function createNotesWindow(showOnReady = true): BrowserWindow {
 	const wayland = usesWaylandBackend(process.platform, app.commandLine, process.env);
 	const size = { width: 400, height: notesWindowHeight(wayland) };
 	const min = { width: 360, height: NOTES_WINDOW_MIN_HEIGHT };
@@ -1121,7 +1135,7 @@ export function createNotesWindow(): BrowserWindow {
 	applyContentProtection(win, "Notes");
 	win.once("ready-to-show", () => {
 		applyContentProtection(win, "Notes");
-		win.show();
+		if (showOnReady) win.show();
 		if (wayland) shrinkOncePlaced(win, () => ({ size, min, max }));
 	});
 

@@ -2059,6 +2059,7 @@ export function registerIpcHandlers(
 	_switchToHud?: () => void,
 	/** The editor holds changes it has not saved (main.ts): an MCP take would close it. */
 	editorHasUnsavedChanges?: () => boolean,
+	reserveNotesForCapture?: () => () => void,
 ) {
 	/** The HUD is recording a take, the user's or an MCP client's. Set by `setAppRecording` only. */
 	let appRecording = false;
@@ -2601,6 +2602,12 @@ export function registerIpcHandlers(
 	);
 	// destroy() bypasses the preview close-to-hide handler during application shutdown.
 	app.on("before-quit", () => cameraPreview.dispose());
+	let releaseNotes: (() => void) | undefined;
+	function releaseCaptureNotes() {
+		releaseNotes?.();
+		releaseNotes = undefined;
+	}
+	app.on("before-quit", releaseCaptureNotes);
 	function ensureMacCameraPreviewWindow() {
 		const hud = getMainWindow();
 		if (
@@ -3519,6 +3526,8 @@ export function registerIpcHandlers(
 				pick?.bounds ?? request.source.bounds ?? sourceDisplay?.bounds ?? getSelectedSourceBounds();
 			const captureExcludedWindowSourceIds: string[] = [];
 			if (request.source.type === "display") {
+				// Apple's picker already excludes the whole app. The CLI has no Notes window.
+				if (!pickerSession) releaseNotes = reserveNotesForCapture?.();
 				for (const window of [getMainWindow(), getNotesWindow(), getCameraPreviewWindow()]) {
 					if (window && !window.isDestroyed()) {
 						captureExcludedWindowSourceIds.push(window.getMediaSourceId());
@@ -3681,6 +3690,7 @@ export function registerIpcHandlers(
 			};
 		} catch (error) {
 			console.error("Failed to start native macOS recording:", error);
+			releaseCaptureNotes();
 			const failedOutputPath = nativeMacCaptureTargetPath;
 			nativeMacCaptureProcess?.kill();
 			nativeMacCaptureProcess = null;
@@ -4181,6 +4191,7 @@ export function registerIpcHandlers(
 			return { success: false, error: error instanceof Error ? error.message : String(error) };
 		} finally {
 			nativeMacStopInFlight = false;
+			releaseCaptureNotes();
 			// A normal stop can keep the take for one retry when the user next starts a recording.
 			if (!retrySalvage) {
 				nativeMacCaptureProcess = null;

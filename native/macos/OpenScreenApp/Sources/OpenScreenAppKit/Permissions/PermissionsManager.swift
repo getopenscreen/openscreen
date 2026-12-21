@@ -135,8 +135,21 @@ public final class PermissionsManager: ObservableObject {
         return !completed && (missingOptionalOrSystem || requestedScreen)
     }
 
+    static func beginReviewIfNeeded(snapshot: PermissionsSnapshot, defaults: UserDefaults = .standard) -> Bool {
+        // A newly required grant starts a new review. System Settings may relaunch
+        // us without the legacy picker override that made the grant mandatory.
+        if snapshot.screenRequired && (snapshot.screen != .granted || snapshot.screenRequiresRelaunch) {
+            defaults.removeObject(forKey: completedKey)
+        }
+        return shouldShowAtLaunch(
+            snapshot: snapshot,
+            requestedScreen: hasRequested(.screen, defaults: defaults),
+            completed: isCompleted(defaults: defaults)
+        )
+    }
+
     public func noteWindowClosed(defaults: UserDefaults = .standard) {
-        if snapshot.screen == .granted || !snapshot.screenRequired {
+        if !snapshot.screenRequired || (snapshot.screen == .granted && !snapshot.screenRequiresRelaunch) {
             Self.markCompleted(defaults: defaults)
         }
     }
@@ -519,11 +532,7 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
 
     public func showIfNeeded() {
         let snapshot = PermissionsManager.readCurrentSnapshot()
-        if PermissionsManager.shouldShowAtLaunch(
-            snapshot: snapshot,
-            requestedScreen: PermissionsManager.hasRequested(.screen),
-            completed: PermissionsManager.isCompleted()
-        ) {
+        if PermissionsManager.beginReviewIfNeeded(snapshot: snapshot) {
             show()
         }
     }

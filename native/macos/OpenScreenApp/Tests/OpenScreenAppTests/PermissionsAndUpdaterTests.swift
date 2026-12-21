@@ -230,6 +230,30 @@ final class PermissionsAndUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testRequiredScreenRevocationRestartsCompletedReviewAcrossSystemRelaunch() throws {
+        let suite = "OpenScreen.PermissionReview.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var snapshot = PermissionsSnapshot(
+            screen: .granted, systemAudio: .granted, accessibility: .denied,
+            microphone: .granted, camera: .granted, screenRequired: false
+        )
+        PermissionsManager.markCompleted(defaults: defaults)
+        XCTAssertFalse(PermissionsManager.beginReviewIfNeeded(snapshot: snapshot, defaults: defaults))
+
+        snapshot.screenRequired = true
+        snapshot.screen = .denied
+        XCTAssertTrue(PermissionsManager.beginReviewIfNeeded(snapshot: snapshot, defaults: defaults))
+        XCTAssertFalse(PermissionsManager.isCompleted(defaults: defaults))
+
+        snapshot.screen = .granted
+        snapshot.screenRequired = false
+        XCTAssertTrue(PermissionsManager.beginReviewIfNeeded(snapshot: snapshot, defaults: defaults))
+        snapshot.accessibility = .granted
+        XCTAssertFalse(PermissionsManager.beginReviewIfNeeded(snapshot: snapshot, defaults: defaults))
+    }
+
+    @MainActor
     func testShouldIncludePickerWindowFiltersSystemChromeAndFallsBackToAppName() {
         let ownIDs: Set<CGWindowID> = [42]
         let ownBid = "com.getopenscreen.app"

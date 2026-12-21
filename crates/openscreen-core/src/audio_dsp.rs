@@ -365,6 +365,18 @@ impl fmt::Debug for NeuralEngine {
     }
 }
 
+impl Drop for NeuralEngine {
+    fn drop(&mut self) {
+        // Report once per engine, never on every 10 ms render callback.
+        if std::env::var_os("OPENSCREEN_AUDIO_DIAGNOSTICS").is_some() {
+            eprintln!(
+                "[voice-enhance] DeepFilterNet3 ch={} hops_processed={} process_errors={}",
+                self.df.ch, self.hops_processed, self.process_errors
+            );
+        }
+    }
+}
+
 impl Clone for NeuralEngine {
     fn clone(&self) -> Self {
         Self {
@@ -392,6 +404,9 @@ impl NeuralEngine {
             }
         };
         let hop = df.hop_size;
+        if std::env::var_os("OPENSCREEN_AUDIO_DIAGNOSTICS").is_some() {
+            eprintln!("[voice-enhance] DeepFilterNet3 DfTract initialized ch={ch} hop={hop}");
+        }
         Some(Self {
             df,
             in_buf: Array2::zeros((ch, hop)),
@@ -709,6 +724,19 @@ mod tests {
                 u * amp
             })
             .collect()
+    }
+
+    #[test]
+    fn neural_diagnostics_count_successful_complete_hops_only() {
+        let mut engine = NeuralEngine::new(1).expect("DeepFilterNet3 should initialize");
+        let hop = engine.df.hop_size;
+        engine.in_queues[0].extend(vec![0.1; 2 * hop - 1]);
+        engine.drain_hops();
+        assert_eq!(engine.hops_processed, 1);
+        assert_eq!(engine.process_errors, 0);
+        engine.in_queues[0].push_back(0.1);
+        engine.drain_hops();
+        assert_eq!(engine.hops_processed, 2);
     }
 
     #[test]

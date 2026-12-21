@@ -184,6 +184,66 @@ pub struct WgcStopResult {
     pub cursor_path: Option<PathBuf>,
     pub container_format: Option<String>,
     pub salvaged_on_timeout: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_loss: Option<WgcAudioLoss>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WgcAudioLoss {
+    Microphone,
+    SystemAudio,
+    Both,
+}
+
+impl WgcStopResult {
+    /// The helper reports loss on stderr, independently of the final stdout event.
+    fn read_audio_warnings(&mut self, diagnostics: &[String]) {
+        for line in diagnostics.iter().filter(|s| s.contains("wasapi-audio-lost")) {
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if event["event"] != "warning" || event["code"] != "wasapi-audio-lost" {
+                continue;
+            }
+            let source = match event["source"].as_str() {
+                Some("microphone") => WgcAudioLoss::Microphone,
+                Some("system-audio") => WgcAudioLoss::SystemAudio,
+                _ => continue,
+            };
+            self.audio_loss = Some(match self.audio_loss {
+                Some(previous) if previous != source => WgcAudioLoss::Both,
+                _ => source,
+            });
+        }
+    }
+
+    pub fn studio_status(&self, locale: &str) -> String {
+        let Some(loss) = self.audio_loss else {
+            return if self.salvaged_on_timeout {
+                "Recording salvaged and opened in Studio".into()
+            } else {
+                "Recording saved and opened in Studio".into()
+            };
+        };
+        // Keep the warning within the editor's 280 px status banner.
+        let fr = locale.starts_with("fr");
+        let saved = match (fr, self.salvaged_on_timeout) {
+            (true, true) => "Prise récupérée",
+            (true, false) => "Prise enregistrée",
+            (false, true) => "Recording recovered",
+            (false, false) => "Recording saved",
+        };
+        let warning = match (fr, loss) {
+            (true, WgcAudioLoss::Microphone) => "micro interrompu",
+            (true, WgcAudioLoss::SystemAudio) => "son système interrompu",
+            (true, WgcAudioLoss::Both) => "micro et son interrompus",
+            (false, WgcAudioLoss::Microphone) => "mic cut out",
+            (false, WgcAudioLoss::SystemAudio) => "system audio cut out",
+            (false, WgcAudioLoss::Both) => "mic and audio cut out",
+        };
+        format!("{saved} · {warning}")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -235,6 +295,7 @@ pub fn parse_wgc_stdout_events(lines: &[String]) -> Option<WgcStopResult> {
                         cursor_path: None,
                         container_format: ev.container_format.or(container),
                         salvaged_on_timeout: false,
+                        audio_loss: None,
                     });
                 }
             }
@@ -337,6 +398,7 @@ impl WgcCaptureProcess {
                                                 .container_format
                                                 .or_else(|| container_fmt.clone()),
                                             salvaged_on_timeout: false,
+                                            audio_loss: None,
                                         }));
                                     }
                                 }
@@ -358,9 +420,10 @@ impl WgcCaptureProcess {
             let lines_err = Arc::clone(&stderr_lines);
             std::thread::spawn(move || {
                 let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
+                for bytes in reader.split(b'\n').map_while(Result::ok) {
                     if let Ok(mut g) = lines_err.lock() {
-                        g.push(line);
+                        // A non-UTF-8 device diagnostic must not stop pipe draining.
+                        g.push(String::from_utf8_lossy(&bytes).trim_end().to_owned());
                     }
                 }
             })
@@ -559,7 +622,17 @@ impl WgcCaptureProcess {
 
     /// Gracefully request `stop` (+ close stdin EOF backstop) and wait up to 60s for
     /// `recording-stopped`, salvaging fragmented MP4 >= 64 KiB if a slow driver exceeds budget.
-    pub fn stop(mut self, timeout: Option<Duration>) -> Result<WgcStopResult> {
+    pub fn stop(self, timeout: Option<Duration>) -> Result<WgcStopResult> {
+        let diagnostics = Arc::clone(&self.stderr_lines);
+        let mut result = self.finalize(timeout)?;
+        // Finalization joins both drain threads for normal and salvaged takes.
+        if let Ok(lines) = diagnostics.lock() {
+            result.read_audio_warnings(&lines);
+        }
+        Ok(result)
+    }
+
+    fn finalize(mut self, timeout: Option<Duration>) -> Result<WgcStopResult> {
         let _ = self.send_command("stop");
         // Drop stdin as EOF backstop (`main.cpp:641`)
         let _ = self.child.stdin.take();
@@ -630,6 +703,7 @@ impl WgcCaptureProcess {
                     cursor_path: None,
                     container_format: None,
                     salvaged_on_timeout: false,
+                    audio_loss: None,
                 });
             }
         }
@@ -641,6 +715,7 @@ impl WgcCaptureProcess {
                 cursor_path: None,
                 container_format: Some(NATIVE_WINDOWS_FRAGMENTED_CONTAINER.into()),
                 salvaged_on_timeout: true,
+                audio_loss: None,
             });
         }
 
@@ -2027,6 +2102,42 @@ mod tests {
     }
 
     #[test]
+    fn wasapi_loss_warns_after_save_without_discarding_the_take() {
+        let mut take = parse_wgc_stdout_events(&[
+            r#"{"event":"recording-stopped","screenPath":"take.mp4"}"#.into(),
+        ])
+        .unwrap();
+        take.read_audio_warnings(&[
+            "diagnostic: wasapi-audio-lost".into(),
+            r#"{"event":"warning","code":"wasapi-audio-lost","source":"camera"}"#.into(),
+            r#"{"event":"info","code":"wasapi-audio-lost","source":"microphone"}"#.into(),
+        ]);
+        assert_eq!(take.audio_loss, None);
+        assert_eq!(
+            take.studio_status("en"),
+            "Recording saved and opened in Studio"
+        );
+        let mic = r#"{"event":"warning","code":"wasapi-audio-lost","source":"microphone","operation":"GetBuffer","hr":"0x88890004"}"#;
+        let system = r#"{"event":"warning","code":"wasapi-audio-lost","source":"system-audio"}"#;
+        let mut salvaged = take.clone();
+        take.read_audio_warnings(&[mic.into(), mic.into()]);
+        assert_eq!(take.audio_loss, Some(WgcAudioLoss::Microphone));
+        assert_eq!(
+            take.studio_status("fr"),
+            "Prise enregistrée · micro interrompu"
+        );
+        assert_eq!(take.screen_path, PathBuf::from("take.mp4"));
+        salvaged.salvaged_on_timeout = true;
+        salvaged.read_audio_warnings(&[system.into()]);
+        assert_eq!(
+            salvaged.studio_status("en"),
+            "Recording recovered · system audio cut out"
+        );
+        salvaged.read_audio_warnings(&[mic.into()]);
+        assert_eq!(salvaged.audio_loss, Some(WgcAudioLoss::Both));
+    }
+
+    #[test]
     fn parses_wgc_stdout_events_and_imports_capture_into_store() {
         let lines = vec![
             "[stop-timing] step=encoder-finalize elapsed_ms=120".into(),
@@ -2062,6 +2173,7 @@ mod tests {
                 cursor_path: None,
                 container_format: Some("fragmented-mp4".into()),
                 salvaged_on_timeout: false,
+                audio_loss: None,
             },
             Some(12.5),
         )
@@ -2085,6 +2197,7 @@ mod tests {
                 cursor_path: None,
                 container_format: Some("fragmented-mp4".into()),
                 salvaged_on_timeout: false,
+                audio_loss: None,
             },
             Some(4.5),
         );

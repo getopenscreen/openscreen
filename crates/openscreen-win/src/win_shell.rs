@@ -13415,11 +13415,7 @@ fn complete_wgc_recording_stop(
             }
             ctx.state.mode = EditorWorkspaceMode::Edit;
             ctx.state.scene_dirty = true;
-            ctx.state.status_banner = Some(if res.salvaged_on_timeout {
-                "Recording salvaged and opened in Studio".into()
-            } else {
-                "Recording saved and opened in Studio".into()
-            });
+            ctx.state.status_banner = Some(res.studio_status(&ctx.state.locale));
             ctx.state.refresh_recordings_entries();
             ctx.gpu.reset_compositor_session();
             let reset_clk = matches!(completed.target_mode, RecTargetMode::NewProject);

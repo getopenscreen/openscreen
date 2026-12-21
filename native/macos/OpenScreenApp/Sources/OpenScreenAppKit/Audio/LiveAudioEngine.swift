@@ -8,112 +8,90 @@ import os
 
 // MARK: - Real-Time Voice Enhance DSP (100% Parity with Export & Windows WASAPI)
 
-/// Stateless-per-buffer, zero-allocation 85 Hz 1st-order high-pass filter + `+3.5 dB` (`1.496x`)
-/// vocal presence boost + `tanh()` soft-limiter, matching `crates/compositor/src/audio.rs:74-92`
-/// and `crates/openscreen-win/src/audio_wasapi.rs:908-924` identically.
+/// Real-time Studio Neural Voice Enhance processor delegating directly to the shared Rust SSOT
+/// (`openscreen_core::audio_dsp::VoiceEnhanceDsp`: DeepFilterNet3 48 kHz neural denoising +
+/// 90 Hz HPF + de-mud + presence/air EQ + smooth compressor + `tanh` ceiling).
 public final class VoiceEnhanceDSPProcessor: @unchecked Sendable {
     public static let highPassCutoffHz: Double = 85.0
     public static let gainLinear: Float = 1.496 // +3.5 dB
 
-    private static let coreConstants: (hpfHz: Double, boost: Float) = {
-        let c = OpenScreenEngine.voiceEnhanceConstants()
-        let hpf = (c.hpfHz.isFinite && c.hpfHz > 1.0) ? Double(c.hpfHz) : highPassCutoffHz
-        let boost = (c.boost.isFinite && c.boost > 0.0) ? c.boost : gainLinear
-        return (hpf, boost)
-    }()
-
+    private let lock = NSLock()
+    private var handle: OpenScreenEngine.VoiceEnhanceHandle
     private var sampleRate: Double
-    private var alpha: Float
-    private let boostLinear: Float
-    private var prevIn: [Float]
-    private var prevOut: [Float]
+    private var channels: Int
 
     public init(sampleRate: Double = 48_000.0, channels: Int = 2) {
         let sr = sampleRate > 1.0 ? sampleRate : 48_000.0
-        let ch = max(1, channels)
+        let ch = max(1, min(2, channels))
         self.sampleRate = sr
-        self.alpha = Self.computeAlpha(sampleRate: sr)
-        self.boostLinear = Self.coreConstants.boost
-        self.prevIn = [Float](repeating: 0.0, count: ch)
-        self.prevOut = [Float](repeating: 0.0, count: ch)
-    }
-
-    public static func computeAlpha(sampleRate: Double) -> Float {
-        let sr = sampleRate > 1.0 ? sampleRate : 48_000.0
-        let dt = 1.0 / sr
-        let rc = 1.0 / (2.0 * Double.pi * coreConstants.hpfHz)
-        return Float(rc / (rc + dt))
+        self.channels = ch
+        self.handle = OpenScreenEngine.VoiceEnhanceHandle(sampleRateHz: Float(sr))
     }
 
     public func configure(sampleRate: Double, channels: Int) {
         let sr = sampleRate > 1.0 ? sampleRate : 48_000.0
-        let ch = max(1, channels)
+        let ch = max(1, min(2, channels))
+        lock.lock()
+        let needsRecreate = abs(sr - self.sampleRate) > 0.5
         self.sampleRate = sr
-        self.alpha = Self.computeAlpha(sampleRate: sr)
-        if prevIn.count != ch {
-            prevIn = [Float](repeating: 0.0, count: ch)
-            prevOut = [Float](repeating: 0.0, count: ch)
+        self.channels = ch
+        if needsRecreate {
+            self.handle = OpenScreenEngine.VoiceEnhanceHandle(sampleRateHz: Float(sr))
         } else {
-            reset()
+            self.handle.reset()
         }
+        self.handle.warmUp(channels: ch)
+        lock.unlock()
     }
 
     public func reset() {
-        for i in 0..<prevIn.count {
-            prevIn[i] = 0.0
-            prevOut[i] = 0.0
-        }
+        lock.lock()
+        handle.reset()
+        lock.unlock()
     }
 
-    /// Processes a single non-interleaved Float32 channel buffer in-place (zero allocations).
+    /// Processes a single mono Float32 buffer in-place via the shared Rust DeepFilterNet3 engine.
     @inline(__always)
-    public func processChannel(channel: Int, samples: UnsafeMutablePointer<Float>, frameCount: Int) {
-        guard frameCount > 0, channel >= 0, channel < prevIn.count else { return }
-        var pIn = prevIn[channel]
-        var pOut = prevOut[channel]
-        let a = alpha
-        let boost = boostLinear
-        for i in 0..<frameCount {
-            let x = samples[i]
-            let y = a * (pOut + x - pIn)
-            pIn = x
-            pOut = y
-            samples[i] = tanhf(y * boost)
-        }
-        prevIn[channel] = pIn
-        prevOut[channel] = pOut
+    public func processMono(_ samples: UnsafeMutablePointer<Float>, frameCount: Int) {
+        guard frameCount > 0 else { return }
+        lock.lock()
+        handle.processMono(samples, count: frameCount)
+        lock.unlock()
     }
 
-    /// Processes interleaved Float32 samples in-place via raw pointer (zero allocations).
+    /// Processes planar stereo Float32 buffers `(left, right)` in-place via DeepFilterNet3.
+    @inline(__always)
+    public func processPlanarStereo(
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    ) {
+        guard frameCount > 0 else { return }
+        lock.lock()
+        handle.processPlanarStereo(left: left, right: right, frameCount: frameCount)
+        lock.unlock()
+    }
+
+    /// Processes interleaved Float32 samples in-place via raw pointer.
     @inline(__always)
     public func processInterleavedPointer(
         _ samples: UnsafeMutablePointer<Float>,
         frameCount: Int,
         channels: Int
     ) {
-        let ch = min(max(1, channels), prevIn.count)
         guard frameCount > 0 else { return }
-        let a = alpha
-        let boost = boostLinear
-        for frame in 0..<frameCount {
-            let base = frame * channels
-            for c in 0..<ch {
-                let idx = base + c
-                let x = samples[idx]
-                let y = a * (prevOut[c] + x - prevIn[c])
-                prevIn[c] = x
-                prevOut[c] = y
-                samples[idx] = tanhf(y * boost)
-            }
+        lock.lock()
+        if channels <= 1 {
+            handle.processMono(samples, count: frameCount)
+        } else {
+            handle.processInterleavedStereo(samples, sampleCount: frameCount * 2)
         }
+        lock.unlock()
     }
 
     /// Processes an interleaved Float32 Swift array in-place (used by unit tests & offline checks).
     public func processInterleaved(_ samples: inout [Float], channels: Int) {
-        let ch = max(1, channels)
-        if prevIn.count != ch {
-            configure(sampleRate: sampleRate, channels: ch)
-        }
+        let ch = max(1, min(2, channels))
         let frameCount = samples.count / ch
         guard frameCount > 0 else { return }
         samples.withUnsafeMutableBufferPointer { buf in
@@ -243,13 +221,15 @@ private final class VoiceEnhanceAUAudioUnit: AUAudioUnit {
             if outABL.count == 1, channels > 1, let data = outABL[0].mData {
                 let ptr = data.assumingMemoryBound(to: Float.self)
                 processor.processInterleavedPointer(ptr, frameCount: frames, channels: channels)
-            } else {
-                let bufs = min(outABL.count, channels)
-                for ch in 0..<bufs {
-                    guard let data = outABL[ch].mData else { continue }
-                    let ptr = data.assumingMemoryBound(to: Float.self)
-                    processor.processChannel(channel: ch, samples: ptr, frameCount: frames)
-                }
+            } else if outABL.count >= 2, channels >= 2,
+                      let leftData = outABL[0].mData,
+                      let rightData = outABL[1].mData {
+                let leftPtr = leftData.assumingMemoryBound(to: Float.self)
+                let rightPtr = rightData.assumingMemoryBound(to: Float.self)
+                processor.processPlanarStereo(left: leftPtr, right: rightPtr, frameCount: frames)
+            } else if let data = outABL.first?.mData {
+                let ptr = data.assumingMemoryBound(to: Float.self)
+                processor.processMono(ptr, frameCount: frames)
             }
             return noErr
         }

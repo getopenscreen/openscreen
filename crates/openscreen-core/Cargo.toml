@@ -12,5 +12,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
 anyhow.workspace = true
+deep-filter-rt = "0.2.0"
+ndarray17 = { package = "ndarray", version = "0.17" }
 serde.workspace = true
 serde_json.workspace = true

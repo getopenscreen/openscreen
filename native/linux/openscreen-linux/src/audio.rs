@@ -49,9 +49,9 @@ pub fn doc_voice_enhance_enabled(doc: &AxcutDocument) -> bool {
         .unwrap_or(false)
 }
 
-/// Real-time Voice Enhance DSP delegating to the canonical SSOT implementation in
-/// `openscreen_core::audio_dsp::VoiceEnhanceDsp` (85 Hz 1st-order HPF + `+3.5 dB` boost + `tanh`).
-#[derive(Debug, Clone, Copy)]
+/// Real-time Studio Neural Voice Enhance DSP delegating to the canonical SSOT implementation in
+/// `openscreen_core::audio_dsp::VoiceEnhanceDsp` (DeepFilterNet3 48 kHz + Vocal Clarity Chain).
+#[derive(Debug, Clone)]
 pub struct VoiceEnhanceDsp {
     inner: CoreVoiceEnhanceDsp,
 }
@@ -1226,46 +1226,54 @@ mod tests {
     }
 
     #[test]
-    fn voice_enhance_dsp_matches_export_and_wasapi_hpf_boost_and_tanh_soft_clip() {
+    fn voice_enhance_dsp_suppresses_noise_and_rumble_using_core_ssot() {
         let mut dsp = VoiceEnhanceDsp::new(SAMPLE_RATE_HZ);
         let dt = 1.0_f32 / SAMPLE_RATE_HZ as f32;
         let rc = 1.0_f32 / (std::f32::consts::TAU * 85.0);
         let expected_alpha = rc / (rc + dt);
         assert!((dsp.alpha() - expected_alpha).abs() < 1e-6);
 
-        // 1. DC / low-frequency rumble (0 Hz) decays toward 0 via 85 Hz 1st-order HPF.
-        let mut dc = vec![0.5_f32; 4800 * 2]; // 100 ms stereo DC offset
+        // 1. DC / low-frequency rumble (0 Hz) decays toward 0 via 90 Hz 2nd-order HPF.
+        let mut dc = vec![0.4_f32; 48_000 * 2];
         dsp.process_interleaved(&mut dc, 2);
         let tail_l = dc[dc.len() - 2].abs();
         let tail_r = dc[dc.len() - 1].abs();
-        assert!(tail_l < 0.02 && tail_r < 0.02, "85 Hz HPF must reject DC rumble, got L={tail_l}, R={tail_r}");
-
-        // 2. Mid-band vocal 1 kHz sine passes HPF and gets +3.5 dB (1.496x) presence lift.
-        dsp.reset();
-        let frames = 2400;
-        let mut voice = Vec::with_capacity(frames * 2);
-        for i in 0..frames {
-            let s = 0.2_f32 * (std::f32::consts::TAU * 1000.0 * (i as f32) / SAMPLE_RATE_HZ as f32).sin();
-            voice.push(s);
-            voice.push(s);
-        }
-        let in_peak = 0.2_f32;
-        dsp.process_interleaved(&mut voice, 2);
-        let out_peak = voice[1200..].iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-        let expected_peak = (in_peak * VOICE_ENHANCE_BOOST).tanh();
         assert!(
-            (out_peak - expected_peak).abs() < 0.02,
-            "1 kHz vocal peak expected ~{expected_peak:.3}, got {out_peak:.3}"
+            tail_l < 0.02 && tail_r < 0.02,
+            "90 Hz HPF must reject DC rumble, got L={tail_l}, R={tail_r}"
+        );
+
+        // 2. Stationary broadband noise is significantly attenuated by DeepFilterNet3.
+        dsp.reset();
+        let mut state = 0x9E37_79B9_u32;
+        let mut noisy = Vec::with_capacity(48_000 * 2);
+        for _ in 0..48_000 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let s = ((state as f32 / u32::MAX as f32) * 2.0 - 1.0) * 0.08;
+            noisy.push(s);
+            noisy.push(s);
+        }
+        let in_rms = (noisy[48_000..].iter().map(|v| v * v).sum::<f32>() / 48_000.0).sqrt();
+        dsp.process_interleaved(&mut noisy, 2);
+        let out_rms = (noisy[48_000..].iter().map(|v| v * v).sum::<f32>() / 48_000.0).sqrt();
+        assert!(noisy.iter().all(|s| s.is_finite() && s.abs() < 1.0));
+        assert!(
+            out_rms < in_rms * 0.32,
+            "DeepFilterNet3 should suppress noise by >= 10 dB: in={in_rms:.4}, out={out_rms:.4}"
         );
 
         // 3. Hot transient gets smoothly soft-clipped strictly inside (-1, 1) via tanh.
         dsp.reset();
-        let mut hot = vec![2.5_f32, -2.5_f32];
+        let mut hot = vec![2.5_f32; 960 * 2];
+        for (i, s) in hot.iter_mut().enumerate() {
+            if i % 2 == 1 {
+                *s = -2.5;
+            }
+        }
         dsp.process_interleaved(&mut hot, 2);
-        let expected_first = (expected_alpha * 2.5 * VOICE_ENHANCE_BOOST).tanh();
-        assert!((hot[0] - expected_first).abs() < 1e-5);
-        assert!((hot[1] + expected_first).abs() < 1e-5);
-        assert!(hot[0] < 1.0 && hot[1] > -1.0);
+        assert!(hot.iter().all(|s| s.is_finite() && s.abs() < 1.0));
 
         // 4. Atomic flag on LiveAudioWorker toggles instantaneously and tracks document updates.
         let mut doc = create_empty_document("ve_flag", "VE Flag", "2026-01-01T00:00:00Z");

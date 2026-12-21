@@ -1301,6 +1301,113 @@ pub unsafe extern "C" fn os_audio_voice_enhance_constants(
     }
 }
 
+/// Opaque handle owning a stateful DeepFilterNet3 + Studio Vocal Clarity processor.
+pub struct OsVoiceEnhanceHandle(crate::audio_dsp::VoiceEnhanceDsp);
+
+/// Allocate a new neural Voice Enhance processor for `sample_rate_hz`.
+#[no_mangle]
+pub extern "C" fn os_voice_enhance_create(sample_rate_hz: f32) -> *mut OsVoiceEnhanceHandle {
+    Box::into_raw(Box::new(OsVoiceEnhanceHandle(
+        crate::audio_dsp::VoiceEnhanceDsp::new(sample_rate_hz),
+    )))
+}
+
+/// Pre-initialize the neural model weights for `channels` (1 or 2) off the real-time thread.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by `os_voice_enhance_create`.
+#[no_mangle]
+pub unsafe extern "C" fn os_voice_enhance_warm_up(
+    handle: *mut OsVoiceEnhanceHandle,
+    channels: u32,
+) {
+    if let Some(h) = unsafe { handle.as_mut() } {
+        if channels <= 1 {
+            h.0.warm_up_mono();
+        } else {
+            h.0.warm_up_stereo();
+        }
+    }
+}
+
+/// Reset filter, compressor, resampler, and ring-buffer state.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by `os_voice_enhance_create`.
+#[no_mangle]
+pub unsafe extern "C" fn os_voice_enhance_reset(handle: *mut OsVoiceEnhanceHandle) {
+    if let Some(h) = unsafe { handle.as_mut() } {
+        h.0.reset();
+    }
+}
+
+/// Process `sample_count` mono `f32` samples in place.
+///
+/// # Safety
+/// `handle` must be valid and `samples` must be valid for `sample_count` writable `f32`s.
+#[no_mangle]
+pub unsafe extern "C" fn os_voice_enhance_process_mono(
+    handle: *mut OsVoiceEnhanceHandle,
+    samples: *mut f32,
+    sample_count: usize,
+) {
+    if let Some(h) = unsafe { handle.as_mut() } {
+        if !samples.is_null() && sample_count > 0 {
+            let slice = unsafe { std::slice::from_raw_parts_mut(samples, sample_count) };
+            h.0.process_mono(slice);
+        }
+    }
+}
+
+/// Process `sample_count` interleaved stereo `f32` samples in place.
+///
+/// # Safety
+/// `handle` must be valid and `samples` must be valid for `sample_count` writable `f32`s.
+#[no_mangle]
+pub unsafe extern "C" fn os_voice_enhance_process_interleaved_stereo(
+    handle: *mut OsVoiceEnhanceHandle,
+    samples: *mut f32,
+    sample_count: usize,
+) {
+    if let Some(h) = unsafe { handle.as_mut() } {
+        if !samples.is_null() && sample_count > 0 {
+            let slice = unsafe { std::slice::from_raw_parts_mut(samples, sample_count) };
+            h.0.process_interleaved_stereo(slice);
+        }
+    }
+}
+
+/// Process `frame_count` planar stereo frames `(left, right)` in place.
+///
+/// # Safety
+/// `handle` must be valid and `left`/`right` must each be valid for `frame_count` writable `f32`s.
+#[no_mangle]
+pub unsafe extern "C" fn os_voice_enhance_process_planar_stereo(
+    handle: *mut OsVoiceEnhanceHandle,
+    left: *mut f32,
+    right: *mut f32,
+    frame_count: usize,
+) {
+    if let Some(h) = unsafe { handle.as_mut() } {
+        if !left.is_null() && !right.is_null() && frame_count > 0 {
+            let l = unsafe { std::slice::from_raw_parts_mut(left, frame_count) };
+            let r = unsafe { std::slice::from_raw_parts_mut(right, frame_count) };
+            h.0.process_planar_stereo(l, r);
+        }
+    }
+}
+
+/// Destroy a handle returned by `os_voice_enhance_create`.
+///
+/// # Safety
+/// `handle` must be null or a unique pointer returned by `os_voice_enhance_create`.
+#[no_mangle]
+pub unsafe extern "C" fn os_voice_enhance_destroy(handle: *mut OsVoiceEnhanceHandle) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
 /// Compute the canonical v2.5 single-color gradient CSS string (`oneColorGradient`).
 ///
 /// # Safety

@@ -21,6 +21,7 @@ public struct FloatingInspectorView: View {
 
     @State private var showClipPickerMenu = false
     @State private var showFacetHelpPopover = false
+    @State private var showCustomGradientPopover = false
     @State private var webcamCropThumb: NSImage?
     @State private var camBgCustomTab: BackgroundKind = .solid
     @State private var webcamCropPanStart: WebcamCropRect?
@@ -629,35 +630,54 @@ public struct FloatingInspectorView: View {
                         }
                     }
 
-                    // One-color gradient seed picker (`os_style_one_color_gradient`)
-                    HStack(spacing: 8) {
-                        Text(i18n.string("inspector.customGradient", fallback: i18n.currentLocale.hasPrefix("fr") ? "Dégradé sur mesure" : "Custom gradient"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(p.fg2)
-                        Spacer()
-                        Text(seedHex.uppercased())
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(p.muted)
-                        ColorPicker(
-                            "",
-                            selection: Binding(
-                                get: { BackgroundPaletteCatalog.swiftUIColor(hex: seedHex) },
-                                set: { newColor in
-                                    let nsColor = NSColor(newColor)
-                                    let hex = BackgroundPaletteCatalog.hexString(from: nsColor)
-                                    let css = (try? OpenScreenEngine.oneColorGradientCSS(hex: hex))
-                                        ?? BackgroundPaletteCatalog.oneColorGradient(hex: hex)
-                                    controller.mutateComposition { comp in
-                                        comp.backgroundKind = .gradient
-                                        comp.wallpaperValue = css
-                                    }
+                    // Dedicated 2-stop + angle custom gradient creator popover (matching Windows & Linux)
+                    let parsedGrad = Self.parseGradientSpec(currentGradCss)
+                    let displayStart = parsedGrad?.startHex ?? seedHex
+                    let displayEnd = parsedGrad?.endHex ?? BackgroundPaletteCatalog.gradientStops(currentGradCss).endHex
+                    let displayAngle = parsedGrad?.angleDeg ?? 135.0
+                    Button {
+                        showCustomGradientPopover.toggle()
+                    } label: {
+                        HStack(spacing: 8) {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Self.linearGradient(startHex: displayStart, endHex: displayEnd, angleDeg: displayAngle))
+                                .frame(width: 28, height: 18)
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(p.border, lineWidth: 1))
+                            Text(i18n.string("inspector.customGradient", fallback: i18n.currentLocale.hasPrefix("fr") ? "Dégradé sur mesure" : "Custom gradient"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.fg2)
+                            Spacer()
+                            Text("\(Int(displayAngle.rounded()))°")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(p.muted)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(p.muted)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(showCustomGradientPopover ? p.brand : p.border, lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.osPlain)
+                    .osInteractiveCursor()
+                    .popover(isPresented: $showCustomGradientPopover, arrowEdge: .leading) {
+                        CustomGradientPopoverView(
+                            startHex: displayStart,
+                            endHex: displayEnd,
+                            angleDeg: displayAngle,
+                            isFrench: i18n.currentLocale.hasPrefix("fr"),
+                            p: p,
+                            onChange: { newStart, newEnd, newAngle in
+                                let css = "linear-gradient(\(Int(newAngle.rounded()))deg, \(newStart) 0%, \(newEnd) 100%)"
+                                controller.mutateComposition { comp in
+                                    comp.backgroundKind = .gradient
+                                    comp.wallpaperValue = css
                                 }
-                            ),
-                            supportsOpacity: false
+                            }
                         )
-                        .labelsHidden()
-                        .frame(width: 28, height: 22)
-                        .osInteractiveCursor()
                     }
                 }
             } else {
@@ -3507,5 +3527,187 @@ private struct FloatingFacetRailView: View, Equatable {
         }
         .buttonStyle(.osPlain)
         .help(osNative: help)
+    }
+}
+
+private extension FloatingInspectorView {
+    static func parseGradientSpec(_ css: String) -> (angleDeg: Double, startHex: String, endHex: String)? {
+        let lower = css.lowercased()
+        guard lower.contains("gradient") else { return nil }
+        var angle = 135.0
+        if let range = lower.range(of: #"(-?\d+(?:\.\d+)?)\s*deg"#, options: .regularExpression),
+           let num = Double(lower[range].replacingOccurrences(of: "deg", with: "").trimmingCharacters(in: .whitespaces)) {
+            angle = num.truncatingRemainder(dividingBy: 360.0)
+            if angle < 0 { angle += 360.0 }
+        }
+        guard let regex = try? NSRegularExpression(pattern: "#[0-9a-fA-F]{6}") else { return nil }
+        let ns = css as NSString
+        let matches = regex.matches(in: css, range: NSRange(location: 0, length: ns.length))
+        guard let first = matches.first else { return nil }
+        let start = ns.substring(with: first.range).uppercased()
+        let end = matches.count >= 2 ? ns.substring(with: matches.last!.range).uppercased() : start
+        return (angle, start, end)
+    }
+
+    static func linearGradient(startHex: String, endHex: String, angleDeg: Double) -> LinearGradient {
+        let rad = (angleDeg - 90.0) * .pi / 180.0
+        let dx = cos(rad) * 0.5
+        let dy = sin(rad) * 0.5
+        return LinearGradient(
+            colors: [
+                BackgroundPaletteCatalog.swiftUIColor(hex: startHex),
+                BackgroundPaletteCatalog.swiftUIColor(hex: endHex),
+            ],
+            startPoint: UnitPoint(x: 0.5 - dx, y: 0.5 - dy),
+            endPoint: UnitPoint(x: 0.5 + dx, y: 0.5 + dy)
+        )
+    }
+}
+
+private struct CustomGradientPopoverView: View {
+    let startHex: String
+    let endHex: String
+    let angleDeg: Double
+    let isFrench: Bool
+    let p: ResolvedThemePalette
+    let onChange: (String, String, Double) -> Void
+
+    private static let quickSwatches: [String] = [
+        "#6366F1", "#EC4899", "#0EA5E9", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#111827",
+    ]
+    private static let quickAngles: [Double] = [90, 135, 180, 270]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(isFrench ? "Créateur de dégradé" : "Gradient creator")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.fg)
+                Spacer()
+                Button {
+                    onChange(endHex, startHex, angleDeg)
+                } label: {
+                    Label(isFrench ? "Inverser" : "Swap", systemImage: "arrow.left.arrow.right")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(p.border, lineWidth: 1))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.osPlain)
+                .osInteractiveCursor()
+            }
+
+            // Live gradient preview
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(FloatingInspectorView.linearGradient(startHex: startHex, endHex: endHex, angleDeg: angleDeg))
+                .frame(height: 54)
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.border, lineWidth: 1))
+
+            // Start color stop
+            stopRow(
+                label: isFrench ? "Début" : "Start",
+                hex: startHex,
+                onPick: { onChange($0, endHex, angleDeg) }
+            )
+
+            // End color stop
+            stopRow(
+                label: isFrench ? "Fin" : "End",
+                hex: endHex,
+                onPick: { onChange(startHex, $0, angleDeg) }
+            )
+
+            // Angle control + quick pills
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(isFrench ? "Angle" : "Angle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                    Spacer()
+                    Text("\(Int(angleDeg.rounded()))°")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                }
+                Slider(
+                    value: Binding(
+                        get: { angleDeg },
+                        set: { onChange(startHex, endHex, $0) }
+                    ),
+                    in: 0...360,
+                    step: 5
+                )
+                HStack(spacing: 5) {
+                    ForEach(Self.quickAngles, id: \.self) { a in
+                        let active = abs(angleDeg - a) < 1.0
+                        Button {
+                            onChange(startHex, endHex, a)
+                        } label: {
+                            Text("\(Int(a))°")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(active ? p.brand : p.fg2)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.osPlain)
+                        .osInteractiveCursor()
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 268)
+    }
+
+    private func stopRow(label: String, hex: String, onPick: @escaping (String) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                Spacer()
+                Text(hex.uppercased())
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(p.muted)
+                ColorPicker(
+                    "",
+                    selection: Binding(
+                        get: { BackgroundPaletteCatalog.swiftUIColor(hex: hex) },
+                        set: { newColor in
+                            onPick(BackgroundPaletteCatalog.hexString(from: NSColor(newColor)).uppercased())
+                        }
+                    ),
+                    supportsOpacity: false
+                )
+                .labelsHidden()
+                .frame(width: 26, height: 20)
+                .osInteractiveCursor()
+            }
+            HStack(spacing: 5) {
+                ForEach(Self.quickSwatches, id: \.self) { swatch in
+                    let active = swatch.caseInsensitiveCompare(hex) == .orderedSame
+                    Button {
+                        onPick(swatch)
+                    } label: {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(BackgroundPaletteCatalog.swiftUIColor(hex: swatch))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 18)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .stroke(active ? p.brand : Color.white.opacity(0.12), lineWidth: active ? 2 : 0.75)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.osPlain)
+                    .osInteractiveCursor()
+                }
+            }
+        }
     }
 }

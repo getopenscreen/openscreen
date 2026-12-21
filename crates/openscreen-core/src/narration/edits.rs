@@ -1760,6 +1760,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn complete_voice_picks_up_typed_and_edited_words_on_recorded_clips() {
+        let mut doc = make_narrated_doc(&[("clip_a", 6.0, &[("hola", 0.5, 1.0), ("mundo", 3.5, 4.0)])]);
+        let tr = doc.transcripts.first_mut().unwrap();
+        // Simulate a newly typed phrase in a silent gap (not from recording, clip has audio).
+        tr.words.push(AxcutWord {
+            id: "typed_1".into(),
+            segment_id: tr.segments[0].id.clone(),
+            start_sec: 1.5,
+            end_sec: 2.5,
+            text: "playa".into(),
+            source: Some(WordSource::User),
+            original_text: None,
+            fragment_of: None,
+            keep_voice: false,
+            camera_requested: None,
+        });
+        // Simulate an edited/rewritten recorded word (original_text != text).
+        tr.words[0].original_text = Some("original".into());
+        tr.words[0].keep_voice = false;
+        // Explicitly excluded word must remain skipped.
+        tr.words[1].original_text = Some("original2".into());
+        tr.words[1].keep_voice = true;
+        tr.segments[0].word_ids = tr.words.iter().map(|w| w.id.clone()).collect();
+        doc.timeline.clips[0].word_refs.push("typed_1".into());
+
+        let sheet = Sheet::new(&doc);
+        let typed_piece = sheet.pieces.iter().find(|p| p.word.as_deref() == Some("typed_1")).unwrap();
+        assert!(!typed_piece.has_voice, "newly typed word on recorded clip must not claim has_voice");
+        assert!(typed_piece.needs_voice(), "newly typed word must be eligible for + Voice");
+
+        let edited_piece = sheet.pieces.iter().find(|p| p.word.as_deref() == Some("clip_a_w0")).unwrap();
+        assert!(edited_piece.needs_voice(), "edited recorded word must be eligible for + Voice");
+
+        let excluded_piece = sheet.pieces.iter().find(|p| p.word.as_deref() == Some("clip_a_w1")).unwrap();
+        assert!(!excluded_piece.needs_voice(), "keep_voice=true must remain excluded");
+
+        let mut editor = Editor::default();
+        let mut session = Session::<()>::new(&mut doc, &mut editor, "en");
+        session.apply(&sheet, Action::CompleteVoice).unwrap();
+        assert!(session.changed, "+ Voice must queue eligible typed/edited words");
+    }
+
+    #[test]
     fn repeat_fill_names_the_exclusions_without_editing_them() {
         let sheet = Sheet {
             text: vec!['a'],

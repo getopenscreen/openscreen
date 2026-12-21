@@ -424,18 +424,19 @@ impl Sheet {
                     .mute_ranges
                     .iter()
                     .any(|m| m.start_sec < b - EPS && m.end_sec > a + EPS);
+                let has_clip_audio = media.is_some_and(|m| {
+                    m.audio.is_some()
+                        || m.camera_track
+                            .as_ref()
+                            .is_some_and(|t| t.active_override_audio_path().is_some())
+                });
                 let has_voice = take.is_some()
                     || (!muted
                         && c.inserted_speech
                             .as_ref()
                             .is_none_or(|m| m.mode != InsertedSpeechMode::SubtitleOnly)
-                        && media.is_some_and(|m| {
-                            w.from_recording
-                                || m.audio.is_some()
-                                || m.camera_track
-                                    .as_ref()
-                                    .is_some_and(|t| t.active_override_audio_path().is_some())
-                        }));
+                        && ((w.from_recording && !w.edited)
+                            || (c.is_synth_speech() && has_clip_audio)));
                 out.push(
                     Piece {
                         clip: i,

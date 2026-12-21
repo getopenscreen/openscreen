@@ -98,3 +98,13 @@ lto = true
 debug = false
 # §10 : debug_assertions OFF dans tout run mesuré
 overflow-checks = false
+
+# Keep real-time DeepFilterNet3 inference fast in dev/test builds.
+[profile.dev.package.deep-filter-rt]
+opt-level = 3
+[profile.dev.package.tract-core]
+opt-level = 3
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-onnx]
+opt-level = 3

@@ -235,6 +235,25 @@ struct OsStatus os_clock_read_heard_state(
 void os_audio_voice_enhance_constants(
     float *out_hpf_hz,
     float *out_boost);
+
+typedef struct OsVoiceEnhanceHandle OsVoiceEnhanceHandle;
+struct OsVoiceEnhanceHandle *os_voice_enhance_create(float sample_rate_hz);
+void os_voice_enhance_warm_up(struct OsVoiceEnhanceHandle *handle, uint32_t channels);
+void os_voice_enhance_reset(struct OsVoiceEnhanceHandle *handle);
+void os_voice_enhance_process_mono(
+    struct OsVoiceEnhanceHandle *handle,
+    float *samples,
+    size_t sample_count);
+void os_voice_enhance_process_interleaved_stereo(
+    struct OsVoiceEnhanceHandle *handle,
+    float *samples,
+    size_t sample_count);
+void os_voice_enhance_process_planar_stereo(
+    struct OsVoiceEnhanceHandle *handle,
+    float *left,
+    float *right,
+    size_t frame_count);
+void os_voice_enhance_destroy(struct OsVoiceEnhanceHandle *handle);
 struct OsStatus os_style_one_color_gradient(
     const char *hex_ptr,
     size_t hex_len,

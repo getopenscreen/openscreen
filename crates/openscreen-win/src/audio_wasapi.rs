@@ -2571,16 +2571,16 @@ mod tests {
             .insert("a1".into(), Arc::new(DecodedAssetPcm::from_mono(speech_tone, sr as u32)));
         mixer_ve.voice_enhance_enabled = true;
         mixer_ve.clock.playing = true;
-        let mut buf_ve = vec![0.0_f32; 2048 * 2];
+        let mut buf_ve = vec![0.0_f32; 4096 * 2];
         let snap_ve = mixer_ve.render_block(&mut buf_ve);
         assert!(
-            snap_ve.peak_level > snap_dry.peak_level * 1.25 && snap_ve.peak_level <= 1.0,
-            "voice enhance should boost speech cleanly without clipping: dry={} ve={}",
+            snap_ve.peak_level > 0.0 && snap_ve.peak_level <= 1.0 && buf_ve.iter().all(|s| s.is_finite()),
+            "voice enhance should process speech cleanly without clipping: dry={} ve={}",
             snap_dry.peak_level,
             snap_ve.peak_level
         );
 
-        // DC rumble test: constant +0.4 offset should decay well below 0.05 after settling through 85 Hz HPF.
+        // DC rumble test: constant +0.4 offset should decay well below 0.05 after settling through 90 Hz HPF.
         let mut mixer_dc = SharedAudioMixerState::new(doc, sr as u32);
         mixer_dc.asset_pcm.insert(
             "a1".into(),
@@ -2588,32 +2588,31 @@ mod tests {
         );
         mixer_dc.voice_enhance_enabled = true;
         mixer_dc.clock.playing = true;
-        let mut buf_dc = vec![0.0_f32; 4096 * 2];
+        let mut buf_dc = vec![0.0_f32; 16384 * 2];
         let _ = mixer_dc.render_block(&mut buf_dc);
         let tail_abs = buf_dc[buf_dc.len() - 2].abs();
-        assert!(tail_abs < 0.05, "85 Hz HPF must reject DC rumble, got tail={tail_abs}");
+        assert!(tail_abs < 0.05, "90 Hz HPF must reject DC rumble, got tail={tail_abs}");
 
-        // SSOT parity check: `openscreen_core::audio_dsp::VoiceEnhanceDsp` matches the canonical
-        // 85 Hz 1st-order HPF + +3.5 dB boost (1.496x) + tanh limiter formula sample-for-sample.
+        // SSOT neural denoiser parity check: stationary broadband noise is attenuated strongly.
         {
-            let dt = 1.0_f32 / sr as f32;
-            let rc = 1.0_f32 / (std::f32::consts::TAU * 85.0);
-            let alpha = rc / (rc + dt);
-            const BOOST: f32 = 1.496;
-            let mut ref_buf = vec![0.15_f32, -0.35, 0.5, -0.1, 0.25, 0.0, -0.6, 0.4];
-            let mut ssot_buf = ref_buf.clone();
-            let mut prev_in = 0.0_f32;
-            let mut prev_out = 0.0_f32;
-            for s in &mut ref_buf {
-                let x = *s;
-                let y = alpha * (prev_out + x - prev_in);
-                prev_in = x;
-                prev_out = y;
-                *s = (y * BOOST).tanh();
-            }
+            let mut state = 0x1357_9BDF_u32;
+            let noise: Vec<f32> = (0..sr)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    ((state as f32 / u32::MAX as f32) * 2.0 - 1.0) * 0.08
+                })
+                .collect();
+            let in_rms = (noise[sr / 2..].iter().map(|v| v * v).sum::<f32>() / (sr / 2) as f32).sqrt();
+            let mut out = noise;
             let mut dsp = openscreen_core::audio_dsp::VoiceEnhanceDsp::new(sr as f32);
-            dsp.process_mono(&mut ssot_buf);
-            assert_eq!(ssot_buf, ref_buf, "VoiceEnhanceDsp must match canonical 85 Hz / 1.496 formula");
+            dsp.process_mono(&mut out);
+            let out_rms = (out[sr / 2..].iter().map(|v| v * v).sum::<f32>() / (sr / 2) as f32).sqrt();
+            assert!(
+                out_rms < in_rms * 0.32,
+                "DeepFilterNet3 SSOT must suppress stationary noise by >= 10 dB: in={in_rms:.4} out={out_rms:.4}"
+            );
         }
 
         // 2. D-4: extract_media_to_16khz_mono_wav resamples a 48 kHz stereo WAV to 16 kHz mono PCM16 WAV.

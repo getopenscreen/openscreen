@@ -209,6 +209,50 @@ public final class OpenScreenEngine {
         return (hpf, boost)
     }
 
+    /// Thread-safe handle wrapping the shared Rust DeepFilterNet3 + Studio Vocal Clarity DSP.
+    public final class VoiceEnhanceHandle: @unchecked Sendable {
+        private var ptr: OpaquePointer?
+
+        public init(sampleRateHz: Float) {
+            self.ptr = os_voice_enhance_create(sampleRateHz)
+        }
+
+        deinit {
+            if let ptr {
+                os_voice_enhance_destroy(ptr)
+            }
+        }
+
+        public func warmUp(channels: Int) {
+            guard let ptr else { return }
+            os_voice_enhance_warm_up(ptr, UInt32(max(1, min(2, channels))))
+        }
+
+        public func reset() {
+            guard let ptr else { return }
+            os_voice_enhance_reset(ptr)
+        }
+
+        public func processMono(_ samples: UnsafeMutablePointer<Float>, count: Int) {
+            guard let ptr, count > 0 else { return }
+            os_voice_enhance_process_mono(ptr, samples, count)
+        }
+
+        public func processInterleavedStereo(_ samples: UnsafeMutablePointer<Float>, sampleCount: Int) {
+            guard let ptr, sampleCount > 0 else { return }
+            os_voice_enhance_process_interleaved_stereo(ptr, samples, sampleCount)
+        }
+
+        public func processPlanarStereo(
+            left: UnsafeMutablePointer<Float>,
+            right: UnsafeMutablePointer<Float>,
+            frameCount: Int
+        ) {
+            guard let ptr, frameCount > 0 else { return }
+            os_voice_enhance_process_planar_stereo(ptr, left, right, frameCount)
+        }
+    }
+
     public static func oneColorGradientCSS(hex: String) throws -> String {
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
         try hex.withCString { ptr in

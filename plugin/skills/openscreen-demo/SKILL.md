@@ -5,7 +5,7 @@ description: Make a polished video of an app or a feature with OpenScreen's MCP 
 
 # Make a demo video with OpenScreen
 
-You produce a short MP4 that shows one feature, zooms on the action and carries its message in on-screen callouts. You do the whole job through OpenScreen's MCP tools: record, edit, export, look. It ends one of two ways:
+You produce a short MP4 that shows one feature, zooms on the action and carries its message in short bottom captions. You do the whole job through OpenScreen's MCP tools: record, edit, export, look. It ends one of two ways:
 
 - **A pull request video:** 10 to 30 s, showing the change a pull request makes, attached to that pull request so reviewers watch it in place (step 8).
 - **A launch demo:** 20 to 60 s, 1080p, with a post drafted for X (step 8). **Nothing is ever posted without the user's explicit yes.**
@@ -62,7 +62,7 @@ This edition of the plugin carries the skills only. If you have the tools, go to
 
 Write a storyboard as a short table and show it to the user, then carry on unless they object.
 
-| Time | On screen | Callout | Zoom on |
+| Time | On screen | Bottom caption | Zoom on |
 |---|---|---|---|
 | 0 to 3 s | The export dialog, already filled | **Exports remember your format** (title) | none, wide |
 | 3 to 8 s | Click *Export*, the file appears | One click, same settings | the dialog and the file |
@@ -71,8 +71,8 @@ Write a storyboard as a short table and show it to the user, then carry on unles
 - **One message.** Say in one sentence what a stranger should remember. If you cannot, the film has no message yet.
 - **The first 3 seconds show the result**, with a title that names the product and its promise. No setup screen, no logo intro, no end card.
 - **Launch demo: 3 to 6 beats, 20 to 60 seconds. Pull request video: 1 to 3 beats, 10 to 30 seconds.** The beats' durations add up to the target. A pull request video shows what the change does, not the whole product: the new behavior, or the bug no longer happening.
-- **Each beat is one action and one callout of 6 words or fewer;** the title can run to 8. X and LinkedIn autoplay muted, so the callouts carry the story, not a voice.
-- **Callouts state what the screen shows.** A number in a callout appears on screen; a feature named is the one shown. Never a figure you computed or an adjective the product does not use.
+- **Give each beat one action and a bottom caption of up to 6 words.** The opening title can run to 8 words. On muted autoplay, the captions carry the story.
+- **Describe what the viewer can see.** Use the product's wording and quote only figures visible on screen.
 - **The last beat holds its result 2 s.** A link, if any, goes in the last second.
 - **Realistic data.** Seed the app with believable content. No real customer data, secrets, tokens or personal notifications on screen.
 
@@ -127,13 +127,15 @@ Use the document tools, always with the `projectId`. Read the project first with
    - Fully in before the action, held at least 1.5 s and until the result has finished redrawing.
    - `focus` is the zoom's centre; the result's `cursorAnchor` says where the pointer really was.
    - `rotationPreset` (a 3D camera) for one reveal at most, never every zoom.
-5. **Callouts:** one `addAnnotation` per beat, placed clear of the action. Text sits on the output frame and stays put when the picture zooms. A consistent look: centred at the top (`x: 50`, `y: 6`), bold white (`color: "#ffffff"`, `bold: true`) on a solid `#rrggbb` plate (`background`) in the product's own colour, `fontSize` 40 for callouts and larger for the title, `animation: "pop"` (a typewriter is still typing at 3 s). An arrow, `type: "figure"`, points at a control the text names. `setAnnotation` moves or restyles one.
+5. **Place written explainers at the bottom.** Use `addAnnotation` with `type: "text"` for one short caption per beat, including the opening title. Start at the bottom centre (`x: 50`, `y: 90`) of the output frame so the text stays in place through zooms. Aim for one readable line, with `fontSize: 32`, white text (`color: "#ffffff"`) on a solid dark background such as `background: "#17232b"`, and a short fade (`animation: "fade"`).
+   - Keep captions clear of the controls, the result, and any speech subtitles. Use `setAnnotation` to move the text within the lower third, or reframe the app to leave room below it.
+   - Use a `type: "figure"` annotation if an arrow helps identify the control named in the caption.
 6. **Hide what is private:** an email address, a token or a name that shows on screen gets `addAnnotation` with `type: "blur"` over the span it is visible. Its x, y, width and height are percent of the recording's picture, not of the frame, so it stays on what it hides when a zoom moves the picture. Check it with `getFrames`.
 7. **An effect no setting offers** (a ripple on each click, a transition over a cut, a color grade): read the resource `openscreen://effects/contract`, then write it as WGSL with `addEffect`. It reads the clicks and the pointer already placed on the frame. Code that does not compile comes back with the compiler's error at your line: fix it and call again. The result gives a cost tier; keep heavy effects to short spans. Check the effect with `getFrames` at the moments it acts. For effects that look designed, use the `openscreen-effects` skill; for timing and easing, `openscreen-motion`.
 8. **Music or a voiceover:** `importMedia` with the file's absolute path adds it to the project's media, then `addAudio` plays it over a span. `removeMedia` takes back a file the timeline no longer uses. One sound in the foreground at a time, about -14 LUFS overall. For music and mixing, use the `openscreen-sound` skill.
 9. **Captions, for a narrated take** (`startRecording` with `microphone: true`):
    1. `transcribe` with the `projectId`. Whisper runs on this machine and can take a minute; a take has no transcript before this.
-   2. `setCaptionSettings` with `enabled: true` and a `style`, plus `anchorV`, `insetY` or `maxWordsPerLine` if the callouts need room.
+   2. `setCaptionSettings` with `enabled: true` and a `style`. Adjust `anchorV`, `insetY` or `maxWordsPerLine` as needed to leave space for written explainers.
    3. To caption in another language: `getCaptionTranslationUnits` with the `language`, translate each unit yourself as a whole phrase, store them with `putCaptionTranslation`, then `setCaptionSettings` with that `language`.
    4. `getCaptions` reads it all back. The export burns the captions in.
    A misheard name is fixed with `setWordText` (or `setVocabulary`, then `transcribe` again with the `language`), a flubbed phrase cut with `getTranscriptWords` and `removeWords`.
@@ -149,7 +151,7 @@ Keep the rest as it is: the background, padding, shadow and cursor style are cho
 1. `exportVideo` with the `projectId` and an absolute path: resolve, say, `demo/demo.mp4` against your working directory first, since the server in the app refuses a relative path. For a pull request video, pass `quality: "medium"` (720p) to keep the file small. For a GIF (a README, say), end the path in `.gif` and pass `gifSize: "small"` (480p).
 2. Review the film with the `openscreen-review` skill. Without it, run at least this pass:
    - `getContactSheet` with the `projectId` over the whole film, `count: 24`: every beat present, in order, no black frame, no leftover setup screen.
-   - `getFrames` with the `projectId` at the ruler seconds of the title and each callout: the title readable before 2.5 s; each callout readable, clear of the action, and true to what is on screen; no text cut off.
+   - Use `getFrames` with the `projectId` at the opening title and each explainer. Check that the title is readable by 2.5 s and that the captions stay legible in the lower third, clear of the action and speech subtitles throughout zooms.
    - `getContactSheet` with `startSec` and `endSec` around each zoom and each cut: each zoom on the thing that changes, holding both action and result; each cut clean, frame by frame.
    - No pointer over a label or a number, no private data, no browser chrome. `getFrames` with a `region` reads small text at full resolution.
    - `getAudioReport` when the film has sound: about -14 LUFS, true peak at -1 dBTP or lower, no unplanned silence.

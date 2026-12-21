@@ -367,7 +367,12 @@ impl fmt::Debug for NeuralEngine {
 
 impl Drop for NeuralEngine {
     fn drop(&mut self) {
-        // Report once per engine, never on every 10 ms render callback.
+        self.report_hop_counts();
+    }
+}
+
+impl NeuralEngine {
+    fn report_hop_counts(&self) {
         if std::env::var_os("OPENSCREEN_AUDIO_DIAGNOSTICS").is_some() {
             eprintln!(
                 "[voice-enhance] DeepFilterNet3 ch={} hops_processed={} process_errors={}",
@@ -442,6 +447,11 @@ impl NeuralEngine {
             {
                 Ok(_) => {
                     self.hops_processed = self.hops_processed.saturating_add(1);
+                    // A preview mixer may live until process exit, without ever running Drop.
+                    // At 10 ms per hop, a checkpoint every five seconds covers a short QA take.
+                    if self.hops_processed.is_multiple_of(500) {
+                        self.report_hop_counts();
+                    }
                     true
                 }
                 Err(err) => {

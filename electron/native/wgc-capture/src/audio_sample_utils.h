@@ -278,6 +278,8 @@ private:
     // Set when pop() runs a source dry, cleared by its next packet (see append).
     bool systemStarved_ = false;
     bool microphoneStarved_ = false;
+    bool haveSystemPacket_ = false;
+    bool haveMicrophonePacket_ = false;
     std::vector<BYTE> gainBuffer_;
     std::vector<BYTE> gapSilenceBuffer_;
     std::thread thread_;

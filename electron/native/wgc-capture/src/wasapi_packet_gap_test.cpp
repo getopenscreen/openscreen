@@ -89,6 +89,21 @@ int main() {
                    tracker.hasDevicePositionScaleMismatch());
     }
 
+    // At 44.1 kHz a 48 kHz device clock differs by only 39 frames per packet.
+    // This looks like jitter for a single packet, but adds up across three.
+    for (uint64_t clockStep : {441ULL, 480ULL}) {
+        WasapiPacketGapTracker tracker(44100);
+        for (uint64_t i = 0; i < 4; ++i) {
+            expectEqual("44.1 kHz warmup",
+                        tracker.advance(441, i * clockStep, 10'000'000 + i * 10 * kMsHns, false, false), 0);
+        }
+        expectTrue("44.1 kHz scale verdict", tracker.hasDevicePositionScaleMismatch() == (clockStep != 441));
+        expectEqual("missing QPC does not invent a 39-frame gap",
+                    tracker.advance(441, 4 * clockStep, 0, true, false), 0);
+        expectEqual("recover real gap only when fallback is reliable",
+                    tracker.advance(441, 5 * clockStep + 42, 0, true, false), clockStep == 441 ? 42 : 0);
+    }
+
     // Real 50 ms dropout on a 192 kHz / 48 kHz stream must emit 50 ms at 48 kHz
     // (2400 frames), not 4x inflated hardware frames (11040).
     {
@@ -278,7 +293,7 @@ int main() {
         expectEqual("eq-qpc seed", tracker.advance(480, 0, Q, true, false), 0);
         expectEqual("eq-qpc stalled value discarded", tracker.advance(480, 480, Q, false, false), 0);
         expectEqual("eq-qpc next normal packet emits 0",
-                    tracker.advance(480, 960, Q + 20 * kMsHns, false, false), 0);
+                    tracker.advance(480, 960, Q + 20 * kMsHns, true, false), 0);
     }
 
     {
@@ -288,7 +303,7 @@ int main() {
         expectEqual("early-qpc +1ms discarded",
                     tracker.advance(480, 480, Q + 1 * kMsHns, false, false), 0);
         expectEqual("early-qpc next normal packet emits 0",
-                    tracker.advance(480, 960, Q + 20 * kMsHns, false, false), 0);
+                    tracker.advance(480, 960, Q + 20 * kMsHns, true, false), 0);
     }
 
     // Regression: backward QPC on a flagged discontinuity packet in a matched
@@ -306,17 +321,19 @@ int main() {
                     tracker.advance(480, devPos + 960, qpc - 50 * kMsHns, true, false), 960);
     }
 
-    // Regression: pending discontinuity carried across an unmeasurable packet
-    // (TIMESTAMP_ERROR) fills a small gap on the next valid packet, but is
-    // never carried out of an unseeded packet 0.
-    {
+    // A packet with no reliable timestamp has already gone to the mixer.
+    // The following packet must not inherit silence from before that packet.
+    for (uint64_t gap : {100ULL, 2880ULL}) {
         WasapiPacketGapTracker tracker(48000);
         const uint64_t Q = 10'000'000;
         expectEqual("pend-disc seed", tracker.advance(480, 0, Q, true, false), 0);
         expectEqual("pend-disc unmeasurable tsErr",
                     tracker.advance(480, 480, Q + 10 * kMsHns, true, true), 0);
-        expectEqual("pend-disc small gap filled on next valid packet",
-                    tracker.advance(480, 960 + 100, Q + 20 * kMsHns + 20'833, false, false), 100);
+        const uint64_t resumed = Q + 20 * kMsHns + tracker.framesToHns(gap, 48000);
+        expectEqual("no deferred gap after TIMESTAMP_ERROR",
+                    tracker.advance(480, 960 + gap, resumed, false, false), 0);
+        expectEqual("next independently measurable gap is preserved",
+                    tracker.advance(480, 2400 + gap, resumed + 30 * kMsHns, false, false), 960);
     }
 
     {

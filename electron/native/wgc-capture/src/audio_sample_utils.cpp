@@ -918,6 +918,10 @@ void AudioMixer::resetSources() {
     microphoneDecimator_.reset();
     systemStarved_ = false;
     microphoneStarved_ = false;
+    // The capture clocks continue across pause/resume. A gap before the
+    // first packet of either source may belong to the previous timeline.
+    haveSystemPacket_ = false;
+    haveMicrophonePacket_ = false;
 }
 
 void AudioMixer::beginTimeline() {
@@ -971,7 +975,7 @@ void AudioMixer::stop() {
 }
 
 void AudioMixer::pushSystem(const BYTE* data, DWORD byteCount, uint64_t precedingGapFrames) {
-    if (!includeSystem_ || stopRequested_) {
+    if (!includeSystem_ || stopRequested_ || !data || byteCount == 0) {
         return;
     }
 
@@ -980,14 +984,17 @@ void AudioMixer::pushSystem(const BYTE* data, DWORD byteCount, uint64_t precedin
         if (paused_) {
             return;
         }
-        appendGap(systemQueue_, systemStarved_, precedingGapFrames, systemFormat_, systemDecimator_);
+        if (haveSystemPacket_) {
+            appendGap(systemQueue_, systemStarved_, precedingGapFrames, systemFormat_, systemDecimator_);
+        }
         append(systemQueue_, systemStarved_, data, byteCount, systemFormat_, 1.0, systemDecimator_);
+        haveSystemPacket_ = true;
     }
     cv_.notify_all();
 }
 
 void AudioMixer::pushMicrophone(const BYTE* data, DWORD byteCount, uint64_t precedingGapFrames) {
-    if (!includeMicrophone_ || stopRequested_) {
+    if (!includeMicrophone_ || stopRequested_ || !data || byteCount == 0) {
         return;
     }
 
@@ -1002,12 +1009,15 @@ void AudioMixer::pushMicrophone(const BYTE* data, DWORD byteCount, uint64_t prec
         // in: the queue would hold a flat-topped signal and the mix would add
         // further distortion on top of it, with whatever headroom the opposite
         // polarity of the system stream offered already destroyed.
-        appendGap(
-            microphoneQueue_, microphoneStarved_, precedingGapFrames, microphoneFormat_,
-            microphoneDecimator_);
+        if (haveMicrophonePacket_) {
+            appendGap(
+                microphoneQueue_, microphoneStarved_, precedingGapFrames, microphoneFormat_,
+                microphoneDecimator_);
+        }
         append(
             microphoneQueue_, microphoneStarved_, data, byteCount, microphoneFormat_, 1.0,
             microphoneDecimator_);
+        haveMicrophonePacket_ = true;
     }
     cv_.notify_all();
 }

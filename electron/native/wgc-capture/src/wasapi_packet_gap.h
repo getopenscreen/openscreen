@@ -16,9 +16,8 @@
  *
  * Each clock maintains an anchor (`at`, `since`): the last accepted packet
  * position and the total mix-format frames emitted (audio plus filled gaps)
- * since that packet. Invalid samples (anything flagged `TIMESTAMP_ERROR`,
- * `qpc == 0`, backward or non-causal QPC, or backward/stalled `devicePosition`)
- * are discarded: they never overwrite an anchor and only advance `since`.
+ * since that packet. An invalid individual clock only advances `since`.
+ * TIMESTAMP_ERROR invalidates both clocks and starts a fresh interval.
  *
  * Clock scale agreement is judged by comparing QPC elapsed time against
  * `devicePosition` elapsed frames over the exact same anchor interval
@@ -62,11 +61,18 @@ public:
             return 0;
         }
 
-        const bool flagged = hasDiscontinuity || pendingDiscontinuity_;
+        if (hasTimestampError) {
+            // The caller submits this packet immediately. A subsequent valid
+            // clock cannot tell how much silence belonged before it. Re-seed
+            // both clocks instead of inserting that silence one packet late.
+            qpc_ = {};
+            dev_ = {};
+            return 0;
+        }
 
         // 1. Validate both clocks independently. TIMESTAMP_ERROR invalidates
         //    both pu64QPCPosition and pu64DevicePosition for this packet.
-        const bool qpcCandidate = !hasTimestampError && qpcPositionHns != 0;
+        const bool qpcCandidate = qpcPositionHns != 0;
         bool qpcOk = false;
         uint64_t qpcElapsedFrames = 0;
         uint64_t qpcGapFrames = 0;
@@ -98,8 +104,7 @@ public:
             sawValidQpc_ = true;
         }
 
-        const bool devCandidate =
-            !hasTimestampError && devicePosition <= UINT64_MAX - framesAvailable;
+        const bool devCandidate = devicePosition <= UINT64_MAX - framesAvailable;
         bool devOk = false;
         uint64_t devElapsedFrames = 0;
         uint64_t devGapFrames = 0;
@@ -127,30 +132,26 @@ public:
             // Skip long idle/sleep spans (> 100 ms gap) so loopback resume doesn't
             // skew the hardware clock-rate verdict.
             if (qpcGapFrames <= sampleRate_ / 10) {
-                recordClockEvidence(corroborated);
+                recordClockEvidence(corroborated, qpcElapsedFrames, devElapsedFrames);
             }
         }
 
         // 3. Measure the gap using the most reliable available clock.
-        bool measured = true;
         uint64_t gapFrames = 0;
-        if (corroborated) {
+        if (corroborated && deviceFallbackTrusted()) {
             // Both clocks agree; devGapFrames is sample-exact without QPC jitter.
-            if (flagged || devGapFrames > framesAvailable) {
+            if (hasDiscontinuity || devGapFrames > framesAvailable) {
                 gapFrames = devGapFrames;
             }
         } else if (qpcOk && qpc_.has) {
-            if (flagged || qpcGapFrames > framesAvailable) {
+            if (hasDiscontinuity || qpcGapFrames > framesAvailable) {
                 gapFrames = qpcGapFrames;
             }
         } else if (devOk && dev_.has && deviceFallbackTrusted()) {
-            if (flagged || devGapFrames > framesAvailable) {
+            if (hasDiscontinuity || devGapFrames > framesAvailable) {
                 gapFrames = devGapFrames;
             }
-        } else {
-            measured = false;
         }
-        pendingDiscontinuity_ = !measured && flagged && (qpc_.has || dev_.has);
 
         // 4. Advance anchors. Invalid samples never overwrite an anchor; they
         //    only add emitted frames (packet + any filled gap) to `since`.
@@ -204,25 +205,40 @@ private:
         anchor.since += emittedFrames;
     }
 
-    void recordClockEvidence(bool agrees) {
+    void recordClockEvidence(bool agrees, uint64_t qpcFrames, uint64_t deviceFrames) {
+        if (agreeStreak_ == 0) {
+            rateQpcFrames_ = 0;
+            rateDeviceFrames_ = 0;
+        }
+        if (agrees) {
+            // A 48 kHz device paired with 44.1 kHz PCM drifts by only 39
+            // frames in 10 ms. Allow jitter once over the whole observation,
+            // rather than granting another millisecond for each packet.
+            rateQpcFrames_ += qpcFrames;
+            rateDeviceFrames_ += deviceFrames;
+        }
         uint32_t& active = agrees ? agreeStreak_ : disagreeStreak_;
         uint32_t& other = agrees ? disagreeStreak_ : agreeStreak_;
         other = 0;
-        if (active < kVerdictStreak) {
-            ++active;
+        if (++active == kVerdictStreak) {
+            clock_ = agrees && rateDifference() <= jitterFrames() + rateQpcFrames_ / 200
+                ? DeviceClock::Matched : DeviceClock::Mismatched;
+            active = 0;
         }
-        if (active >= kVerdictStreak) {
-            clock_ = agrees ? DeviceClock::Matched : DeviceClock::Mismatched;
-        }
+    }
+
+    uint64_t rateDifference() const {
+        return rateQpcFrames_ > rateDeviceFrames_ ? rateQpcFrames_ - rateDeviceFrames_
+                                                  : rateDeviceFrames_ - rateQpcFrames_;
     }
 
     bool deviceFallbackTrusted() const {
         if (clock_ != DeviceClock::Unknown) {
             return clock_ == DeviceClock::Matched;
         }
-        // Before a verdict latches, trust devicePosition only if no pair has
-        // disagreed and either a pair already agreed or QPC has never been seen.
-        return disagreeStreak_ == 0 && (agreeStreak_ > 0 || !sawValidQpc_);
+        // Until enough packets have arrived, require close agreement, while
+        // preserving the device-only path for streams that never offer QPC.
+        return !sawValidQpc_ || (agreeStreak_ > 0 && rateDifference() <= 2 + rateQpcFrames_ / 100);
     }
 
     uint64_t jitterFrames() const {
@@ -237,5 +253,6 @@ private:
     uint32_t agreeStreak_ = 0;
     uint32_t disagreeStreak_ = 0;
     bool sawValidQpc_ = false;
-    bool pendingDiscontinuity_ = false;
+    uint64_t rateQpcFrames_ = 0;
+    uint64_t rateDeviceFrames_ = 0;
 };

@@ -591,9 +591,7 @@ function main() {
 		const curJson = fs.existsSync(JSON_OUT) ? norm(fs.readFileSync(JSON_OUT, "utf8")) : "";
 		const curHtml = fs.existsSync(HTML_OUT) ? norm(fs.readFileSync(HTML_OUT, "utf8")) : "";
 		if (curJson !== norm(jsonText) || curHtml !== norm(htmlText)) {
-			console.error(
-				"UI spec artifacts are out of date! Run: node scripts/generate-ui-spec.mjs",
-			);
+			console.error("UI spec artifacts are out of date! Run: node scripts/generate-ui-spec.mjs");
 			process.exit(1);
 		}
 		console.log("UI spec JSON & interactive HTML are strictly in sync with ui_spec.rs");

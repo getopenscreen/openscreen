@@ -220,9 +220,8 @@ function Preview({ downloads }: { downloads: NativePreviewDownloads | null }) {
 
 export default function NativePreview() {
 	const { siteConfig } = useDocusaurusContext();
-	const downloads = (siteConfig.customFields?.previewDownloads ?? null) as
-		| NativePreviewDownloads
-		| null;
+	const downloads = (siteConfig.customFields?.previewDownloads ??
+		null) as NativePreviewDownloads | null;
 	const alt = translate({
 		id: "v3.screenshot",
 		message:

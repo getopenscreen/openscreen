@@ -1245,7 +1245,11 @@ function checkSwiftFile(relPath, source, findings) {
 
 		// Require a trailing action closure `{ ... }` immediately after `)`
 		const braceOpen = parenClose + 1;
-		if (braceOpen >= tokens.length || tokens[braceOpen].type !== "punct" || tokens[braceOpen].value !== "{") {
+		if (
+			braceOpen >= tokens.length ||
+			tokens[braceOpen].type !== "punct" ||
+			tokens[braceOpen].value !== "{"
+		) {
 			continue;
 		}
 		const braceClose = matchPair[braceOpen];

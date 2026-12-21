@@ -251,7 +251,10 @@ function extractV25Reference(root) {
 
 	const gradPresets =
 		rightPanes &&
-		extractStringArray(rightPanes, /const\s+GRAD_PRESETS\s*:\s*readonly\s+string\[\]\s*=\s*\[([\s\S]*?)\];/);
+		extractStringArray(
+			rightPanes,
+			/const\s+GRAD_PRESETS\s*:\s*readonly\s+string\[\]\s*=\s*\[([\s\S]*?)\];/,
+		);
 	const solidColors =
 		rightPanes &&
 		extractStringArray(
@@ -262,7 +265,8 @@ function extractV25Reference(root) {
 		aspectSrc &&
 		extractStringArray(aspectSrc, /export\s+const\s+ASPECT_RATIO_PRESETS\s*=\s*\[([\s\S]*?)\]/);
 	const layoutPresets =
-		layoutSrc && extractStringArray(layoutSrc, /export\s+const\s+LAYOUT_PRESETS\s*=\s*\[([\s\S]*?)\]/);
+		layoutSrc &&
+		extractStringArray(layoutSrc, /export\s+const\s+LAYOUT_PRESETS\s*=\s*\[([\s\S]*?)\]/);
 	const wallpaperMotions =
 		styleSrc && extractStringArray(styleSrc, /const\s+WALLPAPER_MOTIONS\s*=\s*\[([\s\S]*?)\]/);
 
@@ -574,7 +578,10 @@ function checkAspectRatioPresets(root, ref, opts, rep) {
 		const src = readFileOrNull(root, PATHS.winUiModel);
 		const parsed =
 			src &&
-			extractStringArray(src, /pub\s+const\s+ASPECT_PRESETS\s*:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/);
+			extractStringArray(
+				src,
+				/pub\s+const\s+ASPECT_PRESETS\s*:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
+			);
 		const values = parsed?.values.map((v) => v.toLowerCase()) ?? null;
 		if (arraysEqual(values, expectedWithAuto)) {
 			rep.setCell(contract, "windows", `OK (${values.length})`);
@@ -872,7 +879,10 @@ function checkCameraShape(root, opts, rep) {
 	if (shouldCheck(opts, "windows")) {
 		const src = readFileOrNull(root, PATHS.winUiModel);
 		const bad =
-			src && /CamMaskShape::(Circle|Rounded)\b|"webcamMaskShape",\s*serde_json::json!\("(circle|rounded)"\)/.exec(src);
+			src &&
+			/CamMaskShape::(Circle|Rounded)\b|"webcamMaskShape",\s*serde_json::json!\("(circle|rounded)"\)/.exec(
+				src,
+			);
 		const hasSquare = src ? /CamMaskShape::Square\s*=>\s*"square"/.test(src) : false;
 		const hasRect = src ? /CamMaskShape::Rectangle\s*=>\s*"rectangle"/.test(src) : false;
 		if (!bad && hasSquare && hasRect) {
@@ -1151,7 +1161,11 @@ function renderTable(matrix) {
 	);
 	const fmtRow = (vals) => vals.map((v, i) => String(v).padEnd(widths[i])).join(" | ");
 	const sep = widths.map((w) => "-".repeat(w)).join("-+-");
-	return [fmtRow(cols.map((c) => c.title)), sep, ...rows.map((r) => fmtRow(cols.map((c) => r[c.key])))];
+	return [
+		fmtRow(cols.map((c) => c.title)),
+		sep,
+		...rows.map((r) => fmtRow(cols.map((c) => r[c.key]))),
+	];
 }
 
 function parseArgs(argv) {
@@ -1228,8 +1242,7 @@ function main() {
 		byPlatform[f.platform] = (byPlatform[f.platform] ?? 0) + 1;
 	}
 	const durationMs = Math.round(performance.now() - t0);
-	const ok =
-		opts.report || (errors.length === 0 && (!opts.strict || warnings.length === 0));
+	const ok = opts.report || (errors.length === 0 && (!opts.strict || warnings.length === 0));
 
 	if (opts.json) {
 		console.log(
@@ -1263,7 +1276,11 @@ function main() {
 		}
 		if (rep.findings.length > 0) console.log("");
 		console.log(
-			`verify-ssot-parity-contracts: checked ${rep.matrix.size} contract(s) in ${durationMs}ms — ${errors.length} error(s), ${warnings.length} warning(s), ${baseline.length} baseline (${Object.entries(byPlatform).map(([k, v]) => `${k}=${v}`).join(", ")})`,
+			`verify-ssot-parity-contracts: checked ${rep.matrix.size} contract(s) in ${durationMs}ms — ${errors.length} error(s), ${warnings.length} warning(s), ${baseline.length} baseline (${Object.entries(
+				byPlatform,
+			)
+				.map(([k, v]) => `${k}=${v}`)
+				.join(", ")})`,
 		);
 	}
 

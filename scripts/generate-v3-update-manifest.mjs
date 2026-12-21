@@ -64,8 +64,7 @@ function main() {
 	const tagName = values["tag-name"] || `v${version}`;
 	const baseUrl = values["base-url"].replace(/\/+$/, "");
 	const releaseUrl =
-		values["release-url"] ||
-		`https://github.com/getopenscreen/openscreen/releases/tag/${tagName}`;
+		values["release-url"] || `https://github.com/getopenscreen/openscreen/releases/tag/${tagName}`;
 
 	const targets = {};
 	for (const entry of fs.readdirSync(dir)) {

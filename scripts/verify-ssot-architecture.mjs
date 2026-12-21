@@ -2674,7 +2674,10 @@ function collectReachableRustFiles(root, crateDir) {
 		visited.add(current);
 
 		const src = readCached(current);
-		const isModRs = current.endsWith(`${join("", "mod.rs")}`) || current.endsWith("lib.rs") || current.endsWith("main.rs");
+		const isModRs =
+			current.endsWith(`${join("", "mod.rs")}`) ||
+			current.endsWith("lib.rs") ||
+			current.endsWith("main.rs");
 		const curDir = resolve(current, "..");
 		const stem = relative(curDir, current).replace(/\.rs$/, "");
 		const childDir = isModRs ? curDir : join(curDir, stem);

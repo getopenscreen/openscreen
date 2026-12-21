@@ -9,6 +9,7 @@
 		"enabled": true,
 		"includes": [
 			"**",
+			"!technical-documentation/ui-spec/ui-spec.json",
 			"!website/src/components/Recreation/generated.ts",
 			"!website/i18n/**/*.json"
 		],

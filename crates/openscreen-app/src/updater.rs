@@ -757,6 +757,12 @@ pub fn stage_verified_update(
     target: &UpdateTargetAsset,
 ) -> Result<PathBuf> {
     let expected = normalize_sha256_hex(&target.sha256)?;
+    // HUD and editor checks run on separate workers but share the same PID-based
+    // partial file. Let the second worker reuse the first worker's verified result.
+    static STAGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _staging = STAGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let ver_dir = cache_dir.join(sanitize_path_segment(version));
     fs::create_dir_all(&ver_dir)?;
     let file_name = filename_from_target(target);
@@ -1508,6 +1514,61 @@ mod tests {
             }),
             Some("not-in-applications")
         );
+    }
+
+    #[test]
+    fn hud_and_editor_share_one_verified_update_download() {
+        use std::sync::Barrier;
+        use std::time::Duration;
+
+        let payload = b"OpenScreen concurrent update";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = UpdateTargetAsset {
+            url: format!("http://{}/update.bin", listener.local_addr().unwrap()),
+            sha256: sha256_bytes(payload),
+            size: Some(payload.len() as u64),
+            file_name: Some("update.bin".into()),
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen-updater-race-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let start = Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            // Accept exactly one request. The second caller must reuse the verified file.
+            scope.spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                drop(listener);
+                let mut request = [0; 2048];
+                assert!(stream.read(&mut request).unwrap() > 0);
+                std::thread::sleep(Duration::from_millis(200));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                )
+                .unwrap();
+                stream.write_all(payload).unwrap();
+            });
+            let stage = || {
+                start.wait();
+                stage_verified_update(&dir, "3.0.0-rc.2", &target)
+            };
+            let hud = scope.spawn(stage);
+            let editor = stage();
+            [hud.join().unwrap(), editor]
+        });
+        let file = dir.join("3.0.0-rc.2").join("update.bin");
+        let bytes = fs::read(&file);
+        let _ = fs::remove_dir_all(&dir);
+        for result in results {
+            assert_eq!(result.unwrap(), file);
+        }
+        assert_eq!(bytes.unwrap(), payload);
     }
 
     #[test]

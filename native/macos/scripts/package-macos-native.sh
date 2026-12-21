@@ -94,6 +94,10 @@ bash "$SCRIPT_DIR/stage-native-runtime.sh" "$CONTENTS_DIR" "$MAC_FFMPEG_DIR" "$S
 for assets in wallpapers fonts cursors sounds mediapipe; do
   cp -R "${REPO_ROOT}/public/$assets" "${RESOURCES_DIR}/$assets"
 done
+cp -R "${REPO_ROOT}/src/i18n/locales" "${RESOURCES_DIR}/locales"
+for catalog in "${REPO_ROOT}"/src/i18n/locales/*/timeline.json; do
+  cmp "$catalog" "${RESOURCES_DIR}/locales/$(basename "$(dirname "$catalog")")/timeline.json"
+done
 
 # Brand logo & menu-bar tray icons matching v2.5.0
 cp "${REPO_ROOT}/src/assets/openscreen-mark.png" "${RESOURCES_DIR}/openscreen-mark.png"

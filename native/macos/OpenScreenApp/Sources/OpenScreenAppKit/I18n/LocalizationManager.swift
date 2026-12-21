@@ -72,7 +72,8 @@ public final class LocalizationManager: ObservableObject {
     }
 
     private func reloadRustBundle() {
-        rustBundle = try? OpenScreenAppServices.localeBundle(locale: currentLocale)
+        let directory = Bundle.main.resourceURL?.appendingPathComponent("locales", isDirectory: true)
+        rustBundle = try? OpenScreenAppServices.localeBundle(localesDir: directory, locale: currentLocale)
     }
 
     public static func descriptor(for code: String) -> LocaleDescriptor {

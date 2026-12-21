@@ -6030,8 +6030,9 @@ fn build_layout_page(
             all_b.set_visible(val != "no-webcam");
             pip_b.set_visible(val == "picture-in-picture");
             sess.commit("Change camera layout", |d| {
-                set_legacy_editor_field(d, "webcamLayoutPreset", serde_json::json!(val));
-                set_legacy_editor_field(d, "showWebcam", serde_json::json!(val != "no-webcam"));
+                let next_preset = openscreen_core::layout_regions::parse_layout_preset(val)
+                    .unwrap_or(openscreen_core::document::LayoutPreset::PictureInPicture);
+                *d = openscreen_core::layout_regions::set_default_layout_preset(d, next_preset);
                 true
             });
         });
@@ -6078,6 +6079,7 @@ fn build_layout_page(
     }
     webcam_all_box.append(&mirror_row);
 
+    let shrink_wrap = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     let shrink_sw = gtk4::Switch::new();
     shrink_sw.set_active(true);
     let shrink_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -6103,7 +6105,21 @@ fn build_layout_page(
             gtk4::glib::Propagation::Proceed
         });
     }
-    webcam_pip_box.append(&shrink_row);
+    let shrink_hint_fb = if cat.locale.starts_with("fr") {
+        "Valable uniquement pour le picture-in-picture"
+    } else {
+        "Applies to Picture-in-Picture only"
+    };
+    let shrink_hint = gtk4::Label::new(Some(
+        &cat.t_or("settings.layout.reactiveWebcamHint", shrink_hint_fb),
+    ));
+    shrink_hint.add_css_class("caption");
+    shrink_hint.add_css_class("dim-label");
+    shrink_hint.set_xalign(0.0);
+    shrink_hint.set_wrap(true);
+    shrink_wrap.append(&shrink_row);
+    shrink_wrap.append(&shrink_hint);
+    webcam_all_box.append(&shrink_wrap);
 
     let sh_lbl = gtk4::Label::new(Some(&cat.t_or("settings.effects.shadow", "Shadow")));
     sh_lbl.add_css_class("heading");

@@ -1114,7 +1114,7 @@ public struct FloatingInspectorView: View {
                     .accessibilityLabel(i18n.string("inspector.mirrorWebcam"))
                 }
 
-                if isPip {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text(i18n.string("inspector.shrinkOnZoom"))
                             .font(.system(size: 12.5, weight: .medium))
@@ -1129,7 +1129,12 @@ public struct FloatingInspectorView: View {
                         .osInteractiveCursor()
                         .accessibilityLabel(i18n.string("inspector.shrinkOnZoom"))
                     }
+                    Text(i18n.string("inspector.shrinkOnZoomHint"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.fg2)
+                }
 
+                if isPip {
                     if !isCutout {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(i18n.string("inspector.shadow")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)

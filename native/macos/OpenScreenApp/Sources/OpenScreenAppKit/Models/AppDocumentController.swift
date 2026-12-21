@@ -993,6 +993,18 @@ public final class AppDocumentController: ObservableObject {
 
         legacy["webcamLayoutPreset"] = .string(comp.layoutPreset.rawValue)
         legacy["showWebcam"] = .bool(comp.layoutPreset != .noWebcam)
+        if var regions = document.layoutRegions, !regions.isEmpty {
+            var changed = false
+            for idx in regions.indices where regions[idx].followsDefault == true && regions[idx].preset != comp.layoutPreset {
+                regions[idx].preset = comp.layoutPreset
+                changed = true
+            }
+            if regions.allSatisfy({ $0.preset == comp.layoutPreset && $0.legacyCamera == nil }) {
+                document.layoutRegions = nil
+            } else if changed {
+                document.layoutRegions = regions
+            }
+        }
         legacy["webcamMirrored"] = .bool(comp.webcamMirror)
         legacy["webcamReactiveZoom"] = .bool(comp.webcamReactiveZoom)
         legacy["webcamSizePreset"] = .double((comp.webcamSize * 100.0).rounded())

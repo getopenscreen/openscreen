@@ -1145,7 +1145,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     let webcam_reactive_zoom = legacy
         .and_then(|m| m.get("webcamReactiveZoom"))
         .and_then(Value::as_bool)
-        .unwrap_or(preset == LayoutPreset::PictureInPicture.as_str());
+        .unwrap_or(true);
     let webcam_shape = legacy
         .and_then(|m| m.get("webcamMaskShape"))
         .and_then(Value::as_str)
@@ -4243,6 +4243,7 @@ mod tests {
                 source_end_sec: Some(4.0),
                 preset: LayoutPreset::CameraOnly,
                 legacy_camera: None,
+                follows_default: false,
             },
             crate::document::LayoutRegion {
                 id: "lr_right".into(),
@@ -4253,6 +4254,7 @@ mod tests {
                 source_end_sec: Some(10.0),
                 preset: LayoutPreset::CameraOnly,
                 legacy_camera: None,
+                follows_default: false,
             },
         ]);
         let scene_overlay = build_scene_description(
@@ -4717,6 +4719,80 @@ mod tests {
                 "preset '{preset}' expected webcam_reactive_zoom={expected}"
             );
         }
+    }
+
+    #[test]
+    fn shrink_on_zoom_applies_to_pip_pill_even_when_default_layout_is_not_pip() {
+        let mut doc = create_empty_document("shrink_pip_pill", "Shrink PiP Pill", "2026-12-21T00:00:00Z");
+        doc.assets.push(crate::document::AxcutAsset {
+            id: "a1".into(),
+            kind: crate::document::AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: Some(crate::document::AxcutCameraTrack {
+                source_path: "cam.mp4".into(),
+                offset_ms: 0,
+                visible: true,
+                ..Default::default()
+            }),
+        });
+        doc.timeline.clips.push(crate::document::AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: crate::document::RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        // Default layout is vertical-stack and `webcamReactiveZoom` is intentionally OMITTED.
+        doc.legacy_editor = Some(serde_json::json!({
+            "webcamLayoutPreset": "vertical-stack"
+        }));
+        let doc = crate::layout_regions::add_layout_change(
+            &doc,
+            5.0,
+            LayoutPreset::PictureInPicture,
+        );
+        let scene = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert!(
+            !scene.layout.webcam_reactive_zoom,
+            "default vertical-stack layout must not shrink"
+        );
+        let vs_reg = scene
+            .layout_regions
+            .iter()
+            .find(|r| r.preset == "vertical-stack")
+            .expect("vertical-stack region");
+        let pip_reg = scene
+            .layout_regions
+            .iter()
+            .find(|r| r.preset == "picture-in-picture")
+            .expect("picture-in-picture region");
+        assert!(!vs_reg.webcam_reactive_zoom);
+        assert!(
+            pip_reg.webcam_reactive_zoom,
+            "PiP timeline pill must shrink on zoom even when default layout is non-PiP"
+        );
     }
 
     #[test]

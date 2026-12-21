@@ -202,7 +202,6 @@ pub fn build_avatar_studio_dialog(deps: AvatarStudioDeps, catalog: &LocaleCatalo
     )));
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    root.add_css_class("openscreen-modal-card");
     root.set_margin_top(12);
     root.set_margin_bottom(12);
     root.set_margin_start(18);

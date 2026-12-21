@@ -824,18 +824,38 @@ impl InteractiveStageModel {
         doc: &AxcutDocument,
         px: f32,
         py: f32,
-    ) -> Option<String> {
-        let sel_id = self.selected_overlay_id.as_deref()?;
+    ) -> Option<(String, ResizeCorner)> {
         let boxes = self.overlays(doc);
-        let ob = boxes
-            .iter()
-            .find(|b| b.id == sel_id && !matches!(b.kind, OverlayKind::ZoomFocusBadge))?;
-        let rx = ob.x + ob.width;
-        let ry = ob.y + ob.height;
-        if (px - rx).abs() <= Self::ANN_RESIZE_HANDLE_PX
-            && (py - ry).abs() <= Self::ANN_RESIZE_HANDLE_PX
-        {
-            return Some(ob.id.clone());
+        let hit_corner = |ob: &OverlayHitBox| -> Option<ResizeCorner> {
+            if matches!(ob.kind, OverlayKind::ZoomFocusBadge) {
+                return None;
+            }
+            let corners = [
+                (ob.x + ob.width, ob.y + ob.height, ResizeCorner::Se),
+                (ob.x, ob.y, ResizeCorner::Nw),
+                (ob.x + ob.width, ob.y, ResizeCorner::Ne),
+                (ob.x, ob.y + ob.height, ResizeCorner::Sw),
+            ];
+            for (cx, cy, corner) in corners {
+                if (px - cx).abs() <= Self::ANN_RESIZE_HANDLE_PX
+                    && (py - cy).abs() <= Self::ANN_RESIZE_HANDLE_PX
+                {
+                    return Some(corner);
+                }
+            }
+            None
+        };
+        if let Some(sel_id) = self.selected_overlay_id.as_deref() {
+            if let Some(ob) = boxes.iter().find(|b| b.id == sel_id) {
+                if let Some(corner) = hit_corner(ob) {
+                    return Some((ob.id.clone(), corner));
+                }
+            }
+        }
+        for ob in boxes.iter().rev() {
+            if let Some(corner) = hit_corner(ob) {
+                return Some((ob.id.clone(), corner));
+            }
         }
         None
     }
@@ -846,8 +866,11 @@ impl InteractiveStageModel {
         px: f32,
         py: f32,
     ) -> Option<StageDragTarget> {
-        if let Some(id) = self.annotation_resize_handle_hit(doc, px, py) {
-            return Some(StageDragTarget::AnnotationResize(id));
+        if let Some((id, corner)) = self.annotation_resize_handle_hit(doc, px, py) {
+            return Some(match corner {
+                ResizeCorner::Se => StageDragTarget::AnnotationResize(id),
+                other => StageDragTarget::AnnotationResizeCorner(id, other),
+            });
         }
         if let Some(hit) = self.hit_test(doc, px, py) {
             return Some(match hit.kind {
@@ -910,34 +933,88 @@ impl InteractiveStageModel {
                 false
             }
             StageDragTarget::AnnotationResize(id) => {
-                if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == *id) {
-                    let (start_font, start_h) = match self.ann_resize_anchor.as_ref() {
-                        Some((anchor_id, sf, sh)) if anchor_id == id => (*sf, *sh),
-                        _ => {
-                            let sf = a.style.font_size;
-                            let sh = a.size.height.max(1e-6);
-                            self.ann_resize_anchor = Some((id.clone(), sf, sh));
-                            (sf, sh)
-                        }
-                    };
-                    let max_w = (100.0 - a.position.x).clamp(6.0, 100.0);
-                    let max_h = (100.0 - a.position.y).clamp(6.0, 100.0);
-                    a.size.width = (a.size.width + (dx_norm as f64) * 100.0).clamp(6.0, max_w);
-                    a.size.height = (a.size.height + (dy_norm as f64) * 100.0).clamp(6.0, max_h);
-                    if a.kind == AnnotationType::Text {
-                        a.style.font_size =
-                            scale_annotation_font_size(start_font, start_h, a.size.height);
-                    }
-                    return true;
-                }
-                false
+                self.apply_annotation_corner_resize(doc, id, ResizeCorner::Se, dx_norm, dy_norm)
+            }
+            StageDragTarget::AnnotationResizeCorner(id, corner) => {
+                self.apply_annotation_corner_resize(doc, id, *corner, dx_norm, dy_norm)
             }
         }
+    }
+
+    fn apply_annotation_corner_resize(
+        &mut self,
+        doc: &mut AxcutDocument,
+        id: &str,
+        corner: ResizeCorner,
+        dx_norm: f32,
+        dy_norm: f32,
+    ) -> bool {
+        if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == id) {
+            let (start_font, start_h) = match self.ann_resize_anchor.as_ref() {
+                Some((anchor_id, sf, sh)) if anchor_id == id => (*sf, *sh),
+                _ => {
+                    let sf = a.style.font_size;
+                    let sh = a.size.height.max(1e-6);
+                    self.ann_resize_anchor = Some((id.to_owned(), sf, sh));
+                    (sf, sh)
+                }
+            };
+            let dx_pct = (dx_norm as f64) * 100.0;
+            let dy_pct = (dy_norm as f64) * 100.0;
+            let min_s = 6.0;
+            match corner {
+                ResizeCorner::Se => {
+                    let max_w = (100.0 - a.position.x).clamp(min_s, 100.0);
+                    let max_h = (100.0 - a.position.y).clamp(min_s, 100.0);
+                    a.size.width = (a.size.width + dx_pct).clamp(min_s, max_w);
+                    a.size.height = (a.size.height + dy_pct).clamp(min_s, max_h);
+                }
+                ResizeCorner::Ne => {
+                    let bottom = (a.position.y + a.size.height).clamp(min_s, 100.0);
+                    let max_w = (100.0 - a.position.x).clamp(min_s, 100.0);
+                    a.size.width = (a.size.width + dx_pct).clamp(min_s, max_w);
+                    let next_y = (a.position.y + dy_pct).clamp(0.0, bottom - min_s);
+                    a.position.y = next_y;
+                    a.size.height = (bottom - next_y).clamp(min_s, 100.0);
+                }
+                ResizeCorner::Sw => {
+                    let right = (a.position.x + a.size.width).clamp(min_s, 100.0);
+                    let max_h = (100.0 - a.position.y).clamp(min_s, 100.0);
+                    let next_x = (a.position.x + dx_pct).clamp(0.0, right - min_s);
+                    a.position.x = next_x;
+                    a.size.width = (right - next_x).clamp(min_s, 100.0);
+                    a.size.height = (a.size.height + dy_pct).clamp(min_s, max_h);
+                }
+                ResizeCorner::Nw => {
+                    let right = (a.position.x + a.size.width).clamp(min_s, 100.0);
+                    let bottom = (a.position.y + a.size.height).clamp(min_s, 100.0);
+                    let next_x = (a.position.x + dx_pct).clamp(0.0, right - min_s);
+                    let next_y = (a.position.y + dy_pct).clamp(0.0, bottom - min_s);
+                    a.position.x = next_x;
+                    a.position.y = next_y;
+                    a.size.width = (right - next_x).clamp(min_s, 100.0);
+                    a.size.height = (bottom - next_y).clamp(min_s, 100.0);
+                }
+            }
+            if a.kind == AnnotationType::Text {
+                a.style.font_size = scale_annotation_font_size(start_font, start_h, a.size.height);
+            }
+            return true;
+        }
+        false
     }
 
     pub fn clear_drag_anchors(&mut self) {
         self.ann_resize_anchor = None;
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeCorner {
+    Nw,
+    Ne,
+    Sw,
+    Se,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -946,6 +1023,7 @@ pub enum StageDragTarget {
     ZoomFocus(String),
     Annotation(String),
     AnnotationResize(String),
+    AnnotationResizeCorner(String, ResizeCorner),
 }
 
 /// Resolve the hover cursor for the interactive stage overlay canvas.
@@ -956,7 +1034,11 @@ pub fn stage_hover_cursor_name(
     y: f32,
 ) -> &'static str {
     match model.pick_drag_target(doc, x, y) {
-        Some(StageDragTarget::AnnotationResize(_)) => "nwse-resize",
+        Some(StageDragTarget::AnnotationResize(_))
+        | Some(StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Nw)) => "nwse-resize",
+        Some(StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Ne))
+        | Some(StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Sw)) => "nesw-resize",
+        Some(StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Se)) => "nwse-resize",
         Some(_) => "grab",
         None => {
             if model.hit_test(doc, x, y).is_some() {
@@ -1168,6 +1250,8 @@ impl InteractivePreviewStage {
                     return;
                 }
                 let mut m = model_ref.borrow_mut();
+                let (vx, vy, vw, vh) =
+                    compute_centered_composition_rect(width as f64, height as f64, &mut m);
                 let has_selected = m.selected_overlay_id.is_some();
                 let is_pip_drag = m.pip_dragging;
                 if !has_selected && !is_pip_drag {
@@ -1176,8 +1260,6 @@ impl InteractivePreviewStage {
 
                 let tok = *tokens_ref.borrow();
                 let doc_borrow = doc_ref.borrow();
-                let (vx, vy, vw, vh) =
-                    compute_centered_composition_rect(width as f64, height as f64, &mut m);
                 let has_cam = cam_flag.get() || fallback_cam_ref.borrow().is_some();
                 let pip_rect = sync_pip_hit_rect_norm(&doc_borrow, &mut m, has_cam, vx, vy, vw, vh);
                 let vp = m.viewport();
@@ -1271,14 +1353,21 @@ impl InteractivePreviewStage {
                         6.0,
                     );
                     let _ = cr.stroke();
-                    let hx = (ob.x + ob.width) as f64 - 4.5;
-                    let hy = (ob.y + ob.height) as f64 - 4.5;
-                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
-                    rounded_rect(cr, hx, hy, 9.0, 9.0, 2.5);
-                    let _ = cr.fill_preserve();
-                    cr.set_source_rgba(r, g, b, a);
-                    cr.set_line_width(1.5);
-                    let _ = cr.stroke();
+                    for (cx, cy) in [
+                        (ob.x as f64, ob.y as f64),
+                        ((ob.x + ob.width) as f64, ob.y as f64),
+                        (ob.x as f64, (ob.y + ob.height) as f64),
+                        ((ob.x + ob.width) as f64, (ob.y + ob.height) as f64),
+                    ] {
+                        let hx = cx - 5.0;
+                        let hy = cy - 5.0;
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+                        rounded_rect(cr, hx, hy, 10.0, 10.0, 2.5);
+                        let _ = cr.fill_preserve();
+                        cr.set_source_rgba(r, g, b, a);
+                        cr.set_line_width(1.6);
+                        let _ = cr.stroke();
+                    }
                 }
             });
         }
@@ -1324,6 +1413,8 @@ impl InteractivePreviewStage {
             let doc_ref = Rc::clone(&doc);
             let drag_ref = Rc::clone(&active_drag);
             let mut_cb = Rc::clone(&on_stage_mutated);
+            let select_cb = Rc::clone(&on_select);
+            let canvas_ref = overlay_canvas.clone();
             let set_cur = Rc::clone(&apply_stage_cur);
             drag.connect_drag_begin(move |g, start_x, start_y| {
                 let target = {
@@ -1333,18 +1424,39 @@ impl InteractivePreviewStage {
                 };
                 if let Some(t) = target {
                     g.set_state(gtk4::EventSequenceState::Claimed);
+                    let selected_id = match &t {
+                        StageDragTarget::Annotation(id)
+                        | StageDragTarget::AnnotationResize(id)
+                        | StageDragTarget::AnnotationResizeCorner(id, _)
+                        | StageDragTarget::ZoomFocus(id) => Some(id.clone()),
+                        StageDragTarget::Pip => None,
+                    };
                     {
                         let mut m = model_ref.borrow_mut();
                         m.clear_drag_anchors();
                         if matches!(t, StageDragTarget::Pip) {
                             m.pip_dragging = true;
                         }
+                        if let Some(ref sid) = selected_id {
+                            m.selected_overlay_id = Some(sid.clone());
+                        }
+                    }
+                    if let Some(sid) = selected_id {
+                        select_cb(Some(sid));
+                        canvas_ref.queue_draw();
                     }
                     mut_cb(false); // push undo snapshot before mutating document
-                    let drag_cur = if matches!(t, StageDragTarget::AnnotationResize(_)) {
-                        "nwse-resize"
-                    } else {
-                        "grabbing"
+                    let drag_cur = match t {
+                        StageDragTarget::AnnotationResize(_)
+                        | StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Nw)
+                        | StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Se) => {
+                            "nwse-resize"
+                        }
+                        StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Ne)
+                        | StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Sw) => {
+                            "nesw-resize"
+                        }
+                        _ => "grabbing",
                     };
                     *drag_ref.borrow_mut() = Some((t, 0.0, 0.0));
                     set_cur(drag_cur);
@@ -2373,6 +2485,33 @@ mod tests {
         }
         assert!((doc.annotations[0].size.height - 40.0).abs() < 0.2);
         assert_eq!(doc.annotations[0].style.font_size, 48.0);
+        model.clear_drag_anchors();
+
+        // NW corner hit test & resize without prior selection
+        model.selected_overlay_id = None;
+        let ob = model.overlays(&doc)[0].clone();
+        assert_eq!(
+            model.pick_drag_target(&doc, ob.x, ob.y),
+            Some(StageDragTarget::AnnotationResizeCorner(
+                "txt_1".into(),
+                ResizeCorner::Nw
+            ))
+        );
+        assert_eq!(stage_hover_cursor_name(&model, &doc, ob.x, ob.y), "nwse-resize");
+        assert_eq!(
+            stage_hover_cursor_name(&model, &doc, ob.x + ob.width, ob.y),
+            "nesw-resize"
+        );
+        assert!(model.apply_drag(
+            &mut doc,
+            &StageDragTarget::AnnotationResizeCorner("txt_1".into(), ResizeCorner::Nw),
+            vp.width * 0.05,
+            vp.height * 0.05,
+        ));
+        assert!((doc.annotations[0].position.x - 15.0).abs() < 0.2);
+        assert!((doc.annotations[0].position.y - 15.0).abs() < 0.2);
+        assert!((doc.annotations[0].size.width - 25.0).abs() < 0.2);
+        assert!((doc.annotations[0].size.height - 35.0).abs() < 0.2);
         model.clear_drag_anchors();
     }
 

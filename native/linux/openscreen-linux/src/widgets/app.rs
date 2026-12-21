@@ -57,7 +57,7 @@ use crate::widgets::chat_panel::ChatStripPanelWidget;
 use crate::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_export_hook,
     build_recordings_manager_dialog, build_shortcuts_dialog, gdk_key_to_keycode,
-    AiSettingsDialogDeps, EditClipDialogDeps, RecordingsDialogDeps,
+    AiSettingsDialogDeps, AiSettingsTab, EditClipDialogDeps, RecordingsDialogDeps,
 };
 use crate::widgets::header_bar::{HeaderBarCallbacks, HeaderBarWidget};
 use crate::widgets::inspector::{FloatingInspectorWidget, InspectorDeps};
@@ -329,6 +329,7 @@ pub struct OpenScreenAppWindow {
     on_set_export_active: Rc<dyn Fn(bool)>,
     on_open_avatar_studio: Rc<dyn Fn()>,
     on_save_diagnostics: Rc<dyn Fn()>,
+    maybe_auto_transcribe: Rc<dyn Fn(String)>,
 }
 
 impl OpenScreenAppWindow {
@@ -940,6 +941,8 @@ impl OpenScreenAppWindow {
             let doc_ref = Rc::clone(&doc);
             let hist_ref = Rc::clone(&history);
             let changed_cb = Rc::clone(&on_doc_changed);
+            let stg_slot = Rc::clone(&stage_slot);
+            let insp_slot = Rc::clone(&inspector_slot);
             Rc::new(move |sec| {
                 if add_text_annotation_with_history(
                     &mut hist_ref.borrow_mut(),
@@ -952,7 +955,16 @@ impl OpenScreenAppWindow {
                 )
                 .is_ok()
                 {
+                    let new_id = doc_ref.borrow().annotations.last().map(|a| a.id.clone());
                     changed_cb();
+                    if let Some(id) = new_id {
+                        if let Some(s) = stg_slot.borrow().as_ref() {
+                            s.set_selected_overlay(Some(id.clone()));
+                        }
+                        if let Some(i) = insp_slot.borrow().as_ref() {
+                            i.show_selection(Some(&TimelineSelection::Annotation(id)));
+                        }
+                    }
                 }
             })
         };
@@ -1004,11 +1016,106 @@ impl OpenScreenAppWindow {
             })
         };
 
+        let auto_tr_in_flight: Rc<RefCell<std::collections::HashSet<String>>> =
+            Rc::new(RefCell::new(std::collections::HashSet::new()));
+        let maybe_auto_transcribe: Rc<dyn Fn(String)> = {
+            let doc_ref = Rc::clone(&doc);
+            let set_ref = Rc::clone(&settings);
+            let cfg_ref = config_dir.clone();
+            let ch_cb = Rc::clone(&on_doc_changed);
+            let flight_ref = Rc::clone(&auto_tr_in_flight);
+            Rc::new(move |asset_id: String| {
+                if asset_id.trim().is_empty() {
+                    return;
+                }
+                let (enabled, stt_lang) = {
+                    let s = set_ref.borrow();
+                    (
+                        s.tts_audio_config.auto_transcribe_import,
+                        s.tts_audio_config.stt_language.clone(),
+                    )
+                };
+                if !enabled {
+                    return;
+                }
+                if !flight_ref.borrow_mut().insert(asset_id.clone()) {
+                    return;
+                }
+                let target = {
+                    let d = doc_ref.borrow();
+                    let already = d
+                        .transcripts
+                        .iter()
+                        .any(|t| t.asset_id == asset_id && !t.words.is_empty());
+                    if already {
+                        None
+                    } else {
+                        d.assets
+                            .iter()
+                            .find(|a| a.id == asset_id && !a.original_path.trim().is_empty())
+                            .map(|a| (a.original_path.clone(), d.project.vocabulary.clone()))
+                    }
+                };
+                let Some((orig_path, vocab)) = target else {
+                    flight_ref.borrow_mut().remove(&asset_id);
+                    return;
+                };
+                let (tx, rx) = std::sync::mpsc::channel();
+                let worker_cfg = cfg_ref.clone();
+                let worker_aid = asset_id.clone();
+                std::thread::spawn(move || {
+                    let res = media::transcribe_asset_file(
+                        &worker_cfg,
+                        &worker_aid,
+                        &orig_path,
+                        Some(&stt_lang),
+                        vocab.as_deref(),
+                    );
+                    let _ = tx.send(res);
+                });
+                let d_poll = Rc::clone(&doc_ref);
+                let ch_poll = Rc::clone(&ch_cb);
+                let flight_poll = Rc::clone(&flight_ref);
+                let aid_poll = asset_id.clone();
+                gtk4::glib::timeout_add_local(
+                    std::time::Duration::from_millis(120),
+                    move || match rx.try_recv() {
+                        Ok(Ok(tr)) => {
+                            flight_poll.borrow_mut().remove(&aid_poll);
+                            if !tr.words.is_empty() {
+                                let applied = {
+                                    let mut d = d_poll.borrow_mut();
+                                    if d.assets.iter().any(|a| a.id == aid_poll) {
+                                        openscreen_app::local_stt::apply_recognition(&mut d, tr, None)
+                                            .is_ok()
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if applied {
+                                    ch_poll();
+                                }
+                            }
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            flight_poll.borrow_mut().remove(&aid_poll);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            gtk4::glib::ControlFlow::Continue
+                        }
+                    },
+                );
+            })
+        };
+
         let do_import_video: Rc<dyn Fn()> = {
             let win_ref = window.clone();
             let doc_ref = Rc::clone(&doc);
             let cat_ref = Rc::clone(&catalog);
             let ch = Rc::clone(&on_doc_changed);
+            let auto_tr = Rc::clone(&maybe_auto_transcribe);
             Rc::new(move || {
                 let title = cat_ref.borrow().t_or(
                     "dialogs.fileDialogs.selectVideoOrImage",
@@ -1017,6 +1124,7 @@ impl OpenScreenAppWindow {
                 let chooser = gtk4::FileDialog::builder().title(&title).build();
                 let d_ref = Rc::clone(&doc_ref);
                 let ch_cb = Rc::clone(&ch);
+                let auto_tr_cb = Rc::clone(&auto_tr);
                 chooser.open(Some(&win_ref), gtk4::gio::Cancellable::NONE, move |res| {
                     let Ok(file) = res else {
                         return;
@@ -1037,8 +1145,19 @@ impl OpenScreenAppWindow {
                         source_label: "Imported".to_string(),
                         auto_zoom: false,
                     };
-                    append_recording_to_document(&mut d_ref.borrow_mut(), &rec);
+                    let asset_id = {
+                        let mut d = d_ref.borrow_mut();
+                        let clip_id = append_recording_to_document(&mut d, &rec);
+                        d.timeline
+                            .clips
+                            .iter()
+                            .find(|c| c.id == clip_id)
+                            .map(|c| c.asset_id.clone())
+                    };
                     ch_cb();
+                    if let Some(aid) = asset_id {
+                        auto_tr_cb(aid);
+                    }
                 });
             })
         };
@@ -1270,7 +1389,7 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let open_preferences: Rc<dyn Fn()> = {
+        let open_preferences_on_tab: Rc<dyn Fn(AiSettingsTab)> = {
             let win_ref = window.clone();
             let v_ref = Rc::clone(&vault);
             let s_ref = Rc::clone(&settings);
@@ -1282,7 +1401,7 @@ impl OpenScreenAppWindow {
             let ad_ref = Rc::clone(&active_dialog);
             let ch = Rc::clone(&on_doc_changed);
             let open_avatar = Rc::clone(&open_avatar_studio);
-            Rc::new(move || {
+            Rc::new(move |initial_tab: AiSettingsTab| {
                 if let Some(prev) = ad_ref.borrow_mut().take() {
                     prev.close();
                 }
@@ -1296,12 +1415,17 @@ impl OpenScreenAppWindow {
                         config_dir: dir_ref.clone(),
                         on_doc_changed: Rc::clone(&ch),
                         on_open_avatar_studio: Rc::clone(&open_avatar),
+                        initial_tab,
                     },
                     &cat_ref.borrow(),
                 );
                 present_responsive_dialog(&dlg, &win_ref);
                 *ad_ref.borrow_mut() = Some(dlg);
             })
+        };
+        let open_preferences: Rc<dyn Fn()> = {
+            let open_tab = Rc::clone(&open_preferences_on_tab);
+            Rc::new(move || open_tab(AiSettingsTab::Chat))
         };
 
         let open_edit_clip: Rc<dyn Fn(String)> = {
@@ -1357,20 +1481,8 @@ impl OpenScreenAppWindow {
         };
 
         let voice_settings = {
-            let win_ref = window.clone();
-            let vault = Rc::clone(&vault);
-            let settings = Rc::clone(&settings);
-            let config = config_dir.clone();
-            let locale = Rc::clone(&catalog);
-            Rc::new(move || {
-                super::transcript::setup::present(
-                    &win_ref,
-                    Rc::clone(&vault),
-                    Rc::clone(&settings),
-                    config.clone(),
-                    &locale.borrow().locale,
-                );
-            })
+            let open_tab = Rc::clone(&open_preferences_on_tab);
+            Rc::new(move || open_tab(AiSettingsTab::Voice))
         };
         let transcript_pane = TranscriptPaneWidget::new(
             Rc::clone(&doc),
@@ -1396,7 +1508,6 @@ impl OpenScreenAppWindow {
                     dlg.set_title("OpenScreen");
                     dlg.set_content_width(360);
                     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-                    card.add_css_class("openscreen-modal-card");
                     card.set_margin_top(18);
                     card.set_margin_bottom(18);
                     card.set_margin_start(20);
@@ -2031,6 +2142,7 @@ impl OpenScreenAppWindow {
                     let load_fn = Rc::clone(&load_project_from_path);
                     let guard = Rc::clone(&guard_unsaved);
                     let diag_fn = Rc::clone(&make_diag_snapshot);
+                    let auto_tr_rec = Rc::clone(&maybe_auto_transcribe);
                     Rc::new(move || {
                         if let Some(prev) = ad_ref.borrow_mut().take() {
                             prev.close();
@@ -2039,6 +2151,7 @@ impl OpenScreenAppWindow {
                         let ch_cb = Rc::clone(&ch);
                         let ld_fn = Rc::clone(&load_fn);
                         let guard_r = Rc::clone(&guard);
+                        let auto_tr_open_rec = Rc::clone(&auto_tr_rec);
                         let dlg = build_recordings_manager_dialog(
                             RecordingsDialogDeps {
                                 config_dir: cfg_dir.clone(),
@@ -2067,8 +2180,19 @@ impl OpenScreenAppWindow {
                                         source_label: "Recording".to_string(),
                                         auto_zoom: false,
                                     };
-                                    append_recording_to_document(&mut d_ref.borrow_mut(), &rec);
+                                    let asset_id = {
+                                        let mut d = d_ref.borrow_mut();
+                                        let clip_id = append_recording_to_document(&mut d, &rec);
+                                        d.timeline
+                                            .clips
+                                            .iter()
+                                            .find(|c| c.id == clip_id)
+                                            .map(|c| c.asset_id.clone())
+                                    };
                                     ch_cb();
+                                    if let Some(aid) = asset_id {
+                                        auto_tr_open_rec(aid);
+                                    }
                                 }),
                                 diag_snapshot: diag_fn(),
                             },
@@ -2406,6 +2530,28 @@ impl OpenScreenAppWindow {
             }
         }
 
+        let startup_assets: Vec<String> = {
+            let d = doc.borrow();
+            let mut seen = std::collections::HashSet::new();
+            d.timeline
+                .clips
+                .iter()
+                .filter_map(|c| {
+                    if !seen.insert(c.asset_id.clone()) {
+                        return None;
+                    }
+                    let has_tr = d
+                        .transcripts
+                        .iter()
+                        .any(|t| t.asset_id == c.asset_id && !t.words.is_empty());
+                    (!has_tr).then(|| c.asset_id.clone())
+                })
+                .collect()
+        };
+        for aid in startup_assets {
+            maybe_auto_transcribe(aid);
+        }
+
         apply_interactive_cursors(&window);
 
         Rc::new(Self {
@@ -2449,6 +2595,7 @@ impl OpenScreenAppWindow {
             on_set_export_active,
             on_open_avatar_studio: open_avatar_studio,
             on_save_diagnostics: do_save_diagnostics,
+            maybe_auto_transcribe,
         })
     }
 
@@ -2556,8 +2703,19 @@ impl OpenScreenAppWindow {
 
     /// **T-001**: Append a finished recording onto this open Studio window's timeline and refresh UI.
     pub fn append_finished_recording(&self, rec: &FinishedRecording) {
-        append_recording_to_document(&mut self.doc.borrow_mut(), rec);
+        let asset_id = {
+            let mut d = self.doc.borrow_mut();
+            let clip_id = append_recording_to_document(&mut d, rec);
+            d.timeline
+                .clips
+                .iter()
+                .find(|c| c.id == clip_id)
+                .map(|c| c.asset_id.clone())
+        };
         (self.on_doc_changed)();
+        if let Some(aid) = asset_id {
+            (self.maybe_auto_transcribe)(aid);
+        }
         self.header.mode_edit_btn.set_active(true);
         self.window.present();
     }

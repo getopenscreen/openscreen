@@ -184,6 +184,7 @@ fn parse_legacy_camera_regions(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 source_end_sec: obj.get("sourceEndSec").and_then(Value::as_f64),
                 preset: LayoutPreset::CameraOnly,
                 legacy_camera: None,
+                follows_default: false,
             })
         })
         .collect()
@@ -293,15 +294,28 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 env.source_start_sec <= source_start_sec + 1e-6
                     && env.source_end_sec >= source_end_sec - 1e-6
             });
-            let preset = existing
-                .map(|r| r.preset)
-                .unwrap_or_else(|| {
-                    if camera {
-                        LayoutPreset::CameraOnly
+            let (preset, follows_default) = match existing {
+                Some(r) => {
+                    if r.follows_default {
+                        (fallback, true)
                     } else {
-                        inherited.map(|r| r.preset).unwrap_or(clip_fallback)
+                        (r.preset, false)
                     }
-                });
+                }
+                None => {
+                    if camera {
+                        (LayoutPreset::CameraOnly, false)
+                    } else if let Some(inh) = inherited {
+                        if inh.follows_default {
+                            (fallback, true)
+                        } else {
+                            (inh.preset, false)
+                        }
+                    } else {
+                        (clip_fallback, true)
+                    }
+                }
+            };
             let legacy_camera = if let Some(ex) = existing.and_then(|r| r.legacy_camera.clone()) {
                 Some(ex)
             } else if camera {
@@ -323,6 +337,7 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 source_end_sec: Some(source_end_sec),
                 preset,
                 legacy_camera,
+                follows_default,
             });
         }
     }
@@ -349,6 +364,7 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                         source_end_sec: r.end_ms / 1000.0,
                     }],
                 }),
+                follows_default: false,
             })
             .collect();
     }
@@ -396,6 +412,7 @@ fn as_region(run: &RegionPill<LayoutRegion>) -> LayoutRegion {
         source_end_sec: None,
         preset: run.member.preset,
         legacy_camera: run.member.legacy_camera.clone(),
+        follows_default: run.member.follows_default,
     }
 }
 
@@ -437,6 +454,7 @@ fn anchor_layout_regions(runs: &[LayoutRegion], clips: &[AxcutClip]) -> Vec<Layo
                 source_end_sec: Some(source_end_sec),
                 preset: region.preset,
                 legacy_camera: region.legacy_camera.clone(),
+                follows_default: region.follows_default,
             });
         }
     }
@@ -509,6 +527,7 @@ pub fn add_layout_change(
         source_end_sec: None,
         preset,
         legacy_camera: None,
+        follows_default: false,
     };
     let mut spliced = Vec::new();
     if start_ms > old.start_ms + 0.5 {
@@ -537,11 +556,37 @@ pub fn set_layout_preset(doc: &AxcutDocument, id: &str, preset: LayoutPreset) ->
             if r.ids.iter().any(|x| x == id) {
                 reg.preset = preset;
                 reg.legacy_camera = None;
+                reg.follows_default = false;
             }
             reg
         })
         .collect();
     write_runs(doc, regions)
+}
+
+/// Update the document's default layout preset, live-updating every segment that still follows
+/// the default while keeping explicit timeline overrides intact. If all runs now match, the lane
+/// collapses back to a single default layout (`layout_regions = None`).
+pub fn set_default_layout_preset(doc: &AxcutDocument, preset: LayoutPreset) -> AxcutDocument {
+    let mut next = doc.clone();
+    let obj = next
+        .legacy_editor
+        .get_or_insert_with(|| Value::Object(Map::new()));
+    if let Some(m) = obj.as_object_mut() {
+        m.insert(
+            "webcamLayoutPreset".to_owned(),
+            Value::String(preset.as_str().to_owned()),
+        );
+        m.insert(
+            "showWebcam".to_owned(),
+            Value::Bool(preset != LayoutPreset::NoWebcam),
+        );
+    }
+    if next.layout_regions.as_ref().is_some_and(|v| !v.is_empty()) {
+        let regions: Vec<LayoutRegion> = layout_runs(&next).iter().map(as_region).collect();
+        return write_runs(&next, regions);
+    }
+    next
 }
 
 /// Move the start boundary of layout segment `id` (`index > 0`) to `time_sec` (`moveLayoutBoundary`).
@@ -627,6 +672,7 @@ pub fn legacy_camera_envelopes(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 source_end_sec: Some(env.source_end_sec),
                 preset: LayoutPreset::CameraOnly,
                 legacy_camera: None,
+                follows_default: false,
             });
         }
     }
@@ -687,6 +733,7 @@ mod tests {
             source_end_sec: Some(7.0),
             preset: LayoutPreset::CameraOnly,
             legacy_camera: None,
+            follows_default: false,
         }]);
         let mat = materialize_layouts(&doc);
         assert!(mat.len() >= 2);
@@ -699,5 +746,45 @@ mod tests {
         );
         assert_eq!(layout_at(&doc, 1.5), LayoutPreset::PictureInPicture);
         assert_eq!(layout_at(&doc, 5.0), LayoutPreset::CameraOnly);
+    }
+
+    #[test]
+    fn default_layout_change_updates_following_segments_and_preserves_explicit_pills() {
+        let doc = single_clip_doc(10.0, "vertical-stack");
+        // User adds an explicit PiP override at 5s..10s; 0s..5s still follows default.
+        let doc = add_layout_change(&doc, 5.0, LayoutPreset::PictureInPicture);
+        let runs = layout_runs(&doc);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].member.preset, LayoutPreset::VerticalStack);
+        assert!(runs[0].member.follows_default);
+        assert_eq!(runs[1].member.preset, LayoutPreset::PictureInPicture);
+        assert!(!runs[1].member.follows_default);
+
+        // Changing default to DualFrame moves 0s..5s to DualFrame while keeping 5s..10s as PiP.
+        let doc = set_default_layout_preset(&doc, LayoutPreset::DualFrame);
+        let runs = layout_runs(&doc);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].member.preset, LayoutPreset::DualFrame);
+        assert!(runs[0].member.follows_default);
+        assert_eq!(runs[1].member.preset, LayoutPreset::PictureInPicture);
+        assert!(!runs[1].member.follows_default);
+
+        // Changing default to PiP merges both segments and collapses layout_regions to None.
+        let collapsed = set_default_layout_preset(&doc, LayoutPreset::PictureInPicture);
+        assert!(collapsed.layout_regions.is_none());
+        assert_eq!(
+            default_layout_preset(&collapsed),
+            LayoutPreset::PictureInPicture
+        );
+
+        // Explicitly setting the first pill to CameraOnly detaches it from default updates.
+        let first_id = runs[0].ids[0].clone();
+        let detached = set_layout_preset(&doc, &first_id, LayoutPreset::CameraOnly);
+        let after = set_default_layout_preset(&detached, LayoutPreset::NoWebcam);
+        let after_runs = layout_runs(&after);
+        assert_eq!(after_runs[0].member.preset, LayoutPreset::CameraOnly);
+        assert!(!after_runs[0].member.follows_default);
+        assert_eq!(after_runs[1].member.preset, LayoutPreset::PictureInPicture);
+        assert!(!after_runs[1].member.follows_default);
     }
 }

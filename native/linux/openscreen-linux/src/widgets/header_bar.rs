@@ -1326,7 +1326,6 @@ pub fn present_about_dialog(
     dialog.set_content_width(380);
 
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    card.add_css_class("openscreen-modal-card");
     card.set_margin_top(24);
     card.set_margin_bottom(22);
     card.set_margin_start(24);
@@ -1485,7 +1484,6 @@ pub fn trigger_linux_update_install(
     dialog.set_content_width(380);
 
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    card.add_css_class("openscreen-modal-card");
     card.set_margin_top(22);
     card.set_margin_bottom(20);
     card.set_margin_start(22);
@@ -1556,7 +1554,6 @@ pub fn present_update_check_dialog(
     dialog.set_content_width(380);
 
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    card.add_css_class("openscreen-modal-card");
     card.set_margin_top(22);
     card.set_margin_bottom(20);
     card.set_margin_start(22);

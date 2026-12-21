@@ -1630,7 +1630,6 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     ));
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    root.add_css_class("openscreen-modal-card");
     root.set_margin_top(18);
     root.set_margin_bottom(16);
     root.set_margin_start(22);
@@ -2759,6 +2758,16 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
 // `dlg.settings.stt`, `dlg.settings.voice`, + Avatar Studio hook)
 // =============================================================================
 
+/// Initial tab opened in the 4-Tab AI Settings dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiSettingsTab {
+    Mcp,
+    #[default]
+    Chat,
+    Transcription,
+    Voice,
+}
+
 /// Dependencies for the 4-Tab AI Settings dialog.
 pub struct AiSettingsDialogDeps {
     pub vault: Rc<LinuxSecretServiceStore>,
@@ -2769,6 +2778,7 @@ pub struct AiSettingsDialogDeps {
     pub config_dir: PathBuf,
     pub on_doc_changed: Rc<dyn Fn()>,
     pub on_open_avatar_studio: Rc<dyn Fn()>,
+    pub initial_tab: AiSettingsTab,
 }
 
 /// V3 4-Tab AI Settings Dialog (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`).
@@ -2784,6 +2794,7 @@ pub fn build_ai_settings_dialog(
     let config_dir = deps.config_dir;
     let on_doc_changed = deps.on_doc_changed;
     let on_open_avatar_studio = deps.on_open_avatar_studio;
+    let initial_tab = deps.initial_tab;
 
     let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
@@ -2793,7 +2804,6 @@ pub fn build_ai_settings_dialog(
     dialog.set_content_height(624);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    outer.add_css_class("openscreen-modal-card");
     outer.set_margin_top(18);
     outer.set_margin_bottom(18);
     outer.set_margin_start(22);
@@ -2855,7 +2865,12 @@ pub fn build_ai_settings_dialog(
     tab_chat.set_group(Some(&tab_mcp));
     tab_trans.set_group(Some(&tab_mcp));
     tab_voice.set_group(Some(&tab_mcp));
-    tab_chat.set_active(true);
+    match initial_tab {
+        AiSettingsTab::Mcp => tab_mcp.set_active(true),
+        AiSettingsTab::Chat => tab_chat.set_active(true),
+        AiSettingsTab::Transcription => tab_trans.set_active(true),
+        AiSettingsTab::Voice => tab_voice.set_active(true),
+    }
     tabs_bar.append(&tab_mcp);
     tabs_bar.append(&tab_chat);
     tabs_bar.append(&tab_trans);
@@ -4899,7 +4914,12 @@ pub fn build_ai_settings_dialog(
     }
 
     tab_stack.add_named(&wrap_tab(&voice_box), Some("voice"));
-    tab_stack.set_visible_child_name("chat");
+    tab_stack.set_visible_child_name(match initial_tab {
+        AiSettingsTab::Mcp => "mcp",
+        AiSettingsTab::Chat => "chat",
+        AiSettingsTab::Transcription => "transcription",
+        AiSettingsTab::Voice => "voice",
+    });
 
     for (tab_btn, name) in [
         (&tab_mcp, "mcp"),
@@ -4941,7 +4961,6 @@ pub fn build_shortcuts_dialog(
     dialog.set_content_height(580);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    outer.add_css_class("openscreen-modal-card");
     outer.set_margin_top(18);
     outer.set_margin_bottom(18);
     outer.set_margin_start(20);

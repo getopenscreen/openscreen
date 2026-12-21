@@ -1151,6 +1151,12 @@ pub struct LayoutRegion {
     pub preset: LayoutPreset,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_camera: Option<LegacyCameraMetadata>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub follows_default: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Note: `AxcutAudioTrack::loop_enabled` maps to `"loop"` in JSON; serde rename below handles it.

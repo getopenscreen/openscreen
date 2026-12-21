@@ -646,6 +646,7 @@ public struct LayoutRegionModel: Codable, Equatable, Identifiable, Sendable {
     public var sourceEndSec: Double?
     public var preset: LayoutPresetModel
     public var legacyCamera: AnyCodableValue?
+    public var followsDefault: Bool?
 
     public init(
         id: String,
@@ -655,7 +656,8 @@ public struct LayoutRegionModel: Codable, Equatable, Identifiable, Sendable {
         sourceStartSec: Double? = nil,
         sourceEndSec: Double? = nil,
         preset: LayoutPresetModel,
-        legacyCamera: AnyCodableValue? = nil
+        legacyCamera: AnyCodableValue? = nil,
+        followsDefault: Bool? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -665,6 +667,7 @@ public struct LayoutRegionModel: Codable, Equatable, Identifiable, Sendable {
         self.sourceEndSec = sourceEndSec
         self.preset = preset
         self.legacyCamera = legacyCamera
+        self.followsDefault = followsDefault
     }
 }
 

@@ -8374,15 +8374,13 @@ impl EditorPilotState {
         };
         let [cx, cy, cw, ch] = self.effective_cam_crop_rect();
         self.set_cam_crop_rect([cx, cy, cw, ch]);
-        set_legacy_editor_field(
-            &mut self.doc,
-            "webcamLayoutPreset",
-            serde_json::json!(self.cam_layout_preset.as_str()),
-        );
-        set_legacy_editor_field(
-            &mut self.doc,
-            "showWebcam",
-            serde_json::json!(self.cam_layout_preset != CamLayoutPreset::NoWebcam),
+        let core_preset = openscreen_core::layout_regions::parse_layout_preset(
+            self.cam_layout_preset.as_str(),
+        )
+        .unwrap_or(openscreen_core::document::LayoutPreset::PictureInPicture);
+        self.doc = openscreen_core::layout_regions::set_default_layout_preset(
+            &self.doc,
+            core_preset,
         );
         set_legacy_editor_field(&mut self.doc, "webcamMirrored", serde_json::json!(self.cam_mirror));
         set_legacy_editor_field(&mut self.doc, "webcamMirror", serde_json::json!(self.cam_mirror));

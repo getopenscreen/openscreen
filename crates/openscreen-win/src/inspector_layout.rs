@@ -2911,21 +2911,40 @@ pub(crate) fn build_inspector_controls(
                 });
                 y += 54.0;
 
-                if is_pip {
-                    controls.push(PanelControl {
-                        id: "lay.reactive".into(),
-                        rect: RectF { x: inner_x, y, width: inner_w, height: 34.0 },
-                        kind: PanelControlKind::ToggleRow,
-                        label: state.tr_bi("settings.layout.reactiveZoom", "Shrink on zoom", "Réduire au zoom").to_string(),
-                        value_label: if state.cam_reactive_zoom { "On" } else { "Off" }.into(),
-                        active: state.cam_reactive_zoom,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::ToggleCamReactiveZoom,
-                    });
-                    y += 54.0;
+                controls.push(PanelControl {
+                    id: "lay.reactive".into(),
+                    rect: RectF { x: inner_x, y, width: inner_w, height: 34.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state.tr_bi("settings.layout.reactiveZoom", "Shrink on zoom", "Réduire au zoom").to_string(),
+                    value_label: if state.cam_reactive_zoom { "On" } else { "Off" }.into(),
+                    active: state.cam_reactive_zoom,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ToggleCamReactiveZoom,
+                });
+                y += 34.0;
+                controls.push(PanelControl {
+                    id: "lay.reactive.hint".into(),
+                    rect: RectF { x: inner_x, y, width: inner_w, height: 16.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state
+                        .tr_bi(
+                            "settings.layout.reactiveZoomHint",
+                            "Applies to Picture-in-Picture only",
+                            "Valable uniquement pour le picture-in-picture",
+                        )
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 22.0;
 
+                if is_pip {
                     // 3. Shadow (exact Legacy y=395, pills y=417..448)
                     if state.cam_bg_mode != CamBackgroundMode::Transparent {
                         controls.push(PanelControl {

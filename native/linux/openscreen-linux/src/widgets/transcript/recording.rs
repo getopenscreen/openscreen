@@ -328,7 +328,7 @@ fn infer(
         id,
         &fs::read(path)?,
         &path.to_string_lossy(),
-        Some(lang),
+        (!lang.trim().is_empty() && !lang.eq_ignore_ascii_case("auto")).then_some(lang.trim()),
         before.project.vocabulary.as_deref(),
         duration,
     )?;
@@ -347,7 +347,9 @@ fn recognize(p: &Rc<Pane>, mut src: Source) {
         "Transcribing locally…"
     });
     let config = p.settings.clone();
-    let lang = p.catalog.borrow().locale.clone();
+    let lang = openscreen_app::settings_store::load_persisted_settings(&config)
+        .tts_audio_config
+        .stt_language;
     let stop = Arc::new(AtomicBool::new(false));
     p.cancel.replace(Some(stop.clone()));
     let (tx, rx) = mpsc::channel();

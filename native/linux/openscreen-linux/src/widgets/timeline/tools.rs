@@ -106,7 +106,6 @@ pub fn tool_callback(
             dialog.set_content_width(340);
 
             let card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-            card.add_css_class("openscreen-modal-card");
             card.set_margin_top(18);
             card.set_margin_bottom(18);
             card.set_margin_start(20);
@@ -463,7 +462,6 @@ fn open_voiceover_dialog(parent: &gtk4::Window, sec: f64, edit: Rc<dyn Fn(Timeli
     dialog.set_content_width(380);
 
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    card.add_css_class("openscreen-modal-card");
     card.set_margin_top(18);
     card.set_margin_bottom(18);
     card.set_margin_start(20);
@@ -678,7 +676,6 @@ fn show_error(parent: &gtk4::Window, message: &str) {
     dlg.set_title("OpenScreen");
     dlg.set_content_width(360);
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    card.add_css_class("openscreen-modal-card");
     card.set_margin_top(18);
     card.set_margin_bottom(18);
     card.set_margin_start(20);

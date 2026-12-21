@@ -367,6 +367,7 @@ fn layout_and_shader_legacy_ranges_anchor_before_reorder() {
         source_end_sec: None,
         preset: LayoutPreset::DualFrame,
         legacy_camera: None,
+        follows_default: false,
     }]);
     st.doc.shader_effect_ranges = Some(vec![AxcutShaderEffectRange {
         id: "shader".into(),

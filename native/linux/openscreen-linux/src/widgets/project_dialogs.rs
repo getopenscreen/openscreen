@@ -114,7 +114,6 @@ pub fn build_unsaved_changes_dialog(
     dialog.set_content_width(460);
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
-    root.add_css_class("openscreen-modal-card");
     root.set_margin_top(20);
     root.set_margin_bottom(20);
     root.set_margin_start(22);
@@ -234,7 +233,6 @@ pub fn build_new_project_dialog(
     dialog.set_content_width(480);
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
-    root.add_css_class("openscreen-modal-card");
     root.set_margin_top(20);
     root.set_margin_bottom(20);
     root.set_margin_start(22);
@@ -428,7 +426,6 @@ pub fn build_open_project_dialog(
     dialog.set_content_height(560);
 
     let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    root.add_css_class("openscreen-modal-card");
     root.set_margin_top(18);
     root.set_margin_bottom(18);
     root.set_margin_start(20);

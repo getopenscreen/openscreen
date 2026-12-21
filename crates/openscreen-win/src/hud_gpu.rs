@@ -85,7 +85,6 @@ impl ZeroCopyGpuPipeline {
         let rec_brd_b = self.make_brush(RgbaColor::from_hex(0x472d34, 1.0))?;
         let rec_dot_b = self.make_brush(RgbaColor::from_hex(0xf87171, 1.0))?;
         let amber_b = self.make_brush(RgbaColor::from_hex(0xfbbf24, 1.0))?;
-        let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.34))?;
 
         let fg = RgbaColor::from_hex(0xf1f5f9, 1.0);
         let hud_bright = RgbaColor::from_hex(0xf5f7fa, 1.0);
@@ -109,18 +108,6 @@ impl ZeroCopyGpuPipeline {
         // ── 1. Painted Translucent Fluent 2 Pill Bar (`12px` radius, `6px` concentric buttons,
         //        1px directional top specular border; `hud_hwnd` keeps DirectComposition per-pixel alpha) ──
         let bar = local(hud.bar_rect);
-        if !opaque {
-            self.fill_round(
-                RectF {
-                    x: bar.x + 1.0,
-                    y: bar.y + 2.0,
-                    width: (bar.width - 2.0).max(2.0),
-                    height: bar.height,
-                },
-                r_bar,
-                &shadow_b,
-            );
-        }
         self.draw_fluent_surface(bar, r_bar, &bar_surface)?;
 
         // Dividers (vertical in H mode, horizontal in V mode)

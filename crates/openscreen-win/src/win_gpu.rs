@@ -4096,14 +4096,26 @@ impl ZeroCopyGpuPipeline {
                 .collect();
             active_anns.sort_by_key(|a| a.z_index);
             for ann in active_anns {
-                let ar = RectF {
-                    x: win_rect.x + (ann.position.x as f32 / 100.0).clamp(0.0, 0.98) * win_rect.width,
-                    y: win_rect.y + (ann.position.y as f32 / 100.0).clamp(0.0, 0.98) * win_rect.height,
-                    width: ((ann.size.width as f32 / 100.0).clamp(0.04, 1.0) * win_rect.width)
-                        .max(24.0),
-                    height: ((ann.size.height as f32 / 100.0).clamp(0.04, 1.0) * win_rect.height)
-                        .max(18.0),
-                };
+                        let ann_anchor = crate::ui_model::annotation_anchor_viewport(state, vp);
+                        let ar = if ann.space.as_deref() == Some("frame") {
+                            RectF {
+                                x: vp.x + (ann.position.x as f32 / 100.0).clamp(0.0, 0.98) * vp.width,
+                                y: vp.y + (ann.position.y as f32 / 100.0).clamp(0.0, 0.98) * vp.height,
+                                width: ((ann.size.width as f32 / 100.0).clamp(0.04, 1.0) * vp.width)
+                                    .max(24.0),
+                                height: ((ann.size.height as f32 / 100.0).clamp(0.04, 1.0) * vp.height)
+                                    .max(18.0),
+                            }
+                        } else {
+                            RectF {
+                                x: ann_anchor.x + (ann.position.x as f32 / 100.0).clamp(0.0, 0.98) * ann_anchor.width,
+                                y: ann_anchor.y + (ann.position.y as f32 / 100.0).clamp(0.0, 0.98) * ann_anchor.height,
+                                width: ((ann.size.width as f32 / 100.0).clamp(0.04, 1.0) * ann_anchor.width)
+                                    .max(24.0),
+                                height: ((ann.size.height as f32 / 100.0).clamp(0.04, 1.0) * ann_anchor.height)
+                                    .max(18.0),
+                            }
+                        };
                 match ann.kind {
                     AnnotationType::Text => {
                         let bg_trimmed = ann.style.background_color.trim();
@@ -10333,46 +10345,70 @@ impl ZeroCopyGpuPipeline {
         self.stroke_round(layout.rec_settings_card, 16.0, &border_b, 1.0);
         self.draw_panel_controls(state, &layout.inspector_controls)?;
 
-        // T-001 additive `Add to current project` button cleanly tucked at bottom of right settings card
-        let add_btn = layout.rec_add_to_project_btn;
-        let add_hov = is_hov(add_btn);
-        self.fill_round(add_btn, 10.0, if add_hov { &s3_b } else { &s2_b });
-        self.stroke_round(add_btn, 10.0, if add_hov { &brand_b } else { &border_hi_b }, 1.0);
+        // Toggle row matching macOS/Linux Record settings card: `+ Add to current project [ON/OFF]`
+        let add_row = layout.rec_add_to_project_btn;
+        let add_hov = is_hov(add_row);
+        let add_on = state.rec_add_to_current_project;
+        if add_hov {
+            self.fill_round(add_row, 8.0, &s2_b);
+        }
+        let add_cy = add_row.y + add_row.height * 0.5;
+        self.draw_vec_icon(
+            VectorIcon::Plus,
+            add_row.x + 9.0,
+            add_cy,
+            16.5,
+            if add_on { tokens.brand } else { tokens.muted },
+        );
         let add_txt = state.tr_bi(
             "editor.rec.addToProject",
             "Add to current project",
             "Ajouter à ce projet",
         );
-        let add_w = self.measure_text_width(
-            add_txt,
-            12.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            FontFamilyKind::Ui,
-            &state.locale,
-        );
-        let add_sx = add_btn.x + ((add_btn.width - (add_w + 18.0)) * 0.5).max(10.0);
-        self.draw_vec_icon(
-            VectorIcon::Plus,
-            add_sx + 6.0,
-            add_btn.y + add_btn.height * 0.5,
-            13.0,
-            tokens.brand,
-        );
-        self.draw_text(
+        let sw_w = 36.0_f32;
+        let sw_h = 20.0_f32;
+        let sw_r = RectF {
+            x: add_row.x + add_row.width - sw_w - 4.0,
+            y: add_cy - sw_h * 0.5,
+            width: sw_w,
+            height: sw_h,
+        };
+        self.draw_text_ellipsized(
             add_txt,
             RectF {
-                x: add_sx + 16.0,
-                y: add_btn.y,
-                width: (add_btn.width - 26.0).max(40.0),
-                height: add_btn.height,
+                x: add_row.x + 28.0,
+                y: add_row.y,
+                width: (sw_r.x - (add_row.x + 36.0)).max(40.0),
+                height: add_row.height,
             },
-            12.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            13.0,
+            DWRITE_FONT_WEIGHT_MEDIUM,
             FontFamilyKind::Ui,
             TextAlignKind::Natural,
             tokens.fg_emphasis,
             &state.locale,
         )?;
+        self.fill_round(sw_r, sw_h * 0.5, if add_on { &brand_b } else { &s3_b });
+        if !add_on {
+            self.stroke_round(sw_r, sw_h * 0.5, &border_hi_b, 1.0);
+        }
+        let knob_d = sw_h - 4.0;
+        let knob_x = if add_on {
+            sw_r.x + sw_r.width - knob_d - 2.0
+        } else {
+            sw_r.x + 2.0
+        };
+        let knob_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.98))?;
+        self.fill_round(
+            RectF {
+                x: knob_x,
+                y: sw_r.y + 2.0,
+                width: knob_d,
+                height: knob_d,
+            },
+            knob_d * 0.5,
+            &knob_b,
+        );
 
         // Record footer with a centered indicator and localized action.
         let can_btn = layout.rec_cancel_btn;

@@ -176,7 +176,53 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
   <string>$VERSION</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
-${DT_SDK_PLIST_ENTRIES}  <key>NSHighResolutionCapable</key>
+${DT_SDK_PLIST_ENTRIES}  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>OpenScreen Project</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>AppIcon</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.getopenscreen.project</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>openscreen</string>
+      </array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.getopenscreen.project</string>
+      <key>UTTypeDescription</key>
+      <string>OpenScreen Project</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.json</string>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>openscreen</string>
+        </array>
+        <key>public.mime-type</key>
+        <array>
+          <string>application/x-openscreen+json</string>
+        </array>
+      </dict>
+    </dict>
+  </array>
+  <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAudioCaptureUsageDescription</key>
   <string>OpenScreen needs audio capture permission to record system audio.</string>

@@ -718,6 +718,12 @@ impl OpenScreenAppWindow {
                     }
                     start_clk();
                 }
+                // Always keep the stage's hit-test / gimbal clock synchronized with `sec`
+                // so overlays created or clicked right after a ruler click / scrub never
+                // see a stale `timeline_sec`.
+                if let Some(s) = stg_slot.borrow().as_ref() {
+                    s.set_timeline_sec(sec);
+                }
                 // During active drag scrubbing, defer frame texture upload and overlay
                 // updates to the frame clock tick so raw pointer motion stays zero-latency.
                 if !is_scrub {
@@ -734,7 +740,6 @@ impl OpenScreenAppWindow {
                             let (frame, cam, cur) = vid_ref.latest_snapshot();
                             s.update_decoded_frames(frame, cam, cur);
                         }
-                        s.set_timeline_sec(sec);
                     }
                 }
                 if is_scrub {
@@ -808,6 +813,7 @@ impl OpenScreenAppWindow {
                     if is_empty {
                         s.clear_frames();
                     }
+                    s.set_timeline_sec(cur_sec);
                     s.refresh_document(&doc_snap);
                 }
                 if !*scrub_ref.borrow() {
@@ -959,6 +965,7 @@ impl OpenScreenAppWindow {
                     changed_cb();
                     if let Some(id) = new_id {
                         if let Some(s) = stg_slot.borrow().as_ref() {
+                            s.set_timeline_sec(sec);
                             s.set_selected_overlay(Some(id.clone()));
                         }
                         if let Some(i) = insp_slot.borrow().as_ref() {
@@ -1504,29 +1511,14 @@ impl OpenScreenAppWindow {
             Rc::new(move |edit: TimelineEdit| {
                 let outcome = edit.apply(&mut doc.borrow_mut(), &mut history.borrow_mut());
                 if let Err(err) = outcome {
-                    let dlg = adw::Dialog::new();
-                    dlg.set_title("OpenScreen");
-                    dlg.set_content_width(360);
-                    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-                    card.set_margin_top(18);
-                    card.set_margin_bottom(18);
-                    card.set_margin_start(20);
-                    card.set_margin_end(20);
-                    let lbl = gtk4::Label::new(Some(&err.to_string()));
-                    lbl.set_wrap(true);
-                    lbl.set_xalign(0.0);
-                    let ok = gtk4::Button::with_label("OK");
-                    ok.add_css_class("openscreen-seg-btn");
-                    ok.set_halign(gtk4::Align::End);
-                    let d = dlg.clone();
-                    ok.connect_clicked(move |_| {
-                        d.close();
-                    });
-                    card.append(&lbl);
-                    card.append(&ok);
-                    apply_interactive_cursors(&card);
-                    dlg.set_child(Some(&card));
-                    present_responsive_dialog(&dlg, &parent);
+                    let dlg = gtk4::AlertDialog::builder()
+                        .message("OpenScreen")
+                        .detail(err.to_string())
+                        .cancel_button(0)
+                        .default_button(0)
+                        .build();
+                    dlg.set_buttons(&["OK"]);
+                    dlg.show(Some(&parent));
                 } else {
                     changed();
                 }
@@ -1681,6 +1673,9 @@ impl OpenScreenAppWindow {
                         } else if !export_flag.get() && !crate::exporter::is_export_active() {
                             // Settle onto the exact final frame after scrub release, then drop to 0 Hz.
                             let cur_sec = *sec_ref.borrow();
+                            if let Some(s) = stg_slot.borrow().as_ref() {
+                                s.set_timeline_sec(cur_sec);
+                            }
                             if let Some(i) = insp_slot.borrow().as_ref() {
                                 i.transcript_pane.follow_playback(cur_sec);
                             }

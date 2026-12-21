@@ -120,6 +120,35 @@ fn format_export_recap(
     )
 }
 
+fn format_export_file_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_export_recap_with_size(
+    video_duration_s: f64,
+    wall_s: f64,
+    file_size_bytes: Option<u64>,
+    of_phrase: &str,
+) -> String {
+    let base = format_export_recap(video_duration_s, wall_s, of_phrase);
+    match file_size_bytes.filter(|&sz| sz > 0) {
+        Some(sz) => format!("{base} · {}", format_export_file_size(sz)),
+        None => base,
+    }
+}
+
 fn open_path_with_xdg(path: &Path) {
     let _ = Command::new("xdg-open")
         .arg(path)
@@ -142,33 +171,37 @@ fn open_external_url_xdg(url: &str) {
 /// when available, falling back cleanly to `xdg-open <parent_dir>`.
 fn reveal_file_in_folder(path: &Path) {
     let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if let Ok(uri) = gtk4::glib::filename_to_uri(&abs, None) {
-        let status = Command::new("gdbus")
-            .args([
-                "call",
-                "--session",
-                "--dest",
-                "org.freedesktop.FileManager1",
-                "--object-path",
-                "/org/freedesktop/FileManager1",
-                "--method",
-                "org.freedesktop.FileManager1.ShowItems",
-                &format!("['{uri}']"),
-                "",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if status.is_ok_and(|s| s.success()) {
-            return;
-        }
-    }
-    let target = path
+    let fallback_target = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(path);
-    open_path_with_xdg(target);
+        .unwrap_or(path)
+        .to_path_buf();
+    let uri_opt = gtk4::glib::filename_to_uri(&abs, None).ok();
+    std::thread::spawn(move || {
+        if let Some(uri) = uri_opt {
+            let status = Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.freedesktop.FileManager1",
+                    "--object-path",
+                    "/org/freedesktop/FileManager1",
+                    "--method",
+                    "org.freedesktop.FileManager1.ShowItems",
+                    &format!("['{uri}']"),
+                    "",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if status.is_ok_and(|s| s.success()) {
+                return;
+            }
+        }
+        open_path_with_xdg(&fallback_target);
+    });
 }
 
 fn record_successful_export_and_check_star_prompt(config_dir: &Path) -> bool {
@@ -522,17 +555,24 @@ pub fn build_export_dialog_with_export_hook(
     hdr_row.append(&close_btn);
     content.append(&hdr_row);
 
-    // Scrollable body between pinned header & pinned footer so GIF / post-export actions never clip at 680px.
+    // Scrollable body stack between pinned header & pinned footer:
+    // - `"form"`: format / quality / codec / destination options
+    // - `"done"`: post-export completion view (recap, file size, Show in folder, Open File,
+    //             first-export GitHub star prompt) immediately visible without scrolling.
+    let export_body_stack = gtk4::Stack::new();
+    export_body_stack.set_vexpand(true);
+    export_body_stack.set_vhomogeneous(false);
     let body_scroll = gtk4::ScrolledWindow::new();
     body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
     body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
-    body_scroll.set_propagate_natural_height(true);
+    body_scroll.set_propagate_natural_height(false);
     body_scroll.set_min_content_height(0);
     body_scroll.set_vexpand(true);
     let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     body_box.set_margin_end(4);
     body_scroll.set_child(Some(&body_box));
-    content.append(&body_scroll);
+    export_body_stack.add_named(&body_scroll, Some("form"));
+    content.append(&export_body_stack);
 
     // Format row: [MP4 | GIF] with high-contrast icons visible on both Dark & Light themes
     let fmt_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -1064,15 +1104,29 @@ pub fn build_export_dialog_with_export_hook(
     star_prompt_box.append(&star_actions);
     done_card.append(&star_prompt_box);
 
-    body_box.append(&done_card);
+    let done_scroll = gtk4::ScrolledWindow::new();
+    done_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    done_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+    done_scroll.set_propagate_natural_height(false);
+    done_scroll.set_min_content_height(0);
+    done_scroll.set_vexpand(true);
+    done_scroll.set_child(Some(&done_card));
+    export_body_stack.add_named(&done_scroll, Some("done"));
+    export_body_stack.set_visible_child_name("form");
 
     content.append(&progress_box);
     content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     let actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     actions_row.set_halign(gtk4::Align::End);
-    let cancel_btn =
-        gtk4::Button::with_label(&catalog.t_or("editor.exportDialog.cancel", "Cancel"));
+    let cancel_label_str = catalog.t_or("editor.exportDialog.cancel", "Cancel");
+    let done_close_label_str = catalog.t_or("common.actions.done", if fr { "Terminé" } else { "Done" });
+    let export_again_label_str = catalog.t_or(
+        "editor.exportDialog.exportAgain",
+        if fr { "Exporter à nouveau" } else { "Export again" },
+    );
+    let showing_done_view = Rc::new(Cell::new(false));
+    let cancel_btn = gtk4::Button::with_label(&cancel_label_str);
     cancel_btn.add_css_class("openscreen-seg-btn");
     let start_btn = gtk4::Button::new();
     start_btn.add_css_class("openscreen-export-btn");
@@ -1160,6 +1214,14 @@ pub fn build_export_dialog_with_export_hook(
         let done_card_ref = done_card.clone();
         let done_recap_ref = done_recap_lbl.clone();
         let done_path_ref = done_path_lbl.clone();
+        let body_stack_ref = export_body_stack.clone();
+        let done_view_ref = Rc::clone(&showing_done_view);
+        let fmt_lbl_ref = format_label.clone();
+        let gif_cta_ref = gif_cta.clone();
+        let mp4_cta_ref = mp4_cta.clone();
+        let cancel_lbl_ref = cancel_label_str.clone();
+        let done_close_ref = done_close_label_str.clone();
+        let export_again_ref = export_again_label_str.clone();
         let star_box_ref = star_prompt_box.clone();
         let star_cfg_ref = star_cfg_dir.clone();
         let last_path_ref = Rc::clone(&last_exported_path);
@@ -1191,6 +1253,20 @@ pub fn build_export_dialog_with_export_hook(
         let failed_prefix = catalog.t_or("editor.exportDialog.exportFailed", "Export failed");
 
         start_btn.connect_clicked(move |_| {
+            if done_view_ref.replace(false) {
+                body_stack_ref.set_visible_child_name("form");
+                done_card_ref.set_visible(false);
+                star_box_ref.set_visible(false);
+                prog_box_ref.set_visible(false);
+                sum_ref.set_visible(false);
+                cancel_ref.set_label(&cancel_lbl_ref);
+                fmt_lbl_ref.set_text(if gif_ref.is_active() {
+                    &gif_cta_ref
+                } else {
+                    &mp4_cta_ref
+                });
+                return;
+            }
             done_card_ref.set_visible(false);
             star_box_ref.set_visible(false);
             *last_path_ref.borrow_mut() = None;
@@ -1340,6 +1416,12 @@ pub fn build_export_dialog_with_export_hook(
             let done_poll = done_card_ref.clone();
             let done_recap_poll = done_recap_ref.clone();
             let done_path_poll = done_path_ref.clone();
+            let body_stack_poll = body_stack_ref.clone();
+            let done_view_poll = Rc::clone(&done_view_ref);
+            let cancel_poll = cancel_ref.clone();
+            let fmt_lbl_poll = fmt_lbl_ref.clone();
+            let done_close_poll = done_close_ref.clone();
+            let export_again_poll = export_again_ref.clone();
             let star_poll = star_box_ref.clone();
             let star_cfg_poll = star_cfg_ref.clone();
             let last_p_poll = Rc::clone(&last_path_ref);
@@ -1380,19 +1462,26 @@ pub fn build_export_dialog_with_export_hook(
                                 prog_pct_poll.set_text("100%");
                                 prog_status_poll.set_text(&complete_c);
                                 let out_str = st_poll.borrow().output_path.clone();
-                                let recap = format_export_recap(
+                                let out_path = PathBuf::from(&out_str);
+                                let file_size = std::fs::metadata(&out_path).ok().map(|m| m.len());
+                                let recap = format_export_recap_with_size(
                                     outcome.video_duration_s,
                                     outcome.wall_s,
+                                    file_size,
                                     &exported_of_c,
                                 );
                                 sum_poll.set_text(&format!("{complete_c} · {recap}"));
                                 done_recap_poll.set_text(&recap);
                                 done_path_poll.set_text(&format!("{saved_to_c} {out_str}"));
-                                *last_p_poll.borrow_mut() = Some(PathBuf::from(&out_str));
+                                *last_p_poll.borrow_mut() = Some(out_path);
                                 star_poll.set_visible(
                                     record_successful_export_and_check_star_prompt(&star_cfg_poll),
                                 );
                                 done_poll.set_visible(true);
+                                body_stack_poll.set_visible_child_name("done");
+                                done_view_poll.set(true);
+                                cancel_poll.set_label(&done_close_poll);
+                                fmt_lbl_poll.set_text(&export_again_poll);
                             }
                             start_poll.set_sensitive(true);
                             start_poll.grab_focus();
@@ -1561,7 +1650,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     let title_str = catalog.t_or("editor.editClipDialog.title", "Edit clip");
     dialog.set_title(&title_str);
     dialog.set_content_width(740);
-    dialog.set_content_height(624);
+    dialog.set_content_height(560);
 
     let read_clip_meta = |d: &AxcutDocument, cid: &str| {
         let clip = d.timeline.clips.iter().find(|c| c.id == cid);
@@ -1973,23 +2062,47 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
         let tb = trim_bar.clone();
         let ph_l = playhead_lbl.clone();
         let dur_ref = Rc::clone(&orig_dur_state);
+        let dlg_weak = dialog.downgrade();
         Rc::new(move |sec: f64, scrubbing: bool| {
             if let Some(ref vid) = vid_opt {
                 if let Some(ref pdoc) = *pdoc_ref.borrow() {
+                    let prev_seq = frame_rc.borrow().as_ref().map(|f| f.seq);
                     vid.request_timeline_time(pdoc, sec, scrubbing);
+                    let mut got_new = false;
                     if let (Some(frame), _, _) = vid.latest_snapshot() {
+                        got_new = Some(frame.seq) != prev_seq;
                         *frame_rc.borrow_mut() = Some(frame);
                     }
-                    if scrubbing {
+                    // Async decode may still be in flight (especially right after opening from
+                    // SSOT Vulkan preview where `stage.latest_frame` is `None`, or switching clips).
+                    // Poll briefly until the decoded frame arrives or the dialog closes.
+                    if !got_new || scrubbing {
                         let vid_later = Rc::clone(vid);
                         let frame_later = Rc::clone(&frame_rc);
                         let canvas_later = canvas.downgrade();
-                        gtk4::glib::timeout_add_local_once(Duration::from_millis(45), move || {
+                        let dlg_poll = dlg_weak.clone();
+                        let attempts = Rc::new(Cell::new(0_u8));
+                        gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
+                            if dlg_poll.upgrade().is_none() {
+                                return gtk4::glib::ControlFlow::Break;
+                            }
+                            let n = attempts.get().saturating_add(1);
+                            attempts.set(n);
                             if let (Some(frame), _, _) = vid_later.latest_snapshot() {
+                                let changed =
+                                    frame_later.borrow().as_ref().map(|f| f.seq) != Some(frame.seq);
                                 *frame_later.borrow_mut() = Some(frame);
-                                if let Some(cv) = canvas_later.upgrade() {
-                                    cv.queue_draw();
+                                if changed {
+                                    if let Some(cv) = canvas_later.upgrade() {
+                                        cv.queue_draw();
+                                    }
+                                    return gtk4::glib::ControlFlow::Break;
                                 }
+                            }
+                            if n >= 60 {
+                                gtk4::glib::ControlFlow::Break
+                            } else {
+                                gtk4::glib::ControlFlow::Continue
                             }
                         });
                     }
@@ -2000,6 +2113,12 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             tb.queue_draw();
         })
     };
+
+    // Seed initial clip frame immediately when opened from SSOT Vulkan preview (where
+    // `stage.latest_frame` is `None` because the raw video worker stays paused).
+    if video_worker.is_some() {
+        request_preview_frame(init_ts, false);
+    }
 
     let stop_clip_playback = {
         let playing_ref = Rc::clone(&clip_playing);
@@ -2801,7 +2920,7 @@ pub fn build_ai_settings_dialog(
     let dlg_title = catalog.t_or("editor.providerSettings.title", "AI settings");
     dialog.set_title(&dlg_title);
     dialog.set_content_width(740);
-    dialog.set_content_height(624);
+    dialog.set_content_height(560);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     outer.set_margin_top(18);
@@ -2883,12 +3002,14 @@ pub fn build_ai_settings_dialog(
 
     let wrap_tab = |child: &gtk4::Box| {
         child.set_margin_top(6);
-        child.set_margin_bottom(8);
+        child.set_margin_bottom(14);
         child.set_margin_end(4);
         let sc = gtk4::ScrolledWindow::new();
         sc.set_vexpand(true);
         sc.set_min_content_height(0);
+        sc.set_propagate_natural_height(false);
         sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        sc.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
         sc.set_child(Some(child));
         sc
     };
@@ -4527,7 +4648,7 @@ pub fn build_ai_settings_dialog(
     // =========================================================================
     // TAB 4: Voice & Lip-Sync (`dlg.settings.voice` + `dlg.avatar_studio` hook)
     // =========================================================================
-    let voice_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    let voice_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     let voice_hdr = gtk4::Label::new(Some(if fr {
         "Voix et synchronisation labiale · fal.ai"
     } else {

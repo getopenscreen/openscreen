@@ -4201,6 +4201,7 @@ pub struct EditorPilotState {
     pub rec_camera_starting: bool,
     pub rec_countdown_sec: u8,
     pub rec_countdown_remaining: Option<u8>,
+    pub rec_add_to_current_project: bool,
     pub rec_mic_level: f32,
     pub notes_window_open: bool,
     pub shortcuts: crate::shortcuts_store::ShortcutMap,
@@ -4761,6 +4762,7 @@ impl EditorPilotState {
         let style_presets = crate::presets_store::StylePresetStore::new(&settings_dir).list();
         let chat_sessions = crate::chat_store::ChatSessionStore::load(&settings_dir);
         let available_llm_models = crate::chat_store::curated_models_for_provider("google");
+        let initial_rec_add_to_project = !doc.timeline.clips.is_empty();
         let voice_enhance_enabled = legacy
             .and_then(|m| m.get("voiceEnhance"))
             .and_then(|v| v.as_bool())
@@ -4926,6 +4928,7 @@ impl EditorPilotState {
             rec_camera_starting: false,
             rec_countdown_sec: 0,
             rec_countdown_remaining: None,
+            rec_add_to_current_project: initial_rec_add_to_project,
             rec_mic_level: 0.0,
             notes_window_open: false,
             shortcuts: crate::shortcuts_store::ShortcutMap::default_bindings(),
@@ -11904,11 +11907,13 @@ impl EditorPilotState {
                 if let Some((ang, c1, c2)) = parse_css_gradient_stops_and_angle(&current_val) {
                     let s1 = format!("#{c1:06x}");
                     let s2 = format!("#{c2:06x}");
-                    // Detect if existing gradient matches `one_color_gradient(&s1)`; otherwise preserve 2-stop mode!
+                    // Default clicking `Custom` gradient swatch to 2-stop gradient mode so users
+                    // immediately land in a true gradient creator (`07d`).
                     let is_one_color = one_color_gradient(&s1).eq_ignore_ascii_case(current_val.trim());
-                    (s1, s2, ang, !is_one_color)
+                    let stop2 = if is_one_color { "#0f766e".to_string() } else { s2 };
+                    (s1, stop2, ang, true)
                 } else {
-                    ("#10b981".to_string(), "#0f766e".to_string(), 135.0, false)
+                    ("#10b981".to_string(), "#0f766e".to_string(), 135.0, true)
                 }
             }
             ColorPickerTarget::BgSolid | ColorPickerTarget::CamBgSolid => {
@@ -13439,7 +13444,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         height: rel_vp.height.round(),
         scale: rel_vp.scale,
     };
-    let overlays = project_overlays_at_time(&state.doc, state.timeline_sec, viewport);
+    let overlays = project_editor_overlays(state, viewport);
 
     // ── Inspector Body Controls (real scrollable widgets!) ──────────────────
     let (inspector_controls, inspector_content_height) =
@@ -15088,83 +15093,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         (None, Vec::new())
     };
 
-    // ── Add Audio Toolbar Popover (`tl.add_audio_menu`: Import Audio File + Record Voiceover) ─
-    let (add_audio_popover_panel, add_audio_popover_controls) = if state.add_audio_popover_open
-        && state.mode == EditorWorkspaceMode::Edit
-        && state.dialog == ActiveDialog::None
-    {
-        let anchor_r = timeline_tools
-            .iter()
-            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
-            .map(|(_, r)| *r)
-            .unwrap_or(RectF { x: 144.0, y: timeline_dock.y + 8.0, width: 32.0, height: 32.0 });
-        let apw = 248.0_f32;
-        let aph = 82.0_f32;
-        let apx = safe_clamp_pos(anchor_r.x, 8.0, w - apw - 8.0);
-        let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
-        let import_lbl = if state.locale.starts_with("fr") {
-            "Importer un fichier audio".to_string()
-        } else {
-            "Import Audio File".to_string()
-        };
-        let (vo_lbl, vo_badge) = if state.voiceover_recording {
-            (
-                if state.locale.starts_with("fr") {
-                    "Arrêter la voix off".to_string()
-                } else {
-                    "Stop Voiceover".to_string()
-                },
-                format_timecode(state.voiceover_elapsed_sec.max(0.0)),
-            )
-        } else {
-            (
-                if state.locale.starts_with("fr") {
-                    "Enregistrer une voix off".to_string()
-                } else {
-                    "Record Voiceover".to_string()
-                },
-                "Mic".to_string(),
-            )
-        };
-        let aactrls = vec![
-            PanelControl {
-                id: "addAudio.import".into(),
-                rect: RectF { x: apx + 6.0, y: apy + 6.0, width: apw - 12.0, height: 30.0 },
-                kind: PanelControlKind::PillButton,
-                label: import_lbl,
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::PresetMenuRow {
-                    is_builtin: false,
-                    is_default: false,
-                },
-                action: InspectorControlAction::TimelineImportAudioFile,
-            },
-            PanelControl {
-                id: "addAudio.voiceover".into(),
-                rect: RectF { x: apx + 6.0, y: apy + 42.0, width: apw - 12.0, height: 30.0 },
-                kind: PanelControlKind::PillButton,
-                label: vo_lbl,
-                value_label: vo_badge,
-                active: state.voiceover_recording,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::PresetMenuRow {
-                    is_builtin: false,
-                    is_default: false,
-                },
-                action: InspectorControlAction::TimelineToggleVoiceoverRecord,
-            },
-        ];
-        (
-            Some(RectF { x: apx, y: apy, width: apw, height: aph }),
-            aactrls,
-        )
-    } else {
-        (None, Vec::new())
-    };
+    // ── Add Audio Toolbar Popover removed (superseded by Transcript V3 Mic; `AddAudio` directly imports files) ─
+    let (add_audio_popover_panel, add_audio_popover_controls): (Option<RectF>, Vec<PanelControl>) =
+        (None, Vec::new());
 
     // ── Change Layout Popover (`LayoutChangeMenu`, 290px wide anchored above `PanelsTopLeft`) ─
     let (
@@ -15858,6 +15789,87 @@ pub fn settings_sync_help_popover_rect(dialog_panel: RectF, anchor_btn: Option<R
         width: pop_w,
         height: pop_h,
     }
+}
+
+/// Exact unzoomed screen anchor rect (`s_ann`) inside `viewport`, matching the compositor's
+/// `padded_content_size` + clip aspect fit so preview annotation gimbal boxes hug rendered text
+/// and arrows pixel-for-pixel at every padding value (`09b`, `09c`).
+pub fn annotation_anchor_viewport(state: &EditorPilotState, viewport: ViewportRect) -> ViewportRect {
+    if viewport.width <= 1.0 || viewport.height <= 1.0 {
+        return viewport;
+    }
+    let even_border = state.aspect_ratio.eq_ignore_ascii_case("auto");
+    let (cw, ch) = openscreen_core::scene::padded_content_size(
+        viewport.width,
+        viewport.height,
+        state.padding_pct,
+        even_border,
+    );
+    let active_clip = state
+        .doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| state.timeline_sec >= c.timeline_start_sec && state.timeline_sec <= c.timeline_end_sec)
+        .or_else(|| state.doc.timeline.clips.first());
+    let crop_aspect = active_clip
+        .and_then(|c| {
+            let vid = state
+                .doc
+                .assets
+                .iter()
+                .find(|a| a.id == c.asset_id)
+                .and_then(|a| a.video.as_ref())?;
+            let cr_w = c.crop_region.map_or(1.0_f32, |r| r.width as f32).max(1e-4);
+            let cr_h = c.crop_region.map_or(1.0_f32, |r| r.height as f32).max(1e-4);
+            let rot = c.rotation.unwrap_or(0);
+            let (sw, sh) = if rot == 90 || rot == 270 {
+                (vid.height as f32 * cr_h, vid.width as f32 * cr_w)
+            } else {
+                (vid.width as f32 * cr_w, vid.height as f32 * cr_h)
+            };
+            (sh > 1e-4).then_some((sw / sh).clamp(0.1, 10.0))
+        })
+        .unwrap_or_else(|| (viewport.width / viewport.height.max(1.0)).clamp(0.1, 10.0));
+    let box_ar = (cw / ch.max(1.0)).max(1e-4);
+    let (nw, nh) = if crop_aspect > box_ar {
+        (cw, (cw / crop_aspect).min(ch))
+    } else {
+        ((ch * crop_aspect).min(cw), ch)
+    };
+    ViewportRect {
+        x: viewport.x + (viewport.width - nw) * 0.5,
+        y: viewport.y + (viewport.height - nh) * 0.5,
+        width: nw.max(1.0),
+        height: nh.max(1.0),
+        scale: viewport.scale,
+    }
+}
+
+/// Project active annotations using each annotation's true compositor anchor rect:
+/// screen-space annotations sit inside `s_ann` (`annotation_anchor_viewport`),
+/// while `space: "frame"` overlays (e.g., auto-captions) span the full `viewport`.
+pub fn project_editor_overlays(state: &EditorPilotState, viewport: ViewportRect) -> Vec<OverlayHitBox> {
+    let all_frame = project_overlays_at_time(&state.doc, state.timeline_sec, viewport);
+    let anchor = annotation_anchor_viewport(state, viewport);
+    let all_screen = project_overlays_at_time(&state.doc, state.timeline_sec, anchor);
+    all_frame
+        .into_iter()
+        .zip(all_screen)
+        .map(|(frame_ov, screen_ov)| {
+            let is_frame = state
+                .doc
+                .annotations
+                .iter()
+                .find(|a| a.id == frame_ov.id)
+                .is_some_and(|a| a.space.as_deref() == Some("frame"));
+            if is_frame {
+                frame_ov
+            } else {
+                screen_ov
+            }
+        })
+        .collect()
 }
 
 /// Computes the exact on-stage rectangle of the Picture-in-Picture webcam bubble when active,
@@ -17345,7 +17357,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             TimelineToolKind::SplitClip => ("splitClip", "Split clip at playhead"),
             TimelineToolKind::AddAnnotation => ("addAnnotation", "Add annotation"),
             TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
-            TimelineToolKind::AddAudio => ("addAudio", "Add audio (import file or record voiceover)"),
+            TimelineToolKind::AddAudio => ("addAudio", "Import audio file"),
             TimelineToolKind::AutoFocusAll => ("autoFocusAll", "Auto-focus zooms"),
             TimelineToolKind::ChangeLayout => ("changeLayout", "Change layout here"),
             TimelineToolKind::ClearTimeline => ("clearTimeline", "Clear timeline"),
@@ -17472,7 +17484,14 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 locale: state.locale.clone(),
                 rtl: layout.rtl,
                 bounds: layout.rec_add_to_project_btn,
-                value: None,
+                value: Some(
+                    if state.rec_add_to_current_project {
+                        state.tr("editor.rec.on", "On")
+                    } else {
+                        state.tr("editor.rec.off", "Off")
+                    }
+                    .into(),
+                ),
                 children: Vec::new(),
             },
         ]);
@@ -18579,10 +18598,9 @@ pub fn resolve_editor_tooltip(
                                 )
                             }
                         } else if state.locale.starts_with("fr") {
-                            "Ajouter de l'audio (importer un fichier ou enregistrer une voix off)"
-                                .to_string()
+                            "Importer un fichier audio".to_string()
                         } else {
-                            "Add audio (import file or record voiceover)".to_string()
+                            "Import audio file".to_string()
                         },
                         kbd(crate::shortcuts_store::ShortcutActionId::AddAudio),
                     ),
@@ -20485,5 +20503,118 @@ mod zoom_3d_parity_tests {
             stats.label
         );
         assert!(!stats.label.contains("-0.0s") && !stats.label.contains("~~"));
+    }
+
+    #[test]
+    fn brand_menu_btn_hit_testable_no_overlap_across_widths_and_rtl() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        for locale in ["en", "fr", "ar"] {
+            st.set_locale(locale);
+            for (w, h) in [
+                (760.0_f32, 540.0_f32),
+                (960.0, 640.0),
+                (1024.0, 720.0),
+                (1280.0, 720.0),
+                (1440.0, 900.0),
+                (1920.0, 1080.0),
+            ] {
+                let lay = compute_editor_layout(&st, w, h);
+                let bm = lay.brand_menu_btn;
+                assert!(bm.width >= 100.0 && bm.height >= 28.0, "{locale} {w}x{h}: bm={bm:?}");
+                // Never inside the 6px resize border.
+                assert!(bm.x >= 6.0 && bm.y >= 6.0, "{locale} {w}x{h}: bm too close to edge {bm:?}");
+                // Never overlaps chat_toggle_btn or project_badge_rect.
+                let overlap = |a: RectF, b: RectF| -> bool {
+                    a.width > 0.0
+                        && b.width > 0.0
+                        && a.x < b.x + b.width
+                        && a.x + a.width > b.x
+                        && a.y < b.y + b.height
+                        && a.y + a.height > b.y
+                };
+                assert!(
+                    !overlap(bm, lay.chat_toggle_btn),
+                    "{locale} {w}x{h}: brand overlaps chat ({bm:?} vs {:?})",
+                    lay.chat_toggle_btn
+                );
+                assert!(
+                    !overlap(bm, lay.project_badge_rect),
+                    "{locale} {w}x{h}: brand overlaps badge ({bm:?} vs {:?})",
+                    lay.project_badge_rect
+                );
+                // Center and edge points always hit ToggleAppMenu.
+                for (px, py) in [
+                    (bm.x + 8.0, bm.y + bm.height * 0.5),
+                    (bm.x + bm.width * 0.5, bm.y + bm.height * 0.5),
+                    (bm.x + bm.width - 8.0, bm.y + bm.height * 0.5),
+                ] {
+                    assert_eq!(
+                        hit_test_editor_ui(&st, &lay, px, py),
+                        Some(UiControlHit::ToggleAppMenu),
+                        "{locale} {w}x{h}: ({px},{py}) missed brand_menu_btn {bm:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn annotation_overlay_gimbal_matches_padded_screen_anchor_s_ann() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        st.padding_pct = 50.0;
+        let vp = ViewportRect {
+            x: 100.0,
+            y: 60.0,
+            width: 800.0,
+            height: 450.0,
+            scale: 1.0,
+        };
+        let anchor = annotation_anchor_viewport(&st, vp);
+        // At 50% padding, padding_fit = 0.8 => inset by 10% on each side for 16:9 matching viewport.
+        assert!((anchor.width - 640.0).abs() < 2.0, "anchor={anchor:?}");
+        assert!((anchor.height - 360.0).abs() < 2.0, "anchor={anchor:?}");
+        assert!((anchor.x - 180.0).abs() < 2.0, "anchor={anchor:?}");
+        assert!((anchor.y - 105.0).abs() < 2.0, "anchor={anchor:?}");
+
+        let ann = st.doc.annotations[0].clone();
+        st.timeline_sec = (ann.start_ms + 100.0) / 1000.0;
+        let ovs = project_editor_overlays(&st, vp);
+        let ov = ovs.iter().find(|o| o.id == ann.id).expect("overlay");
+        let expected_y = anchor.y + (ann.position.y as f32 / 100.0) * anchor.height;
+        assert!(
+            (ov.y - expected_y).abs() < 1.0,
+            "overlay y={} must match padded s_ann y={expected_y}",
+            ov.y
+        );
+    }
+
+    #[test]
+    fn voice_enhance_visible_at_default_1024x720_and_gradient_defaults_to_two_stop() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        st.facet = InspectorFacet::Audio;
+        let lay = compute_editor_layout(&st, 1024.0, 720.0);
+        let ve = lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "aud.enhance")
+            .expect("aud.enhance control");
+        assert!(
+            ve.rect.y >= lay.inspector_body_rect.y
+                && ve.rect.y + ve.rect.height <= lay.inspector_body_rect.y + lay.inspector_body_rect.height + 0.5,
+            "Studio AI Voice Enhance must be fully visible at 1024x720: ve={:?} body={:?}",
+            ve.rect,
+            lay.inspector_body_rect
+        );
+
+        // Custom gradient picker defaults to 2-stop mode (even from a 1-color gradient or solid).
+        st.wallpaper_value = one_color_gradient("#10b981");
+        st.open_color_picker(
+            ColorPickerTarget::BgGradient,
+            RectF { x: 0.0, y: 0.0, width: 24.0, height: 24.0 },
+        );
+        assert!(
+            st.color_picker.as_ref().unwrap().two_stop_mode,
+            "Custom gradient picker must default to 2-stop mode"
+        );
     }
 }

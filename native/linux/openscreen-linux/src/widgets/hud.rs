@@ -459,6 +459,7 @@ impl HudWindowWidget {
         let pop_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         pop_box.add_css_class("openscreen-popover-surface");
         pop_box.set_width_request(340);
+        pop_box.set_margin_bottom(6);
 
         let pop_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let pop_title = gtk4::Label::new(Some(
@@ -638,6 +639,7 @@ impl HudWindowWidget {
         let popover_cam_area = gtk4::DrawingArea::new();
         popover_cam_area.set_content_width(316);
         popover_cam_area.set_content_height(178);
+        popover_cam_area.set_margin_bottom(6);
         popover_cam_area.set_visible(!real_cams.is_empty());
         {
             let rt_ref = Rc::clone(&runtime);
@@ -747,7 +749,7 @@ impl HudWindowWidget {
         pop_scroll.set_propagate_natural_height(true);
         pop_scroll.set_min_content_width(340);
         pop_scroll.set_min_content_height(260);
-        pop_scroll.set_max_content_height(460);
+        pop_scroll.set_max_content_height(480);
         pop_scroll.set_child(Some(&pop_box));
 
         settings_popover.set_child(Some(&pop_scroll));

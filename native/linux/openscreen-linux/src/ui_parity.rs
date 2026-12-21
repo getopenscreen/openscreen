@@ -200,14 +200,12 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         wired.insert(id.to_string());
     }
 
-    // 5. Live Stage & Timeline widgets (Auto-enhance, Trim, Add Audio/Voiceover, Clear, Zoom + Navigator)
+    // 5. Live Stage & Timeline widgets (Auto-enhance, Trim, Add Audio, Clear, Zoom + Navigator)
     let _ = &win.timeline.auto_enhance_btn;
     let _ = &win.timeline.auto_zoom_item;
     let _ = &win.timeline.smart_cuts_item;
     let _ = &win.timeline.trim_btn;
     let _ = &win.timeline.add_audio_btn;
-    let _ = &win.timeline.import_audio_item;
-    let _ = &win.timeline.record_voiceover_item;
     let _ = &win.timeline.zoom_btn;
     let _ = &win.timeline.split_btn;
     let _ = &win.timeline.clear_timeline_btn;

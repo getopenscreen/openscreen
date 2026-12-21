@@ -65,6 +65,13 @@ Run these gates locally before opening or updating any native PR (all three run 
      - **Windows**: `cargo test --locked -p openscreen-win --features compositor-bridge` (`compositor_bridge` vs `Compositor` export).
      - **Linux**: `xvfb-run ... cargo test --locked --manifest-path native/linux/openscreen-linux/Cargo.toml` with `mesa-vulkan-drivers` (`lavapipe` `compositor_bridge` vs `Compositor` export).
 
+### 4. Mandatory End-to-End Verification & Refract Harness
+
+- **Always run real End-to-End (E2E) tests on the actual native binaries across all 3 platforms (Windows, macOS, Linux)** before declaring any fix, feature, or release candidate done. Unit tests and green CI are necessary inner-loop checks, **never** proof of user-facing correctness.
+  - Drive real OS Computer Use (screenshots + real mouse/keyboard input) for HUD, menus, layouts, timeline pills, annotations gimbal, dialogs, and export.
+  - Run objective non-visual E2E measurements wherever screenshots cannot detect a defect — e.g., FFT fundamental-frequency (`f0`) pitch checks on real preview loopback and exported MP4 at `1.0x`/`1.5x`/`2.0x`, SNR dB delta + neural hop verification for Voice Enhance, and cold empty-cache downloads with SHA-256 verification for Whisper models.
+- **Mandatory Refract harness (https://github.com/EtienneLescot/refract)**: From now on, all cross-platform native work, parity enforcement, and multi-OS verification in this repository **MUST** use **Refract** (https://github.com/EtienneLescot/refract) as the canonical SSOT harness to prevent drift across Windows, macOS, and Linux.
+
 ## Project layout
 
 - `src/` — React app: UI, editor components, timeline, i18n, captioning/cursor/exporter libs

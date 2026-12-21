@@ -1273,6 +1273,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var lastContent: SCShareableContent?
     private var pickerBridge: AnyObject?
     private var pendingPickerFilter: SCContentFilter?
+    private var pendingSystemPickerCompletion: ((CaptureSourceDescriptor?) -> Void)?
 
     private let writerQueue = DispatchQueue(label: "com.getopenscreen.capture.writer")
 
@@ -1283,37 +1284,69 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
 
     private func configureSystemPickerIfAvailable() {
         if #available(macOS 14.0, *) {
-            let bridge = SystemContentPickerBridge { [weak self] filterBox in
-                Task { @MainActor [weak self] in
-                    let filter = filterBox.value
-                    self?.pendingPickerFilter = filter
-                    let rect = filter.contentRect
-                    let scale = CGFloat(filter.pointPixelScale)
-                    let sized = CaptureSizing.captureOutputSize(
-                        contentSize: rect.size,
-                        pointPixelScale: scale > 0 ? scale : (NSScreen.main?.backingScaleFactor ?? 1)
-                    )
-                    self?.selectedSource = CaptureSourceDescriptor(
-                        id: "system-picker:\(UUID().uuidString.prefix(6))",
-                        kind: .display,
-                        title: LocalizationManager.shared.string("rec.picker.systemSource"),
-                        subtitle: LocalizationManager.shared.string("rec.picker.systemSharing"),
-                        displayID: nil,
-                        windowID: nil,
-                        width: sized.width,
-                        height: sized.height
-                    )
+            let bridge = SystemContentPickerBridge(
+                onFilter: { [weak self] filterBox in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        let filter = filterBox.value
+                        self.pendingPickerFilter = filter
+                        let rect = filter.contentRect
+                        let scale = CGFloat(filter.pointPixelScale)
+                        let sized = CaptureSizing.captureOutputSize(
+                            contentSize: rect.size,
+                            pointPixelScale: scale > 0 ? scale : (NSScreen.main?.backingScaleFactor ?? 1)
+                        )
+                        let source = CaptureSourceDescriptor(
+                            id: "system-picker:\(UUID().uuidString.prefix(6))",
+                            kind: .display,
+                            title: LocalizationManager.shared.string("rec.picker.systemSource"),
+                            subtitle: LocalizationManager.shared.string("rec.picker.systemSharing"),
+                            displayID: nil,
+                            windowID: nil,
+                            width: sized.width,
+                            height: sized.height
+                        )
+                        self.selectedSource = source
+                        let completion = self.pendingSystemPickerCompletion
+                        self.pendingSystemPickerCompletion = nil
+                        completion?(source)
+                    }
+                },
+                onCancel: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        let completion = self.pendingSystemPickerCompletion
+                        self.pendingSystemPickerCompletion = nil
+                        completion?(nil)
+                    }
+                },
+                onError: { [weak self] errorMessage in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.lastError = errorMessage
+                        let completion = self.pendingSystemPickerCompletion
+                        self.pendingSystemPickerCompletion = nil
+                        completion?(nil)
+                    }
                 }
-            }
+            )
             self.pickerBridge = bridge
         }
     }
 
-    public func presentSystemContentPicker() {
+    public func presentSystemContentPicker(
+        onSelected: ((CaptureSourceDescriptor?) -> Void)? = nil
+    ) {
         if #available(macOS 14.0, *) {
+            if pickerBridge == nil {
+                configureSystemPickerIfAvailable()
+            }
+            pendingSystemPickerCompletion = onSelected
             let picker = SCContentSharingPicker.shared
             picker.isActive = true
             picker.present()
+        } else {
+            onSelected?(nil)
         }
     }
 
@@ -2832,9 +2865,17 @@ public final class CaptureWriterSink: @unchecked Sendable {
 @available(macOS 14.0, *)
 private final class SystemContentPickerBridge: NSObject, SCContentSharingPickerObserver {
     private let onFilter: @Sendable (CaptureUncheckedSendableBox<SCContentFilter>) -> Void
+    private let onCancel: @Sendable () -> Void
+    private let onError: @Sendable (String) -> Void
 
-    init(onFilter: @escaping @Sendable (CaptureUncheckedSendableBox<SCContentFilter>) -> Void) {
+    init(
+        onFilter: @escaping @Sendable (CaptureUncheckedSendableBox<SCContentFilter>) -> Void,
+        onCancel: @escaping @Sendable () -> Void = {},
+        onError: @escaping @Sendable (String) -> Void = { _ in }
+    ) {
         self.onFilter = onFilter
+        self.onCancel = onCancel
+        self.onError = onError
         super.init()
         SCContentSharingPicker.shared.add(self)
     }
@@ -2843,11 +2884,15 @@ private final class SystemContentPickerBridge: NSObject, SCContentSharingPickerO
         SCContentSharingPicker.shared.remove(self)
     }
 
-    func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {}
+    func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
+        onCancel()
+    }
 
     func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         onFilter(CaptureUncheckedSendableBox(filter))
     }
 
-    func contentSharingPickerStartDidFailWithError(_ error: Error) {}
+    func contentSharingPickerStartDidFailWithError(_ error: Error) {
+        onError(error.localizedDescription)
+    }
 }

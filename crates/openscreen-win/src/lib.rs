@@ -1474,7 +1474,20 @@ mod tests {
             9,
             "Record card must show 9 default rows (including Countdown)"
         );
-        // Verify T-001 Add to current project button is hit-testable & in UIA tree
+        // Verify Add to current project is a toggle row (default ON when project has clips, OFF when empty)
+        assert!(
+            state.rec_add_to_current_project,
+            "Add to current project must default ON for a project with clips"
+        );
+        let empty_state = EditorPilotState::new(
+            create_empty_document("empty_rec", "Empty", "2026-12-21T00:00:00Z"),
+            ThemeMode::Dark,
+            "en",
+        );
+        assert!(
+            !empty_state.rec_add_to_current_project,
+            "Add to current project must default OFF for an empty project"
+        );
         let add_cx = lay_rec.rec_add_to_project_btn.x + lay_rec.rec_add_to_project_btn.width * 0.5;
         let add_cy = lay_rec.rec_add_to_project_btn.y + lay_rec.rec_add_to_project_btn.height * 0.5;
         assert_eq!(
@@ -1487,7 +1500,28 @@ mod tests {
             .iter()
             .find(|n| n.automation_id == "openscreen.stage")
             .expect("stage UIA node");
-        assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.addToProject"));
+        let add_uia = stage_uia
+            .children
+            .iter()
+            .find(|n| n.automation_id == "rec.addToProject")
+            .expect("rec.addToProject UIA node");
+        assert_eq!(add_uia.value.as_deref(), Some("On"));
+        state.rec_add_to_current_project = false;
+        let rec_uia_off = build_uia_tree(&state, &compute_editor_layout(&state, 1440.0, 900.0));
+        let stage_uia_off = rec_uia_off
+            .children
+            .iter()
+            .find(|n| n.automation_id == "openscreen.stage")
+            .expect("stage UIA node");
+        assert_eq!(
+            stage_uia_off
+                .children
+                .iter()
+                .find(|n| n.automation_id == "rec.addToProject")
+                .and_then(|n| n.value.as_deref()),
+            Some("Off")
+        );
+        state.rec_add_to_current_project = true;
         assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.startRecording"));
         assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.cancel"));
 
@@ -6642,9 +6676,9 @@ mod tests {
     #[test]
     fn win_iso_all_11_ui_parity_gaps_geometry_interactions_and_gpu_render() {
         use crate::ui_model::{
-            build_uia_tree, hit_test_editor_ui, AppMenuAction, DropdownKind, HudHitAction,
+            build_uia_tree, AppMenuAction, DropdownKind, HudHitAction,
             HudPilotState, HudPopoverAction, HudPopoverKind, TimelinePillKind, TimelineToolKind,
-            UiControlHit, TIMELINE_VOICEOVER_TRACK_ID,
+            TIMELINE_VOICEOVER_TRACK_ID,
         };
         use openscreen_core::document::{
             AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
@@ -6863,36 +6897,25 @@ mod tests {
         assert!(uia_json.contains("media.detail.transcriptPreview"));
         assert!(uia_json.contains("media.detail.regenLang"));
 
-        // 5. Timeline Add Audio menu (`tl.add_audio_menu`) + voiceover commit onto audio lane
+        // 5. Timeline Add Audio tool directly imports audio files (no legacy Record Voiceover popover).
         state.mode = EditorWorkspaceMode::Edit;
         state.add_audio_popover_open = true;
         let lay_aa = compute_editor_layout(&state, 1440.0, 900.0);
-        let aa_panel = lay_aa.add_audio_popover_panel.expect("add audio popover panel");
-        let imp_ctrl = lay_aa
-            .add_audio_popover_controls
-            .iter()
-            .find(|c| c.action == InspectorControlAction::TimelineImportAudioFile)
-            .expect("Import Audio File item");
-        let vo_ctrl = lay_aa
-            .add_audio_popover_controls
-            .iter()
-            .find(|c| c.action == InspectorControlAction::TimelineToggleVoiceoverRecord)
-            .expect("Record Voiceover item");
-        assert!(imp_ctrl.rect.y + imp_ctrl.rect.height <= vo_ctrl.rect.y);
-        assert_eq!(
-            hit_test_editor_ui(
-                &state,
-                &lay_aa,
-                vo_ctrl.rect.x + 12.0,
-                vo_ctrl.rect.y + 12.0
-            ),
-            Some(UiControlHit::PanelControl(
-                InspectorControlAction::TimelineToggleVoiceoverRecord
-            ))
+        assert!(
+            lay_aa.add_audio_popover_panel.is_none(),
+            "legacy Record Voiceover popover must be removed"
         );
-        assert_eq!(
-            hit_test_editor_ui(&state, &lay_aa, aa_panel.x - 20.0, aa_panel.y - 20.0),
-            Some(UiControlHit::DismissAddAudioPopover)
+        assert!(
+            !lay_aa
+                .add_audio_popover_controls
+                .iter()
+                .any(|c| c.label.contains("Record Voiceover")),
+            "Record Voiceover option must not appear in Add Audio popover"
+        );
+        let uia_aa = build_uia_tree(&state, &lay_aa);
+        assert!(
+            serde_json::to_string(&uia_aa).unwrap().contains("Import audio file"),
+            "Add Audio UIA name must be Import audio file"
         );
         let vo_id = state.commit_recorded_voiceover(3.0, 4.2, std::path::Path::new("vo_test.wav"));
         assert!(!state.add_audio_popover_open);

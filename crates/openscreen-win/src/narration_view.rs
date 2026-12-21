@@ -832,6 +832,14 @@ fn footer_controls(
         }
         return y + 38.;
     }
+    let requests = state.requests_for_sheet(s);
+    let queued_voice = requests.iter().filter(|r| r.voice).count();
+    let queued_camera = requests.iter().filter(|r| r.camera).count();
+    let edited_with_camera = s
+        .pieces
+        .iter()
+        .filter(|p| p.has_text && p.edited && p.has_camera && !p.camera && !p.camera_opt_out)
+        .count();
     let mut y = 8.;
     let short = state.narration_shortage();
     if short > EPS {
@@ -862,6 +870,36 @@ fn footer_controls(
     {
         note(list, msg.clone(), y, 32.);
         y += 36.;
+    } else if queued_voice > 0 || queued_camera > 0 {
+        let mut parts = Vec::new();
+        if queued_voice > 0 {
+            parts.push(if fr {
+                format!("{queued_voice} voix en file")
+            } else if queued_voice == 1 {
+                "1 voice queued".into()
+            } else {
+                format!("{queued_voice} voices queued")
+            });
+        }
+        if queued_camera > 0 {
+            parts.push(if fr {
+                format!(
+                    "{queued_camera} {}",
+                    if queued_camera == 1 {
+                        "caméra en file"
+                    } else {
+                        "caméras en file"
+                    }
+                )
+            } else if queued_camera == 1 {
+                "1 camera queued".into()
+            } else {
+                format!("{queued_camera} cameras queued")
+            });
+        }
+        let suffix = tr(" · Clique sur Générer", " · Click Generate");
+        note(list, format!("{}{suffix}", parts.join(" · ")), y, 28.);
+        y += 32.;
     }
     let generate_w = if w >= 360. { 120. } else { 106. };
     let mic_w = if w >= 380. { 86. } else { 32. };
@@ -885,19 +923,20 @@ fn footer_controls(
     }
     let voice_w = ((area - label_w - 5.) * 0.43).min(68.);
     let camera_w = (area - label_w - 5. - voice_w).min(86.);
-    let requests = state.requests_for_sheet(s);
-    for (action, button, title, num) in [
+    for (action, button, title, num, queued) in [
         (
             Action::CompleteVoice,
             rect(x + label_w, y, voice_w, 31.),
             tr("Voix", "Voice"),
             requests.iter().filter(|r| r.missing_voice).count(),
+            queued_voice,
         ),
         (
             Action::CompleteCamera,
             rect(x + label_w + voice_w + 5., y, camera_w, 31.),
             tr("Caméra", "Camera"),
             requests.iter().filter(|r| r.missing_camera).count(),
+            queued_camera,
         ),
     ] {
         let voice = action == Action::CompleteVoice;
@@ -914,7 +953,12 @@ fn footer_controls(
             (true, false) => Action::ReincludeCamera,
             _ => action,
         };
-        tool(list, button, title, action, num > 0 || skipped);
+        let label = if num == 0 && !skipped && queued > 0 && queued <= 9 && button.width >= 62. {
+            format!("{title} · {queued}")
+        } else {
+            title.to_owned()
+        };
+        tool(list, button, &label, action, num > 0 || skipped);
         list.last_mut().unwrap().value_label = if skipped {
             if voice {
                 tr(
@@ -942,10 +986,49 @@ fn footer_controls(
                 "Write or transcribe a passage",
             )
             .into()
+        } else if queued > 0 {
+            match (voice, fr, queued == 1) {
+                (true, true, true) => {
+                    "1 passage déjà en file pour la voix · Clique sur Générer".into()
+                }
+                (true, true, false) => {
+                    format!("{queued} passages déjà en file pour la voix · Clique sur Générer")
+                }
+                (false, true, true) => {
+                    "1 passage déjà en file pour la caméra · Clique sur Générer".into()
+                }
+                (false, true, false) => {
+                    format!("{queued} passages déjà en file pour la caméra · Clique sur Générer")
+                }
+                (true, false, true) => {
+                    "1 passage already queued for voice · Click Generate".into()
+                }
+                (true, false, false) => {
+                    format!("{queued} passages already queued for voice · Click Generate")
+                }
+                (false, false, true) => {
+                    "1 passage already queued for camera · Click Generate".into()
+                }
+                (false, false, false) => {
+                    format!("{queued} passages already queued for camera · Click Generate")
+                }
+            }
+        } else if !voice && edited_with_camera > 0 {
+            tr(
+                "Caméra enregistrée présente · Clique sur un mot modifié pour la refaire",
+                "Recorded camera present · Select an edited word to redo camera",
+            )
+            .into()
+        } else if voice {
+            tr(
+                "Chaque passage a déjà une voix",
+                "Every passage already has voice audio",
+            )
+            .into()
         } else {
             tr(
-                "Déjà présent ou prévu sur tout le texte",
-                "Already present or requested throughout",
+                "Chaque passage a déjà une caméra",
+                "Every passage already has camera video",
             )
             .into()
         };
@@ -1245,5 +1328,104 @@ mod tests {
             .find(|c| c.action == Hit::Narration(Action::Mic))
             .expect("Mic action after auto-switch");
         assert!(mic_after.label.contains("Insérer"));
+    }
+
+    #[test]
+    fn queued_voice_and_camera_show_inline_status_and_clear_tooltips() {
+        let mut doc = create_demo_project_document();
+        doc.timeline.trim_ranges.clear();
+        doc.timeline.speed_ranges.clear();
+        // Queue all words so neither CompleteVoice nor CompleteCamera has unqueued gaps.
+        let tr = doc.transcripts.first_mut().expect("transcript");
+        for w in &mut tr.words {
+            w.source = Some(openscreen_core::document::WordSource::Synth);
+            w.camera_requested = Some(true);
+        }
+        let mut st = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        st.mode = EditorWorkspaceMode::Edit;
+        st.inspector_open = true;
+        st.facet = InspectorFacet::Transcript;
+
+        let body = rect(1040., 48., 440., 800.);
+        let (items, _) = controls(&st, body);
+
+        let status = items
+            .iter()
+            .find(|c| c.id.starts_with("tr.status."))
+            .expect("inline queued summary");
+        assert!(
+            status.label.contains("queued") && status.label.contains("Generate"),
+            "expected inline queued guidance, got: {:?}",
+            status.label
+        );
+
+        let voice = items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::CompleteVoice))
+            .expect("CompleteVoice button");
+        assert!(
+            voice.value_label.contains("queued for voice")
+                && voice.value_label.contains("Generate"),
+            "expected unambiguous queued voice tooltip, got: {:?}",
+            voice.value_label
+        );
+        assert!(
+            voice.label.contains('1'),
+            "expected queued count on Voice pill, got: {:?}",
+            voice.label
+        );
+
+        let camera = items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::CompleteCamera))
+            .expect("CompleteCamera button");
+        assert!(
+            camera.value_label.contains("queued for camera")
+                && camera.value_label.contains("Generate"),
+            "expected unambiguous queued camera tooltip, got: {:?}",
+            camera.value_label
+        );
+        assert!(
+            camera.label.contains('1'),
+            "expected queued count on Camera pill, got: {:?}",
+            camera.label
+        );
+    }
+
+    #[test]
+    fn edited_word_with_existing_camera_explains_why_camera_is_kept() {
+        let mut doc = create_demo_project_document();
+        doc.timeline.trim_ranges.clear();
+        doc.timeline.speed_ranges.clear();
+        let asset_id = doc.timeline.clips[0].asset_id.clone();
+        if let Some(asset) = doc.assets.iter_mut().find(|a| a.id == asset_id) {
+            asset.camera_track = Some(openscreen_core::document::AxcutCameraTrack {
+                source_path: "cam.mp4".into(),
+                visible: true,
+                offset_ms: 0,
+                active_source: openscreen_core::document::CameraTrackSource::Recorded,
+                ..Default::default()
+            });
+        }
+        let tr = doc.transcripts.first_mut().expect("transcript");
+        tr.words[0].original_text = Some("before".into());
+        tr.words[0].source = Some(openscreen_core::document::WordSource::User);
+        let mut st = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        st.mode = EditorWorkspaceMode::Edit;
+        st.inspector_open = true;
+        st.facet = InspectorFacet::Transcript;
+
+        let body = rect(1040., 48., 440., 800.);
+        let (items, _) = controls(&st, body);
+        let camera = items
+            .iter()
+            .find(|c| c.action == Hit::Narration(Action::CompleteCamera))
+            .expect("CompleteCamera button");
+        assert!(
+            camera.value_label.contains("Recorded camera present")
+                || camera.value_label.contains("already has camera"),
+            "expected clear camera tooltip for edited word, got: {:?}",
+            camera.value_label
+        );
     }
 }

@@ -78,7 +78,7 @@ export const STT_MODELS: Record<SttModelId, SttModelDescriptor> = {
 			{
 				name: MODEL_FILE,
 				url: `${MODEL_BASE}/${MODEL_REPO}/resolve/${MODEL_REVISION}/${MODEL_FILE}`,
-				expectedSha256: "49C8FB02B65E6049D5FA6C04F81F53B867B5EC9540406812C643F177317F779F",
+				expectedSha256: "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
 				approximateBytes: 264_000_000,
 			},
 		],

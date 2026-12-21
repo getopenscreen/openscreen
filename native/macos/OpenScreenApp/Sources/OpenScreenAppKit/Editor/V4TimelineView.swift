@@ -117,14 +117,11 @@ public struct V4TimelineView: View {
     @ObservedObject var services: AppServicesStore
     public var onEditClip: (String) -> Void
 
-    @StateObject private var voiceoverRecorder = TimelineVoiceoverRecorder()
-
     @State private var viewport = TimelineViewportMath()
     @State private var pinchStartZoom: Double?
     @State private var navDragStart: TimelineViewportMath?
     @State private var viewportWidth: CGFloat = 1438
     @State private var showAutoEnhancePopover: Bool = false
-    @State private var showAddAudioPopover: Bool = false
     @State private var showLayoutPopover: Bool = false
     @State private var autoEnhanceNotice: String?
     @State private var cuts: [TrimPill] = []
@@ -387,9 +384,6 @@ public struct V4TimelineView: View {
             if controller.isScrubbing {
                 controller.isScrubbing = false
             }
-            if voiceoverRecorder.isRecording {
-                voiceoverRecorder.cancelRecording()
-            }
         }
     }
 
@@ -527,7 +521,7 @@ public struct V4TimelineView: View {
         } else {
             let tbLayout = TimelineToolbarLayout.compute(
                 viewportWidth: viewportWidth,
-                isRecordingVoiceover: voiceoverRecorder.isRecording,
+                isRecordingVoiceover: false,
                 hasAutoEnhanceNotice: autoEnhanceNotice != nil,
                 hasEditRegions: hasEditRegions,
                 isFrench: fr
@@ -669,80 +663,16 @@ public struct V4TimelineView: View {
                 resignTextFocus()
                 controller.addAnnotation(type: .text)
             }
-            // 5. Add audio menu (`audio-lines`, M): Import Audio File + Record Voiceover
-            Button {
+            // 5. Add audio (`audio-lines`, M): directly import an audio file (legacy Record Voiceover removed for Transcript V3 parity)
+            toolIconButton(
+                "audio-lines",
+                fallback: "waveform",
+                size: btnSize,
+                help: fr ? "Importer un fichier audio" : "Import audio file",
+                palette: p
+            ) {
                 resignTextFocus()
-                showAddAudioPopover.toggle()
-            } label: {
-                LucideIconView(
-                    voiceoverRecorder.isRecording ? "mic" : "audio-lines",
-                    size: 15,
-                    strokeWidth: 2.0,
-                    fallback: voiceoverRecorder.isRecording ? "mic.fill" : "waveform"
-                )
-                .foregroundStyle(
-                    voiceoverRecorder.isRecording
-                        ? p.danger
-                        : (showAddAudioPopover ? p.brand : p.muted)
-                )
-                .frame(width: btnSize, height: btnSize)
-                .background(
-                    voiceoverRecorder.isRecording
-                        ? p.dangerSoft
-                        : (showAddAudioPopover ? p.accentSoft : Color.clear),
-                    in: RoundedRectangle(cornerRadius: 8)
-                )
-            }
-            .buttonStyle(.osPlain)
-            .help(osNative: i18n.string("timeline.addAudio"))
-            .popover(isPresented: $showAddAudioPopover, arrowEdge: .top) {
-                addAudioPopoverContent(palette: p, isFrench: fr)
-            }
-
-            // Inline Stop/Cancel chip when recording voiceover so it remains reachable if popover closes
-            if voiceoverRecorder.isRecording {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(p.danger)
-                        .frame(width: 7, height: 7)
-                    Text(formatDetailedTimecode(voiceoverRecorder.elapsedSec))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.fgEmphasis)
-                    Button {
-                        _ = voiceoverRecorder.stopAndInsert(controller: controller, isFrench: fr)
-                        showAddAudioPopover = false
-                    } label: {
-                        if tbLayout.showVoiceoverStopLabel {
-                            Text(fr ? "Insérer" : "Stop")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(p.accentOn)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(p.brand, in: Capsule())
-                        } else {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(p.accentOn)
-                                .frame(width: 20, height: 18)
-                                .background(p.brand, in: Capsule())
-                        }
-                    }
-                    .buttonStyle(.osPlain)
-                    .help(osNative: fr ? "Arrêter et insérer la voix off" : "Stop & insert voiceover")
-                    Button {
-                        voiceoverRecorder.cancelRecording()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(p.muted)
-                    }
-                    .buttonStyle(.osPlain)
-                    .help(osNative: fr ? "Annuler la voix off" : "Cancel voiceover")
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(p.dangerSoft, in: Capsule())
-                .overlay(Capsule().stroke(p.danger.opacity(0.4), lineWidth: 1))
+                importAudioFileFromPanel()
             }
 
             // 6. Speed (`clock`, S)
@@ -851,171 +781,26 @@ public struct V4TimelineView: View {
         }
     }
 
-    private func addAudioPopoverContent(palette p: ResolvedThemePalette, isFrench: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(i18n.string("timeline.addAudio"))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(p.muted)
-
-            // Option 1: Import Audio File (Music / SFX)
-            Button {
-                showAddAudioPopover = false
-                let panel = NSOpenPanel()
-                panel.allowedContentTypes = [.audio]
-                panel.allowsMultipleSelection = false
-                if panel.runModal() == .OK, let url = panel.url {
-                    Task { @MainActor in
-                        do {
-                            let duration = try await AVURLAsset(url: url).load(.duration)
-                            let secs = duration.seconds.isFinite && duration.seconds > 0.1 ? duration.seconds : 6.0
-                            controller.addAudioTrack(
-                                kind: .music,
-                                label: url.lastPathComponent,
-                                path: url.path,
-                                durationSec: secs
-                            )
-                        } catch {
-                            controller.lastError = error.localizedDescription
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 9) {
-                    LucideIconView("music", size: 15, strokeWidth: 2.0, fallback: "music.note")
-                        .foregroundStyle(p.audioPill)
-                        .frame(width: 24, height: 24)
-                        .background(p.audioPill.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(isFrench ? "Importer un fichier audio…" : "Import Audio File…")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(p.fg)
-                        Text(isFrench ? "Musique ou effet sonore" : "Music or sound effect")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(p.muted)
-                    }
-                    Spacer()
-                }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 6)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.osPlain)
-            .disabled(voiceoverRecorder.isRecording)
-
-            Divider().overlay(p.borderSoft)
-
-            // Option 2: Record Voiceover (live AVAudioRecorder -> project folder + timeline audio region)
-            if voiceoverRecorder.isRecording {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(p.danger)
-                            .frame(width: 8, height: 8)
-                        Text(isFrench ? "Enregistrement voix off…" : "Recording voiceover…")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.fgEmphasis)
-                        Spacer()
-                        Text(formatDetailedTimecode(voiceoverRecorder.elapsedSec))
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(p.danger)
-                    }
-
-                    // Live 12-segment mic input VU meter
-                    HStack(spacing: 3) {
-                        ForEach(0..<12, id: \.self) { seg in
-                            let threshold = Float(seg + 1) / 12.0
-                            let lit = voiceoverRecorder.inputLevel >= threshold * 0.85
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(lit ? (seg >= 10 ? p.danger : (seg >= 8 ? p.warn : p.brand)) : p.surface3)
-                                .frame(height: 7)
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        Button {
-                            _ = voiceoverRecorder.stopAndInsert(controller: controller, isFrench: isFrench)
-                            showAddAudioPopover = false
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text(isFrench ? "Arrêter et insérer" : "Stop & Insert")
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                            .foregroundStyle(p.accentOn)
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(p.brand, in: RoundedRectangle(cornerRadius: 7))
-                        }
-                        .buttonStyle(.osPlain)
-
-                        Button {
-                            voiceoverRecorder.cancelRecording()
-                        } label: {
-                            Text(isFrench ? "Annuler" : "Cancel")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(p.fg2)
-                                .padding(.horizontal, 10)
-                                .frame(height: 28)
-                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                        }
-                        .buttonStyle(.osPlain)
-                    }
-                }
-                .padding(8)
-                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
-            } else if voiceoverRecorder.isRequestingPermission {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(isFrench ? "Accès au micro…" : "Requesting microphone…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.muted)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-            } else {
-                Button {
-                    voiceoverRecorder.startRecording(
-                        controller: controller,
-                        services: services,
-                        isFrench: isFrench
+    private func importAudioFileFromPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { @MainActor in
+                do {
+                    let duration = try await AVURLAsset(url: url).load(.duration)
+                    let secs = duration.seconds.isFinite && duration.seconds > 0.1 ? duration.seconds : 6.0
+                    controller.addAudioTrack(
+                        kind: .music,
+                        label: url.lastPathComponent,
+                        path: url.path,
+                        durationSec: secs
                     )
-                } label: {
-                    HStack(spacing: 9) {
-                        LucideIconView("mic", size: 15, strokeWidth: 2.0, fallback: "mic.fill")
-                            .foregroundStyle(p.brand)
-                            .frame(width: 24, height: 24)
-                            .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 6))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(isFrench ? "Enregistrer une voix off" : "Record Voiceover")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(p.fg)
-                            Text(
-                                isFrench
-                                    ? "Au micro à \(formatDetailedTimecode(controller.timelineSec))"
-                                    : "From mic at \(formatDetailedTimecode(controller.timelineSec))"
-                            )
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(p.muted)
-                        }
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 6)
-                    .contentShape(Rectangle())
+                } catch {
+                    controller.lastError = error.localizedDescription
                 }
-                .buttonStyle(.osPlain)
-            }
-
-            if let err = voiceoverRecorder.lastError, !err.isEmpty {
-                Text(err)
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.danger)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
-        .frame(width: 254)
-        .openScreenNativePopoverBackground(solidFill: p.surface1)
     }
 
     private func changeLayoutPopoverContent(palette p: ResolvedThemePalette, isFrench: Bool) -> some View {

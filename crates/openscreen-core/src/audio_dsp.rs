@@ -350,6 +350,8 @@ struct NeuralEngine {
     out_buf: Array2<f32>,
     in_queues: Vec<VecDeque<f32>>,
     out_queues: Vec<VecDeque<f32>>,
+    hops_processed: u64,
+    process_errors: u64,
 }
 
 impl fmt::Debug for NeuralEngine {
@@ -357,6 +359,8 @@ impl fmt::Debug for NeuralEngine {
         f.debug_struct("NeuralEngine")
             .field("channels", &self.df.ch)
             .field("hop_size", &self.df.hop_size)
+            .field("hops_processed", &self.hops_processed)
+            .field("process_errors", &self.process_errors)
             .finish()
     }
 }
@@ -369,6 +373,8 @@ impl Clone for NeuralEngine {
             out_buf: Array2::zeros((self.df.ch, self.df.hop_size)),
             in_queues: vec![VecDeque::with_capacity(MODEL_HOP_SIZE * 4); self.df.ch],
             out_queues: vec![VecDeque::with_capacity(MODEL_HOP_SIZE * 4); self.df.ch],
+            hops_processed: 0,
+            process_errors: 0,
         }
     }
 }
@@ -378,7 +384,13 @@ impl NeuralEngine {
         let ch = channels.clamp(1, 2);
         let rp = RuntimeParams::default_with_ch(ch).with_post_filter(POST_FILTER_BETA);
         let df_params = DfParams::default();
-        let df = DfTract::new(df_params, &rp).ok()?;
+        let df = match DfTract::new(df_params, &rp) {
+            Ok(df) => df,
+            Err(err) => {
+                eprintln!("[voice-enhance] DeepFilterNet3 initialization failed (ch={ch}): {err}");
+                return None;
+            }
+        };
         let hop = df.hop_size;
         Some(Self {
             df,
@@ -386,6 +398,8 @@ impl NeuralEngine {
             out_buf: Array2::zeros((ch, hop)),
             in_queues: vec![VecDeque::with_capacity(hop * 4); ch],
             out_queues: vec![VecDeque::with_capacity(hop * 4); ch],
+            hops_processed: 0,
+            process_errors: 0,
         })
     }
 
@@ -407,10 +421,25 @@ impl NeuralEngine {
                     self.in_buf[[c, i]] = self.in_queues[c].pop_front().unwrap_or(0.0);
                 }
             }
-            let ok = self
+            let ok = match self
                 .df
                 .process(self.in_buf.view(), self.out_buf.view_mut())
-                .is_ok();
+            {
+                Ok(_) => {
+                    self.hops_processed = self.hops_processed.saturating_add(1);
+                    true
+                }
+                Err(err) => {
+                    self.process_errors = self.process_errors.saturating_add(1);
+                    if self.process_errors == 1 || self.process_errors.is_multiple_of(100) {
+                        eprintln!(
+                            "[voice-enhance] DeepFilterNet3 process error #{} (ch={ch}, hop={hop}): {err}",
+                            self.process_errors
+                        );
+                    }
+                    false
+                }
+            };
             for c in 0..ch {
                 for i in 0..hop {
                     let s = if ok {
@@ -524,6 +553,19 @@ impl VoiceEnhanceDsp {
         if self.stereo_nn.is_none() {
             self.stereo_nn = NeuralEngine::new(2).map(Box::new);
         }
+    }
+
+    /// Returns `true` once a mono or stereo DeepFilterNet3 engine has been initialized.
+    #[inline]
+    pub fn is_neural_active(&self) -> bool {
+        self.mono_nn.is_some() || self.stereo_nn.is_some()
+    }
+
+    /// Total number of 10 ms (480-sample @ 48 kHz) hops successfully processed by DeepFilterNet3.
+    #[inline]
+    pub fn neural_hops_processed(&self) -> u64 {
+        self.mono_nn.as_ref().map_or(0, |n| n.hops_processed)
+            + self.stereo_nn.as_ref().map_or(0, |n| n.hops_processed)
     }
 
     /// Reset internal filter, compressor, resampler, and ring-buffer state (e.g. on seek).
@@ -755,5 +797,144 @@ mod tests {
         assert_eq!(VoiceEnhanceDsp::new(-44_100.0).alpha(), ref_dsp.alpha());
         assert_eq!(VoiceEnhanceDsp::new(f32::NAN).alpha(), ref_dsp.alpha());
         assert_eq!(VoiceEnhanceDsp::new(f32::INFINITY).alpha(), ref_dsp.alpha());
+    }
+
+    fn voiced_plus_stationary_noise(sr: f32, duration_sec: f32) -> (Vec<f32>, Vec<bool>) {
+        let len = (sr * duration_sec).round() as usize;
+        // Uniform white noise on [-amp, amp] has RMS = amp / sqrt(3).
+        // Target -15 dBFS noise RMS (0.17782794) => amp = 0.308007.
+        let noise_rms_target = 10.0_f32.powf(-15.0 / 20.0);
+        let noise = white_noise(len, noise_rms_target * 3.0_f32.sqrt());
+        let mut signal = Vec::with_capacity(len);
+        let mut is_voiced = Vec::with_capacity(len);
+        for (i, &n) in noise.iter().enumerate() {
+            let t = i as f32 / sr;
+            // Alternate 0.5 s voiced bursts and 0.5 s silent gaps:
+            // [0.0..0.5) gap, [0.5..1.0) voiced, [1.0..1.5) gap, ...
+            let slot = (t * 2.0).floor() as usize;
+            let active = slot % 2 == 1;
+            is_voiced.push(active);
+            let speech = if active {
+                let local_t = t - (slot as f32 * 0.5);
+                let env = (PI * (local_t / 0.5)).sin().powf(0.4);
+                let f0 = 150.0 + 35.0 * (TAU * 2.2 * local_t).sin();
+                let mut v = 0.0_f32;
+                // Harmonic stack covering 150..3000 Hz.
+                for h in 1..=16 {
+                    let freq = f0 * h as f32;
+                    if freq <= 3_000.0 {
+                        v += (TAU * freq * t).sin() / (h as f32).sqrt();
+                    }
+                }
+                0.18 * env * v
+            } else {
+                0.0
+            };
+            signal.push((speech + n).clamp(-0.99, 0.99));
+        }
+        (signal, is_voiced)
+    }
+
+    fn masked_rms(samples: &[f32], mask: &[bool], want: bool, skip_prefix: usize) -> f32 {
+        let mut sum_sq = 0.0_f64;
+        let mut count = 0usize;
+        for (&s, &m) in samples.iter().zip(mask.iter()).skip(skip_prefix) {
+            if m == want {
+                sum_sq += (s as f64) * (s as f64);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            0.0
+        } else {
+            (sum_sq / count as f64).sqrt() as f32
+        }
+    }
+
+    #[test]
+    fn deepfilternet3_attenuates_noise_floor_while_preserving_voiced_bursts_at_48k_and_44k() {
+        for &sr in &[48_000.0_f32, 44_100.0_f32] {
+            let mut dsp = VoiceEnhanceDsp::new(sr);
+            let (input, is_voiced) = voiced_plus_stationary_noise(sr, 3.0);
+            let skip = (sr * 0.5) as usize;
+            let in_gap_rms = masked_rms(&input, &is_voiced, false, skip);
+            let in_voiced_rms = masked_rms(&input, &is_voiced, true, skip);
+
+            let mut out = input.clone();
+            dsp.process_mono(&mut out);
+
+            assert!(
+                dsp.is_neural_active(),
+                "DeepFilterNet3 must be active at {sr} Hz"
+            );
+            assert!(
+                dsp.neural_hops_processed() > 0,
+                "DeepFilterNet3 must process hops at {sr} Hz"
+            );
+            assert!(
+                out.iter().all(|s| s.is_finite()),
+                "output must contain zero NaN/Inf at {sr} Hz"
+            );
+
+            let out_gap_rms = masked_rms(&out, &is_voiced, false, skip);
+            let out_voiced_rms = masked_rms(&out, &is_voiced, true, skip);
+            let gap_atten_db = 20.0 * (in_gap_rms / out_gap_rms.max(1e-7)).log10();
+            let in_snr_db = 20.0 * (in_voiced_rms / in_gap_rms.max(1e-7)).log10();
+            let out_snr_db = 20.0 * (out_voiced_rms / out_gap_rms.max(1e-7)).log10();
+            println!(
+                "[audio_dsp] sr={sr:.0}Hz hops={} gap_atten={gap_atten_db:.2}dB in_gap={in_gap_rms:.4} out_gap={out_gap_rms:.4} in_voiced={in_voiced_rms:.4} out_voiced={out_voiced_rms:.4} snr={in_snr_db:.2}->{out_snr_db:.2}dB",
+                dsp.neural_hops_processed()
+            );
+
+            assert!(
+                gap_atten_db >= 6.0,
+                "expected >= 6 dB noise-floor attenuation at {sr} Hz, got {gap_atten_db:.2} dB (in_gap={in_gap_rms:.4}, out_gap={out_gap_rms:.4})"
+            );
+            assert!(
+                out_voiced_rms > 0.02,
+                "expected voiced burst energy to remain audible at {sr} Hz, got out_voiced_rms={out_voiced_rms:.4}"
+            );
+            assert!(
+                out_snr_db > in_snr_db + 6.0,
+                "expected SNR improvement > 6 dB at {sr} Hz, got {in_snr_db:.2} -> {out_snr_db:.2} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn deepfilternet3_streaming_chunks_and_clean_speech_passthrough() {
+        for &(sr, chunk_len) in &[(48_000.0_f32, 480usize), (44_100.0_f32, 441usize), (44_100.0_f32, 512usize)] {
+            let mut dsp = VoiceEnhanceDsp::new(sr);
+            let (input, is_voiced) = voiced_plus_stationary_noise(sr, 3.0);
+            let skip = (sr * 0.5) as usize;
+            let in_gap_rms = masked_rms(&input, &is_voiced, false, skip);
+            let in_voiced_rms = masked_rms(&input, &is_voiced, true, skip);
+
+            let mut out = input.clone();
+            for chunk in out.chunks_mut(chunk_len) {
+                dsp.process_mono(chunk);
+            }
+            assert!(dsp.is_neural_active());
+            assert!(dsp.neural_hops_processed() > 0);
+            assert!(out.iter().all(|s| s.is_finite()));
+
+            let out_gap_rms = masked_rms(&out, &is_voiced, false, skip);
+            let out_voiced_rms = masked_rms(&out, &is_voiced, true, skip);
+            let gap_atten_db = 20.0 * (in_gap_rms / out_gap_rms.max(1e-7)).log10();
+            let in_snr_db = 20.0 * (in_voiced_rms / in_gap_rms.max(1e-7)).log10();
+            let out_snr_db = 20.0 * (out_voiced_rms / out_gap_rms.max(1e-7)).log10();
+            println!(
+                "[audio_dsp] stream sr={sr:.0}Hz chunk={chunk_len} hops={} gap_atten={gap_atten_db:.2}dB in_gap={in_gap_rms:.4} out_gap={out_gap_rms:.4} out_voiced={out_voiced_rms:.4} snr={in_snr_db:.2}->{out_snr_db:.2}dB",
+                dsp.neural_hops_processed()
+            );
+            assert!(
+                gap_atten_db >= 6.0,
+                "expected >= 6 dB streaming noise attenuation at {sr} Hz chunk={chunk_len}, got {gap_atten_db:.2} dB"
+            );
+            assert!(
+                out_snr_db > in_snr_db + 6.0,
+                "expected streaming SNR improvement > 6 dB at {sr} Hz chunk={chunk_len}, got {in_snr_db:.2} -> {out_snr_db:.2} dB"
+            );
+        }
     }
 }

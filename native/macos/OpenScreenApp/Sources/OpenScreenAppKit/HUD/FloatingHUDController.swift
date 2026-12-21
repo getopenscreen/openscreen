@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Combine
 import Darwin
 import Foundation
@@ -305,6 +306,24 @@ public enum HUDPanelGeometry {
         )
     }
 
+    /// Restores the saved horizontal bar anchor (center-X and bottom-Y) when toggling
+    /// vertical -> horizontal so clamping the tall vertical bar near the bottom edge never
+    /// shifts the horizontal bar upward.
+    public static func restoredHorizontalFrame(
+        anchorFrame: CGRect,
+        targetSize: CGSize,
+        visibleFrame: CGRect
+    ) -> CGRect {
+        let clampedW = min(max(1, targetSize.width), visibleFrame.width)
+        let clampedH = min(max(1, targetSize.height), visibleFrame.height)
+        let originX = anchorFrame.midX - clampedW * 0.5
+        let originY = anchorFrame.minY
+        return clampFrame(
+            CGRect(x: originX, y: originY, width: clampedW, height: clampedH),
+            to: visibleFrame
+        )
+    }
+
     /// Resizes the tight HUD panel around its current center while clamping inside `visibleFrame`.
     public static func resizedFrame(
         from currentFrame: CGRect,
@@ -408,6 +427,26 @@ public final class FloatingHUDPanel: NSPanel, HUDCursorTrackablePanel {
     public override func cancelOperation(_ sender: Any?) {
         onCancelOperation?()
     }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           let onCancelOperation {
+            onCancelOperation()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           let onCancelOperation {
+            onCancelOperation()
+            return
+        }
+        super.keyDown(with: event)
+    }
 }
 
 public final class FloatingHUDPopoverPanel: NSPanel, HUDCursorTrackablePanel {
@@ -434,6 +473,26 @@ public final class FloatingHUDPopoverPanel: NSPanel, HUDCursorTrackablePanel {
 
     public override func cancelOperation(_ sender: Any?) {
         onCancelOperation?()
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           let onCancelOperation {
+            onCancelOperation()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           let onCancelOperation {
+            onCancelOperation()
+            return
+        }
+        super.keyDown(with: event)
     }
 }
 
@@ -496,6 +555,7 @@ public final class FloatingHUDController: ObservableObject {
     private var popoverHostingView: NSHostingView<FloatingHUDPopoverContentView>?
     private var lastMeasuredHorizontalSize: CGSize?
     private var lastMeasuredVerticalSize: CGSize?
+    private var savedHorizontalAnchorFrame: CGRect?
     private var latestMeasuredBar: HUDMeasuredBar?
     private var latestMeasuredPopoverSize: CGSize?
     private var contentResizeCancellables = Set<AnyCancellable>()
@@ -508,6 +568,7 @@ public final class FloatingHUDController: ObservableObject {
     private var boundServices: AppServicesStore = .shared
 
     private var escapeMonitor: Any?
+    private var globalEscapeMonitor: Any?
     private var globalMouseDownMonitor: Any?
     private var localMouseDownMonitor: Any?
     private var accessibilityObserver: NSObjectProtocol?
@@ -653,6 +714,11 @@ public final class FloatingHUDController: ObservableObject {
 
     public func toggleOrientation() {
         dismissActivePopover()
+        let wasVertical = isVertical
+        let previousFrame = panel?.frame
+        if !wasVertical, let previousFrame {
+            savedHorizontalAnchorFrame = previousFrame
+        }
         isVertical.toggle()
         latestMeasuredBar = nil
         guard let panel else { return }
@@ -661,12 +727,22 @@ public final class FloatingHUDController: ObservableObject {
         let targetSize = isVertical
             ? (lastMeasuredVerticalSize ?? HUDPanelGeometry.verticalPanelSize)
             : (lastMeasuredHorizontalSize ?? HUDPanelGeometry.horizontalPanelSize)
-        let nextFrame = HUDPanelGeometry.transitionedFrame(
-            from: panel.frame,
-            toVertical: isVertical,
-            visibleFrame: visibleFrame,
-            targetSize: targetSize
-        )
+        let nextFrame: CGRect
+        if !isVertical, let anchor = savedHorizontalAnchorFrame {
+            savedHorizontalAnchorFrame = nil
+            nextFrame = HUDPanelGeometry.restoredHorizontalFrame(
+                anchorFrame: anchor,
+                targetSize: targetSize,
+                visibleFrame: visibleFrame
+            )
+        } else {
+            nextFrame = HUDPanelGeometry.transitionedFrame(
+                from: panel.frame,
+                toVertical: isVertical,
+                visibleFrame: visibleFrame,
+                targetSize: targetSize
+            )
+        }
         panel.setFrame(nextFrame, display: true)
         if let hudHostingView {
             OpenScreenFloatingGlassHost.syncPanelRootView(
@@ -946,6 +1022,13 @@ public final class FloatingHUDController: ObservableObject {
         }
     }
 
+    func handleBarDragged() {
+        if isVertical {
+            savedHorizontalAnchorFrame = nil
+        }
+        repositionActivePopoverIfNeeded()
+    }
+
     func repositionActivePopoverIfNeeded() {
         guard let popPanel = popoverPanel,
               let hudPanel = panel,
@@ -1114,6 +1197,15 @@ public final class FloatingHUDController: ObservableObject {
                 }
             }
         }
+        if globalEscapeMonitor == nil, AXIsProcessTrusted() {
+            globalEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard event.keyCode == 53 else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.isVisible, self.activePopover != .none else { return }
+                    self.dismissActivePopover()
+                }
+            }
+        }
         if globalMouseDownMonitor == nil {
             globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown]
@@ -1145,6 +1237,10 @@ public final class FloatingHUDController: ObservableObject {
         if let escapeMonitor {
             NSEvent.removeMonitor(escapeMonitor)
             self.escapeMonitor = nil
+        }
+        if let globalEscapeMonitor {
+            NSEvent.removeMonitor(globalEscapeMonitor)
+            self.globalEscapeMonitor = nil
         }
         if let globalMouseDownMonitor {
             NSEvent.removeMonitor(globalMouseDownMonitor)
@@ -1504,7 +1600,7 @@ public struct FloatingHUDView: View {
             HUDWindowDragHandleView(
                 isVertical: hud.isVertical,
                 tooltip: i18n.string("hud.dragBar"),
-                onDragMoved: { hud.repositionActivePopoverIfNeeded() }
+                onDragMoved: { hud.handleBarDragged() }
             )
             .frame(width: hud.isVertical ? btnSize : 24, height: hud.isVertical ? vMetrics.dragHandleHeight : 28)
 
@@ -1945,6 +2041,9 @@ private struct FloatingHUDPopoverContentView: View {
         )
         .onPreferenceChange(HUDMeasuredSizePreferenceKey.self) { measured in
             hud.updatePopoverSizeIfNeeded(measured)
+        }
+        .onExitCommand {
+            hud.dismissActivePopover()
         }
         .preferredColorScheme(.dark)
     }

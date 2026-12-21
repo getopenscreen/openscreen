@@ -518,6 +518,241 @@ fn doc_output_gain_linear(doc: &AxcutDocument) -> f32 {
 fn drain_atomic_commands(atomic_clock: &AtomicPlaybackClock, state: &mut SharedAudioMixerState) {
     if atomic_clock.drain_commands(&mut state.clock, &state.doc) {
         state.last_write_instant = Instant::now();
+        state.reset_time_stretchers();
+    }
+}
+
+const WSOLA_FRAME_SEC: f64 = 0.025;
+const WSOLA_SEARCH_SEC: f64 = 0.009;
+const WSOLA_PASSTHROUGH_EPS: f64 = 0.01;
+
+/// Real-time, pitch-preserving WSOLA time-stretcher (Hann COLA window, 25 ms frame,
+/// 50% overlap-add, ±9 ms normalized cross-correlation on mono downmix so stereo stays
+/// phase-locked). Pass-through at `1.0x` (`|rate - 1.0| <= 0.01`) is handled by caller
+/// with zero overhead.
+pub struct RealtimeWsola {
+    sample_rate: u32,
+    n: usize,
+    hs: usize,
+    search_radius: i64,
+    window: Vec<f32>,
+    active: bool,
+    stream_key: String,
+    rate: f64,
+    origin_src_sec: f64,
+    expected_next_src_sec: f64,
+    grain_pos: i64,
+    ideal_pos: f64,
+    ola_l: Vec<f32>,
+    ola_r: Vec<f32>,
+    ola_w: Vec<f32>,
+    out_idx: usize,
+    ref_mono: Vec<f32>,
+    cand_mono: Vec<f32>,
+}
+
+impl RealtimeWsola {
+    pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8_000) as f64;
+        let mut n = (sr * WSOLA_FRAME_SEC).round() as usize;
+        n = n.max(16);
+        if !n.is_multiple_of(2) {
+            n += 1;
+        }
+        let hs = n / 2;
+        let search_radius = ((sr * WSOLA_SEARCH_SEC).round() as usize).min(hs) as i64;
+        let mut window = vec![0.0_f32; n];
+        for (k, w) in window.iter_mut().enumerate() {
+            let phase = (2.0 * std::f64::consts::PI * (k as f64 + 0.5)) / n as f64;
+            *w = (0.5 - 0.5 * phase.cos()) as f32;
+        }
+        let cand_len = n + (search_radius as usize) * 2 + 2;
+        Self {
+            sample_rate: sample_rate.max(8_000),
+            n,
+            hs,
+            search_radius,
+            window,
+            active: false,
+            stream_key: String::new(),
+            rate: 1.0,
+            origin_src_sec: 0.0,
+            expected_next_src_sec: 0.0,
+            grain_pos: 0,
+            ideal_pos: 0.0,
+            ola_l: vec![0.0; n],
+            ola_r: vec![0.0; n],
+            ola_w: vec![0.0; n],
+            out_idx: hs,
+            ref_mono: vec![0.0; n],
+            cand_mono: vec![0.0; cand_len],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.stream_key.clear();
+        self.ola_l.fill(0.0);
+        self.ola_r.fill(0.0);
+        self.ola_w.fill(0.0);
+        self.out_idx = self.hs;
+    }
+
+    fn init_stream(&mut self, pcm: &DecodedAssetPcm, key: &str, start_src_sec: f64, rate: f64) {
+        self.active = true;
+        self.stream_key.clear();
+        self.stream_key.push_str(key);
+        self.rate = rate;
+        self.origin_src_sec = start_src_sec;
+        self.expected_next_src_sec = start_src_sec;
+        self.grain_pos = 0;
+        self.ideal_pos = 0.0;
+        self.ola_l.fill(0.0);
+        self.ola_r.fill(0.0);
+        self.ola_w.fill(0.0);
+        self.produce_hop(pcm);
+    }
+
+    fn produce_hop(&mut self, pcm: &DecodedAssetPcm) {
+        let sr = self.sample_rate as f64;
+        let inv_sr = 1.0 / sr;
+        let base_t = self.origin_src_sec + self.grain_pos as f64 * inv_sr;
+        for k in 0..self.n {
+            let t = base_t + k as f64 * inv_sr;
+            let (l, r) = pcm.sample_linear(t);
+            let w = self.window[k];
+            self.ola_l[k] += l * w;
+            self.ola_r[k] += r * w;
+            self.ola_w[k] += w;
+        }
+        self.out_idx = 0;
+
+        let ref_start = self.grain_pos + self.hs as i64;
+        let search_target = (self.ideal_pos + self.hs as f64 * self.rate).round() as i64;
+        let ref_base_t = self.origin_src_sec + ref_start as f64 * inv_sr;
+        let mut ref_energy = 0.0_f32;
+        for k in 0..self.n {
+            let (l, r) = pcm.sample_linear(ref_base_t + k as f64 * inv_sr);
+            let m = 0.5 * (l + r);
+            self.ref_mono[k] = m;
+            ref_energy += m * m;
+        }
+
+        let best_delta = if ref_energy <= 1e-8 {
+            0
+        } else {
+            let min_pos = -(self.origin_src_sec * sr).floor() as i64;
+            let low = (-self.search_radius).max(min_pos - search_target);
+            let high = self.search_radius;
+            if low > high {
+                0
+            } else {
+                let win_start = search_target + low;
+                let span = (high - low) as usize + self.n;
+                let win_base_t = self.origin_src_sec + win_start as f64 * inv_sr;
+                for (i, slot) in self.cand_mono.iter_mut().enumerate().take(span) {
+                    let (l, r) = pcm.sample_linear(win_base_t + i as f64 * inv_sr);
+                    *slot = 0.5 * (l + r);
+                }
+                let score_at = |offset: usize, ref_m: &[f32], cand_m: &[f32]| -> f32 {
+                    let c = &cand_m[offset..offset + ref_m.len()];
+                    let mut dot = 0.0_f32;
+                    let mut eng = 0.0_f32;
+                    for (&rv, &cv) in ref_m.iter().zip(c.iter()) {
+                        dot += rv * cv;
+                        eng += cv * cv;
+                    }
+                    if eng > 1e-10 {
+                        dot / eng.sqrt()
+                    } else {
+                        0.0
+                    }
+                };
+                let max_off = (high - low) as usize;
+                let mut best_off = (0 - low).clamp(0, max_off as i64) as usize;
+                let mut best_score = f32::NEG_INFINITY;
+                let mut off = 0usize;
+                while off <= max_off {
+                    let s = score_at(off, &self.ref_mono, &self.cand_mono);
+                    if s > best_score {
+                        best_score = s;
+                        best_off = off;
+                    }
+                    off += 2;
+                }
+                let fine_lo = best_off.saturating_sub(3);
+                let fine_hi = (best_off + 3).min(max_off);
+                for foff in fine_lo..=fine_hi {
+                    let s = score_at(foff, &self.ref_mono, &self.cand_mono);
+                    if s > best_score {
+                        best_score = s;
+                        best_off = foff;
+                    }
+                }
+                low + best_off as i64
+            }
+        };
+
+        self.grain_pos = search_target + best_delta;
+        self.ideal_pos += self.hs as f64 * self.rate;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_into(
+        &mut self,
+        pcm: &DecodedAssetPcm,
+        key: &str,
+        start_src_sec: f64,
+        rate: f64,
+        gain: f32,
+        dst_pcm: &mut [f32],
+        ch: usize,
+    ) {
+        let ch = ch.max(1);
+        let frames = dst_pcm.len() / ch;
+        let sr = self.sample_rate as f64;
+        if (rate - 1.0).abs() <= WSOLA_PASSTHROUGH_EPS {
+            self.active = false;
+            for i in 0..frames {
+                let (l, r) = pcm.sample_linear(start_src_sec + i as f64 / sr);
+                dst_pcm[i * ch] += l * gain;
+                if ch > 1 {
+                    dst_pcm[i * ch + 1] += r * gain;
+                }
+            }
+            return;
+        }
+
+        let needs_reset = !self.active
+            || self.stream_key != key
+            || (self.rate - rate).abs() > WSOLA_PASSTHROUGH_EPS
+            || (start_src_sec - self.expected_next_src_sec).abs() > 0.03;
+        if needs_reset {
+            self.init_stream(pcm, key, start_src_sec, rate);
+        }
+
+        for i in 0..frames {
+            if self.out_idx >= self.hs {
+                self.ola_l.copy_within(self.hs..self.n, 0);
+                self.ola_r.copy_within(self.hs..self.n, 0);
+                self.ola_w.copy_within(self.hs..self.n, 0);
+                self.ola_l[self.hs..self.n].fill(0.0);
+                self.ola_r[self.hs..self.n].fill(0.0);
+                self.ola_w[self.hs..self.n].fill(0.0);
+                self.produce_hop(pcm);
+            }
+            let w = self.ola_w[self.out_idx];
+            let inv_w = if w > 1e-4 { 1.0 / w } else { 0.0 };
+            let l = self.ola_l[self.out_idx] * inv_w;
+            let r = self.ola_r[self.out_idx] * inv_w;
+            self.out_idx += 1;
+
+            dst_pcm[i * ch] += l * gain;
+            if ch > 1 {
+                dst_pcm[i * ch + 1] += r * gain;
+            }
+        }
+        self.expected_next_src_sec = start_src_sec + (frames as f64 / sr) * rate;
     }
 }
 
@@ -540,7 +775,10 @@ pub struct SharedAudioMixerState {
     pub output_gain_linear: f32,
     /// Lightweight voice-enhance DSP (shared SSOT `openscreen_core::audio_dsp::VoiceEnhanceDsp`).
     pub voice_enhance_enabled: bool,
+    pub voice_enhance_warmed: bool,
     voice_enhance_dsp: openscreen_core::audio_dsp::VoiceEnhanceDsp,
+    primary_wsola: RealtimeWsola,
+    track_wsolas: HashMap<String, RealtimeWsola>,
     /// Per-asset decoded PCM keyed by `asset_id` (supports multi-clip + voiceover/TTS/music tracks).
     pub asset_pcm: HashMap<String, Arc<DecodedAssetPcm>>,
     /// Resolved audio source file path last decoded into `asset_pcm[asset_id]` (allows instant
@@ -609,9 +847,12 @@ impl SharedAudioMixerState {
             phase: 0.0,
             output_gain_linear: initial_gain,
             voice_enhance_enabled: false,
+            voice_enhance_warmed: false,
             voice_enhance_dsp: openscreen_core::audio_dsp::VoiceEnhanceDsp::new(
                 sample_rate.max(8_000) as f32,
             ),
+            primary_wsola: RealtimeWsola::new(sample_rate.max(8_000)),
+            track_wsolas: HashMap::new(),
             asset_pcm: HashMap::new(),
             asset_pcm_source: HashMap::new(),
             asset_waveform_peaks: HashMap::new(),
@@ -626,6 +867,14 @@ impl SharedAudioMixerState {
             click_down_pcm: None,
             click_up_pcm: None,
             click_hits: Vec::new(),
+        }
+    }
+
+    /// Reset all active WSOLA pitch-preserving time-stretchers (call on seek / clip switch).
+    pub fn reset_time_stretchers(&mut self) {
+        self.primary_wsola.reset();
+        for w in self.track_wsolas.values_mut() {
+            w.reset();
         }
     }
 
@@ -793,16 +1042,19 @@ impl SharedAudioMixerState {
                         .copied()
                         .unwrap_or(1.0);
                     let p_gain = sub_plan.primary_gain * loudness_lin * plan_gain_adjust;
+                    let sub_out =
+                        &mut out_pcm[rendered_frames * ch..(rendered_frames + sub_frames) * ch];
                     if let Some(pcm) = active_primary_asset {
-                        for i in 0..sub_frames {
-                            let idx = rendered_frames + i;
-                            let t = start_sec + (i as f64 / sr) * rate;
-                            let (l, r) = pcm.sample_linear(t);
-                            out_pcm[idx * ch] += l * p_gain;
-                            if ch > 1 {
-                                out_pcm[idx * ch + 1] += r * p_gain;
-                            }
-                        }
+                        let key = sub_plan.primary_asset_id.as_deref().unwrap_or("primary");
+                        self.primary_wsola.render_into(
+                            pcm,
+                            key,
+                            start_sec,
+                            rate,
+                            p_gain,
+                            sub_out,
+                            ch,
+                        );
                     } else if self.asset_pcm.is_empty() {
                         if let Some((left, right)) = &self.decoded_pcm {
                             let legacy = DecodedAssetPcm {
@@ -810,15 +1062,15 @@ impl SharedAudioMixerState {
                                 right: right.clone(),
                                 sample_rate: 48_000,
                             };
-                            for i in 0..sub_frames {
-                                let idx = rendered_frames + i;
-                                let t = start_sec + (i as f64 / sr) * rate;
-                                let (l, r) = legacy.sample_linear(t);
-                                out_pcm[idx * ch] += l * p_gain;
-                                if ch > 1 {
-                                    out_pcm[idx * ch + 1] += r * p_gain;
-                                }
-                            }
+                            self.primary_wsola.render_into(
+                                &legacy,
+                                "__legacy__",
+                                start_sec,
+                                rate,
+                                p_gain,
+                                sub_out,
+                                ch,
+                            );
                         }
                     }
                 }
@@ -856,15 +1108,21 @@ impl SharedAudioMixerState {
                     };
                     let t_gain = track.gain * loudness_lin * duck * plan_gain_adjust;
                     let t_rate = track.playback_rate.max(0.1);
-                    for i in 0..sub_frames {
-                        let idx = rendered_frames + i;
-                        let t = track.source_time_sec + (i as f64 / sr) * t_rate;
-                        let (l, r) = pcm.sample_linear(t);
-                        out_pcm[idx * ch] += l * t_gain;
-                        if ch > 1 {
-                            out_pcm[idx * ch + 1] += r * t_gain;
-                        }
-                    }
+                    let wsola = self
+                        .track_wsolas
+                        .entry(track.asset_id.clone())
+                        .or_insert_with(|| RealtimeWsola::new(self.sample_rate));
+                    let sub_out =
+                        &mut out_pcm[rendered_frames * ch..(rendered_frames + sub_frames) * ch];
+                    wsola.render_into(
+                        pcm,
+                        &track.asset_id,
+                        track.source_time_sec,
+                        t_rate,
+                        t_gain,
+                        sub_out,
+                        ch,
+                    );
                 }
 
                 // 3. Mouse-click SFX preview hits (`CHK-3`, mixed in programme seconds @ 1.0x)
@@ -2137,6 +2395,39 @@ pub mod wasapi {
     }
 }
 
+/// Pre-warm `VoiceEnhanceDsp` off the WASAPI real-time audio callback thread so neural
+/// denoising is ready immediately when playback begins without stalling audio output (`A3`).
+pub fn warm_up_voice_enhance_async(audio: &Arc<Mutex<SharedAudioMixerState>>) {
+    let (sample_rate, channels) = {
+        let Ok(mut g) = audio.lock() else {
+            return;
+        };
+        if !g.voice_enhance_enabled || g.voice_enhance_warmed {
+            return;
+        }
+        // Mark warming in progress so repeated slider/setting syncs don't spawn duplicates.
+        g.voice_enhance_warmed = true;
+        (g.sample_rate.max(8_000), g.channels)
+    };
+    let audio_bg = Arc::clone(audio);
+    std::thread::spawn(move || {
+        let mut dsp = openscreen_core::audio_dsp::VoiceEnhanceDsp::new(sample_rate as f32);
+        if channels == 2 {
+            dsp.warm_up_stereo();
+        } else {
+            dsp.warm_up_mono();
+        }
+        if let Ok(mut g) = audio_bg.lock() {
+            if g.voice_enhance_enabled {
+                g.voice_enhance_dsp = dsp;
+                g.voice_enhance_warmed = true;
+            } else {
+                g.voice_enhance_warmed = false;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2957,5 +3248,131 @@ mod tests {
         assert!((mic_amp - 0.25).abs() < 0.02, "expected ~0.25 recorded mic PCM, got {mic_amp}");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn measure_fundamental_hz(samples: &[f32], sample_rate: f64) -> f64 {
+        // Goertzel sweep in [200 Hz .. 1000 Hz] with 1 Hz resolution (fast & immune to harmonics).
+        let n = samples.len();
+        if n < 64 {
+            return 0.0;
+        }
+        let mut best_freq = 0.0_f64;
+        let mut best_mag = -1.0_f64;
+        for hz_i in 200..=1000 {
+            let f = hz_i as f64;
+            let omega = 2.0 * std::f64::consts::PI * f / sample_rate;
+            let coeff = 2.0 * omega.cos();
+            let (mut s1, mut s2) = (0.0_f64, 0.0_f64);
+            for &x in samples {
+                let s0 = x as f64 + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            let mag = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+            if mag > best_mag {
+                best_mag = mag;
+                best_freq = f;
+            }
+        }
+        best_freq
+    }
+
+    #[test]
+    fn wsola_preserves_440hz_pitch_and_scales_duration_at_1x_1_5x_2x() {
+        let sr = 48_000usize;
+        let clip_dur_sec = 1.5_f64;
+        let total_src = (sr as f64 * clip_dur_sec) as usize;
+        let sine: Vec<f32> = (0..total_src)
+            .map(|i| 0.4 * (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / (sr as f32)).sin())
+            .collect();
+        let pcm = Arc::new(DecodedAssetPcm::from_mono(sine, sr as u32));
+
+        let mut durations = Vec::new();
+        let mut f0s = Vec::new();
+
+        for &rate in &[1.0_f64, 1.5_f64, 2.0_f64] {
+            let mut doc = create_empty_document("wsola_test", "WSOLA Test", "2026-12-21T00:00:00Z");
+            doc.assets.push(AxcutAsset {
+                id: "a1".into(),
+                kind: AssetKind::Video,
+                label: "tone.mp4".into(),
+                original_path: "tone.mp4".into(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(clip_dur_sec),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            doc.timeline.clips.push(AxcutClip {
+                id: "c1".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(clip_dur_sec),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: clip_dur_sec,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "tone".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            });
+            if (rate - 1.0).abs() > 0.01 {
+                doc.timeline.speed_ranges.push(AxcutRange {
+                    start_sec: 0.0,
+                    end_sec: clip_dur_sec,
+                    reason: format!("{rate:.2}×"),
+                });
+            }
+
+            let mut mixer = SharedAudioMixerState::new(doc, sr as u32);
+            mixer.asset_pcm.insert("a1".into(), Arc::clone(&pcm));
+            mixer.clock.playing = true;
+
+            let block_frames = 480usize; // 10 ms WASAPI blocks
+            let max_blocks = 200usize; // 2.0 s cap
+            let mut left_out = Vec::new();
+            let mut last_nonzero_frame = 0usize;
+            for b in 0..max_blocks {
+                let mut buf = vec![0.0_f32; block_frames * 2];
+                let _ = mixer.render_block(&mut buf);
+                for f in 0..block_frames {
+                    let s = buf[f * 2];
+                    left_out.push(s);
+                    if s.abs() > 0.01 {
+                        last_nonzero_frame = b * block_frames + f;
+                    }
+                }
+                if !mixer.clock.playing {
+                    break;
+                }
+            }
+
+            let dur_sec = (last_nonzero_frame + 1) as f64 / sr as f64;
+            let expected_dur = clip_dur_sec / rate;
+            assert!(
+                (dur_sec - expected_dur).abs() <= 0.08,
+                "rate={rate}x: expected duration ~{expected_dur:.3}s, got {dur_sec:.3}s"
+            );
+
+            // Analyze steady-state middle segment (avoiding attack/release).
+            let mid_start = (left_out.len() / 5).min(last_nonzero_frame.saturating_sub(8192));
+            let win = 8192.min(last_nonzero_frame.saturating_sub(mid_start));
+            let f0 = measure_fundamental_hz(&left_out[mid_start..mid_start + win], sr as f64);
+            assert!(
+                (f0 - 440.0).abs() <= 15.0,
+                "rate={rate}x: expected pitch ~440 Hz, got f0={f0:.1} Hz"
+            );
+            durations.push((rate, dur_sec));
+            f0s.push((rate, f0));
+        }
+
+        // Confirm speed actually shortened duration monotonically.
+        assert!(durations[1].1 < durations[0].1 * 0.78, "durations={durations:?}");
+        assert!(durations[2].1 < durations[1].1 * 0.78, "durations={durations:?}");
+        eprintln!("[wsola-test] durations={durations:?} f0s={f0s:?}");
     }
 }

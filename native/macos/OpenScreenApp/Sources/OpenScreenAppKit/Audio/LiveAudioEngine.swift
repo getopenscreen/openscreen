@@ -433,10 +433,12 @@ public final class LiveAudioEngine: ObservableObject {
         }
     }
 
-    private let engine = AVAudioEngine()
-    private let primaryPlayer = AVAudioPlayerNode()
-    private let primaryTimePitch = AVAudioUnitTimePitch()
-    private let preEnhanceMixer = AVAudioMixerNode()
+    private var _engine: AVAudioEngine?
+    private var _primaryPlayer: AVAudioPlayerNode?
+    private var _primaryTimePitch: AVAudioUnitTimePitch?
+    private var _preEnhanceMixer: AVAudioMixerNode?
+    private var isGraphConfigured: Bool = false
+    private var outputDeviceRefreshInFlight: Bool = false
     private var voiceEnhanceNode: AVAudioUnit?
     private var voiceEnhanceUnit: VoiceEnhanceAUAudioUnit?
     private var voiceEnhanceInstantiateStarted: Bool = false
@@ -455,6 +457,13 @@ public final class LiveAudioEngine: ObservableObject {
     private var primaryConnectedFormat: AVAudioFormat?
     private var auxiliaryConnectedFormats: [String: AVAudioFormat] = [:]
 
+    private typealias AudioGraphNodes = (
+        engine: AVAudioEngine,
+        primaryPlayer: AVAudioPlayerNode,
+        primaryTimePitch: AVAudioUnitTimePitch,
+        preEnhanceMixer: AVAudioMixerNode
+    )
+
     public static func shouldReconnectPlayerConnection(
         connectedSampleRate: Double?,
         connectedChannelCount: AVAudioChannelCount?,
@@ -464,7 +473,7 @@ public final class LiveAudioEngine: ObservableObject {
         return abs(sr - fileFormat.sampleRate) > 0.5 || ch != fileFormat.channelCount
     }
 
-    public func resolvedMixFormat() -> AVAudioFormat {
+    private func resolvedMixFormat(for engine: AVAudioEngine) -> AVAudioFormat {
         let hw = engine.outputNode.outputFormat(forBus: 0)
         let sr = hw.sampleRate > 0 ? hw.sampleRate : 48_000.0
         let ch: AVAudioChannelCount = hw.channelCount >= 2 ? 2 : max(1, hw.channelCount)
@@ -472,11 +481,17 @@ public final class LiveAudioEngine: ObservableObject {
             ?? AVAudioFormat(standardFormatWithSampleRate: 48_000.0, channels: 2)!
     }
 
+    public func resolvedMixFormat() -> AVAudioFormat {
+        let nodes = ensureGraphConfigured()
+        return resolvedMixFormat(for: nodes.engine)
+    }
+
     public func currentMixBusSampleRates() -> (preOut: Double, mainOut: Double, hwOut: Double) {
-        (
-            preEnhanceMixer.outputFormat(forBus: 0).sampleRate,
-            engine.mainMixerNode.outputFormat(forBus: 0).sampleRate,
-            engine.outputNode.outputFormat(forBus: 0).sampleRate
+        let nodes = ensureGraphConfigured()
+        return (
+            nodes.preEnhanceMixer.outputFormat(forBus: 0).sampleRate,
+            nodes.engine.mainMixerNode.outputFormat(forBus: 0).sampleRate,
+            nodes.engine.outputNode.outputFormat(forBus: 0).sampleRate
         )
     }
 
@@ -486,6 +501,9 @@ public final class LiveAudioEngine: ObservableObject {
         currentFormat: AVAudioFormat?,
         targetFormat: AVAudioFormat
     ) -> AVAudioFormat {
+        let nodes = ensureGraphConfigured()
+        let engine = nodes.engine
+        let preEnhanceMixer = nodes.preEnhanceMixer
         timePitch.pitch = 0.0
         timePitch.bypass = false
         guard Self.shouldReconnectPlayerConnection(
@@ -510,21 +528,46 @@ public final class LiveAudioEngine: ObservableObject {
         return targetFormat
     }
 
-    public init() {
+    /// Defers `AVAudioEngine` / `outputNode` creation and CoreAudio HAL queries until playback
+    /// or explicit audio inspection so app launch never blocks on ungranted Mic TCC prompts.
+    public init() {}
+
+    @discardableResult
+    private func ensureGraphConfigured() -> AudioGraphNodes {
+        if isGraphConfigured,
+           let engine = _engine,
+           let primaryPlayer = _primaryPlayer,
+           let primaryTimePitch = _primaryTimePitch,
+           let preEnhanceMixer = _preEnhanceMixer {
+            return (engine, primaryPlayer, primaryTimePitch, preEnhanceMixer)
+        }
+        let engine = AVAudioEngine()
+        let primaryPlayer = AVAudioPlayerNode()
+        let primaryTimePitch = AVAudioUnitTimePitch()
+        let preEnhanceMixer = AVAudioMixerNode()
         primaryTimePitch.pitch = 0.0
         primaryTimePitch.overlap = 8.0
         primaryTimePitch.bypass = false
         engine.attach(primaryPlayer)
         engine.attach(primaryTimePitch)
         engine.attach(preEnhanceMixer)
-        let mixFormat = resolvedMixFormat()
+        let mixFormat = resolvedMixFormat(for: engine)
         engine.connect(primaryPlayer, to: primaryTimePitch, format: mixFormat)
         engine.connect(primaryTimePitch, to: preEnhanceMixer, format: mixFormat)
         engine.connect(preEnhanceMixer, to: engine.mainMixerNode, format: mixFormat)
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: mixFormat)
+        primaryPlayer.volume = primaryMutedApplied ? 0.0 : primaryGainApplied
+        _engine = engine
+        _primaryPlayer = primaryPlayer
+        _primaryTimePitch = primaryTimePitch
+        _preEnhanceMixer = preEnhanceMixer
         primaryConnectedFormat = mixFormat
+        isGraphConfigured = true
         refreshOutputDevices()
-        installVoiceEnhanceNodeIfNeeded()
+        if voiceEnhanceEnabled {
+            installVoiceEnhanceNodeIfNeeded()
+        }
+        return (engine, primaryPlayer, primaryTimePitch, preEnhanceMixer)
     }
 
     /// Toggles real-time Voice Enhance DSP (`85 Hz HPF + 1.496x + tanh()`) immediately on the live mix bus.
@@ -532,6 +575,7 @@ public final class LiveAudioEngine: ObservableObject {
         if voiceEnhanceEnabled != enabled {
             voiceEnhanceEnabled = enabled
         }
+        guard isGraphConfigured else { return }
         voiceEnhanceUnit?.isVoiceEnhanceEnabled = enabled
         if enabled {
             installVoiceEnhanceNodeIfNeeded()
@@ -539,7 +583,7 @@ public final class LiveAudioEngine: ObservableObject {
     }
 
     private func installVoiceEnhanceNodeIfNeeded() {
-        guard voiceEnhanceNode == nil, !voiceEnhanceInstantiateStarted else { return }
+        guard isGraphConfigured, voiceEnhanceNode == nil, !voiceEnhanceInstantiateStarted else { return }
         voiceEnhanceInstantiateStarted = true
         VoiceEnhanceAUAudioUnit.ensureRegistered()
         AVAudioUnit.instantiate(
@@ -547,32 +591,37 @@ public final class LiveAudioEngine: ObservableObject {
             options: .loadInProcess
         ) { [weak self] unit, _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self,
+                      let engine = self._engine,
+                      let preEnhanceMixer = self._preEnhanceMixer else {
+                    self?.voiceEnhanceInstantiateStarted = false
+                    return
+                }
                 guard let unit, let au = unit.auAudioUnit as? VoiceEnhanceAUAudioUnit else {
                     self.voiceEnhanceInstantiateStarted = false
                     return
                 }
                 au.isVoiceEnhanceEnabled = self.voiceEnhanceEnabled
-                let wasRunning = self.engine.isRunning
+                let wasRunning = engine.isRunning
                 if wasRunning {
-                    self.engine.pause()
+                    engine.pause()
                 }
-                let mixFormat = self.resolvedMixFormat()
-                self.engine.attach(unit)
-                self.engine.disconnectNodeOutput(self.preEnhanceMixer)
-                self.engine.connect(self.preEnhanceMixer, to: unit, format: mixFormat)
-                self.engine.connect(unit, to: self.engine.mainMixerNode, format: mixFormat)
-                self.engine.connect(self.engine.mainMixerNode, to: self.engine.outputNode, format: mixFormat)
+                let mixFormat = self.resolvedMixFormat(for: engine)
+                engine.attach(unit)
+                engine.disconnectNodeOutput(preEnhanceMixer)
+                engine.connect(preEnhanceMixer, to: unit, format: mixFormat)
+                engine.connect(unit, to: engine.mainMixerNode, format: mixFormat)
+                engine.connect(engine.mainMixerNode, to: engine.outputNode, format: mixFormat)
                 self.voiceEnhanceNode = unit
                 self.voiceEnhanceUnit = au
                 if wasRunning {
-                    try? self.engine.start()
+                    try? engine.start()
                 }
             }
         }
     }
 
-    public func refreshOutputDevices() {
+    private nonisolated static func queryOutputDevices() -> [CoreAudioOutputDevice] {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -581,15 +630,14 @@ public final class LiveAudioEngine: ObservableObject {
         var dataSize: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &dataSize) == noErr,
               dataSize > 0 else {
-            outputDevices = []
-            return
+            return []
         }
         let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
         var ids = [AudioDeviceID](repeating: 0, count: count)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &dataSize, &ids) == noErr else {
-            return
+            return []
         }
-        outputDevices = ids.compactMap { deviceId in
+        return ids.compactMap { deviceId in
             var nameAddress = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyDeviceNameCFString,
                 mScope: kAudioObjectPropertyScopeGlobal,
@@ -605,7 +653,21 @@ public final class LiveAudioEngine: ObservableObject {
         }
     }
 
+    public func refreshOutputDevices() {
+        guard !outputDeviceRefreshInFlight else { return }
+        outputDeviceRefreshInFlight = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let devices = Self.queryOutputDevices()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.outputDevices = devices
+                self.outputDeviceRefreshInFlight = false
+            }
+        }
+    }
+
     public func startEngineIfNeeded() {
+        let engine = ensureGraphConfigured().engine
         guard !engine.isRunning else {
             if !isEngineRunning { isEngineRunning = true }
             return
@@ -621,14 +683,14 @@ public final class LiveAudioEngine: ObservableObject {
     public func stopEngine() {
         stopClockPublisher()
         stopAllPlayers()
-        if engine.isRunning {
+        if let engine = _engine, engine.isRunning {
             engine.stop()
         }
         if isEngineRunning { isEngineRunning = false }
     }
 
     private func stopAllPlayers() {
-        primaryPlayer.stop()
+        _primaryPlayer?.stop()
         primarySchedule = nil
         for (trackId, pair) in auxiliaryNodes {
             pair.player.stop()
@@ -659,10 +721,8 @@ public final class LiveAudioEngine: ObservableObject {
         guard url != primaryAudioURL else { return }
         primaryAudioURL = url
         primaryAudioFile = nil
-        primaryPlayer.stop()
+        _primaryPlayer?.stop()
         primarySchedule = nil
-        guard let url else { return }
-        primaryAudioFile = audioFile(for: url)
     }
 
     // MARK: - Single Master Clock (`os_clock_*`) Coordination
@@ -693,10 +753,10 @@ public final class LiveAudioEngine: ObservableObject {
     public func updateMasterRateAndLoop(rate: Double, durationSec: Double, loopEnabled: Bool) {
         masterState.update(rate: rate, durationSec: durationSec, loopEnabled: loopEnabled)
         if rate > 4.0 {
-            primaryPlayer.stop()
+            _primaryPlayer?.stop()
             primarySchedule = nil
         } else {
-            primaryTimePitch.rate = Float(max(0.25, min(4.0, rate)))
+            _primaryTimePitch?.rate = Float(max(0.25, min(4.0, rate)))
         }
     }
 
@@ -727,15 +787,20 @@ public final class LiveAudioEngine: ObservableObject {
         let targetURL = assetURL ?? primaryAudioURL
         let file = targetURL.flatMap { audioFile(for: $0) } ?? primaryAudioFile
         guard let file, let resolvedURL = targetURL ?? primaryAudioURL else {
-            primaryPlayer.stop()
+            _primaryPlayer?.stop()
             primarySchedule = nil
             return
         }
+        primaryAudioFile = file
         guard rate <= 4.0 else {
-            primaryPlayer.stop()
+            _primaryPlayer?.stop()
             primarySchedule = nil
             return
         }
+        let nodes = ensureGraphConfigured()
+        let engine = nodes.engine
+        let primaryPlayer = nodes.primaryPlayer
+        let primaryTimePitch = nodes.primaryTimePitch
         primaryConnectedFormat = ensurePlayerGraphFormat(
             player: primaryPlayer,
             timePitch: primaryTimePitch,
@@ -771,12 +836,15 @@ public final class LiveAudioEngine: ObservableObject {
         if let existing = auxiliaryNodes[trackId] {
             return existing
         }
+        let nodes = ensureGraphConfigured()
+        let engine = nodes.engine
+        let preEnhanceMixer = nodes.preEnhanceMixer
         let player = AVAudioPlayerNode()
         let pitch = AVAudioUnitTimePitch()
         pitch.pitch = 0.0
         pitch.overlap = 8.0
         pitch.bypass = false
-        let mixFormat = resolvedMixFormat()
+        let mixFormat = resolvedMixFormat(for: engine)
         engine.attach(player)
         engine.attach(pitch)
         engine.connect(player, to: pitch, format: mixFormat)
@@ -795,6 +863,7 @@ public final class LiveAudioEngine: ObservableObject {
         volume: Float
     ) {
         let pair = ensureAuxiliaryPair(for: trackId)
+        let engine = ensureGraphConfigured().engine
         pair.player.volume = volume
         guard rate <= 4.0 else {
             pair.player.stop()
@@ -863,7 +932,6 @@ public final class LiveAudioEngine: ObservableObject {
 
     public func registerTrackAsset(trackId: String, fileURL: URL) {
         loadedAssetURLs[trackId] = fileURL
-        _ = ensureAuxiliaryPair(for: trackId)
     }
 
     /// Applies the exact gains, mute gates, clip switches, fade envelopes, and playback rates returned
@@ -888,9 +956,13 @@ public final class LiveAudioEngine: ObservableObject {
         if abs(primaryGainApplied - nextPrimaryGain) > 1e-5 {
             primaryGainApplied = nextPrimaryGain
         }
-        primaryPlayer.volume = nextPrimaryGain
         let primaryRate = max(0.25, min(4.0, effectivePrimaryRate))
-        primaryTimePitch.rate = Float(primaryRate)
+        if let primaryPlayer = _primaryPlayer {
+            primaryPlayer.volume = nextPrimaryGain
+        }
+        if let primaryTimePitch = _primaryTimePitch {
+            primaryTimePitch.rate = Float(primaryRate)
+        }
         if activePrimaryAssetId != plan.primaryAssetId {
             activePrimaryAssetId = plan.primaryAssetId
         }
@@ -908,7 +980,7 @@ public final class LiveAudioEngine: ObservableObject {
                 schedulePrimaryAudio(atSourceSec: srcSec, rate: primaryRate, assetURL: primaryURL)
             }
         } else if primarySchedule?.active == true {
-            primaryPlayer.stop()
+            _primaryPlayer?.stop()
             primarySchedule = nil
         }
 

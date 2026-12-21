@@ -1396,7 +1396,9 @@ impl InteractivePreviewStage {
                 let hit_id = {
                     let m = model_ref.borrow();
                     let d = doc_ref.borrow();
-                    m.hit_test(&d, x as f32, y as f32).map(|h| h.id)
+                    m.annotation_resize_handle_hit(&d, x as f32, y as f32)
+                        .map(|(id, _)| id)
+                        .or_else(|| m.hit_test(&d, x as f32, y as f32).map(|h| h.id))
                 };
                 model_ref.borrow_mut().selected_overlay_id = hit_id.clone();
                 select_cb(hit_id);

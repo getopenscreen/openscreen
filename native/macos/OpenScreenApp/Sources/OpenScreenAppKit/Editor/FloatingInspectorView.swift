@@ -351,6 +351,7 @@ public struct FloatingInspectorView: View {
             Spacer()
 
             if controller.selectedFacet == .transcript && !showCaptionsSubpane {
+                let fr = i18n.currentLocale.hasPrefix("fr")
                 Button {
                     showCaptionsSubpane = true
                 } label: {
@@ -368,6 +369,20 @@ public struct FloatingInspectorView: View {
                 .buttonStyle(.osPlain)
                 .fixedSize()
                 .help(osNative: i18n.string("facet.captions"))
+
+                Button {
+                    if let onOpenVoiceSettings {
+                        onOpenVoiceSettings()
+                    } else {
+                        onOpenAiSettings()
+                    }
+                } label: {
+                    LucideIconView("settings", size: 14, strokeWidth: 2.0, fallback: "gearshape")
+                        .foregroundStyle(p.muted)
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.osPlain)
+                .help(osNative: fr ? "Paramètres IA · Voix & Synchro labiale" : "AI Settings · Voice & Lip-Sync")
             }
 
             if isCaptions {
@@ -2150,16 +2165,7 @@ public struct FloatingInspectorView: View {
 
         case let .annotation(id):
             if let idx = controller.document.annotations.firstIndex(where: { $0.id == id }) {
-                let ann = controller.document.annotations[idx]
-                VStack(alignment: .leading, spacing: 12) {
-                    liveSpanReadoutRow(
-                        for: .annotation(id: id),
-                        fallbackStartSec: ann.startMs / 1000.0,
-                        fallbackEndSec: ann.endMs / 1000.0,
-                        palette: p
-                    )
-                    annotationInspectorBody(index: idx, palette: p)
-                }
+                annotationInspectorBody(index: idx, palette: p)
             }
 
         case let .speed(index):

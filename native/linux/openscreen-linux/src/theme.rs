@@ -569,6 +569,10 @@ headerbar .openscreen-mode-pill button.toggle:checked,
     padding: 5px 8px;
     min-height: 30px;
 }}
+.openscreen-seg-btn-tight {{
+    padding: 5px 4px;
+    min-width: 0;
+}}
 .openscreen-seg-btn:hover {{
     background-color: {surface_2};
     color: {fg_emph};
@@ -1101,8 +1105,9 @@ window.osd.openscreen-camera-bubble,
 .openscreen-swatch {{
     border-radius: {r_control_lg}px;
     border: 1px solid {border_soft};
-    min-width: 34px;
-    min-height: 24px;
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
 }}
 .openscreen-swatch-active {{
     border: 2px solid {brand};
@@ -1528,7 +1533,7 @@ pub fn clamp_dialog_content_size(
         desired_w
     };
     let max_h = if parent_h > 0 {
-        (parent_h - 56).max(340)
+        (parent_h - 64).max(340)
     } else {
         desired_h
     };

@@ -1728,14 +1728,28 @@ unsafe fn atempo_pass(
         // que l'imposer aussi côté sink pour qu'aucun build ffmpeg ne puisse y glisser un
         // aresample. Le drain vérifie le format reçu de toute façon.
         for (key, value) in options {
-            let ckey = CString::new(*key).ok()?;
-            let cvalue = CString::new(*value).ok()?;
-            let ret = av_opt_set(
-                ctx as *mut std::ffi::c_void,
-                ckey.as_ptr(),
-                cvalue.as_ptr(),
-                AV_OPT_SEARCH_CHILDREN as i32,
-            );
+            let mut ret = -1;
+            // FFmpeg 7.1+/8.x renamed `abuffersink`'s `sample_fmts` option to `sample_formats`
+            // (and older FFmpeg builds reject `sample_formats` as unknown). Try the requested key
+            // first and fall back to legacy `sample_fmts` only when `sample_formats` fails.
+            let candidates: &[&str] = if *key == "sample_formats" {
+                &["sample_formats", "sample_fmts"]
+            } else {
+                std::slice::from_ref(key)
+            };
+            for candidate in candidates {
+                let ckey = CString::new(*candidate).ok()?;
+                let cvalue = CString::new(*value).ok()?;
+                ret = av_opt_set(
+                    ctx as *mut std::ffi::c_void,
+                    ckey.as_ptr(),
+                    cvalue.as_ptr(),
+                    AV_OPT_SEARCH_CHILDREN as i32,
+                );
+                if ret >= 0 {
+                    break;
+                }
+            }
             if ret < 0 {
                 eprintln!(
                     "[openscreen-compositor] atempo: av_opt_set({name}.{key}={value}) failed (ret={ret}), negotiation left open"
@@ -1769,7 +1783,7 @@ unsafe fn atempo_pass(
         )),
         &[],
     )?;
-    let sink_ctx = create_filter(graph, abuffersink, "out", None, &[("sample_fmts", "flt")])?;
+    let sink_ctx = create_filter(graph, abuffersink, "out", None, &[("sample_formats", "flt")])?;
 
     let mut previous = src_ctx;
     for (index, factor) in factors.iter().enumerate() {

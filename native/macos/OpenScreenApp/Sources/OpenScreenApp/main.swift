@@ -223,12 +223,54 @@ private struct LaunchArguments {
 @MainActor
 final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
     private let launchArgs = LaunchArguments.parse(CommandLine.arguments)
+    private var didFinishLaunching = false
+    private var pendingOpenURLs: [URL] = []
 
     nonisolated override init() {
         super.init()
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if didFinishLaunching {
+            openProjectURLs(urls)
+        } else {
+            pendingOpenURLs.append(contentsOf: urls)
+        }
+    }
+
+    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
+        let url = URL(fileURLWithPath: filename)
+        guard url.pathExtension.lowercased() == "openscreen" else { return false }
+        if didFinishLaunching {
+            openProjectURLs([url])
+        } else {
+            pendingOpenURLs.append(url)
+        }
+        return true
+    }
+
+    private func openProjectURLs(_ urls: [URL]) {
+        guard let projectURL = urls.first(where: { $0.pathExtension.lowercased() == "openscreen" }) else {
+            return
+        }
+        let hud = FloatingHUDController.shared
+        let capture = NativeScreenCaptureManager.shared
+        let webcam = WebcamCaptureManager.shared
+        let camPreview = FloatingCameraPreviewController.shared
+        let editor = EditorMainWindowController.shared
+        guard editor.controller.loadProjectFile(url: projectURL) else { return }
+        hud.hide()
+        camPreview.hide()
+        if !capture.isRecording {
+            webcam.stopPreview()
+        }
+        editor.show()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        didFinishLaunching = true
         NSApp.setActivationPolicy(.regular)
 
         let services = AppServicesStore.shared
@@ -269,9 +311,17 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             }
 
             if capture.selectedSource == nil {
-                SourceSelectorWindowController.shared.show(capture: capture) { chosen in
-                    if chosen != nil {
-                        beginCapture()
+                if PermissionsManager.usesSystemPickerByDefault() {
+                    capture.presentSystemContentPicker { chosen in
+                        if chosen != nil {
+                            beginCapture()
+                        }
+                    }
+                } else {
+                    SourceSelectorWindowController.shared.show(capture: capture) { chosen in
+                        if chosen != nil {
+                            beginCapture()
+                        }
                     }
                 }
             } else {
@@ -329,7 +379,11 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         hud.onOpenSourceSelector = {
-            SourceSelectorWindowController.shared.show(capture: capture) { _ in }
+            if PermissionsManager.usesSystemPickerByDefault() {
+                capture.presentSystemContentPicker()
+            } else {
+                SourceSelectorWindowController.shared.show(capture: capture) { _ in }
+            }
         }
 
         hud.onToggleNotes = {
@@ -448,8 +502,14 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Apply opt-in CLI arguments cleanly; default no-arg launch opens the floating HUD.
+        let queuedProjectURL = pendingOpenURLs.first(where: { $0.pathExtension.lowercased() == "openscreen" })
+        pendingOpenURLs.removeAll()
+        var openedProjectFromSystem = false
+
         if let path = launchArgs.projectPath {
             _ = editor.controller.loadProjectFile(url: URL(fileURLWithPath: path))
+        } else if let queuedProjectURL {
+            openedProjectFromSystem = editor.controller.loadProjectFile(url: queuedProjectURL)
         } else if launchArgs.useDemo {
             let demo = AppDocumentController.makeSampleDemoDocument()
             editor.controller.document = demo
@@ -522,7 +582,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             editor.controller.inspectorOpen = true
         }
 
-        if launchArgs.forceEditor && !launchArgs.forceHud {
+        if (launchArgs.forceEditor || openedProjectFromSystem) && !launchArgs.forceHud {
             editor.show(
                 initialModal: launchArgs.modalOverride,
                 initialMenu: launchArgs.menuOverride,

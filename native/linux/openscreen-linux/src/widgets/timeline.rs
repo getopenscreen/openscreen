@@ -1,6 +1,6 @@
 //! Multi-track `V4Timeline` matching v2.5.0 (`02_editor_dark.png`):
 //! - Top toolbar: Left editing tools (Auto-enhance menu, Add Trim [scissors], Add Annotation,
-//!   Add Audio menu [Import + Voiceover], Add Speed, Add Zoom, Auto-focus, Change Layout,
+//!   Add Audio [Import], Add Speed, Add Zoom, Auto-focus, Change Layout,
 //!   Split Clip, Clear Timeline [eraser], Mute) | Center circular Play/Pause + timecode |
 //!   Right interactive Zoom controls (`-` / slider / `+` / scale / Fit)
 //! - Scrollable multi-lane `GtkDrawingArea` with rounded track pills, labels, ruler ticks, and
@@ -236,9 +236,7 @@ pub struct V4TimelineWidget {
     pub auto_enhance_btn: gtk4::MenuButton,
     pub auto_zoom_item: gtk4::Button,
     pub smart_cuts_item: gtk4::Button,
-    pub add_audio_btn: gtk4::MenuButton,
-    pub import_audio_item: gtk4::Button,
-    pub record_voiceover_item: gtk4::Button,
+    pub add_audio_btn: gtk4::Button,
     pub split_btn: gtk4::Button,
     pub trim_btn: gtk4::Button,
     pub zoom_btn: gtk4::Button,
@@ -420,70 +418,19 @@ impl V4TimelineWidget {
             annotate_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
-        // 3. Add Audio MenuButton/Popover (`tl.add_audio_menu`: Import Audio + Record Voiceover)
-        let add_audio_btn = gtk4::MenuButton::new();
-        add_audio_btn.add_css_class("flat");
-        add_audio_btn.add_css_class("openscreen-timeline-btn");
-        set_interactive_cursor(&add_audio_btn);
-        add_audio_btn.set_child(Some(&lucide_image(
+        // 3. Add Audio button (directly triggers audio file import)
+        let add_audio_btn = make_tool_btn(
             VectorIcon::AudioLines,
-            16,
-            "#8b95a3",
             "audio-x-generic-symbolic",
-        )));
-        add_audio_btn.set_tooltip_text(Some("Add audio (Import file or Record voiceover)"));
-        let add_audio_popover = gtk4::Popover::new();
-        let add_audio_list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-        add_audio_list.set_margin_top(8);
-        add_audio_list.set_margin_bottom(8);
-        add_audio_list.set_margin_start(8);
-        add_audio_list.set_margin_end(8);
-        add_audio_list.set_width_request(242);
-        let audio_hdr = gtk4::Label::new(Some("Add audio"));
-        audio_hdr.add_css_class("caption");
-        audio_hdr.add_css_class("openscreen-muted");
-        audio_hdr.set_xalign(0.0);
-        audio_hdr.set_margin_start(4);
-        add_audio_list.append(&audio_hdr);
-
-        let import_audio_item = make_menu_item(
-            VectorIcon::Music,
-            "audio-x-generic-symbolic",
-            "Import Audio File",
-            "Bring in music or a sound effect (M)",
+            "Import audio file",
         );
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let dispatch = Rc::clone(&callbacks.on_tool);
-            let pop = add_audio_popover.downgrade();
-            import_audio_item.connect_clicked(move |_| {
-                if let Some(p) = pop.upgrade() {
-                    p.popdown();
-                }
+            add_audio_btn.connect_clicked(move |_| {
                 dispatch(Tool::Audio, *sec_ref.borrow());
             });
         }
-        let record_voiceover_item = make_menu_item(
-            VectorIcon::Mic,
-            "audio-input-microphone-symbolic",
-            "Record Voiceover",
-            "Record microphone narration onto timeline",
-        );
-        {
-            let sec_ref = Rc::clone(&timeline_sec);
-            let dispatch = Rc::clone(&callbacks.on_tool);
-            let pop = add_audio_popover.downgrade();
-            record_voiceover_item.connect_clicked(move |_| {
-                if let Some(p) = pop.upgrade() {
-                    p.popdown();
-                }
-                dispatch(Tool::RecordVoiceover, *sec_ref.borrow());
-            });
-        }
-        add_audio_list.append(&import_audio_item);
-        add_audio_list.append(&record_voiceover_item);
-        add_audio_popover.set_child(Some(&add_audio_list));
-        add_audio_btn.set_popover(Some(&add_audio_popover));
 
         let speed_btn = make_tool_btn(
             VectorIcon::Clock,
@@ -1703,8 +1650,6 @@ impl V4TimelineWidget {
             auto_zoom_item,
             smart_cuts_item,
             add_audio_btn,
-            import_audio_item,
-            record_voiceover_item,
             split_btn,
             trim_btn,
             zoom_btn,

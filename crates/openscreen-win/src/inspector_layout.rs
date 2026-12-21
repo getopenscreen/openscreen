@@ -3565,10 +3565,16 @@ pub(crate) fn build_inspector_controls(
             } else {
                 format!("{db_val:+.1} dB")
             };
-            y = body_rect.y + 28.0;
+            let compact = body_rect.height < 260.0;
+            y = body_rect.y + if compact { 8.0 } else { 28.0 };
             controls.push(PanelControl {
                 id: "aud.gain".into(),
-                rect: RectF { x: ix, y, width: iw, height: 42.0 },
+                rect: RectF {
+                    x: ix,
+                    y,
+                    width: iw,
+                    height: if compact { 38.0 } else { 42.0 },
+                },
                 kind: PanelControlKind::Slider,
                 label: state.tr("settings.audio.outputLevel", "Output level").to_string(),
                 value_label: gain_label,
@@ -3578,10 +3584,15 @@ pub(crate) fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::SetOutputGain(state.output_gain_pct),
             });
-            y += 76.0;
+            y += if compact { 48.0 } else { 76.0 };
             controls.push(PanelControl {
                 id: "aud.mute".into(),
-                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                rect: RectF {
+                    x: ix,
+                    y,
+                    width: iw,
+                    height: if compact { 28.0 } else { 34.0 },
+                },
                 kind: PanelControlKind::ToggleRow,
                 label: state.tr("settings.audio.muteRecording", "Mute recording").to_string(),
                 value_label: if state.mute_recording {
@@ -3596,10 +3607,15 @@ pub(crate) fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::ToggleMuteRecording,
             });
-            y += 54.0;
+            y += if compact { 34.0 } else { 54.0 };
             controls.push(PanelControl {
                 id: "aud.reset".into(),
-                rect: RectF { x: ix, y, width: 98.0, height: 34.0 },
+                rect: RectF {
+                    x: ix,
+                    y,
+                    width: 98.0,
+                    height: if compact { 28.0 } else { 34.0 },
+                },
                 kind: PanelControlKind::PillButton,
                 label: state.tr("settings.audio.resetAudio", "Reset audio").to_string(),
                 value_label: String::new(),
@@ -3609,7 +3625,7 @@ pub(crate) fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::ResetAudio,
             });
-            y += 48.0;
+            y += if compact { 34.0 } else { 48.0 };
 
             // Studio voice enhancement.
             controls.push(PanelControl {
@@ -3624,10 +3640,15 @@ pub(crate) fn build_inspector_controls(
                 visual: ControlVisual::DividerLine,
                 action: InspectorControlAction::None,
             });
-            y += 12.0;
+            y += if compact { 8.0 } else { 12.0 };
             controls.push(PanelControl {
                 id: "aud.enhance".into(),
-                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                rect: RectF {
+                    x: ix,
+                    y,
+                    width: iw,
+                    height: if compact { 28.0 } else { 32.0 },
+                },
                 kind: PanelControlKind::ToggleRow,
                 label: state
                     .tr_bi("settings.audio.voiceEnhance", "Studio AI Voice Enhance", "Amélioration voix IA")
@@ -3639,7 +3660,7 @@ pub(crate) fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::ToggleVoiceEnhance,
             });
-            y += 38.0;
+            y += if compact { 32.0 } else { 38.0 };
             // Legacy standalone recordings keep their original programme clock and mix controls.
             for take in state.doc.audio_tracks.iter().filter(|t| {
                 openscreen_core::audio_live::is_legacy_voiceover(t)

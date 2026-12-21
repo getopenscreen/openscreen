@@ -35,7 +35,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR, GCS_CURSORPOS,
@@ -67,7 +68,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
     IDC_SIZEWE, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_NOACTIVATE, MF_SEPARATOR,
     MF_STRING, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXICON,
-    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSCREEN,
+    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSCREEN, SM_CYSIZEFRAME,
     SM_CYSMICON, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
     SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
@@ -672,7 +673,7 @@ fn window_dpi(hwnd: HWND) -> f32 {
 fn logical_coords(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
     let px = (lparam.0 & 0xffff) as i16 as f32;
     let py = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
-    let scale = window_dpi(hwnd) / 96.0;
+    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
     (px / scale, py / scale)
 }
 
@@ -4150,9 +4151,8 @@ fn ensure_cached_layout(
                 lay.playhead_x = next_ph;
             }
             if need_ov {
-                lay.overlays = openscreen_core::surface::project_overlays_at_time(
-                    &ctx.state.doc,
-                    ctx.state.timeline_sec,
+                lay.overlays = crate::ui_model::project_editor_overlays(
+                    &ctx.state,
                     lay.viewport,
                 );
                 ctx.cached_layout_overlays_sec = Some(ctx.state.timeline_sec);
@@ -4470,13 +4470,18 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_NCCALCSIZE if wparam.0 != 0 && lparam.0 != 0 => {
                 if unsafe { IsZoomed(hwnd) }.as_bool() {
                     let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
-                    let pad = unsafe {
-                        GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)
+                    let dpi = window_dpi(hwnd).round().max(96.0) as u32;
+                    let (pad_x, pad_y) = unsafe {
+                        let padded = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                        (
+                            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padded,
+                            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padded,
+                        )
                     };
-                    params.rgrc[0].left += pad;
-                    params.rgrc[0].top += pad;
-                    params.rgrc[0].right -= pad;
-                    params.rgrc[0].bottom -= pad;
+                    params.rgrc[0].left += pad_x;
+                    params.rgrc[0].top += pad_y;
+                    params.rgrc[0].right -= pad_x;
+                    params.rgrc[0].bottom -= pad_y;
                 }
                 return LRESULT(0);
             }
@@ -4511,7 +4516,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 unsafe {
                     let _ = ScreenToClient(hwnd, &mut pt);
                 }
-                let scale = window_dpi(hwnd) / 96.0;
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                 let (lx, ly) = (pt.x as f32 / scale, pt.y as f32 / scale);
                 let _ = ensure_cached_layout(ctx, hwnd);
                 let layout = &ctx.cached_layout.as_ref().expect("layout").3;
@@ -4526,6 +4531,10 @@ unsafe extern "system" fn editor_wnd_proc(
                     || layout.undo_btn.contains(lx, ly)
                     || layout.redo_btn.contains(lx, ly)
                     || layout.presets_btn.contains(lx, ly)
+                    || layout.topbar_update_btn.contains(lx, ly)
+                    || layout.settings_btn.contains(lx, ly)
+                    || layout.locale_btn.contains(lx, ly)
+                    || layout.theme_btn.contains(lx, ly)
                     || layout.export_btn.contains(lx, ly)
                     || layout.win_min_btn.contains(lx, ly)
                     || layout.win_max_btn.contains(lx, ly)
@@ -4542,7 +4551,7 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_GETOBJECT => {
                 let layout = current_layout(ctx, hwnd);
-                let scale = window_dpi(hwnd) / 96.0;
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                 if let Some(res) = ctx.uia.handle_wm_getobject(
                     wparam,
                     lparam,
@@ -4633,7 +4642,7 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_MOVE => {
                 persist_editor_window_bounds(hwnd, &ctx.state.settings_dir);
                 let layout = current_layout(ctx, hwnd);
-                let scale = window_dpi(hwnd) / 96.0;
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                 ctx.uia
                     .sync_tree(&ctx.state, &layout, client_screen_origin(hwnd), scale);
                 return LRESULT(0);
@@ -4745,7 +4754,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     unsafe {
                         let _ = ScreenToClient(hwnd, &mut pt);
                     }
-                    let scale = window_dpi(hwnd) / 96.0;
+                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                     let (x, y) = (pt.x as f32 / scale, pt.y as f32 / scale);
                     let _ = ensure_cached_layout(ctx, hwnd);
                     let layout = &ctx.cached_layout.as_ref().expect("layout").3;
@@ -7219,7 +7228,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 unsafe {
                     let _ = ScreenToClient(hwnd, &mut pt);
                 }
-                let scale = window_dpi(hwnd) / 96.0;
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                 let (x, y) = (pt.x as f32 / scale, pt.y as f32 / scale);
                 let layout = ensure_cached_layout(ctx, hwnd).clone();
                 if ctx.state.open_dropdown.is_some() {
@@ -8156,11 +8165,12 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
             && layout.zoom_focus_box_rect.is_some()
             && hit_test_editor_ui(&ctx.state, &layout, x, y).is_none()
         {
+            let ann_anchor = crate::ui_model::annotation_anchor_viewport(&ctx.state, layout.viewport);
             let vp_rect = crate::ui_model::RectF {
-                x: layout.viewport.x,
-                y: layout.viewport.y,
-                width: layout.viewport.width,
-                height: layout.viewport.height,
+                x: ann_anchor.x,
+                y: ann_anchor.y,
+                width: ann_anchor.width,
+                height: ann_anchor.height,
             };
             let in_focus = layout.zoom_focus_box_rect.is_some_and(|r| r.contains(x, y))
                 || vp_rect.contains(x, y);
@@ -8200,11 +8210,12 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
             && !layout.topbar.contains(x, y)
             && !layout.timeline_dock.contains(x, y)
         {
+            let ann_anchor = crate::ui_model::annotation_anchor_viewport(&ctx.state, layout.viewport);
             let vp_rect = crate::ui_model::RectF {
-                x: layout.viewport.x,
-                y: layout.viewport.y,
-                width: layout.viewport.width,
-                height: layout.viewport.height,
+                x: ann_anchor.x,
+                y: ann_anchor.y,
+                width: ann_anchor.width,
+                height: ann_anchor.height,
             };
             if let Some((ann_id, handle)) = crate::ui_model::hit_test_preview_annotation_in_doc(
                 &ctx.state.doc,
@@ -11042,10 +11053,15 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.uia_deferred = true;
         }
         UiControlHit::RecAddToCurrentProject => {
-            start_wgc_recording(hwnd, ctx, RecTargetMode::AddToCurrentProject, true);
+            ctx.state.rec_add_to_current_project = !ctx.state.rec_add_to_current_project;
+            ctx.uia_deferred = true;
         }
         UiControlHit::RecNewRecording => {
-            guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Record);
+            if ctx.state.rec_add_to_current_project {
+                start_wgc_recording(hwnd, ctx, RecTargetMode::AddToCurrentProject, true);
+            } else {
+                guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Record);
+            }
         }
         UiControlHit::RecCancel => {
             cancel_countdown(ctx);
@@ -11197,12 +11213,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.scene_dirty = true;
                 }
                 TimelineToolKind::AddAudio => {
-                    ctx.state.add_audio_popover_open = !ctx.state.add_audio_popover_open;
+                    ctx.state.add_audio_popover_open = false;
                     ctx.state.auto_enhance_popover_open = false;
                     ctx.state.layout_change_popover_open = false;
                     ctx.state.clip_picker_open = false;
                     ctx.state.app_menu_open = false;
                     ctx.state.presets_menu_open = false;
+                    import_audio_track_dialog(ctx);
                     ctx.uia_deferred = true;
                 }
                 TimelineToolKind::AutoFocusAll => {
@@ -12526,8 +12543,10 @@ fn spawn_stt_transcription(
                     s.phase = SttPhase::Idle;
                     s.pending_stt_status = Some("Transcription cancelled".into());
                 } else if is_auto {
-                    // Auto-transcription fails quietly without error toast spam (`STT-6`).
-                    s.phase = SttPhase::Idle;
+                    // Auto-transcription fails quietly without popup toast spam (`STT-6`),
+                    // while surfacing the error line cleanly inside the Transcript panel (`T2`).
+                    s.phase = SttPhase::Error;
+                    s.pending_error = Some(msg.clone());
                     s.pending_stt_status = Some(msg);
                 } else {
                     s.phase = SttPhase::Error;
@@ -13900,7 +13919,7 @@ unsafe extern "system" fn hud_wnd_proc(
                 unsafe {
                     let _ = ScreenToClient(hwnd, &mut pt);
                 }
-                let scale = window_dpi(hwnd) / 96.0;
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                 let lx = pt.x as f32 / scale;
                 let ly = pt.y as f32 / scale;
                 if ctx.hud.hit_test_interactive_local(lx, ly) {
@@ -13929,7 +13948,7 @@ unsafe extern "system" fn hud_wnd_proc(
                         unsafe {
                             let _ = ScreenToClient(hwnd, &mut pt);
                         }
-                        let scale = window_dpi(hwnd) / 96.0;
+                        let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                         resolve_hud_cursor(&ctx.hud, pt.x as f32 / scale, pt.y as f32 / scale)
                     } else {
                         NativeCursorKind::Arrow
@@ -13991,7 +14010,7 @@ unsafe extern "system" fn hud_wnd_proc(
                     unsafe {
                         let _ = ScreenToClient(hwnd, &mut pt);
                     }
-                    let scale = window_dpi(hwnd) / 96.0;
+                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                     resolve_hud_cursor(&ctx.hud, pt.x as f32 / scale, pt.y as f32 / scale)
                 } else {
                     NativeCursorKind::Arrow
@@ -14318,7 +14337,7 @@ fn sync_audio_settings_to_mixer(
     state: &EditorPilotState,
     audio: &Arc<Mutex<SharedAudioMixerState>>,
 ) {
-    if let Ok(mut g) = audio.lock() {
+    let should_warm = if let Ok(mut g) = audio.lock() {
         g.doc = state.doc.clone();
         g.clock.mute_recording = state.mute_recording;
         g.output_gain_linear = state.output_gain_linear();
@@ -14327,6 +14346,12 @@ fn sync_audio_settings_to_mixer(
             state.cursor_visible && state.cursor_click_sound,
             state.cursor_click_volume_db,
         );
+        state.voice_enhance_enabled && !g.voice_enhance_warmed
+    } else {
+        false
+    };
+    if should_warm {
+        crate::audio_wasapi::warm_up_voice_enhance_async(audio);
     }
 }
 

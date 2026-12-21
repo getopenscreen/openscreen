@@ -2719,7 +2719,7 @@ impl FloatingInspectorWidget {
         plate_lbl.add_css_class("heading");
         plate_lbl.set_xalign(0.0);
         text_page.append(&plate_lbl);
-        let plate_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let plate_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
         let mut first_pl: Option<gtk4::ToggleButton> = None;
         for (key, fb, val) in [
             ("settings.textPlate.none", "None", "transparent"),
@@ -2732,6 +2732,7 @@ impl FloatingInspectorWidget {
         ] {
             let b = gtk4::ToggleButton::with_label(&cat.t_or(key, fb));
             b.add_css_class("openscreen-seg-btn");
+            b.add_css_class("openscreen-seg-btn-tight");
             b.set_hexpand(true);
             if let Some(f) = &first_pl {
                 b.set_group(Some(f));
@@ -2859,7 +2860,7 @@ impl FloatingInspectorWidget {
 
         let dir_grid = gtk4::Grid::new();
         dir_grid.set_row_spacing(4);
-        dir_grid.set_column_spacing(4);
+        dir_grid.set_column_spacing(3);
         dir_grid.set_column_homogeneous(true);
         let mut first_dir: Option<gtk4::ToggleButton> = None;
         for (i, (sym, dir)) in [
@@ -2877,6 +2878,7 @@ impl FloatingInspectorWidget {
         {
             let b = gtk4::ToggleButton::with_label(sym);
             b.add_css_class("openscreen-seg-btn");
+            b.add_css_class("openscreen-seg-btn-tight");
             if let Some(f) = &first_dir {
                 b.set_group(Some(f));
             } else {
@@ -4378,8 +4380,8 @@ fn default_webcam_roundness_for_shape(shape: &str) -> f64 {
 
 fn wrap_scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
     let w = child.as_ref();
-    w.set_margin_start(12);
-    w.set_margin_end(10);
+    w.set_margin_start(10);
+    w.set_margin_end(8);
     let sc = gtk4::ScrolledWindow::new();
     sc.set_vexpand(true);
     sc.set_hexpand(true);
@@ -4633,7 +4635,7 @@ fn build_color_swatch_row(
     active: &str,
     on_pick: Rc<dyn Fn(String)>,
 ) -> gtk4::Box {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
     let buttons: Rc<RefCell<Vec<(&'static str, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
     for &hex in colors {
         let btn = gtk4::Button::new();
@@ -4642,10 +4644,10 @@ fn build_color_swatch_row(
         if hex.eq_ignore_ascii_case(active) {
             btn.add_css_class("openscreen-swatch-active");
         }
-        btn.set_size_request(26, 22);
+        btn.set_size_request(22, 22);
         btn.set_hexpand(true);
         let area = gtk4::DrawingArea::new();
-        area.set_content_width(22);
+        area.set_content_width(18);
         area.set_content_height(18);
         let rgb = parse_hex_rgb(hex).unwrap_or((1.0, 1.0, 1.0));
         area.set_draw_func(move |_, cr, w, h| {
@@ -6117,6 +6119,8 @@ fn build_layout_page(
     shrink_hint.add_css_class("dim-label");
     shrink_hint.set_xalign(0.0);
     shrink_hint.set_wrap(true);
+    shrink_hint.set_margin_bottom(3);
+    shrink_wrap.set_margin_bottom(2);
     shrink_wrap.append(&shrink_row);
     shrink_wrap.append(&shrink_hint);
     webcam_all_box.append(&shrink_wrap);

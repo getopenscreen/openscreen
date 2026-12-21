@@ -37,7 +37,7 @@ pub const WHISPER_MODEL: SttModelSpec = SttModelSpec {
     cache_dir: "whisper-ggml",
     file: "ggml-small-q8_0.bin",
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q8_0.bin",
-    expected_sha256: "49c8fb02b65e6049d5fa6c04f81f53867b5ec9540406812c643f177317f779f",
+    expected_sha256: "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
     approximate_bytes: 264_000_000,
 };
 
@@ -1259,6 +1259,32 @@ mod tests {
         let manifest: serde_json::Value = serde_json::from_str(&model_manifest_json().unwrap()).unwrap();
         assert_eq!(manifest["models"].as_array().unwrap().len(), 2);
         assert_eq!(manifest["ctcAligners"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn all_model_sha256_digests_are_valid_64_char_hex() {
+        for spec in STT_MODELS.iter().chain(CTC_ALIGNERS.iter()) {
+            assert_eq!(
+                spec.expected_sha256.len(),
+                64,
+                "model {} expected_sha256 must be 64 hex chars, got {} ({})",
+                spec.id,
+                spec.expected_sha256.len(),
+                spec.expected_sha256
+            );
+            assert!(
+                spec.expected_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "model {} expected_sha256 must be lowercase ASCII hex: {}",
+                spec.id,
+                spec.expected_sha256
+            );
+        }
+        assert_eq!(
+            WHISPER_MODEL.expected_sha256,
+            "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f"
+        );
     }
 
     #[test]

@@ -252,6 +252,22 @@ public struct CapturedSessionResult: Equatable, Sendable {
 /// OpenScreen never uses `NSWindow.sharingType = .none`; instead own HUD/Notes/Camera/Countdown
 /// windows are excluded via `SCContentFilter(display:excludingWindows:)`.
 public enum CaptureExclusionResolver {
+    // The system picker supplies the final filter, bypassing our legacy SCContentFilter.
+    // Exclude the app as well as existing panels so overlays opened after selection
+    // (e.g. the webcam) stay out of display recordings. Keep the picker's TCC grant.
+    @available(macOS 14.0, *)
+    static func pickerConfiguration(
+        ownWindowIDs: [UInt32],
+        bundleID: String?
+    ) -> SCContentSharingPickerConfiguration {
+        var configuration = SCContentSharingPickerConfiguration()
+        configuration.excludedWindowIDs = ownWindowIDs.map { Int($0) }
+        if let bundleID, !bundleID.isEmpty {
+            configuration.excludedBundleIDs = [bundleID]
+        }
+        return configuration
+    }
+
     public static let notificationCenterBundleID = "com.apple.notificationcenterui"
     public static let finderBundleID = "com.apple.finder"
 
@@ -1343,6 +1359,10 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             }
             pendingSystemPickerCompletion = onSelected
             let picker = SCContentSharingPicker.shared
+            picker.defaultConfiguration = CaptureExclusionResolver.pickerConfiguration(
+                ownWindowIDs: ownExcludedWindowIDsProvider(),
+                bundleID: Bundle.main.bundleIdentifier
+            )
             picker.isActive = true
             picker.present()
         } else {

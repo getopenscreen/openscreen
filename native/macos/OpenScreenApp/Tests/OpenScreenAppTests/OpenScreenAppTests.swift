@@ -542,6 +542,21 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(i18n.string("mode.edit"), "Edit")
     }
 
+    func testSystemPickerExcludesOpenScreenOverlaysBeforeSharing() throws {
+        guard #available(macOS 14.0, *) else { throw XCTSkip("No system picker") }
+        let bundleID = "com.getopenscreen.OpenScreen"
+        let installed = CaptureExclusionResolver.pickerConfiguration(
+            ownWindowIDs: [12, 42], bundleID: bundleID
+        )
+        XCTAssertEqual(installed.excludedWindowIDs, [12, 42])
+        XCTAssertEqual(installed.excludedBundleIDs, [bundleID])
+        let unbundled = CaptureExclusionResolver.pickerConfiguration(
+            ownWindowIDs: [18], bundleID: nil
+        )
+        XCTAssertEqual(unbundled.excludedWindowIDs, [18])
+        XCTAssertTrue(unbundled.excludedBundleIDs.isEmpty)
+    }
+
     func testCaptureWindowExclusionResolver() {
         let windows = [
             CaptureWindowInfo(windowID: 101, bundleID: "com.getopenscreen.OpenScreen", layer: 3),

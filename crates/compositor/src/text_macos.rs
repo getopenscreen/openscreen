@@ -528,7 +528,7 @@ impl TextRasterizer {
     pub unsafe fn rasterize(&self, gpu: &Gpu, spec: &TextSpec) -> Result<metal::Texture> {
         let (w, h) = (spec.box_px[0].max(1) as usize, spec.box_px[1].max(1) as usize);
         if spec.content.is_empty() {
-            bail!("text_macos::rasterize: texte vide");
+            bail!("text_macos::rasterize: empty text");
         }
 
         let bytes_per_row = w * 4;
@@ -536,7 +536,7 @@ impl TextRasterizer {
 
         let space = CGColorSpaceCreateDeviceRGB();
         if space.is_null() {
-            bail!("CGColorSpaceCreateDeviceRGB a renvoyé NULL");
+            bail!("CGColorSpaceCreateDeviceRGB returned NULL");
         }
         let ctx = CGBitmapContextCreate(
             buffer.as_mut_ptr() as *mut c_void,
@@ -549,7 +549,7 @@ impl TextRasterizer {
         );
         if ctx.is_null() {
             CGColorSpaceRelease(space);
-            bail!("CGBitmapContextCreate {w}x{h} a renvoyé NULL");
+            bail!("CGBitmapContextCreate {w}x{h} returned NULL");
         }
 
         // PAS de flip du CTM, et c'est contre-intuitif. `CGBitmapContext` a bien son origine
@@ -617,7 +617,7 @@ impl TextRasterizer {
                     size,
                     std::ptr::null(),
                 ))
-                .ok_or_else(|| anyhow!("CTFontCreateWithName a renvoyé NULL"))?
+                .ok_or_else(|| anyhow!("CTFontCreateWithName returned NULL"))?
             }
         };
         let shipped = self.faces.iter().any(|f| f.family == spec.font_family);
@@ -659,7 +659,7 @@ impl TextRasterizer {
             spec.color[3] as CGFloat,
         ];
         let color = CFOwned::new(CGColorCreate(space, components.as_ptr()))
-            .ok_or_else(|| anyhow!("CGColorCreate a renvoyé NULL"))?;
+            .ok_or_else(|| anyhow!("CGColorCreate returned NULL"))?;
 
         // --- alignement ---
         // La direction de base reste au défaut CoreText (`kCTWritingDirectionNatural`), qui
@@ -704,14 +704,14 @@ impl TextRasterizer {
             &kCFTypeDictionaryKeyCallBacks as *const c_void,
             &kCFTypeDictionaryValueCallBacks as *const c_void,
         ))
-        .ok_or_else(|| anyhow!("CFDictionaryCreate (attributs) a renvoyé NULL"))?;
+        .ok_or_else(|| anyhow!("CFDictionaryCreate (attributes) returned NULL"))?;
 
         let attributed = CFOwned::new(CFAttributedStringCreate(
             std::ptr::null(),
             content.get(),
             attrs.get(),
         ))
-        .ok_or_else(|| anyhow!("CFAttributedStringCreate a renvoyé NULL"))?;
+        .ok_or_else(|| anyhow!("CFAttributedStringCreate returned NULL"))?;
 
         let framesetter = CFOwned::new(CTFramesetterCreateWithAttributedString(attributed.get()))
             .ok_or_else(|| anyhow!("CTFramesetterCreateWithAttributedString NULL"))?;

@@ -684,7 +684,7 @@ mod tests {
             }
             last = p;
         }
-        let settled = settled.expect("jamais posée");
+        let settled = settled.expect("never settled");
         println!("95 % du saut {settled:.2} s après lui");
         assert!((0.6..=1.0).contains(&settled), "{settled}");
         // Le point visé : borné à 0,5 ± 0,25 au zoom 2.

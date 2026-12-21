@@ -97,8 +97,8 @@ pub fn create_backend(backend: Backend) -> Result<Gpu> {
     match backend {
         Backend::Hardware => create_metal_device(),
         Backend::Cpu => Err(anyhow!(
-            "Backend::Cpu n'existe pas sur macOS : Metal n'a pas de rastériseur logiciel \
-             et chaque Mac supporté a un GPU"
+            "Backend::Cpu is unavailable on macOS because Metal has no software rasterizer \
+             and every supported Mac has a GPU"
         )),
     }
 }
@@ -108,7 +108,7 @@ pub fn create_backend(backend: Backend) -> Result<Gpu> {
 /// lisiblement, pas silencieusement".
 fn create_metal_device() -> Result<Gpu> {
     let device = metal::Device::system_default()
-        .ok_or_else(|| anyhow!("aucun MTLDevice disponible (Metal indisponible ou VM sans GPU)"))?;
+        .ok_or_else(|| anyhow!("no MTLDevice available (Metal unavailable or VM without GPU)"))?;
     let queue = device.new_command_queue();
     Ok(Gpu {
         device,

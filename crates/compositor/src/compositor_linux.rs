@@ -1935,11 +1935,11 @@ impl Compositor {
     fn load_image_texture(&self, path: &str) -> Result<(wgpu::Texture, u32, u32)> {
         let img = if let Some(bytes) = crate::frame_geometry::decode_data_uri(path) {
             image::load_from_memory(&bytes)
-                .map_err(|e| anyhow::anyhow!("data URI image ({} octets) : {e}", bytes.len()))?
+                .map_err(|e| anyhow::anyhow!("data URI image ({} bytes): {e}", bytes.len()))?
                 .to_rgba8()
         } else {
             image::open(path)
-                .map_err(|e| anyhow::anyhow!("sprite {path} : {e}"))?
+                .map_err(|e| anyhow::anyhow!("sprite {path}: {e}"))?
                 .to_rgba8()
         };
         let (w, h) = (img.width(), img.height());
@@ -2256,7 +2256,7 @@ impl Compositor {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         if width == 0 || height == 0 {
-            anyhow::bail!("capture webcam de dimensions nulles ({width}x{height})");
+            anyhow::bail!("webcam capture with zero dimensions ({width}x{height})");
         }
         {
             let mut slot = self.seg_capture.borrow_mut();
@@ -2356,8 +2356,8 @@ impl Compositor {
         // `ReadbackRing`, qui est le proces-verbal de cette regression-la.
         self.gpu.device.poll(wgpu::Maintain::WaitForSubmissionIndex(idx));
         rx.recv()
-            .map_err(|_| anyhow::anyhow!("map_async channel (capture webcam)"))?
-            .map_err(|e| anyhow::anyhow!("map_async (capture webcam): {e:?}"))?;
+            .map_err(|_| anyhow::anyhow!("map_async channel (webcam capture)"))?
+            .map_err(|e| anyhow::anyhow!("map_async (webcam capture): {e:?}"))?;
         let slice = cap.staging.slice(..);
         let mapped = slice.get_mapped_range();
 
@@ -2401,12 +2401,12 @@ impl Compositor {
     /// changeait, c'est ce code-ci qui casserait.
     pub fn set_webcam_mask(&self, data: &[u8], width: u32, height: u32) -> Result<()> {
         if width == 0 || height == 0 {
-            anyhow::bail!("masque webcam de dimensions nulles ({width}x{height})");
+            anyhow::bail!("webcam mask with zero dimensions ({width}x{height})");
         }
         let expected = (width as usize) * (height as usize);
         if data.len() < expected {
             anyhow::bail!(
-                "masque webcam trop court : {} octets pour {width}x{height}",
+                "webcam mask too short: {} bytes for {width}x{height}",
                 data.len()
             );
         }
@@ -4769,7 +4769,7 @@ impl Compositor {
             .borrow_mut()
             .free
             .pop()
-            .ok_or_else(|| anyhow::anyhow!("staging ring saturee (aucun buffer libre)"))?;
+            .ok_or_else(|| anyhow::anyhow!("staging ring full (no free buffer)"))?;
 
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("readback"),
@@ -4875,7 +4875,7 @@ impl Compositor {
         while let Some(next) = self.readback_take()? {
             last = Some(next);
         }
-        last.ok_or_else(|| anyhow::anyhow!("readback_direct: aucune frame recoltee"))
+        last.ok_or_else(|| anyhow::anyhow!("readback_direct: no frame collected"))
     }
 }
 
@@ -5151,7 +5151,7 @@ mod tests {
         let Some(gpu) = gpu() else { return };
         let comp = Compositor::new_sized(&gpu, 320, 180).expect("Compositor::new_sized");
         let (w, h) = (crate::segmentation::MODEL_WIDTH, crate::segmentation::MODEL_HEIGHT);
-        comp.set_webcam_mask(&vec![255u8; (w * h) as usize], w, h).expect("masque");
+        comp.set_webcam_mask(&vec![255u8; (w * h) as usize], w, h).expect("mask");
         let inbox = std::sync::Arc::clone(&comp.seg_inbox);
 
         let comp = comp.resized(181, 321).expect("resized");
@@ -8132,7 +8132,7 @@ impl Compositor {
             (t.bpr_y, t.bpr_uv, t.off_u, t.total)
         };
         if staging.size < total {
-            anyhow::bail!("staging de {} octets pour {total} attendus", staging.size);
+            anyhow::bail!("staging of {} bytes, {total} expected", staging.size);
         }
         let (w, h) = (self.render_w, self.render_h);
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -8147,7 +8147,7 @@ impl Compositor {
             let (uv_view, pipe_uv, _uv) = match &t.chroma {
                 Chroma::Interleaved { uv_view, pipe_uv, _uv } => (uv_view, pipe_uv, _uv),
                 Chroma::Planar { .. } => {
-                    anyhow::bail!("compose_into_dmabuf attend des cibles NV12")
+                    anyhow::bail!("compose_into_dmabuf expects NV12 targets")
                 }
             };
             for (view, pipe) in [(&t.y_view, &t.pipe_y), (uv_view, pipe_uv)] {
@@ -8228,7 +8228,7 @@ impl Compositor {
     ) -> Result<wgpu::SubmissionIndex> {
         let (bpr, total) = self.rt_dmabuf_layout();
         if staging.size < total {
-            anyhow::bail!("staging de {} octets pour {total} attendus", staging.size);
+            anyhow::bail!("staging of {} bytes, {total} expected", staging.size);
         }
         let mut encoder = self
             .gpu

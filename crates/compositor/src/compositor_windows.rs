@@ -1182,15 +1182,15 @@ impl Compositor {
         d.Usage = D3D11_USAGE_DEFAULT;
         let mut tex: Option<ID3D11Texture2D> = None;
         self.dev.CreateTexture2D(&d, None, Some(&mut tex))?;
-        let tex = tex.ok_or_else(|| anyhow::anyhow!("CreateTexture2D (calque des textes)"))?;
+        let tex = tex.ok_or_else(|| anyhow::anyhow!("CreateTexture2D (text layer)"))?;
         let mut rtv: Option<ID3D11RenderTargetView> = None;
         self.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
         let mut srv: Option<ID3D11ShaderResourceView> = None;
         self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
         let layer = TextLayer {
             tex,
-            rtv: rtv.ok_or_else(|| anyhow::anyhow!("RTV (calque des textes)"))?,
-            srv: srv.ok_or_else(|| anyhow::anyhow!("SRV (calque des textes)"))?,
+            rtv: rtv.ok_or_else(|| anyhow::anyhow!("RTV (text layer)"))?,
+            srv: srv.ok_or_else(|| anyhow::anyhow!("SRV (text layer)"))?,
         };
         let out = (layer.tex.clone(), layer.rtv.clone(), layer.srv.clone());
         *self.text_layer.borrow_mut() = Some(layer);
@@ -1351,7 +1351,7 @@ impl Compositor {
                 d.BindFlags = 0;
                 let mut tex: Option<ID3D11Texture2D> = None;
                 self.dev.CreateTexture2D(&d, None, Some(&mut tex))?;
-                tex.ok_or_else(|| anyhow::anyhow!("CreateTexture2D (fond gardé)"))?
+                tex.ok_or_else(|| anyhow::anyhow!("CreateTexture2D (kept background)"))?
             }
         };
         self.ctx.CopyResource(&tex, &self.rt);
@@ -1955,7 +1955,7 @@ impl Compositor {
         // continuent de passer par le disque.
         let img = if let Some(bytes) = decode_data_uri(path) {
             image::load_from_memory(&bytes)
-                .map_err(|e| anyhow::anyhow!("data URI image ({} octets): {}", bytes.len(), e))?
+                .map_err(|e| anyhow::anyhow!("data URI image ({} bytes): {}", bytes.len(), e))?
                 .to_rgba8()
         } else {
             image::open(path)
@@ -2138,7 +2138,7 @@ impl Compositor {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         if width == 0 || height == 0 {
-            bail!("capture webcam de dimensions nulles ({width}x{height})");
+            bail!("webcam capture with zero dimensions ({width}x{height})");
         }
         self.ensure_seg_capture(width, height)?;
 
@@ -2196,7 +2196,7 @@ impl Compositor {
             return Ok(true);
         }
         if width == 0 || height == 0 {
-            bail!("capture webcam de dimensions nulles ({width}x{height})");
+            bail!("webcam capture with zero dimensions ({width}x{height})");
         }
         self.ensure_seg_capture(width, height)?;
 
@@ -2274,11 +2274,11 @@ impl Compositor {
     /// modèle change, ce qui n'arrive pas en régime établi.
     pub fn set_webcam_mask(&self, data: &[u8], width: u32, height: u32) -> Result<()> {
         if width == 0 || height == 0 {
-            bail!("masque webcam de dimensions nulles ({width}x{height})");
+            bail!("webcam mask with zero dimensions ({width}x{height})");
         }
         let expected = (width as usize) * (height as usize);
         if data.len() < expected {
-            bail!("masque webcam trop court : {} octets pour {width}x{height}", data.len());
+            bail!("webcam mask too short: {} bytes for {width}x{height}", data.len());
         }
 
         let mut slot = self.webcam_mask.borrow_mut();
@@ -4551,7 +4551,7 @@ mod tests {
         };
         let comp = Compositor::new_sized(&gpu, 320, 180).expect("compositeur");
         let (w, h) = (crate::segmentation::MODEL_WIDTH, crate::segmentation::MODEL_HEIGHT);
-        comp.set_webcam_mask(&vec![255u8; (w * h) as usize], w, h).expect("masque");
+        comp.set_webcam_mask(&vec![255u8; (w * h) as usize], w, h).expect("mask");
         let inbox = std::sync::Arc::clone(&comp.seg_inbox);
 
         let comp = comp.resized(181, 321).expect("resized");

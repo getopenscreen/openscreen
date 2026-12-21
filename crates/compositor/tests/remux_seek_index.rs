@@ -147,7 +147,7 @@ fn remux_refuses_to_write_over_its_own_input() {
     // est vérifié, pas seulement documenté.
     let err = remux_to_seekable_matroska("/tmp/same.webm", "/tmp/same.webm")
         .expect_err("doit refuser entrée == sortie");
-    assert!(err.to_string().contains("identiques"), "message: {err}");
+    assert!(err.to_string().contains("are the same"), "message: {err}");
 }
 
 #[test]

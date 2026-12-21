@@ -16,6 +16,14 @@ const electron = vi.hoisted(() => {
 		hide = vi.fn();
 		minimize = vi.fn();
 		show = vi.fn();
+		position = [0, 0];
+		setResizable = vi.fn();
+		setBounds = vi.fn((next: { x: number; y: number; width: number; height: number }) => {
+			this.position = [next.x, next.y];
+		});
+		getPosition() {
+			return [...this.position];
+		}
 		once = vi.fn<(event: string, handler: () => void) => void>();
 		on = vi.fn();
 		loadURL = vi.fn();
@@ -35,8 +43,12 @@ const electron = vi.hoisted(() => {
 		id: 2,
 		workArea: { x: 1920, y: 0, width: 1920, height: 1080 },
 	}));
+	const getDisplayMatching = vi.fn(() => ({
+		id: 1,
+		workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+	}));
 	const handlers = new Map<string, () => void>();
-	return { FakeWindow, getPrimaryDisplay, getDisplayNearestPoint, handlers };
+	return { FakeWindow, getPrimaryDisplay, getDisplayNearestPoint, getDisplayMatching, handlers };
 });
 
 vi.mock("electron", () => ({
@@ -49,10 +61,7 @@ vi.mock("electron", () => ({
 		getPrimaryDisplay: electron.getPrimaryDisplay,
 		getCursorScreenPoint: () => ({ x: 2000, y: 500 }),
 		getDisplayNearestPoint: electron.getDisplayNearestPoint,
-		getDisplayMatching: () => ({
-			id: 1,
-			workArea: { x: 0, y: 0, width: 1920, height: 1080 },
-		}),
+		getDisplayMatching: electron.getDisplayMatching,
 		on: vi.fn(),
 	},
 }));
@@ -126,5 +135,39 @@ describe("Initial HUD visibility", () => {
 		expect(electron.getDisplayNearestPoint).not.toHaveBeenCalled();
 		const { moveHudToCursorDisplay } = await import("./windows");
 		expect(moveHudToCursorDisplay()).toBe(false);
+	});
+
+	it("updates the cached HUD size when moving to a smaller work area on X11", async () => {
+		const shortDisplay = {
+			id: 2,
+			workArea: { x: 1920, y: 0, width: 1200, height: 120 },
+		};
+		const tallDisplay = {
+			id: 3,
+			workArea: { x: 3120, y: 0, width: 1920, height: 1080 },
+		};
+		electron.getDisplayNearestPoint.mockReturnValueOnce(shortDisplay);
+		const win = await createHudOn("linux", false);
+		const { moveHudToCursorDisplay } = await import("./windows");
+
+		electron.getDisplayMatching.mockReturnValueOnce({
+			id: 1,
+			workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+		});
+		electron.getDisplayNearestPoint.mockReturnValueOnce(shortDisplay);
+		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(win.setBounds).toHaveBeenLastCalledWith(
+			expect.objectContaining({ width: 600, height: 120 }),
+			false,
+		);
+
+		// A subsequent move reads the cached size rather than the pre-clamp height (190).
+		electron.getDisplayMatching.mockReturnValueOnce(shortDisplay);
+		electron.getDisplayNearestPoint.mockReturnValueOnce(tallDisplay);
+		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(win.setBounds).toHaveBeenLastCalledWith(
+			expect.objectContaining({ width: 600, height: 120 }),
+			false,
+		);
 	});
 });

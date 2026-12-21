@@ -542,6 +542,7 @@ export function moveHudToCursorDisplay(): boolean {
 		targetDisplay.workArea,
 	);
 	setUnresizableWindowBounds(win, next);
+	hudWindowSize = { width: next.width, height: next.height };
 	hudBarHome = hudBarAnchor(next, hudContentRect);
 	reassertAlwaysOnTop(win);
 	return true;

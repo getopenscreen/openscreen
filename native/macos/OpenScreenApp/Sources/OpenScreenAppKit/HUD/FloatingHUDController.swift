@@ -164,6 +164,11 @@ public struct HUDVerticalMetrics: Equatable, Sendable {
 }
 
 public enum HUDDeviceSettingsVisibility {
+    public static func micLevelKey(denied: Bool, level: Float) -> String {
+        if denied { return "hud.micBlocked" }
+        return level > 0 ? "hud.inputLevel" : "hud.noSignal"
+    }
+
     /// Camera quality selector and live camera preview box are hidden when no camera is connected.
     public static func shouldShowCameraControls(cameraCount: Int) -> Bool {
         cameraCount > 0
@@ -2112,7 +2117,9 @@ private struct FloatingHUDPopoverContentView: View {
 
                 // 12-segment live green VU meter
                 HStack(spacing: 4) {
-                    Text(i18n.string("hud.inputLevel"))
+                    Text(i18n.string(HUDDeviceSettingsVisibility.micLevelKey(
+                        denied: webcam.micAccessDenied, level: webcam.micInputLevel
+                    )))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(secondaryFg)
                     Spacer()

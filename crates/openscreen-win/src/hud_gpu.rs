@@ -35,6 +35,22 @@ pub(crate) fn hud_device_settings_footer() -> String {
     format!("OpenScreen Native · v{}", crate::settings_store::APP_VERSION)
 }
 
+fn mic_meter_label(level: f32, locale: &str) -> &'static str {
+    match (level > 0.0, locale.starts_with("fr")) {
+        (false, true) => "Aucun signal",
+        (true, true) => "Niveau",
+        (false, false) => "No signal",
+        (true, false) => "Input level",
+    }
+}
+
+#[test]
+fn mic_meter_reports_silence() {
+    assert_eq!(mic_meter_label(0., "en"), "No signal");
+    assert_eq!(mic_meter_label(0., "fr"), "Aucun signal");
+    assert_eq!(mic_meter_label(0.5, "en"), "Input level");
+}
+
 // Show the destination layout, as in HudIcons.tsx and the GTK recording bar.
 fn orientation_icon(button: RectF, vertical: bool) -> (RectF, D2D_POINT_2F, D2D_POINT_2F) {
     let cx = button.x + button.width * 0.5;
@@ -871,7 +887,7 @@ impl ZeroCopyGpuPipeline {
                 if let Some(mr_abs) = hud.popover_mic_meter_rect {
                     let mr = local(mr_abs);
                     self.draw_text(
-                        "Input level",
+                        mic_meter_label(hud.mic_level, &hud.active_locale),
                         RectF { x: mr.x, y: mr.y, width: 72.0, height: mr.height },
                         11.5,
                         DWRITE_FONT_WEIGHT_NORMAL,

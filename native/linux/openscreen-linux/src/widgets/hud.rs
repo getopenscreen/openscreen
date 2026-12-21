@@ -11,7 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gtk4::gdk;
 use gtk4::glib;
@@ -39,6 +39,15 @@ use crate::icons::{lucide_image, svg_to_texture};
 use crate::theme::{apply_interactive_cursors, mark_custom_cursor};
 use crate::webcam::{enumerate_v4l2_devices, LiveCameraPreviewStream, WebcamDevice};
 use crate::widgets::app::RecordOptions;
+
+// Mutter still composites the closing animation after GTK unmaps the HUD.
+// Keep the grant deferred until after the fade, before starting audio or video.
+fn capture_delay(session: DesktopSessionKind) -> Duration {
+    match session {
+        DesktopSessionKind::Wayland => Duration::from_millis(300),
+        DesktopSessionKind::X11 | DesktopSessionKind::Headless => Duration::ZERO,
+    }
+}
 
 /// Callback fired when a real recording finishes and is ready to open or append (T-001).
 pub type OnRecordingFinished = Rc<dyn Fn(FinishedRecording, bool)>;
@@ -760,6 +769,8 @@ impl HudWindowWidget {
         {
             let rt_ref = Rc::clone(&runtime);
             let vu_ref = mic_vu_area.clone();
+            let mic_hint = vu_hint.text();
+            let no_signal = if is_fr_init { "Aucun signal" } else { "No signal" };
             let cam_area_ref = popover_cam_area.clone();
             let pop_scroll_ref = pop_scroll;
             settings_popover.connect_show(move |_| {
@@ -783,6 +794,8 @@ impl HudWindowWidget {
                 }
                 let rt_poll = Rc::clone(&rt_ref);
                 let vu_poll = vu_ref.clone();
+                let hint = vu_hint.clone();
+                let active_text = mic_hint.clone();
                 let cam_poll = cam_area_ref.clone();
                 let src_id = glib::timeout_add_local(Duration::from_millis(50), move || {
                     {
@@ -796,6 +809,14 @@ impl HudWindowWidget {
                             .as_ref()
                             .map(LiveMicLevelMeter::current_level)
                             .unwrap_or(0.0);
+                        let label = if mic_segments(st.mic_level) == 0 {
+                            no_signal
+                        } else {
+                            active_text.as_str()
+                        };
+                        if hint.text().as_str() != label {
+                            hint.set_text(label);
+                        }
                     }
                     vu_poll.queue_draw();
                     cam_poll.queue_draw();
@@ -2323,6 +2344,7 @@ impl HudWindowWidget {
                 let hud_ref = hud.clone();
                 let t_cb = Rc::clone(&toggle_cb);
                 let cd_ticks = Rc::new(RefCell::new(0u32));
+                let mut start_after = None;
 
                 glib::timeout_add_local(Duration::from_millis(100), move || {
                     let mut st_guard = rt_poll.borrow_mut();
@@ -2430,6 +2452,11 @@ impl HudWindowWidget {
 
                     if st.countdown_active {
                         if source_ready {
+                            if let Some(deadline) = start_after {
+                                if Instant::now() < deadline {
+                                    return glib::ControlFlow::Continue;
+                                }
+                            }
                             let mut ticks = cd_ticks.borrow_mut();
                             if use_cd && *ticks == 0 && st.countdown_remaining == 3 {
                                 st.countdown_progress = 1.0;
@@ -2451,7 +2478,7 @@ impl HudWindowWidget {
                                     (1.0 - f64::from(*ticks) / 10.0).clamp(0.0, 1.0);
                                 cd_r.queue_draw();
                             }
-                            if !use_cd || *ticks >= 10 {
+                            if !use_cd || *ticks >= 10 || start_after.is_some() {
                                 *ticks = 0;
                                 if st.countdown_remaining > 1 {
                                     st.countdown_remaining -= 1;
@@ -2459,27 +2486,34 @@ impl HudWindowWidget {
                                     cd_l.set_text(&st.countdown_remaining.to_string());
                                     cd_r.queue_draw();
                                 } else {
+                                    if start_after.is_none() {
+                                        cd_w.set_visible(false);
+                                        let mut p = pol_poll.borrow_mut();
+                                        if p.hide_bar() == HudWindowCommand::Hide {
+                                            if let Some(w) = hud_ref.upgrade() {
+                                                w.set_visible(false);
+                                            }
+                                        }
+                                        let delay = capture_delay(p.session);
+                                        if !delay.is_zero() {
+                                            start_after = Some(Instant::now() + delay);
+                                            return glib::ControlFlow::Continue;
+                                        }
+                                    }
                                     st.countdown_active = false;
-                                    cd_w.set_visible(false);
                                     if let Some(cap) = st.capture.as_mut() {
                                         if let Err(e) = cap.start_deferred_recording() {
+                                            pol_poll.borrow_mut().show_bar();
+                                            if let Some(w) = hud_ref.upgrade() {
+                                                w.present();
+                                            }
                                             notice_poll.set_text(&format!("Recording error: {e}"));
                                             notice_poll.set_visible(true);
                                             st.capture = None;
                                             return glib::ControlFlow::Break;
                                         }
                                     }
-                                    {
-                                        let mut p = pol_poll.borrow_mut();
-                                        p.recording = true;
-                                        // PipeWire cannot exclude app windows from capture; auto-hide the HUD
-                                        // when recording starts and restore on stop/cancel.
-                                        if p.hide_bar() == HudWindowCommand::Hide {
-                                            if let Some(w) = hud_ref.upgrade() {
-                                                w.set_visible(false);
-                                            }
-                                        }
-                                    }
+                                    pol_poll.borrow_mut().recording = true;
                                     vis_poll(true, false);
                                     lbl_poll.set_text("00:00");
                                     t_cb(true);
@@ -3353,17 +3387,20 @@ fn draw_mirrored_teleprompter(
 }
 
 /// Draw a live 12-segment microphone equalizer (emerald -> amber -> red peak).
+fn mic_segments(level: f32) -> usize {
+    if level.is_finite() {
+        (level.clamp(0.0, 1.0) * 12.0).round() as usize
+    } else {
+        0
+    }
+}
+
 fn draw_hud_mic_equalizer(cr: &gtk4::cairo::Context, w: f64, h: f64, level: f32) {
     let bars = 12usize;
     let gap = 3.0;
     let total_gap = gap * (bars as f64 - 1.0);
     let bar_w = ((w - total_gap) / bars as f64).max(2.0);
-    let clamped = if level.is_finite() {
-        level.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let lit = (clamped * bars as f32).round() as usize;
+    let lit = mic_segments(level);
     let deg = std::f64::consts::PI / 180.0;
     for i in 0..bars {
         let x = (i as f64) * (bar_w + gap);
@@ -3399,6 +3436,21 @@ fn draw_hud_mic_equalizer(cr: &gtk4::cairo::Context, w: f64, h: f64, level: f32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_signal_matches_an_empty_microphone_meter() {
+        assert_eq!(mic_segments(f32::NAN), 0);
+        assert_eq!(mic_segments(0.01), 0);
+        assert_eq!(mic_segments(0.5), 6);
+        assert_eq!(mic_segments(1.0), 12);
+    }
+
+    #[test]
+    fn only_wayland_waits_for_the_hud_to_fade() {
+        assert!(capture_delay(DesktopSessionKind::Wayland) >= Duration::from_millis(200));
+        assert!(capture_delay(DesktopSessionKind::X11).is_zero());
+        assert!(capture_delay(DesktopSessionKind::Headless).is_zero());
+    }
 
     #[test]
     fn hud_camera_quality_mapping_and_bubble_sizes_match_spec() {

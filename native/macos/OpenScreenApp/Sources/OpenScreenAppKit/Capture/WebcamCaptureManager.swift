@@ -75,6 +75,7 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
     @Published public private(set) var isRunning: Bool = false
     @Published public private(set) var isRecordingWebcam: Bool = false
     @Published public private(set) var micInputLevel: Float = 0.0
+    @Published public private(set) var micAccessDenied = false
     @Published public var lastError: String?
     public private(set) var latestPixelBuffer: CVPixelBuffer?
 
@@ -408,6 +409,7 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
     public func startMicLevelMetering() {
         guard !isMeteringMic else { return }
         let auth = AVCaptureDevice.authorizationStatus(for: .audio)
+        micAccessDenied = auth == .denied || auth == .restricted
         switch auth {
         case .denied, .restricted:
             micInputLevel = 0.0
@@ -417,6 +419,7 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    self.micAccessDenied = !granted
                     guard granted, self.isMeteringMic else {
                         self.isMeteringMic = false
                         self.micInputLevel = 0.0

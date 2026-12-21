@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "compositor-view-napi"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "anyhow",
  "napi",
@@ -1546,7 +1546,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openscreen-app"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "anyhow",
  "openscreen-compositor",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "openscreen-cli"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "anyhow",
  "openscreen-app",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "openscreen-compositor"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "anyhow",
  "ash",
@@ -1599,7 +1599,7 @@ dependencies = [
 
 [[package]]
 name = "openscreen-core"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "anyhow",
  "deep-filter-rt",
@@ -1610,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "openscreen-eval"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "anyhow",
  "openscreen-core",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "openscreen-mcp"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "anyhow",
  "openscreen-core",
@@ -1631,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "openscreen-win"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "poc-d3d"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 dependencies = [
  "anyhow",
  "openscreen-compositor",

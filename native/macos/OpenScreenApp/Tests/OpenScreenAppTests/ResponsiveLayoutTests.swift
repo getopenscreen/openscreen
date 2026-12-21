@@ -8,6 +8,12 @@ import XCTest
 
 @MainActor
 final class ResponsiveLayoutTests: XCTestCase {
+    func testMicrophoneMeterDistinguishesDenialFromSilence() {
+        XCTAssertEqual(HUDDeviceSettingsVisibility.micLevelKey(denied: true, level: 0.4), "hud.micBlocked")
+        XCTAssertEqual(HUDDeviceSettingsVisibility.micLevelKey(denied: false, level: 0), "hud.noSignal")
+        XCTAssertEqual(HUDDeviceSettingsVisibility.micLevelKey(denied: false, level: 0.4), "hud.inputLevel")
+    }
+
     // MARK: - Helpers
 
     private func makeIsolatedServices() throws -> (URL, AppServicesStore) {

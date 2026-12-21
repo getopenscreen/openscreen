@@ -229,6 +229,26 @@ removing the offset fill. See `U4-contrast`, `U4-fixed` and
 `481109aaa/U4-comparison.json`. The original executable was restored and
 its SHA-256 verified. Repeat the check on the next installer.
 
+On the M1, `N7-settings` and `N7-escape` show the popover closing. In
+`G2-size` and `G2-arrow-scaled`, the Annotation heading has no duplicate
+or truncated timecode. In `N3-vertical` and `N3-back`, the orientation
+icon shows the destination. The Dock and menu bar share the aperture glyph.
+
+On the Windows VM at 1280 × 720, the installed `12e611ecd` editor kept
+the scrollbars clear of controls in the composition, camera, audio,
+transcript and annotation panels. The transcript gear opened a single
+AI Settings window on Voice & Lip-Sync. Scrolling exposed the entire
+Avatar Script Studio button. See `U3-*`, `T7-720` and `T7-720-bottom`.
+
+The original Windows `U5-vertical` and `U5-restored` showed the same
+orientation icon. For the retest, the VM ran a separate local `591a69848`
+executable alongside the installed resources using the same build settings
+as U4. Use the three `U5-720-*` screenshots. The earlier attempts cropped
+the desktop during the display mode change. The icon now shows the target
+orientation in both directions. The idle tray and taskbar icons match
+in `U5-taskbar`. The test copy was removed, the installed program hash
+verified and the original 1440 × 900 mode restored.
+
 ## Installed MCP servers
 
 The `narration_stdio` driver ran 16 cases per OS, including the normally ignored

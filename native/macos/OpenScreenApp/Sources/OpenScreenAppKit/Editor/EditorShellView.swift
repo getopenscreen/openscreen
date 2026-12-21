@@ -2761,6 +2761,9 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
+        // The controller reuses this window when Finder opens another project after Close.
+        // AppKit's release-on-close would leave the retained reference dangling.
+        win.isReleasedWhenClosed = false
         win.title = "OpenScreen Studio"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true

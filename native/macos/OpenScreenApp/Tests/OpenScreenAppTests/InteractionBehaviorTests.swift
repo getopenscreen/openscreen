@@ -1446,7 +1446,7 @@ final class InteractionBehaviorTests: XCTestCase {
         _ = NSApplication.shared
         let windowController = EditorMainWindowController()
         windowController.show()
-        windowController.window?.isReleasedWhenClosed = false
+        XCTAssertFalse(try XCTUnwrap(windowController.window).isReleasedWhenClosed)
         windowController.window?.alphaValue = 0
         defer {
             windowController.controller.dirty = false
@@ -1466,6 +1466,25 @@ final class InteractionBehaviorTests: XCTestCase {
 
         windowController.hide()
         XCTAssertFalse(windowController.isVisible)
+    }
+
+    func testReopeningStudioAfterCloseReusesItsOwnedWindow() throws {
+        _ = NSApplication.shared
+        let editor = EditorMainWindowController()
+        editor.show()
+        defer {
+            editor.hide()
+            editor.window?.delegate = nil
+            editor.window?.contentView = nil
+        }
+        let window = try XCTUnwrap(editor.window)
+        XCTAssertFalse(window.isReleasedWhenClosed)
+        editor.controller.dirty = false
+        window.performClose(nil)
+        XCTAssertFalse(editor.isVisible)
+        editor.show()
+        XCTAssertTrue(editor.isVisible)
+        XCTAssertTrue(editor.window === window)
     }
 
     func testMACL4EditorMainWindowRegistersNativeAppKitToolTips() throws {

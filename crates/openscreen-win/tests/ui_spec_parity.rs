@@ -24,8 +24,8 @@ use openscreen_win::theme::ThemeMode;
 use openscreen_win::ui_model::{
     compute_editor_layout, create_demo_project_document, ActiveDialog, AppMenuAction, DropdownKind,
     EditorPilotState, EditorWorkspaceMode, HudPilotState, HudPopoverAction, HudPopoverKind,
-    hit_test_editor_ui, InspectorControlAction, InspectorFacet, RectF, SettingsTab, TimelineToolKind,
-    TranscriptSubtab, UiControlHit,
+    hit_test_editor_ui, resolve_editor_cursor, InspectorControlAction, InspectorFacet,
+    NativeCursorKind, RectF, SettingsTab, TimelineToolKind, TranscriptSubtab, UiControlHit,
 };
 
 fn rect_visible_in(r: RectF, w: f32, h: f32) -> bool {
@@ -245,10 +245,20 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     );
     wired.insert("topbar.update_btn".into());
 
-    for (act, _label, r, _enabled) in &edit_layout.app_menu_items {
+    for (act, _label, r, _separator_after) in &edit_layout.app_menu_items {
         if !rect_positive(*r) {
             continue;
         }
+        let (x, y) = (r.x + r.width / 2., r.y + r.height / 2.);
+        assert!(matches!(
+            hit_test_editor_ui(&state, &edit_layout, x, y),
+            Some(UiControlHit::AppMenuItem(hit)) if hit == *act
+        ), "[{locale}] menu row {act:?} is not clickable");
+        assert_eq!(
+            resolve_editor_cursor(&state, &edit_layout, x, y),
+            NativeCursorKind::Hand,
+            "[{locale}] menu row {act:?} has no hand cursor"
+        );
         let id = match act {
             AppMenuAction::NewProject => Some("menu.new_project"),
             AppMenuAction::OpenProject => Some("menu.open_project"),

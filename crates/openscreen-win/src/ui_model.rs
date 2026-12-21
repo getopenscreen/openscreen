@@ -1807,6 +1807,7 @@ pub struct EditorLayout {
     pub zoom_trails: Vec<ZoomTrailRect>,
     pub overlays: Vec<OverlayHitBox>,
     pub app_menu_panel: Option<RectF>,
+    /// Action, label, hit rectangle, and whether to draw a separator after this row.
     pub app_menu_items: Vec<(AppMenuAction, String, RectF, bool)>,
     pub presets_menu_panel: Option<RectF>,
     pub presets_menu_items: Vec<(usize, String, RectF)>,
@@ -16264,8 +16265,8 @@ pub fn hit_test_editor_ui(
 
     // 2. AppMenu & Style Presets Popovers block background hits when open
     if let Some(menu_rect) = layout.app_menu_panel {
-        for (act, _, rect, enabled) in &layout.app_menu_items {
-            if *enabled && rect.contains(px, py) {
+        for (act, _, rect, _) in &layout.app_menu_items {
+            if rect.contains(px, py) {
                 return Some(UiControlHit::AppMenuItem(*act));
             }
         }
@@ -16718,13 +16719,9 @@ pub fn resolve_editor_cursor(
     }
 
     if let Some(menu_rect) = layout.app_menu_panel {
-        for (_, _, rect, enabled) in &layout.app_menu_items {
+        for (_, _, rect, _) in &layout.app_menu_items {
             if rect.contains(px, py) {
-                return if *enabled {
-                    NativeCursorKind::Hand
-                } else {
-                    NativeCursorKind::Arrow
-                };
+                return NativeCursorKind::Hand;
             }
         }
         if menu_rect.contains(px, py) {

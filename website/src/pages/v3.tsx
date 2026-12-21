@@ -18,23 +18,36 @@ import {
 
 import PlatformIcon from "../components/PlatformDownload/PlatformIcon";
 import TranscriptDemo from "../components/TranscriptDemo";
-import { NATIVE_PREVIEW_NUMBER, NATIVE_PREVIEW_TAG } from "../lib/native-preview";
+import {
+	NATIVE_PREVIEW_NUMBER,
+	NATIVE_PREVIEW_TAG,
+	type NativePreviewDownloads,
+} from "../lib/native-preview";
 import styles from "./v3.module.css";
 
 const REPO = "https://github.com/getopenscreen/openscreen";
 const RELEASES = `${REPO}/releases`;
 const SCREENSHOT = "/img/native-preview.png";
 
-function PreviewLink({ url }: { url: string | null }) {
+function PreviewLink({ downloads }: { downloads: NativePreviewDownloads | null }) {
+	const primaryHref =
+		downloads?.windowsInstaller ??
+		downloads?.windowsZip ??
+		downloads?.macosDmg ??
+		downloads?.linuxAppImage ??
+		"#preview";
 	return (
-		<a href={url ?? "#preview"} className={styles.primary}>
-			<PlatformIcon os="windows" />
-			{url ? (
-				<Translate id="v3.download">Download preview for Windows x64</Translate>
+		<a href={primaryHref} className={styles.primary}>
+			{downloads ? (
+				<Translate id="v3.download.all">Download OpenScreen 3 preview</Translate>
 			) : (
-				<Translate id="v3.details">Windows x64 preview</Translate>
+				<Translate id="v3.details.all">Windows, macOS & Linux preview</Translate>
 			)}
-			{url ? <Download size={17} aria-hidden="true" /> : <ArrowDown size={17} aria-hidden="true" />}
+			{downloads ? (
+				<Download size={17} aria-hidden="true" />
+			) : (
+				<ArrowDown size={17} aria-hidden="true" />
+			)}
 		</a>
 	);
 }
@@ -99,37 +112,78 @@ function Workflow({ alt }: { alt: string }) {
 	);
 }
 
-function Preview({ url }: { url: string | null }) {
+function Preview({ downloads }: { downloads: NativePreviewDownloads | null }) {
+	const winHref = downloads?.windowsInstaller ?? downloads?.windowsZip ?? null;
+	const macHref = downloads?.macosDmg ?? null;
+	const linuxHref = downloads?.linuxAppImage ?? downloads?.linuxDeb ?? downloads?.linuxTar ?? null;
 	return (
 		<section className={styles.preview} id="preview">
 			<div>
 				<div className={styles.kicker}>OpenScreen 3</div>
 				<Heading as="h2">
-					<Translate id="v3.details">Windows x64 preview</Translate>
+					<Translate id="v3.details.all">Windows, macOS & Linux preview</Translate>
 				</Heading>
 				<p>
-					{url ? (
-						<Translate id="v3.ready">
-							Portable ZIP with an unsigned executable. No installation required.
+					{downloads ? (
+						<Translate id="v3.ready.all">
+							Native builds for Windows x64, macOS Apple Silicon (signed & notarized), and Linux
+							x86_64.
 						</Translate>
 					) : (
-						<Translate id="v3.pending">
-							The preview ZIP is currently unavailable here. You can try the interactive demo on
+						<Translate id="v3.pending.all">
+							The preview builds are currently unavailable here. You can try the interactive demo on
 							this page and check GitHub for new builds.
 						</Translate>
 					)}
 				</p>
 				<div className={styles.actions}>
-					{url ? (
-						<PreviewLink url={url} />
-					) : (
+					{winHref && (
+						<a href={winHref} className={styles.primary}>
+							<PlatformIcon os="windows" />
+							Windows x64
+							<Download size={16} aria-hidden="true" />
+						</a>
+					)}
+					{macHref && (
+						<a href={macHref} className={styles.primary}>
+							<PlatformIcon os="macos" />
+							macOS Apple Silicon
+							<Download size={16} aria-hidden="true" />
+						</a>
+					)}
+					{linuxHref && (
+						<a href={linuxHref} className={styles.primary}>
+							<PlatformIcon os="linux" />
+							Linux x86_64
+							<Download size={16} aria-hidden="true" />
+						</a>
+					)}
+					{!downloads && (
 						<a href="#demo" className={styles.primary}>
 							<Translate id="v3.demo.title">Interactive demo</Translate>
 							<ArrowUp size={16} aria-hidden="true" />
 						</a>
 					)}
-					<a href={url ? `${RELEASES}/tag/${NATIVE_PREVIEW_TAG}` : RELEASES}>
-						{url ? (
+					{downloads?.windowsZip && downloads.windowsInstaller && (
+						<a href={downloads.windowsZip}>
+							Windows portable ZIP
+							<Download size={14} aria-hidden="true" />
+						</a>
+					)}
+					{downloads?.linuxDeb && (
+						<a href={downloads.linuxDeb}>
+							Linux .deb
+							<Download size={14} aria-hidden="true" />
+						</a>
+					)}
+					{downloads?.linuxTar && (
+						<a href={downloads.linuxTar}>
+							Linux .tar.gz
+							<Download size={14} aria-hidden="true" />
+						</a>
+					)}
+					<a href={downloads ? `${RELEASES}/tag/${NATIVE_PREVIEW_TAG}` : RELEASES}>
+						{downloads ? (
 							<Translate id="v3.notes">Release notes</Translate>
 						) : (
 							<Translate id="v3.releases">All releases on GitHub</Translate>
@@ -143,16 +197,16 @@ function Preview({ url }: { url: string | null }) {
 					<Translate id="v3.before">Before you try it</Translate>
 				</h3>
 				<p>
-					<Translate id="v3.requirements">
-						Use a Windows 11 x64 PC with Direct3D 11, Media Foundation and current graphics drivers.
-						Local Whisper needs AVX2, the Vulkan loader and a model you download in the app.
+					<Translate id="v3.requirements.all">
+						Keep OpenScreen 2.5.0 installed and test on a copy of your project. Local Whisper needs
+						a model downloaded in the app.
 					</Translate>
 				</p>
 				<p>
-					<Translate id="v3.install" values={{ exe: <code>openscreen-win.exe</code> }}>
-						{
-							"Extract the entire ZIP and run {exe} from the extracted folder. Start a new recording or work on a copy of your project."
-						}
+					<Translate id="v3.install.all">
+						Windows: run the Setup installer or extract the full portable ZIP. macOS: drag
+						OpenScreen.app from the DMG into Applications. Linux: make the AppImage executable or
+						install the .deb package.
 					</Translate>
 				</p>
 				<a href={`${REPO}/issues/new/choose`}>
@@ -166,7 +220,9 @@ function Preview({ url }: { url: string | null }) {
 
 export default function NativePreview() {
 	const { siteConfig } = useDocusaurusContext();
-	const url = (siteConfig.customFields?.previewUrl ?? null) as string | null;
+	const downloads = (siteConfig.customFields?.previewDownloads ?? null) as
+		| NativePreviewDownloads
+		| null;
 	const alt = translate({
 		id: "v3.screenshot",
 		message:
@@ -180,9 +236,9 @@ export default function NativePreview() {
 				message: "OpenScreen 3 preview — edit screen recordings as text",
 			})}
 			description={translate({
-				id: "v3.meta.description",
+				id: "v3.meta.description.all",
 				message:
-					"Try transcript editing in OpenScreen 3, a free, open-source screen recorder and editor. Interactive demo and native Windows x64 preview.",
+					"Try transcript editing in OpenScreen 3, a free, open-source native screen recorder and editor for Windows, macOS, and Linux.",
 			})}
 		>
 			<PageMetadata image={SCREENSHOT}>
@@ -211,7 +267,7 @@ export default function NativePreview() {
 							</Translate>
 						</p>
 						<div className={styles.actions}>
-							<PreviewLink url={url} />
+							<PreviewLink downloads={downloads} />
 							<Link to="/download/">
 								<Translate id="v3.stable">Stable release</Translate>
 								<ArrowRight size={15} aria-hidden="true" />
@@ -224,7 +280,7 @@ export default function NativePreview() {
 					<TranscriptDemo />
 				</header>
 				<Workflow alt={alt} />
-				<Preview url={url} />
+				<Preview downloads={downloads} />
 			</main>
 		</Layout>
 	);

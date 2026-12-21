@@ -105,6 +105,29 @@ final class PermissionsAndUpdaterTests: XCTestCase {
         XCTAssertTrue(parsedGh.result.updateAvailable)
         XCTAssertEqual(parsedGh.manifestAssetURL, "http://127.0.0.1:8768/latest-v3.json")
 
+        // Pre-release /releases array with low-SemVer marker tag extracts latest-v3.json asset URL.
+        let listJSON = """
+        [
+          { "tag_name": "0.0.0-native.3.0.0.rc.99", "draft": true, "prerelease": true, "assets": [] },
+          {
+            "tag_name": "0.0.0-native.3.0.0.rc.2",
+            "draft": false,
+            "prerelease": true,
+            "html_url": "https://github.com/getopenscreen/openscreen/releases/tag/0.0.0-native.3.0.0.rc.2",
+            "assets": [
+              { "name": "latest-v3.json", "browser_download_url": "http://127.0.0.1:8768/rc2-latest-v3.json" }
+            ]
+          },
+          { "tag_name": "v2.5.0", "draft": false, "prerelease": false, "assets": [] }
+        ]
+        """.data(using: .utf8)!
+        let parsedList = try NativeUpdateController.parseFeed(
+            currentVersion: "3.0.0-rc.1",
+            data: listJSON,
+            targetKey: "macos-arm64-zip"
+        )
+        XCTAssertEqual(parsedList.manifestAssetURL, "http://127.0.0.1:8768/rc2-latest-v3.json")
+
         // App Translocation / Downloads path must be rejected; /Applications/OpenScreen.app allowed.
         XCTAssertTrue(NativeUpdateController.isInApplicationsFolder(bundleURL: URL(fileURLWithPath: "/Applications/OpenScreen.app")))
         XCTAssertFalse(NativeUpdateController.isInApplicationsFolder(bundleURL: URL(fileURLWithPath: "/private/var/folders/xx/AppTranslocation/abc/d/OpenScreen.app")))

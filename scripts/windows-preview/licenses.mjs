@@ -44,6 +44,10 @@ const FILES = {
 		"DoumanAsh/clipboard-win/a71229f8eab05000491982a0e6b4b3e66b3e0c6c/LICENSE",
 		"c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
 	],
+	"nom-language 0.1.0 (MIT)": [
+		"rust-bakery/nom/2cec1b3e4c9ccac62c902d60c00de6d1549ccbe1/LICENSE",
+		"4dbda04344456f09a7a588140455413a9ac59b6b26a1ef7cdf9c800c012d87f0",
+	],
 	"MediaPipe (Apache-2.0)": [
 		"spdx/license-list-data/v3.26.0/text/Apache-2.0.txt",
 		"074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",

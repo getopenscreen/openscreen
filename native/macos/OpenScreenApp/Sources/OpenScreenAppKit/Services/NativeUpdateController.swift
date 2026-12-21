@@ -47,6 +47,7 @@ public final class NativeUpdateController: ObservableObject {
 
     private static let defaultReleasePage = "https://github.com/getopenscreen/openscreen/releases/latest"
     private static let defaultApiEndpoint = "https://api.github.com/repos/getopenscreen/openscreen/releases/latest"
+    private static let defaultReleasesListEndpoint = "https://api.github.com/repos/getopenscreen/openscreen/releases?per_page=20"
     private static let v3ManifestFilename = "latest-v3.json"
     private static let defaultFirstCheckMs: UInt64 = 60_000
     private static let intervalMs: UInt64 = 6 * 60 * 60 * 1000
@@ -169,7 +170,26 @@ public final class NativeUpdateController: ObservableObject {
         data: Data,
         targetKey: String = currentArchTargetKey
     ) throws -> (result: NativeUpdateCheckResult, target: UpdateTargetAssetDTO?, manifestAssetURL: String?) {
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        let root = try JSONSerialization.jsonObject(with: data)
+        let obj: [String: Any]
+        let payloadData: Data
+        if let dict = root as? [String: Any] {
+            obj = dict
+            payloadData = data
+        } else if let list = root as? [[String: Any]] {
+            let published = list.filter { ($0["draft"] as? Bool) != true }
+            let withManifest = published.first { entry in
+                guard let assets = entry["assets"] as? [[String: Any]] else { return false }
+                return assets.contains { ($0["name"] as? String) == v3ManifestFilename }
+            }
+            guard let picked = withManifest ?? published.first else {
+                throw NSError(domain: "OpenScreenUpdate", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "Release list contains no published release"
+                ])
+            }
+            obj = picked
+            payloadData = try JSONSerialization.data(withJSONObject: picked)
+        } else {
             throw NSError(domain: "OpenScreenUpdate", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "Invalid JSON in update feed"
             ])
@@ -201,7 +221,7 @@ public final class NativeUpdateController: ObservableObject {
         }
 
         // Case 2: GitHub Releases API JSON (`tag_name`, `html_url`, `assets[]`).
-        let res = try NativeUpdateChecker.parseReleasePayload(currentVersion: currentVersion, data: data)
+        let res = try NativeUpdateChecker.parseReleasePayload(currentVersion: currentVersion, data: payloadData)
         var manifestURL: String?
         if let assets = obj["assets"] as? [[String: Any]] {
             for asset in assets {
@@ -243,13 +263,17 @@ public final class NativeUpdateController: ObservableObject {
 
         let envEndpoint = ProcessInfo.processInfo.environment["OPENSCREEN_UPDATE_URL"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let endpoint = (envEndpoint?.isEmpty == false) ? envEndpoint! : Self.defaultApiEndpoint
+        let defaultEndpoint = AppVersion.current.contains("-")
+            ? Self.defaultReleasesListEndpoint
+            : Self.defaultApiEndpoint
+        let endpoint = (envEndpoint?.isEmpty == false) ? envEndpoint! : defaultEndpoint
         guard let url = URL(string: endpoint) else { return nil }
 
         do {
             let data = try await fetchData(url: url, timeout: 12)
             var parsed = try Self.parseFeed(currentVersion: AppVersion.current, data: data)
-            if parsed.result.updateAvailable, parsed.target == nil, let mURLStr = parsed.manifestAssetURL, let mURL = URL(string: mURLStr) {
+            // Always fetch an attached `latest-v3.json` even on low-SemVer `0.0.0-native.*` tags.
+            if parsed.target == nil, let mURLStr = parsed.manifestAssetURL, let mURL = URL(string: mURLStr) {
                 if let mData = try? await fetchData(url: mURL, timeout: 12),
                    let mParsed = try? Self.parseFeed(currentVersion: AppVersion.current, data: mData) {
                     parsed = (

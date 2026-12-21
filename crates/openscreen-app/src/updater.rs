@@ -26,9 +26,19 @@ use crate::settings_store::{compare_semver, APP_VERSION};
 pub const BACKGROUND_UPDATE_FIRST_CHECK_MS: u64 = 60 * 1000;
 /// Repeating interval between background update checks (6 h).
 pub const BACKGROUND_UPDATE_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
-/// Default GitHub Releases API endpoint when `OPENSCREEN_UPDATE_URL` is unset.
+/// Default GitHub Releases API endpoint when `OPENSCREEN_UPDATE_URL` is unset (stable builds).
 pub const DEFAULT_GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/getopenscreen/openscreen/releases/latest";
+/// GitHub Releases list API endpoint used by pre-release (`-rc.*`) builds so they discover
+/// subsequent RCs (including low-SemVer `0.0.0-native.*` tags carrying `latest-v3.json`) as well as
+/// the final stable release.
+pub const DEFAULT_GITHUB_RELEASES_LIST_API: &str =
+    "https://api.github.com/repos/getopenscreen/openscreen/releases?per_page=20";
+
+/// Returns `true` when `version` is a SemVer pre-release (e.g. `3.0.0-rc.1`).
+pub fn is_prerelease_version(version: &str) -> bool {
+    version.trim().trim_start_matches(['v', 'V']).contains('-')
+}
 /// Default human-facing release download page fallback.
 pub const DEFAULT_RELEASE_PAGE_URL: &str =
     "https://github.com/getopenscreen/openscreen/releases/latest";
@@ -449,14 +459,38 @@ pub fn parse_feed_payload(
         });
     }
 
-    // Case 2: GitHub Releases API JSON (`tag_name`, `html_url`, `assets[]`).
-    let tag = val
+    // Case 2: GitHub Releases API JSON — either a single release object OR an array from
+    // `/releases?per_page=20` (used by pre-release builds to discover RC → RC → stable).
+    let entry: &serde_json::Value = if let Some(arr) = val.as_array() {
+        let has_manifest = |r: &&serde_json::Value| {
+            r.get("assets")
+                .and_then(|a| a.as_array())
+                .is_some_and(|assets| {
+                    assets.iter().any(|item| {
+                        item.get("name").and_then(|n| n.as_str()) == Some(V3_MANIFEST_FILENAME)
+                    })
+                })
+        };
+        let non_draft: Vec<&serde_json::Value> = arr
+            .iter()
+            .filter(|r| r.is_object() && r.get("draft").and_then(|d| d.as_bool()) != Some(true))
+            .collect();
+        non_draft
+            .iter()
+            .copied()
+            .find(has_manifest)
+            .or_else(|| non_draft.first().copied())
+            .ok_or_else(|| anyhow!("Release list contains no published release"))?
+    } else {
+        &val
+    };
+    let tag = entry
         .get("tag_name")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("Release feed missing tag_name or version"))?;
-    let release_url = val
+    let release_url = entry
         .get("html_url")
         .and_then(|v| v.as_str())
         .map(str::trim)
@@ -467,7 +501,7 @@ pub fn parse_feed_payload(
     let latest = tag.trim_start_matches(['v', 'V']);
     let update_available = compare_semver(cur, latest) == std::cmp::Ordering::Less;
 
-    let manifest_asset_url = val
+    let manifest_asset_url = entry
         .get("assets")
         .and_then(|a| a.as_array())
         .and_then(|assets| {
@@ -614,14 +648,21 @@ pub fn resolve_available_update(
     let env_url = std::env::var("OPENSCREEN_UPDATE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty());
+    let default_endpoint = if is_prerelease_version(current_version) {
+        DEFAULT_GITHUB_RELEASES_LIST_API
+    } else {
+        DEFAULT_GITHUB_RELEASES_API
+    };
     let endpoint = url_override
         .or(env_url.as_deref())
-        .unwrap_or(DEFAULT_GITHUB_RELEASES_API);
+        .unwrap_or(default_endpoint);
     let target_key = current_target_key(channel);
     let body = fetch_url_bytes(endpoint, 12)?;
     let parsed = parse_feed_payload(current_version, &body, target_key)?;
 
-    if parsed.resolved.update_available && parsed.resolved.target.is_none() {
+    // Always fetch an attached `latest-v3.json` even when the GitHub tag itself is a low-SemVer
+    // channel marker (`0.0.0-native.3.0.0.rc.2`), because the manifest carries the real version.
+    if parsed.resolved.target.is_none() {
         if let Some(manifest_url) = parsed.manifest_asset_url.as_deref() {
             if let Ok(manifest_bytes) = fetch_url_bytes(manifest_url, 12) {
                 if let Ok(manifest_parsed) =
@@ -1595,5 +1636,191 @@ mod tests {
         assert!(format_mcp_update_notice("3.0.0-rc.1", InstallChannel::Store, Some(&cache)).is_none());
         assert!(format_mcp_update_notice("3.0.0-rc.1", InstallChannel::Dev, Some(&cache)).is_none());
         assert!(format_mcp_update_notice("9.9.9", InstallChannel::Nsis, Some(&cache)).is_none());
+    }
+
+    #[test]
+    fn rc_prerelease_discovers_next_rc_via_low_semver_tag_and_latest_v3_manifest() {
+        let payload = b"OPENSCREEN-V3-RC2-LOOPBACK-PAYLOAD";
+        let good_sha = sha256_bytes(payload);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_copy = payload.to_vec();
+        let sha_copy = good_sha.clone();
+        let target_key = current_target_key(InstallChannel::Nsis)
+            .or_else(|| current_target_key(InstallChannel::MacApp))
+            .or_else(|| current_target_key(InstallChannel::AppImage))
+            .unwrap_or("windows-x64-nsis");
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap();
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let (ctype, body): (&str, Vec<u8>) = if path == "/releases" {
+                    let json = serde_json::json!([
+                        {
+                            "tag_name": "0.0.0-native.3.0.0.rc.99",
+                            "draft": true,
+                            "prerelease": true,
+                            "html_url": format!("http://{addr}/draft"),
+                            "assets": []
+                        },
+                        {
+                            "tag_name": "0.0.0-native.3.0.0.rc.2",
+                            "draft": false,
+                            "prerelease": true,
+                            "html_url": format!("http://{addr}/releases/tag/0.0.0-native.3.0.0.rc.2"),
+                            "assets": [{
+                                "name": "latest-v3.json",
+                                "browser_download_url": format!("http://{addr}/latest-v3.json")
+                            }]
+                        },
+                        {
+                            "tag_name": "v2.5.0",
+                            "draft": false,
+                            "prerelease": false,
+                            "html_url": format!("http://{addr}/releases/tag/v2.5.0"),
+                            "assets": []
+                        }
+                    ]);
+                    ("application/json", json.to_string().into_bytes())
+                } else if path == "/latest-v3.json" {
+                    let json = serde_json::json!({
+                        "schemaVersion": 1,
+                        "version": "3.0.0-rc.2",
+                        "releaseUrl": format!("http://{addr}/releases/tag/0.0.0-native.3.0.0.rc.2"),
+                        "targets": {
+                            target_key: {
+                                "url": format!("http://{addr}/rc2.bin"),
+                                "sha256": sha_copy,
+                                "size": payload_copy.len(),
+                                "fileName": "OpenScreen-3.0.0-rc.2.bin"
+                            }
+                        }
+                    });
+                    ("application/json", json.to_string().into_bytes())
+                } else {
+                    ("application/octet-stream", payload_copy.clone())
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        let channel = if cfg!(windows) {
+            InstallChannel::Nsis
+        } else if cfg!(target_os = "macos") {
+            InstallChannel::MacApp
+        } else {
+            InstallChannel::AppImage
+        };
+        let tmp = std::env::temp_dir().join(format!("os3-updater-rc-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let feed_url = format!("http://{addr}/releases");
+        let prepared = check_and_prepare_update("3.0.0-rc.1", channel, &tmp, Some(&feed_url))
+            .unwrap()
+            .expect("rc.2 must be discovered through low-SemVer marker + latest-v3.json");
+        assert_eq!(prepared.state, UpdateBadgeState::Ready);
+        assert_eq!(prepared.version, "3.0.0-rc.2");
+        assert!(prepared.staged_path.as_ref().is_some_and(|p| p.is_file()));
+        assert_eq!(
+            sha256_file(prepared.staged_path.as_ref().unwrap()).unwrap(),
+            good_sha
+        );
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stable_and_rc_upgrade_loopback_3_0_0_to_3_0_1() {
+        assert!(is_prerelease_version("3.0.0-rc.1"));
+        assert!(!is_prerelease_version("3.0.0"));
+        assert!(!is_prerelease_version("v3.0.1"));
+
+        let payload = b"OPENSCREEN-3.0.1-UPGRADE-PAYLOAD";
+        let good_sha = sha256_bytes(payload);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_copy = payload.to_vec();
+        let sha_copy = good_sha.clone();
+        let target_key = current_target_key(InstallChannel::Nsis)
+            .or_else(|| current_target_key(InstallChannel::MacApp))
+            .or_else(|| current_target_key(InstallChannel::AppImage))
+            .unwrap_or("windows-x64-nsis");
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap();
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let (ctype, body): (&str, Vec<u8>) = if path == "/latest-v3.json" {
+                    let json = serde_json::json!({
+                        "schemaVersion": 1,
+                        "version": "3.0.1",
+                        "releaseUrl": format!("http://{addr}/releases/tag/v3.0.1"),
+                        "targets": {
+                            target_key: {
+                                "url": format!("http://{addr}/3.0.1.bin"),
+                                "sha256": sha_copy,
+                                "size": payload_copy.len(),
+                                "fileName": "OpenScreen-3.0.1.bin"
+                            }
+                        }
+                    });
+                    ("application/json", json.to_string().into_bytes())
+                } else {
+                    ("application/octet-stream", payload_copy.clone())
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        let channel = if cfg!(windows) {
+            InstallChannel::Nsis
+        } else if cfg!(target_os = "macos") {
+            InstallChannel::MacApp
+        } else {
+            InstallChannel::AppImage
+        };
+        let tmp =
+            std::env::temp_dir().join(format!("os3-updater-301-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let url = format!("http://{addr}/latest-v3.json");
+        let prepared = check_and_prepare_update("3.0.0", channel, &tmp, Some(&url))
+            .unwrap()
+            .expect("3.0.1 update must be prepared");
+        assert_eq!(prepared.state, UpdateBadgeState::Ready);
+        assert_eq!(prepared.version, "3.0.1");
+        assert_eq!(
+            sha256_file(prepared.staged_path.as_ref().unwrap()).unwrap(),
+            good_sha
+        );
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

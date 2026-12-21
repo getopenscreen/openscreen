@@ -257,10 +257,13 @@ public enum CaptureExclusionResolver {
     // (e.g. the webcam) stay out of display recordings. Keep the picker's TCC grant.
     @available(macOS 14.0, *)
     static func pickerConfiguration(
+        basedOn current: SCContentSharingPickerConfiguration,
         ownWindowIDs: [UInt32],
         bundleID: String?
     ) -> SCContentSharingPickerConfiguration {
-        var configuration = SCContentSharingPickerConfiguration()
+        // Swift's empty initializer only allows a single window on macOS 27.
+        // Preserve the shared picker's modes, including full display capture.
+        var configuration = current
         configuration.excludedWindowIDs = ownWindowIDs.map { Int($0) }
         if let bundleID, !bundleID.isEmpty {
             configuration.excludedBundleIDs = [bundleID]
@@ -1375,6 +1378,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             pendingSystemPickerCompletion = onSelected
             let picker = SCContentSharingPicker.shared
             picker.defaultConfiguration = CaptureExclusionResolver.pickerConfiguration(
+                basedOn: picker.defaultConfiguration,
                 ownWindowIDs: ownExcludedWindowIDsProvider(),
                 bundleID: Bundle.main.bundleIdentifier
             )

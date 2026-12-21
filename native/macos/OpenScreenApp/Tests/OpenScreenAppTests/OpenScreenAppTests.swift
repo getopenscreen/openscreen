@@ -2,6 +2,7 @@ import AVFoundation
 import ImageIO
 import Metal
 import AppKit
+import ScreenCaptureKit
 import OpenScreenCoreBridge
 import XCTest
 @testable import OpenScreenAppKit
@@ -545,13 +546,16 @@ final class OpenScreenAppTests: XCTestCase {
     func testSystemPickerExcludesOpenScreenOverlaysBeforeSharing() throws {
         guard #available(macOS 14.0, *) else { throw XCTSkip("No system picker") }
         let bundleID = "com.getopenscreen.OpenScreen"
+        var current = SCContentSharingPickerConfiguration()
+        current.allowedPickerModes = [.singleDisplay, .singleWindow, .singleApplication]
         let installed = CaptureExclusionResolver.pickerConfiguration(
-            ownWindowIDs: [12, 42], bundleID: bundleID
+            basedOn: current, ownWindowIDs: [12, 42], bundleID: bundleID
         )
+        XCTAssertEqual(installed.allowedPickerModes, current.allowedPickerModes)
         XCTAssertEqual(installed.excludedWindowIDs, [12, 42])
         XCTAssertEqual(installed.excludedBundleIDs, [bundleID])
         let unbundled = CaptureExclusionResolver.pickerConfiguration(
-            ownWindowIDs: [18], bundleID: nil
+            basedOn: current, ownWindowIDs: [18], bundleID: nil
         )
         XCTAssertEqual(unbundled.excludedWindowIDs, [18])
         XCTAssertTrue(unbundled.excludedBundleIDs.isEmpty)

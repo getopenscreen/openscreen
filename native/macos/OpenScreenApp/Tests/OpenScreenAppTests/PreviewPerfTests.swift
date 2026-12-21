@@ -38,6 +38,7 @@ final class PreviewPerfTests: XCTestCase {
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
         let before = try Data(contentsOf: fragmented)
+        XCTAssertNil(try PreviewMP4Copy.prepare(source: fragmented, ffmpeg: ffmpeg) { false })
         let output: URL
         do {
             let copy = try XCTUnwrap(PreviewMP4Copy.prepare(source: fragmented, ffmpeg: ffmpeg))

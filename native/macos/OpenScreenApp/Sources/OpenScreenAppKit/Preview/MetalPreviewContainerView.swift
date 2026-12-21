@@ -9,18 +9,32 @@ import OpenScreenCoreBridge
 import QuartzCore
 import SwiftUI
 
-// Some fragmented Windows captures report zero duration for both the movie
-// and its video track in AVFoundation. Keep a video-only, seekable copy for
-// the lifetime of the preview asset. The project still references the original.
+// AVFoundation can expose a track but no frames for fragmented Windows MP4s.
+// The seekable video copy lives only as long as the preview asset or the app.
+// The project still references the original.
 final class PreviewMP4Copy {
     let url: URL
+    private let terminationObserver: NSObjectProtocol
 
-    private init(url: URL) { self.url = url }
-    deinit { try? FileManager.default.removeItem(at: url) }
+    private init(url: URL) {
+        self.url = url
+        // AppKit can terminate with the current document and player still alive.
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(terminationObserver)
+        try? FileManager.default.removeItem(at: url)
+    }
 
     static func prepare(
         source: URL,
-        ffmpeg: URL? = Bundle.main.url(forAuxiliaryExecutable: "ffmpeg")
+        ffmpeg: URL? = Bundle.main.url(forAuxiliaryExecutable: "ffmpeg"),
+        needsCopy: () -> Bool = { true }
     ) throws -> PreviewMP4Copy? {
         guard source.isFileURL, source.pathExtension.lowercased() == "mp4",
               let ffmpeg, FileManager.default.isExecutableFile(atPath: ffmpeg.path),
@@ -29,7 +43,7 @@ final class PreviewMP4Copy {
         let file = try FileHandle(forReadingFrom: source)
         defer { try? file.close() }
         guard let header = try file.read(upToCount: 128 * 1024),
-              header.range(of: Data("mvex".utf8)) != nil else { return nil }
+              header.range(of: Data("mvex".utf8)) != nil, needsCopy() else { return nil }
 
         let copy = PreviewMP4Copy(url: FileManager.default.temporaryDirectory
             .appendingPathComponent("openscreen-preview-\(UUID().uuidString).mp4"))
@@ -250,7 +264,9 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             self.videoTrack = pooled.videoTrack
         }
         let loadGen = coordinator.loadGeneration
-        let hasWarmMetadata = (pooled?.videoTrack != nil && (pooled?.durationSec ?? 0) > 0)
+        // A prewarmed Windows MP4 may have a plausible duration but no decodable sample.
+        let hasWarmFrames = pooled?.videoTrack != nil && (pooled?.durationSec ?? 0) > 0
+            && pooled?.cacheSnapshot.entries.isEmpty == false
         lock.unlock()
 
         previous?.pause()
@@ -283,7 +299,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         self.videoOutput = output
         lock.unlock()
 
-        if hasWarmMetadata {
+        if hasWarmFrames {
             return
         }
 
@@ -302,8 +318,16 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
             self.lock.unlock()
 
             var meta = Self.loadAssetMetadata(loadedAsset)
-            if meta.durationSec == 0, meta.track != nil,
-               let copy = try? PreviewMP4Copy.prepare(source: loadedAsset.url) {
+            let copy = try? PreviewMP4Copy.prepare(source: loadedAsset.url) {
+                guard let track = meta.track else { return false }
+                if meta.durationSec == 0 { return true }
+                let probe = ZeroCopyAssetReaderSession(
+                    path: path, asset: loadedAsset, track: track,
+                    frameDurationSec: meta.frameDurationSec, pixelFormat: self.pixelFormat
+                )
+                return probe.decodeFrame(at: 0) == nil
+            }
+            if let copy {
                 let flat = AVURLAsset(url: copy.url)
                 let recovered = Self.loadAssetMetadata(flat)
                 if recovered.durationSec > 0, recovered.track != nil {

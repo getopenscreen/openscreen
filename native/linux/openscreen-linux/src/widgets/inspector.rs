@@ -202,6 +202,13 @@ impl EditSession {
         true
     }
 
+    fn remove_layout_change(&self, id: &str) -> bool {
+        self.commit("Remove layout region", |doc| {
+            *doc = openscreen_core::layout_regions::remove_layout_change(doc, id);
+            true
+        })
+    }
+
     fn commit_slider(&self, label: &str, mutate: impl FnOnce(&mut AxcutDocument) -> bool) -> bool {
         if self.syncing.get() {
             return false;
@@ -3660,16 +3667,8 @@ impl FloatingInspectorWidget {
                     return;
                 }
                 sess.commit("Change layout region", |d| {
-                    if let Some(r) = d
-                        .layout_regions
-                        .as_mut()
-                        .and_then(|v| v.iter_mut().find(|r| r.id == rid))
-                    {
-                        r.preset = preset;
-                        true
-                    } else {
-                        false
-                    }
+                    *d = openscreen_core::layout_regions::set_layout_preset(d, &rid, preset);
+                    true
                 });
             });
             p_row.append(&b);
@@ -3685,15 +3684,7 @@ impl FloatingInspectorWidget {
             let rid = region_id.to_string();
             let clear_cb = Rc::clone(&self.on_clear_selection);
             del_btn.connect_clicked(move |_| {
-                if sess.commit("Remove layout region", |d| {
-                    if let Some(regions) = d.layout_regions.as_mut() {
-                        let before = regions.len();
-                        pills::remove_region_pill(regions, &rid);
-                        regions.len() < before
-                    } else {
-                        false
-                    }
-                }) {
+                if sess.remove_layout_change(&rid) {
                     clear_cb();
                 }
             });
@@ -8867,6 +8858,49 @@ pub(crate) fn unit_scalar_to_pct(raw: f64) -> f64 {
 mod tests {
     use super::*;
     use openscreen_core::document::{create_empty_document, AxcutZoomRegion, ZoomFocus};
+
+    #[test]
+    fn removing_one_of_two_dual_frames_extends_previous_layout_and_keeps_later_changes() {
+        use openscreen_core::document::{AxcutClip, RegionOrigin};
+        use openscreen_core::layout_regions::add_layout_change;
+
+        let mut initial = create_empty_document("layout", "Layout", "2026-01-01T00:00:00Z");
+        initial.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(18.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 18.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        let doc = add_layout_change(&initial, 2.0, LayoutPreset::DualFrame);
+        let doc = add_layout_change(&doc, 6.0, LayoutPreset::CameraOnly);
+        let doc = add_layout_change(&doc, 12.0, LayoutPreset::DualFrame);
+        let original = doc.layout_regions.as_ref().unwrap();
+        assert_eq!(original.len(), 4);
+        let session = EditSession::new(
+            Rc::new(RefCell::new(doc.clone())),
+            Rc::new(RefCell::new(CommandHistory::new(10))),
+            Rc::new(|| {}),
+        );
+        assert!(session.remove_layout_change(&original[1].id));
+        let after = session.doc.borrow().layout_regions.clone().unwrap();
+        assert_eq!(after[0].end_ms, 6000.0);
+        assert_eq!(after[0].source_end_sec, Some(6.0));
+        assert_eq!(after[1..], original[2..]);
+        assert!(!session.remove_layout_change(&original[1].id));
+        session
+            .history
+            .borrow_mut()
+            .undo(&mut session.doc.borrow_mut());
+        assert_eq!(*session.doc.borrow(), doc);
+    }
 
     #[test]
     fn zoom_preset_change_and_reentrant_callback_never_panics_refcell() {

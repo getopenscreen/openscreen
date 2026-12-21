@@ -107,6 +107,25 @@ pub(super) fn filter_video_assets<'a>(doc: &'a AxcutDocument, query: &str) -> Ve
         .collect()
 }
 
+// Still images are represented by video assets with a fixed duration.
+fn is_thumbnail_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "webp"]
+                .iter()
+                .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+        })
+}
+
+async fn load_thumbnail(path: &Path) -> Result<gtk4::gdk_pixbuf::Pixbuf> {
+    let stream = gtk4::gio::File::for_path(path)
+        .read_future(glib::Priority::DEFAULT)
+        .await?;
+    // Two device pixels per logical pixel of the 248 × 92 card.
+    Ok(gtk4::gdk_pixbuf::Pixbuf::from_stream_at_scale_future(&stream, 496, 184, true).await?)
+}
+
 pub(super) fn format_asset_metadata_summary(asset: &AxcutAsset, timeline_uses: usize) -> String {
     let mut parts = vec![format_asset_duration(asset)];
     if let Some(ref v) = asset.video {
@@ -1444,6 +1463,26 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 film_icon.set_vexpand(true);
                 thumb.append(&film_icon);
                 thumb_overlay.set_child(Some(&thumb));
+                let path = Path::new(&asset.original_path);
+                if is_thumbnail_image(path) {
+                    // Overlay children do not change the grid's natural size. Insert
+                    // below the badge and add button, before either is attached.
+                    let picture = gtk4::Picture::new();
+                    picture.set_content_fit(gtk4::ContentFit::Cover);
+                    picture.set_can_target(false);
+                    thumb_overlay.set_overflow(gtk4::Overflow::Hidden);
+                    thumb_overlay.add_overlay(&picture);
+                    let picture = picture.downgrade();
+                    let path = path.to_owned();
+                    glib::MainContext::default().spawn_local(async move {
+                        let Ok(pixels) = load_thumbnail(&path).await else {
+                            return; // Missing or damaged files retain the film icon.
+                        };
+                        if let Some(picture) = picture.upgrade() {
+                            picture.set_paintable(Some(&gdk::Texture::for_pixbuf(&pixels)));
+                        }
+                    });
+                }
 
                 let in_timeline = d.timeline.clips.iter().any(|c| c.asset_id == asset.id);
                 if in_timeline {
@@ -1931,6 +1970,20 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
 mod tests {
     use super::*;
     use openscreen_core::document::create_empty_document;
+
+    #[test]
+    fn still_card_loads_a_scaled_png_and_handles_missing_media() -> Result<()> {
+        assert!(is_thumbnail_image(Path::new("cover.PNG")));
+        assert!(!is_thumbnail_image(Path::new("cover.png.mp4")));
+        let png = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../public/openscreen.png");
+        glib::MainContext::new().block_on(async {
+            let image = load_thumbnail(&png).await?;
+            assert!(image.width() > 0 && image.width() <= 496);
+            assert!(image.height() > 0 && image.height() <= 184);
+            assert!(load_thumbnail(&png.with_extension("missing")).await.is_err());
+            Ok(())
+        })
+    }
 
     #[test]
     fn library_adds_full_clips_once_per_drop_and_reorders_without_copying() -> Result<()> {

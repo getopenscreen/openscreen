@@ -2447,6 +2447,61 @@ impl ZeroCopyGpuPipeline {
         if layout.timeline_dock.height > 10.0 {
             self.draw_timeline_dock(state, layout)?;
         }
+        // The dock paints an opaque background. Draw the drop target and card above it.
+        if let Some(ActiveDrag::MediaCardDrag {
+            ref asset_id,
+            anchor_x,
+            anchor_y,
+            cur_x,
+            cur_y,
+        }) = state.active_drag
+        {
+            if (cur_x - anchor_x).hypot(cur_y - anchor_y) > 8.0 {
+                let over_dock = layout.timeline_dock.contains(cur_x, cur_y);
+                let dock_highlight = RectF {
+                    x: layout.timeline_dock.x + 8.0,
+                    y: layout.timeline_dock.y + 4.0,
+                    width: layout.timeline_dock.width - 16.0,
+                    height: layout.timeline_dock.height - 8.0,
+                };
+                self.d2d_context.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(dock_highlight),
+                        radiusX: 10.0,
+                        radiusY: 10.0,
+                    },
+                    if over_dock { &brand_b } else { &border_hi_b },
+                    1.5,
+                    self.dashed_stroke_style.as_ref(),
+                );
+                let drag_lbl = state
+                    .doc
+                    .assets
+                    .iter()
+                    .find(|a| a.id == *asset_id)
+                    .map(|a| a.label.as_str())
+                    .unwrap_or("Clip");
+                let ghost = RectF {
+                    x: cur_x - 64.0,
+                    y: cur_y - 16.0,
+                    width: 128.0,
+                    height: 32.0,
+                };
+                let gbg = self.make_brush(tokens.surface_2.with_alpha(0.92))?;
+                self.fill_round(ghost, 8.0, &gbg);
+                self.stroke_round(ghost, 8.0, &brand_b, 1.5);
+                self.draw_text(
+                    drag_lbl,
+                    ghost,
+                    12.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
+            }
+        }
         if let Some(grip) = state.highlighted_divider(layout) {
             let accent = self.make_brush(tokens.accent_soft)?;
             self.d2d_context.FillRectangle(&d2d_rect(grip), &accent);
@@ -10009,62 +10064,6 @@ impl ZeroCopyGpuPipeline {
             }
             self.draw_panel_controls(state, &layout.media_detail_controls)?;
         }
-
-        // Live drag feedback when dragging a Media card onto the bottom Arrange clips dock
-        if let Some(ActiveDrag::MediaCardDrag {
-            ref asset_id,
-            anchor_x,
-            anchor_y,
-            cur_x,
-            cur_y,
-        }) = state.active_drag
-        {
-            if (cur_x - anchor_x).hypot(cur_y - anchor_y) > 8.0 {
-                let over_dock = layout.timeline_dock.contains(cur_x, cur_y);
-                let dock_highlight = RectF {
-                    x: layout.timeline_dock.x + 8.0,
-                    y: layout.timeline_dock.y + 4.0,
-                    width: layout.timeline_dock.width - 16.0,
-                    height: layout.timeline_dock.height - 8.0,
-                };
-                self.d2d_context.DrawRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: d2d_rect(dock_highlight),
-                        radiusX: 10.0,
-                        radiusY: 10.0,
-                    },
-                    if over_dock { &brand_b } else { &border_hi_b },
-                    1.5,
-                    self.dashed_stroke_style.as_ref(),
-                );
-                let drag_lbl = state
-                    .doc
-                    .assets
-                    .iter()
-                    .find(|a| a.id == *asset_id)
-                    .map(|a| a.label.as_str())
-                    .unwrap_or("Clip");
-                let ghost = RectF {
-                    x: cur_x - 64.0,
-                    y: cur_y - 16.0,
-                    width: 128.0,
-                    height: 32.0,
-                };
-                let gbg = self.make_brush(tokens.surface_2.with_alpha(0.92))?;
-                self.fill_round(ghost, 8.0, &gbg);
-                self.stroke_round(ghost, 8.0, &brand_b, 1.5);
-                self.draw_text(
-                    drag_lbl,
-                    ghost,
-                    12.0,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Center,
-                    tokens.fg_emphasis,
-                    &state.locale,
-                )?;
-            }
-        }
         Ok(())
     }
 
@@ -12111,6 +12110,42 @@ fn preview_wallpaper_anim_override(_state: &EditorPilotState) -> Option<f64> {
 mod perf_regression_tests {
     use super::*;
     use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
+
+    #[test]
+    fn media_drag_preview_is_visible_inside_the_painted_dock() -> Result<()> {
+        let gpu = ZeroCopyGpuPipeline::new()?;
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+        state.mode = EditorWorkspaceMode::Media;
+        let (before, layout) = gpu.render_to_bgra_pixels(1280, 720, 96.0, &state)?;
+        let dock = layout.timeline_dock;
+        let x = (dock.x + dock.width / 2.0) as usize;
+        let y = (dock.y + dock.height / 2.0) as usize;
+        let (id, _, card) = &layout.media_cards[0];
+        state.active_drag = Some(ActiveDrag::MediaCardDrag {
+            asset_id: id.clone(),
+            anchor_x: card.x + 12.0,
+            anchor_y: card.y + 12.0,
+            cur_x: x as f32,
+            cur_y: y as f32,
+        });
+        let (during, _) = gpu.render_to_bgra_pixels(1280, 720, 96.0, &state)?;
+        // Ignore the outer dock outline. The 128 × 32 card must survive the dock fill.
+        let mut changed = 0;
+        for row in y - 16..y + 16 {
+            for col in x - 64..x + 64 {
+                let i = (row * 1280 + col) * 4;
+                if before[i..i + 4] != during[i..i + 4] {
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 180, "only {changed} pixels changed under the drag");
+        Ok(())
+    }
 
     #[test]
     fn win_p0_3_waveform_cache_retains_64_multi_clip_entries_and_evicts_lru() {

@@ -8,6 +8,19 @@ import XCTest
 @testable import OpenScreenAppKit
 
 final class OpenScreenAppTests: XCTestCase {
+    func testInsertedSpeechHoldsOnlyTheParentScreenFrame() throws {
+        let json = """
+        {"startSec":0.995,"endSec":1.395,"sourceSec":0,"heldFrame":0.995,"offset":0.025}
+        """
+        let clip = try JSONDecoder().decode(TimelinePreview.Clip.self, from: Data(json.utf8))
+        let first = clip.decoderTimes(at: 1.12)
+        let last = clip.decoderTimes(at: 1.32)
+        XCTAssertEqual(first.screen, 0.995)
+        XCTAssertEqual(last.screen, first.screen)
+        XCTAssertEqual(first.camera, 0.10, accuracy: 0.0001)
+        XCTAssertEqual(last.camera, 0.30, accuracy: 0.0001)
+    }
+
     func testPanelResizePreservesSpaceForThePreviewAndTimelineLanes() {
         let wide = EditorPanelLayout.width(600, shellWidth: 1438, chatOpen: false, transcript: true)
         XCTAssertEqual(wide, 600)

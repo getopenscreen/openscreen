@@ -1696,8 +1696,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             }
             screenPlayer.loadIfNeeded(path: clip.path)
             camPlayer.loadIfNeeded(path: clip.camera)
-            let source = clip.sourceTime(ctrl.timelineSec)
-            let srcSec = clip.heldFrame ?? source
+            let (srcSec, camSec) = clip.decoderTimes(at: ctrl.timelineSec)
             let effectiveRate = (ctrl.latestAudioPlan?.playbackRate ?? 1.0) * ctrl.playbackRate
             let playing = ctrl.playing && !ctrl.isScrubbing
             let moving = playing && clip.heldFrame == nil
@@ -1707,7 +1706,6 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 playing: moving,
                 scrubbing: ctrl.isScrubbing
             )
-            let camSec = max(0, source - clip.offset)
             camPlayer.syncPlaybackTransport(playing: playing, sourceSec: camSec, rate: effectiveRate)
             let webcamBuffer = clip.camera == nil ? nil : camPlayer.copyPixelBuffer(
                 atSourceSec: camSec, playing: playing, scrubbing: ctrl.isScrubbing)
@@ -1778,11 +1776,11 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                     ? max(0.0, ctrl.programmeTime(ctrl.timelineSec))
                     : nil
 
+                // Let the core resolve the inserted clip's own clock for captions and effects.
                 if let quad = try? compositor.compose(
                     screenBuffer: effectiveScreen,
                     webcamBuffer: webcamBuffer,
                     timelineSec: ctrl.timelineSec,
-                    sourceSecOverride: clip.heldFrame,
                     animSecOverride: animOverride
                 ) {
                     let rtTexture = compositor.retainCompositedTexture()

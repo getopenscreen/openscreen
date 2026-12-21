@@ -59,8 +59,10 @@ struct TimelinePreview: Decodable {
             return source * CGFloat(cropRegion.width / cropRegion.height)
         }
 
-        func sourceTime(_ rawSec: Double) -> Double {
-            sourceSec + min(max(0, rawSec - startSec), max(0, endSec - startSec - 0.01))
+        func decoderTimes(at rawSec: Double) -> (screen: Double, camera: Double) {
+            let source = sourceSec + min(max(0, rawSec - startSec), max(0, endSec - startSec - 0.01))
+            // Only the screen decoder samples the frozen frame in the parent recording.
+            return (heldFrame ?? source, max(0, source - offset))
         }
     }
 

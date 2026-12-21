@@ -301,6 +301,19 @@ final class PermissionsAndUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveAudioEngineResumesOnlyActiveSegmentsAtCurrentSourceTime() {
+        var segment = LiveAudioEngine.ScheduledPlaybackState(
+            assetURL: URL(fileURLWithPath: "/tmp/voice.wav"),
+            startSourceSec: 1.5, startHostSec: 12, rate: 1.5, fileDurationSec: 6, active: true
+        )
+        XCTAssertEqual(segment.resumePosition(at: 12.5), 2.25)
+        XCTAssertEqual(segment.resumePosition(at: 11), 1.5)
+        XCTAssertNil(segment.resumePosition(at: 15))
+        segment.active = false
+        XCTAssertNil(segment.resumePosition(at: 13))
+    }
+
+    @MainActor
     func testLiveAudioEngineReconnectsOnSampleRateOrChannelMismatch() {
         let fmt44Stereo = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
         let fmt48Stereo = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!

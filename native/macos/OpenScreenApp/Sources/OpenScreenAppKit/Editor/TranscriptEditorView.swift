@@ -162,13 +162,13 @@ public struct TranscriptEditorView: View {
                     ProgressView(value: Double(narration.level)).tint(p.brand)
                 } else {
                     Button { fill(voice: true) } label: {
-                        Label(fr ? "Voix" : "Voice", systemImage: "plus")
+                        Label(fr ? "Voix" : "Voice", systemImage: narration.sheet?.fillIcon(voice: true) ?? "plus")
                     }
                     .help(osNative: fr ? "Ajouter la voix aux passages muets" : "Add voice to silent passages")
                     .osInteractiveCursor(enabled: !narration.busy)
                     .disabled(narration.busy)
                     Button { fill(voice: false) } label: {
-                        Label(fr ? "Caméra" : "Camera", systemImage: "plus")
+                        Label(fr ? "Caméra" : "Camera", systemImage: narration.sheet?.fillIcon(voice: false) ?? "plus")
                     }
                     .help(osNative: fr ? "Ajouter la caméra aux passages sans image" : "Add missing camera")
                     .osInteractiveCursor(enabled: !narration.busy)

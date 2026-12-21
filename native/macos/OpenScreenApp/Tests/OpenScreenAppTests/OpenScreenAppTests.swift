@@ -8,6 +8,23 @@ import XCTest
 @testable import OpenScreenAppKit
 
 final class OpenScreenAppTests: XCTestCase {
+    func testTranscriptFillIconsTrackMissingLayersAcrossAllPassages() throws {
+        let json = """
+        {"text":"Hello","pieces":[],"cuts":[],"requests":[
+          {"missingVoice":false,"missingCamera":false},
+          {"missingVoice":false,"missingCamera":true}
+        ]}
+        """
+        var sheet = try JSONDecoder().decode(NarrationSheet.self, from: Data(json.utf8))
+        XCTAssertEqual(sheet.fillIcon(voice: true), "checkmark")
+        XCTAssertEqual(sheet.fillIcon(voice: false), "plus")
+        sheet.requests = [.init(missingVoice: true, missingCamera: false)]
+        XCTAssertEqual(sheet.fillIcon(voice: true), "plus")
+        XCTAssertEqual(sheet.fillIcon(voice: false), "checkmark")
+        sheet.requests = []
+        XCTAssertEqual(sheet.fillIcon(voice: false), "plus")
+    }
+
     func testInsertedSpeechHoldsOnlyTheParentScreenFrame() throws {
         let json = """
         {"startSec":0.995,"endSec":1.395,"sourceSec":0,"heldFrame":0.995,"offset":0.025}

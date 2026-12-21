@@ -80,6 +80,26 @@ pub fn transcript_popup_camera_label(active: bool, fr: bool) -> &'static str {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct FillState {
+    voice_complete: bool,
+    camera_complete: bool,
+    queued: usize,
+}
+
+impl FillState {
+    fn for_requests(requests: &[openscreen_core::narration::Request]) -> Self {
+        Self {
+            voice_complete: !requests.is_empty() && !requests.iter().any(|r| r.missing_voice),
+            camera_complete: !requests.is_empty() && !requests.iter().any(|r| r.missing_camera),
+            queued: requests
+                .iter()
+                .map(|r| usize::from(r.voice) + usize::from(r.camera))
+                .sum(),
+        }
+    }
+}
+
 fn set_widget_css_class(widget: &impl IsA<gtk4::Widget>, class: &str, active: bool) {
     if active {
         widget.add_css_class(class);
@@ -120,6 +140,7 @@ struct Pane {
     seek: Rc<dyn Fn(f64)>,
     changed: Rc<dyn Fn()>,
     sheet: RefCell<Rc<Sheet>>,
+    fill_state: Cell<FillState>,
     cursor: RefCell<Editor>,
     view: gtk4::TextView,
     gutter: gtk4::DrawingArea,
@@ -397,6 +418,7 @@ impl TranscriptPaneWidget {
             seek: on_seek,
             changed: on_doc_changed,
             sheet: RefCell::new(Rc::new(Sheet::default())),
+            fill_state: Cell::new(FillState::default()),
             cursor: RefCell::default(),
             view,
             title,
@@ -631,15 +653,13 @@ impl TranscriptPaneWidget {
         )));
         p.voice.set_label(transcript_popup_voice_label(false, fr));
         p.camera.set_label(transcript_popup_camera_label(false, fr));
-        p.fill_voice.set_label(choose("+ Voix", "+ Voice"));
-        p.fill_cam.set_label(choose("+ Caméra", "+ Camera"));
         p.extend.set_label(choose("Prolonger", "Extend"));
         p.empty_lbl.set_text(choose(
             "Aucune transcription — cliquez sur Transcrire pour en générer une.",
             "No transcript yet — click Transcribe to generate one.",
         ));
         p.progress_bar.set_text(Some(choose("Transcription…", "Transcribing…")));
-        p.generate.set_label(&p.generate_label());
+        p.update_fill_labels();
         for (button, french, english) in [
             (
                 &p.transcribe,
@@ -732,26 +752,31 @@ impl Pane {
     fn fr(&self) -> bool {
         self.catalog.borrow().locale.starts_with("fr")
     }
+    fn update_fill_labels(&self) {
+        let state = self.fill_state.get();
+        let fr = self.fr();
+        self.fill_voice.set_label(if state.voice_complete {
+            transcript_popup_voice_label(true, fr)
+        } else if fr {
+            "+ Voix"
+        } else {
+            "+ Voice"
+        });
+        self.fill_cam.set_label(if state.camera_complete {
+            transcript_popup_camera_label(true, fr)
+        } else if fr {
+            "+ Caméra"
+        } else {
+            "+ Camera"
+        });
+        self.generate.set_label(&self.generate_label());
+    }
     fn generate_label(&self) -> String {
         let fr = self.fr();
         if self.cursor.borrow().generating() {
             return if fr { "Annuler" } else { "Cancel" }.to_string();
         }
-        let s = self.snapshot();
-        let mut count = 0usize;
-        let mut in_voice = false;
-        let mut in_cam = false;
-        for p in &s.pieces {
-            let need_voice = (p.edited || p.synth) && !p.generated;
-            if need_voice && !in_voice {
-                count += 1;
-            }
-            in_voice = need_voice;
-            if p.camera && !in_cam {
-                count += 1;
-            }
-            in_cam = p.camera;
-        }
+        let count = self.fill_state.get().queued;
         if count > 0 {
             if fr {
                 format!("Générer ({count})")
@@ -779,6 +804,9 @@ impl Pane {
         let d = self.doc.borrow();
         self.captions.set_active(read_caption_settings(&d).enabled);
         let s = Rc::new(Sheet::new(&d));
+        // Use the same clip-local requests as the generator, including after an undo.
+        let requests = openscreen_core::narration::requests_for_sheet(&d, &s);
+        self.fill_state.set(FillState::for_requests(&requests));
         drop(d);
         let b = self.view.buffer();
         let mut n = self.cursor.borrow_mut();
@@ -821,7 +849,7 @@ impl Pane {
         drop(n);
         self.sheet.replace(s);
         self.update_empty_state();
-        self.generate.set_label(&self.generate_label());
+        self.update_fill_labels();
         self.gutter.queue_draw();
         if !local || self.locked() {
             self.menu.set_visible(false);
@@ -1562,6 +1590,39 @@ mod tests {
         assert_eq!(span("a\n\n\nb", "a\nb"), (2, 4, 2));
         assert_eq!(span("", "é"), (0, 0, 1));
         assert_eq!(span("é", ""), (0, 1, 0));
+    }
+
+    #[test]
+    fn fill_state_counts_requested_layers_and_checks_all_passages() {
+        use super::FillState;
+        use openscreen_core::narration::Request;
+        let first = Request {
+            clip_id: "A".into(),
+            start: 0.0,
+            end: 1.0,
+            text: "One".into(),
+            voice: true,
+            camera: true,
+            has_voice: false,
+            missing_camera: false,
+            missing_voice: false,
+        };
+        let second = Request {
+            clip_id: "B".into(),
+            text: "Two".into(),
+            voice: false,
+            camera: false,
+            has_voice: true,
+            missing_camera: true,
+            ..first.clone()
+        };
+        let empty = FillState::for_requests(&[]);
+        assert!(!empty.voice_complete && !empty.camera_complete);
+        let done = FillState::for_requests(std::slice::from_ref(&first));
+        assert!(done.voice_complete && done.camera_complete);
+        let mixed = FillState::for_requests(&[first, second]);
+        assert!(mixed.voice_complete && !mixed.camera_complete);
+        assert_eq!(mixed.queued, 2);
     }
 
     #[test]

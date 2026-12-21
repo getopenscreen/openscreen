@@ -416,7 +416,7 @@ public final class LiveAudioEngine: ObservableObject {
     @Published public private(set) var activePrimaryAssetId: String?
     @Published public private(set) var activeAuxiliaryTrackIds: Set<String> = []
 
-    private struct ScheduledPlaybackState {
+    struct ScheduledPlaybackState {
         var assetURL: URL
         var startSourceSec: Double
         var startHostSec: Double
@@ -430,6 +430,12 @@ public final class LiveAudioEngine: ObservableObject {
 
         func reachedFileEnd(at hostSec: Double) -> Bool {
             fileDurationSec > 0.05 && estimatedSourceSec(at: hostSec) >= fileDurationSec - 0.02
+        }
+
+        func resumePosition(at hostSec: Double) -> Double? {
+            guard active else { return nil }
+            let position = estimatedSourceSec(at: hostSec)
+            return position < fileDurationSec ? position : nil
         }
     }
 
@@ -615,9 +621,30 @@ public final class LiveAudioEngine: ObservableObject {
                 self.voiceEnhanceNode = unit
                 self.voiceEnhanceUnit = au
                 if wasRunning {
-                    try? engine.start()
+                    self.startEngineIfNeeded()
+                    if engine.isRunning {
+                        self.resumeScheduledAudioAfterRewire()
+                    }
                 }
             }
+        }
+    }
+
+    // The effect can finish loading after the first Play. Disconnecting the mixer
+    // invalidates player segments even though our transport still considers them active.
+    private func resumeScheduledAudioAfterRewire() {
+        let now = CACurrentMediaTime()
+        if let primary = primarySchedule, let position = primary.resumePosition(at: now) {
+            schedulePrimaryAudio(atSourceSec: position, rate: primary.rate, assetURL: primary.assetURL)
+        }
+        let tracks = auxiliarySchedules
+        for (id, track) in tracks {
+            guard let position = track.resumePosition(at: now),
+                  let player = auxiliaryNodes[id]?.player else { continue }
+            scheduleAuxiliaryTrack(
+                trackId: id, assetURL: track.assetURL, sourceSec: position,
+                rate: track.rate, volume: player.volume
+            )
         }
     }
 

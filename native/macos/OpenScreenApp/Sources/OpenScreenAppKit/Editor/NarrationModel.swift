@@ -37,6 +37,19 @@ struct NarrationSheet: Decodable, Equatable {
     let positionSec: Double?
     var mediaStatus: String? = nil
     var mode: String? = nil
+    // The Rust transcript projection includes both queued work and unfilled passages.
+    struct Request: Decodable, Equatable {
+        let missingVoice: Bool
+        let missingCamera: Bool
+    }
+
+    var requests: [Request]? = nil
+
+    func fillIcon(voice: Bool) -> String {
+        guard let requests, !requests.isEmpty else { return "plus" }
+        let missing = requests.contains { voice ? $0.missingVoice : $0.missingCamera }
+        return missing ? "plus" : "checkmark"
+    }
 
     func at(_ index: Int) -> Piece? {
         pieces.last { $0.start <= index } ?? pieces.first

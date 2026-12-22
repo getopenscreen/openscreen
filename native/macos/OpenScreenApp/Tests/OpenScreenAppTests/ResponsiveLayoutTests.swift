@@ -306,13 +306,20 @@ final class ResponsiveLayoutTests: XCTestCase {
                     capture: capture,
                     webcam: webcam
                 )
-                let (win, host, _) = runOffscreenLayoutPass(shell, size: size)
+                // The AppKit host can fit while SwiftUI lays out a taller shell
+                // and clips the top bar on the first frame.
+                var measuredSize = CGSize.zero
+                let measuredShell = shell.background(GeometryReader { proxy in
+                    Color.clear.onAppear { measuredSize = proxy.size }
+                })
+                let (win, host, _) = runOffscreenLayoutPass(measuredShell, size: size)
                 defer {
                     win.contentView = nil
                     win.orderOut(nil)
                 }
                 XCTAssertEqual(host.bounds.width, size.width, accuracy: 1.0)
                 XCTAssertEqual(host.bounds.height, size.height, accuracy: 1.0)
+                XCTAssertEqual(measuredSize.height, size.height, accuracy: 1.0, "Mode \(mode), size \(size)")
             }
         }
 

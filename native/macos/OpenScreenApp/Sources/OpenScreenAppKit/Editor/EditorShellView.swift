@@ -714,6 +714,9 @@ public struct EditorShellView: View {
                 }
             }
         }
+        // Measure the window proposal even when the initial timeline and stage
+        // would make the stack taller. Otherwise the split keeps its own oversized height.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .background(GeometryReader { proxy in
             Color.clear.onAppear { shellSize = proxy.size }
                 .onChange(of: proxy.size) { shellSize = $0 }

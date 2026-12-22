@@ -191,7 +191,6 @@ bool WebcamCapture::initialize(
     bool preferNv12) {
     fps_ = std::clamp(requestedFps > 0 ? requestedFps : 30, 1, 60);
     usingDirectShow_ = false;
-    selectedMatchScore_ = 0;
     if (!succeeded(MFStartup(MF_VERSION), "MFStartup(webcam)")) {
         if (directShowCapture_.initialize(deviceId, deviceName, directShowClsid, requestedWidth, requestedHeight, fps_)) {
             usingDirectShow_ = true;
@@ -209,25 +208,6 @@ bool WebcamCapture::initialize(
             usingDirectShow_ = true;
             return true;
         }
-        return false;
-    }
-
-    if ((!deviceId.empty() || !deviceName.empty()) && selectedMatchScore_ <= 0) {
-        if (mediaSource_) {
-            mediaSource_->Shutdown();
-        }
-        sourceReader_.Reset();
-        mediaSource_.Reset();
-        if (mfStarted_) {
-            MFShutdown();
-            mfStarted_ = false;
-        }
-        if (directShowCapture_.initialize(deviceId, deviceName, directShowClsid, requestedWidth, requestedHeight, fps_)) {
-            usingDirectShow_ = true;
-            return true;
-        }
-        std::cerr << "ERROR: Requested webcam device was not found by native Windows webcam providers"
-                  << std::endl;
         return false;
     }
 
@@ -262,7 +242,12 @@ bool WebcamCapture::selectDevice(const std::wstring& deviceId, const std::wstrin
     for (UINT32 index = 0; index < deviceCount; index += 1) {
         const std::wstring name = readAllocatedString(devices[index], MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
         const std::wstring symbolicLink = readAllocatedString(devices[index], MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);
-        const int score = deviceMatchScore(name, symbolicLink, deviceName, deviceId);
+        // A DirectShow filter without a device path uses its full friendly name
+        // as the ID. A generic MF source named "Camera" is not that filter.
+        const bool nameIsId = !deviceId.empty() && deviceId == deviceName;
+        const int score = nameIsId
+            ? (_wcsicmp(name.c_str(), deviceName.c_str()) == 0 ? 1000 : 0)
+            : deviceMatchScore(name, symbolicLink, deviceName, deviceId);
         std::wcerr << L"INFO: Native webcam candidate [" << index << L"] name=\"" << name << L"\" score=" << score << std::endl;
         if (score > bestScore) {
             selectedIndex = index;
@@ -270,21 +255,23 @@ bool WebcamCapture::selectDevice(const std::wstring& deviceId, const std::wstrin
         }
     }
 
-    if ((!deviceId.empty() || !deviceName.empty()) && bestScore <= 0) {
+    // ActivateObject already opens the device. Never activate index zero just
+    // to discard it when the requested camera only exists in DirectShow.
+    const bool matched = bestScore > 0 || (deviceId.empty() && deviceName.empty());
+    if (!matched) {
         std::cerr << "WARNING: Requested webcam device was not found by Media Foundation; trying DirectShow"
                   << std::endl;
+    } else {
+        selectedDeviceName_ = readAllocatedString(devices[selectedIndex], MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
+        hr = devices[selectedIndex]->ActivateObject(IID_PPV_ARGS(&mediaSource_));
     }
-
-    selectedMatchScore_ = bestScore;
-    selectedDeviceName_ = readAllocatedString(devices[selectedIndex], MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
-    hr = devices[selectedIndex]->ActivateObject(IID_PPV_ARGS(&mediaSource_));
 
     for (UINT32 index = 0; index < deviceCount; index += 1) {
         devices[index]->Release();
     }
     CoTaskMemFree(devices);
 
-    return succeeded(hr, "ActivateObject(webcam)");
+    return matched && succeeded(hr, "ActivateObject(webcam)");
 }
 
 namespace {

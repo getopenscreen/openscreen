@@ -1088,12 +1088,15 @@ fn apply_enumerated_devices(
     state.rec_cam_devices = cams.iter().map(|c| c.name.clone()).collect();
     state.rec_cam_device_ids = cams.iter().map(|c| c.id.clone()).collect();
     state.rec_cam_device_clsids = cams.iter().map(|c| c.clsid.clone()).collect();
-    state.rec_cam_device_idx = 0;
-    if let Some(pid) = prev_cam_id {
-        if let Some(pos) = state.rec_cam_device_ids.iter().position(|id| id == &pid) {
-            state.rec_cam_device_idx = pos;
-        }
-    }
+    // Keep an unavailable preference unselected until that camera reappears
+    // or the user picks a different one. Index zero is only the initial default.
+    state.rec_cam_device_idx = prev_cam_id.as_ref().map_or(0, |id| {
+        state
+            .rec_cam_device_ids
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(id))
+            .unwrap_or(state.rec_cam_devices.len())
+    });
     state.rec_mic_devices = mics.iter().map(|m| m.name.clone()).collect();
     state.rec_mic_device_ids = mics.iter().map(|m| m.id.clone()).collect();
     // Default to index 0 ("Default (<Windows default mic>)") unless user explicitly chose a specific ID.
@@ -1243,7 +1246,32 @@ fn sync_floating_camera_preview(ctx: &mut EditorWindowCtx) {
     }
 }
 
+fn missing_camera_notice(locale: &str) -> &'static str {
+    if locale.starts_with("fr") {
+        "Caméra indisponible. Sélectionnez une caméra ou désactivez-la."
+    } else {
+        "Camera unavailable. Select a camera or turn it off."
+    }
+}
+
+fn camera_unavailable(state: &EditorPilotState) -> bool {
+    state.rec_camera && state.rec_cam_device_idx >= state.rec_cam_devices.len()
+}
+
 fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
+    // The device may also have returned during a background refresh. Leave
+    // unrelated recording errors visible when dismissing this warning.
+    if !camera_unavailable(&ctx.state) {
+        let notice = missing_camera_notice(&ctx.state.locale);
+        if ctx.hud.status_notice.as_deref() == Some(notice) {
+            ctx.hud.status_notice = None;
+            ctx.hud_needs_paint = true;
+        }
+        if ctx.state.status_banner.as_deref() == Some(notice) {
+            ctx.state.status_banner = None;
+            ctx.needs_render = true;
+        }
+    }
     // Non-blocking (< 0.01 ms) desired-state dispatch to the serialized background MF actor (`#231`).
     // During active capture, saving, or countdown, release the preview camera immediately.
     let editor_vis = unsafe { IsWindowVisible(ctx.editor_hwnd) }.as_bool();
@@ -1256,7 +1284,7 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
     let want_stream = ctx.capture.is_none()
         && !ctx.hud.saving
         && ctx.rec_countdown_pending.is_none()
-        && !ctx.state.rec_cam_devices.is_empty()
+        && ctx.state.rec_cam_device_idx < ctx.state.rec_cam_devices.len()
         && (ctx.cam_preview.visible
             || (editor_vis && ctx.state.mode == EditorWorkspaceMode::Rec && ctx.state.rec_camera)
             || hud_dev_open
@@ -1278,6 +1306,12 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
         Some(CameraTarget {
             device_id: cam_id,
             device_name: cam_name,
+            directshow_clsid: ctx
+                .state
+                .rec_cam_device_clsids
+                .get(ctx.state.rec_cam_device_idx)
+                .cloned()
+                .unwrap_or_default(),
         })
     } else {
         None
@@ -12954,7 +12988,15 @@ fn start_wgc_recording_now(
     if ctx.state.rec_sources.is_empty() || ctx.state.rec_mic_devices.is_empty() {
         refresh_hardware_devices(&mut ctx.state);
     }
-    // Single-owner handoff: cleanly release in-process MF camera reader and WASAPI mic meter
+    if camera_unavailable(&ctx.state) {
+        let msg = missing_camera_notice(&ctx.state.locale).to_string();
+        ctx.state.status_banner = Some(msg.clone());
+        ctx.hud.status_notice = Some(msg);
+        ctx.hud_needs_paint = true;
+        ctx.needs_render = true;
+        return;
+    }
+    // Single-owner handoff: cleanly release the preview camera and WASAPI mic meter
     // BEFORE spawning `wgc-capture.exe` so there is zero device-busy contention!
     ctx.last_desired_cam = None;
     let _ = ctx
@@ -15351,6 +15393,33 @@ mod perf_regression_tests {
     use super::*;
     use crate::ui_model::{compute_editor_layout, EditorPilotState};
     use openscreen_core::document::create_empty_document;
+
+    #[test]
+    fn missing_preferred_camera_stays_unselected_until_it_returns() {
+        let doc = create_empty_document("camera", "Camera", "2026-12-22T00:00:00Z");
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        let camera = |name: &str| MediaDeviceOption {
+            id: name.into(),
+            name: name.into(),
+            clsid: String::new(),
+        };
+        let streamcam = camera("Logitech StreamCam");
+        let obs = camera("OBS Virtual Camera");
+        state.rec_preferred_cam_id = Some(obs.id.clone());
+        state.rec_camera = true;
+        apply_enumerated_devices(&mut state, vec![streamcam.clone()], vec![]);
+        assert!(camera_unavailable(&state));
+        state.rec_camera = false;
+        assert!(!camera_unavailable(&state));
+        state.rec_camera = true;
+        apply_enumerated_devices(&mut state, vec![streamcam.clone(), obs.clone()], vec![]);
+        assert_eq!(state.rec_cam_device_idx, 1);
+        assert!(!camera_unavailable(&state));
+        apply_enumerated_devices(&mut state, vec![streamcam], vec![]);
+        assert!(state.rec_cam_devices.get(state.rec_cam_device_idx).is_none());
+        apply_enumerated_devices(&mut state, vec![obs], vec![]);
+        assert_eq!(state.rec_cam_device_idx, 0);
+    }
 
     #[test]
     fn recording_space_error_reports_available_space_and_required_minimum() {

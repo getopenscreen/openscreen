@@ -4516,6 +4516,7 @@ mod tests {
                 Some(CameraTarget {
                     device_id: format!("__nonexistent_cam_{i}__"),
                     device_name: format!("Nonexistent Cam {i}"),
+                    directshow_clsid: String::new(),
                 })
             } else {
                 None

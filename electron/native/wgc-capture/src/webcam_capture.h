@@ -134,6 +134,5 @@ private:
     /** Where the loop's wall time goes, in microseconds. */
     uint64_t readSampleUs_ = 0;
     uint64_t storeUs_ = 0;
-    int selectedMatchScore_ = 0;
     std::wstring selectedDeviceName_;
 };

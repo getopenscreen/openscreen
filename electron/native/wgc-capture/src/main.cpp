@@ -27,6 +27,7 @@
 #include <mutex>
 #include <ratio>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -674,6 +675,30 @@ int wmain(int argc, wchar_t* argv[]) {
     }
 
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
+
+    // A DirectShow-only camera cannot be previewed by the editor's MF reader.
+    // Reuse the recording graph and shared memory without starting a recording.
+    if (std::wstring_view(argv[1]) == L"--preview-directshow") {
+        if (argc != 6 || !*argv[2] || !*argv[3] || !*argv[4] || !*argv[5]) {
+            return 1;
+        }
+        WebcamPreviewShmWriter writer;
+        if (!writer.open(argv[4], argv[5])) {
+            return 1;
+        }
+        DirectShowWebcamCapture camera;
+        if (!camera.initialize(L"", argv[2], argv[3], 1280, 720, 30)) {
+            return 1;
+        }
+        camera.setShmPreviewWriter(&writer);
+        if (!camera.start()) {
+            return 1;
+        }
+        // EOF releases the camera on handoff, including when the parent exits.
+        std::cin.get();
+        camera.stop();
+        return 0;
+    }
 
     CaptureConfig config;
     if (!parseConfig(wideToUtf8(argv[1]), config)) {

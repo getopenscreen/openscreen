@@ -551,6 +551,16 @@ pub fn normalize_yuy2_to_preview_bgra(
     Some((dst_w, dst_h, out))
 }
 
+// Device enumeration supplies a symbolic link, or the friendly name when
+// there is no link. A second camera can have exactly the same friendly name.
+#[cfg(any(windows, test))]
+fn matches_preview_device(id: &str, name: &str, link: &str, friendly: &str) -> bool {
+    if id.is_empty() || id.eq_ignore_ascii_case(name) {
+        return !name.is_empty() && name.eq_ignore_ascii_case(friendly);
+    }
+    id.eq_ignore_ascii_case(link)
+}
+
 #[cfg(windows)]
 mod win_impl {
     use std::ffi::c_void;
@@ -1118,9 +1128,12 @@ mod win_impl {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 let mf_ok = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok();
                 if mf_ok {
-                    if let Err(err) = Self::run_mf_capture_loop(
-                        want_id,
-                        want_name,
+                    if let Err(err) = Self::run_capture_loop(
+                        &CameraTarget {
+                            device_id: want_id.into(),
+                            device_name: want_name.into(),
+                            directshow_clsid: String::new(),
+                        },
                         stop,
                         latest,
                         seq,
@@ -1135,9 +1148,8 @@ mod win_impl {
             }
         }
 
-        unsafe fn run_mf_capture_loop(
-            want_id: &str,
-            want_name: &str,
+        unsafe fn run_capture_loop(
+            target: &CameraTarget,
             stop: &AtomicBool,
             latest: &Mutex<LiveCameraFrame>,
             seq: &AtomicU64,
@@ -1162,7 +1174,8 @@ mod win_impl {
             MFEnumDeviceSources(&enum_attrs, &mut activates_ptr, &mut count)
                 .context("MFEnumDeviceSources")?;
             if count == 0 || activates_ptr.is_null() {
-                return Ok(());
+                CoTaskMemFree(Some(activates_ptr.cast()));
+                return target.preview_directshow(stop, latest, seq, ready_event, status_out);
             }
             if stop.load(Ordering::Acquire) {
                 let slice = std::slice::from_raw_parts_mut(activates_ptr, count as usize);
@@ -1175,25 +1188,14 @@ mod win_impl {
 
             let slice = std::slice::from_raw_parts_mut(activates_ptr, count as usize);
             let mut chosen_idx: Option<usize> = None;
-            let mut first_physical: Option<usize> = None;
-            let mut first_valid: Option<usize> = None;
             let mut chosen_friendly = String::new();
-            let mut names: Vec<String> = Vec::with_capacity(slice.len());
 
             for (idx, opt_act) in slice.iter().enumerate() {
                 let Some(act) = opt_act.as_ref() else {
-                    names.push(String::new());
                     continue;
                 };
-                if first_valid.is_none() {
-                    first_valid = Some(idx);
-                }
-                let attrs: IMFAttributes = match act.cast() {
-                    Ok(a) => a,
-                    Err(_) => {
-                        names.push(String::new());
-                        continue;
-                    }
+                let Ok(attrs) = act.cast::<IMFAttributes>() else {
+                    continue;
                 };
                 let sym = mf_get_string(
                     &attrs,
@@ -1202,38 +1204,20 @@ mod win_impl {
                 .unwrap_or_default();
                 let friendly = mf_get_string(&attrs, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME)
                     .unwrap_or_default();
-                if first_physical.is_none()
-                    && !friendly.is_empty()
-                    && !crate::capture::is_virtual_camera_name(&friendly)
-                {
-                    first_physical = Some(idx);
-                }
-                names.push(friendly.clone());
-
-                let id_match = !want_id.is_empty()
-                    && (sym.eq_ignore_ascii_case(want_id)
-                        || sym.to_ascii_lowercase().contains(&want_id.to_ascii_lowercase()));
-                let name_match = !want_name.is_empty() && friendly.eq_ignore_ascii_case(want_name);
-                if id_match || name_match {
+                if matches_preview_device(&target.device_id, &target.device_name, &sym, &friendly) {
                     chosen_idx = Some(idx);
                     chosen_friendly = friendly;
                     break;
                 }
             }
-            let resolved_idx = chosen_idx.or(first_physical).or(first_valid);
-            if let Some(ri) = resolved_idx {
-                if chosen_friendly.is_empty() {
-                    chosen_friendly = names.get(ri).cloned().unwrap_or_default();
-                }
-            }
-            let chosen_activate = resolved_idx.and_then(|i| slice[i].take());
+            let chosen_activate = chosen_idx.and_then(|i| slice[i].take());
             for item in slice.iter_mut() {
                 let _ = item.take();
             }
             CoTaskMemFree(Some(activates_ptr.cast()));
 
             let Some(activate) = chosen_activate else {
-                return Ok(());
+                return target.preview_directshow(stop, latest, seq, ready_event, status_out);
             };
 
             // Try DXGI Advanced Video Processing -> CPU Video Processing -> Bare CPU, activating a
@@ -1539,6 +1523,82 @@ mod win_impl {
     pub struct CameraTarget {
         pub device_id: String,
         pub device_name: String,
+        pub directshow_clsid: String,
+    }
+
+    impl CameraTarget {
+        // Run only on the camera actor. OBS is a DirectShow filter on Windows
+        // and can be absent from the Media Foundation device list entirely.
+        fn preview_directshow(
+            &self,
+            stop: &AtomicBool,
+            latest: &Mutex<LiveCameraFrame>,
+            seq: &AtomicU64,
+            ready_event: SendHandle,
+            status: Option<&std::sync::atomic::AtomicU8>,
+        ) -> Result<()> {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if self.directshow_clsid.is_empty() {
+                bail!("Selected camera is unavailable: {}", self.device_name);
+            }
+            let helper = crate::capture::resolve_wgc_capture_exe().context("missing wgc-capture")?;
+            // Recording sessions use positive epoch timestamps.
+            let shm = WebcamShmSession::create(-1)?;
+            let mut child = Command::new(helper)
+                .arg("--preview-directshow")
+                .arg(&self.device_name)
+                .arg(&self.directshow_clsid)
+                .arg(&shm.shm_name)
+                .arg(&shm.event_name)
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                .stdin(Stdio::piped())
+                .spawn()?;
+            let mut last = 0;
+            while !stop.load(Ordering::Acquire) {
+                if let Some(exit) = child.try_wait()? {
+                    bail!("DirectShow preview exited: {exit}");
+                }
+                if unsafe { WaitForSingleObject(shm.ready_event_handle(), 40) } != WAIT_OBJECT_0 {
+                    continue;
+                }
+                let Some(mut frame) = shm.latest_frame() else {
+                    continue;
+                };
+                if frame.seq == last || stop.load(Ordering::Acquire) {
+                    continue;
+                }
+                if last == 0 {
+                    eprintln!("[camera_preview] opened {:?} via DirectShow", self.device_name);
+                }
+                last = frame.seq;
+                frame.seq = seq.fetch_add(1, Ordering::AcqRel) + 1;
+                if let Ok(mut g) = latest.lock() {
+                    *g = frame;
+                }
+                if let Some(s) = status {
+                    s.store(CameraStreamStatus::Streaming as u8, Ordering::Release);
+                }
+                unsafe {
+                    let _ = SetEvent(ready_event.as_handle());
+                }
+            }
+            drop(child.stdin.take());
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while child.try_wait()?.is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    child.wait()?;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        }
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1752,9 +1812,8 @@ mod win_impl {
 
                     if mf_ok {
                         let seq_before = inner.seq.load(Ordering::Acquire);
-                        let res = LiveCameraEngine::run_mf_capture_loop(
-                            &target.device_id,
-                            &target.device_name,
+                        let res = LiveCameraEngine::run_capture_loop(
+                            &target,
                             &inner.abort_current,
                             &inner.latest,
                             &inner.seq,
@@ -1860,6 +1919,16 @@ pub use win_impl::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_never_substitutes_another_camera() {
+        let obs = "OBS Virtual Camera";
+        assert!(!matches_preview_device(obs, obs, "usb#001", "Logitech StreamCam"));
+        assert!(!matches_preview_device("usb#01", "Camera", "usb#012", "Camera"));
+        assert!(!matches_preview_device("", "", "usb#001", "Camera"));
+        assert!(matches_preview_device("usb#01", "Camera", "USB#01", "Camera"));
+        assert!(matches_preview_device(obs, obs, "virtual", "obs virtual camera"));
+    }
 
     #[test]
     fn shm_header_contract_matches_cpp_layout_and_reads_double_buffered_frames() {

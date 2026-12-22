@@ -565,7 +565,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 	const windowWidth = isLinux ? 600 : 820;
 	const windowHeight = wayland ? 90 : isLinux ? 190 : 560;
 
-	const { x, y } = hudDefaultBoundsForWorkArea(
+	const initialBounds = hudDefaultBoundsForWorkArea(
 		{ width: windowWidth, height: windowHeight },
 		null,
 		workArea,
@@ -573,8 +573,8 @@ export function createHudOverlayWindow(): BrowserWindow {
 
 	const win = new BrowserWindow({
 		...overlayWindowOptions(),
-		width: windowWidth,
-		height: windowHeight,
+		width: initialBounds.width,
+		height: initialBounds.height,
 		// Min/max are intentionally loose: the renderer resizes to fit content via
 		// "hud-overlay-set-size" (above), needed for the vertical tray to grow taller.
 		minWidth: HUD_WINDOW_MIN.width,
@@ -583,8 +583,8 @@ export function createHudOverlayWindow(): BrowserWindow {
 		// re-constrains the frame below the menu bar whenever the window is re-ordered,
 		// pulling a stack parked at the top down by the whole reserve.
 		enableLargerThanScreen: true,
-		x: x,
-		y: y,
+		x: initialBounds.x,
+		y: initialBounds.y,
 		frame: false,
 		transparent: true,
 		// Fully-transparent ARGB backing. Without this macOS draws the window as a
@@ -634,7 +634,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 	});
 
 	hudOverlayWindow = win;
-	hudWindowSize = { width: windowWidth, height: windowHeight };
+	hudWindowSize = { width: initialBounds.width, height: initialBounds.height };
 	watchHudWorkAreaChanges();
 	// Display changes while minimized were skipped; catch up on the way back.
 	win.on("restore", reclampHud);

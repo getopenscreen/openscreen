@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const electron = vi.hoisted(() => {
 	class FakeWindow {
+		options: { x?: number; y?: number; width?: number; height?: number };
+		constructor(options: { x?: number; y?: number; width?: number; height?: number } = {}) {
+			this.options = options;
+		}
 		webContents = {
 			on: vi.fn(),
 			once: vi.fn<(event: string, handler: () => void) => void>(),
@@ -137,7 +141,7 @@ describe("Initial HUD visibility", () => {
 		expect(moveHudToCursorDisplay()).toBe(false);
 	});
 
-	it("updates the cached HUD size when moving to a smaller work area on X11", async () => {
+	it("creates the HUD with the clamped size when the target work area is shorter on X11", async () => {
 		const shortDisplay = {
 			id: 2,
 			workArea: { x: 1920, y: 0, width: 1200, height: 120 },
@@ -147,6 +151,28 @@ describe("Initial HUD visibility", () => {
 			workArea: { x: 3120, y: 0, width: 1920, height: 1080 },
 		};
 		electron.getDisplayNearestPoint.mockReturnValueOnce(shortDisplay);
+		const win = await createHudOn("linux", false);
+		expect(win.options).toMatchObject({ width: 600, height: 120, x: 2220, y: 0 });
+
+		const { moveHudToCursorDisplay } = await import("./windows");
+		electron.getDisplayMatching.mockReturnValueOnce(shortDisplay);
+		electron.getDisplayNearestPoint.mockReturnValueOnce(tallDisplay);
+		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(win.setBounds).toHaveBeenLastCalledWith(
+			expect.objectContaining({ width: 600, height: 120 }),
+			false,
+		);
+	});
+
+	it("updates the cached HUD size when moving to a smaller work area on X11", async () => {
+		const shortDisplay = {
+			id: 2,
+			workArea: { x: 1920, y: 0, width: 1200, height: 120 },
+		};
+		const tallDisplay = {
+			id: 3,
+			workArea: { x: 3120, y: 0, width: 1920, height: 1080 },
+		};
 		const win = await createHudOn("linux", false);
 		const { moveHudToCursorDisplay } = await import("./windows");
 

@@ -22,7 +22,7 @@ const release = {
 };
 
 test("the public native preview resolves to its exact Windows x64 ZIP", () => {
-	assert.equal(NATIVE_PREVIEW_TAG, "0.0.0-native.3.0.0.rc.3");
+	assert.equal(NATIVE_PREVIEW_TAG, "0.0.0-native.3.0.0.rc.4");
 	assert.equal(nativePreviewUrl(release, repo), url);
 });
 
@@ -31,21 +31,21 @@ test("nativePreviewDownloads resolves all three platforms when uploaded", () => 
 		...release,
 		assets: [
 			asset,
-			mk("Openscreen.Setup.3.0.0-rc.3-x64.exe"),
+			mk("Openscreen.Setup.3.0.0-rc.4-x64.exe"),
 			mk("OpenScreen-macOS-native.dmg"),
-			mk("OpenScreen-Linux-3.0.0-rc.3-x86_64.AppImage"),
-			mk("OpenScreen-Linux-3.0.0-rc.3-amd64.deb"),
-			mk("openscreen-linux-native-3.0.0-rc.3-x86_64.tar.gz"),
+			mk("OpenScreen-Linux-3.0.0-rc.4-x86_64.AppImage"),
+			mk("OpenScreen-Linux-3.0.0-rc.4-amd64.deb"),
+			mk("openscreen-linux-native-3.0.0-rc.4-x86_64.tar.gz"),
 		],
 	};
 	const dl = nativePreviewDownloads(full, repo);
 	assert.ok(dl);
 	assert.equal(dl.windowsZip, url);
-	assert.ok(dl.windowsInstaller?.endsWith("Openscreen.Setup.3.0.0-rc.3-x64.exe"));
+	assert.ok(dl.windowsInstaller?.endsWith("Openscreen.Setup.3.0.0-rc.4-x64.exe"));
 	assert.ok(dl.macosDmg?.endsWith("OpenScreen-macOS-native.dmg"));
-	assert.ok(dl.linuxAppImage?.endsWith("OpenScreen-Linux-3.0.0-rc.3-x86_64.AppImage"));
-	assert.ok(dl.linuxDeb?.endsWith("OpenScreen-Linux-3.0.0-rc.3-amd64.deb"));
-	assert.ok(dl.linuxTar?.endsWith("openscreen-linux-native-3.0.0-rc.3-x86_64.tar.gz"));
+	assert.ok(dl.linuxAppImage?.endsWith("OpenScreen-Linux-3.0.0-rc.4-x86_64.AppImage"));
+	assert.ok(dl.linuxDeb?.endsWith("OpenScreen-Linux-3.0.0-rc.4-amd64.deb"));
+	assert.ok(dl.linuxTar?.endsWith("openscreen-linux-native-3.0.0-rc.4-x86_64.tar.gz"));
 	assert.equal(dl.releaseUrl, `${repo}/releases/tag/${NATIVE_PREVIEW_TAG}`);
 });
 
@@ -57,7 +57,7 @@ test("no preview link for drafts, stable releases, other tags or missing data", 
 		{ ...release, published_at: null },
 		{ ...release, prerelease: false },
 		{ ...release, tag_name: "v2.1.0" },
-		{ ...release, tag_name: "0.0.0-native.3.0.0.rc.2" },
+		{ ...release, tag_name: "0.0.0-native.3.0.0.rc.3" },
 		{ ...release, assets: null },
 	]) {
 		assert.equal(nativePreviewUrl(unavailable, repo), null);

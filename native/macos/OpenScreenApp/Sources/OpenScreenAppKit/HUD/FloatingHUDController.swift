@@ -695,6 +695,18 @@ public final class FloatingHUDController: ObservableObject {
         schedulePanelSizeSync()
     }
 
+    /// Ordering out the panel keeps its position and device session intact.
+    /// If Studio hides the HUD while the picker is open, it must stay hidden.
+    func suspendForSystemPicker() -> () -> Void {
+        guard isVisible, let panel, panel.isVisible else { return {} }
+        dismissActivePopover()
+        panel.orderOut(nil)
+        return { [weak self, weak panel] in
+            guard let self, self.isVisible, self.panel === panel else { return }
+            panel?.orderFrontRegardless()
+        }
+    }
+
     public func hide() {
         dismissActivePopover()
         if !boundCapture.isRecording && !FloatingCameraPreviewController.shared.isVisible {

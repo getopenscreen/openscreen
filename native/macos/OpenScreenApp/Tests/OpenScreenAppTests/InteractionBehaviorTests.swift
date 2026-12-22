@@ -574,6 +574,29 @@ final class InteractionBehaviorTests: XCTestCase {
 
     // MARK: - 2. HUD Tight Panel, Drag Reach, In-Place Pivot, Popover Auto-Flip & Inactive Tooltips
 
+    func testSystemPickerRestoresOnlyAPreviouslyVisibleHUD() throws {
+        _ = NSApplication.shared
+        let hud = FloatingHUDController()
+        let restoreHidden = hud.suspendForSystemPicker()
+        restoreHidden()
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertNil(hud.panel)
+
+        hud.show()
+        defer { hud.hide() }
+        let panel = try XCTUnwrap(hud.panel)
+        XCTAssertTrue(panel.isVisible)
+        let restore = hud.suspendForSystemPicker()
+        XCTAssertFalse(panel.isVisible)
+        restore()
+        XCTAssertTrue(panel.isVisible)
+
+        let restoreAfterOpeningStudio = hud.suspendForSystemPicker()
+        hud.hide()
+        restoreAfterOpeningStudio()
+        XCTAssertFalse(panel.isVisible)
+    }
+
     func testHUDPanelsAllowInactiveTooltipsAcceptMouseEventsAndDismissPopoverOnCancel() throws {
         _ = NSApplication.shared
 

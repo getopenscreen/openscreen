@@ -1375,13 +1375,23 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             if pickerBridge == nil {
                 configureSystemPickerIfAvailable()
             }
-            pendingSystemPickerCompletion = onSelected
+            guard pendingSystemPickerCompletion == nil else {
+                onSelected?(nil)
+                return
+            }
             let picker = SCContentSharingPicker.shared
             picker.defaultConfiguration = CaptureExclusionResolver.pickerConfiguration(
                 basedOn: picker.defaultConfiguration,
                 ownWindowIDs: ownExcludedWindowIDsProvider(),
                 bundleID: Bundle.main.bundleIdentifier
             )
+            // Resolve exclusions before hiding the panel. Selection, cancellation
+            // and presentation errors all finish through this callback.
+            let restoreHUD = FloatingHUDController.shared.suspendForSystemPicker()
+            pendingSystemPickerCompletion = { source in
+                restoreHUD()
+                onSelected?(source)
+            }
             picker.isActive = true
             picker.present()
         } else {

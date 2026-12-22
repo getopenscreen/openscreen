@@ -28,7 +28,7 @@ members = [
 default-members = ["poc-d3d"]
 
 [workspace.package]
-version = "3.0.0-rc.3"
+version = "3.0.0-rc.4"
 edition = "2021"
 
 [workspace.dependencies]

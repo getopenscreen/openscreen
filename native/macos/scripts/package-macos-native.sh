@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 OUT_DIR="${REPO_ROOT}/release/macos-native"
 SKIP_RUST=0
-VERSION=3.0.0-rc.3
+VERSION=3.0.0-rc.4
 SIGN_IDENTITY="${MAC_CSC_NAME:-}"
 DO_NOTARIZE=0
 

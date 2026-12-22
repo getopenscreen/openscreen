@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.4" date="2026-12-22">
+      <description>
+        <p>Updates the native preview to RC4. This release fixes camera selection on Windows. Linux recording and editing are unchanged.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.3" date="2026-12-22">
       <description>
         <p>Prevents simultaneous update checks in the recorder and editor from downloading the same file twice.</p>

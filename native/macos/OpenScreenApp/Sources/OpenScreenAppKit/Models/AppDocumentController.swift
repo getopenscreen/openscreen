@@ -47,6 +47,7 @@ struct TimelinePreview: Decodable {
         let path: String?
         let camera: String?
         let offset: Double
+        let cameraLastFrameSec: Double?
         let heldFrame: Double?
         let rotation: Int?
         let cropRegion: AxcutClipCropRegionModel?
@@ -62,7 +63,8 @@ struct TimelinePreview: Decodable {
         func decoderTimes(at rawSec: Double) -> (screen: Double, camera: Double) {
             let source = sourceSec + min(max(0, rawSec - startSec), max(0, endSec - startSec - 0.01))
             // Only the screen decoder samples the frozen frame in the parent recording.
-            return (heldFrame ?? source, max(0, source - offset))
+            let sample = heldFrame == nil ? min(source, cameraLastFrameSec ?? source) : source
+            return (heldFrame ?? sample, max(0, sample - offset))
         }
     }
 

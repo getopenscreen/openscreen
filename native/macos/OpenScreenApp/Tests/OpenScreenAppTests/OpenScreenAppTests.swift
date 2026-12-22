@@ -25,6 +25,17 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(sheet.fillIcon(voice: false), "plus")
     }
 
+    func testCameraPassageKeepsBothDecodersInsideItsLastFrame() throws {
+        let json = """
+        {"startSec":2,"endSec":7,"sourceSec":5,"offset":0.5,"cameraLastFrameSec":9.95}
+        """
+        let clip = try JSONDecoder().decode(TimelinePreview.Clip.self, from: Data(json.utf8))
+        let last = clip.decoderTimes(at: 6.999)
+        XCTAssertEqual(last.screen, 9.95, accuracy: 0.0001)
+        XCTAssertEqual(last.camera, 9.45, accuracy: 0.0001)
+        XCTAssertEqual(clip.decoderTimes(at: 2).screen, 5)
+    }
+
     func testInsertedSpeechHoldsOnlyTheParentScreenFrame() throws {
         let json = """
         {"startSec":0.995,"endSec":1.395,"sourceSec":0,"heldFrame":0.995,"offset":0.025}

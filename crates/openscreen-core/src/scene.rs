@@ -665,6 +665,21 @@ fn camera_window(segment: &AxcutClip, start: f64, end: f64) -> AxcutClip {
     part
 }
 
+/// The preview decoder can seek forward to the next frame. At a camera edit
+/// that frame belongs to the next passage, even though the playhead is still
+/// in this one. Bound the video request only, leaving the audio clock intact.
+pub fn camera_preview_last_frame(asset: &AxcutAsset, clip: &AxcutClip, fps: f64) -> Option<f64> {
+    let layer = asset.camera_track.as_ref()?.narration_camera.as_ref()?;
+    if layer.passages.is_empty() || !(1.0..=240.0).contains(&fps) {
+        return None;
+    }
+    // Frame timestamps are relative to the source, not to the start of the
+    // trimmed segment. The end is exclusive, including on an exact frame.
+    let end = clip.resolved_source_end_sec();
+    let last = ((end * fps - 1e-8).ceil() - 1.0) / fps;
+    Some(last.max(clip.source_start_sec))
+}
+
 /// Resolve the same camera for layout, export and both preview paths.
 /// Old insertions may store the video only in InsertedSpeechMeta.
 pub fn clip_camera<'a>(asset: &'a AxcutAsset, clip: &'a AxcutClip) -> Option<crate::camera::CameraView<'a>> {
@@ -3459,6 +3474,34 @@ mod tests {
             assert!(!scene.clips.is_empty() && scene.clips.iter().all(|c| !c.has_audio));
             assert!(!scene.audio_tracks.is_empty());
         }
+    }
+
+    #[test]
+    fn camera_preview_stays_before_the_next_passage() {
+        use crate::camera::CameraPassage;
+        let mut doc = narration_fixture();
+        let mut clip = doc.timeline.clips[0].clone();
+        clip.source_start_sec = 2.013;
+        clip.source_end_sec = Some(5.0);
+        let asset = &mut doc.assets[0];
+        assert_eq!(camera_preview_last_frame(asset, &clip, 20.0), None);
+        let mut track = crate::document::AxcutCameraTrack {
+            source_path: "original.mp4".into(),
+            ..Default::default()
+        };
+        track.apply_camera_passages(0.0..18.0, vec![CameraPassage {
+            span: 5.0..10.0, path: "replacement.mp4".into(), offset_ms: 0,
+        }], 320, 240);
+        asset.camera_track = Some(track);
+        assert_eq!(camera_preview_last_frame(asset, &clip, 20.0), Some(4.95));
+        assert_eq!(camera_preview_last_frame(asset, &clip, 0.0), None);
+        clip.source_start_sec = 5.0;
+        clip.source_end_sec = Some(10.0);
+        assert_eq!(camera_preview_last_frame(asset, &clip, 20.0), Some(9.95));
+        clip.source_end_sec = Some(10.013);
+        assert_eq!(camera_preview_last_frame(asset, &clip, 20.0), Some(10.0));
+        clip.source_start_sec = 10.01;
+        assert_eq!(camera_preview_last_frame(asset, &clip, 20.0), Some(10.01));
     }
 
     #[test]

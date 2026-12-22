@@ -172,8 +172,12 @@ fn preview_plan(doc: &openscreen_core::document::AxcutDocument) -> Value {
                 });
             let source = hold.map(|(_, a)| a).or(asset);
             let path = source.map(|a| a.original_path.as_str());
+            let last_frame = asset.and_then(|a| {
+                scene::camera_preview_last_frame(a, clip, a.video.as_ref()?.fps)
+            });
             json!({"startSec":span.start_sec,"endSec":span.end_sec,
             "sourceSec":clip.source_start_sec,"path":path,
+            "cameraLastFrameSec":last_frame,
             "rotation":clip.rotation,"cropRegion":clip.crop_region,
             "sourceVideo": source.and_then(|a| a.video.as_ref()),
             "heldFrame":hold.map(|(m,_)|m.split_source_sec),

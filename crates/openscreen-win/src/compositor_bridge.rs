@@ -30,7 +30,9 @@ use openscreen_core::audio_live::{
     project_doc_raw_to_programme_sec, AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
-use openscreen_core::scene::{build_scene_description, resolve_visible_clips, SceneOutput};
+use openscreen_core::scene::{
+    build_scene_description, camera_preview_last_frame, resolve_visible_clips, SceneOutput,
+};
 use openscreen_core::surface::ViewportRect;
 use openscreen_core::timeline::resolve_native_position;
 use windows::core::{Interface, PCWSTR};
@@ -417,14 +419,17 @@ impl CompositorLiveSession {
             }
         }
 
-        let (fps, sf) = {
+        let (fps, sf, source_time_sec) = {
             let sdec = self
                 .screen_decoder
                 .as_mut()
                 .expect("screen decoder initialized");
             unsafe {
+                let fps = sdec.fps();
+                let source_time_sec = camera_preview_last_frame(asset, &clip, fps)
+                    .map_or(source_time_sec, |last| source_time_sec.min(last));
                 let frame = sdec.seek_to_or_last(source_time_sec)?;
-                (sdec.fps(), frame)
+                (fps, frame, source_time_sec)
             }
         };
         if sf.is_null() {
@@ -2474,6 +2479,9 @@ impl AsyncVideoWorker {
                         .filter(|f| *f >= 1.0 && *f <= 240.0)
                 })
                 .unwrap_or(60.0);
+            // Clamp before looking up either cache or dispatching the webcam.
+            let source_time_sec = camera_preview_last_frame(asset, &clip, approx_fps)
+                .map_or(source_time_sec, |last| source_time_sec.min(last));
             let frame_bucket = (source_time_sec.max(0.0) * approx_fps).round() as i64;
             gop_cache.reset_if_needed(cur_w, cur_h, req.scene_gen);
 

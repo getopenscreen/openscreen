@@ -119,9 +119,10 @@ struct EditorPanelLayout {
 
 /// Pure responsive geometry solver for `EditorShellView`, guaranteeing minimum Preview
 /// viewport bounds (`>= 360×200pt`), preserved `12pt` bottom breathing margin between
-/// Inspector/Rail and Timeline, and non-clipping modals across `960×680`..`1920×1080`.
+/// Inspector/Rail and Timeline, and non-clipping modals across `960×600`..`1920×1080`.
 public struct EditorResponsiveLayout: Equatable, Sendable {
-    public static let minWindowSize = CGSize(width: 960, height: 680)
+    // At 720p the menu bar and a visible Dock leave about 630 points for Studio.
+    public static let minWindowSize = CGSize(width: 960, height: 600)
     public static let minPreviewWidth: CGFloat = 360
     public static let minPreviewHeight: CGFloat = 200
     public static let inspectorTopMargin: CGFloat = 19

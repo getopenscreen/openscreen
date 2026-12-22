@@ -110,7 +110,10 @@ final class ResponsiveLayoutTests: XCTestCase {
     // MARK: - 2. Editor Split Clamping (`>= 360×200` Preview + `12pt` Bottom Inspector Margin)
 
     func testEditorSplitClampingGuaranteesPreviewBoundsAndBottomMargin() {
+        let visibleHeightAt720p: CGFloat = 720 - 32 - 60
+        XCTAssertLessThanOrEqual(EditorResponsiveLayout.minWindowSize.height, visibleHeightAt720p)
         let sizes: [CGSize] = [
+            EditorResponsiveLayout.minWindowSize,
             CGSize(width: 960, height: 680),
             CGSize(width: 1024, height: 680),
             CGSize(width: 1024, height: 720),
@@ -231,6 +234,7 @@ final class ResponsiveLayoutTests: XCTestCase {
 
     func testAllModalsClampCleanlyInsideHostResolutions() {
         let hostSizes: [CGSize] = [
+            EditorResponsiveLayout.minWindowSize,
             CGSize(width: 960, height: 680),
             CGSize(width: 1024, height: 680),
             CGSize(width: 1024, height: 720),
@@ -271,7 +275,7 @@ final class ResponsiveLayoutTests: XCTestCase {
         }
     }
 
-    // MARK: - 5. Live Offscreen Layout Pass Across Editor Modes & Modals (`1024×680`..`1920×1080`)
+    // MARK: - 5. Live Offscreen Layout Pass Across Editor Modes & Modals (`960×600`..`1920×1080`)
 
     func testOffscreenLayoutPassAcrossModesAndModalsAtTargetResolutions() throws {
         let (configDir, services) = try makeIsolatedServices()
@@ -284,6 +288,7 @@ final class ResponsiveLayoutTests: XCTestCase {
         let firstClipId = try XCTUnwrap(controller.document.timeline.clips.first?.id)
 
         let targetSizes: [CGSize] = [
+            EditorResponsiveLayout.minWindowSize,
             CGSize(width: 1024, height: 680),
             CGSize(width: 1280, height: 720),
             CGSize(width: 1440, height: 900),

@@ -77,7 +77,8 @@ Erasing text leaves timed silence. Only a cut shortens playback. An inserted cli
 it holds a screen frame and grows with its text. Typing never starts a generation.
 
 Draft timing uses about 0.4 seconds per word, plus 0.2 seconds for each `. , ? ! …`.
-A generated voice has its own measured duration.
+A generated voice has its own measured duration, without the silence the model adds around it.
+A voice shorter than its passage keeps its natural speed. A longer one is accelerated to fit.
 
 The timeline draws the real sound curve wherever a clip has sound, including a generated voice.
 Dots mark text that still has no voice.

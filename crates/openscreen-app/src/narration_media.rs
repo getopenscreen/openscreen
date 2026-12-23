@@ -225,7 +225,9 @@ fn voice_for(r: &Request, plan: &Plan) -> Voice {
         &plan.language,
         r.text.trim(),
     ));
-    let fitted = key((&raw, ms(r.end - r.start)));
+    // "speech" separates these from older fits, which also timed the silence
+    // around the voice. The paid raw take stays reusable.
+    let fitted = key((&raw, ms(r.end - r.start), "speech"));
     Voice {
         request: r.clone(),
         raw: plan.dir.join(format!("tts-{raw}.wav")),

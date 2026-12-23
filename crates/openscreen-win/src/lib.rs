@@ -6671,8 +6671,7 @@ mod tests {
     fn win_iso_all_11_ui_parity_gaps_geometry_interactions_and_gpu_render() {
         use crate::ui_model::{
             build_uia_tree, AppMenuAction, DropdownKind, HudHitAction,
-            HudPilotState, HudPopoverAction, HudPopoverKind, TimelinePillKind, TimelineToolKind,
-            TIMELINE_VOICEOVER_TRACK_ID,
+            HudPilotState, HudPopoverAction, HudPopoverKind,
         };
         use openscreen_core::document::{
             AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
@@ -6911,29 +6910,12 @@ mod tests {
             serde_json::to_string(&uia_aa).unwrap().contains("Import audio file"),
             "Add Audio UIA name must be Import audio file"
         );
-        let vo_id = state.commit_recorded_voiceover(3.0, 4.2, std::path::Path::new("vo_test.wav"));
-        assert!(!state.add_audio_popover_open);
-        assert_eq!(state.selected_id.as_deref(), Some(vo_id.as_str()));
-        let vo_track = state
-            .doc
-            .audio_tracks
-            .iter()
-            .find(|t| t.id == vo_id)
-            .expect("committed voiceover track");
-        assert_eq!(vo_track.track_id.as_deref(), Some(TIMELINE_VOICEOVER_TRACK_ID));
-        let lay_after_vo = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(
-            lay_after_vo
-                .pills
-                .iter()
-                .any(|p| p.kind == TimelinePillKind::Audio && p.id == vo_id),
-            "Recorded timeline voiceover must appear on timeline audio lane"
-        );
-        let _ = lay_after_vo
-            .timeline_tools
-            .iter()
-            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
-            .expect("AddAudio tool present");
+        // A voice is handled in the Transcript tab, whatever version recorded it.
+        let mut voice = state.doc.audio_tracks.iter().find(|t| crate::ui_model::is_timeline_audio_lane_track(t)).cloned();
+        if let Some(track) = &mut voice {
+            track.kind = openscreen_core::document::AudioTrackKind::Voiceover;
+            assert!(!crate::ui_model::is_timeline_audio_lane_track(track));
+        }
 
         // 6. Export GIF canonical FPS (`dlg.export.gif_options`: 15/20/25/30)
         state.dialog = ActiveDialog::Export;
@@ -6977,13 +6959,10 @@ mod tests {
             .expect("Multi-clip Edit Clip D2D render failed");
         state.dialog = ActiveDialog::None;
         state.add_audio_popover_open = true;
-        state.voiceover_recording = true;
-        state.voiceover_elapsed_sec = 2.4;
         pipeline
             .render_to_bgra_pixels(1440, 900, 96.0, &state)
-            .expect("Add Audio popover (recording) D2D render failed");
+            .expect("Add Audio popover D2D render failed");
         state.add_audio_popover_open = false;
-        state.voiceover_recording = false;
         state.mode = EditorWorkspaceMode::Media;
         state.media_selected_asset_id = Some("a1".into());
         pipeline

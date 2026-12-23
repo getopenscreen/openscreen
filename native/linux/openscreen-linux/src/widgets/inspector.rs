@@ -976,6 +976,17 @@ impl FloatingInspectorWidget {
         self.layout_controls.crop_box.queue_draw();
     }
 
+    /// Voices live in Transcript: open it there and start or finish a take.
+    pub fn record_voice(&self) {
+        self.transcript_sub_btn.set_active(true);
+        for (facet, button) in &self.rail_facet_buttons {
+            if *facet == InspectorFacet::Transcript {
+                button.set_active(true);
+            }
+        }
+        self.transcript_pane.record_voice();
+    }
+
     pub fn is_transcript_wide_active(&self) -> bool {
         *self.active_facet.borrow() == InspectorFacet::Transcript
     }

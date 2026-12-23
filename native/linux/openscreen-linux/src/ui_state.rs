@@ -329,12 +329,12 @@ impl V4TimelineModel {
         }
 
         // Lane 4 (y = 204, h = 22): Audio tracks
-        // Voice replacements are edited and restored from Transcript. They
-        // participate in the mix, but have no independent timeline handles.
+        // Imported music and sounds only. Every voice, old takes included, is
+        // handled in the Transcript tab.
         for tr in doc
             .audio_tracks
             .iter()
-            .filter(|t| !openscreen_core::audio_live::is_narration(t))
+            .filter(|t| t.kind == openscreen_core::document::AudioTrackKind::Music)
         {
             let s = tr.start_ms / 1000.0;
             let e = tr.end_ms / 1000.0;
@@ -1721,7 +1721,7 @@ mod tests {
             .filter(|p| p.lane == TimelineTrackLane::AudioTrack)
             .map(|p| p.id.as_str())
             .collect();
-        assert_eq!(ids, ["legacy"]);
+        assert!(ids.is_empty(), "voices belong to Transcript: {ids:?}");
     }
 
     #[test]

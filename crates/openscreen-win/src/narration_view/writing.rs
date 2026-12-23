@@ -12,6 +12,9 @@ pub(super) fn footer(
     let fr = state.locale.starts_with("fr");
     let tr = |f, e| if fr { f } else { e };
     let mut y = 8.;
+    if n.taking() {
+        return take_card(state, x, w, list);
+    }
     if let Some(msg) = [&n.notice, &n.media_status]
         .into_iter()
         .find(|msg| !msg.is_empty())
@@ -36,7 +39,17 @@ pub(super) fn footer(
     );
     options.value_label = tr("Options de transcription", "Transcript options").into();
     list.push(options);
-    let generate = 122_f32.min(w - 40.);
+    let generate = 122_f32.min(w - 78.);
+    let mut mic = control(
+        "tr.record",
+        rect(x + 37., y, w - generate - 43., 31.),
+        tr("Enregistrer", "Record"),
+        D::Tool,
+        false,
+        Hit::Narration(Action::Record),
+    );
+    mic.value_label = tr("Enregistrer votre voix", "Record your voice").into();
+    list.push(mic);
     list.push(control(
         "tr.generate",
         rect(x + w - generate, y, generate, 31.),
@@ -45,6 +58,48 @@ pub(super) fn footer(
         true,
         Hit::Narration(Action::Generate),
     ));
+    y + 39.
+}
+
+/// The microphone is open, or the voice is being turned into text.
+fn take_card(state: &EditorPilotState, x: f32, w: f32, list: &mut Vec<PanelControl>) -> f32 {
+    let tr = |f, e| if state.locale.starts_with("fr") { f } else { e };
+    let recording = state.narration.recording;
+    let mut card = control(
+        "tr.take",
+        rect(x, 8., w, if recording.is_some() { 82. } else { 40. }),
+        match recording {
+            Some(t) => format!("{} · {}", tr("Enregistrement", "Recording"), clock(t, state.locale.starts_with("fr"))),
+            None => tr("Transcription de votre voix…", "Turning your voice into text…").into(),
+        },
+        D::Take,
+        recording.is_some(),
+        Hit::None,
+    );
+    card.slider_frac = if recording.is_some() { state.rec_mic_level.clamp(0., 1.) } else { 0. };
+    card.value_label = state.narration.media_status.clone();
+    let y = 16. + card.rect.height;
+    list.push(card);
+    let half = (w - 6.) / 2.;
+    let full = recording.is_none();
+    list.push(control(
+        "tr.take.cancel",
+        rect(x, y, if full { w } else { half }, 31.),
+        tr("Annuler", "Cancel"),
+        D::Tool,
+        false,
+        Hit::Narration(Action::Cancel),
+    ));
+    if !full {
+        list.push(control(
+            "tr.take.stop",
+            rect(x + half + 6., y, half, 31.),
+            tr("Terminer", "Done"),
+            D::Primary,
+            true,
+            Hit::Narration(Action::StopRecording),
+        ));
+    }
     y + 39.
 }
 

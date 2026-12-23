@@ -22,7 +22,7 @@ fn redraw(ctx: &mut EditorWindowCtx) {
     ctx.needs_render = true;
 }
 
-fn sync(ctx: &mut EditorWindowCtx, changed: bool) {
+pub(super) fn sync(ctx: &mut EditorWindowCtx, changed: bool) {
     if changed {
         ctx.narration_input.check = Some(Instant::now() + std::time::Duration::from_millis(220));
         // A detached occurrence gets a new asset ID even when its underlying
@@ -46,14 +46,20 @@ fn stop_playback(ctx: &mut EditorWindowCtx) {
     }
 }
 
-pub(super) fn open_at_playhead(ctx: &mut EditorWindowCtx) {
+/// The microphone shortcut: open the Transcript tab and record from there.
+pub(super) fn record_at_playhead(ctx: &mut EditorWindowCtx) {
     if ctx.state.mode != EditorWorkspaceMode::Edit || ctx.state.doc.timeline.clips.is_empty() {
         return;
     }
     stop_playback(ctx);
+    let at = ctx.state.timeline_sec;
     ctx.state.open_narration_at_playhead();
+    // Record from the playhead itself, not from the nearest word.
+    ctx.state.narration.blur();
+    ctx.state.timeline_sec = at;
     ctx.last_user_inspector_scroll = None;
     sync(ctx, false);
+    narration_mic::start(ctx);
 }
 
 pub(super) fn select_clip(ctx: &mut EditorWindowCtx, id: &str, edit: bool) {
@@ -78,9 +84,17 @@ pub(super) fn review_command(ctx: &mut EditorWindowCtx, cmd: crate::transcript_r
     match cmd {
         Command::Options => {
             let fr = ctx.state.locale.starts_with("fr");
-            let title = if fr { w!("Restaurer les originaux…") } else { w!("Restore originals…") };
-            if popup(ctx, &[title]) == 1 {
-                review_command(ctx, Command::Restore);
+            let restore = if fr { "Restaurer les originaux…" } else { "Restore originals…" };
+            let voices = openscreen_core::narration::recording::added_voices(&ctx.state.doc, fr);
+            let titles: Vec<_> = std::iter::once(restore)
+                .chain(voices.iter().map(|(_, title)| title.as_str()))
+                .map(windows::core::HSTRING::from)
+                .collect();
+            let entries: Vec<_> = titles.iter().map(|t| PCWSTR(t.as_ptr())).collect();
+            match popup(ctx, &entries) as usize {
+                0 => {}
+                1 => review_command(ctx, Command::Restore),
+                n => action(ctx, Action::RemoveVoice(voices[n - 2].0.clone())),
             }
             return;
         }
@@ -157,6 +171,9 @@ fn popup(ctx: &EditorWindowCtx, entries: &[PCWSTR]) -> i32 {
 }
 
 pub(super) fn context_menu(ctx: &mut EditorWindowCtx, layout: &EditorLayout, x:f32, y:f32) -> bool {
+    if ctx.narration_mic.is_some() {
+        return true;
+    }
     if !available(ctx) || !ctx.state.narration_tools_available()
         || !layout.inspector_body_rect.contains(x,y)
         || view::footer_y(&layout.inspector_controls).is_some_and(|top| y >= top) {
@@ -235,6 +252,9 @@ pub(super) fn click(
         {
             action(ctx, a.clone());
         }
+        return true;
+    }
+    if ctx.narration_mic.is_some() {
         return true;
     }
     // The progress card (including Cancel) was handled above. A render
@@ -326,6 +346,12 @@ pub(super) fn action(ctx: &mut EditorWindowCtx, a: Action) {
         return;
     }
     match a {
+        Action::Record => {
+            stop_playback(ctx);
+            narration_mic::start(ctx);
+        }
+        Action::StopRecording => narration_mic::stop(ctx),
+        Action::Cancel if ctx.narration_mic.is_some() => narration_mic::cancel(ctx),
         Action::Cancel if ctx.narration_generation.is_some() => narration_generate::cancel(ctx),
         Action::Generate => {
             stop_playback(ctx);
@@ -337,7 +363,7 @@ pub(super) fn action(ctx: &mut EditorWindowCtx, a: Action) {
         }
         _ => {
             stop_playback(ctx);
-            let changed = matches!(a, Action::RestoreCut { .. } | Action::Erase | Action::Cut);
+            let changed = matches!(a, Action::RestoreCut { .. } | Action::RemoveVoice(_) | Action::Erase | Action::Cut);
             ctx.state.narration.media_status.clear();
             ctx.state.narration_action(a);
             sync(ctx, changed);
@@ -404,6 +430,16 @@ pub(super) fn key(
     alt: bool,
     repeat: bool,
 ) -> bool {
+    if ctx.narration_mic.is_some() {
+        // Every other key waits, so the take always fits the text it started in.
+        if vk == VK_ESCAPE.0 {
+            narration_mic::cancel(ctx);
+        } else if !repeat && (vk == VK_RETURN.0 || vk == VK_SPACE.0) {
+            narration_mic::stop(ctx);
+        }
+        ctx.char_suppressor.suppress_next();
+        return true;
+    }
     if ctx.state.dialog == ActiveDialog::TranscriptReview {
         use crate::transcript_review::Command;
         let reading = ctx.state.transcript_review.reading();

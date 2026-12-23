@@ -60,8 +60,7 @@ impl ShortcutActionId {
             Self::ChangeLayout => "Change layout here",
             Self::AddAnnotation => "Add Annotation",
             Self::AddAudio => "Import music or sound effects",
-            // Keep the stored binding readable in existing profiles.
-            Self::RecordVoiceover => "Open Transcript",
+            Self::RecordVoiceover => "Record voice in Transcript",
             Self::Duplicate => "Duplicate Selected",
             Self::PlayPause => "Play / Pause",
             Self::Copy => "Copy Selected",

@@ -2074,11 +2074,6 @@ pub mod wasapi {
             Self::start_capture(endpoint_id, None)
         }
 
-        /// Unbounded microphone capture for a standalone timeline voiceover track.
-        pub fn start_voiceover(endpoint_id: &str) -> Result<Self> {
-            Self::start_capture(endpoint_id, None)
-        }
-
         /// A narration take owns a bounded slot. Stop at the sample boundary
         /// even when the editor is busy painting or the window is being moved.
         pub fn start_narration(endpoint_id: &str, seconds: f64) -> Result<Self> {

@@ -13,6 +13,7 @@ pub mod review;
 
 mod dispatch;
 mod media;
+pub mod recording;
 pub use dispatch::{edit, inspect};
 pub(crate) use edits::rejoin_word_fragments;
 pub use edits::{requests, requests_for_sheet, shortage, Session};
@@ -59,10 +60,14 @@ impl VoiceRestore {
 pub enum Action {
     RestoreRow { clip_id: String, span: Range<f64> },
     RestoreCut { start: f64 },
+    /// Drop a voice-over added before Transcript handled every voice.
+    RemoveVoice(String),
     RestoreCamera { clip_id: String, span: Range<f64> },
     Place(usize),
     Mode(Mode),
     Cancel,
+    Record,
+    StopRecording,
     Generate,
     CompleteVoice,
     CompleteCamera,
@@ -83,6 +88,9 @@ pub struct Editor<G = Option<()>> {
     pub caret: usize,
     pub anchor: usize,
     pub mode: Mode,
+    /// Seconds captured so far while the microphone is open.
+    pub recording: Option<f64>,
+    pub transcribing: bool,
     pub generation: G,
     pub media_status: String,
     pub notice: String,
@@ -94,6 +102,11 @@ pub struct Editor<G = Option<()>> {
 impl<G> Editor<Option<G>> {
     pub fn generating(&self) -> bool {
         self.generation.is_some()
+    }
+
+    /// A voice is being recorded or recognized. Nothing else may edit then.
+    pub fn taking(&self) -> bool {
+        self.recording.is_some() || self.transcribing
     }
 
     pub fn selection(&self) -> Range<usize> {

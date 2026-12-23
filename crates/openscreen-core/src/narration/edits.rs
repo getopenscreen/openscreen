@@ -1,3 +1,4 @@
+use super::recording::{retime, Heard};
 use super::*;
 use crate::narration_clips::{grow_hold, insert_hold, isolate_clip};
 use crate::store::next_unique_id as uid;
@@ -74,7 +75,7 @@ pub(super) fn transcript<'a>(doc: &'a mut AxcutDocument, id: &str) -> Result<&'a
     Ok(tr)
 }
 
-fn clip(doc: &AxcutDocument, id: &str) -> Result<AxcutClip> {
+pub(super) fn clip(doc: &AxcutDocument, id: &str) -> Result<AxcutClip> {
     doc.timeline
         .clips
         .iter()
@@ -559,6 +560,20 @@ impl<G> Session<'_, G> {
         text: &str,
         path: Option<&Path>,
     ) -> Result<()> {
+        self.accept_take(at, insert_mode, dt, text, path, &[])
+    }
+
+    /// `heard` times the words of `text`, one for one. Without it they are
+    /// spread over the take.
+    pub(super) fn accept_take(
+        &mut self,
+        at: f64,
+        insert_mode: bool,
+        dt: f64,
+        text: &str,
+        path: Option<&Path>,
+        heard: &[Heard],
+    ) -> Result<()> {
         ensure!(
             dt.is_finite() && dt > EPS && (!text.trim().is_empty() || path.is_some()),
             "Prise vide"
@@ -593,6 +608,7 @@ impl<G> Session<'_, G> {
                 .ok_or_else(|| anyhow::anyhow!("Aucun clip"))?;
             let id = insert(&mut doc, &c, at, dt)?;
             write(&mut doc, &id, 0.0..dt, text, kind, None)?;
+            retime(&mut doc, &id, 0.0..dt, 0.0, heard)?;
         } else {
             let stop = at + dt;
             ensure!(
@@ -623,10 +639,19 @@ impl<G> Session<'_, G> {
             {
                 let a = at.max(c.timeline_start_sec);
                 let b = stop.min(c.timeline_end_sec);
-                let i = (((b - at) / dt * words.len() as f64).round() as usize).min(words.len());
+                let i = if heard.is_empty() {
+                    (((b - at) / dt * words.len() as f64).round() as usize).min(words.len())
+                } else if b >= stop - EPS {
+                    words.len()
+                } else {
+                    heard.partition_point(|w| (w.start + w.end) / 2.0 < b - at)
+                };
                 let (x, y) = (source(c, a), source(c, b));
                 remember_span(&mut doc, c, x..y)?;
                 write(&mut doc, &c.id, x..y, &words[last..i].join(" "), kind, None)?;
+                if !heard.is_empty() {
+                    retime(&mut doc, &c.id, x..y, a - at, &heard[last..i])?;
+                }
                 last = i;
             }
         }
@@ -1618,6 +1643,12 @@ impl<G> Session<'_, G> {
             Action::Retake => self.retake(s),
             Action::RestoreRow { clip_id, span } => self.restore_row(s, &clip_id, span),
             Action::RestoreCut { start } => self.restore_cut(start),
+            Action::RemoveVoice(id) => {
+                let mut doc = self.doc.clone();
+                recording::remove_voice(&mut doc, &id);
+                self.commit_narration(doc, "Remove added voice", false);
+                Ok(())
+            }
             Action::RestoreCamera { clip_id, span } => self.restore_camera(&clip_id, span),
             Action::Extend => self.extend_narration(),
             _ => Ok(()),
@@ -1981,6 +2012,59 @@ mod tests {
             assert_eq!(track.camera_at(1.5).is_some(),voice&&camera);
             assert_eq!(doc.timeline.mute_ranges.is_empty(),voice);
         }
+    }
+
+    #[test]
+    fn a_recorded_voice_fills_silence_and_never_drops_a_spoken_word() {
+        use super::recording::{target, Heard, Place};
+        let original = make_narrated_doc(&[("one", 6., &[("hello", 0., 1.)]), ("two", 4., &[("end", 3., 4.)])]);
+        let heard = |text: &str, start: f64| Heard { text: text.into(), start, end: start + 0.4 };
+        let wav = Path::new("take.wav");
+        let words = |doc: &AxcutDocument| {
+            let sheet = Sheet::new(doc);
+            sheet
+                .pieces
+                .iter()
+                .filter(|p| !p.gap())
+                .map(|p| (sheet.slice(p.range.clone()).trim().to_owned(), (p.time.start * 10.).round() / 10.))
+                .collect::<Vec<_>>()
+        };
+        let mut history = crate::commands::CommandHistory::default();
+        let mut editor = Editor::<Option<()>>::default();
+
+        // In a silence the voice follows the video, across clips, up to the next word.
+        let mut doc = original.clone();
+        let t = target(&doc, &editor, 2.5).unwrap();
+        assert_eq!((t.at, t.limit, &t.place), (2.5, 6.5, &Place::Over));
+        assert_eq!(t.playhead(1.), 3.5);
+        let mut s = Session::new(&mut doc, &mut editor, "en");
+        s.history = Some(&mut history);
+        s.record_voice(&t, 5., &[heard("my", 0.5), heard("voice", 3.8)], wav).unwrap();
+        assert_eq!(
+            words(&doc),
+            [("hello".into(), 0.), ("my".into(), 3.), ("voice".into(), 6.3), ("end".into(), 9.)]
+        );
+        assert_eq!(doc.audio_tracks.len(), 2);
+        assert!(requests(&doc).iter().all(|r| !r.voice));
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc, original);
+
+        // On a word it gets its own clip, and a second take there replaces the first.
+        editor.blur();
+        let t = target(&doc, &editor, 9.5).unwrap();
+        assert_eq!((t.at, &t.place), (9., &Place::Insert));
+        assert_eq!(t.playhead(1.), 9.);
+        Session::new(&mut doc, &mut editor, "en").record_voice(&t, 2., &[heard("new", 0.2)], wav).unwrap();
+        assert_eq!(words(&doc), [("hello".into(), 0.), ("new".into(), 9.2), ("end".into(), 11.)]);
+        editor.blur();
+        let t = target(&doc, &editor, 9.5).unwrap();
+        assert!(matches!(t.place, Place::Hold(_)));
+        Session::new(&mut doc, &mut editor, "en")
+            .record_voice(&t, 1., &[], Path::new("again.wav"))
+            .unwrap();
+        assert_eq!(words(&doc), [("hello".into(), 0.), ("end".into(), 10.)]);
+        assert_eq!(doc.audio_tracks.len(), 1);
+        crate::document::validate_document(&doc).unwrap();
     }
 
     type ClipSpec<'a> = (&'a str, f64, &'a [WordSpec<'a>]);

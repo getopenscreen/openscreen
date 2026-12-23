@@ -1,0 +1,339 @@
+//! Microphone takes of the Transcript tab. The shells own the device, this
+//! module owns where a take goes and how its words land in the text.
+use super::{edits, media, Editor, Session, Sheet, EPS};
+use crate::audio_live::is_legacy_voiceover;
+use crate::document::{AxcutAudioTrack, AxcutDocument, InsertedSpeechMode};
+use crate::narration_clips::{resize_hold, PROVIDER};
+use crate::stt::{normalize_whisper_inference, plan_audio_chunks, SttBackend, SttTiming, SttTransport};
+use anyhow::{ensure, Result};
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A silence shorter than this holds the picture instead of cutting the voice off.
+const MIN_SILENCE: f64 = 1.5;
+const MAX_HOLD: f64 = 300.0;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Place {
+    /// Over the running video: a selection, or a silence.
+    Over,
+    /// On a still frame, in a new inserted clip.
+    Insert,
+    /// In an inserted clip that has no media yet. It takes the length of the voice.
+    Hold(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    pub at: f64,
+    /// Longest take in seconds. The capture stops there by itself.
+    pub limit: f64,
+    pub place: Place,
+}
+
+impl Target {
+    /// The picture follows the voice only when it is recorded over the video.
+    pub fn playhead(&self, elapsed: f64) -> f64 {
+        if self.place == Place::Over {
+            self.at + elapsed
+        } else {
+            self.at
+        }
+    }
+}
+
+/// One recognized word, timed from the start of the take.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Where a take starts now. A selection is replaced, a silence is filled, and
+/// anywhere else the voice goes in a new clip so no spoken word is lost.
+pub fn target<G>(
+    doc: &AxcutDocument,
+    editor: &Editor<Option<G>>,
+    timeline_sec: f64,
+) -> Option<Target> {
+    let sheet = Sheet::new(doc);
+    let picked = editor.selection();
+    let index = if editor.focused {
+        picked.start
+    } else {
+        sheet.at_time(timeline_sec)
+    };
+    let piece = sheet.piece(index)?;
+    let clip = &doc.timeline.clips[piece.clip];
+    if clip
+        .inserted_speech
+        .as_ref()
+        .is_some_and(|m| m.provider == PROVIDER && m.mode == InsertedSpeechMode::SubtitleOnly)
+    {
+        return Some(Target {
+            at: clip.timeline_start_sec,
+            limit: MAX_HOLD,
+            place: Place::Hold(clip.id.clone()),
+        });
+    }
+    let end = doc.timeline.clips.last()?.timeline_end_sec;
+    let (at, stop) = if editor.focused && !picked.is_empty() {
+        let span = sheet.selection_time(picked.clone());
+        (span.start, span.end)
+    } else {
+        let at = if editor.focused {
+            sheet.at(index)
+        } else {
+            timeline_sec
+        }
+        .clamp(0.0, end);
+        let i = sheet.index(index);
+        let stop = sheet.pieces[i..]
+            .iter()
+            .take_while(|p| p.gap())
+            .last()
+            .map_or(at, |p| p.time.end);
+        (at, stop)
+    };
+    // Never record over a removed part of the video.
+    let mut reach = at;
+    for span in crate::timeline::kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges) {
+        if span.start_sec > reach + EPS {
+            break;
+        }
+        reach = reach.max(span.end_sec);
+    }
+    let limit = stop.min(reach) - at;
+    let selected = editor.focused && !picked.is_empty();
+    if limit >= if selected { 0.06 } else { MIN_SILENCE } {
+        return Some(Target { at, limit, place: Place::Over });
+    }
+    let at = if piece.gap() { at } else { piece.time.start };
+    Some(Target { at, limit: MAX_HOLD, place: Place::Insert })
+}
+
+/// A cut or a split leaves one voice in several pieces that share a lane.
+fn voice_key(track: &AxcutAudioTrack) -> &str {
+    track.track_id.as_deref().unwrap_or(&track.id)
+}
+
+/// Voice-overs added in earlier versions, with the entry that removes each one.
+/// They are heard over the film but have no words and no clip of their own.
+pub fn added_voices(doc: &AxcutDocument, fr: bool) -> Vec<(String, String)> {
+    let mut tracks: Vec<_> = doc.audio_tracks.iter().filter(|t| is_legacy_voiceover(t)).collect();
+    tracks.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+    let mut voices: Vec<(String, String)> = Vec::new();
+    for track in tracks {
+        if voices.iter().any(|(key, _)| key == voice_key(track)) {
+            continue;
+        }
+        let at = (track.start_ms / 1000.0) as u64;
+        let title = if fr { "Supprimer la voix ajoutée à" } else { "Delete the voice added at" };
+        voices.push((voice_key(track).into(), format!("{title} {}:{:02}", at / 60, at % 60)));
+    }
+    voices
+}
+
+pub(super) fn remove_voice(doc: &mut AxcutDocument, key: &str) {
+    doc.audio_tracks.retain(|t| !is_legacy_voiceover(t) || voice_key(t) != key);
+}
+
+/// Recognize a 16 kHz mono take with the local engine, 90 seconds at a time.
+pub fn recognize(
+    transport: &impl SttTransport,
+    pcm: &[f32],
+    language: &str,
+    vocabulary: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<Heard>> {
+    let mut heard = Vec::new();
+    // The engine drops a quiet microphone as silence. Only this copy is louder.
+    let peak = pcm.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+    let gain = (0.9 / peak.max(0.001)).clamp(1.0, 10.0);
+    let language = Some(language.trim()).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("auto"));
+    let vocabulary = Some(vocabulary.trim()).filter(|v| !v.is_empty());
+    for chunk in plan_audio_chunks(pcm.len() as f64 / 16_000.0, 90.0) {
+        ensure!(!cancel.load(Ordering::Acquire), "Cancelled");
+        let a = ((chunk.start_sec * 16_000.0) as usize).min(pcm.len());
+        let b = ((chunk.end_sec * 16_000.0).ceil() as usize).clamp(a, pcm.len());
+        let raw = transport.infer(&wav16(&pcm[a..b], gain), "take.wav", language, vocabulary)?;
+        let result = normalize_whisper_inference(
+            PathBuf::new(),
+            SttBackend::WhispercppCpu,
+            raw,
+            None,
+            Some(chunk.end_sec - chunk.start_sec),
+            SttTiming::default(),
+        );
+        heard.extend(result.segments.into_iter().flat_map(|s| s.words).map(|w| Heard {
+            text: w.text,
+            start: w.start_sec + chunk.start_sec,
+            end: w.end_sec + chunk.start_sec,
+        }));
+    }
+    Ok(heard)
+}
+
+fn wav16(pcm: &[f32], gain: f32) -> Vec<u8> {
+    let size = (pcm.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + pcm.len() * 2);
+    out.extend(b"RIFF");
+    out.extend((36 + size).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend([1, 0, 1, 0]); // PCM, one channel
+    out.extend(16_000u32.to_le_bytes());
+    out.extend(32_000u32.to_le_bytes());
+    out.extend([2, 0, 16, 0]); // two bytes per sample, sixteen bits
+    out.extend(b"data");
+    out.extend(size.to_le_bytes());
+    for s in pcm {
+        out.extend((((s * gain).clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    out
+}
+
+impl<G> Session<'_, G> {
+    /// Put a take in the text, as one step to undo. Without any recognized
+    /// word the voice is still kept.
+    pub fn record_voice(
+        &mut self,
+        target: &Target,
+        seconds: f64,
+        heard: &[Heard],
+        wav: &Path,
+    ) -> Result<()> {
+        let before = self.doc.clone();
+        let history = self.history.take();
+        let result = self.place_voice(target, seconds, heard, wav);
+        self.history = history;
+        if result.is_err() {
+            *self.doc = before;
+        } else if let Some(history) = &mut self.history {
+            history.push_snapshot("Record voice", before);
+        }
+        result
+    }
+
+    fn place_voice(&mut self, target: &Target, seconds: f64, heard: &[Heard], wav: &Path) -> Result<()> {
+        ensure!(seconds.is_finite() && seconds >= 0.06, "Recording is too short");
+        if let Place::Hold(id) = &target.place {
+            let hold = edits::clip(self.doc, id)?;
+            media::clear_takes(self.doc, id, hold.source_start_sec, hold.resolved_source_end_sec(), false);
+            resize_hold(self.doc, id, seconds)?;
+            edits::transcript(self.doc, id)?.words.clear();
+        }
+        // Rounding may leave the last sample just past the slot.
+        let seconds = if target.place == Place::Over { seconds.min(target.limit) } else { seconds };
+        let words: Vec<_> = heard
+            .iter()
+            .map(|w| Heard { text: w.text.split_whitespace().collect(), ..w.clone() })
+            .filter(|w| !w.text.is_empty())
+            .collect();
+        self.accept_take(
+            target.at,
+            target.place == Place::Insert,
+            seconds,
+            &words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+            Some(wav),
+            &words,
+        )
+    }
+}
+
+/// Give the words just written over `span` the times they were spoken at.
+/// `skip` is how much of the take came before this clip.
+pub(super) fn retime(
+    doc: &mut AxcutDocument,
+    clip: &str,
+    span: Range<f64>,
+    skip: f64,
+    heard: &[Heard],
+) -> Result<()> {
+    if heard.is_empty() {
+        return Ok(());
+    }
+    let mut words: Vec<_> = edits::transcript(doc, clip)?
+        .words
+        .iter_mut()
+        .filter(|w| w.start_sec >= span.start - EPS && w.end_sec <= span.end + EPS)
+        .collect();
+    words.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    ensure!(words.len() == heard.len(), "Recognized words do not match the text");
+    let count = words.len();
+    let shortest = 0.001_f64.min((span.end - span.start) / count as f64);
+    let mut at = span.start;
+    for (i, (word, h)) in words.into_iter().zip(heard).enumerate() {
+        // Keep room for the words still to come, whatever the engine answered.
+        let last = span.end - shortest * (count - i) as f64;
+        word.start_sec = (span.start + h.start - skip).min(last).max(at);
+        word.end_sec = (span.start + h.end - skip)
+            .min(last + shortest)
+            .max(word.start_sec + shortest);
+        at = word.end_sec;
+    }
+    edits::sync(doc, clip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stt::{EmissionsJson, WhisperInferenceJson};
+
+    struct Local;
+    impl SttTransport for Local {
+        fn infer(&self, wav: &[u8], _: &str, language: Option<&str>, prompt: Option<&str>) -> Result<WhisperInferenceJson> {
+            assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
+            assert_eq!(wav.len() - 44, u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize);
+            assert!(i16::from_le_bytes([wav[44], wav[45]]) > 29_000, "a quiet voice must be raised");
+            assert_eq!((language, prompt), (Some("fr"), None));
+            Ok(serde_json::from_str(
+                r#"{"segments":[{"text":" ma voix","start":1.0,"end":2.0,"words":[
+                    {"word":" ma","start":1.0,"end":1.4},{"word":" voix","start":1.5,"end":2.0}]}]}"#,
+            )?)
+        }
+        fn emissions(&self, _: &[u8], _: &str, _: &Path, _: &[(f64, f64)]) -> Result<EmissionsJson> {
+            unreachable!("no remote alignment")
+        }
+    }
+
+    #[test]
+    fn an_old_voice_is_listed_once_and_removed_whole() {
+        let track = |id: &str, lane: Option<&str>, kind: &str, start: f64| {
+            serde_json::json!({"id":id,"trackId":lane,"assetId":"a","kind":kind,"startMs":start,"endMs":start + 500.0})
+        };
+        let mut doc = crate::document::migrate_v2_project_to_axcut_document(
+            r#"{"version":2,"videoPath":"a.mp4"}"#, "p", "P", "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+        doc.audio_tracks = serde_json::from_value(serde_json::json!([
+            track("late", Some("take"), "voiceover", 65_500.0),
+            track("early", Some("take"), "voiceover", 65_000.0),
+            track("alone", None, "voiceover", 9_000.0),
+            track("clip", Some(crate::audio_live::NARRATION), "voiceover", 0.0),
+            track("song", None, "music", 0.0),
+        ]))
+        .unwrap();
+        let voices = added_voices(&doc, false);
+        assert_eq!(voices[0], ("alone".into(), "Delete the voice added at 0:09".into()));
+        assert_eq!(voices[1], ("take".into(), "Delete the voice added at 1:05".into()));
+        assert_eq!(voices.len(), 2);
+        remove_voice(&mut doc, "take");
+        let left: Vec<_> = doc.audio_tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(left, ["alone", "clip", "song"]);
+    }
+
+    #[test]
+    fn long_takes_keep_the_time_of_every_word_and_can_be_cancelled() {
+        let stop = AtomicBool::new(false);
+        let pcm = vec![0.1; 16_000 * 200];
+        let heard = recognize(&Local, &pcm, "fr", " ", &stop).unwrap();
+        let starts: Vec<_> = heard.iter().map(|h| h.start).collect();
+        assert_eq!(starts, [1.0, 1.5, 91.0, 91.5, 181.0, 181.5]);
+        stop.store(true, Ordering::Release);
+        assert!(recognize(&Local, &pcm, "fr", "", &stop).is_err());
+    }
+}

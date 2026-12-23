@@ -26,7 +26,7 @@ impl EditorPilotState {
     }
 
     pub fn narration_tools_available(&self) -> bool {
-        !self.narration.generating()
+        !self.narration.generating() && !self.narration.taking()
     }
 
     pub fn narration_panel(&self) -> bool {

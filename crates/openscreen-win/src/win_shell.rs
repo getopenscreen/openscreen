@@ -832,21 +832,8 @@ type DeviceRefreshPayload = (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>);
 mod avatar_video;
 mod narration_generate;
 mod narration_input;
+mod narration_mic;
 mod notes_window;
-
-struct VoiceoverTake {
-    project_id: String,
-    start_sec: f64,
-    recorder: Option<crate::audio_wasapi::wasapi::MicrophoneRecorder>,
-}
-
-impl Drop for VoiceoverTake {
-    fn drop(&mut self) {
-        if let Some(rec) = self.recorder.take() {
-            rec.cancel();
-        }
-    }
-}
 
 /// Minimum interval between export progress modal repaints (~10 Hz, `EXP-P0-1`).
 pub(crate) const EXPORT_PROGRESS_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
@@ -975,7 +962,7 @@ pub(crate) fn should_spin_editor_event_loop(
 struct EditorWindowCtx {
     narration_generation: Option<narration_generate::Generation>,
     narration_input: narration_input::Input,
-    voiceover_rec: Option<VoiceoverTake>,
+    narration_mic: Option<narration_mic::Mic>,
     editor_hwnd: HWND,
     state: EditorPilotState,
     hud: HudPilotState,
@@ -2298,7 +2285,7 @@ impl Win32PilotSession {
         let mut ctx = Box::new(EditorWindowCtx {
             narration_generation: None,
             narration_input: Default::default(),
-            voiceover_rec: None,
+            narration_mic: None,
             editor_hwnd,
             state,
             hud,
@@ -2505,7 +2492,7 @@ impl Win32PilotSession {
         }
 
         narration_input::tick(&mut self.ctx);
-        tick_timeline_voiceover(&mut self.ctx);
+        narration_mic::tick(&mut self.ctx);
         // Real click-through & live OS hover polling on the transparent `906×694` HUD window:
         // empty reserve pixels stay `WS_EX_LAYERED | WS_EX_TRANSPARENT` so desktop clicks pass
         // right through; hovering the painted bar or open popover lifts click-through immediately!
@@ -3426,7 +3413,7 @@ impl Win32PilotSession {
 
         // Persistent event-driven WASAPI VU meter bound to the exact SELECTED microphone device
         let want_mic_meter = self.ctx.capture.is_none()
-            && self.ctx.voiceover_rec.is_none()
+            && self.ctx.narration_mic.is_none()
             && !self.ctx.hud.saving
             && ((editor_vis
                 && self.ctx.state.mode == EditorWorkspaceMode::Rec
@@ -3456,7 +3443,7 @@ impl Win32PilotSession {
             }
         } else {
             self.ctx.mic_ctrl.set_desired(None);
-            if !self.ctx.state.voiceover_recording
+            if self.ctx.narration_mic.is_none()
                 && self.ctx.state.rec_mic_level > 0.0 {
                 self.ctx.state.rec_mic_level = 0.0;
                 self.ctx.hud.mic_level = 0.0;
@@ -4608,7 +4595,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_CLOSE => {
-                cancel_timeline_voiceover(ctx);
+                narration_mic::cancel(ctx);
                 // CHK-1: Never silently drop unsaved changes or an active export on window close!
                 guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Close);
                 return LRESULT(0);
@@ -6287,7 +6274,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                 return LRESULT(0);
                             }
                             ShortcutActionId::RecordVoiceover => {
-                                narration_input::open_at_playhead(ctx);
+                                narration_input::record_at_playhead(ctx);
                                 ctx.char_suppressor.suppress_next();
                                 return LRESULT(0);
                             }
@@ -6546,15 +6533,6 @@ unsafe extern "system" fn editor_wnd_proc(
                     if ctx.state.auto_enhance_popover_open {
                         ctx.state.auto_enhance_popover_open = false;
                         ctx.needs_render = true;
-                        return LRESULT(0);
-                    }
-                    if ctx.voiceover_rec.is_some() {
-                        cancel_timeline_voiceover(ctx);
-                        ctx.state.status_banner = Some(if ctx.state.locale.starts_with("fr") {
-                            "Enregistrement voix off annulé".into()
-                        } else {
-                            "Voiceover recording cancelled".into()
-                        });
                         return LRESULT(0);
                     }
                     if ctx.state.add_audio_popover_open {
@@ -7714,7 +7692,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_DESTROY => {
-                cancel_timeline_voiceover(ctx);
+                narration_mic::cancel(ctx);
                 narration_generate::cancel(ctx);
                 // F3-1: Gracefully stop/cancel any live WGC recording + cursor sampler so wgc-capture never orphans.
                 if let Some(cap) = ctx.capture.take() {
@@ -7867,7 +7845,8 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
 
     // An edge gesture must not dismiss an open Transcript range or generation
     // chooser.
-    let resizing_pill = layout.track_viewport.contains(x, y)
+    let resizing_pill = ctx.narration_mic.is_none()
+        && layout.track_viewport.contains(x, y)
         && layout.pills.iter().any(|p| pill_resize_edge_hit(p.rect, p.kind, x, y).is_some());
     if !resizing_pill && narration_input::click(ctx,&layout,x,y,false) { return LRESULT(0); }
 
@@ -10913,13 +10892,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
-                }
-                InspectorControlAction::TimelineToggleVoiceoverRecord => {
-                    if ctx.voiceover_rec.is_some() {
-                        stop_timeline_voiceover(ctx);
-                    } else {
-                        start_timeline_voiceover(ctx);
-                    }
                 }
                 InspectorControlAction::AutoEnhanceSmartCuts => {
                     ctx.state.auto_enhance_popover_open = false;
@@ -14686,155 +14658,6 @@ fn import_audio_track_dialog(ctx: &mut EditorWindowCtx) {
         .pick_file()
     {
         import_media_file_path(ctx, path);
-    }
-}
-
-fn start_timeline_voiceover(ctx: &mut EditorWindowCtx) {
-    if ctx.voiceover_rec.is_some() {
-        return;
-    }
-    let fr = ctx.state.locale.starts_with("fr");
-    if ctx.capture.is_some() || ctx.avatar_rec.is_some() {
-        ctx.state.status_banner = Some(if fr {
-            "Arrêtez l'enregistrement en cours avant d'enregistrer une voix off.".into()
-        } else {
-            "Stop the current recording before recording a voiceover.".into()
-        });
-        ctx.needs_render = true;
-        return;
-    }
-    if let Err(err) = preflight_recording_dir(&ctx.state.effective_recordings_dir()) {
-        ctx.state.status_banner = Some(err);
-        ctx.needs_render = true;
-        return;
-    }
-    let start_sec = ctx.state.timeline_sec.max(0.0);
-    ctx.state.playing = false;
-    ctx.audio_clock.set_playing(false, start_sec);
-    if !ctx.audio_clock.is_wasapi_active() {
-        if let Ok(mut mixer) = ctx.audio.lock() {
-            mixer.clock.playing = false;
-        }
-    }
-    ctx.mic_ctrl.set_desired(None);
-    let _ = ctx
-        .mic_ctrl
-        .wait_until_released(std::time::Duration::from_millis(250));
-    let endpoint = ctx
-        .state
-        .rec_mic_device_ids
-        .get(ctx.state.rec_mic_device_idx)
-        .map_or("", String::as_str);
-    match crate::audio_wasapi::wasapi::MicrophoneRecorder::start_voiceover(endpoint) {
-        Ok(rec) => {
-            ctx.voiceover_rec = Some(VoiceoverTake {
-                project_id: ctx.state.doc.project.id.clone(),
-                start_sec,
-                recorder: Some(rec),
-            });
-            ctx.state.voiceover_recording = true;
-            ctx.state.voiceover_start_sec = start_sec;
-            ctx.state.voiceover_elapsed_sec = 0.0;
-            ctx.state.add_audio_popover_open = true;
-            ctx.state.status_banner = Some(if fr {
-                "Enregistrement de la voix off… Cliquez sur Arrêter la voix off pour terminer.".into()
-            } else {
-                "Recording voiceover… Click Stop Voiceover when finished.".into()
-            });
-            ctx.layout_dirty = true;
-            ctx.needs_render = true;
-            ctx.uia_deferred = true;
-        }
-        Err(err) => {
-            ctx.state.voiceover_recording = false;
-            ctx.state.status_banner = Some(if fr {
-                format!("Impossible d'ouvrir le micro pour la voix off : {err:#}")
-            } else {
-                format!("Cannot open microphone for voiceover: {err:#}")
-            });
-            ctx.needs_render = true;
-        }
-    }
-}
-
-fn stop_timeline_voiceover(ctx: &mut EditorWindowCtx) {
-    let Some(mut take) = ctx.voiceover_rec.take() else {
-        ctx.state.voiceover_recording = false;
-        return;
-    };
-    let Some(recorder) = take.recorder.take() else {
-        ctx.state.voiceover_recording = false;
-        return;
-    };
-    let wav_path = ctx
-        .state
-        .effective_recordings_dir()
-        .join(format!("{}.wav", next_unique_id("voiceover")));
-    match recorder.stop_to_wav_localized(&wav_path, &ctx.state.locale) {
-        Ok(duration_sec) => {
-            if ctx.state.doc.project.id != take.project_id {
-                let _ = std::fs::remove_file(&wav_path);
-                ctx.state.voiceover_recording = false;
-                ctx.state.voiceover_elapsed_sec = 0.0;
-                return;
-            }
-            ctx.state
-                .commit_recorded_voiceover(take.start_sec, duration_sec, &wav_path);
-            ctx.state.rec_mic_level = 0.0;
-            spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
-            sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-        }
-        Err(err) => {
-            let _ = std::fs::remove_file(&wav_path);
-            ctx.state.voiceover_recording = false;
-            ctx.state.voiceover_elapsed_sec = 0.0;
-            ctx.state.rec_mic_level = 0.0;
-            ctx.state.status_banner = Some(format!("{err:#}"));
-        }
-    }
-    ctx.layout_dirty = true;
-    ctx.needs_render = true;
-    ctx.uia_deferred = true;
-}
-
-fn cancel_timeline_voiceover(ctx: &mut EditorWindowCtx) {
-    if ctx.voiceover_rec.take().is_some() {
-        ctx.state.voiceover_recording = false;
-        ctx.state.voiceover_elapsed_sec = 0.0;
-        ctx.state.rec_mic_level = 0.0;
-        ctx.layout_dirty = true;
-        ctx.needs_render = true;
-        ctx.uia_deferred = true;
-    }
-}
-
-fn tick_timeline_voiceover(ctx: &mut EditorWindowCtx) {
-    let Some(take) = ctx.voiceover_rec.as_ref() else {
-        return;
-    };
-    if ctx.state.doc.project.id != take.project_id
-        || ctx.state.mode != EditorWorkspaceMode::Edit
-    {
-        cancel_timeline_voiceover(ctx);
-        return;
-    }
-    let Some(rec) = take.recorder.as_ref() else {
-        cancel_timeline_voiceover(ctx);
-        return;
-    };
-    if rec.capture_ended() {
-        stop_timeline_voiceover(ctx);
-        return;
-    }
-    let elapsed = rec.captured_sec();
-    let lvl = rec.level();
-    let changed = (elapsed - ctx.state.voiceover_elapsed_sec).abs() >= 0.08
-        || (lvl - ctx.state.rec_mic_level).abs() > 0.02;
-    ctx.state.voiceover_elapsed_sec = elapsed;
-    ctx.state.rec_mic_level = lvl;
-    if changed {
-        ctx.layout_dirty = true;
-        ctx.needs_render = true;
     }
 }
 

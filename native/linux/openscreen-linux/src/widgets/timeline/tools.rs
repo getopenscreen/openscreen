@@ -213,27 +213,12 @@ fn end_at(doc: &AxcutDocument, sec: f64, duration: f64) -> Result<f64> {
 }
 
 pub(super) fn import_audio(doc: &mut AxcutDocument, sec: f64, asset: AxcutAsset) -> Result<()> {
-    attach_audio_with_kind(doc, sec, &asset, AudioTrackKind::Music)?;
-    doc.assets.push(asset);
-    Ok(())
-}
-
-pub(super) fn import_voiceover(doc: &mut AxcutDocument, sec: f64, asset: AxcutAsset) -> Result<()> {
-    attach_audio_with_kind(doc, sec, &asset, AudioTrackKind::Voiceover)?;
+    attach_audio(doc, sec, &asset)?;
     doc.assets.push(asset);
     Ok(())
 }
 
 pub(crate) fn attach_audio(doc: &mut AxcutDocument, sec: f64, asset: &AxcutAsset) -> Result<()> {
-    attach_audio_with_kind(doc, sec, asset, AudioTrackKind::Music)
-}
-
-fn attach_audio_with_kind(
-    doc: &mut AxcutDocument,
-    sec: f64,
-    asset: &AxcutAsset,
-    kind: AudioTrackKind,
-) -> Result<()> {
     let duration = asset
         .duration_sec
         .filter(|d| d.is_finite() && *d > 0.)
@@ -245,7 +230,7 @@ fn attach_audio_with_kind(
             asset_id: asset.id.clone(),
             start_ms: sec * 1000.,
             end_ms: end * 1000.,
-            kind,
+            kind: AudioTrackKind::Music,
             gain_db: 0.,
             label: Some(asset.label.clone()),
         },

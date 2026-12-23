@@ -14,7 +14,6 @@ use openscreen_core::{
 
 pub enum TimelineEdit {
     ImportAudio(f64, Box<AxcutAsset>),
-    ImportVoiceover(f64, Box<AxcutAsset>),
     Speed(f64),
     Layout(f64, LayoutPreset),
     AutoZoom,
@@ -55,11 +54,6 @@ impl TimelineEdit {
                 let mut next = doc.clone();
                 super::tools::import_audio(&mut next, sec, *asset)?;
                 history.push_snapshot("Import audio", std::mem::replace(doc, next));
-            }
-            Self::ImportVoiceover(sec, asset) => {
-                let mut next = doc.clone();
-                super::tools::import_voiceover(&mut next, sec, *asset)?;
-                history.push_snapshot("Record voiceover", std::mem::replace(doc, next));
             }
             Self::Speed(sec) => {
                 let mut next = doc.clone();
@@ -733,17 +727,17 @@ mod tests {
         history.undo(&mut doc);
         assert_eq!(doc, before_smart);
 
-        // Add zoom, speed, voiceover, and trim; ClearTimeline removes edits while preserving clips & audio.
+        // Add zoom, speed, audio, and trim; ClearTimeline removes edits while preserving clips & audio.
         crate::ui_state::add_zoom_with_history(&mut history, &mut doc, 1., 3., 2, 0.5, 0.5)
             .unwrap();
         TimelineEdit::Speed(4.)
             .apply(&mut doc, &mut history)
             .unwrap();
         let vo_asset = AxcutAsset {
-            id: "vo_1".into(),
+            id: "sfx_1".into(),
             kind: AssetKind::Audio,
-            label: "Voiceover (0:03)".into(),
-            original_path: "vo.wav".into(),
+            label: "Sound (0:03)".into(),
+            original_path: "sound.wav".into(),
             proxy_path: None,
             waveform_path: None,
             duration_sec: Some(3.),
@@ -753,11 +747,11 @@ mod tests {
             transcription_failure: None,
             camera_track: None,
         };
-        TimelineEdit::ImportVoiceover(1., Box::new(vo_asset))
+        TimelineEdit::ImportAudio(1., Box::new(vo_asset))
             .apply(&mut doc, &mut history)
             .unwrap();
         assert_eq!(doc.audio_tracks.len(), 1);
-        assert_eq!(doc.audio_tracks[0].kind, AudioTrackKind::Voiceover);
+        assert_eq!(doc.audio_tracks[0].kind, AudioTrackKind::Music);
 
         let before_clear = doc.clone();
         TimelineEdit::ClearTimeline

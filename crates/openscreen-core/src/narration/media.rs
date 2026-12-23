@@ -276,7 +276,7 @@ pub fn silence(doc: &mut AxcutDocument, clip_id: &str, start: f64, end: f64) {
 
 /// Remove just the selected part of a previous take. Right fragments keep
 /// their WAV offset, so editing the middle never restarts the take at zero.
-fn clear_takes(doc: &mut AxcutDocument, clip_id: &str, start: f64, end: f64, generated_only: bool) {
+pub(super) fn clear_takes(doc: &mut AxcutDocument, clip_id: &str, start: f64, end: f64, generated_only: bool) {
     let Some((from, until)) = raw_span(doc, clip_id, start, end) else {
         return;
     };

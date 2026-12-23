@@ -201,15 +201,11 @@ impl ZeroCopyGpuPipeline {
                 });
                 let disabled = (kind == TimelineToolKind::ChangeLayout && !over_clip)
                     || (kind == TimelineToolKind::SplitClip && !can_split);
-                let voiceover_rec = kind == TimelineToolKind::AddAudio && state.voiceover_recording;
                 let active = (kind == TimelineToolKind::AutoFocusAll && state.doc.auto_focus_all())
                     || (kind == TimelineToolKind::AutoEnhance && state.auto_enhance_popover_open)
                     || (kind == TimelineToolKind::AddAudio && state.add_audio_popover_open)
                     || (kind == TimelineToolKind::ChangeLayout && state.layout_change_popover_open);
-                if voiceover_rec {
-                    let rec_soft = self.make_brush(RgbaColor::from_hex(0xef4444, 0.20))?;
-                    self.fill_round(rect, 8.0, &rec_soft);
-                } else if active {
+                if active {
                     let soft = self.make_brush(tokens.accent_soft)?;
                     self.fill_round(rect, 8.0, &soft);
                 } else if !disabled && is_hov(rect) {
@@ -217,8 +213,6 @@ impl ZeroCopyGpuPipeline {
                 }
                 let icon_col = if disabled {
                     tokens.muted.with_alpha(0.38)
-                } else if voiceover_rec {
-                    RgbaColor::from_hex(0xef4444, 1.0)
                 } else if active {
                     tokens.brand
                 } else {
@@ -254,13 +248,7 @@ impl ZeroCopyGpuPipeline {
                         TimelineToolKind::AddTrim => VectorIcon::Scissors,
                         TimelineToolKind::SplitClip => VectorIcon::FoldVertical,
                         TimelineToolKind::AddAnnotation => VectorIcon::MessageSquare,
-                        TimelineToolKind::AddAudio => {
-                            if voiceover_rec {
-                                VectorIcon::Mic
-                            } else {
-                                VectorIcon::AudioLines
-                            }
-                        }
+                        TimelineToolKind::AddAudio => VectorIcon::AudioLines,
                         TimelineToolKind::AddSpeed => VectorIcon::Clock,
                         TimelineToolKind::AddZoom => VectorIcon::ZoomIn,
                         TimelineToolKind::AutoFocusAll => VectorIcon::Crosshair,

@@ -2799,8 +2799,6 @@ impl ZeroCopyGpuPipeline {
             for (idx, ctrl) in layout.add_audio_popover_controls.iter().enumerate() {
                 let (icon, col) = if idx == 0 {
                     (VectorIcon::AudioLines, tokens.fg_2)
-                } else if state.voiceover_recording {
-                    (VectorIcon::Mic, RgbaColor::from_hex(0xef4444, 1.0))
                 } else {
                     (VectorIcon::Mic, tokens.brand)
                 };
@@ -5040,19 +5038,10 @@ impl ZeroCopyGpuPipeline {
                     )
                 } else if let Some(track) = state.doc.audio_tracks.iter().find(|a| a.id == sel) {
                     if track.kind == openscreen_core::document::AudioTrackKind::Voiceover {
-                        if track.track_id.as_deref()
-                            == Some(crate::ui_model::TIMELINE_VOICEOVER_TRACK_ID)
-                        {
-                            (
-                                VectorIcon::Mic,
-                                std::borrow::Cow::Borrowed(state.tr_bi("settings.audioTrack.voiceover", "Voiceover", "Voix off")),
-                            )
-                        } else {
-                            (
-                                VectorIcon::Mic,
-                                std::borrow::Cow::Borrowed(state.tr_bi("settings.audio.legacyTake", "Existing take", "Ancienne prise")),
-                            )
-                        }
+                        (
+                            VectorIcon::Mic,
+                            std::borrow::Cow::Borrowed(state.tr_bi("settings.audio.legacyTake", "Existing take", "Ancienne prise")),
+                        )
                     } else {
                         (
                             VectorIcon::AudioLines,

@@ -20,6 +20,7 @@ pub enum Decoration {
     Menu,
     RestoreCut,
     Progress,
+    Take,
     Heading,
     Tool,
     Primary,

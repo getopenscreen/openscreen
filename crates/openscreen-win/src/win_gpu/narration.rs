@@ -303,6 +303,39 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
             }
+            Visual::Narration(D::Take) => {
+                fill(r, t.fg.with_alpha(0.05), 7.)?;
+                let color = if ctl.active { t.danger } else { t.muted };
+                self.draw_vec_icon(VectorIcon::Mic, r.x + 18., r.y + 19., 15., color);
+                label(&ctl.label, RectF { x: r.x + 33., y: r.y + 9., width: r.width - 41., height: 20. }, 12.5, bold, Natural, t.fg_emphasis)?;
+                if !ctl.active {
+                    return Ok(true);
+                }
+                let track = RectF { x: r.x + 12., y: r.y + 37., width: r.width - 24., height: 5. };
+                fill(track, t.fg.with_alpha(0.10), 2.5)?;
+                self.draw_text_wrapped_center(
+                    &ctl.value_label,
+                    RectF { x: r.x + 8., y: r.y + 45., width: r.width - 16., height: 34. },
+                    11.5,
+                    normal,
+                    t.muted,
+                    locale,
+                )?;
+                if ctl.slider_frac > 0. {
+                    fill(RectF { width: (track.width * ctl.slider_frac.sqrt()).max(5.), ..track }, t.brand, 2.5)?;
+                }
+            }
+            Visual::Narration(D::Tool) if matches!(ctl.action, Act(Action::Record)) => {
+                fill(r, t.fg.with_alpha(if hovered { 0.12 } else { 0.065 }), 6.)?;
+                let text = self.measure_text_width(&ctl.label, 12., bold, FontFamilyKind::Ui, locale);
+                if r.width < text + 32. {
+                    self.draw_vec_icon(VectorIcon::Mic, r.x + r.width * 0.5, cy, 15., t.fg);
+                } else {
+                    let x = r.x + (r.width - text - 20.) * 0.5;
+                    self.draw_vec_icon(VectorIcon::Mic, x + 7., cy, 15., t.fg);
+                    label(&ctl.label, RectF { x: x + 20., width: text + 2., ..r }, 12., bold, Natural, t.fg)?;
+                }
+            }
             Visual::Narration(D::Tool | D::Primary) => {
                 let primary = matches!(ctl.visual, Visual::Narration(D::Primary));
                 let enabled = ctl.action != InspectorControlAction::None;

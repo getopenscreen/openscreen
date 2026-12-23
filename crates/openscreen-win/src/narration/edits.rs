@@ -47,6 +47,15 @@ impl EditorPilotState {
             session.narration_accept_take(at, insert_mode, dt, text, path)
         })
     }
+    pub fn record_voice(
+        &mut self,
+        target: &narration::recording::Target,
+        seconds: f64,
+        heard: &[narration::recording::Heard],
+        wav: &Path,
+    ) -> Result<()> {
+        self.edit_narration(|session| session.record_voice(target, seconds, heard, wav))
+    }
     pub fn narration_requests(&self) -> Vec<Request> {
         narration::requests(&self.doc)
     }
@@ -54,7 +63,7 @@ impl EditorPilotState {
         narration::shortage(&self.doc, &self.narration)
     }
     pub fn narration_action(&mut self, a: Action) {
-        if self.narration.generating() {
+        if !self.narration_tools_available() {
             return;
         }
         let s = Sheet::new(&self.doc);

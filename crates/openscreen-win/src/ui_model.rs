@@ -1610,7 +1610,6 @@ pub enum InspectorControlAction {
     AutoEnhanceZooms,
     AutoEnhanceSmartCuts,
     TimelineImportAudioFile,
-    TimelineToggleVoiceoverRecord,
     AddLayoutChange(CamLayoutPreset),
     SetLayoutSegmentPreset {
         segment_id: String,
@@ -4361,9 +4360,6 @@ pub struct EditorPilotState {
     pub auto_enhance_popover_open: bool,
     pub add_audio_popover_open: bool,
     pub layout_change_popover_open: bool,
-    pub voiceover_recording: bool,
-    pub voiceover_start_sec: f64,
-    pub voiceover_elapsed_sec: f64,
     pub media_detail_transcript_scroll_y: f32,
     pub hover_tooltip_target: Option<EditorTooltipSpec>,
     pub hover_tooltip_since: Option<std::time::Instant>,
@@ -5062,9 +5058,6 @@ impl EditorPilotState {
             auto_enhance_popover_open: false,
             add_audio_popover_open: false,
             layout_change_popover_open: false,
-            voiceover_recording: false,
-            voiceover_start_sec: 0.0,
-            voiceover_elapsed_sec: 0.0,
             media_detail_transcript_scroll_y: 0.0,
             hover_tooltip_target: None,
             hover_tooltip_since: None,
@@ -7798,99 +7791,6 @@ impl EditorPilotState {
             }
         }
         lines
-    }
-
-    /// Commit a freshly recorded microphone voiceover WAV onto the timeline audio lane with undo support.
-    pub fn commit_recorded_voiceover(
-        &mut self,
-        start_sec: f64,
-        duration_sec: f64,
-        wav_path: &std::path::Path,
-    ) -> String {
-        let dur = if duration_sec.is_finite() {
-            duration_sec.max(0.1)
-        } else {
-            0.1
-        };
-        let start = if start_sec.is_finite() {
-            start_sec.max(0.0)
-        } else {
-            0.0
-        };
-        let prev = self.doc.clone();
-        let vo_num = self
-            .doc
-            .audio_tracks
-            .iter()
-            .filter(|t| t.track_id.as_deref() == Some(TIMELINE_VOICEOVER_TRACK_ID))
-            .count()
-            + 1;
-        let label = if self.locale.starts_with("fr") {
-            format!("Voix off {vo_num}")
-        } else {
-            format!("Voiceover {vo_num}")
-        };
-        let asset_id = openscreen_core::store::next_unique_id("vo_asset");
-        let track_id = openscreen_core::store::next_unique_id("vo_track");
-        self.doc.assets.push(AxcutAsset {
-            id: asset_id.clone(),
-            kind: AssetKind::Audio,
-            label: label.clone(),
-            original_path: wav_path.to_string_lossy().into_owned(),
-            proxy_path: None,
-            waveform_path: None,
-            duration_sec: Some(dur),
-            size_bytes: std::fs::metadata(wav_path).ok().map(|m| m.len()),
-            video: None,
-            audio: Some(openscreen_core::document::AxcutAssetAudio {
-                codec: "pcm".into(),
-                sample_rate: 48_000,
-                channels: 1,
-            }),
-            transcription_failure: None,
-            camera_track: None,
-        });
-        let clip_id = self.active_clip_for_edit().map(|c| c.id.clone());
-        let start_ms = start * 1000.0;
-        self.doc
-            .audio_tracks
-            .push(openscreen_core::document::AxcutAudioTrack {
-                id: track_id.clone(),
-                track_id: Some(TIMELINE_VOICEOVER_TRACK_ID.into()),
-                start_ms,
-                end_ms: start_ms + dur * 1000.0,
-                clip_id,
-                source_start_sec: Some(0.0),
-                source_end_sec: Some(dur),
-                asset_id,
-                kind: openscreen_core::document::AudioTrackKind::Voiceover,
-                duration_sec: dur,
-                offset_ms: 0,
-                gain_db: 0.0,
-                loop_enabled: false,
-                fade_in_ms: 0,
-                fade_out_ms: 0,
-                end_overflow_ms: None,
-                muted: false,
-                label: label.clone(),
-                origin: RegionOrigin::User,
-            });
-        self.selected_id = Some(track_id.clone());
-        self.selected_inserted_clip_id = None;
-        self.inspector_open = true;
-        self.inspector_scroll_y = 0.0;
-        self.add_audio_popover_open = false;
-        self.voiceover_recording = false;
-        self.voiceover_elapsed_sec = 0.0;
-        self.history.push_snapshot(format!("Record {label}"), prev);
-        self.dirty = true;
-        self.scene_dirty = true;
-        self.status_banner = Some(if self.locale.starts_with("fr") {
-            format!("{label} ajouté à la timeline ({})", format_timecode(dur))
-        } else {
-            format!("Added {label} to timeline ({})", format_timecode(dur))
-        });
-        track_id
     }
 
     /// Update global Editor hover tooltip target using exact `tooltips.md §5` timing:
@@ -11211,8 +11111,7 @@ impl EditorPilotState {
             | InspectorControlAction::AboutOpenUrl(_)
             | InspectorControlAction::AutoEnhanceZooms
             | InspectorControlAction::AutoEnhanceSmartCuts
-            | InspectorControlAction::TimelineImportAudioFile
-            | InspectorControlAction::TimelineToggleVoiceoverRecord => {}
+            | InspectorControlAction::TimelineImportAudioFile => {}
         }
         if let Some((lbl, prev_doc)) = undo_snapshot {
             if self.doc != prev_doc {
@@ -11276,8 +11175,6 @@ impl EditorPilotState {
         self.auto_enhance_popover_open = false;
         self.add_audio_popover_open = false;
         self.layout_change_popover_open = false;
-        self.voiceover_recording = false;
-        self.voiceover_elapsed_sec = 0.0;
         self.media_detail_transcript_scroll_y = 0.0;
         self.timeline_sec = 0.0;
         self.playing = false;
@@ -12268,8 +12165,6 @@ pub enum UiControlHit {
     UpdateAvailableClick,
 }
 
-pub const TIMELINE_VOICEOVER_TRACK_ID: &str = "timeline-voiceover";
-
 pub fn format_update_available_label(locale: &str, version: &str) -> String {
     if locale.starts_with("fr") {
         format!("Mettre à jour v{version}")
@@ -12278,16 +12173,10 @@ pub fn format_update_available_label(locale: &str, version: &str) -> String {
     }
 }
 
-/// Audio tracks that appear as user-editable pills on the timeline audio lane:
-/// imported music/SFX tracks and standalone voiceovers recorded via the Add Audio menu.
-/// Clip-local transcript narration takes and legacy/agent voice takes stay hidden.
+/// Imported music and sounds are the only audio pills of the timeline.
+/// Every voice, old takes included, is handled in the Transcript tab.
 pub fn is_timeline_audio_lane_track(track: &openscreen_core::document::AxcutAudioTrack) -> bool {
-    if track.kind == openscreen_core::document::AudioTrackKind::Music {
-        return true;
-    }
-    track.kind == openscreen_core::document::AudioTrackKind::Voiceover
-        && track.track_id.as_deref() == Some(TIMELINE_VOICEOVER_TRACK_ID)
-        && !openscreen_core::audio_live::is_narration(track)
+    track.kind == openscreen_core::document::AudioTrackKind::Music
 }
 
 pub fn create_demo_project_document() -> AxcutDocument {
@@ -12962,8 +12851,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let mut audio_track_rows: Vec<(usize, usize)> = Vec::with_capacity(state.doc.audio_tracks.len());
     let mut audio_row_ends: Vec<f64> = Vec::new();
     {
-        // Transcript takes and legacy agent voice takes are clip-local, never independently draggable;
-        // imported audio tracks and user-recorded timeline voiceovers live on the audio lane.
         let mut order: Vec<usize> = (0..state.doc.audio_tracks.len())
             .filter(|&i| is_timeline_audio_lane_track(&state.doc.audio_tracks[i]))
             .collect();
@@ -18538,19 +18425,7 @@ pub fn resolve_editor_tooltip(
                     ),
                     TimelineToolKind::AddAudio => (
                         "tl.addAudio",
-                        if state.voiceover_recording {
-                            if state.locale.starts_with("fr") {
-                                format!(
-                                    "Enregistrement voix off ({}) — cliquez pour arrêter",
-                                    format_timecode(state.voiceover_elapsed_sec.max(0.0))
-                                )
-                            } else {
-                                format!(
-                                    "Recording voiceover ({}) — click to stop",
-                                    format_timecode(state.voiceover_elapsed_sec.max(0.0))
-                                )
-                            }
-                        } else if state.locale.starts_with("fr") {
+                        if state.locale.starts_with("fr") {
                             "Importer un fichier audio".to_string()
                         } else {
                             "Import audio file".to_string()
@@ -19022,6 +18897,9 @@ pub fn resolve_editor_tooltip(
                 for ctrl in layout.inspector_controls.iter().rev() {
                     if !ctrl.rect.contains(px, py) {
                         continue;
+                    }
+                    if matches!(ctrl.action, InspectorControlAction::Narration(crate::narration::Action::Record)) {
+                        return Some(tip(&ctrl.id, ctrl.value_label.clone(), kbd(crate::shortcuts_store::ShortcutActionId::RecordVoiceover), ctrl.rect, TooltipSide::Top));
                     }
                     if matches!(ctrl.action, InspectorControlAction::TranscriptReview(crate::transcript_review::Command::Options)) {
                         return Some(tip(&ctrl.id, ctrl.value_label.clone(), None, ctrl.rect, TooltipSide::Top));

@@ -2408,6 +2408,7 @@ impl OpenScreenAppWindow {
                             ShortcutActionId::AddAudio => on_tool(Tool::Audio, t),
                             ShortcutActionId::AddSpeed => on_tool(Tool::Speed, t),
                             ShortcutActionId::ChangeLayout => on_tool(Tool::Layout, t),
+                            ShortcutActionId::RecordVoiceover => insp_ref.record_voice(),
                             ShortcutActionId::AddTrim => trim_cb(t),
                             ShortcutActionId::AddAnnotation => ann_cb(t),
                             ShortcutActionId::Copy => {

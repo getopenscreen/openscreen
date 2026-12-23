@@ -2733,7 +2733,7 @@ impl ZeroCopyGpuPipeline {
             self.fill_round(cp_rect, r_pop, &surface_b);
             self.stroke_fluent_specular_border(cp_rect, r_pop, &tokens, state.accessibility, true)?;
             self.draw_text(
-                "Choose a clip to edit",
+                state.tr("editor.editClipDialog.pickClipTitle", "Choose a clip to edit"),
                 RectF {
                     x: cp_rect.x + 14.0,
                     y: cp_rect.y + 10.0,

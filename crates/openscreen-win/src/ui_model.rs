@@ -17737,7 +17737,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         root_children.push(UiAutomationNode {
             automation_id: "openscreen.clipPicker".into(),
             role: UiaRole::Pane,
-            name: "Choose a clip to edit".into(),
+            name: state.tr("editor.editClipDialog.pickClipTitle", "Choose a clip to edit").into(),
             locale: state.locale.clone(),
             rtl: layout.rtl,
             bounds: cp_bounds,

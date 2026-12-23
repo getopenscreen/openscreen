@@ -116,6 +116,8 @@ pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
 
     let data = data_slice?;
     let ch = channels.max(1) as usize;
+    // FFmpeg, so the export and the sound of an MP4, brings mono to stereo 3 dB lower.
+    let to_stereo = if ch == 1 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
     let mut left = Vec::new();
     let mut right = Vec::new();
     if audio_format == 1 && bits_per_sample == 16 {
@@ -131,8 +133,8 @@ pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
             } else {
                 s0
             };
-            left.push(s0);
-            right.push(s1);
+            left.push(s0 * to_stereo);
+            right.push(s1 * to_stereo);
         }
         Some(DecodedAssetPcm::from_stereo(left, right, sample_rate))
     } else if audio_format == 1 && bits_per_sample == 24 {
@@ -152,8 +154,8 @@ pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
             } else {
                 s0
             };
-            left.push(s0);
-            right.push(s1);
+            left.push(s0 * to_stereo);
+            right.push(s1 * to_stereo);
         }
         Some(DecodedAssetPcm::from_stereo(left, right, sample_rate))
     } else if audio_format == 1 && bits_per_sample == 32 {
@@ -171,8 +173,8 @@ pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
             } else {
                 s0
             };
-            left.push(s0);
-            right.push(s1);
+            left.push(s0 * to_stereo);
+            right.push(s1 * to_stereo);
         }
         Some(DecodedAssetPcm::from_stereo(left, right, sample_rate))
     } else if audio_format == 3 && bits_per_sample == 32 {
@@ -188,8 +190,8 @@ pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
             } else {
                 s0
             };
-            left.push(s0);
-            right.push(s1);
+            left.push(s0 * to_stereo);
+            right.push(s1 * to_stereo);
         }
         Some(DecodedAssetPcm::from_stereo(left, right, sample_rate))
     } else {
@@ -2804,7 +2806,7 @@ mod tests {
         write_wav_pcm16(&path, 48_000, 1, &vec![0.5_f32; 1024]).unwrap();
         let decoded = decode_wav_file_pcm(&path).expect("decoded wav");
         assert_eq!(decoded.sample_rate, 48_000);
-        assert!((decoded.left[10] - 0.5).abs() < 0.002);
+        assert!((decoded.left[10] - 0.3536).abs() < 0.002, "mono plays at the level of the export");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3173,8 +3175,8 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp);
         let mic_wav = tmp.join("recorded_mic.wav");
         let av_wav = tmp.join("avatar_voice.wav");
-        write_const_wav(&mic_wav, 8192); // ~0.25
-        write_const_wav(&av_wav, 24576); // ~0.75
+        write_const_wav(&mic_wav, 8192); // ~0.18 once in stereo
+        write_const_wav(&av_wav, 24576); // ~0.53 once in stereo
 
         let mut doc = create_empty_document("r24_aud", "Round 24 Audio", "2026-12-16T00:00:00Z");
         let mut cam = AxcutCameraTrack {
@@ -3235,12 +3237,12 @@ mod tests {
             panic!("timed out waiting for decoded audio ending with {expected_suffix}");
         };
 
-        // 1. Active source == Avatar -> plays avatar_voice.wav (~0.75)
+        // 1. Active source == Avatar -> plays avatar_voice.wav (~0.53)
         spawn_decode_audio_for_doc(&doc, &audio, false);
         let av_amp = wait_decoded("avatar_voice.wav");
-        assert!((av_amp - 0.75).abs() < 0.02, "expected ~0.75 avatar PCM, got {av_amp}");
+        assert!((av_amp - 0.53).abs() < 0.02, "expected ~0.53 avatar PCM, got {av_amp}");
 
-        // 2. Switch back to Recorded -> invalidates cache and plays recorded_mic.wav (~0.25)
+        // 2. Switch back to Recorded -> invalidates cache and plays recorded_mic.wav (~0.18)
         assert!(doc.assets[0]
             .camera_track
             .as_mut()
@@ -3248,7 +3250,7 @@ mod tests {
             .switch_source(CameraTrackSource::Recorded));
         spawn_decode_audio_for_doc(&doc, &audio, false);
         let mic_amp = wait_decoded("recorded_mic.wav");
-        assert!((mic_amp - 0.25).abs() < 0.02, "expected ~0.25 recorded mic PCM, got {mic_amp}");
+        assert!((mic_amp - 0.177).abs() < 0.02, "expected ~0.18 recorded mic PCM, got {mic_amp}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

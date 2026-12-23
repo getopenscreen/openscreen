@@ -74,6 +74,24 @@ use crate::exporter::{
 use crate::gpu_surface::paint_clip_frame;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TrimGrip {
+    Start,
+    End,
+}
+
+/// The edge of the kept range within reach of `x`, the nearest one when both are.
+fn trim_grip_at(x: f64, start: f64, end: f64) -> Option<TrimGrip> {
+    let (to_start, to_end) = ((x - start).abs(), (x - end).abs());
+    if to_start.min(to_end) > 8.0 {
+        None
+    } else if to_start < to_end {
+        Some(TrimGrip::Start)
+    } else {
+        Some(TrimGrip::End)
+    }
+}
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use crate::theme::{apply_interactive_cursors, build_help_popover_button, mark_custom_cursor};
 use crate::ui_state::{
@@ -2225,8 +2243,32 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
         play_btn.connect_clicked(move |_| toggle_cb());
     }
 
-    // Click & drag on trim_bar scrubs preview playhead cleanly
+    let trim_start_spin = gtk4::SpinButton::with_range(0.0, (orig_dur - 0.1).max(0.0), 0.1);
+    trim_start_spin.set_digits(1);
+    trim_start_spin.set_value(ts0);
+    let trim_end_spin = gtk4::SpinButton::with_range(0.1, orig_dur.max(0.2), 0.1);
+    trim_end_spin.set_digits(1);
+    trim_end_spin.set_value(te0);
+
+    // Click & drag on trim_bar moves the edge under the pointer, or scrubs the preview.
     {
+        let grip = Rc::new(Cell::new(None));
+        let grip_under = {
+            let (tb, ts, dur) = (trim_bar.clone(), Rc::clone(&trim_state), Rc::clone(&orig_dur_state));
+            Rc::new(move |x: f64| {
+                let px = tb.width().max(1) as f64 / dur.get().max(0.1);
+                let (s, e) = ts.get();
+                trim_grip_at(x, s * px, e * px)
+            })
+        };
+        {
+            let (tb, under) = (trim_bar.clone(), Rc::clone(&grip_under));
+            let motion = gtk4::EventControllerMotion::new();
+            motion.connect_motion(move |_, x, _| {
+                tb.set_cursor_from_name(under(x).map(|_| "ew-resize"));
+            });
+            trim_bar.add_controller(motion);
+        }
         let click = gtk4::GestureClick::new();
         click.set_button(1);
         let drag = gtk4::GestureDrag::new();
@@ -2239,9 +2281,14 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             let stop_cb = Rc::clone(&stop_clip_playback);
             let tb_c = trim_bar.clone();
             let x0_c = Rc::clone(&drag_x0);
+            let grip = Rc::clone(&grip);
             click.connect_pressed(move |_, _, x, _| {
                 stop_cb();
                 x0_c.set(x);
+                grip.set(grip_under(x));
+                if grip.get().is_some() {
+                    return;
+                }
                 let wf = tb_c.width().max(1) as f64;
                 let orig = dur_ref.get().max(0.1);
                 let sec = (x / wf).clamp(0.0, 1.0) * orig;
@@ -2264,10 +2311,19 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             let req_frame = Rc::clone(&request_preview_frame);
             let tb_u = trim_bar.clone();
             let x0_u = Rc::clone(&drag_x0);
+            let trim = Rc::clone(&trim_state);
+            let (start_sp, end_sp) = (trim_start_spin.clone(), trim_end_spin.clone());
             drag.connect_drag_update(move |_, ox, _| {
                 let wf = tb_u.width().max(1) as f64;
                 let orig = dur_ref.get().max(0.1);
                 let sec = ((x0_u.get() + ox) / wf).clamp(0.0, 1.0) * orig;
+                let (s, e) = trim.get();
+                // The number fields own the trim: they move the preview and the labels.
+                match grip.get() {
+                    Some(TrimGrip::Start) => return start_sp.set_value(sec.min(e - 0.1)),
+                    Some(TrimGrip::End) => return end_sp.set_value(sec.max(s + 0.1)),
+                    None => {}
+                }
                 ph_ref.set(sec);
                 req_frame(sec, true);
             });
@@ -2325,14 +2381,8 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     let trim_ctrl_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     let start_lbl = gtk4::Label::new(Some(if fr { "Début (s)" } else { "In (s)" }));
     start_lbl.add_css_class("caption");
-    let trim_start_spin = gtk4::SpinButton::with_range(0.0, (orig_dur - 0.1).max(0.0), 0.1);
-    trim_start_spin.set_digits(1);
-    trim_start_spin.set_value(ts0);
     let end_lbl = gtk4::Label::new(Some(if fr { "Fin (s)" } else { "Out (s)" }));
     end_lbl.add_css_class("caption");
-    let trim_end_spin = gtk4::SpinButton::with_range(0.1, orig_dur.max(0.2), 0.1);
-    trim_end_spin.set_digits(1);
-    trim_end_spin.set_value(te0);
     trim_ctrl_row.append(&start_lbl);
     trim_ctrl_row.append(&trim_start_spin);
     trim_ctrl_row.append(&end_lbl);
@@ -6254,6 +6304,15 @@ mod tests {
         assert_eq!(doc.project.vocabulary, None);
         assert_eq!(load_custom_vocabulary(&doc, &cfg), "");
         let _ = std::fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn the_nearest_trim_edge_is_grabbed_and_the_middle_still_scrubs() {
+        use super::{trim_grip_at, TrimGrip};
+        assert_eq!(trim_grip_at(5.0, 0.0, 200.0), Some(TrimGrip::Start));
+        assert_eq!(trim_grip_at(195.0, 0.0, 200.0), Some(TrimGrip::End));
+        assert_eq!(trim_grip_at(100.0, 0.0, 200.0), None);
+        assert_eq!(trim_grip_at(107.0, 100.0, 110.0), Some(TrimGrip::End));
     }
 
     #[test]

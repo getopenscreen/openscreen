@@ -447,7 +447,18 @@ public final class AppDocumentController: ObservableObject {
         }
     }
     @Published public var loopEnabled: Bool = false
-    @Published public var dirty: Bool = false
+    /// Every edit sets this, which restarts the autosave delay.
+    @Published public var dirty: Bool = false {
+        didSet {
+            autosave?.cancel()
+            autosave = nil
+            guard dirty, currentProjectURL != nil || projects.contains(where: { $0.id == document.project.id }) else { return }
+            let save = DispatchWorkItem { [weak self] in self?.saveProject() }
+            autosave = save
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: save)
+        }
+    }
+    private var autosave: DispatchWorkItem?
     /// Non-published audio mixer plan (zero SwiftUI view subscribes to it — eliminates duplicate 120 Hz diffs).
     public var latestAudioPlan: AudioMixerPlanDTO?
     @Published public var lastCommandLabel: String?

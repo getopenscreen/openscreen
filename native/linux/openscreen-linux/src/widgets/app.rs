@@ -1027,6 +1027,29 @@ impl OpenScreenAppWindow {
             })
         };
 
+        // Like Windows: save 1.2 s after the last edit, once the project has a file.
+        {
+            let win_ref = window.downgrade();
+            let doc_ref = Rc::clone(&doc);
+            let path_ref = Rc::clone(&opened_project_path);
+            let dirty_ref = Rc::clone(&dirty_flag);
+            let save = Rc::clone(&do_save);
+            let seen = RefCell::new(None);
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(1200), move || {
+                if win_ref.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                if *dirty_ref.borrow() && path_ref.borrow().is_some() {
+                    let now = doc_ref.borrow().clone();
+                    if seen.replace(Some(now.clone())) == Some(now) {
+                        seen.take();
+                        save();
+                    }
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
+
         let auto_tr_in_flight: Rc<RefCell<std::collections::HashSet<String>>> =
             Rc::new(RefCell::new(std::collections::HashSet::new()));
         let maybe_auto_transcribe: Rc<dyn Fn(String)> = {

@@ -1846,7 +1846,7 @@ public struct FloatingInspectorView: View {
             }
 
             HStack {
-                Text(i18n.string("inspector.voiceEnhance", fallback: isFrench ? "Améliorer la voix" : "Voice enhance"))
+                Text(i18n.string("settings.audio.voiceEnhance", fallback: isFrench ? "Amélioration voix IA" : "AI voice enhancement"))
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(p.fg2)
                 Spacer()
@@ -1862,6 +1862,29 @@ public struct FloatingInspectorView: View {
                 .controlSize(.small)
                 .tint(p.brand)
                 .osInteractiveCursor()
+            }
+
+            // An older project can still mute its whole recording. The switch only shows there,
+            // to be turned off, and then it is gone.
+            if controller.muteRecording {
+                HStack {
+                    Text(i18n.string("settings.audio.muteRecording", fallback: "Mute recording"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { controller.muteRecording },
+                        set: {
+                            controller.recordUndoCheckpoint()
+                            controller.muteRecording = $0
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(p.brand)
+                    .osInteractiveCursor()
+                }
             }
         }
     }

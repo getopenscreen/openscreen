@@ -271,7 +271,7 @@ fn step(
         );
     }
     if input["waves"] == true {
-        return Ok(serde_json::to_value(openscreen_app::clip_wave::clip_waves(doc))?);
+        return Ok(serde_json::to_value(openscreen_app::clip_wave::all_waves(doc))?);
     }
     if let Some(request) = input.get("captions") {
         use openscreen_core::captions::{

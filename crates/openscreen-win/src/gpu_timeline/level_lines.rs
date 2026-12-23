@@ -211,6 +211,10 @@ impl ZeroCopyGpuPipeline {
                 self.draw_level_icon(lane)?;
             }
             let Some(LevelHint { x, label, .. }) = hint else { continue };
+            if drag.is_none() && state.level_stretch.is_some() {
+                // The bar of the selection is there.
+                continue;
+            }
             // Above the lane, so that neither the pointer nor the line hides it.
             let width = self.measure_text_width(
                 &label, 12., DWRITE_FONT_WEIGHT_SEMI_BOLD, FontFamilyKind::UiTabular, &state.locale,

@@ -1287,13 +1287,9 @@ pub fn is_recording_muted(doc: &AxcutDocument) -> bool {
             .any(|r| legacy_recording_mute(r, duration))
 }
 
-pub fn toggle_mute_recording_with_history(
-    history: &mut CommandHistory,
-    doc: &mut AxcutDocument,
-) -> Result<bool> {
+pub fn toggle_mute_recording(doc: &mut AxcutDocument) -> Result<bool> {
     let muted = !is_recording_muted(doc);
     let duration = timeline_span_duration_sec(doc).max(1.0);
-    let before = doc.clone();
     let editor = doc
         .legacy_editor
         .get_or_insert_with(|| serde_json::json!({}))
@@ -1304,6 +1300,15 @@ pub fn toggle_mute_recording_with_history(
     doc.timeline
         .mute_ranges
         .retain(|r| !legacy_recording_mute(r, duration));
+    Ok(muted)
+}
+
+pub fn toggle_mute_recording_with_history(
+    history: &mut CommandHistory,
+    doc: &mut AxcutDocument,
+) -> Result<bool> {
+    let before = doc.clone();
+    let muted = toggle_mute_recording(doc)?;
     history.push_snapshot(
         if muted {
             "Mute recording"

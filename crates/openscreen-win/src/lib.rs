@@ -2348,6 +2348,14 @@ mod tests {
                 .and_then(|v| v.as_bool()),
             Some(true)
         );
+        // An old project that mutes its recording shows it in the Audio tab, until it is off.
+        let old_mute = |state: &EditorPilotState| {
+            compute_editor_layout(state, 1280.0, 800.0).inspector_controls.iter().any(|c| c.id == "aud.oldMute")
+        };
+        state.facet = InspectorFacet::Audio;
+        assert!(old_mute(&state));
+        state.apply_panel_action(InspectorControlAction::ToggleMuteRecording);
+        assert!(!old_mute(&state));
         state.apply_panel_action(InspectorControlAction::ResetAudio);
         assert!(!state.mute_recording);
         assert!((state.output_gain_pct - 100.0).abs() < 1e-4);

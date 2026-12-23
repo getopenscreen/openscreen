@@ -384,6 +384,16 @@ struct LevelLines: View {
         (!isClip && size.width > 4.0 * LevelLane.trackTrimMargin) ? LevelLane.trackTrimMargin : 0.0
     }
 
+    /// The points at both ends of an added sound, which its trimmed edges leave reachable.
+    private func endPoints(_ lanes: [LevelLane]) -> [CGPoint] {
+        guard trimInset > 0 else { return [] }
+        return lanes.filter { !$0.muted }.flatMap { lane in
+            lane.ringsHovered
+                .filter { $0.x < trimInset || $0.x > size.width - trimInset }
+                .map { CGPoint(x: $0.x, y: $0.y - gripHeight) }
+        }
+    }
+
     private var activeStretchForCard: LevelStretchSelection? {
         guard interactive, let stretch = controller.levelStretch,
               stretch.matchesCard(id: id, isClip: isClip) else { return nil }
@@ -441,16 +451,16 @@ struct LevelLines: View {
 
             // 2. Interactive level-line surface strictly below the top strip (and inside audio trim handles)
             if interactive {
-                let hitW = max(1, size.width - 2 * trimInset)
+                let hitW = max(1, size.width)
                 let hitH = max(1, size.height - gripHeight)
                 Color.clear
                     .frame(width: hitW, height: hitH)
-                    .contentShape(Rectangle())
+                    .contentShape(LevelHitArea(inset: trimInset, points: endPoints(lanes)))
                     .osCursor(activeCursor)
                     .onContinuousHover { phase in
                         switch phase {
                         case let .active(localPt):
-                            let cardPt = CGPoint(x: localPt.x + trimInset, y: localPt.y + gripHeight)
+                            let cardPt = CGPoint(x: localPt.x, y: localPt.y + gripHeight)
                             pointer = cardPt
                             updateHover(at: cardPt, in: lanes)
                             installRightClickMonitorIfNeeded()
@@ -463,8 +473,8 @@ struct LevelLines: View {
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .local)
                             .onChanged { value in
-                                let startPt = CGPoint(x: value.startLocation.x + trimInset, y: value.startLocation.y + gripHeight)
-                                let curPt = CGPoint(x: value.location.x + trimInset, y: value.location.y + gripHeight)
+                                let startPt = CGPoint(x: value.startLocation.x, y: value.startLocation.y + gripHeight)
+                                let curPt = CGPoint(x: value.location.x, y: value.location.y + gripHeight)
                                 if drag == nil && !cancelled && !fallbackPressed {
                                     press(at: startPt, in: lanes)
                                 }
@@ -478,7 +488,7 @@ struct LevelLines: View {
                                 release(wasShortFallbackTap: fallbackPressed && moved < 4.0)
                             }
                     )
-                    .offset(x: trimInset, y: gripHeight)
+                    .offset(y: gripHeight)
             }
 
             // 3. Unclipped overlays: stretch highlight, open-ring lines, icons, dB badge, floating stretch bar
@@ -493,7 +503,8 @@ struct LevelLines: View {
                     }
                 }
 
-                if let activeHint = currentHint(in: lanes) {
+                // While a part is selected, its bar is there instead.
+                if drag != nil || controller.levelStretch == nil, let activeHint = currentHint(in: lanes) {
                     readoutBadge(activeHint.hint, lane: activeHint.lane)
                 }
 
@@ -530,11 +541,10 @@ struct LevelLines: View {
         let wave = self.wave
         let firstLane = lanes.first
         return Canvas { context, _ in
-            if isClip {
-                for lane in lanes {
-                    drawClipWave(lane, wave, in: context)
-                }
-            } else if !title.isEmpty, size.width >= 34.0, let lane = firstLane {
+            for lane in lanes {
+                drawClipWave(lane, wave, in: context)
+            }
+            if !isClip, !title.isEmpty, size.width >= 34.0, let lane = firstLane {
                 let top = lane.rect.minY
                 let left: CGFloat = 28.0
                 let box = CGRect(x: left, y: top, width: max(0, size.width - left - 8.0), height: 15.0)
@@ -578,8 +588,8 @@ struct LevelLines: View {
             base: lane.floor,
             height: lane.ceiling - lane.floor,
             ink: isSystem ? .white : Self.ink,
-            area: isSystem ? 0.38 : 0.16,
-            line: isSystem ? 0.60 : 0.40
+            area: isSystem ? 0.38 : (isClip ? 0.16 : 0.28),
+            line: isSystem ? 0.60 : (isClip ? 0.40 : 0.62)
         )
     }
 
@@ -723,6 +733,7 @@ struct LevelLines: View {
         )
         .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
         .fixedSize()
+        .onHover { controller.pointerOnLevels = $0 }
         .position(x: centerX, y: lane.rect.minY - 23.0)
     }
 
@@ -752,9 +763,11 @@ struct LevelLines: View {
             hoveredSpot = nil
             hoveredHint = nil
             hoveredLaneRect = nil
+            controller.pointerOnLevels = false
             publishHelp(nil)
             return
         }
+        controller.pointerOnLevels = true
         let stretch = controller.levelStretch
         var spotArgs: [String: Any] = ["lane": lane.raw, "x": Double(point.x), "y": Double(point.y)]
         var helpArgs: [String: Any] = ["lane": lane.raw, "x": Double(point.x), "y": Double(point.y)]
@@ -779,6 +792,7 @@ struct LevelLines: View {
         hoveredSpot = nil
         hoveredHint = nil
         hoveredLaneRect = nil
+        controller.pointerOnLevels = false
         removeRightClickMonitor()
         publishHelp(nil)
     }
@@ -814,6 +828,7 @@ struct LevelLines: View {
         guard let answer = controller.askLevels("press", args) as? [String: Any],
               answer["drag"] != nil else {
             // Muted curve outside its speaker icon: let the clip handle click/selection.
+            controller.levelStretch = nil
             fallbackPressed = true
             return
         }
@@ -967,7 +982,7 @@ struct LevelLines: View {
     // MARK: - Rust Queries
 
     private var wave: NarrationModel.ClipWave? {
-        isClip ? narration.waves.first { $0.clipId == id } : nil
+        narration.waves.first { $0.clipId == id }
     }
 
     private func lanes() -> [LevelLane] {
@@ -987,6 +1002,21 @@ struct LevelLines: View {
               let r = v["rect"] as? [String: Double] else { return nil }
         let rect = CGRect(x: r["x"] ?? 0, y: r["y"] ?? 0, width: r["width"] ?? 0, height: r["height"] ?? 0)
         return LevelLane.StretchMetrics(rect: rect, changed: v["changed"] as? Bool ?? false)
+    }
+}
+
+/// Where the lines of an added sound take the pointer: not on its edges, which trim it, except
+/// on the points there.
+private struct LevelHitArea: Shape {
+    let inset: CGFloat
+    let points: [CGPoint]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect.insetBy(dx: min(inset, rect.width / 2), dy: 0))
+        for point in points {
+            path.addEllipse(in: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8))
+        }
+        return path
     }
 }
 
@@ -1018,7 +1048,7 @@ private struct StretchBarButtonView: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.osPlain)
         .disabled(!enabled)
         .osInteractiveCursor(enabled: enabled)
         .onHover { hovered = $0 }

@@ -15,6 +15,8 @@ const PAD: f64 = 4.;
 /// Pointer travel that turns a click into a drag.
 const DRAG_PX: f64 = 3.;
 const KEY_REACH_PX: f64 = 8.;
+/// The point at the end of an added sound leaves room around it to pull that edge.
+const END_REACH_PX: f64 = 4.;
 const LINE_REACH_PX: f64 = 5.;
 const SIDE_REACH_PX: f64 = 6.;
 /// Height of the loudest sound when its line is in the middle.
@@ -320,7 +322,12 @@ impl LevelLane {
 
     fn key_at(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         let away = |k: &(f64, f64)| (x - k.0).hypot(y - k.1);
-        self.keys().into_iter().filter(|k| away(k) <= KEY_REACH_PX).min_by(|a, b| away(a).total_cmp(&away(b)))
+        let ends = self.edges.map(|sec| self.x_of(sec));
+        let reach = |k: &(f64, f64)| {
+            let end = ends.iter().any(|x| (x - k.0).abs() < 0.5);
+            if end && self.sound == LevelSound::Added { END_REACH_PX } else { KEY_REACH_PX }
+        };
+        self.keys().into_iter().filter(|k| away(k) <= reach(k)).min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
     fn on_line(&self, x: f64, y: f64) -> bool {

@@ -435,6 +435,7 @@ public struct EditorShellView: View {
     @State private var wordmarkHighlightIndex: Int = -1
     @State private var wordmarkActivateNonce: Int = 0
     @State private var keyMonitor: Any?
+    @State private var pressMonitor: Any?
     @State private var inspectorScrollBottom: Bool
     @State private var showCaptionsSubpane: Bool
     @State private var recAppendToCurrentProject: Bool = false
@@ -811,6 +812,12 @@ public struct EditorShellView: View {
 
     private func installKeyboardMonitor() {
         guard keyMonitor == nil else { return }
+        pressMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            if controller.levelStretch != nil, !controller.pointerOnLevels {
+                controller.levelStretch = nil
+            }
+            return event
+        }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             // Never swallow keys intended for NSPanels (Open/Save dialogs, HUD) or SwiftUI sheets.
             if event.window?.sheetParent != nil || event.window is NSPanel {
@@ -950,6 +957,10 @@ public struct EditorShellView: View {
     }
 
     private func removeKeyboardMonitor() {
+        if let pressMonitor {
+            NSEvent.removeMonitor(pressMonitor)
+            self.pressMonitor = nil
+        }
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

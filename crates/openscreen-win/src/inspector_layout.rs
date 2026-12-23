@@ -1004,7 +1004,7 @@ pub(crate) fn build_inspector_controls(
             } else if track.kind == openscreen_core::document::AudioTrackKind::Voiceover {
                 "Mic Voiceover"
             } else {
-                "Audio Track"
+                state.tr("settings.audioTrack.defaultLabel", "Audio Track")
             };
             let track_title = if track.label.trim().is_empty() {
                 kind_badge.to_string()
@@ -1015,8 +1015,8 @@ pub(crate) fn build_inspector_controls(
                 id: "sel.aud.hdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
                 kind: PanelControlKind::SectionHeader,
+                value_label: if track_title == kind_badge { String::new() } else { kind_badge.into() },
                 label: track_title,
-                value_label: kind_badge.into(),
                 active: true,
                 slider_frac: 0.0,
                 swatch_colors: None,
@@ -1130,7 +1130,7 @@ pub(crate) fn build_inspector_controls(
                 id: "sel.aud.reset".into(),
                 rect: RectF { x: ix, y, width: iw, height: 28.0 },
                 kind: PanelControlKind::PillButton,
-                label: state.tr("settings.audio.resetAudio", "Reset audio").to_string(),
+                label: state.tr("settings.audio.reset", "Reset audio").to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
@@ -3641,6 +3641,23 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::ToggleVoiceEnhance,
             });
             y += if compact { 32.0 } else { 38.0 };
+            // An older project can still mute its whole recording. The switch only shows there,
+            // to be turned off, and then it is gone.
+            if state.mute_recording {
+                controls.push(PanelControl {
+                    id: "aud.oldMute".into(),
+                    rect: RectF { x: ix, y, width: iw, height: if compact { 28.0 } else { 32.0 } },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state.tr("settings.audio.muteRecording", "Mute recording").to_string(),
+                    value_label: "On".into(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ToggleMuteRecording,
+                });
+                y += if compact { 32.0 } else { 38.0 };
+            }
             // Legacy standalone recordings keep their original programme clock and mix controls.
             for take in state.doc.audio_tracks.iter().filter(|t| {
                 openscreen_core::audio_live::is_legacy_voiceover(t)

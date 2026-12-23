@@ -392,6 +392,7 @@
 		}
 	},
 	"audio": {
+		"voiceEnhance": "Miglioramento voce IA",
 		"outputGain": "Livello di uscita",
 		"muteRecording": "Disattiva audio della registrazione",
 		"help": "Le voci vengono livellate automaticamente a un volume percepito standard. Regola il livello di uscita a partire da lì; si applica allo stesso modo nell’anteprima e nell’esportazione.",

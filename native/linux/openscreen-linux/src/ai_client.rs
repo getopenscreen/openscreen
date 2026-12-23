@@ -34,6 +34,9 @@ pub fn resolve_provider_auth(
         .filter(|m| !m.is_empty())
         .unwrap_or(def.default_model)
         .to_string();
+    if model.is_empty() {
+        anyhow::bail!("No model chosen for `{}`. Open AI settings to pick one.", def.id);
+    }
     let base_url = base_url_override
         .map(str::trim)
         .filter(|u| !u.is_empty())

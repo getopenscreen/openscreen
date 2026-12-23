@@ -3841,10 +3841,7 @@ pub fn build_ai_settings_dialog(
             {
                 let mut s = settings_ref.borrow_mut();
                 s.llm_config.provider = pid.clone();
-                let m = m_ref.text().to_string();
-                if !m.trim().is_empty() {
-                    s.llm_config.model = m.trim().to_string();
-                }
+                s.llm_config.model = m_ref.text().trim().to_string();
                 let u = u_ref.text().to_string();
                 s.llm_config.base_url = (!u.trim().is_empty()).then(|| u.trim().to_string());
                 s.llm_config.reasoning_effort = chosen_effort;

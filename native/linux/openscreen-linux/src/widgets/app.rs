@@ -1424,6 +1424,7 @@ impl OpenScreenAppWindow {
             let ad_ref = Rc::clone(&active_dialog);
             let ch = Rc::clone(&on_doc_changed);
             let open_avatar = Rc::clone(&open_avatar_studio);
+            let chat_ref = Rc::clone(&chat_slot);
             Rc::new(move |initial_tab: AiSettingsTab| {
                 if let Some(prev) = ad_ref.borrow_mut().take() {
                     prev.close();
@@ -1442,6 +1443,12 @@ impl OpenScreenAppWindow {
                     },
                     &cat_ref.borrow(),
                 );
+                let (chat_ref, cat_ref) = (Rc::clone(&chat_ref), Rc::clone(&cat_ref));
+                dlg.connect_closed(move |_| {
+                    if let Some(chat) = chat_ref.borrow().as_ref() {
+                        chat.refresh(&cat_ref.borrow());
+                    }
+                });
                 present_responsive_dialog(&dlg, &win_ref);
                 *ad_ref.borrow_mut() = Some(dlg);
             })

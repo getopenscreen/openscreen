@@ -245,7 +245,7 @@ impl HttpsSseTransport {
     fn stream_https_native(&mut self, _url: &ParsedHttpUrl, body_json: &str) -> Result<ModelTurnOutput> {
         use std::process::{Command, Stdio};
         let mut cmd = Command::new("curl");
-        cmd.args(["--no-buffer", "-sS", "-X", "POST", &self.config.endpoint_url]);
+        cmd.args(["--no-buffer", "-sS", "--fail-with-body", "-X", "POST", &self.config.endpoint_url]);
         for (k, v) in self.build_headers() {
             cmd.args(["-H", &format!("{k}: {v}")]);
         }
@@ -296,7 +296,11 @@ impl HttpsSseTransport {
         }
         let status = child.wait()?;
         if !status.success() {
-            bail!("curl HTTPS SSE exited with {status}");
+            let mut detail = sse_out;
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut detail);
+            }
+            bail!("LLM endpoint: {}", detail.chars().take(400).collect::<String>());
         }
         Ok(ModelTurnOutput {
             text,

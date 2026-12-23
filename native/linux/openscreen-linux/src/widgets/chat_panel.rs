@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 use gtk4::prelude::*;
-use openscreen_app::chat_store::{curated_models_for_provider, ChatSessionStore};
+use openscreen_app::chat_store::ChatSessionStore;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::settings_store::{
     provider_supports_reasoning, save_persisted_settings, PersistedNativeSettings,
@@ -329,6 +329,8 @@ struct ChatViewCtx {
     config_dir: PathBuf,
     on_doc_mutated: Rc<dyn Fn()>,
     on_cancel_active: Rc<dyn Fn()>,
+    /// Model the next message will use, or `None` until a provider is connected.
+    active_model: Rc<dyn Fn() -> Option<String>>,
 }
 
 pub struct ChatStripPanelWidget {
@@ -342,8 +344,6 @@ pub struct ChatStripPanelWidget {
     pub budget_bar: gtk4::ProgressBar,
     pub budget_label: gtk4::Label,
     pub status_label: gtk4::Label,
-    pub provider_dropdown: gtk4::DropDown,
-    pub model_dropdown: gtk4::DropDown,
     pub reasoning_dropdown: gtk4::DropDown,
     pub composer_scroll: gtk4::ScrolledWindow,
     pub composer: gtk4::TextView,
@@ -507,20 +507,21 @@ impl ChatStripPanelWidget {
         root.append(&sess_row);
         root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-        // Provider + Model row (kept wired for live AI chat)
-        let prov_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        prov_row.set_visible(false);
-        let provider_labels: Vec<&str> = LLM_PROVIDER_SPECS.iter().map(|&(_, lbl)| lbl).collect();
-        let provider_dropdown = gtk4::DropDown::from_strings(&provider_labels);
-        let active_pid = settings.borrow().llm_config.provider.clone();
-        if let Some(pos) = LLM_PROVIDER_SPECS.iter().position(|&(id, _)| id == active_pid) {
-            provider_dropdown.set_selected(pos as u32);
-        }
-
-        let init_models = curated_models_for_provider(&active_pid);
-        let init_model_refs: Vec<&str> = init_models.iter().map(String::as_str).collect();
-        let model_dropdown = gtk4::DropDown::from_strings(&init_model_refs);
-        model_dropdown.set_hexpand(true);
+        // Provider and model come from the saved settings, read again at every use.
+        let active_model: Rc<dyn Fn() -> Option<String>> = {
+            let (vault, settings) = (Rc::clone(&vault), Rc::clone(&settings));
+            Rc::new(move || {
+                let cfg = settings.borrow().llm_config.clone();
+                let auth = resolve_provider_auth(
+                    vault.as_ref(),
+                    &cfg.provider,
+                    Some(&cfg.model),
+                    cfg.base_url.as_deref(),
+                )
+                .ok()?;
+                (auth.api_key.is_some() || auth.base_url.is_some()).then_some(auth.model)
+            })
+        };
 
         // Reasoning effort dropdown
         let reasoning_labels: Vec<&str> = REASONING_CHOICES.iter().map(|&(_, lbl, _)| lbl).collect();
@@ -528,7 +529,14 @@ impl ChatStripPanelWidget {
         reasoning_dropdown.set_selected(reasoning_index_from_str(
             settings.borrow().llm_config.reasoning_effort.as_deref(),
         ));
-        reasoning_dropdown.set_sensitive(provider_supports_reasoning(&active_pid));
+        {
+            let (dd, s_ref) = (reasoning_dropdown.clone(), Rc::clone(&settings));
+            locale_reg.bind_custom(move |_| {
+                let cfg = s_ref.borrow().llm_config.clone();
+                dd.set_sensitive(provider_supports_reasoning(&cfg.provider));
+                dd.set_selected(reasoning_index_from_str(cfg.reasoning_effort.as_deref()));
+            });
+        }
         reasoning_dropdown.set_tooltip_text(Some(
             &cat_init.t_or("editor.chat.reasoningEffortLabel", "Reasoning effort"),
         ));
@@ -537,22 +545,6 @@ impl ChatStripPanelWidget {
             "editor.chat.reasoningEffortLabel",
             "Reasoning effort",
         );
-
-        {
-            let m_dd = model_dropdown.clone();
-            let r_dd = reasoning_dropdown.clone();
-            provider_dropdown.connect_selected_notify(move |dd| {
-                let pid = LLM_PROVIDER_SPECS
-                    .get(dd.selected() as usize)
-                    .map(|&(id, _)| id)
-                    .unwrap_or("google");
-                let models = curated_models_for_provider(pid);
-                let refs: Vec<&str> = models.iter().map(String::as_str).collect();
-                m_dd.set_model(Some(&gtk4::StringList::new(&refs)));
-                m_dd.set_selected(0);
-                r_dd.set_sensitive(provider_supports_reasoning(pid));
-            });
-        }
 
         {
             let s_ref = Rc::clone(&settings);
@@ -564,10 +556,6 @@ impl ChatStripPanelWidget {
                 let _ = save_persisted_settings(&dir_ref, &s);
             });
         }
-
-        prov_row.append(&provider_dropdown);
-        prov_row.append(&model_dropdown);
-        root.append(&prov_row);
 
         let budget_bar = gtk4::ProgressBar::new();
         budget_bar.set_visible(false);
@@ -745,18 +733,17 @@ impl ChatStripPanelWidget {
         composer_overlay.add_overlay(&placeholder_label);
 
         let comp_meta_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let cfg_btn = gtk4::Button::with_label(&format!(
-            "≡  {}",
-            cat_init.t_or("editor.chat.configureModel", "Configure AI Model")
-        ));
+        let cfg_btn = gtk4::Button::new();
         cfg_btn.add_css_class("openscreen-seg-btn");
         {
             let cw = cfg_btn.downgrade();
+            let active_model = Rc::clone(&active_model);
             locale_reg.bind_custom(move |c| {
                 if let Some(b) = cw.upgrade() {
                     b.set_label(&format!(
                         "≡  {}",
-                        c.t_or("editor.chat.configureModel", "Configure AI Model")
+                        active_model().unwrap_or_else(|| c
+                            .t_or("editor.chat.configureModel", "Configure AI Model"))
                     ));
                 }
             });
@@ -856,6 +843,7 @@ impl ChatStripPanelWidget {
             config_dir: config_dir.clone(),
             on_doc_mutated: Rc::clone(&on_doc_mutated),
             on_cancel_active: Rc::clone(&cancel_active_turn),
+            active_model,
         };
 
         // Undo AI button handler: pops the latest pre-turn document snapshot and restores it
@@ -970,8 +958,6 @@ impl ChatStripPanelWidget {
             let ctx = view_ctx.clone();
             let send_ref = send_btn.clone();
             let stop_ref = stop_btn.clone();
-            let prov_ref = provider_dropdown.clone();
-            let model_ref = model_dropdown.clone();
             let reason_ref = reasoning_dropdown.clone();
             let vault_ref = Rc::clone(&vault);
             let settings_ref = Rc::clone(&settings);
@@ -991,15 +977,12 @@ impl ChatStripPanelWidget {
                     return;
                 }
 
-                let (pid, plabel) = LLM_PROVIDER_SPECS
-                    .get(prov_ref.selected() as usize)
-                    .copied()
-                    .unwrap_or(LLM_PROVIDER_SPECS[0]);
-
-                let selected_model = model_ref
-                    .selected_item()
-                    .and_then(|o| o.downcast::<gtk4::StringObject>().ok())
-                    .map(|s| s.string().to_string());
+                let cfg = settings_ref.borrow().llm_config.clone();
+                let pid = cfg.provider.as_str();
+                let plabel = LLM_PROVIDER_SPECS
+                    .iter()
+                    .find(|&&(id, _)| id == pid)
+                    .map_or(pid, |&(_, label)| label);
 
                 let (_, reasoning_effort) = reasoning_effort_for_index(reason_ref.selected());
                 let effective_reasoning = if provider_supports_reasoning(pid) {
@@ -1008,18 +991,13 @@ impl ChatStripPanelWidget {
                     None
                 };
 
-                let s_borrow = settings_ref.borrow();
-                let base_url_override = (s_borrow.llm_config.provider == pid)
-                    .then(|| s_borrow.llm_config.base_url.clone())
-                    .flatten();
-                let allow_edits = s_borrow.llm_config.allow_agent_edits.unwrap_or(true);
-                drop(s_borrow);
+                let allow_edits = cfg.allow_agent_edits.unwrap_or(true);
 
                 let auth = match resolve_provider_auth(
                     vault_ref.as_ref(),
                     pid,
-                    selected_model.as_deref(),
-                    base_url_override.as_deref(),
+                    Some(&cfg.model),
+                    cfg.base_url.as_deref(),
                 ) {
                     Ok(a) => a,
                     Err(err) => {
@@ -1235,8 +1213,6 @@ impl ChatStripPanelWidget {
             budget_bar,
             budget_label,
             status_label,
-            provider_dropdown,
-            model_dropdown,
             reasoning_dropdown,
             composer_scroll,
             composer,
@@ -1390,8 +1366,19 @@ fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
         ctx.messages_box.remove(&child);
     }
     let msgs_snapshot = ctx.messages.borrow().clone();
-    ctx.onboard_box.set_visible(msgs_snapshot.is_empty());
-    ctx.messages_box.set_visible(!msgs_snapshot.is_empty());
+    let onboarding = msgs_snapshot.is_empty() && (ctx.active_model)().is_none();
+    ctx.onboard_box.set_visible(onboarding);
+    ctx.messages_box.set_visible(!onboarding);
+    if msgs_snapshot.is_empty() && !onboarding {
+        let empty = gtk4::Label::new(Some(&catalog.t_or(
+            "editor.chat.emptyState",
+            "No messages yet. Ask the agent to cut silences, tighten pauses, or add captions.",
+        )));
+        empty.add_css_class("openscreen-muted");
+        empty.set_wrap(true);
+        empty.set_justify(gtk4::Justification::Center);
+        ctx.messages_box.append(&empty);
+    }
 
     let snap = budget_snapshot(&msgs_snapshot, DEFAULT_BUDGET_TOKENS);
     ctx.budget_bar.set_fraction(snap.ratio.clamp(0.0, 1.0));

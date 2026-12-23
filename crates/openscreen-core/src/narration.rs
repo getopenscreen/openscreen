@@ -96,7 +96,6 @@ pub struct Editor<G = Option<()>> {
     pub notice: String,
     pub follow: bool,
     typing: Option<edits::Run>,
-    script_caret: Option<usize>,
 }
 
 impl<G> Editor<Option<G>> {
@@ -114,7 +113,6 @@ impl<G> Editor<Option<G>> {
     }
     pub fn after_history(&mut self) {
         self.typing = None;
-        self.script_caret = None;
         self.notice.clear();
         self.media_status.clear();
         self.anchor = self.caret;
@@ -126,13 +124,11 @@ impl<G> Editor<Option<G>> {
         self.menu_dismissed = false;
         self.mode = Mode::Overtype;
         self.typing = None;
-        self.script_caret = None;
         self.anchor = self.caret;
     }
     pub fn switch(&mut self, mode: Mode) {
         self.menu_dismissed = false;
         self.typing = None;
-        self.script_caret = None;
         self.mode = mode;
         self.focused = true;
     }
@@ -694,7 +690,6 @@ impl<G> Editor<Option<G>> {
         }
         n.mode = Mode::Overtype;
         n.typing = None;
-        n.script_caret = None;
         n.notice.clear();
         // A completed operation must never hide the voice control for the next word.
         if !n.generating() {

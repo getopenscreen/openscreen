@@ -6,12 +6,18 @@ use crate::narration_clips::{resize_hold, PROVIDER};
 use anyhow::{ensure, Result};
 use std::ops::Range;
 
+/// Gaps shorter than `Sheet`'s pause threshold (0.30 s) are tiny word splits
+/// (e.g. from overtyping a single character with space), not full pauses.
+const SMALL_GAP_SEC: f64 = 0.30;
+
 struct Cell {
     range: Range<usize>,
     time: Range<f64>,
     clip: usize,
     elastic: bool,
     text: Vec<char>,
+    before: String,
+    dirty: bool,
 }
 
 fn cells(sheet: &Sheet, doc: &AxcutDocument) -> Vec<Cell> {
@@ -33,6 +39,7 @@ fn cells(sheet: &Sheet, doc: &AxcutDocument) -> Vec<Cell> {
                 time.end = next.time.end;
             }
         }
+        let before = sheet.slice(range.clone());
         let text = if p.gap() && time == p.time {
             Vec::new()
         } else {
@@ -44,6 +51,8 @@ fn cells(sheet: &Sheet, doc: &AxcutDocument) -> Vec<Cell> {
             clip: p.clip,
             elastic,
             text,
+            before,
+            dirty: false,
         });
     }
     result
@@ -54,11 +63,46 @@ enum Input<'a> {
     Erase { back: bool },
 }
 
+fn can_join(sheet: &Sheet, left: &Cell, right: &Cell) -> bool {
+    !left.elastic
+        && !right.elastic
+        && left.clip == right.clip
+        && !left.text.is_empty()
+        && !right.text.is_empty()
+        && sheet.cut_between(left.time.end, right.time.start).is_none()
+}
+
+fn is_small_gap(cell: &Cell) -> bool {
+    !cell.elastic && cell.text.is_empty() && (cell.time.end - cell.time.start) < SMALL_GAP_SEC - EPS
+}
+
+/// Merge `cells[left..=right]` into one word cell (joining `left` and `right`,
+/// with any cells strictly between them empty). Returns `(left, join_offset)`.
+fn merge_cells(cells: &mut Vec<Cell>, left: usize, right: usize) -> (usize, usize) {
+    let join = cells[left].text.len();
+    let mut before_parts = Vec::new();
+    for cell in &cells[left..=right] {
+        let trimmed = cell.before.trim();
+        if !trimmed.is_empty() {
+            before_parts.push(trimmed.to_owned());
+        }
+    }
+    let tail = cells.remove(right);
+    for idx in (left + 1..right).rev() {
+        cells.remove(idx);
+    }
+    cells[left].text.extend(tail.text);
+    cells[left].time.end = tail.time.end;
+    cells[left].before = before_parts.join(" ");
+    cells[left].dirty = true;
+    (left, join)
+}
+
 fn change(
-    cells: &mut [Cell],
+    cells: &mut Vec<Cell>,
+    sheet: &Sheet,
     selection: Range<usize>,
     input: Input<'_>,
-    continuing: bool,
 ) -> (usize, usize) {
     let mut i = cells
         .partition_point(|c| c.range.start <= selection.start)
@@ -68,10 +112,12 @@ fn change(
         .saturating_sub(cells[i].range.start)
         .min(cells[i].text.len());
     if !selection.is_empty() {
-        for cell in &mut cells[i..] {
+        let mut last_touched = i;
+        for (idx, cell) in cells.iter_mut().enumerate().skip(i) {
             if cell.range.start >= selection.end {
                 break;
             }
+            last_touched = idx;
             let a = selection
                 .start
                 .saturating_sub(cell.range.start)
@@ -80,7 +126,23 @@ fn change(
                 .end
                 .saturating_sub(cell.range.start)
                 .min(cell.text.len());
-            cell.text.drain(a..b);
+            if a < b {
+                cell.text.drain(a..b);
+                cell.dirty = true;
+            }
+        }
+        // Selecting the separator (or letters across it) between two surviving
+        // words in the same clip closes the space cleanly into one word.
+        let right_edge = cells
+            .get(last_touched + 1)
+            .filter(|next| next.range.start == selection.end)
+            .map_or(last_touched, |_| last_touched + 1);
+        if right_edge > i
+            && can_join(sheet, &cells[i], &cells[right_edge])
+            && cells[i + 1..right_edge].iter().all(is_small_gap)
+            && (cells[right_edge].time.start - cells[i].time.end) < SMALL_GAP_SEC - EPS
+        {
+            (i, k) = merge_cells(cells, i, right_edge);
         }
     }
     let data = match input {
@@ -89,55 +151,156 @@ fn change(
                 if cells[i].elastic && ((back && k == 0) || (!back && k == cells[i].text.len())) {
                     return (i, k);
                 }
+                // Standing inside a tiny split gap between two words: Backspace/Delete closes it.
+                if is_small_gap(&cells[i])
+                    && i > 0
+                    && i + 1 < cells.len()
+                    && can_join(sheet, &cells[i - 1], &cells[i + 1])
+                {
+                    return merge_cells(cells, i - 1, i + 1);
+                }
                 if back && k == 0 && i > 0 {
+                    // Directly adjacent words ("B |onjour"): remove the space, never 'B'.
+                    if can_join(sheet, &cells[i - 1], &cells[i]) {
+                        return merge_cells(cells, i - 1, i);
+                    }
+                    // Tiny split gap before this word ("B  |njour"): close the gap, never 'B'.
+                    if i >= 2
+                        && is_small_gap(&cells[i - 1])
+                        && can_join(sheet, &cells[i - 2], &cells[i])
+                    {
+                        return merge_cells(cells, i - 2, i);
+                    }
                     i -= 1;
                     k = cells[i].text.len();
                 } else if !back && k == cells[i].text.len() && i + 1 < cells.len() {
+                    // Directly adjacent words ("B| onjour"): Delete removes the space, never 'o'.
+                    if can_join(sheet, &cells[i], &cells[i + 1]) {
+                        return merge_cells(cells, i, i + 1);
+                    }
+                    // Tiny split gap after this word ("B|  njour"): Delete closes the gap, never 'n'.
+                    if i + 2 < cells.len()
+                        && is_small_gap(&cells[i + 1])
+                        && can_join(sheet, &cells[i], &cells[i + 2])
+                    {
+                        return merge_cells(cells, i, i + 2);
+                    }
                     i += 1;
                     k = 0;
                 }
                 if back && k > 0 {
                     k -= 1;
                     cells[i].text.remove(k);
+                    cells[i].dirty = true;
                 } else if !back && k < cells[i].text.len() {
                     cells[i].text.remove(k);
+                    cells[i].dirty = true;
                 }
             }
             return (i, k);
         }
         Input::Type(data) => data,
     };
-    if !cells[i].elastic
-        && !continuing
-        && selection.is_empty()
-        && k > 0
-        && k == cells[i].text.len()
-        && !data.starts_with(char::is_whitespace)
-        && i + 1 < cells.len()
-    {
-        i += 1;
-        k = 0;
-    }
-    let mut replace = cells[i].text.is_empty() || (k == 0 && selection.is_empty());
+    let overtype = selection.is_empty();
     for ch in data.chars() {
-        if !cells[i].elastic {
-            if ch.is_whitespace() {
-                if i + 1 == cells.len() {
-                    break;
+        if cells[i].elastic {
+            cells[i].text.insert(k, ch);
+            k += 1;
+            cells[i].dirty = true;
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !overtype {
+                if !cells[i].text.is_empty() {
+                    cells[i].text.insert(k, ch);
+                    k += 1;
+                    cells[i].dirty = true;
                 }
-                i += 1;
-                k = 0;
-                replace = true;
                 continue;
             }
-            if replace {
-                cells[i].text.clear();
+            if k < cells[i].text.len() {
+                // Overtype one character with silence, preserving the rest of the word's timing.
+                let n = cells[i].text.len();
+                let t0 = cells[i].time.start;
+                let t1 = cells[i].time.end;
+                let dt = t1 - t0;
+                let char_start = t0 + dt * (k as f64 / n as f64);
+                let char_end = t0 + dt * ((k + 1) as f64 / n as f64);
+                let clip = cells[i].clip;
+                let before = cells[i].before.clone();
+                if n == 1 {
+                    cells[i].text.clear();
+                    cells[i].dirty = true;
+                    if i + 1 < cells.len() {
+                        i += 1;
+                        k = 0;
+                    } else {
+                        k = 0;
+                    }
+                } else {
+                    let left_text = cells[i].text[..k].to_vec();
+                    let right_text = cells[i].text[k + 1..].to_vec();
+                    let mut parts = Vec::with_capacity(3);
+                    if !left_text.is_empty() && char_start > t0 + EPS {
+                        parts.push(Cell {
+                            range: 0..0,
+                            time: t0..char_start,
+                            clip,
+                            elastic: false,
+                            text: left_text,
+                            before: before.clone(),
+                            dirty: true,
+                        });
+                    }
+                    let gap_idx = parts.len();
+                    parts.push(Cell {
+                        range: 0..0,
+                        time: char_start..char_end,
+                        clip,
+                        elastic: false,
+                        text: Vec::new(),
+                        before: before.clone(),
+                        dirty: true,
+                    });
+                    let has_right = !right_text.is_empty() && t1 > char_end + EPS;
+                    if has_right {
+                        parts.push(Cell {
+                            range: 0..0,
+                            time: char_end..t1,
+                            clip,
+                            elastic: false,
+                            text: right_text,
+                            before,
+                            dirty: true,
+                        });
+                    }
+                    let added = parts.len();
+                    cells.splice(i..=i, parts);
+                    if has_right {
+                        i += added - 1;
+                        k = 0;
+                    } else if i + added < cells.len() {
+                        i += added;
+                        k = 0;
+                    } else {
+                        i += gap_idx;
+                        k = 0;
+                    }
+                }
+            } else if i + 1 < cells.len() {
+                // At the end of a word or inside a silence: advance across the separator.
+                i += 1;
                 k = 0;
-                replace = false;
             }
+            continue;
         }
-        cells[i].text.insert(k, ch);
+        if overtype && k < cells[i].text.len() {
+            cells[i].text[k] = ch;
+        } else {
+            cells[i].text.insert(k, ch);
+        }
         k += 1;
+        cells[i].dirty = true;
     }
     (i, k)
 }
@@ -172,7 +335,6 @@ impl<G> Session<'_, G> {
             self.commit_narration(next, "Insert clip", false);
             self.narration.mode = Mode::Overtype;
             edits::set_caret(self, index + data.chars().count());
-            self.narration.script_caret = Some(self.narration.caret);
             return Ok(());
         }
         self.script_input(Input::Type(data))
@@ -222,23 +384,33 @@ impl<G> Session<'_, G> {
                                 right.range.start
                             },
                         );
-                        self.narration.script_caret = None;
                         return Ok(());
                     }
                 }
             }
         }
-        let typing = matches!(input, Input::Type(_));
-        let continuing = self.narration.script_caret == Some(selection.start);
-        let (index, offset) = change(&mut rows, selection, input, continuing);
+        let (index, offset) = change(&mut rows, &sheet, selection, input);
         let mut next = self.doc.clone();
+        // Snapshot untouched original words before any split/merge write mutates them.
+        for cell in rows.iter().filter(|c| c.dirty && !c.elastic) {
+            let host = &self.doc.timeline.clips[cell.clip];
+            let start = source(host, cell.time.start);
+            let end = source(host, cell.time.end);
+            if end > start + EPS {
+                edits::remember_span(&mut next, host, start..end)?;
+            }
+        }
         let mut target = rows[index].time.start;
         for (i, cell) in rows.iter().enumerate() {
-            let before = sheet.slice(cell.range.clone());
-            let after: String = cell.text.iter().collect();
-            if before == after || (before.trim().is_empty() && after.is_empty()) {
+            if !cell.dirty {
                 continue;
             }
+            let raw_after: String = cell.text.iter().collect();
+            let after = if cell.elastic {
+                raw_after
+            } else {
+                raw_after.trim().to_owned()
+            };
             let host = &self.doc.timeline.clips[cell.clip];
             let start = source(host, cell.time.start);
             let mut end = source(host, cell.time.end);
@@ -251,8 +423,6 @@ impl<G> Session<'_, G> {
                 // Remove the previous tail as well when the hold shrinks.
                 edits::transcript(&mut next, &host.id)?.words.clear();
                 end = start + duration;
-            } else {
-                edits::remember_span(&mut next, host, start..end)?;
             }
             if end <= start + EPS {
                 continue;
@@ -265,7 +435,7 @@ impl<G> Session<'_, G> {
                 .find(|t| t.asset_id == host.asset_id)
                 .and_then(|t| t.words.iter().find(|w| (w.start_sec - start).abs() <= EPS))
                 .and_then(|w| w.original_text.clone())
-                .unwrap_or(before);
+                .unwrap_or_else(|| cell.before.clone());
             edits::write(
                 &mut next,
                 &host.id,
@@ -280,7 +450,6 @@ impl<G> Session<'_, G> {
         }
         let at = Sheet::new(self.doc).at_time(target) + offset;
         edits::set_caret(self, at);
-        self.narration.script_caret = typing.then_some(self.narration.caret);
         Ok(())
     }
 }

@@ -2336,6 +2336,119 @@ mod tests {
     }
 
     #[test]
+    fn script_overtypes_char_by_char_uses_space_as_silence_and_joins_split_words() {
+        // 1. Backspace at "B |onjour" and Delete at "B| onjour" join the split word
+        //    without deleting 'B' or 'o', and selecting the space + Backspace does too.
+        let split_doc = make_narrated_doc(&[(
+            "host",
+            1.4,
+            &[("B", 0.0, 0.1), ("onjour", 0.1, 0.7), ("tout", 0.7, 1.4)],
+        )]);
+        let mut doc = split_doc.clone();
+        let mut editor = Editor::<Option<()>>::default();
+        let s = Sheet::new(&doc);
+        assert_eq!(s.writing_text(), "B onjour tout");
+        editor.place(&s, 2, false); // right before 'o'
+        Session::new(&mut doc, &mut editor, "fr").erase_script(true).unwrap();
+        assert_eq!(Sheet::new(&doc).writing_text(), "Bonjour tout");
+        assert_eq!(editor.caret, 1);
+
+        let mut doc = split_doc.clone();
+        let s = Sheet::new(&doc);
+        editor.place(&s, 1, false); // right after 'B'
+        Session::new(&mut doc, &mut editor, "fr").erase_script(false).unwrap();
+        assert_eq!(Sheet::new(&doc).writing_text(), "Bonjour tout");
+        assert_eq!(editor.caret, 1);
+
+        let mut doc = split_doc;
+        let s = Sheet::new(&doc);
+        editor.place(&s, 1, false);
+        editor.caret = 2; // select the space itself
+        Session::new(&mut doc, &mut editor, "fr").erase_script(true).unwrap();
+        assert_eq!(Sheet::new(&doc).writing_text(), "Bonjour tout");
+        assert_eq!(editor.caret, 1);
+
+        // 2. Character-by-character overtype never wipes the whole word on the first keystroke.
+        let mut doc = make_narrated_doc(&[(
+            "host",
+            1.4,
+            &[("Bonjour", 0.0, 0.7), ("tout", 0.7, 1.4)],
+        )]);
+        let s = Sheet::new(&doc);
+        editor.place(&s, 0, false);
+        Session::new(&mut doc, &mut editor, "fr").write_script("S").unwrap();
+        assert_eq!(Sheet::new(&doc).writing_text(), "Sonjour tout");
+        assert_eq!(editor.caret, 1);
+        for ch in "alut".chars() {
+            Session::new(&mut doc, &mut editor, "fr").write_script(&ch.to_string()).unwrap();
+        }
+        assert_eq!(Sheet::new(&doc).writing_text(), "Salutur tout");
+        assert_eq!(editor.caret, 5);
+
+        // 3. Space before a word overtypes 1 char with silence (never jumps past the word).
+        let mut doc = make_narrated_doc(&[(
+            "host",
+            1.4,
+            &[("Bonjour", 0.0, 0.7), ("tout", 0.7, 1.4)],
+        )]);
+        let s = Sheet::new(&doc);
+        editor.place(&s, 0, false);
+        Session::new(&mut doc, &mut editor, "fr").write_script(" ").unwrap();
+        let s = Sheet::new(&doc);
+        assert_eq!(s.writing_text(), " onjour tout");
+        assert_eq!(editor.caret, 1);
+        assert!((s.at(editor.caret) - 0.1).abs() < 1e-4);
+        // A second space consumes 'o' as silence too.
+        Session::new(&mut doc, &mut editor, "fr").write_script(" ").unwrap();
+        let s = Sheet::new(&doc);
+        assert_eq!(s.writing_text(), " njour tout");
+        assert_eq!(editor.caret, 1);
+        assert!((s.at(editor.caret) - 0.2).abs() < 1e-4);
+
+        // 4. Space inside a word replaces that character with silence, and Backspace closes it
+        //    without deleting the character before the space.
+        let mut doc = make_narrated_doc(&[("host", 0.7, &[("Bonjour", 0.0, 0.7)])]);
+        let s = Sheet::new(&doc);
+        editor.place(&s, 1, false); // "B|onjour"
+        Session::new(&mut doc, &mut editor, "fr").write_script(" ").unwrap();
+        let s = Sheet::new(&doc);
+        assert_eq!(s.slice(s.pieces[0].range.clone()), "B");
+        assert!(s.pieces[1].gap());
+        assert_eq!(s.slice(s.pieces[2].range.clone()), "njour");
+        assert_eq!(editor.caret, s.pieces[2].range.start);
+        Session::new(&mut doc, &mut editor, "fr").erase_script(true).unwrap();
+        assert_eq!(Sheet::new(&doc).writing_text(), "Bnjour");
+        assert_eq!(editor.caret, 1);
+
+        // 5. Replacing a single selected character still inserts cleanly ("two" -> "too").
+        let mut doc = make_narrated_doc(&[("host", 1.0, &[("two", 0.0, 1.0)])]);
+        let s = Sheet::new(&doc);
+        editor.place(&s, 1, false);
+        editor.caret = 2;
+        Session::new(&mut doc, &mut editor, "fr").write_script("o").unwrap();
+        assert_eq!(Sheet::new(&doc).writing_text(), "too");
+        assert_eq!(editor.caret, 2);
+
+        // 6. Real silence (>= 0.30s) between two words is NOT merged by Backspace.
+        let mut doc = make_narrated_doc(&[(
+            "host",
+            3.0,
+            &[("hello", 0.0, 1.0), ("world", 2.0, 3.0)],
+        )]);
+        let s = Sheet::new(&doc);
+        let world_start = s.pieces.iter().find(|p| !p.gap() && p.time.start >= 1.9).unwrap().range.start;
+        editor.place(&s, world_start, false);
+        Session::new(&mut doc, &mut editor, "fr").erase_script(true).unwrap();
+        let words: Vec<_> = Sheet::new(&doc)
+            .pieces
+            .iter()
+            .filter(|p| !p.gap())
+            .map(|p| Sheet::new(&doc).slice(p.range.clone()))
+            .collect();
+        assert_eq!(words, ["hello", "world"]);
+    }
+
+    #[test]
     fn script_reenter_hold_grows_and_shrinks_without_touching_following_words() {
         let mut doc = make_narrated_doc(&[("host", 2., &[("alpha",0.,1.),("bravo",1.,2.)])]);
         let mut editor = Editor::<Option<()>>::default();

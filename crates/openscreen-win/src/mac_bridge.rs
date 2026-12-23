@@ -326,6 +326,9 @@ fn step(
         if let Some((start, end)) = serde_json::from_value(request["selection"].clone())? {
             cursor.place(&Sheet::new(doc), start, false);
             cursor.caret = end;
+            if request["mode"].as_str() == Some("insert") {
+                cursor.switch(Mode::Insert);
+            }
         }
         let at = request["at"].as_f64().context("Missing position")?;
         return Ok(serde_json::to_value(recording::target(doc, cursor, at))?);
@@ -2089,12 +2092,22 @@ mod tests {
     #[test]
     fn mac_records_a_voice_where_the_text_says_and_deletes_an_old_one() {
         let mut doc = fixture();
+        let initial_clips = doc.timeline.clips.len();
         let mut cursor = Editor::default();
         let target = step(&mut doc, &mut cursor, json!({"takeTarget":{"at":0.0,"selection":[0,0]}})).unwrap();
+        assert_eq!(target["place"], "Over", "{target}");
         assert!(target["limit"].as_f64().unwrap() > 0.06, "{target}");
+        let insert_target = step(
+            &mut doc,
+            &mut cursor,
+            json!({"takeTarget":{"at":0.0,"selection":[0,0],"mode":"insert"}}),
+        )
+        .unwrap();
+        assert_eq!(insert_target["place"], "Insert", "{insert_target}");
         let edit = json!({"op":"recordVoice","target":target,"seconds":0.5,"path":"take.wav",
             "heard":[{"text":"voice","start":0.1,"end":0.4}]});
         let view = step(&mut doc, &mut cursor, json!({"edit":edit})).unwrap();
+        assert_eq!(doc.timeline.clips.len(), initial_clips);
         assert!(view["text"].as_str().unwrap().contains("voice"), "{view}");
         assert_eq!(view["addedVoices"]["en"], json!([]));
         doc.audio_tracks.push(serde_json::from_value(json!({"id":"old","assetId":doc.assets[0].id,

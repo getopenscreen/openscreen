@@ -2015,7 +2015,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_voice_fills_silence_and_never_drops_a_spoken_word() {
+    fn a_recorded_voice_overtypes_by_default_and_inserts_only_when_requested() {
         use super::recording::{target, Heard, Place};
         let original = make_narrated_doc(&[("one", 6., &[("hello", 0., 1.)]), ("two", 4., &[("end", 3., 4.)])]);
         let heard = |text: &str, start: f64| Heard { text: text.into(), start, end: start + 0.4 };
@@ -2032,10 +2032,10 @@ mod tests {
         let mut history = crate::commands::CommandHistory::default();
         let mut editor = Editor::<Option<()>>::default();
 
-        // In a silence the voice follows the video, across clips, up to the next word.
+        // 1. In a silence the voice overtypes across clips up to timeline end without inserting.
         let mut doc = original.clone();
         let t = target(&doc, &editor, 2.5).unwrap();
-        assert_eq!((t.at, t.limit, &t.place), (2.5, 6.5, &Place::Over));
+        assert_eq!((t.at, t.limit, &t.place), (2.5, 7.5, &Place::Over));
         assert_eq!(t.playhead(1.), 3.5);
         let mut s = Session::new(&mut doc, &mut editor, "en");
         s.history = Some(&mut history);
@@ -2044,24 +2044,54 @@ mod tests {
             words(&doc),
             [("hello".into(), 0.), ("my".into(), 3.), ("voice".into(), 6.3), ("end".into(), 9.)]
         );
+        assert_eq!(doc.timeline.clips.len(), 2);
         assert_eq!(doc.audio_tracks.len(), 2);
         assert!(requests(&doc).iter().all(|r| !r.voice));
         history.undo(&mut doc).unwrap();
         assert_eq!(doc, original);
 
-        // On a word it gets its own clip, and a second take there replaces the first.
-        // Music placed later on the video follows it, there and back.
+        // 2. On a spoken word in default Overtype mode, recording overwrites in place (no clip inserted).
         editor.blur();
+        let s0 = Sheet::new(&doc);
+        let end_piece = s0.pieces.iter().find(|p| s0.slice(p.range.clone()) == "end").unwrap();
+        editor.place(&s0, end_piece.range.start, false);
+        let t = target(&doc, &editor, 9.5).unwrap();
+        assert_eq!((t.at, t.limit, &t.place), (9., 1., &Place::Over));
+        Session::new(&mut doc, &mut editor, "en")
+            .record_voice(&t, 1., &[heard("done", 0.1)], wav)
+            .unwrap();
+        assert_eq!(doc.timeline.clips.len(), 2);
+        assert_eq!(words(&doc), [("hello".into(), 0.), ("done".into(), 9.1)]);
+        doc = original.clone();
+
+        // 3. Selection restricts Overtype recording strictly to the selected span.
+        let s0 = Sheet::new(&doc);
+        editor.place(&s0, s0.pieces[0].range.start, false);
+        editor.caret = s0.pieces[0].range.end;
+        let t = target(&doc, &editor, 5.0).unwrap();
+        assert_eq!((t.at, t.limit, &t.place), (0., 1., &Place::Over));
+
+        // 4. At the very end of the timeline in Overtype mode, there is no room (never auto-inserts).
+        editor.blur();
+        assert_eq!(target(&doc, &editor, 10.0), None);
+
+        // 5. Only explicit Insert mode (Right-click -> Insert clip) creates a still-frame clip,
+        //    shifts later music, and a second take inside that hold replaces and resizes it.
         doc.audio_tracks = serde_json::from_value(serde_json::json!([
             {"id": "m", "assetId": "a", "kind": "music", "startMs": 9500.0, "endMs": 9900.0,
              "sourceStartSec": 0.0, "sourceEndSec": 0.4, "durationSec": 0.4},
         ]))
         .unwrap();
         let music = |d: &AxcutDocument| d.audio_tracks.iter().find(|t| t.id == "m").unwrap().start_ms;
+        let s0 = Sheet::new(&doc);
+        let end_piece = s0.pieces.iter().find(|p| s0.slice(p.range.clone()) == "end").unwrap();
+        editor.place(&s0, end_piece.range.start, false);
+        editor.switch(Mode::Insert);
         let t = target(&doc, &editor, 9.5).unwrap();
         assert_eq!((t.at, &t.place), (9., &Place::Insert));
         assert_eq!(t.playhead(1.), 9.);
         Session::new(&mut doc, &mut editor, "en").record_voice(&t, 2., &[heard("new", 0.2)], wav).unwrap();
+        assert_eq!(editor.mode, Mode::Overtype);
         assert_eq!(words(&doc), [("hello".into(), 0.), ("new".into(), 9.2), ("end".into(), 11.)]);
         assert_eq!(music(&doc), 11500.);
         editor.blur();

@@ -610,12 +610,21 @@ final class NarrationModel: ObservableObject {
         var request: [String: Any] = ["at": controller.timelineSec]
         if let editor, editor.window?.firstResponder === editor {
             request["selection"] = [editor.selection.lowerBound, editor.selection.upperBound]
+            if editor.insertMode {
+                request["mode"] = "insert"
+            }
         }
         let document = try OpenScreenDocument(json: controller.makeSnapshot())
         let raw = try NarrationCursor().step(document: document, request: ["takeTarget": request])
         guard let target = try JSONSerialization.jsonObject(with: Data(raw.utf8), options: .fragmentsAllowed) as? [String: Any],
               let limit = target["limit"] as? Double else {
-            notice = fr ? "Ajoutez d’abord un clip." : "Add a clip first."
+            if controller.document.timeline.clips.isEmpty {
+                notice = fr ? "Ajoutez d’abord un clip." : "Add a clip first."
+            } else {
+                notice = fr
+                    ? "Pas de temps disponible ici. Faites clic droit → Insérer un clip."
+                    : "No time left here. Right-click → Insert clip."
+            }
             return
         }
         let folder = AppServicesStore.shared.recordingsDirectory
@@ -627,6 +636,7 @@ final class NarrationModel: ObservableObject {
                 "Microphone unavailable. Check microphone access or choose another input."
             return
         }
+        editor?.clearInsertMode()
         (elapsed, level) = (0, 0)
         let take = Take(file: file, target: target, timeline: controller.document.timeline,
                         project: controller.document.project.id)

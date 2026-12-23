@@ -82,8 +82,22 @@ pub(super) fn toggle(p: &Rc<Pane>) {
 }
 
 fn start(p: &Rc<Pane>) -> Result<()> {
-    let target = target(&p.doc.borrow(), &p.cursor.borrow(), p.audio.read_heard_state().0)
-        .context(if p.fr() { "Ajoutez d’abord un clip." } else { "Add a clip first." })?;
+    let target = {
+        let doc = p.doc.borrow();
+        target(&doc, &p.cursor.borrow(), p.audio.read_heard_state().0).context(
+            if doc.timeline.clips.is_empty() {
+                if p.fr() {
+                    "Ajoutez d’abord un clip."
+                } else {
+                    "Add a clip first."
+                }
+            } else if p.fr() {
+                "Pas de temps disponible ici. Faites clic droit → Insérer un clip."
+            } else {
+                "No time left here. Right-click → Insert clip."
+            },
+        )?
+    };
     let settings = load_persisted_settings(&p.settings);
     let prefs = &settings.recording_prefs;
     let folder = settings.recordings_dir.as_deref().or(prefs.recordings_dir.as_deref());
@@ -119,7 +133,11 @@ fn start(p: &Rc<Pane>) -> Result<()> {
         (false, false) => "Your voice gets its own clip, on a still frame.",
     };
     p.message(hint);
-    p.cursor.borrow_mut().recording = Some(0.);
+    {
+        let mut cursor = p.cursor.borrow_mut();
+        cursor.mode = Mode::Overtype;
+        cursor.recording = Some(0.);
+    }
     let before = p.doc.borrow().clone();
     let project = before.project.id.clone();
     p.take.replace(Some(Take { child, path, target, started, before, keep: false }));

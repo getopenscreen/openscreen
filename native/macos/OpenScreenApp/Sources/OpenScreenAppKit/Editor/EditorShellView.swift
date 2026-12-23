@@ -934,6 +934,7 @@ public struct EditorShellView: View {
                         controller.selection = nil
                         controller.selectedFacet = .transcript
                         controller.inspectorOpen = true
+                        controller.narration.editor?.clearInsertMode()
                         controller.narration.toggleTake()
                     }
                     return nil

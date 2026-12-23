@@ -55,9 +55,9 @@ pub(super) fn insert_clip(p: &Pane) {
     p.menu.set_visible(false);
     p.view.grab_focus();
     p.message(if p.fr() {
-        "Tapez le texte du nouveau clip."
+        "Tapez ou enregistrez le nouveau clip."
     } else {
-        "Type the new clip text."
+        "Type or record the new clip."
     });
 }
 

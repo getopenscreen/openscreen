@@ -181,13 +181,15 @@ Everything in this section is free until the green button of the summary is pres
 - [ ] **TS-28 Two curves.** On that take the voice stands up and the other sounds hang below it,
   lighter. Import music: it joins the lower curve where it plays. Generate a voice on an
   inserted clip: its curve is clearly visible. An older take keeps a single curve.
-- [ ] **TS-29 Record in a silence.** Click in a blank of at least 1.5 s and choose **Record**. The
-  level moves, the video runs without its sound and the take stops by itself at the next word.
-  The words appear at the time they were spoken, with a real curve. Repeat with a very quiet
-  microphone. One undo removes the take.
-- [ ] **TS-30 Record elsewhere.** Click a spoken word, record and choose **Finish**. The voice gets
-  its own clip on a still frame, no filmed word is lost and imported music placed later moves with
-  the picture. Record over a selection: only that passage is replaced.
+- [ ] **TS-29 Record in overtype.** Click in a blank or on a spoken word and choose **Record**. The
+  level moves, the video runs without its sound, and no new clip is inserted. Recording consumes
+  the blank first, then overwrites following speech up to the next cut or timeline end, stopping by
+  itself at the end of available time. The words appear at the time they were spoken, with a real
+  curve. Repeat with a very quiet microphone. One undo removes the take.
+- [ ] **TS-30 Record an inserted clip or a selection.** Right-click a spoken word, choose **Insert
+  clip**, record and choose **Finish**. Only then does the voice get its own clip on a still frame,
+  no filmed word is lost and imported music placed later moves with the picture. Record over a
+  selection: only that passage is replaced.
 - [ ] **TS-31 Shortcut and cancel.** From another tab press `V` with the timeline focused. The
   Transcript tab opens and records. `Esc` cancels and leaves no file or edit. In the text, `V`
   types a letter. Deny the microphone, then unplug it during a take: the panel says what happened.

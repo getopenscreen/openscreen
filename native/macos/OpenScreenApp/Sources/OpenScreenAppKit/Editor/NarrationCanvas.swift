@@ -468,7 +468,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         if event.keyCode == 114 { return }
         if event.keyCode == 53 {
             editingRun = false
-            insertMode = false
+            clearInsertMode()
             return
         }
         if [51, 117, 123, 124].contains(event.keyCode), !flags.contains(.shift) {
@@ -530,6 +530,16 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         window?.makeFirstResponder(self)
     }
 
+    func clearInsertMode() {
+        insertMode = false
+        if let colors { insertionPointColor = NSColor(colors.fg) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        clearInsertMode()
+        return super.resignFirstResponder()
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard model?.busy == false else { return }
         let point = convert(event.locationInWindow, from: nil)
@@ -549,7 +559,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
     func choosePosition() {
         guard !extending, let view else { return }
         editingRun = false
-        insertMode = false
+        clearInsertMode()
         if reading { model?.pick(selection) } else { model?.controller?.seek(to: view.position(selection.lowerBound)) }
     }
 }

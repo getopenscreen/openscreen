@@ -124,6 +124,7 @@ impl<G> Editor<Option<G>> {
         self.focused = false;
         self.dragging = false;
         self.menu_dismissed = false;
+        self.mode = Mode::Overtype;
         self.typing = None;
         self.script_caret = None;
         self.anchor = self.caret;

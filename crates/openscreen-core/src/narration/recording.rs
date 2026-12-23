@@ -11,15 +11,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A silence shorter than this holds the picture instead of cutting the voice off.
-const MIN_SILENCE: f64 = 1.5;
 const MAX_HOLD: f64 = 300.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Place {
-    /// Over the running video: a selection, or a silence.
+    /// Over the running video, following the same temporal overtype model as typing.
     Over,
-    /// On a still frame, in a new inserted clip.
+    /// On a still frame, in a new inserted clip (explicit Insert clip mode only).
     Insert,
     /// In an inserted clip that has no media yet. It takes the length of the voice.
     Hold(String),
@@ -91,8 +89,12 @@ pub struct Heard {
     pub end: f64,
 }
 
-/// Where a take starts now. A selection is replaced, a silence is filled, and
-/// anywhere else the voice goes in a new clip so no spoken word is lost.
+/// Where a take starts now. Recording follows the same temporal overtype model
+/// as typing: it writes over the running video from the caret (or selection, or
+/// playhead when unfocused) up to the next cut or timeline end, and only
+/// inserts a new still-frame clip when the user explicitly chose Insert clip
+/// (`Mode::Insert`). Recording inside an existing still-frame hold replaces and
+/// resizes that hold in place.
 pub fn target<G>(
     doc: &AxcutDocument,
     editor: &Editor<Option<G>>,
@@ -106,11 +108,23 @@ pub fn target<G>(
         sheet.at_time(timeline_sec)
     };
     let piece = sheet.piece(index)?;
+    let end = doc.timeline.clips.last()?.timeline_end_sec;
+    if editor.focused && editor.mode == super::Mode::Insert {
+        let at = sheet.at(index).clamp(0.0, end);
+        return Some(Target {
+            at,
+            limit: MAX_HOLD,
+            place: Place::Insert,
+        });
+    }
     let clip = &doc.timeline.clips[piece.clip];
     if clip
         .inserted_speech
         .as_ref()
         .is_some_and(|m| m.provider == PROVIDER && m.mode == InsertedSpeechMode::SubtitleOnly)
+        && sheet
+            .cut_between(clip.timeline_start_sec, clip.timeline_end_sec)
+            .is_none()
     {
         return Some(Target {
             at: clip.timeline_start_sec,
@@ -118,9 +132,8 @@ pub fn target<G>(
             place: Place::Hold(clip.id.clone()),
         });
     }
-    let end = doc.timeline.clips.last()?.timeline_end_sec;
     let (at, stop) = if editor.focused && !picked.is_empty() {
-        let span = sheet.selection_time(picked.clone());
+        let span = sheet.selection_time(picked);
         (span.start, span.end)
     } else {
         let at = if editor.focused {
@@ -129,13 +142,7 @@ pub fn target<G>(
             timeline_sec
         }
         .clamp(0.0, end);
-        let i = sheet.index(index);
-        let stop = sheet.pieces[i..]
-            .iter()
-            .take_while(|p| p.gap())
-            .last()
-            .map_or(at, |p| p.time.end);
-        (at, stop)
+        (at, end)
     };
     // Never record over a removed part of the video.
     let mut reach = at;
@@ -146,12 +153,11 @@ pub fn target<G>(
         reach = reach.max(span.end_sec);
     }
     let limit = stop.min(reach) - at;
-    let selected = editor.focused && !picked.is_empty();
-    if limit >= if selected { 0.06 } else { MIN_SILENCE } {
-        return Some(Target { at, limit, place: Place::Over });
-    }
-    let at = if piece.gap() { at } else { piece.time.start };
-    Some(Target { at, limit: MAX_HOLD, place: Place::Insert })
+    (limit >= 0.06).then_some(Target {
+        at,
+        limit,
+        place: Place::Over,
+    })
 }
 
 /// A cut or a split leaves one voice in several pieces that share a lane.

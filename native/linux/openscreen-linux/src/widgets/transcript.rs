@@ -1035,8 +1035,9 @@ impl Pane {
             };
             let in_view = inside(p.view.upcast_ref::<gtk4::Widget>());
             let in_menu = inside(p.menu.upcast_ref::<gtk4::Widget>());
-            if should_dismiss_menu_on_click(in_view, in_menu) {
-                p.cursor.borrow_mut().focused = false;
+            let in_mic = inside(p.mic.upcast_ref::<gtk4::Widget>());
+            if should_dismiss_menu_on_click(in_view, in_menu) && !in_mic {
+                p.cursor.borrow_mut().blur();
                 p.menu.set_visible(false);
             }
         });
@@ -1256,8 +1257,15 @@ impl Pane {
                 }
                 Key::Escape if p.transcribing() => transcribe::cancel(&p),
                 Key::Escape => {
-                    p.cursor.borrow_mut().menu_dismissed = true;
+                    let mut n = p.cursor.borrow_mut();
+                    let was_insert = n.mode == Mode::Insert;
+                    n.mode = Mode::Overtype;
+                    n.menu_dismissed = true;
+                    drop(n);
                     p.menu.set_visible(false);
+                    if was_insert {
+                        p.message("");
+                    }
                 }
                 _ => return Proceed,
             }

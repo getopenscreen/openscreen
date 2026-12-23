@@ -130,7 +130,15 @@ pub(super) fn start(ctx: &mut EditorWindowCtx) {
         );
     }
     let Some(target) = target(&ctx.state.doc, &ctx.state.narration, ctx.state.timeline_sec) else {
-        return say(ctx, "Ajoutez d’abord un clip.", "Add a clip first.");
+        return if ctx.state.doc.timeline.clips.is_empty() {
+            say(ctx, "Ajoutez d’abord un clip.", "Add a clip first.")
+        } else {
+            say(
+                ctx,
+                "Pas de temps disponible ici. Faites clic droit → Insérer un clip.",
+                "No time left here. Right-click → Insert clip.",
+            )
+        };
     };
     if let Err(error) = preflight_recording_dir(&ctx.state.effective_recordings_dir()) {
         ctx.state.narration.notice = error;
@@ -175,6 +183,7 @@ pub(super) fn start(ctx: &mut EditorWindowCtx) {
         wave: None,
         duration: 0.0,
     });
+    ctx.state.narration.mode = crate::narration::Mode::Overtype;
     ctx.state.narration.notice.clear();
     ctx.state.narration.recording = Some(0.0);
     ctx.uia_deferred = true;

@@ -346,6 +346,7 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
         end_overflow_ms: None,
         muted: false,
         loop_enabled: false,
+        loop_start_sec: None,
         kind: AudioTrackKind::Music,
         track_id: None,
         clip_id: None,

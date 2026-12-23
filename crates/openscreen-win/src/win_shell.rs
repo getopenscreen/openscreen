@@ -14687,6 +14687,7 @@ fn import_media_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
                 offset_ms: 0,
                 gain_db: -18.0,
                 loop_enabled: false,
+                loop_start_sec: None,
                 fade_in_ms: 1000,
                 fade_out_ms: 1000,
                 end_overflow_ms: None,

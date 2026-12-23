@@ -522,6 +522,61 @@ fn sync_asset_words(doc: &mut AxcutDocument, asset_id: &str) {
 }
 
 /// Apply one command directly without history tracking (used inside `CommandHistory::apply`).
+/// Two halves that play what the track played. Volume keyframes are in file time, so both keep them.
+fn split_audio_track(doc: &mut AxcutDocument, i: usize, at_sec: f64) -> Result<String> {
+    let track = doc.audio_tracks[i].clone();
+    let at_ms = at_sec * 1000.;
+    if !(track.start_ms + 1. < at_ms && at_ms < track.end_ms - 1.) {
+        bail!("split point {at_sec:.3}s must lie strictly inside the sound");
+    }
+    let speeds = crate::audio_live::doc_speed_spans(doc);
+    let place = |raw_ms: f64, speeds: &[_]| {
+        crate::timeline::project_raw_timeline_sec_to_playback(
+            &doc.timeline.clips, &doc.timeline.trim_ranges, raw_ms / 1000., speeds)
+    };
+    let played = (place(at_ms, &speeds) - place(track.start_ms, &speeds)).max(0.);
+    let whole = place(track.end_ms, &[]) - place(track.start_ms, &[])
+        + track.end_overflow_ms.unwrap_or(0) as f64 / 1000.;
+    // A sound lasts as long as its pill without speed changes, so under one the pill alone
+    // is too long or too short for its half.
+    let last = |start_ms: f64, end_ms: f64, wanted: f64| {
+        let has = |end: f64| place(end, &[]) - place(start_ms, &[]);
+        if wanted >= has(end_ms) {
+            let more = ((wanted - has(end_ms)) * 1000.).round() as u64;
+            return (end_ms, (more > 0).then_some(more));
+        }
+        let (mut lo, mut hi) = (start_ms, end_ms);
+        for _ in 0..40 {
+            let mid = (lo + hi) / 2.;
+            if has(mid) < wanted { lo = mid } else { hi = mid }
+        }
+        (hi, None)
+    };
+    let left_end = last(track.start_ms, at_ms, played);
+    let right_end = last(at_ms, track.end_ms, (whole - played).max(0.));
+    let from = track.source_start_sec.unwrap_or(track.offset_ms as f64 / 1000.);
+    let id = next_unique_id("audio");
+    let mut right = AxcutAudioTrack {
+        id: id.clone(),
+        track_id: track.track_id.as_ref().map(|_| id.clone()),
+        start_ms: at_ms,
+        loop_start_sec: track.loop_enabled.then(|| track.loop_start_sec.unwrap_or(from)),
+        fade_in_ms: 0,
+        end_ms: right_end.0,
+        end_overflow_ms: right_end.1,
+        ..track
+    };
+    match &mut right.source_start_sec {
+        Some(start) => *start = from + played,
+        None => right.offset_ms = ((from + played) * 1000.).round() as u64,
+    }
+    let left = &mut doc.audio_tracks[i];
+    (left.end_ms, left.end_overflow_ms) = left_end;
+    left.fade_out_ms = 0;
+    doc.audio_tracks.insert(i + 1, right);
+    Ok(id)
+}
+
 pub fn apply_command_raw(
     doc: &mut AxcutDocument,
     cmd: DocumentCommand,
@@ -535,6 +590,10 @@ pub fn apply_command_raw(
             clip_id,
             at_timeline_sec,
         } => {
+            if let Some(i) = doc.audio_tracks.iter().position(|t| t.id == clip_id) {
+                let right = split_audio_track(doc, i, at_timeline_sec)?;
+                return Ok(("Split audio".into(), Some(right)));
+            }
             let idx = doc
                 .timeline
                 .clips
@@ -1011,6 +1070,7 @@ pub fn apply_command_raw(
                 offset_ms: 0,
                 gain_db: gain_db.clamp(-60.0, 12.0),
                 loop_enabled: false,
+                loop_start_sec: None,
                 fade_in_ms: 0,
                 fade_out_ms: 0,
                 end_overflow_ms: None,
@@ -3166,5 +3226,66 @@ mod tests {
             doc.legacy_editor.as_ref().unwrap().get("frame"),
             Some(&serde_json::json!("laptop"))
         );
+    }
+
+    #[test]
+    fn a_split_sound_plays_like_the_whole_one() {
+        let doc: AxcutDocument = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 9,
+            "project": {"id": "p", "title": "p", "createdAt": "", "updatedAt": "", "primaryAssetId": "v"},
+            "assets": [
+                {"id": "v", "kind": "video", "label": "v", "originalPath": "v.mp4", "durationSec": 20.0},
+                {"id": "s", "kind": "audio", "label": "s", "originalPath": "s.wav", "durationSec": 9.0}],
+            "timeline": {
+                "clips": [{"id": "c", "assetId": "v", "sourceStartSec": 0.0, "sourceEndSec": 20.0,
+                    "timelineStartSec": 0.0, "timelineEndSec": 20.0, "wordRefs": [], "origin": "user", "reason": ""}],
+                "trimRanges": [{"id": "t", "assetId": "v", "startSec": 3.0, "endSec": 4.0, "reason": "", "origin": "user"}],
+                "speedRanges": [{"id": "x", "startSec": 5.0, "endSec": 6.0, "speed": 2.0, "origin": "user"}]},
+            "audioTracks": [{"id": "a", "startMs": 1000.0, "endMs": 9000.0, "assetId": "s", "kind": "music",
+                "durationSec": 9.0, "offsetMs": 500, "gainDb": -3.0,
+                "levelKeys": [{"sourceSec": 1.0, "level": 0.2}, {"sourceSec": 6.0, "level": 0.8}]}]
+        }))
+        .unwrap();
+        for looped in [false, true] {
+            let mut whole = doc.clone();
+            if looped {
+                whole.audio_tracks[0].loop_enabled = true;
+                whole.audio_tracks[0].source_end_sec = Some(2.5);
+            }
+            let mut cut = whole.clone();
+            for at in [7.25, 8.0] {
+                let last = cut.audio_tracks.last().unwrap().id.clone();
+                let split = DocumentCommand::SplitClip { clip_id: last, at_timeline_sec: at };
+                assert!(apply_command_raw(&mut cut, split).unwrap().1.is_some());
+            }
+            assert_eq!(cut.audio_tracks.len(), 3);
+            let live = |d: &AxcutDocument, at: f64| {
+                let t = crate::audio_live::resolve_audio_mix(d, at, false).tracks;
+                assert!(t.len() < 2);
+                t.first().map(|t| (t.source_time_sec, t.gain as f64))
+            };
+            // What the export plays: file, moment of the file and level at a moment of the video.
+            let exported = |d: &AxcutDocument, at: f64| {
+                let scene = serde_json::to_value(crate::scene::build_scene_description(
+                    d, crate::scene::SceneOutput { width: 1280, height: 720, fps: Some(30.) })).unwrap();
+                let hits: Vec<_> = scene["audioTracks"].as_array().unwrap().iter().filter_map(|t| {
+                    let (start, from) = (t["startSec"].as_f64()?, t["trimStartSec"].as_f64()?);
+                    let file = from + at - start;
+                    (from <= file && file < t["trimEndSec"].as_f64()? - 2e-3).then_some((file, 0.))
+                }).collect();
+                assert!(hits.len() < 2, "{hits:?}");
+                hits.first().copied()
+            };
+            for i in 0..200 {
+                let at = i as f64 * 0.05 + 0.013;
+                for (a, b) in [(live(&whole, at), live(&cut, at)), (exported(&whole, at), exported(&cut, at))] {
+                    let near = match (a, b) {
+                        (Some(a), Some(b)) => (a.0 - b.0).abs() < 2e-3 && (a.1 - b.1).abs() < 2e-3,
+                        (a, b) => a == b,
+                    };
+                    assert!(near, "loop {looped} at {at}: {a:?} {b:?}");
+                }
+            }
+        }
     }
 }

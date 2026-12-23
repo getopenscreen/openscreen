@@ -415,6 +415,7 @@ pub fn attach(
         fade_out_ms: 0,
         muted: false,
         loop_enabled: false,
+        loop_start_sec: None,
         end_overflow_ms: None,
         origin: RegionOrigin::User,
         label: "Narration".to_owned(),

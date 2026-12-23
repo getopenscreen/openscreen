@@ -936,14 +936,15 @@ fn evaluate_audio_track(
         .max(0.0);
     let gain = track_gain(track, playback_span_sec, local_sec)
         * clip_sound::track_keys_gain(track, base_src + local_sec);
+    let from = track.loop_start_sec.filter(|_| track.loop_enabled).unwrap_or(base_src);
     let source_end = track
         .source_end_sec
-        .filter(|e| e.is_finite() && *e > base_src)
+        .filter(|e| e.is_finite() && *e > from)
         .or_else(|| (track.duration_sec > 0.0).then_some(track.duration_sec))
         .unwrap_or(base_src + playback_span_sec);
-    let window_len = (source_end - base_src).max(0.0);
+    let window_len = (source_end - from).max(0.0);
     let source_time_sec = if track.loop_enabled && window_len > 1e-6 {
-        base_src + (local_sec % window_len)
+        from + (base_src - from + local_sec) % window_len
     } else {
         if local_sec >= window_len && (track.source_end_sec.is_some() || track.duration_sec > 0.0) {
             return None;
@@ -1096,6 +1097,7 @@ mod tests {
             offset_ms: 0,
             gain_db: 0.0,
             loop_enabled: false,
+            loop_start_sec: None,
             fade_in_ms: 1000,
             fade_out_ms: 1000,
             end_overflow_ms: None,
@@ -1358,6 +1360,7 @@ mod tests {
             offset_ms: 0,
             gain_db: 0.0,
             loop_enabled: false,
+            loop_start_sec: None,
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,

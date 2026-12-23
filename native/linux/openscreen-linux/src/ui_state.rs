@@ -1710,6 +1710,7 @@ mod tests {
                 offset_ms: 0,
                 gain_db: 0.,
                 loop_enabled: false,
+                loop_start_sec: None,
                 fade_in_ms: 0,
                 fade_out_ms: 0,
                 end_overflow_ms: None,

@@ -1154,6 +1154,9 @@ pub struct AxcutAudioTrack {
     pub level_keys: Vec<crate::clip_sound::LevelKey>,
     #[serde(rename = "loop", default)]
     pub loop_enabled: bool,
+    /// Where each pass of a split loop starts over. The track itself starts later in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_start_sec: Option<f64>,
     #[serde(default)]
     pub fade_in_ms: u64,
     #[serde(default)]

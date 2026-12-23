@@ -2198,13 +2198,14 @@ fn build_continuous_audio_tracks(
             .source_start_sec
             .unwrap_or_else(|| (t.offset_ms as f64 / 1000.0).max(0.0))
             .max(0.0);
+        let from = t.loop_start_sec.filter(|_| t.loop_enabled).unwrap_or(offset_sec);
         let explicit_end = t
             .source_end_sec
-            .filter(|e| e.is_finite() && *e > offset_sec);
+            .filter(|e| e.is_finite() && *e > from);
         let asset_dur = asset
             .duration_sec
-            .filter(|d| d.is_finite() && *d > offset_sec)
-            .or_else(|| (t.duration_sec.is_finite() && t.duration_sec > offset_sec).then_some(t.duration_sec));
+            .filter(|d| d.is_finite() && *d > from)
+            .or_else(|| (t.duration_sec.is_finite() && t.duration_sec > from).then_some(t.duration_sec));
         let source_end_bound = match (explicit_end, asset_dur) {
             (Some(e), Some(d)) => Some(e.min(d)),
             (Some(e), None) => Some(e),
@@ -2212,7 +2213,7 @@ fn build_continuous_audio_tracks(
             (None, None) => None,
         };
         let window_sec = source_end_bound
-            .map(|e| (e - offset_sec).max(0.0))
+            .map(|e| (e - from).max(0.0))
             .unwrap_or(span_sec);
         if window_sec <= 1e-6 {
             continue;
@@ -2268,7 +2269,7 @@ fn build_continuous_audio_tracks(
             let mut slices = 0usize;
             while played + 1e-6 < span_sec && slices < 1000 {
                 let phase_sec = if slices == 0 {
-                    head_sec % window_sec
+                    (offset_sec - from + head_sec) % window_sec
                 } else {
                     0.0
                 };
@@ -2282,8 +2283,8 @@ fn build_continuous_audio_tracks(
                     path: asset.original_path.clone(),
                     start_sec: prog_start + played,
                     gain_db: t.gain_db as f32,
-                    trim_start_sec: offset_sec + phase_sec,
-                    trim_end_sec: Some(offset_sec + phase_sec + this_sec),
+                    trim_start_sec: from + phase_sec,
+                    trim_end_sec: Some(from + phase_sec + this_sec),
                     playback_rate: None,
                     fade_in_sec: if is_first { fade_in_sec } else { 0.0 },
                     fade_out_sec: if is_last { fade_out_sec } else { 0.0 },
@@ -3908,6 +3909,7 @@ mod tests {
             offset_ms: 0,
             gain_db: 3.0,
             loop_enabled: false,
+            loop_start_sec: None,
             fade_in_ms: 100,
             fade_out_ms: 200,
             end_overflow_ms: None,
@@ -4669,6 +4671,7 @@ mod tests {
             offset_ms: 1000,
             gain_db: -3.0,
             loop_enabled: true,
+            loop_start_sec: None,
             fade_in_ms: 250,
             fade_out_ms: 0,
             muted: false,
@@ -4691,6 +4694,7 @@ mod tests {
             offset_ms: 1000,
             gain_db: -3.0,
             loop_enabled: true,
+            loop_start_sec: None,
             fade_in_ms: 0,
             fade_out_ms: 400,
             muted: false,

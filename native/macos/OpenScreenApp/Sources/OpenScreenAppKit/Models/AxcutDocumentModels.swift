@@ -650,12 +650,14 @@ public struct AxcutAudioTrackModel: Codable, Equatable, Identifiable, Sendable {
     public var sourceStartSec: Double?
     public var sourceEndSec: Double?
     public var endOverflowMs: UInt64?
+    /// Where each pass of a split loop starts again. Only Rust reads it.
+    public var loopStartSec: Double?
     /// The keyframes of its level line. Only Rust reads them.
     public var levelKeys: AnyCodableValue?
 
     enum CodingKeys: String, CodingKey {
         case id, trackId, startMs, endMs, assetId, kind, durationSec, offsetMs, gainDb
-        case clipId, sourceStartSec, sourceEndSec, endOverflowMs, levelKeys
+        case clipId, sourceStartSec, sourceEndSec, endOverflowMs, levelKeys, loopStartSec
         case loopEnabled = "loop"
         case fadeInMs, fadeOutMs, muted, label, origin
     }

@@ -570,6 +570,7 @@ fn audio_pill_left_and_right_edge_trim_updates_offset_and_preserves_source_durat
         end_overflow_ms: None,
         muted: false,
         loop_enabled: false,
+        loop_start_sec: None,
         kind: AudioTrackKind::Music,
         track_id: None,
         clip_id: None,

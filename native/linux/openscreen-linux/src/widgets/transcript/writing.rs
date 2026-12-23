@@ -1,5 +1,5 @@
 //! Plain writing surface. The shared editor owns insertion, timing and selection.
-//! The playhead is only paint and never moves a GTK text mark.
+//! One painted line is both the caret and the playhead. GTK's own caret is hidden.
 use super::*;
 
 pub(super) fn install(p: &Rc<Pane>) {
@@ -295,7 +295,10 @@ pub(super) fn paint(p: &Pane, cr: &gtk4::cairo::Context, width: i32) {
         cr.rectangle(x - 2., y, 4., 3.);
         let _ = cr.stroke();
     }
-    let Some((index, fraction)) = p.playhead.get().and_then(|t| sheet.playhead(t)) else {
+    let Some((index, fraction)) = p
+        .playhead
+        .get()
+        .and_then(|t| p.cursor.borrow().spot(&sheet, t)) else {
         return;
     };
     let piece = &sheet.pieces[index];
@@ -309,7 +312,15 @@ pub(super) fn paint(p: &Pane, cr: &gtk4::cairo::Context, width: i32) {
     } else {
         0.
     };
-    cr.set_source_rgb(0.58, 0.51, 1.);
+    let writing = {
+        let n = p.cursor.borrow();
+        (n.focused && n.selection().is_empty() && !p.audio.read_heard_state().1).then_some(n.mode)
+    };
+    match writing {
+        Some(Mode::Insert) => cr.set_source_rgb(0.96, 0.62, 0.04),
+        Some(Mode::Overtype) => cr.set_source_rgb(0.063, 0.725, 0.506),
+        None => cr.set_source_rgb(0.58, 0.51, 1.),
+    }
     cr.rectangle(
         (f64::from(x) + subpixel).floor(),
         (y + 1) as f64,

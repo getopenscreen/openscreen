@@ -236,6 +236,8 @@ impl TranscriptPaneWidget {
         let view = writing::surface();
         mark_custom_cursor(&view);
         view.set_cursor_from_name(Some("text"));
+        // writing::paint draws the one line that is both the caret and the playhead.
+        view.set_cursor_visible(false);
         let buf = view.buffer();
         buf.set_enable_undo(false);
         let scroll = gtk4::ScrolledWindow::builder()
@@ -546,7 +548,7 @@ impl TranscriptPaneWidget {
         {
             let mut n = self.ui.cursor.borrow_mut();
             n.anchor = clamped;
-            n.place(&s, clamped, true);
+            self.ui.playhead.set(Some(n.place(&s, clamped, true)));
             n.focused = true;
             n.menu_dismissed = false;
         }
@@ -649,6 +651,7 @@ impl TranscriptPaneWidget {
     pub(super) fn follow_playback(&self, sec: f64) {
         let p = &self.ui;
         p.playhead.set(Some(sec));
+        p.follow_time();
         p.ink.queue_draw();
         if !p.view.is_mapped() || !p.cursor.borrow().selection().is_empty() {
             return;
@@ -741,6 +744,23 @@ impl Pane {
         if local {
             self.view.scroll_mark_onscreen(&b.get_insert());
             self.show_menu();
+        }
+    }
+    /// The timeline moved: the caret goes with it, in our state and in GTK's.
+    fn follow_time(&self) {
+        let Some(sec) = self.playhead.get().filter(|_| !self.locked()) else {
+            return;
+        };
+        let mut n = self.cursor.borrow_mut();
+        let before = n.caret;
+        n.follow_time(&self.snapshot(), sec);
+        if n.caret != before {
+            let visual = self.displayed.borrow().visual(n.caret);
+            let b = self.view.buffer();
+            self.last_visual.set(visual);
+            let was = self.programmatic.replace(true);
+            b.place_cursor(&b.iter_at_offset(visual as i32));
+            self.programmatic.set(was);
         }
     }
     fn position(&self, offset: usize) -> (i32, i32, i32) {
@@ -871,6 +891,7 @@ impl Pane {
         n.anchor = anchor;
         let at = n.place(&s, caret, true);
         drop(n);
+        self.playhead.set(Some(at));
         self.audio.set_playing(false, at);
         (self.seek)(at);
         self.show_menu();
@@ -948,6 +969,7 @@ impl Pane {
         if self.placement_queued.replace(false) {
             self.place_from_buffer();
         }
+        self.follow_time();
         let sheet = self.snapshot();
         let (res, changed, at, status) = {
             let mut d = self.doc.borrow_mut();
@@ -969,6 +991,7 @@ impl Pane {
             Err(e) => self.message(&e.to_string()),
             Ok(()) => {
                 if changed {
+                    self.playhead.set(Some(at));
                     self.commit();
                     (self.seek)(at);
                 }
@@ -1149,6 +1172,8 @@ impl Pane {
             focus_ctrl.connect_enter(move |_| {
                 if let Some(p) = weak.upgrade() {
                     p.cursor.borrow_mut().focused = true;
+                    p.follow_time();
+                    p.ink.queue_draw();
                 }
             });
         }
@@ -1167,6 +1192,7 @@ impl Pane {
                     if !inside_menu {
                         p.cursor.borrow_mut().focused = false;
                         p.menu.set_visible(false);
+                        p.ink.queue_draw();
                     }
                 }
             });

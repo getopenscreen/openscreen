@@ -112,15 +112,21 @@ No new workflow code is needed; the tag-pushed trigger is branch-agnostic.
 
 ## Release environment
 
-Write access merges code; it does not reach the release credentials or run the release automation. Three settings hold that line, and none of them lives in a file a pull request can change:
+Write access merges code; it does not reach the release credentials or run the release automation. The control sits where a release starts, so nothing asks for an approval once the owner has started one. These settings hold that line, and none of them lives in a file a pull request can change:
 
-- **The `release` environment** holds every release credential: `OPENSCREEN_RELEASE_TOKEN`, the six Apple signing secrets, the four Microsoft Store secrets, `WINGET_ACC_TOKEN`, `HOMEBREW_TAP_TOKEN` and `AUR_SSH_PRIVATE_KEY`. It requires the repository owner's approval before any job that names it starts. A repository secret would not do: it reaches any workflow pushed to any branch by anyone with write access, and `OPENSCREEN_RELEASE_TOKEN` acts as the owner, who bypasses the main ruleset.
-- **The `release-tags` ruleset** stops anyone but the owner and `github-actions[bot]` from moving or deleting a `v*` tag. Creating one stays open, because `promote.yml` pushes the stable tag with `GITHUB_TOKEN` (see above) and the GitHub Actions app cannot be a bypass actor of a repository ruleset. A stray tag publishes nothing: the build it starts still waits for approval.
-- **The `release-branches` ruleset** reserves `release/*` to the owner, so the frozen branch only moves through the owner or the token.
+- **The `Release workflows` Actions policy** (Settings → Actions → Policies) lets only the owner trigger the workflows that release or publish. A release published by someone else starts none of them.
+- **The `release` environment** holds every release credential: `OPENSCREEN_RELEASE_TOKEN`, the six Apple signing secrets, the four Microsoft Store secrets, `WINGET_ACC_TOKEN`, `HOMEBREW_TAP_TOKEN` and `AUR_SSH_PRIVATE_KEY`. It has no reviewer; it admits only `main`, `release/*`, `qa/*` and `v*` tags. A repository secret would not do: it reaches any workflow pushed to any branch by anyone with write access, and `OPENSCREEN_RELEASE_TOKEN` acts as the owner, who bypasses the main ruleset.
+- **The `release-tags` ruleset** reserves creating, moving and deleting a `v*` tag to the owner. The release workflows push their tags with the owner's token.
+- **The `release-branches` ruleset** reserves `release/*` and `qa/*` to the owner. `qa/*` is for signed test builds of work that is not on a release branch.
+- **The `main-workflows` ruleset** requires the owner's approval on a pull request into `main` that changes `.github/`, because a workflow on `main` can read the environment.
 
-Each job that reads a release credential declares `environment: release`: `prerelease`, `promote`, `build-macos`, `publish-release` and `publish-msstore` in `build.yml`, `publish-msstore.yml`, `publish-winget.yml`, `aur-publish.yml`, `update-homebrew-cask.yml` and `announce-release.yml`. A new job that needs one must declare it too, or it reads an empty value. Set or rotate a release secret with `gh secret set <NAME> --env release --repo getopenscreen/openscreen`, which prompts for the value. Variables (`AUR_PACKAGE_NAME`, `HOMEBREW_TAP_*`, the Discord channel IDs) stay repository variables: job-level `if:` conditions read them before the environment loads.
+These rules identify an account, not a person: an agent working through the owner's account passes them.
 
-**What it does not stop.** GitHub's write role can still create, edit and attach assets to a release by hand, and GitHub has no role that merges pull requests without also allowing that. Such a release is unsigned and starts no package publication without approval, but it is still a public release.
+Each job that reads a release credential declares `environment: release`: `prerelease`, `promote`, `build-macos`, `publish-release` and `publish-msstore` in `build.yml`, `publish-msstore.yml`, `publish-winget.yml`, `aur-publish.yml` and `update-homebrew-cask.yml`. A new job that needs one must declare it too, or it reads an empty value. Set or rotate a release secret with `gh secret set <NAME> --env release --repo getopenscreen/openscreen`, which prompts for the value. Variables (`AUR_PACKAGE_NAME`, `HOMEBREW_TAP_*`, the Discord channel IDs) stay repository variables: job-level `if:` conditions read them before the environment loads.
+
+`build.yml` run from any other branch still builds macOS, in the credential-free `native-qa` environment and with an ad-hoc signature. `announce-release.yml` needs no release credential: it uses the repository's Discord token and reads the milestone with the job's own `github.token`.
+
+**What it does not stop.** GitHub's write role can still create, edit and attach assets to a release by hand, and GitHub has no role that merges pull requests without also allowing that. Such a release is unsigned and starts no package publication, but it is still a public release.
 
 **Immutable releases are on** (since 2026-11-07, for releases published from then on). Once published, a release's assets and tag are frozen; its title, notes, pre-release and latest flags stay editable. The pipeline is unaffected, because `gh release create` attaches the assets to a draft and publishes last. What it gives up: `publish-release`'s `--clobber` re-upload only works on a draft now, so a published release with a bad asset is fixed by a new version, and a deleted release's tag name can never be reused.
 
@@ -215,6 +221,8 @@ It exists because `build.yml`'s own job has no usable retry. Re-running the fail
 Rotate by issuing a new client secret on the Entra registration, updating `AZURE_AD_APPLICATION_SECRET`, publishing one release to confirm, then deleting the old secret. The tenant, client and seller IDs change only when the registration or account does.
 
 ## Discord secrets and variables
+
+`discord-pr-notify.yml`, `discord-roadmap-sync.yml`, `merged-pr-bookkeeping.yml` and `auto-approve-linux.yml` run on `pull_request_target`, which GitHub blocks by default in public repositories since 2026-12-02. The `Trusted pull_request_target` Actions policy allows it for those four files only. They check out `main` and never run the pull request's code; keep it that way. Reviews are polled every half hour by `discord-review-sync.yml`, because `pull_request_review` runs without secrets on a fork's pull request.
 
 | Name | Kind | Used for |
 |---|---|---|

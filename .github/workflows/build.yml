@@ -300,7 +300,10 @@ jobs:
     # ffmpeg's configure, cargo and the output paths — four blind changes on a release
     # branch, none of them testable without a Mac.
     runs-on: ${{ matrix.arch == 'x64' && 'macos-15-intel' || 'macos-latest' }}
-    environment: release
+    # The signing secrets are only readable from the refs the `release` environment
+    # admits, all reserved to the owner. Any other branch gets the credential-free
+    # environment and an ad-hoc signature instead of a refused job.
+    environment: ${{ (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/qa/')) && 'release' || 'native-qa' }}
     strategy:
       fail-fast: false
       matrix:

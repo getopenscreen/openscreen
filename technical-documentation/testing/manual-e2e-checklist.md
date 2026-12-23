@@ -51,7 +51,7 @@ Sections and checks marked **post-2.0.0** cover what has landed on `main` since 
 
 ### Running the pass on a CI-built artifact
 
-A release candidate is tested on what CI built, not on a dev build. The artifact carries one matched native payload built from the commit under test, so the stale-binary traps of a dev build do not apply to it. It comes from `.github/workflows/build.yml` dispatched by hand on the branch under test with `release_tag` left empty, which builds every platform and publishes nothing: `gh workflow run build.yml -R getopenscreen/openscreen --ref <branch> -f arch=both` (`arch` picks the macOS architectures).
+A release candidate is tested on what CI built, not on a dev build. The artifact carries one matched native payload built from the commit under test, so the stale-binary traps of a dev build do not apply to it. It comes from `.github/workflows/build.yml` dispatched by hand on the branch under test with `release_tag` left empty, which builds every platform and publishes nothing: `gh workflow run build.yml -R getopenscreen/openscreen --ref <branch> -f arch=both` (`arch` picks the macOS architectures). The macOS app is signed only from `main`, `release/*`, `qa/*` or a `v*` tag; any other branch gets an ad-hoc signature, so push the commit to a `qa/<name>` branch when the test needs the signed app.
 
 **Get the artifact.** The run's page lists the artifacts at the bottom, under Artifacts, for anyone logged in to GitHub; each one downloads as a zip. From a terminal, find the run, then download an artifact by name. Artifacts expire after 30 days.
 

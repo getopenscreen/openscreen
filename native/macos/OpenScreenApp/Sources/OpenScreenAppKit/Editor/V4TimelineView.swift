@@ -1214,10 +1214,11 @@ public struct V4TimelineView: View {
         let fr = i18n.currentLocale.hasPrefix("fr")
         return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
-            ForEach(controller.document.annotations) { ann in
+            ForEach(controller.coalescedAnnotationPills) { pill in
+                let ann = pill.representative
                 let target = TimelinePillDragState.Target.annotation(ann.id)
-                let origStart = ann.startMs / 1000.0
-                let origEnd = max(origStart + 0.25, ann.endMs / 1000.0)
+                let origStart = pill.startSec
+                let origEnd = max(origStart + 0.25, pill.endSec)
                 let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
                 let x = trackX(forSec: span.startSec)
                 let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
@@ -1229,7 +1230,7 @@ public struct V4TimelineView: View {
                     title: ann.textContent ?? ann.content,
                     topColor: Color(hex: "#fde088"),
                     bottomColor: p.annotation,
-                    selected: controller.selection == .annotation(id: ann.id),
+                    selected: pill.ids.contains { controller.selection == .annotation(id: $0) },
                     width: w,
                     height: height,
                     palette: p
@@ -1244,12 +1245,7 @@ public struct V4TimelineView: View {
                         endSec: origEnd,
                         onSelect: { controller.selection = .annotation(id: ann.id) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if let idx = doc.annotations.firstIndex(where: { $0.id == ann.id }) {
-                                    doc.annotations[idx].startMs = newStart * 1000.0
-                                    doc.annotations[idx].endMs = newEnd * 1000.0
-                                }
-                            }
+                            controller.resizeAnnotationRegion(id: ann.id, newStartMs: newStart * 1000.0, newEndMs: newEnd * 1000.0)
                         }
                     )
                 )
@@ -1263,12 +1259,7 @@ public struct V4TimelineView: View {
                         height: height,
                         onSelect: { controller.selection = .annotation(id: ann.id) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if let idx = doc.annotations.firstIndex(where: { $0.id == ann.id }) {
-                                    doc.annotations[idx].startMs = newStart * 1000.0
-                                    doc.annotations[idx].endMs = newEnd * 1000.0
-                                }
-                            }
+                            controller.resizeAnnotationRegion(id: ann.id, newStartMs: newStart * 1000.0, newEndMs: newEnd * 1000.0)
                         }
                     )
                 }
@@ -1282,12 +1273,7 @@ public struct V4TimelineView: View {
                         height: height,
                         onSelect: { controller.selection = .annotation(id: ann.id) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if let idx = doc.annotations.firstIndex(where: { $0.id == ann.id }) {
-                                    doc.annotations[idx].startMs = newStart * 1000.0
-                                    doc.annotations[idx].endMs = newEnd * 1000.0
-                                }
-                            }
+                            controller.resizeAnnotationRegion(id: ann.id, newStartMs: newStart * 1000.0, newEndMs: newEnd * 1000.0)
                         }
                     )
                 }
@@ -1340,12 +1326,7 @@ public struct V4TimelineView: View {
                         endSec: origEnd,
                         onSelect: { controller.selection = .speed(index: idx) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if doc.timeline.speedRanges.indices.contains(idx) {
-                                    doc.timeline.speedRanges[idx].startSec = newStart
-                                    doc.timeline.speedRanges[idx].endSec = newEnd
-                                }
-                            }
+                            controller.resizeSpeedRegion(index: idx, newStartSec: newStart, newEndSec: newEnd)
                         }
                     )
                 )
@@ -1359,12 +1340,7 @@ public struct V4TimelineView: View {
                         height: height,
                         onSelect: { controller.selection = .speed(index: idx) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if doc.timeline.speedRanges.indices.contains(idx) {
-                                    doc.timeline.speedRanges[idx].startSec = newStart
-                                    doc.timeline.speedRanges[idx].endSec = newEnd
-                                }
-                            }
+                            controller.resizeSpeedRegion(index: idx, newStartSec: newStart, newEndSec: newEnd)
                         }
                     )
                 }
@@ -1378,12 +1354,7 @@ public struct V4TimelineView: View {
                         height: height,
                         onSelect: { controller.selection = .speed(index: idx) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if doc.timeline.speedRanges.indices.contains(idx) {
-                                    doc.timeline.speedRanges[idx].startSec = newStart
-                                    doc.timeline.speedRanges[idx].endSec = newEnd
-                                }
-                            }
+                            controller.resizeSpeedRegion(index: idx, newStartSec: newStart, newEndSec: newEnd)
                         }
                     )
                 }
@@ -1491,10 +1462,11 @@ public struct V4TimelineView: View {
         let fr = i18n.currentLocale.hasPrefix("fr")
         return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
-            ForEach(controller.document.zoomRanges) { zoom in
+            ForEach(controller.coalescedZoomPills) { pill in
+                let zoom = pill.representative
                 let target = TimelinePillDragState.Target.zoom(zoom.id)
-                let origStart = zoom.startMs / 1000.0
-                let origEnd = max(origStart + 0.25, zoom.endMs / 1000.0)
+                let origStart = pill.startSec
+                let origEnd = max(origStart + 0.25, pill.endSec)
                 let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
                 let x = trackX(forSec: span.startSec)
                 let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
@@ -1526,7 +1498,7 @@ public struct V4TimelineView: View {
                     title: String(format: "%.2f×", zoom.effectiveScale),
                     topColor: Color(hex: "#78b3fc"),
                     bottomColor: p.zoom,
-                    selected: controller.selection == .zoom(id: zoom.id),
+                    selected: pill.ids.contains { controller.selection == .zoom(id: $0) },
                     width: w,
                     height: height,
                     palette: p
@@ -1541,12 +1513,7 @@ public struct V4TimelineView: View {
                         endSec: origEnd,
                         onSelect: { controller.selection = .zoom(id: zoom.id) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
-                                    doc.zoomRanges[idx].startMs = newStart * 1000.0
-                                    doc.zoomRanges[idx].endMs = newEnd * 1000.0
-                                }
-                            }
+                            controller.resizeZoomRegion(id: zoom.id, newStartMs: newStart * 1000.0, newEndMs: newEnd * 1000.0)
                         }
                     )
                 )
@@ -1560,12 +1527,7 @@ public struct V4TimelineView: View {
                         height: height,
                         onSelect: { controller.selection = .zoom(id: zoom.id) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
-                                    doc.zoomRanges[idx].startMs = newStart * 1000.0
-                                    doc.zoomRanges[idx].endMs = newEnd * 1000.0
-                                }
-                            }
+                            controller.resizeZoomRegion(id: zoom.id, newStartMs: newStart * 1000.0, newEndMs: newEnd * 1000.0)
                         }
                     )
                 }
@@ -1579,12 +1541,7 @@ public struct V4TimelineView: View {
                         height: height,
                         onSelect: { controller.selection = .zoom(id: zoom.id) },
                         onCommit: { newStart, newEnd in
-                            controller.mutate { doc in
-                                if let idx = doc.zoomRanges.firstIndex(where: { $0.id == zoom.id }) {
-                                    doc.zoomRanges[idx].startMs = newStart * 1000.0
-                                    doc.zoomRanges[idx].endMs = newEnd * 1000.0
-                                }
-                            }
+                            controller.resizeZoomRegion(id: zoom.id, newStartMs: newStart * 1000.0, newEndMs: newEnd * 1000.0)
                         }
                     )
                 }

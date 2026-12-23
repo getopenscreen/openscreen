@@ -65,8 +65,8 @@ speech. A silent audio track is a different case. Confirm the stream layout with
 ## Write
 
 - [ ] **TS-01 Panel.** Open **Edit → Transcript** with A–E on the timeline. Expect one continuous
-  text using the full width, a paragraph break between filmed clips, and a footer with **⋯** and
-  **Generate…**. No timestamps, clip numbers, dots, margin markers, mode switch or microphone.
+  text using the full width, a paragraph break between filmed clips, and a footer with **⋯**,
+  **Record** and **Generate…**. No timestamps, clip numbers, dots, margin markers or mode switch.
   Repeat in French and English, at the smallest window size and at a scaled display.
 - [ ] **TS-02 Correct a caption.** Select the middle letter “w” of “two” in A and type “o”. Expect
   “too”, the caret after the new letter, captions updated during typing, the recorded voice
@@ -181,6 +181,23 @@ Everything in this section is free until the green button of the summary is pres
 - [ ] **TS-28 Two curves.** On that take the voice stands up and the other sounds hang below it,
   lighter. Import music: it joins the lower curve where it plays. Generate a voice on an
   inserted clip: its curve is clearly visible. An older take keeps a single curve.
+- [ ] **TS-29 Record in a silence.** Click in a blank of at least 1.5 s and choose **Record**. The
+  level moves, the video runs without its sound and the take stops by itself at the next word.
+  The words appear at the time they were spoken, with a real curve. Repeat with a very quiet
+  microphone. One undo removes the take.
+- [ ] **TS-30 Record elsewhere.** Click a spoken word, record and choose **Finish**. The voice gets
+  its own clip on a still frame, no filmed word is lost and imported music placed later moves with
+  the picture. Record over a selection: only that passage is replaced.
+- [ ] **TS-31 Shortcut and cancel.** From another tab press `V` with the timeline focused. The
+  Transcript tab opens and records. `Esc` cancels and leaves no file or edit. In the text, `V`
+  types a letter. Deny the microphone, then unplug it during a take: the panel says what happened.
+- [ ] **TS-33 Same take on every system.** On Windows, macOS and Linux: `Enter`, `Space` and `V`
+      finish a take, `Esc` cancels it, any other key waits. Leaving the tab finishes it. The
+      microphone chosen in the recorder is used. A muted microphone adds nothing and says so. The
+      WAV file is in the recordings folder.
+- [ ] **TS-32 Older voice-overs.** Open a 2.5 project with a voice-over. It is heard, there is no
+  pill on the timeline, and **⋯** offers to delete the voice added at its start time. Delete it,
+  then undo. Imported music and effects keep their pills.
 
 **Mac editor windows.** Keep a saved project open. Use the close icon and
 Cancel in Export before rendering and after a completed export. Open and

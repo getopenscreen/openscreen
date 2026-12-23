@@ -1719,9 +1719,7 @@ public struct V4TimelineView: View {
     }
 
     private var musicAndEffects: [AxcutAudioTrackModel] {
-        controller.document.audioTracks.filter {
-            $0.trackId != "narration" && $0.trackId != "narration.generated"
-        }
+        controller.document.audioTracks.filter { $0.kind != .voiceover }
     }
 
     private func audioTracksLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
@@ -1751,18 +1749,13 @@ public struct V4TimelineView: View {
                     let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
                     let x = trackX(forSec: span.startSec)
                     let w = max(36, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
-                    let isVoiceover = track.kind == .voiceover
-                    let topColor = track.muted
-                        ? p.muted
-                        : (isVoiceover ? Color(hex: "#5eead4") : Color(hex: "#f9a8d4"))
-                    let bottomColor = track.muted
-                        ? p.muted
-                        : (isVoiceover ? Color(hex: "#14b8a6") : p.audioPill)
+                    let topColor = track.muted ? p.muted : Color(hex: "#f9a8d4")
+                    let bottomColor = track.muted ? p.muted : p.audioPill
                     let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
                     candyPill(
-                        icon: isVoiceover ? "mic" : "music",
-                        fallback: isVoiceover ? "mic.fill" : "music.note",
+                        icon: "music",
+                        fallback: "music.note",
                         title: track.label,
                         topColor: topColor,
                         bottomColor: bottomColor,

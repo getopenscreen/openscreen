@@ -2,6 +2,7 @@
 //! drag selection and the DirectWrite renderer.
 use crate::narration::{Action, Sheet, EPS};
 use crate::ui_model::*;
+use openscreen_core::narration::recording::clock;
 use ControlVisual as Visual;
 mod writing;
 pub(crate) use writing::reading;
@@ -30,21 +31,6 @@ pub enum Decoration {
     Legend(&'static str),
 }
 use Decoration as D;
-
-/// Keep the exact edit clock in the document. Round once before splitting time
-/// components so 59.96 seconds is displayed as 1:00.0, never 0:60.0.
-fn clock(t: f64, fr: bool) -> String {
-    let ticks = (t.max(0.) * 10.).round() as u64;
-    let (minutes, sec, tenths) = (ticks / 600, ticks / 10 % 60, ticks % 10);
-    let dot = if fr { ',' } else { '.' };
-    if minutes >= 60 {
-        format!("{}:{:02}:{sec:02}{dot}{tenths}", minutes / 60, minutes % 60)
-    } else if minutes > 0 {
-        format!("{minutes}:{sec:02}{dot}{tenths}")
-    } else {
-        format!("{sec}{dot}{tenths} s")
-    }
-}
 
 pub(crate) fn rect(x: f32, y: f32, width: f32, height: f32) -> RectF {
     RectF {

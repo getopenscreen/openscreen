@@ -2352,6 +2352,33 @@ impl OpenScreenAppWindow {
 
         window.set_content(Some(&root_overlay));
 
+        // A voice take owns the keyboard, whatever has the focus.
+        let take_keys = gtk4::EventControllerKey::new();
+        take_keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let held = Rc::new(Cell::new(None));
+        let released = Rc::clone(&held);
+        take_keys.connect_key_released(move |_, _, _, _| released.set(None));
+        let (insp, keys) = (Rc::clone(&inspector), Rc::clone(&shortcuts));
+        take_keys.connect_key_pressed(move |_, key, _, state| {
+            let repeat = held.replace(Some(key)) == Some(key);
+            let down = |mask| state.contains(mask);
+            let again = !repeat
+                && gdk_key_to_keycode(key).and_then(|code| {
+                    keys.borrow().match_key_code(
+                        code,
+                        down(gdk::ModifierType::CONTROL_MASK),
+                        down(gdk::ModifierType::SHIFT_MASK),
+                        down(gdk::ModifierType::ALT_MASK),
+                    )
+                }) == Some(ShortcutActionId::RecordVoiceover);
+            if insp.transcript_pane.take_key(key, again) {
+                gtk4::glib::Propagation::Stop
+            } else {
+                gtk4::glib::Propagation::Proceed
+            }
+        });
+        window.add_controller(take_keys);
+
         // Keyboard shortcuts dispatcher (`ShortcutMap` + Fixed Ctrl+Z/Ctrl+Shift+Z/Ctrl+S)
         // Guarded so typing inside inline title rename, search, or text entries is NEVER hijacked!
         let key_ctrl = gtk4::EventControllerKey::new();

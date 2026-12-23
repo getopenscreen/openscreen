@@ -485,9 +485,8 @@ the fades. Export and probe.
 - [ ] Drag a pill's edge and confirm the **ghost** of the rest of the file is drawn around it, and that the edge stops at the file's bounds instead of running past them.
 - [ ] While dragging an edge, confirm the readout shows `in → out / length` and that the numbers move with the drag.
 - [ ] Hold `Alt` and drag a pill's body: confirm the media slides **inside** a span that does not move, and that the rate follows the file rather than the timeline — a four-minute bed must be traversable without dragging four minutes of ruler.
-- [ ] Focus an audio pill and press `Space`: confirm it selects the pill **without** also toggling playback.
-- [ ] **2.5.0 only** Record a voice-over against the timeline and confirm the timeline's own audio is silenced for the take, then audible again afterwards.
-- [ ] **2.5.0 only** Confirm the recorded take lands on the voiceover lane at the playhead and plays back.
+- [ ] Select an audio pill and press `Space`: playback starts or stops and the pill stays selected.
+- [ ] Voices never sit on this lane. Record one from the **Transcript** tab with [TS-29 to TS-32](transcript-v3.md).
 - [ ] **Restart the app, reopen the project, and confirm the imported audio still loads.** Approval to read a file outside the recordings directory is granted by the picker for the session and by the project on load; if that second grant regressed, the waveform is empty and the track is silent only after a restart, which is why this check has to follow one.
 - [ ] Ask the assistant to add a music bed and confirm it places one on the correct lane; ask it to remove it and confirm the pill and its asset both go.
 

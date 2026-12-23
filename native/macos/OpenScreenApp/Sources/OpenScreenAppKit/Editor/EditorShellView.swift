@@ -31,6 +31,7 @@ public enum EditorTimelineHotkey: Equatable, Sendable {
     case addSpeed
     case addTrim
     case addAnnotation
+    case recordVoice
     case deleteSelection
 }
 
@@ -98,6 +99,7 @@ public enum EditorKeyboardRouter {
         case "s": return .addSpeed
         case "t": return .addTrim
         case "a": return .addAnnotation
+        case "v": return .recordVoice
         default: return nil
         }
     }
@@ -814,6 +816,18 @@ public struct EditorShellView: View {
             if event.window?.sheetParent != nil || event.window is NSPanel {
                 return event
             }
+            // Every other key waits, so the take always fits the text it started in.
+            if controller.narration.taking {
+                let quits = event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "q"
+                if quits { return event }
+                if event.keyCode == 53 {
+                    controller.narration.cancelTake()
+                } else if !event.isARepeat, controller.narration.recording,
+                          [36, 49, 76].contains(event.keyCode) || event.charactersIgnoringModifiers == "v" {
+                    controller.narration.finishTake()
+                }
+                return nil
+            }
             if event.keyCode == 53 {
                 let hasPopover = EditorKeyboardRouter.hasVisibleAppKitPopover(for: event.window)
                 let action = EditorKeyboardRouter.routeEscape(
@@ -903,6 +917,13 @@ public struct EditorShellView: View {
                     return nil
                 case .addAnnotation:
                     controller.addAnnotation(type: .text)
+                    return nil
+                case .recordVoice:
+                    if !event.isARepeat {
+                        controller.selectedFacet = .transcript
+                        controller.inspectorOpen = true
+                        controller.narration.toggleTake()
+                    }
                     return nil
                 case .deleteSelection:
                     if controller.selection != nil {

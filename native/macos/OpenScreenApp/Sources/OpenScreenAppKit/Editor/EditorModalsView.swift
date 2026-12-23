@@ -412,7 +412,7 @@ public struct ShortcutsModalView: View {
         case .addAudio:
             return isFr ? "Importer musique ou effets sonores" : "Import music or sound effects"
         case .recordVoiceover:
-            return isFr ? "Ouvrir la transcription" : "Open Transcript"
+            return isFr ? "Enregistrer une voix dans la transcription" : "Record voice in Transcript"
         case .duplicate:
             return isFr ? "Dupliquer la sélection" : "Duplicate Selected"
         case .splitClip:

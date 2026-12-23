@@ -56,8 +56,8 @@
 	"loadingVideo": "Chargement de la vidéo...",
 	"loadingEditor": "Chargement de l'éditeur...",
 	"emptyState": {
-		"title": "Aucun projet ouvert",
-		"description": "Créez un nouveau projet ou ouvrez-en un existant.",
+		"title": "Commencez par un enregistrement",
+		"description": "Enregistrez votre écran ou importez une vidéo.",
 		"titleHasAsset": "Ajoutez une vidéo pour commencer",
 		"descriptionHasAsset": "Importez un enregistrement pour commencer à éditer.",
 		"recordButton": "Enregistrer votre écran",

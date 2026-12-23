@@ -1774,7 +1774,9 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
     }
     let ai_arc = Arc::clone(&ctx.ai_job);
     let channel = ctx.state.install_channel;
-    ctx.state.status_banner = Some("Checking for updates...".into());
+    let fr = ctx.state.locale.starts_with("fr");
+    ctx.state.status_banner =
+        Some(if fr { "Recherche de mises à jour…" } else { "Checking for updates…" }.into());
     std::thread::spawn(move || {
         let current = crate::settings_store::APP_VERSION;
         let cache = openscreen_app::updater::default_updater_cache_dir();
@@ -1787,22 +1789,28 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
                     j.pending_update_version = Some(prepared.version.clone());
                     j.pending_update_staged_path = prepared.staged_path.clone();
                     j.pending_update_sha256 = prepared.expected_sha256.clone();
-                    j.pending_status = Some(match prepared.state {
-                        openscreen_app::updater::UpdateBadgeState::Ready => format!(
-                            "Update ready: v{} (current v{}) — click Update to restart",
-                            prepared.version, prepared.current_version
-                        ),
-                        openscreen_app::updater::UpdateBadgeState::Available => format!(
-                            "Update available: v{} (current v{})",
-                            prepared.version, prepared.current_version
-                        ),
+                    use openscreen_app::updater::UpdateBadgeState::{Available, Ready};
+                    let (new, old) = (prepared.version, prepared.current_version);
+                    j.pending_status = Some(match (prepared.state, fr) {
+                        (Ready, true) => format!("Mise à jour v{new} prête (version actuelle v{old}). Cliquez sur Mettre à jour pour redémarrer."),
+                        (Ready, false) => format!("Update ready: v{new} (current v{old}). Click Update to restart."),
+                        (Available, true) => format!("Mise à jour disponible : v{new} (version actuelle v{old})"),
+                        (Available, false) => format!("Update available: v{new} (current v{old})"),
                     });
                 }
                 Ok(None) => {
-                    j.pending_status = Some(format!("You are up to date (v{current})"));
+                    j.pending_status = Some(if fr {
+                        format!("OpenScreen est à jour (v{current})")
+                    } else {
+                        format!("You are up to date (v{current})")
+                    });
                 }
                 Err(err) => {
-                    j.pending_status = Some(format!("Update check failed: {err:#}"));
+                    j.pending_status = Some(if fr {
+                        format!("Recherche de mises à jour impossible : {err:#}")
+                    } else {
+                        format!("Update check failed: {err:#}")
+                    });
                 }
             }
         }
@@ -12825,7 +12833,9 @@ fn map_uia_action_to_hit(
         "rec.addToProject" => Some(UiControlHit::RecAddToCurrentProject),
         "media.search" => Some(UiControlHit::FocusInput(InputFocusTarget::MediaSearch)),
         "media.sttVocabulary" => Some(UiControlHit::FocusInput(InputFocusTarget::SttVocabulary)),
-        "media.import" => Some(UiControlHit::MediaImport),
+        "media.import" | "stage.import" => Some(UiControlHit::MediaImport),
+        "stage.record" => Some(UiControlHit::SetMode(EditorWorkspaceMode::Rec)),
+        "stage.open" => Some(UiControlHit::AppMenuItem(AppMenuAction::OpenProject)),
         "media.sttLang" => Some(UiControlHit::MediaTranscriptLangDropdown),
         "media.regenTranscript" => Some(UiControlHit::MediaRegenerateTranscript),
         "chat.compact" => Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize)),

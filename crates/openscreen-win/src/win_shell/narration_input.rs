@@ -434,7 +434,12 @@ pub(super) fn key(
         // Every other key waits, so the take always fits the text it started in.
         if vk == VK_ESCAPE.0 {
             narration_mic::cancel(ctx);
-        } else if !repeat && (vk == VK_RETURN.0 || vk == VK_SPACE.0) {
+        } else if !repeat
+            && (vk == VK_RETURN.0
+                || vk == VK_SPACE.0
+                || ctx.state.shortcuts.match_keydown(vk, ctrl, shift, alt)
+                    == Some(crate::shortcuts_store::ShortcutActionId::RecordVoiceover))
+        {
             narration_mic::stop(ctx);
         }
         ctx.char_suppressor.suppress_next();

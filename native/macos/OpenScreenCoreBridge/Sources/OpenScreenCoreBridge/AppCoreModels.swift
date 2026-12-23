@@ -337,7 +337,7 @@ public enum ShortcutActionIdDTO: String, Codable, CaseIterable, Identifiable, Se
         case .splitClip: return "Change Layout Here"
         case .addAnnotation: return "Add Annotation"
         case .addAudio: return "Add Audio Track"
-        case .recordVoiceover: return "Record Voiceover"
+        case .recordVoiceover: return "Record voice in Transcript"
         case .duplicate: return "Delete Selected"
         case .playPause: return "Play / Pause"
         case .copy: return "Copy Selected"

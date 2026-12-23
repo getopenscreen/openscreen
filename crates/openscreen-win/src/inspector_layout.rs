@@ -5317,6 +5317,10 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             InspectorControlAction::RecToggleCountdown,
         ),
     ] {
+        // The system cursor leaves no positions to zoom on.
+        if id == "rec.zoom" && !state.rec_editable_cursor {
+            continue;
+        }
         if y + row_h > max_y + 1.5 {
             break;
         }

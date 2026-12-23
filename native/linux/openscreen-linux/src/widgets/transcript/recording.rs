@@ -1,13 +1,13 @@
 //! Microphone takes. The voice goes in the text, under its own clip, and is
 //! never a pill on the timeline.
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use openscreen_app::{
-    settings_store::find_ffmpeg_binary, transcript_ops::spawn_managed_whisper_server,
+    local_stt::hear,
+    settings_store::{find_ffmpeg_binary, load_persisted_settings},
 };
 use openscreen_core::{
-    narration::recording::{recognize, target, Heard, Place, Target},
+    narration::recording::{clock, target, Heard, Place, Target},
     store::next_unique_id,
-    stt::TcpWhisperTransport,
 };
 use std::{
     fs,
@@ -22,6 +22,7 @@ use std::{
 };
 
 use super::*;
+use crate::capture::{enumerate_linux_microphones, resolve_effective_recordings_dir};
 
 const RATE: u32 = 48_000;
 /// What FFmpeg writes before the first sample.
@@ -83,11 +84,20 @@ pub(super) fn toggle(p: &Rc<Pane>) {
 fn start(p: &Rc<Pane>) -> Result<()> {
     let target = target(&p.doc.borrow(), &p.cursor.borrow(), p.audio.read_heard_state().0)
         .context(if p.fr() { "Ajoutez d’abord un clip." } else { "Add a clip first." })?;
-    let dir = p.settings.join("narration-takes");
+    let settings = load_persisted_settings(&p.settings);
+    let prefs = &settings.recording_prefs;
+    let folder = settings.recordings_dir.as_deref().or(prefs.recordings_dir.as_deref());
+    let dir = resolve_effective_recordings_dir(&p.settings, folder);
     fs::create_dir_all(&dir)?;
-    let path = dir.join(next_unique_id("voice")).with_extension("wav");
+    let path = dir.join(next_unique_id("narration")).with_extension("wav");
+    // The microphone chosen in the recorder, as long as it is still plugged in.
+    let mic = prefs
+        .mic_device_id
+        .as_deref()
+        .filter(|id| enumerate_linux_microphones().iter().any(|m| m.node_name == *id))
+        .unwrap_or("default");
     let child = Command::new(find_ffmpeg_binary().context("FFmpeg is missing")?)
-        .args(["-hide_banner", "-loglevel", "error", "-f", "pulse", "-i", "default", "-ac", "1", "-af"])
+        .args(["-hide_banner", "-loglevel", "error", "-f", "pulse", "-i", mic, "-ac", "1", "-af"])
         // Stop on the sample: a late timer must not spill into the next words.
         .arg(format!(
             "aresample={RATE},atrim=end_sample={},asetpts=N/SR/TB",
@@ -111,6 +121,7 @@ fn start(p: &Rc<Pane>) -> Result<()> {
     p.message(hint);
     p.cursor.borrow_mut().recording = Some(0.);
     let before = p.doc.borrow().clone();
+    let project = before.project.id.clone();
     p.take.replace(Some(Take { child, path, target, started, before, keep: false }));
     p.update_controls();
     let weak = Rc::downgrade(p);
@@ -137,14 +148,21 @@ fn start(p: &Rc<Pane>) -> Result<()> {
             });
             return glib::ControlFlow::Break;
         }
-        if ended {
+        if p.doc.borrow().project.id != project {
+            cancel(&p);
+            return glib::ControlFlow::Break;
+        }
+        // Catch a disconnected device even if it just stops sending sound.
+        let stalled = started.elapsed().as_secs_f64() > heard.map_or(0., |h| h.0) + 4.;
+        if ended || stalled || !p.view.is_mapped() {
             finish(&p);
             return glib::ControlFlow::Break;
         }
         let (seconds, peak) = heard.unwrap_or_default();
         p.cursor.borrow_mut().recording = Some(seconds);
         p.progress_bar.set_fraction(peak.sqrt().min(1.));
-        p.progress_bar.set_text(Some(&format!("{seconds:.1} s")));
+        let title = if p.fr() { "Enregistrement" } else { "Recording" };
+        p.progress_bar.set_text(Some(&format!("{title} · {}", clock(seconds, p.fr()))));
         show(&p, at);
         glib::ControlFlow::Continue
     });
@@ -155,7 +173,8 @@ pub(super) fn cancel(p: &Rc<Pane>) {
     if let Some(stop) = p.cancel.borrow_mut().take() {
         stop.store(true, Ordering::Relaxed);
     }
-    let at = p.take.borrow_mut().take().map(|t| t.target.at);
+    let project = p.doc.borrow().project.id.clone();
+    let at = p.take.borrow_mut().take().filter(|t| t.before.project.id == project).map(|t| t.target.at);
     if let Some(at) = at {
         show(p, at);
     }
@@ -174,30 +193,11 @@ fn idle(p: &Rc<Pane>) {
 
 /// The length of the finished take and its words. Without a working speech
 /// engine the voice is still worth keeping, so that error comes back apart.
-fn listen(take: &mut Take, config: &Path, stop: &AtomicBool) -> Result<(f64, Result<Vec<Heard>>)> {
+fn listen(take: &mut Take, config: &Path, stop: &AtomicBool) -> Result<(f64, Result<Option<Vec<Heard>>>)> {
     take.child.wait()?;
     let (seconds, _) = measure(&take.path).context("No microphone signal")?;
-    let words = || -> Result<Vec<Heard>> {
-        let sound = Command::new(find_ffmpeg_binary().context("FFmpeg is missing")?)
-            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
-            .arg(&take.path)
-            .args(["-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
-            .output()?;
-        ensure!(sound.status.success(), "No usable audio in this recording");
-        let pcm: Vec<f32> = sound
-            .stdout
-            .chunks_exact(2)
-            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.)
-            .collect();
-        let language = openscreen_app::settings_store::load_persisted_settings(config)
-            .tts_audio_config
-            .stt_language;
-        let server = spawn_managed_whisper_server(config, None, stop)?;
-        let transport = TcpWhisperTransport::new("127.0.0.1", server.port);
-        let vocabulary = take.before.project.vocabulary.as_deref().unwrap_or_default();
-        recognize(&transport, &pcm, &language, vocabulary, stop)
-    };
-    Ok((seconds, words()))
+    let vocabulary = take.before.project.vocabulary.as_deref().unwrap_or_default();
+    Ok((seconds, hear(config, &take.path, vocabulary, stop)))
 }
 
 fn finish(p: &Rc<Pane>) {
@@ -244,16 +244,32 @@ fn finish(p: &Rc<Pane>) {
         idle(&p);
         match result {
             Ok((seconds, words)) => place(&p, take, seconds, words),
-            Err(e) => p.message(&e.to_string()),
+            Err(_) => p.message(if p.fr() {
+                "Aucun son reçu. Rebranchez le micro ou choisissez une autre entrée."
+            } else {
+                "No microphone audio received. Reconnect the microphone or select another input."
+            }),
         }
         glib::ControlFlow::Break
     });
 }
 
-fn place(p: &Rc<Pane>, mut take: Take, seconds: f64, words: Result<Vec<Heard>>) {
+fn place(p: &Rc<Pane>, mut take: Take, seconds: f64, words: Result<Option<Vec<Heard>>>) {
     if p.doc.borrow().project.id != take.before.project.id {
         return;
     }
+    let words = match words {
+        Ok(None) => {
+            p.message(if p.fr() {
+                "Micro muet ou trop faible. Activez-le, augmentez le volume ou changez de micro."
+            } else {
+                "Microphone silent or too quiet. Unmute it, raise the input level or choose another mic."
+            });
+            return;
+        }
+        Ok(Some(words)) => Ok(words),
+        Err(e) => Err(e),
+    };
     // A voice is not something to record twice: the file outlives any failure.
     take.keep = true;
     let same = p.doc.borrow().timeline == take.before.timeline;

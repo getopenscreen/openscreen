@@ -111,7 +111,7 @@ impl ZeroCopyGpuPipeline {
                         None,
                     ),
                     ActiveDialog::Shortcuts => (
-                        state.tr("common.actions.shortcuts", "Keyboard Shortcuts"),
+                        state.tr("shortcuts.title", "Keyboard Shortcuts"),
                         None,
                         Some(VectorIcon::Keyboard),
                     ),

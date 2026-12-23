@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
@@ -36,6 +37,8 @@ struct NarrationSheet: Decodable, Equatable {
         let levels: [Float]
     }
     var speechPreview: [SpeechSpan]? = nil
+    /// Voices added in earlier versions, by language: identifier, then menu title.
+    var addedVoices: [String: [[String]]]? = nil
 
     func at(_ index: Int) -> Piece? {
         pieces.last { $0.start <= index } ?? pieces.first
@@ -160,7 +163,7 @@ final class NarrationModel: ObservableObject {
     weak var controller: AppDocumentController?
     private var project: (id: String, url: URL?)?
     var canRestore: Bool { controller?.document.originalNarration != nil }
-    var busy: Bool { operation != nil }
+    var busy: Bool { operation != nil || take != nil }
     private var fr: Bool { LocalizationManager.shared.currentLocale.hasPrefix("fr") }
 
     // MARK: - Review
@@ -407,6 +410,7 @@ final class NarrationModel: ObservableObject {
         refreshWaves(owner)
         if project?.id != owner.document.project.id || project?.url != owner.currentProjectURL {
             project = (owner.document.project.id, owner.currentProjectURL)
+            cancelTake()
             resetPlan()
             (voiceEnabled, cameraEnabled) = (true, true)
         }
@@ -556,10 +560,233 @@ final class NarrationModel: ObservableObject {
         } catch { notice = error.localizedDescription }
     }
 
+    // MARK: - Microphone
+
+    /// A take being recorded. The voice goes in the text, under its own clip.
+    private struct Take {
+        let file: MicFile
+        let began = Date()
+        let target: [String: Any]
+        let timeline: AxcutTimelineModel
+        let project: String
+        var at: Double { target["at"] as? Double ?? 0 }
+        var limit: Double { target["limit"] as? Double ?? 0 }
+        var overVideo: Bool { target["place"] as? String == "Over" }
+    }
+
+    @Published private var take: Take?
+    @Published private(set) var elapsed = 0.0
+    @Published private(set) var level = 0.0
+    private var meter: Timer?
+    @Published private(set) var hearing = false
+    var recording: Bool { take != nil }
+    var takeHint: String {
+        if take?.overVideo == true {
+            return fr ? "La vidéo défile sans son pendant que vous parlez." : "The video plays silently while you speak."
+        }
+        return fr ? "Votre voix aura son propre clip, sur une image fixe." : "Your voice gets its own clip, on a still frame."
+    }
+
+    /// Start at the caret, or at the playhead when nobody is writing. Again to finish.
+    func toggleTake() {
+        if recording { return finishTake() }
+        guard !busy, let controller else { return }
+        notice = nil
+        let before = controller.document
+        operation = fr ? "Accès au micro…" : "Opening the microphone…"
+        Task {
+            let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+            operation = nil
+            guard allowed else {
+                notice = fr ? "Autorisez le micro dans Réglages Système." : "Allow microphone access in System Settings."
+                return
+            }
+            guard controller.document == before else { return }
+            do { try startTake(controller) } catch { notice = error.localizedDescription }
+        }
+    }
+
+    func startTake(_ controller: AppDocumentController) throws {
+        var request: [String: Any] = ["at": controller.timelineSec]
+        if let editor, editor.window?.firstResponder === editor {
+            request["selection"] = [editor.selection.lowerBound, editor.selection.upperBound]
+        }
+        let document = try OpenScreenDocument(json: controller.makeSnapshot())
+        let raw = try NarrationCursor().step(document: document, request: ["takeTarget": request])
+        guard let target = try JSONSerialization.jsonObject(with: Data(raw.utf8), options: .fragmentsAllowed) as? [String: Any],
+              let limit = target["limit"] as? Double else {
+            notice = fr ? "Ajoutez d’abord un clip." : "Add a clip first."
+            return
+        }
+        let folder = AppServicesStore.shared.recordingsDirectory
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Everything stays paused: the microphone must not pick up the project.
+        controller.stopPlayback()
+        guard let file = MicFile(url: folder.appendingPathComponent("Narration-\(UUID().uuidString).wav"), limit: limit) else {
+            notice = fr ? "Micro indisponible. Vérifiez les autorisations ou choisissez une autre entrée." :
+                "Microphone unavailable. Check microphone access or choose another input."
+            return
+        }
+        (elapsed, level) = (0, 0)
+        let take = Take(file: file, target: target, timeline: controller.document.timeline,
+                        project: controller.document.project.id)
+        self.take = take
+        controller.seek(to: take.at)
+        meter = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.followTake() }
+        }
+    }
+
+    // The recorder is the only clock. The paused picture follows it.
+    private func followTake() {
+        guard let take else { return }
+        elapsed = min(take.limit, max(elapsed, take.file.seconds))
+        level = take.file.level
+        if take.overVideo { controller?.seek(to: take.at + elapsed) }
+        // Catch a disconnected device even if it just stops sending sound.
+        if take.file.ended || Date().timeIntervalSince(take.began) > elapsed + 4 { finishTake() }
+    }
+
+    private func stopTake() -> Take? {
+        defer { take = nil }
+        meter?.invalidate()
+        meter = nil
+        return take
+    }
+
+    /// The microphone is open, or the voice is being turned into text.
+    var taking: Bool { recording || hearing }
+
+    func cancelTake() {
+        if hearing { return cancel() }
+        guard let take = stopTake() else { return }
+        Task { await take.file.discard() }
+        if controller?.document.project.id == take.project { controller?.seek(to: take.at) }
+    }
+
+    func finishTake() {
+        guard let take = stopTake(), let controller else { return }
+        let url = take.file.url
+        controller.seek(to: take.at)
+        operation = fr ? "Transcription de votre voix…" : "Turning your voice into text…"
+        hearing = true
+        recognition = Task {
+            defer { hearing = false }
+            await take.file.stop()
+            let seconds = (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.fileFormat.sampleRate } ?? 0
+            var heard: Any?
+            if let snapshot = try? controller.makeSnapshot() {
+                let raw = try? await Task.detached {
+                    let document = try OpenScreenDocument(json: snapshot)
+                    return try NarrationCursor().step(document: document, request: ["hear": url.path])
+                }.value
+                heard = raw.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed) }
+            }
+            operation = nil
+            recognition = nil
+            // ponytail: a cancelled recognition still runs to its end, unheard.
+            if Task.isCancelled { return await take.file.discard() }
+            if seconds == 0 {
+                notice = fr ? "Aucun son reçu. Rebranchez le micro ou choisissez une autre entrée." :
+                    "No microphone audio received. Reconnect the microphone or select another input."
+                return await take.file.discard()
+            }
+            if heard is NSNull {
+                notice = fr ? "Micro muet ou trop faible. Activez-le, augmentez le volume ou changez de micro." :
+                    "Microphone silent or too quiet. Unmute it, raise the input level or choose another mic."
+                return await take.file.discard()
+            }
+            // A voice is not something to record twice: the file outlives any failure.
+            guard controller.document.project.id == take.project else { return }
+            guard controller.document.timeline == take.timeline, perform(["edit": [
+                "op": "recordVoice", "target": take.target, "seconds": seconds,
+                "heard": heard ?? [Any](), "path": url.path
+            ]]) != nil else {
+                notice = (fr ? "La voix n’a pas pu être placée. Elle reste dans " : "The voice could not be placed. It is still in ") + url.path
+                return
+            }
+            if heard == nil {
+                notice = fr ? "Voix ajoutée sans texte : la transcription locale n’est pas disponible." :
+                    "Voice added without text: local transcription is not available."
+            } else if (heard as? [Any])?.isEmpty == true {
+                notice = fr ? "Voix ajoutée sans texte : aucune parole reconnue." :
+                    "Voice added without text: no speech was recognized."
+            }
+        }
+    }
+
+    /// Voices added in earlier versions are heard but have no words of their own.
+    var addedVoices: [(id: String, title: String)] {
+        (sheet?.addedVoices?[fr ? "fr" : "en"] ?? []).map { ($0[0], $0[1]) }
+    }
+
+    func removeVoice(_ id: String) { perform(["edit": ["op": "removeVoice", "id": id]]) }
+
     func cancel() {
         guard batch != nil || recognition != nil else { return }
         batch?.cancel()
         recognition?.cancel()
         operation = fr ? "Annulation…" : "Cancelling…"
+    }
+}
+
+/// Records the microphone chosen in the recorder straight to a WAV file.
+@MainActor
+private final class MicFile: NSObject, AVCaptureFileOutputRecordingDelegate {
+    let url: URL
+    private(set) var ended = false
+    private let session = AVCaptureSession()
+    private let output = AVCaptureAudioFileOutput()
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    init?(url: URL, limit: Double) {
+        self.url = url
+        super.init()
+        let chosen = WebcamCaptureManager.shared.selectedMicrophoneId.flatMap { AVCaptureDevice(uniqueID: $0) }
+        guard let mic = chosen ?? AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: mic),
+              session.canAddInput(input), session.canAddOutput(output) else { return nil }
+        session.addInput(input)
+        session.addOutput(output)
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000.0, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+        ]
+        output.maxRecordedDuration = CMTime(seconds: limit, preferredTimescale: 48000)
+        session.startRunning()
+        guard session.isRunning else { return nil }
+        output.startRecording(to: url, outputFileType: .wav, recordingDelegate: self)
+    }
+
+    var seconds: Double { max(0, output.recordedDuration.seconds) }
+    var level: Double {
+        let peak = output.connections.first?.audioChannels.map { Double($0.peakHoldLevel) }.max() ?? -160
+        return min(1, pow(10, peak / 40))
+    }
+
+    func stop() async {
+        if !ended {
+            output.stopRecording()
+            // A device that went away may never answer.
+            Task { try? await Task.sleep(nanoseconds: 2_000_000_000); finish() }
+            await withCheckedContinuation { waiting = $0 }
+        }
+        session.stopRunning()
+    }
+
+    func discard() async {
+        await stop()
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func finish() {
+        ended = true
+        waiting?.resume()
+        waiting = nil
+    }
+
+    nonisolated func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
+                                from connections: [AVCaptureConnection], error: Error?) {
+        Task { @MainActor in self.finish() }
     }
 }

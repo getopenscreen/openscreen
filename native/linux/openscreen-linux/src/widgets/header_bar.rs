@@ -1549,6 +1549,7 @@ pub fn present_update_check_dialog(
     catalog: &LocaleCatalog,
     install_channel: openscreen_app::updater::InstallChannel,
 ) {
+    let is_fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t_or("common.actions.checkForUpdates", "Check for Updates"));
     dialog.set_content_width(380);
@@ -1566,7 +1567,11 @@ pub fn present_update_check_dialog(
     title.set_halign(gtk4::Align::Start);
     card.append(&title);
 
-    let status_lbl = gtk4::Label::new(Some("Checking for updates..."));
+    let status_lbl = gtk4::Label::new(Some(if is_fr {
+        "Recherche de mises à jour…"
+    } else {
+        "Checking for updates…"
+    }));
     status_lbl.add_css_class("openscreen-muted");
     status_lbl.set_xalign(0.0);
     status_lbl.set_wrap(true);
@@ -1631,14 +1636,17 @@ pub fn present_update_check_dialog(
                                 && prepared.state
                                     == openscreen_app::updater::UpdateBadgeState::Ready
                                 && prepared.staged_path.is_some();
-                            lbl.set_text(&format!(
-                                "Update available: v{} (current v{})",
-                                prepared.version, prepared.current_version
-                            ));
-                            let btn_label = if is_ready {
-                                "Install & Restart"
+                            let (new, current) = (&prepared.version, &prepared.current_version);
+                            lbl.set_text(&if is_fr {
+                                format!("Mise à jour disponible : v{new} (version actuelle v{current})")
                             } else {
-                                "Open Release Page"
+                                format!("Update available: v{new} (current v{current})")
+                            });
+                            let btn_label = match (is_ready, is_fr) {
+                                (true, true) => "Installer et redémarrer",
+                                (true, false) => "Install & Restart",
+                                (false, true) => "Ouvrir la page de la version",
+                                (false, false) => "Open Release Page",
                             };
                             let action_btn = gtk4::Button::with_label(btn_label);
                             action_btn.add_css_class(if is_ready {
@@ -1670,13 +1678,19 @@ pub fn present_update_check_dialog(
                             lbox.set_visible(true);
                         }
                         Ok(None) => {
-                            lbl.set_text(&format!(
-                                "You are up to date (v{}).",
-                                env!("CARGO_PKG_VERSION")
-                            ));
+                            let current = env!("CARGO_PKG_VERSION");
+                            lbl.set_text(&if is_fr {
+                                format!("OpenScreen est à jour (v{current}).")
+                            } else {
+                                format!("You are up to date (v{current}).")
+                            });
                         }
                         Err(e) => {
-                            lbl.set_text(&format!("Could not check for updates: {e}"));
+                            lbl.set_text(&if is_fr {
+                                format!("Recherche de mises à jour impossible : {e}")
+                            } else {
+                                format!("Could not check for updates: {e}")
+                            });
                         }
                     }
                 }

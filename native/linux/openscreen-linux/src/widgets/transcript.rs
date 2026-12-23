@@ -112,6 +112,7 @@ struct Pane {
     empty_lbl: gtk4::Label,
     spinner: gtk4::Spinner,
     mic: gtk4::Button,
+    mic_icon: gtk4::Image,
     mic_label: gtk4::Label,
     generate: gtk4::Button,
     transcribe: gtk4::Button,
@@ -331,11 +332,14 @@ impl TranscriptPaneWidget {
         }
         let mic = button("");
         mic.set_widget_name("transcript-record");
+        mic.remove_css_class("flat");
+        mic.add_css_class("openscreen-seg-btn");
         mic.set_hexpand(true);
         let mic_label = gtk4::Label::new(None);
         let mic_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         mic_box.set_halign(gtk4::Align::Center);
-        mic_box.append(&gtk4::Image::from_icon_name("audio-input-microphone-symbolic"));
+        let mic_icon = gtk4::Image::from_icon_name("audio-input-microphone-symbolic");
+        mic_box.append(&mic_icon);
         mic_box.append(&mic_label);
         mic.set_child(Some(&mic_box));
         footer.append(&mic);
@@ -377,6 +381,7 @@ impl TranscriptPaneWidget {
             empty_lbl,
             spinner,
             mic,
+            mic_icon,
             mic_label,
             generate,
             transcribe,
@@ -415,8 +420,8 @@ impl TranscriptPaneWidget {
         let weak = Rc::downgrade(&pane);
         pane.generate.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
-                if p.cursor.borrow().taking() {
-                    recording::cancel(&p);
+                if p.take.borrow().is_some() {
+                    recording::toggle(&p);
                 } else {
                     review::open(&p)
                 }
@@ -445,7 +450,11 @@ impl TranscriptPaneWidget {
         let weak = Rc::downgrade(&pane);
         pane.mic.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
-                recording::toggle(&p)
+                if p.cursor.borrow().taking() {
+                    recording::cancel(&p);
+                } else {
+                    recording::toggle(&p);
+                }
             }
         });
         let weak = Rc::downgrade(&pane);
@@ -494,6 +503,20 @@ impl TranscriptPaneWidget {
             self.ui.cursor.borrow_mut().blur();
         }
         recording::toggle(&self.ui);
+    }
+
+    /// Every other key waits, so the take always fits the text it started in.
+    pub fn take_key(&self, key: gdk::Key, again: bool) -> bool {
+        use gdk::Key;
+        if !self.ui.cursor.borrow().taking() {
+            return false;
+        }
+        if key == Key::Escape {
+            recording::cancel(&self.ui);
+        } else if again || matches!(key, Key::Return | Key::KP_Enter | Key::space) {
+            recording::toggle(&self.ui);
+        }
+        true
     }
 
     pub fn floating_menu(&self) -> &gtk4::Box {
@@ -655,8 +678,11 @@ impl Pane {
     }
     fn generate_label(&self) -> String {
         let fr = self.fr();
-        if self.cursor.borrow().generating() || self.cursor.borrow().taking() {
+        if self.cursor.borrow().generating() {
             return if fr { "Annuler" } else { "Cancel" }.to_string();
+        }
+        if self.cursor.borrow().recording.is_some() {
+            return if fr { "Terminer" } else { "Done" }.to_string();
         }
         let text = if fr {
             "✧ Générer…"
@@ -666,9 +692,9 @@ impl Pane {
         text.into()
     }
     fn mic_text(&self) -> &'static str {
-        match (self.cursor.borrow().recording.is_some(), self.fr()) {
-            (true, true) => "Terminer",
-            (true, false) => "Done",
+        match (self.cursor.borrow().taking(), self.fr()) {
+            (true, true) => "Annuler",
+            (true, false) => "Cancel",
             (false, true) => "Enregistrer",
             (false, false) => "Record",
         }
@@ -745,12 +771,16 @@ impl Pane {
         let (busy, transcribing) = (self.locked(), self.transcribing());
         let generating = busy && !transcribing;
         let recording = self.cursor.borrow().recording.is_some();
+        let taking = self.cursor.borrow().taking();
         self.more.set_sensitive(!busy);
         self.progress_box.set_visible(busy);
         self.spinner.set_visible(busy && !recording);
         self.spinner.set_spinning(busy && !recording);
         self.progress_bar.set_visible(transcribing || recording);
-        self.mic.set_sensitive(!busy || recording);
+        self.mic.set_sensitive(!busy || taking);
+        self.mic_icon.set_visible(!taking);
+        self.mic.set_has_tooltip(!taking);
+        self.generate.set_visible(!taking || recording);
         self.mic_label.set_text(self.mic_text());
         if transcribing {
             self.progress_bar.set_text(Some(if self.fr() {

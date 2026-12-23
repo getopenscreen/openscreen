@@ -2310,7 +2310,7 @@ pub mod wasapi {
                 anyhow::bail!("No microphone audio received. Reconnect the microphone or select another input.");
             }
             let dur = pcm.len() as f64 / ch as f64 / sr as f64;
-            if !has_mic_signal(&pcm, sr, ch) {
+            if !openscreen_core::narration::recording::audible(&pcm, sr, ch) {
                 if fr {
                     anyhow::bail!("Micro muet ou trop faible. Activez-le, augmentez le volume ou changez de micro.");
                 }
@@ -2319,29 +2319,6 @@ pub mod wasapi {
             write_wav_pcm16(out_path, sr, ch, &pcm)?;
             Ok(dur)
         }
-    }
-
-    fn has_mic_signal(samples: &[f32], rate: u32, channels: u16) -> bool {
-        // Require 60 ms above -60 dBFS RMS. Ignore isolated clicks and DC offset
-        // without rejecting a quiet recording or a mic connected to just one channel.
-        let channels = channels as usize;
-        let window = (rate / 50) as usize * channels;
-        let mut active = 0;
-        for block in samples.chunks_exact(window) {
-            let audible = (0..channels).any(|ch| {
-                let values = block[ch..].iter().step_by(channels).copied();
-                let n = (window / channels) as f32;
-                let mean = values.clone().sum::<f32>() / n;
-                values.map(|v| (v - mean).powi(2)).sum::<f32>() > n * 1e-6
-            });
-            if audible {
-                active += 1;
-                if active >= 3 {
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     #[test]

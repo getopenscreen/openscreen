@@ -1,5 +1,6 @@
 //! Local recognition for the native app and headless transcript tools.
 use anyhow::{ensure, Context, Result};
+use openscreen_core::narration::recording::{self, Heard};
 use openscreen_core::stt::{SttPhraseSegment, SILERO_VAD_MODEL, WHISPER_MODEL};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -584,6 +585,34 @@ pub fn transcribe_clip(
     apply_recognition(doc, tr, Some(clip_id))?;
     let clip = &doc.timeline.clips[idx];
     Ok(json!({"clipId":clip_id,"assetId":clip.asset_id,"language":language,"wordCount":clip.word_refs.len()}))
+}
+
+/// The words of a take from the microphone, timed from its start. The language
+/// and the model come from the voice settings. Nothing comes back from a muted microphone.
+pub fn hear(config_dir: &Path, take: &Path, vocabulary: &str, stop: &AtomicBool) -> Result<Option<Vec<Heard>>> {
+    use crate::settings_store as cfg;
+    let mut command = std::process::Command::new(cfg::find_ffmpeg_binary().context("FFmpeg is missing")?);
+    cfg::configure_hidden_command(&mut command);
+    let sound = command
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(take)
+        .args(["-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
+        .output()?;
+    ensure!(sound.status.success(), "No usable audio in this recording");
+    let pcm: Vec<f32> = sound
+        .stdout
+        .chunks_exact(2)
+        .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.)
+        .collect();
+    if !recording::audible(&pcm, 16_000, 1) {
+        return Ok(None);
+    }
+    let voice = cfg::load_persisted_settings(config_dir).tts_audio_config;
+    let model = Some(voice.whisper_model.trim()).filter(|m| !m.is_empty());
+    let (model, _) = ensure_local_stt_models(config_dir, model, stop)?;
+    let server = crate::transcript_ops::spawn_managed_whisper_server(config_dir, model.to_str(), stop)?;
+    let transport = openscreen_core::stt::TcpWhisperTransport::new("127.0.0.1", server.port);
+    recording::recognize(&transport, &pcm, &voice.stt_language, vocabulary, stop).map(Some)
 }
 
 /// JSON response used by the macOS editor bridge.

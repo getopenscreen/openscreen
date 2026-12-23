@@ -130,7 +130,7 @@ pub(super) fn start(ctx: &mut EditorWindowCtx) {
         );
     }
     let Some(target) = target(&ctx.state.doc, &ctx.state.narration, ctx.state.timeline_sec) else {
-        return;
+        return say(ctx, "Ajoutez d’abord un clip.", "Add a clip first.");
     };
     if let Err(error) = preflight_recording_dir(&ctx.state.effective_recordings_dir()) {
         ctx.state.narration.notice = error;
@@ -249,7 +249,6 @@ fn finish(ctx: &mut EditorWindowCtx, result: Result<Vec<Heard>>) {
             &format!("The voice could not be placed ({e:#}). It is still in {path}"),
         );
     }
-    ctx.gpu.reset_compositor_session();
     ctx.last_user_inspector_scroll = None;
     narration_input::sync(ctx, true);
     if failed {
@@ -284,7 +283,7 @@ pub(super) fn tick(ctx: &mut EditorWindowCtx) {
         {
             return stop(ctx);
         }
-        let level = rec.level();
+        let level = rec.level().sqrt();
         ctx.state.timeline_sec = take.target.playhead(elapsed);
         ctx.state.narration.recording = Some(elapsed);
         ctx.state.rec_mic_level = level;

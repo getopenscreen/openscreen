@@ -15927,6 +15927,40 @@ pub fn is_chat_control_clipped(ctrl_id: &str, chat_messages_rect: RectF, px: f32
     is_scrolled_msg_btn && !chat_messages_rect.contains(px, py)
 }
 
+/// What the empty preview offers: its card, then record, import and open.
+pub(crate) fn empty_stage(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+) -> Option<(RectF, [UiAutomationNode; 3])> {
+    if state.mode != EditorWorkspaceMode::Edit || !state.doc.timeline.clips.is_empty() {
+        return None;
+    }
+    let vp = layout.viewport;
+    let (width, height) = ((vp.width - 32.0).clamp(240.0, 420.0), 146.0);
+    let card = RectF {
+        x: vp.x + (vp.width - width) * 0.5,
+        y: vp.y + (vp.height - height) * 0.5,
+        width,
+        height,
+    };
+    let half = (width - 40.0) * 0.5;
+    let button = |id: &str, key: &str, name: &str, x: f32, y: f32, width: f32| UiAutomationNode {
+        automation_id: id.into(),
+        role: UiaRole::Button,
+        name: state.tr(key, name).into(),
+        locale: state.locale.clone(),
+        rtl: layout.rtl,
+        bounds: RectF { x: card.x + x, y: card.y + y, width, height: if y < 100.0 { 32.0 } else { 26.0 } },
+        value: None,
+        children: Vec::new(),
+    };
+    Some((card, [
+        button("stage.record", "editor.emptyState.recordButton", "Record your screen", 16.0, 68.0, half),
+        button("stage.import", "editor.emptyState.importVideoButton", "Import video", 24.0 + half, 68.0, half),
+        button("stage.open", "editor.emptyState.loadProjectButton", "Open project", 16.0, 106.0, width - 32.0),
+    ]))
+}
+
 pub fn hit_test_editor_ui(
     state: &EditorPilotState,
     layout: &EditorLayout,
@@ -16288,6 +16322,17 @@ pub fn hit_test_editor_ui(
     }
 
     // 6. Media & Rec stage hits
+    if let Some((_, [record, import, open])) = empty_stage(state, layout) {
+        if record.bounds.contains(px, py) {
+            return Some(UiControlHit::SetMode(EditorWorkspaceMode::Rec));
+        }
+        if import.bounds.contains(px, py) {
+            return Some(UiControlHit::MediaImport);
+        }
+        if open.bounds.contains(px, py) {
+            return Some(UiControlHit::AppMenuItem(AppMenuAction::OpenProject));
+        }
+    }
     if state.mode == EditorWorkspaceMode::Media {
         if let Some(dp) = layout.media_detail_panel {
             if dp.contains(px, py) {
@@ -17335,6 +17380,8 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 children: Vec::new(),
             },
         ]);
+    } else if let Some((_, buttons)) = empty_stage(state, layout) {
+        stage_children.extend(buttons);
     } else if state.mode == EditorWorkspaceMode::Media {
         stage_children.push(UiAutomationNode {
             automation_id: "media.search".into(),
@@ -17727,7 +17774,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 ActiveDialog::Settings => state.tr("editor.providerSettings.title", "Settings").into(),
                 ActiveDialog::EditClip => state.tr("editor.editClipDialog.title", "Edit clip").into(),
                 ActiveDialog::ManageRecordings => state.tr("editor.recordingsDialog.title", "Manage recordings").into(),
-                ActiveDialog::Shortcuts => state.tr("common.actions.shortcuts", "Keyboard Shortcuts").into(),
+                ActiveDialog::Shortcuts => state.tr("shortcuts.title", "Keyboard Shortcuts").into(),
                 ActiveDialog::About => state.tr("common.actions.about", "About OpenScreen").into(),
                 ActiveDialog::RecordSourcePicker => {
                     state.tr("editor.rec.selectSource", "Choose what to record").into()

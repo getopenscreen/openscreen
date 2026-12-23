@@ -3649,65 +3649,44 @@ impl ZeroCopyGpuPipeline {
 
         // Clean empty Studio workspace when no recording/media is loaded (NEVER a fake demo window!).
         // Drawn over the live wallpaper backdrop so wallpaper/style-preset changes remain immediately visible.
-        if state.doc.timeline.clips.is_empty() {
-            let cw = (vp_r.width - 64.0).clamp(240.0, 420.0);
-            let ch = 132.0_f32.min((vp_r.height - 32.0).max(88.0));
-            let card_r = RectF {
-                x: vp_r.x + (vp_r.width - cw) * 0.5,
-                y: vp_r.y + (vp_r.height - ch) * 0.5,
-                width: cw,
-                height: ch,
-            };
-            let card_bg = self.make_brush(if tokens.mode == ThemeMode::Dark {
+        if let Some((card, buttons)) = crate::ui_model::empty_stage(state, layout) {
+            let dark = tokens.mode == ThemeMode::Dark;
+            let fill = self.make_brush(if dark {
                 RgbaColor::from_hex(0x0c1018, 0.78)
             } else {
                 tokens.surface_1.with_alpha(0.88)
             })?;
-            let card_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.14))?;
-            self.fill_round(card_r, 14.0, &card_bg);
-            self.stroke_round_crisp(card_r, 14.0, &card_brd);
-            let cx = card_r.x + card_r.width * 0.5;
-            let cy = card_r.y + card_r.height * 0.5;
-            self.draw_vec_icon(
-                VectorIcon::Film,
-                cx,
-                cy - 28.0,
-                28.0,
-                tokens.muted.with_alpha(0.82),
-            );
-            self.draw_text(
-                state.tr("editor.empty.title", "No recording loaded"),
-                RectF {
-                    x: card_r.x + 16.0,
-                    y: cy - 2.0,
-                    width: (card_r.width - 32.0).max(80.0),
-                    height: 22.0,
-                },
-                14.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                FontFamilyKind::Ui,
-                TextAlignKind::Center,
-                tokens.fg_emphasis,
-                &state.locale,
+            let border = self.make_brush(RgbaColor::from_hex(0xffffff, 0.14))?;
+            self.fill_round(card, 14.0, &fill);
+            self.stroke_round_crisp(card, 14.0, &border);
+            let line = |y: f32, height: f32| RectF {
+                x: card.x + 12.0,
+                y: card.y + y,
+                width: card.width - 24.0,
+                height,
+            };
+            let mut write = |text: &str, rect: RectF, size: f32, weight, color| {
+                self.draw_text(
+                    text, rect, size, weight, FontFamilyKind::Ui, TextAlignKind::Center, color, &state.locale,
+                )
+            };
+            write(
+                state.tr("editor.emptyState.title", "Start with a recording"),
+                line(12.0, 24.0), 14.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, tokens.fg_emphasis,
             )?;
-            self.draw_text(
-                state.tr(
-                    "editor.empty.subtitle",
-                    "Start a new recording or import media to begin editing.",
-                ),
-                RectF {
-                    x: card_r.x + 16.0,
-                    y: cy + 22.0,
-                    width: (card_r.width - 32.0).max(80.0),
-                    height: 22.0,
-                },
-                12.0,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                FontFamilyKind::Ui,
-                TextAlignKind::Center,
-                tokens.muted,
-                &state.locale,
+            write(
+                state.tr("editor.emptyState.description", "Record your screen or import a video to start editing."),
+                line(36.0, 22.0), 12.0, DWRITE_FONT_WEIGHT_NORMAL, tokens.muted,
             )?;
+            let brand = self.make_brush(tokens.brand)?;
+            let plain = self.make_brush(tokens.fg.with_alpha(0.10))?;
+            for (i, button) in buttons.iter().enumerate() {
+                if i < 2 {
+                    self.fill_round(button.bounds, 8.0, if i == 0 { &brand } else { &plain });
+                }
+                let color = [RgbaColor::from_hex(0x04130c, 1.0), tokens.fg_emphasis, tokens.fg_2][i];
+                write(&button.name, button.bounds, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, color)?;
+            }
             return Ok(());
         }
 

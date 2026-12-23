@@ -3,7 +3,7 @@
 use anyhow::{ensure, Context, Result};
 use openscreen_core::{
     ffi_abi::{OsDocument, OsOwnedStr, OsStatus, OsStatusCode},
-    narration::{self, Editor, Mode, Session, Sheet},
+    narration::{self, recording, Editor, Mode, Session, Sheet},
     narration_dsl::{NarrationEdit, NarrationMode},
 };
 use serde_json::{json, Value};
@@ -14,6 +14,14 @@ fn status(result: Result<()>) -> OsStatus {
         Ok(()) => OsStatus::ok(),
         Err(e) => OsStatus::err(OsStatusCode::ValidationError, format!("{e:#}")),
     }
+}
+
+/// The sheet, with the voices added in earlier versions that can be deleted.
+fn inspect(doc: &openscreen_core::document::AxcutDocument) -> Result<Value> {
+    let mut view = narration::inspect(doc)?;
+    let voices = |fr| recording::added_voices(doc, fr);
+    view["addedVoices"] = json!({"en":voices(false),"fr":voices(true)});
+    Ok(view)
 }
 
 /// Migrate the original version-2 recording envelope with the same converter
@@ -283,16 +291,46 @@ fn step(
             input["duration"].as_f64(),
         );
     }
+    if let Some(request) = input.get("takeTarget") {
+        cursor.blur();
+        if let Some((start, end)) = serde_json::from_value(request["selection"].clone())? {
+            cursor.place(&Sheet::new(doc), start, false);
+            cursor.caret = end;
+        }
+        let at = request["at"].as_f64().context("Missing position")?;
+        return Ok(serde_json::to_value(recording::target(doc, cursor, at))?);
+    }
+    if let Some(path) = input["hear"].as_str() {
+        let heard = openscreen_app::local_stt::hear(
+            &openscreen_app::settings_store::default_app_config_dir(),
+            std::path::Path::new(path),
+            doc.project.vocabulary.as_deref().unwrap_or_default(),
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
+        return Ok(serde_json::to_value(heard)?);
+    }
     let Some(command) = input.get("edit") else {
         cursor.blur();
-        return narration::inspect(doc);
+        return inspect(doc);
     };
     match command["op"].as_str() {
         Some("review") => return review(doc, command),
         Some("restoreOriginals") => narration::review::restore(doc)?,
+        Some("recordVoice") => {
+            let target = serde_json::from_value(command["target"].clone())?;
+            let heard: Vec<_> = serde_json::from_value(command["heard"].clone())?;
+            let seconds = command["seconds"].as_f64().context("Missing length")?;
+            let path = command["path"].as_str().context("Missing recording")?;
+            Session::new(doc, cursor, "en").record_voice(&target, seconds, &heard, path.as_ref())?;
+        }
+        Some("removeVoice") => {
+            let id = command["id"].as_str().context("Missing voice")?.to_owned();
+            let sheet = Sheet::new(doc);
+            Session::new(doc, cursor, "en").apply(&sheet, narration::Action::RemoveVoice(id))?;
+        }
         _ => return existing_narration_edit(doc, cursor, command, &input),
     }
-    narration::inspect(doc)
+    inspect(doc)
 }
 
 /// The review is stateless on this side: the shell keeps the choices and the
@@ -329,7 +367,7 @@ fn review(doc: &mut openscreen_core::document::AxcutDocument, command: &Value) -
     }
     if command["apply"] == true {
         *doc = plan.into_document();
-        return narration::inspect(doc);
+        return inspect(doc);
     }
     let selection = pick.map(|p| {
         let (voice, camera) = plan.chosen(p.start..p.end);
@@ -400,7 +438,7 @@ fn existing_narration_edit(doc: &mut openscreen_core::document::AxcutDocument, c
                     s.erase_script(back)?;
                 }
             }
-            let mut view = narration::inspect(s.doc)?;
+            let mut view = inspect(s.doc)?;
             view["caret"] = json!(s.narration.caret);
             view["positionSec"] = json!(s.timeline_sec);
             view["shortageSec"] = json!(s.narration_shortage());
@@ -414,7 +452,7 @@ fn existing_narration_edit(doc: &mut openscreen_core::document::AxcutDocument, c
         _ => {
             s.narration.blur();
             narration::edit(s.doc, command)?;
-            narration::inspect(s.doc)
+            inspect(s.doc)
         }
     }
 }
@@ -2015,6 +2053,25 @@ mod tests {
             1
         );
         assert!(doc.timeline.clips.last().unwrap().timeline_end_sec > 20.);
+    }
+
+    #[test]
+    fn mac_records_a_voice_where_the_text_says_and_deletes_an_old_one() {
+        let mut doc = fixture();
+        let mut cursor = Editor::default();
+        let target = step(&mut doc, &mut cursor, json!({"takeTarget":{"at":0.0,"selection":[0,0]}})).unwrap();
+        assert!(target["limit"].as_f64().unwrap() > 0.06, "{target}");
+        let edit = json!({"op":"recordVoice","target":target,"seconds":0.5,"path":"take.wav",
+            "heard":[{"text":"voice","start":0.1,"end":0.4}]});
+        let view = step(&mut doc, &mut cursor, json!({"edit":edit})).unwrap();
+        assert!(view["text"].as_str().unwrap().contains("voice"), "{view}");
+        assert_eq!(view["addedVoices"]["en"], json!([]));
+        doc.audio_tracks.push(serde_json::from_value(json!({"id":"old","assetId":doc.assets[0].id,
+            "kind":"voiceover","startMs":0.0,"endMs":500.0})).unwrap());
+        let view = step(&mut doc, &mut cursor, json!({})).unwrap();
+        assert_eq!(view["addedVoices"]["fr"][0][0], "old");
+        let view = step(&mut doc, &mut cursor, json!({"edit":{"op":"removeVoice","id":"old"}})).unwrap();
+        assert_eq!(view["addedVoices"]["fr"], json!([]));
     }
 
     #[test]

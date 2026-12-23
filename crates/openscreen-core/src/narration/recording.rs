@@ -44,8 +44,47 @@ impl Target {
     }
 }
 
+/// Keep the exact edit clock in the document. Round once before splitting time
+/// components so 59.96 seconds is displayed as 1:00.0, never 0:60.0.
+pub fn clock(t: f64, fr: bool) -> String {
+    let ticks = (t.max(0.) * 10.).round() as u64;
+    let (minutes, sec, tenths) = (ticks / 600, ticks / 10 % 60, ticks % 10);
+    let dot = if fr { ',' } else { '.' };
+    if minutes >= 60 {
+        format!("{}:{:02}:{sec:02}{dot}{tenths}", minutes / 60, minutes % 60)
+    } else if minutes > 0 {
+        format!("{minutes}:{sec:02}{dot}{tenths}")
+    } else {
+        format!("{sec}{dot}{tenths} s")
+    }
+}
+
+/// Whether a take holds a voice, and not a muted or broken microphone.
+pub fn audible(samples: &[f32], rate: u32, channels: u16) -> bool {
+    // Require 60 ms above -60 dBFS RMS. Ignore isolated clicks and DC offset
+    // without rejecting a quiet recording or a mic connected to just one channel.
+    let channels = channels as usize;
+    let window = (rate / 50) as usize * channels;
+    let mut active = 0;
+    for block in samples.chunks_exact(window) {
+        let audible = (0..channels).any(|ch| {
+            let values = block[ch..].iter().step_by(channels).copied();
+            let n = (window / channels) as f32;
+            let mean = values.clone().sum::<f32>() / n;
+            values.map(|v| (v - mean).powi(2)).sum::<f32>() > n * 1e-6
+        });
+        if audible {
+            active += 1;
+            if active >= 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// One recognized word, timed from the start of the take.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Heard {
     pub text: String,
     pub start: f64,

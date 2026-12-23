@@ -38,7 +38,7 @@ struct TranscriptWritingView: View {
             if let error = narration.notice {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(p.danger)
+                    .foregroundStyle(p.muted)
                     .lineLimit(3)
                     .help(osNative: error)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -56,6 +56,7 @@ struct TranscriptWritingView: View {
                 .padding(.horizontal, 12)
             }
             Divider()
+            if narration.recording { takeCard(p) } else {
             HStack(spacing: 8) {
                 Menu {
                     if let target = missingTranscript {
@@ -71,10 +72,20 @@ struct TranscriptWritingView: View {
                     Button(fr ? "Restaurer les originaux…" : "Restore originals…") {
                         confirmRestore = true
                     }.disabled(!narration.canRestore || narration.busy)
+                    ForEach(narration.addedVoices, id: \.id) { voice in
+                        Button(voice.title, role: .destructive) { narration.removeVoice(voice.id) }
+                            .disabled(narration.busy)
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel(fr ? "Options du transcript" : "Transcript options")
-                Spacer()
+                Button { narration.toggleTake() } label: {
+                    Label(fr ? "Enregistrer" : "Record", systemImage: "mic").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .osInteractiveCursor()
+                .help(osNative: fr ? "Enregistrer votre voix" : "Record your voice")
+                .disabled(narration.busy || narration.sheet == nil)
                 Button {
                     showGeneration = narration.openReview(store: services.secretStore)
                 } label: {
@@ -87,8 +98,10 @@ struct TranscriptWritingView: View {
             .controlSize(.regular)
             .padding(.horizontal, 11)
             .padding(.bottom, 10)
+            }
         }
         .onAppear { narration.reload(controller) }
+        .onDisappear { narration.finishTake() }
         .onChange(of: controller.document) { _ in narration.reload(controller) }
         .onReceive(controller.clockStore.$timelineSec) { position in
             narration.editor?.followPlayback(position)
@@ -107,5 +120,28 @@ struct TranscriptWritingView: View {
             NarrationPreparationView(model: narration, store: services.secretStore, fr: fr, palette: p,
                                      openSettings: openVoiceSettings ?? openSettings)
         }
+    }
+
+    private func takeCard(_ p: ResolvedThemePalette) -> some View {
+        let seconds = String(format: "%.1f s", narration.elapsed)
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("\(fr ? "Enregistrement" : "Recording") · \(fr ? seconds.replacingOccurrences(of: ".", with: ",") : seconds)",
+                  systemImage: "mic.fill")
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+            ProgressView(value: narration.level).tint(p.brand)
+                .accessibilityLabel(fr ? "Niveau du micro" : "Microphone level")
+            Text(narration.takeHint).font(.caption).foregroundStyle(p.muted)
+            HStack(spacing: 8) {
+                Button { narration.cancelTake() } label: {
+                    Text(fr ? "Annuler" : "Cancel").frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered)
+                Button { narration.finishTake() } label: {
+                    Text(fr ? "Terminer" : "Done").frame(maxWidth: .infinity)
+                }.buttonStyle(.osBorderedProminent).tint(p.brand)
+            }
+            .font(.system(size: 12, weight: .semibold))
+        }
+        .padding(.horizontal, 11)
+        .padding(.bottom, 10)
     }
 }

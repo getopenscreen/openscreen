@@ -8,8 +8,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -219,8 +221,31 @@ void mixAudioInPlace(
     const AudioInputFormat& format,
     double sourceGain = 1.0);
 
+// One capture source on its own, next to the take that mixes them all: only the
+// voice is transcribed, and the timeline draws the voice apart from the rest.
+// Mono PCM16 at about 16 kHz. A source that was off leaves an empty file, which
+// says so.
+class SourceWavWriter {
+public:
+    bool open(const std::wstring& path, const AudioInputFormat& format);
+    void write(const BYTE* data, DWORD byteCount, double gain);
+    void close();
+    ~SourceWavWriter() { close(); }
+
+private:
+    std::ofstream file_;
+    AudioInputFormat format_{};
+    UINT32 factor_ = 1;
+    UINT32 pendingFrames_ = 0;
+    double pending_ = 0.0;
+    uint32_t dataBytes_ = 0;
+    std::vector<int16_t> samples_;
+};
+
 class AudioMixer {
 public:
+    // Every chunk of one source, before the mix. Same clock and same pauses.
+    using SourceCallback = std::function<void(bool microphone, const BYTE* data, DWORD byteCount, double gain)>;
     using OutputCallback = std::function<bool(const BYTE* data, DWORD byteCount, int64_t timestampHns, int64_t durationHns)>;
 
     AudioMixer(
@@ -230,7 +255,8 @@ public:
         bool includeSystem,
         bool includeMicrophone,
         double microphoneGain,
-        OutputCallback output);
+        OutputCallback output,
+        SourceCallback source = nullptr);
     ~AudioMixer();
 
     AudioMixer(const AudioMixer&) = delete;
@@ -269,6 +295,7 @@ private:
     bool includeMicrophone_ = false;
     double microphoneGain_ = 1.0;
     OutputCallback output_;
+    SourceCallback source_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<BYTE> systemQueue_;

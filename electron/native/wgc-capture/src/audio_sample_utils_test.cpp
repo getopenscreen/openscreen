@@ -13,7 +13,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -3257,6 +3261,67 @@ int main(int argc, char** argv) {
             MFShutdown();
         }
     }
+
+#ifndef OS920_PRISTINE_REGRESSION
+    // The voice is kept apart from the system sound, on the clock of the mix.
+    {
+        const AudioInputFormat pcm = makeFormat(MFAudioFormat_PCM, 48000, 2, 16);
+        const std::filesystem::path path =
+            std::filesystem::temp_directory_path() /
+            ("openscreen-voice-" + std::to_string(GetCurrentProcessId()) + ".wav");
+        SourceWavWriter voice;
+        const bool opened = voice.open(path.wstring(), pcm);
+        size_t mixedBytes = 0;
+        AudioMixer mixer(
+            pcm, pcm, pcm, true, true, 2.0,
+            [&](const BYTE*, DWORD byteCount, int64_t, int64_t) {
+                mixedBytes += byteCount;
+                return true;
+            },
+            [&](bool microphone, const BYTE* data, DWORD byteCount, double gain) {
+                if (microphone) {
+                    voice.write(data, byteCount, gain);
+                }
+            });
+        const std::vector<int16_t> spoken(9600, 1000);
+        const std::vector<int16_t> played(9600, -7000);
+        mixer.start();
+        mixer.beginTimeline();
+        mixer.pushMicrophone(
+            reinterpret_cast<const BYTE*>(spoken.data()), static_cast<DWORD>(spoken.size() * 2));
+        mixer.pushSystem(
+            reinterpret_cast<const BYTE*>(played.data()), static_cast<DWORD>(played.size() * 2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        mixer.stop();
+        voice.close();
+        std::ifstream file(path, std::ios::binary);
+        const std::vector<char> wav((std::istreambuf_iterator<char>(file)), {});
+        file.close();
+        std::filesystem::remove(path);
+        uint32_t rate = 0;
+        uint32_t bytes = 0;
+        int16_t loudest = 0;
+        int16_t lowest = 0;
+        if (wav.size() > 44) {
+            std::memcpy(&rate, wav.data() + 24, 4);
+            std::memcpy(&bytes, wav.data() + 40, 4);
+            for (size_t at = 44; at + 2 <= wav.size(); at += 2) {
+                int16_t sample = 0;
+                std::memcpy(&sample, wav.data() + at, 2);
+                loudest = std::max(loudest, sample);
+                lowest = std::min(lowest, sample);
+            }
+        }
+        // Stereo 48 kHz to mono 16 kHz: six samples become one.
+        expect(
+            "voice-kept-apart",
+            opened && rate == 16000 && bytes + 44 == wav.size() && bytes * 6 == mixedBytes &&
+                loudest == 2000 && lowest == 0,
+            "rate=" + std::to_string(rate) + " bytes=" + std::to_string(bytes) + " mixed=" +
+                std::to_string(mixedBytes) + " range=" + std::to_string(lowest) + ".." +
+                std::to_string(loudest));
+    }
+#endif
 
     std::cout << "ran " << g_ran << " tests\n";
     if (g_failed != 0) {

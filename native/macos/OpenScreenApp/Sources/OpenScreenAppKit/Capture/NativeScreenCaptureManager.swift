@@ -546,6 +546,84 @@ public protocol CaptureMixedAudioSink: AnyObject {
 
 public typealias CaptureTimelineClock = @Sendable () -> CMTime
 
+/// One capture source on its own, next to the take that mixes them all: only the voice is
+/// transcribed, and the timeline draws the voice apart from the rest. Mono PCM16 at 16 kHz.
+/// A source that was off leaves an empty file, which says so.
+final class CaptureSourceWav {
+    private static let sampleRate = 16_000
+    private var file: FileHandle?
+    private var bytes: UInt32 = 0
+
+    private static func url(take: URL, source: String) -> URL {
+        let stem = take.deletingPathExtension().lastPathComponent
+        return take.deletingLastPathComponent().appendingPathComponent("\(stem)-\(source).wav")
+    }
+
+    /// Drops a take with the sounds kept next to it.
+    static func removeTake(at take: URL) {
+        for file in [take] + ["voice", "system"].map({ url(take: take, source: $0) }) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    init(take: URL, source: String) {
+        let alone = Self.url(take: take, source: source)
+        // Unknown length until `finish`: readers take a crashed take to its end.
+        guard FileManager.default.createFile(atPath: alone.path, contents: Self.header(.max)),
+              let file = try? FileHandle(forWritingTo: alone) else {
+            logCaptureWarning("Could not keep the \(source) sound apart.")
+            return
+        }
+        _ = try? file.seekToEnd()
+        self.file = file
+    }
+
+    /// `samples` holds a whole number of output samples, `group` input samples each.
+    func write(_ samples: [Float], group: Int) {
+        guard let file else { return }
+        var pcm = Data(capacity: samples.count / group * 2)
+        for start in stride(from: 0, to: samples.count - group + 1, by: group) {
+            let mean = samples[start..<(start + group)].reduce(0, +) / Float(group)
+            withUnsafeBytes(of: Int16(min(max(mean, -1), 1) * 32_767).littleEndian) { pcm.append(contentsOf: $0) }
+        }
+        do {
+            try file.write(contentsOf: pcm)
+            bytes += UInt32(pcm.count)
+        } catch {
+            logCaptureWarning("A sound is no longer kept apart: \(error.localizedDescription)")
+            finish()
+        }
+    }
+
+    func finish() {
+        guard let file else { return }
+        self.file = nil
+        try? file.seek(toOffset: 0)
+        try? file.write(contentsOf: Self.header(bytes))
+        try? file.close()
+    }
+
+    private static func header(_ bytes: UInt32) -> Data {
+        var data = Data()
+        func number<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: "RIFF".utf8)
+        number(bytes == .max ? bytes : bytes + 36)
+        data.append(contentsOf: "WAVEfmt ".utf8)
+        number(UInt32(16))
+        number(UInt16(1))
+        number(UInt16(1))
+        number(UInt32(sampleRate))
+        number(UInt32(sampleRate * 2))
+        number(UInt16(2))
+        number(UInt16(16))
+        data.append(contentsOf: "data".utf8)
+        number(bytes)
+        return data
+    }
+}
+
 /// Mixes ScreenCaptureKit `.audio` (system audio, typically 48 kHz non-interleaved stereo Float32)
 /// and `.microphone` (often mono 24-bit integer or Float32 at device sample rate, #709) onto a
 /// single strictly monotonic 48 kHz stereo Int16 PCM timeline feeding ONE AAC `AVAssetWriterInput`
@@ -587,6 +665,8 @@ public final class CaptureAudioTrackMixer {
     private let microphoneGain: Float
     private let outputFormatDescription: CMAudioFormatDescription?
 
+    /// Each source alone, in `Source` order.
+    private let alone: [CaptureSourceWav]
     private var sources = [SourceTimeline](repeating: SourceTimeline(), count: Source.allCases.count)
     private var anchor: CMTime?
     private var cursor: Int64 = 0
@@ -603,9 +683,11 @@ public final class CaptureAudioTrackMixer {
         includesSystemAudio: Bool,
         includesMicrophone: Bool,
         microphoneGain: Double = 1.4,
+        take: URL? = nil,
         clock: @escaping CaptureTimelineClock
     ) {
         self.input = input
+        self.alone = take.map { url in ["system", "voice"].map { CaptureSourceWav(take: url, source: $0) } } ?? []
         self.clock = clock
         self.includesSystemAudio = includesSystemAudio
         self.includesMicrophone = includesMicrophone
@@ -662,6 +744,7 @@ public final class CaptureAudioTrackMixer {
             drain(upTo: end, grace: 0)
             closeDeliveryHoles()
         }
+        alone.forEach { $0.finish() }
         flushPending(force: true)
     }
 
@@ -782,7 +865,16 @@ public final class CaptureAudioTrackMixer {
     private func emitChunk() {
         var mix = [Float](repeating: 0, count: MixFormat.chunkFrames * MixFormat.channelCount)
         for index in sources.indices {
-            sources[index].drain(into: &mix, from: cursor, frameCount: MixFormat.chunkFrames)
+            guard !alone.isEmpty else {
+                sources[index].drain(into: &mix, from: cursor, frameCount: MixFormat.chunkFrames)
+                continue
+            }
+            var own = [Float](repeating: 0, count: mix.count)
+            sources[index].drain(into: &own, from: cursor, frameCount: MixFormat.chunkFrames)
+            if includes(index == Source.system.rawValue ? .system : .microphone) {
+                alone[index].write(own, group: 3 * MixFormat.channelCount)
+            }
+            for sample in mix.indices { mix[sample] += own[sample] }
         }
 
         let presentationTime = CMTimeAdd(
@@ -1879,7 +1971,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 WebcamCaptureManager.shared.cancelRecordingWebcam()
             }
             if let startedOutputURL {
-                try? FileManager.default.removeItem(at: startedOutputURL)
+                CaptureSourceWav.removeTake(at: startedOutputURL)
             }
             self.stream = nil
             self.systemAudioStream = nil
@@ -1931,7 +2023,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         WebcamCaptureManager.shared.cancelRecordingWebcam()
 
         if let outURL = lastOutputURL {
-            try? FileManager.default.removeItem(at: outURL)
+            CaptureSourceWav.removeTake(at: outURL)
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".cursor.json"))
         }
         lastOutputURL = nil
@@ -1992,7 +2084,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 ?? "Screen recording failed to write video (status=\(finishResult.status.rawValue), frames=\(finishResult.writtenVideoFrames), bytes=\(finishResult.fileSizeBytes))."
             logCaptureError("Refusing broken recording '\(outURL.lastPathComponent)': \(msg)")
             lastError = msg
-            try? FileManager.default.removeItem(at: outURL)
+            CaptureSourceWav.removeTake(at: outURL)
             lastOutputURL = nil
             return nil
         }
@@ -2002,7 +2094,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             let msg = "Recorded file '\(outURL.lastPathComponent)' (\(finishResult.fileSizeBytes) bytes) contains no readable video track."
             logCaptureError(msg)
             lastError = msg
-            try? FileManager.default.removeItem(at: outURL)
+            CaptureSourceWav.removeTake(at: outURL)
             lastOutputURL = nil
             return nil
         }
@@ -2482,8 +2574,14 @@ public final class CaptureWriterSink: @unchecked Sendable {
                 includesSystemAudio: configuration.includesSystemAudio,
                 includesMicrophone: configuration.includesMicrophone,
                 microphoneGain: configuration.microphoneGain,
+                take: configuration.outputURL,
                 clock: { [weak self] in self?.timelineNow() ?? .invalid }
             )
+        }
+
+        if mixer == nil {
+            // Nothing to hear, so nothing to transcribe either.
+            for source in ["voice", "system"] { CaptureSourceWav(take: configuration.outputURL, source: source).finish() }
         }
 
         guard writer.startWriting() else {

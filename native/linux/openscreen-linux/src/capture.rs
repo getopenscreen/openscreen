@@ -951,6 +951,9 @@ impl PipeWireCaptureProcess {
             let _ = std::fs::remove_file(&self.output_path);
             let sidecar = cursor_sidecar_path_for(&self.output_path);
             let _ = std::fs::remove_file(sidecar);
+            for sound in openscreen_app::take_sounds::files(&self.output_path) {
+                let _ = std::fs::remove_file(sound);
+            }
         }
         if let Some(cam) = &self.webcam_path {
             let _ = std::fs::remove_file(cam);

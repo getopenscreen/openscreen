@@ -1551,6 +1551,22 @@ int wmain(int argc, wchar_t* argv[]) {
         }
     };
 
+    // Declared before the mixer: its thread writes to them until it is joined.
+    SourceWavWriter voiceWriter;
+    SourceWavWriter systemWriter;
+    {
+        const std::wstring screen = utf8ToWide(config.outputPath);
+        const std::wstring stem = screen.substr(0, screen.find_last_of(L'.'));
+        AudioInputFormat sourceFormat = encoderAudioFormat;
+        if (!audioFormat) {
+            sourceFormat = makeAacCompatibleAudioFormat(AudioInputFormat{});
+        }
+        if (!voiceWriter.open(stem + L"-voice.wav", sourceFormat) ||
+            !systemWriter.open(stem + L"-system.wav", sourceFormat)) {
+            std::cerr << "WARNING: Could not keep the voice apart from the system sound" << std::endl;
+        }
+    }
+
     std::unique_ptr<AudioMixer> audioMixer;
     auto startAudioCaptures = [&]() -> bool {
         if (!audioFormat) {
@@ -1571,6 +1587,9 @@ int wmain(int argc, wchar_t* argv[]) {
                     return false;
                 }
                 return true;
+            },
+            [&](bool microphone, const BYTE* data, DWORD byteCount, double gain) {
+                (microphone ? voiceWriter : systemWriter).write(data, byteCount, gain);
             });
 
         if (!audioMixer->start()) {
@@ -1911,6 +1930,8 @@ int wmain(int argc, wchar_t* argv[]) {
     if (audioMixer) {
         audioMixer->stop();
     }
+    voiceWriter.close();
+    systemWriter.close();
     logStopStep("audio-mixer");
     beginStopStep("video-writer-join", stepBudgetMs);
     if (wgcDrained) {

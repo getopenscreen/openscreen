@@ -873,6 +873,75 @@ constexpr uint32_t MixerCushionMs = 100;
 
 } // namespace
 
+namespace {
+
+void writeWavHeader(std::ofstream& file, uint32_t sampleRate, uint32_t dataBytes) {
+    const auto u32 = [&](uint32_t value) { file.write(reinterpret_cast<const char*>(&value), 4); };
+    const auto u16 = [&](uint16_t value) { file.write(reinterpret_cast<const char*>(&value), 2); };
+    file.write("RIFF", 4);
+    u32(dataBytes == UINT32_MAX ? UINT32_MAX : dataBytes + 36);
+    file.write("WAVEfmt ", 8);
+    u32(16);
+    u16(1);
+    u16(1);
+    u32(sampleRate);
+    u32(sampleRate * 2);
+    u16(2);
+    u16(16);
+    file.write("data", 4);
+    u32(dataBytes);
+}
+
+} // namespace
+
+bool SourceWavWriter::open(const std::wstring& path, const AudioInputFormat& format) {
+    if (format.sampleRate < 16000 || format.channels == 0 || format.bitsPerSample != 16) {
+        return false;
+    }
+    format_ = format;
+    factor_ = format.sampleRate / 16000;
+    file_.open(path.c_str(), std::ios::binary | std::ios::trunc);
+    if (!file_) {
+        return false;
+    }
+    // Unknown length until close(): readers take a crashed take to its end.
+    writeWavHeader(file_, format_.sampleRate / factor_, UINT32_MAX);
+    return true;
+}
+
+void SourceWavWriter::write(const BYTE* data, DWORD byteCount, double gain) {
+    if (!file_.is_open()) {
+        return;
+    }
+    const auto* input = reinterpret_cast<const int16_t*>(data);
+    const size_t frames = byteCount / format_.blockAlign;
+    samples_.clear();
+    for (size_t frame = 0; frame < frames; frame += 1) {
+        for (UINT32 channel = 0; channel < format_.channels; channel += 1) {
+            pending_ += input[frame * format_.channels + channel];
+        }
+        pendingFrames_ += 1;
+        if (pendingFrames_ == factor_) {
+            const double value = pending_ * gain / (static_cast<double>(factor_) * format_.channels);
+            samples_.push_back(static_cast<int16_t>(std::clamp(value, -32768.0, 32767.0)));
+            pending_ = 0.0;
+            pendingFrames_ = 0;
+        }
+    }
+    const auto bytes = static_cast<uint32_t>(samples_.size() * sizeof(int16_t));
+    file_.write(reinterpret_cast<const char*>(samples_.data()), bytes);
+    dataBytes_ += bytes;
+}
+
+void SourceWavWriter::close() {
+    if (!file_.is_open()) {
+        return;
+    }
+    file_.seekp(0);
+    writeWavHeader(file_, format_.sampleRate / factor_, dataBytes_);
+    file_.close();
+}
+
 AudioMixer::AudioMixer(
     const AudioInputFormat& format,
     const AudioInputFormat& systemFormat,
@@ -880,14 +949,16 @@ AudioMixer::AudioMixer(
     bool includeSystem,
     bool includeMicrophone,
     double microphoneGain,
-    OutputCallback output)
+    OutputCallback output,
+    SourceCallback source)
     : format_(format),
       systemFormat_(systemFormat),
       microphoneFormat_(microphoneFormat),
       includeSystem_(includeSystem),
       includeMicrophone_(includeMicrophone),
       microphoneGain_(microphoneGain),
-      output_(std::move(output)) {}
+      output_(std::move(output)),
+      source_(std::move(source)) {}
 
 AudioMixer::~AudioMixer() {
     stop();
@@ -1152,6 +1223,7 @@ void AudioMixer::mixLoop() {
     const uint64_t cushionFrames = static_cast<uint64_t>(format_.sampleRate) * MixerCushionMs / 1000;
     std::vector<BYTE> mixedChunk;
     std::vector<BYTE> sourceChunk;
+    std::vector<BYTE> systemChunk;
     // This loop's copy of `clockStart_`, taken under the lock at the top of each
     // pass: beginTimeline and a resume move it from other threads.
     std::chrono::steady_clock::time_point clockStart;
@@ -1175,8 +1247,8 @@ void AudioMixer::mixLoop() {
                 std::scoped_lock lock(mutex_);
                 mixedChunk.assign(chunkBytes, 0);
                 if (includeSystem_) {
-                    pop(systemQueue_, systemStarved_, sourceChunk, chunkBytes);
-                    mixAudioInPlace(mixedChunk, sourceChunk.data(), static_cast<DWORD>(sourceChunk.size()), format_);
+                    pop(systemQueue_, systemStarved_, systemChunk, chunkBytes);
+                    mixAudioInPlace(mixedChunk, systemChunk.data(), static_cast<DWORD>(systemChunk.size()), format_);
                 }
                 if (includeMicrophone_) {
                     pop(microphoneQueue_, microphoneStarved_, sourceChunk, chunkBytes);
@@ -1185,6 +1257,13 @@ void AudioMixer::mixLoop() {
                         microphoneGain_);
                 }
                 mixedFrames_ = emittedFrames_ + chunkFrames;
+            }
+
+            if (source_ && includeSystem_) {
+                source_(false, systemChunk.data(), static_cast<DWORD>(systemChunk.size()), 1.0);
+            }
+            if (source_ && includeMicrophone_) {
+                source_(true, sourceChunk.data(), static_cast<DWORD>(sourceChunk.size()), microphoneGain_);
             }
 
             const int64_t timestampHns =

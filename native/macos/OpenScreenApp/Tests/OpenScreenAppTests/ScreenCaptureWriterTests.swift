@@ -659,6 +659,41 @@ final class ScreenCaptureWriterTests: XCTestCase {
         }
     }
 
+    func testVoiceIsKeptApartFromSystemAudio() throws {
+        let take = makeTempMP4URL(prefix: "apart")
+        defer { CaptureSourceWav.removeTake(at: take) }
+        let start = CMTime(seconds: 20.0, preferredTimescale: 48_000)
+        let clock = TestClock(start)
+        let mixer = CaptureAudioTrackMixer(
+            input: RecordingAudioSink(),
+            includesSystemAudio: true,
+            includesMicrophone: true,
+            microphoneGain: 1.0,
+            take: take,
+            clock: { clock.now }
+        )
+        mixer.beginTimeline(at: start)
+        mixer.ingest(
+            try makeFloatAudioBuffer(seconds: 0.2, channels: 2, nonInterleaved: true, left: 0.4, right: 0.4, at: clock.now),
+            from: .system
+        )
+        mixer.ingest(try makeMono24BitPackedMicBuffer(seconds: 0.2, amplitude: 0.25, at: clock.now), from: .microphone)
+        clock.advance(seconds: 0.2)
+        mixer.finish(atSourceTime: clock.now)
+
+        for (source, level) in [("voice", 0.25), ("system", 0.4)] {
+            let stem = take.deletingPathExtension().lastPathComponent
+            let wav = try Data(contentsOf: take.deletingLastPathComponent().appendingPathComponent("\(stem)-\(source).wav"))
+            // 0.2 s of mono PCM16 at 16 kHz.
+            XCTAssertEqual(wav.count, 44 + 6_400, source)
+            let peak = wav.dropFirst(44).withUnsafeBytes { raw in
+                stride(from: 0, to: raw.count, by: 2).map { abs(Int(raw.loadUnaligned(fromByteOffset: $0, as: Int16.self))) }.max() ?? 0
+            }
+            // The fixtures flip sign on every sample: averaging three of them keeps a third.
+            XCTAssertEqual(Double(peak) / 32_767, level / 3, accuracy: 0.01, source)
+        }
+    }
+
     // MARK: - Sample Buffer Fixture Helpers
 
     private func makeTempMP4URL(prefix: String) -> URL {

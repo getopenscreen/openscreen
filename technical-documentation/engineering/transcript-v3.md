@@ -59,6 +59,8 @@ L’état en lecture décrit ce qui joue. L’état prévu décrit ce qui jouera
 
 ### Transcription dans les deux sens
 
+**Seule la voix de l’utilisateur alimente le transcript.** Elle vient du micro de la prise, puis des voix générées ou réenregistrées à partir d’elle. Le son système et les pistes audio importées, musique ou effets, n’y entrent jamais. Chaque enregistreur garde donc deux fichiers à côté de la prise, `-voice.wav` pour le micro et `-system.wav` pour le son système, vides quand la source était coupée. Sans micro, il n’y a rien à transcrire. Une ancienne prise et une vidéo importée n’ont que leur propre piste : c’est elle qui est transcrite, et le texte déjà présent dans un ancien projet reste tel quel.
+
 Une transcription décrit une prise identifiée. Générer une voix à partir d’un texte crée une nouvelle prise. La retranscrire est possible sans relancer la synthèse. Une transcription tardive d’une ancienne prise ne remplace ni la prise courante ni le texte édité. En cas de conflit, préserver la saisie et soumettre le remplacement ou le recalage à l’utilisateur. Un nouveau texte invalide les demandes devenues obsolètes sur la seule plage touchée. Ne jamais générer silencieusement une ancienne formulation.
 
 ## 4. Deux parcours exclusifs
@@ -160,6 +162,7 @@ Les interrupteurs et les trois boutons avancés appellent le même calcul. Le r�
 | T11 | Insérer « Salut », cliquer ailleurs, revenir à la fin, écrire « tout va bien » puis effacer un mot | Une insertion qui grandit et rétrécit, texte des voisins intact |
 | T12 | Ctrl+Retour arrière sur une parole, puis Ctrl+Suppr | Effacement de mots, aucune coupe ni suppression de prise |
 | T13 | Insérer du texte dans un silence puis annuler | Pointillés à la place de la courbe sur la seule plage du texte, puis retour de la courbe réelle |
+| T14 | Parler pendant qu’une vidéo joue sur l’ordinateur, puis importer une musique | Le transcript ne contient que les mots de l’utilisateur |
 
 Ces cas sont des critères de recette. Leur présence dans ce tableau ne constitue pas un résultat de test.
 

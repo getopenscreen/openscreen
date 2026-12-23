@@ -322,6 +322,7 @@ fn recognize_segments(
         std::path::Path::new(path).is_file(),
         "Recording unavailable"
     );
+    let speech = crate::take_sounds::speech_source(Path::new(path))?;
     let ffmpeg = cfg::find_ffmpeg_binary().context("FFmpeg unavailable")?;
     let cancel = AtomicBool::new(false);
     let settings = cfg::load_persisted_settings(config_dir);
@@ -355,7 +356,9 @@ fn recognize_segments(
                 "-ss",
                 &span.start_sec.to_string(),
                 "-i",
-                path,
+            ])
+            .arg(&speech)
+            .args([
                 "-t",
                 &dt.to_string(),
                 "-vn",

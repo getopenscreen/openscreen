@@ -31,6 +31,8 @@
 //! per frame, but pause/resume and the audio epoch all live on this process's
 //! monotonic clock, and quantising to 1/fps makes the difference immaterial.
 
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -54,6 +56,63 @@ pub struct AudioSource {
     pub bitrate: i64,
 }
 
+/// One capture source on its own, next to the take that mixes them all: only the
+/// voice is transcribed, and the timeline draws the voice apart from the rest.
+/// Mono PCM16 at 16 kHz. A source that was off leaves an empty file, which says so.
+struct SourceWav {
+    file: BufWriter<File>,
+    /// Sum and count of the samples waiting for a full output sample.
+    pending: (f32, usize),
+    bytes: u32,
+}
+
+impl SourceWav {
+    const RATE: usize = 16_000;
+
+    fn create(take: &Path, source: &str) -> std::io::Result<Self> {
+        let stem = take.file_stem().unwrap_or_default().to_string_lossy();
+        let file = File::create(take.with_file_name(format!("{stem}-{source}.wav")))?;
+        let mut wav = Self { file: BufWriter::new(file), pending: (0.0, 0), bytes: 0 };
+        // Unknown length until `finish`: readers take a crashed take to its end.
+        wav.header(u32::MAX)?;
+        Ok(wav)
+    }
+
+    fn header(&mut self, bytes: u32) -> std::io::Result<()> {
+        let rate = Self::RATE as u32;
+        self.file.write_all(b"RIFF")?;
+        self.file.write_all(&bytes.saturating_add(36).to_le_bytes())?;
+        self.file.write_all(b"WAVEfmt ")?;
+        self.file.write_all(&16u32.to_le_bytes())?;
+        self.file.write_all(&[1, 0, 1, 0])?;
+        self.file.write_all(&rate.to_le_bytes())?;
+        self.file.write_all(&(rate * 2).to_le_bytes())?;
+        self.file.write_all(&[2, 0, 16, 0])?;
+        self.file.write_all(b"data")?;
+        self.file.write_all(&bytes.to_le_bytes())
+    }
+
+    fn write(&mut self, samples: impl Iterator<Item = f32>) -> std::io::Result<()> {
+        const GROUP: usize = AUDIO_SAMPLE_RATE as usize / SourceWav::RATE * AUDIO_CHANNELS;
+        for sample in samples {
+            self.pending = (self.pending.0 + sample, self.pending.1 + 1);
+            if self.pending.1 == GROUP {
+                let value = (self.pending.0 / GROUP as f32).clamp(-1.0, 1.0) * 32_767.0;
+                self.file.write_all(&(value as i16).to_le_bytes())?;
+                self.bytes += 2;
+                self.pending = (0.0, 0);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<()> {
+        self.file.seek(SeekFrom::Start(0))?;
+        self.header(self.bytes)?;
+        self.file.flush()
+    }
+}
+
 /// One capture feeding the mix.
 struct AudioInput {
     label: &'static str,
@@ -61,6 +120,8 @@ struct AudioInput {
     gain: f32,
     /// Samples drained but not yet mixed, because the other inputs had fewer.
     pending: Vec<f32>,
+    /// This source alone. Losing it must never cost the recording itself.
+    alone: Option<SourceWav>,
 }
 
 /// The single AAC track, and everything mixed into it.
@@ -128,6 +189,14 @@ impl AudioMix {
         self.scratch.resize(take, 0.0);
         for input in &mut self.inputs {
             let n = input.pending.len().min(take);
+            if let Some(wav) = &mut input.alone {
+                let gain = input.gain;
+                let heard = input.pending[..n].iter().map(|sample| sample * gain);
+                if let Err(error) = wav.write(heard.chain(std::iter::repeat_n(0.0, take - n))) {
+                    eprintln!("[capture] {} is no longer kept apart: {error}", input.label);
+                    input.alone = None;
+                }
+            }
             for (out, sample) in self.scratch.iter_mut().zip(input.pending.drain(..n)) {
                 // Summed, then clamped ONCE at the end rather than per input:
                 // clamping each contribution would quietly attenuate the mix
@@ -340,6 +409,11 @@ impl Capture {
         // there, so an audio stream opened later could not be added at all.
         let mut muxer = Muxer::create(path)?;
         let video_track = muxer.add_stream(encoder.codec_context())?;
+        let mut alone = ["voice", "system"].map(|source| {
+            SourceWav::create(path, source)
+                .inspect_err(|error| eprintln!("[capture] cannot keep the {source} apart: {error}"))
+                .ok()
+        });
         // ONE encoder and ONE track for however many captures there are.
         let audio = if audio_sources.is_empty() {
             None
@@ -355,6 +429,7 @@ impl Capture {
                         ring: source.ring,
                         gain: source.gain,
                         pending: Vec::new(),
+                        alone: alone[usize::from(source.label != "microphone")].take(),
                     })
                     .collect(),
                 encoder,
@@ -362,6 +437,10 @@ impl Capture {
                 scratch: Vec::new(),
             })
         };
+        // What is left had no capture: an empty file, closed at once.
+        for wav in alone.into_iter().flatten() {
+            let _ = wav.finish();
+        }
         muxer.write_header()?;
 
         Ok((
@@ -684,6 +763,11 @@ impl Capture {
             mix.pump(&mut muxer, true)?;
             let id = mix.track;
             mix.encoder.finish(|packet| muxer.write(id, packet))?;
+            for wav in mix.inputs.iter_mut().filter_map(|input| input.alone.take()) {
+                if let Err(error) = wav.finish() {
+                    eprintln!("[capture] cannot close a source file: {error}");
+                }
+            }
         }
 
         let video_track = self.video_track;
@@ -899,6 +983,23 @@ fn pixel_format(spa_format: u32) -> Result<ff::AVPixelFormat, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_kept_apart_is_a_mono_16_khz_wav() {
+        let take = std::env::temp_dir().join(format!("openscreen-apart-{}.mp4", std::process::id()));
+        let alone = take.with_extension("").to_string_lossy().into_owned() + "-voice.wav";
+        let mut wav = SourceWav::create(&take, "voice").unwrap();
+        // Two drains that do not end on a full output sample.
+        wav.write(std::iter::repeat_n(0.5, 100)).unwrap();
+        wav.write(std::iter::repeat_n(0.5, 500)).unwrap();
+        wav.finish().unwrap();
+        let bytes = std::fs::read(&alone).unwrap();
+        std::fs::remove_file(&alone).unwrap();
+        assert_eq!(bytes.len(), 44 + 200);
+        assert_eq!(&bytes[24..28], &16_000u32.to_le_bytes());
+        assert_eq!(&bytes[40..44], &200u32.to_le_bytes());
+        assert!(bytes[44..].chunks(2).all(|s| i16::from_le_bytes([s[0], s[1]]) == 16_383));
+    }
 
     fn frame(width: i32, height: i32, format: u32) -> shim::Frame {
         let stride = width as usize * 4;

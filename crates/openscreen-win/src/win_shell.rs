@@ -12591,6 +12591,17 @@ fn spawn_stt_transcription(
             });
             return;
         }
+        let source_media = match openscreen_app::take_sounds::speech_source(&source_media) {
+            Ok(path) => path,
+            Err(_) => {
+                report_err(if french {
+                    "Le micro était coupé pendant cet enregistrement.".into()
+                } else {
+                    "The microphone was off during this recording.".into()
+                });
+                return;
+            }
+        };
         let asset_id = target_asset.id;
 
         // 1. Ensure Whisper + Silero VAD models exist (auto-download with live progress if missing).

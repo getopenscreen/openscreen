@@ -615,6 +615,9 @@ impl WgcCaptureProcess {
         let _ = std::fs::remove_file(cursor_sidecar);
         let session_sidecar = format!("{}.session.json", self.config.screen_path.display());
         let _ = std::fs::remove_file(session_sidecar);
+        for sound in openscreen_app::take_sounds::files(&self.config.screen_path) {
+            let _ = std::fs::remove_file(sound);
+        }
         if let Some(cam) = &self.config.webcam_path {
             let _ = std::fs::remove_file(cam);
         }

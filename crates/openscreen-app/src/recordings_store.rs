@@ -159,7 +159,7 @@ fn portable_file_name(path: &Path) -> Option<&str> {
     raw.rsplit(['/', '\\']).find(|seg| !seg.is_empty())
 }
 
-/// Discover sidecar files (`.cursor.json`, `.session.json`, `-webcam.*`) belonging to a media file (`F10-2`).
+/// Discover sidecar files (`.cursor.json`, `.session.json`, `-webcam.*`, `-voice.wav`, `-system.wav`) belonging to a media file (`F10-2`).
 pub fn collect_recording_sidecars(primary: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Some(parent) = primary.parent() else {
@@ -180,6 +180,7 @@ pub fn collect_recording_sidecars(primary: &Path) -> Vec<PathBuf> {
         for ext in ["mp4", "mkv", "webm", "mov"] {
             candidates.push(parent.join(format!("{stem}-webcam.{ext}")));
         }
+        candidates.extend(crate::take_sounds::files(primary));
     }
     let mut seen = HashSet::new();
     let primary_key = normalize_path_key(primary);

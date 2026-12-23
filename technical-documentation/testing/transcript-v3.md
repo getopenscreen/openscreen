@@ -173,6 +173,14 @@ Everything in this section is free until the green button of the summary is pres
   image from the other clip or the first frame of the camera is a failure.
   Play to the end of the last clip, seek to the beginning and compare the picture
   with the expected source. Repeat with a typed insertion at the end.
+- [ ] **TS-27 Only your voice.** Record with the microphone and the system sound on while a
+  video speaks on the computer. The transcript holds your words and none of the video's. Repeat
+  with the microphone off: no transcript, and the panel says so. Import a spoken audio file on
+  the timeline: it adds no text. Delete the take from the recordings: its `-voice.wav` and
+  `-system.wav` go with it.
+- [ ] **TS-28 Two curves.** On that take the voice stands up and the other sounds hang below it,
+  lighter. Import music: it joins the lower curve where it plays. Generate a voice on an
+  inserted clip: its curve is clearly visible. An older take keeps a single curve.
 
 **Mac editor windows.** Keep a saved project open. Use the close icon and
 Cancel in Export before rendering and after a completed export. Open and

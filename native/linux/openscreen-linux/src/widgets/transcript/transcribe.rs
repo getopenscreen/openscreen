@@ -85,9 +85,10 @@ fn infer(src: &Source, config: &Path, lang: &str, stop: &AtomicBool) -> Result<A
             .join(next_unique_id("transcribe"))
             .with_extension("wav"),
     );
+    let speech = openscreen_app::take_sounds::speech_source(path)?;
     let ok = Command::new(find_ffmpeg_binary().context("FFmpeg is missing")?)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(path)
+        .arg(speech)
         .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
         .arg(&temp.0)
         .status()?;

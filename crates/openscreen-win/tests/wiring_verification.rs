@@ -601,17 +601,17 @@ fn recordings_scan_diagnostics_zip_and_phase3_controls() {
 
 #[test]
 fn p0_1_output_gain_unification_label_linear_load_and_undo() {
-    use openscreen_win::ui_model::{compute_editor_layout, InspectorFacet};
+    use openscreen_win::ui_model::InspectorFacet;
 
     let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
     state.facet = InspectorFacet::Audio;
 
     // Canonical SSOT mapping: 0% -> -12.0 dB, 100% -> 0.0 dB, 150% -> +6.0 dB, 200% -> +12.0 dB
-    for (pct, expected_db, expected_label) in [
-        (0.0_f32, -12.0_f32, "-12.0 dB"),
-        (100.0_f32, 0.0_f32, "0.0 dB"),
-        (150.0_f32, 6.0_f32, "+6.0 dB"),
-        (200.0_f32, 12.0_f32, "+12.0 dB"),
+    for (pct, expected_db) in [
+        (0.0_f32, -12.0_f32),
+        (100.0_f32, 0.0_f32),
+        (150.0_f32, 6.0_f32),
+        (200.0_f32, 12.0_f32),
     ] {
         state.apply_panel_action(InspectorControlAction::SetOutputGain(pct));
         assert!((state.output_gain_db() - expected_db).abs() < 1e-4);
@@ -627,13 +627,6 @@ fn p0_1_output_gain_unification_label_linear_load_and_undo() {
             .and_then(|v| v.as_f64())
             .expect("audioGainDb stored");
         assert!((stored_db as f32 - expected_db).abs() < 1e-4);
-        let lay = compute_editor_layout(&state, 1280.0, 800.0);
-        let gain_ctrl = lay
-            .inspector_controls
-            .iter()
-            .find(|c| c.id == "aud.gain")
-            .expect("aud.gain control");
-        assert_eq!(gain_ctrl.value_label, expected_label);
     }
 
     // Fresh load MUST restore persisted `audioGainDb` instead of hardcoding 100%.

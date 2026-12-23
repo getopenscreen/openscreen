@@ -37,7 +37,7 @@ fn peak(file: &Option<Arc<[f32]>>, from_sec: f64, to_sec: f64) -> f32 {
 fn level(waves: &mut [ClipWave], of: fn(&mut ClipWave) -> &mut Vec<f32>) -> bool {
     let crest = waves.iter_mut().flat_map(|w| of(w).iter()).fold(0_f32, |a, b| a.max(*b));
     if crest > 1e-4 {
-        waves.iter_mut().flat_map(|w| of(w)).for_each(|v| *v = (*v / crest).min(1.));
+        waves.iter_mut().flat_map(of).for_each(|v| *v = (*v / crest).min(1.));
     }
     crest > 1e-4
 }

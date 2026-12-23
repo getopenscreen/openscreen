@@ -17489,7 +17489,10 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             TimelineToolKind::AddAnnotation => ("addAnnotation", "Add annotation"),
             TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
             TimelineToolKind::AddAudio => ("addAudio", "Import audio file"),
-            TimelineToolKind::VolumeMode => ("volumeMode", "Adjust volume"),
+            TimelineToolKind::VolumeMode => (
+                "volumeMode",
+                state.tr("timeline.buttons.volumeMode", "Adjust volume on the timeline"),
+            ),
             TimelineToolKind::AutoFocusAll => ("autoFocusAll", "Auto-focus zooms"),
             TimelineToolKind::ChangeLayout => ("changeLayout", "Change layout here"),
             TimelineToolKind::ClearTimeline => ("clearTimeline", "Clear timeline"),
@@ -18741,7 +18744,7 @@ pub fn resolve_editor_tooltip(
                         state
                             .tr(
                                 "timeline.buttons.volumeMode",
-                                "Adjust volume on the timeline: click a curve to set its level, drag to add a keyframe",
+                                "Adjust volume on the timeline: drag the line to change the level, click beside it to add a point",
                             )
                             .to_string(),
                         kbd(crate::shortcuts_store::ShortcutActionId::VolumeMode),

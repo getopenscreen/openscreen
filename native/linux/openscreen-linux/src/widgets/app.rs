@@ -1779,18 +1779,17 @@ impl OpenScreenAppWindow {
                 on_add_trim: Rc::clone(&do_add_trim),
                 on_add_zoom: Rc::clone(&do_add_zoom),
                 on_add_annotation: Rc::clone(&do_add_annotation),
+                on_open_audio: {
+                    let inspector = Rc::clone(&inspector_slot);
+                    Rc::new(move || {
+                        if let Some(inspector) = inspector.borrow().as_ref() {
+                            inspector.open_facet(InspectorFacet::Audio);
+                        }
+                    })
+                },
             },
         ));
         *timeline_slot.borrow_mut() = Some(Rc::clone(&timeline));
-        // Volume mode comes with the tab that shows the volumes of the selected clip.
-        {
-            let inspector = Rc::clone(&inspector_slot);
-            timeline.volume_btn.connect_toggled(move |button| {
-                if let Some(inspector) = inspector.borrow().as_ref().filter(|_| button.is_active()) {
-                    inspector.open_facet(InspectorFacet::Audio);
-                }
-            });
-        }
 
         let chat = Rc::new(ChatStripPanelWidget::new(
             Rc::clone(&doc),
@@ -2373,8 +2372,8 @@ impl OpenScreenAppWindow {
             let zoom_cb = Rc::clone(&do_add_zoom);
             let trim_cb = Rc::clone(&do_add_trim);
             let ann_cb = Rc::clone(&do_add_annotation);
-            let volume_btn = timeline.volume_btn.clone();
             let level_drag = Rc::clone(&timeline.level_drag);
+            let level_stretch = Rc::clone(&timeline.level_stretch);
             let timeline_area = timeline.drawing_area.clone();
             let sec_ref = Rc::clone(&timeline_sec);
             let sc_ref = Rc::clone(&shortcuts);
@@ -2408,9 +2407,13 @@ impl OpenScreenAppWindow {
                     }
                     return gtk4::glib::Propagation::Stop;
                 }
-                if keyval == gdk::Key::Escape && level_drag.take().is_some() {
-                    timeline_area.queue_draw();
-                    return gtk4::glib::Propagation::Stop;
+                if keyval == gdk::Key::Escape {
+                    let cleared_drag = level_drag.take().is_some();
+                    let cleared_stretch = level_stretch.take().is_some();
+                    if cleared_drag || cleared_stretch {
+                        timeline_area.queue_draw();
+                        return gtk4::glib::Propagation::Stop;
+                    }
                 }
                 if let Some(kc) = gdk_key_to_keycode(keyval) {
                     if let Some(action) = sc_ref
@@ -2426,9 +2429,6 @@ impl OpenScreenAppWindow {
                             ShortcutActionId::ChangeLayout => on_tool(Tool::Layout, t),
                             ShortcutActionId::AddTrim => trim_cb(t),
                             ShortcutActionId::AddAnnotation => ann_cb(t),
-                            ShortcutActionId::VolumeMode => {
-                                volume_btn.set_active(!volume_btn.is_active());
-                            }
                             ShortcutActionId::Copy => {
                                 let copied = insp_ref.selection().and_then(|sel| {
                                     region_clipboard::copy(&doc_ref.borrow(), &sel.region_id())

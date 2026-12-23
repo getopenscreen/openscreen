@@ -214,7 +214,6 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.timeline.clear_timeline_btn;
     let _ = &win.timeline.timeline_scroll;
     let _ = &win.timeline.navigator_area;
-    let _ = &win.timeline.volume_btn;
     let _ = &win.timeline.zoom_out_btn;
     let _ = &win.timeline.zoom_scale;
     let _ = &win.timeline.zoom_in_btn;
@@ -228,7 +227,6 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "tl.add_trim",
         "tl.add_annotation",
         "tl.import_audio",
-        "tl.volume_mode",
         "tl.add_speed",
         "tl.add_zoom",
         "tl.auto_focus_all",

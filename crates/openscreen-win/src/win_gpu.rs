@@ -3482,6 +3482,34 @@ impl ZeroCopyGpuPipeline {
             if row.y + row.height < body_top || row.y > body_bot {
                 continue;
             }
+            if opt.action == crate::ui_model::DropdownOptionAction::Title {
+                self.draw_text(
+                    &opt.label,
+                    RectF {
+                        x: row.x + 10.0,
+                        y: row.y,
+                        width: (row.width - 20.0).max(24.0),
+                        height: (row.height - 2.0).max(16.0),
+                    },
+                    11.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.muted,
+                    &state.locale,
+                )?;
+                let div_b = self.make_brush(tokens.border)?;
+                self.d2d_context.FillRectangle(
+                    &d2d_rect(RectF {
+                        x: panel.x + 8.0,
+                        y: row.y + row.height - 1.0,
+                        width: (panel.width - 16.0).max(4.0),
+                        height: 1.0,
+                    }),
+                    &div_b,
+                );
+                continue;
+            }
             let is_hot = hover_idx == Some(idx);
             if is_hot {
                 self.fill_round(row, r_ctrl, if opt.danger { &danger_hov_b } else { &hov_b });

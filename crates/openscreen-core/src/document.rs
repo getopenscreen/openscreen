@@ -2083,6 +2083,64 @@ pub fn migrate_raw_document_to_current(raw: Value) -> Value {
     upgrade_v8_to_v9(v8)
 }
 
+/// Fold legacy project-wide `audioGainDb` / `outputGainDb` (from before per-clip level
+/// lines replaced the global Output level slider) into clip level lines and independent
+/// music track gains, then strip the legacy keys so the gain is visible, editable, and
+/// never applied twice.
+fn fold_legacy_audio_gain(doc: &mut AxcutDocument) {
+    let raw_db = {
+        let Some(obj) = doc.legacy_editor.as_mut().and_then(Value::as_object_mut) else {
+            return;
+        };
+        let audio = obj.remove("audioGainDb").and_then(|v| v.as_f64());
+        let output = obj.remove("outputGainDb").and_then(|v| v.as_f64());
+        audio.or(output)
+    };
+    let Some(raw_db) = raw_db.filter(|v| v.is_finite()) else {
+        return;
+    };
+    let db = raw_db.clamp(-12.0, 12.0);
+    if db.abs() < 1e-6 {
+        return;
+    }
+    let factor = 10_f64.powf(db / 40.0);
+    let shift_line = |line: &mut crate::clip_sound::LevelLine| {
+        line.level = (line.level * factor).clamp(0.0, 1.0);
+        for key in &mut line.keys {
+            key.level = (key.level * factor).clamp(0.0, 1.0);
+        }
+    };
+    let has_clips = !doc.timeline.clips.is_empty();
+    for clip in &mut doc.timeline.clips {
+        let take_apart = doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .and_then(|a| crate::take_sounds::apart(a.effective_audio_source_path().as_ref()));
+        let has_system = matches!(take_apart, Some([_, Some(_)]))
+            || clip
+                .sound
+                .as_ref()
+                .is_some_and(|s| s.apart || !s.others.is_neutral());
+        let mut sound = clip.sound.clone().unwrap_or_default();
+        shift_line(&mut sound.voice);
+        if has_system {
+            shift_line(&mut sound.others);
+            if take_apart.is_some() {
+                sound.apart = true;
+            }
+        }
+        clip.sound = sound.stored();
+    }
+    for track in &mut doc.audio_tracks {
+        // Voiceover tracks already follow the clips' voice curve when clips exist;
+        // shifting them as well would double-apply the legacy gain.
+        if track.kind == AudioTrackKind::Music || !has_clips {
+            track.gain_db = (track.gain_db + db).clamp(-60.0, 12.0);
+        }
+    }
+}
+
 /// Parse an `.openscreen` document file at any supported `schemaVersion` (`v3..v9`),
 /// upgrading forward to v9 and validating all invariants.
 pub fn parse_document_file(raw_json: &str) -> Result<AxcutDocument> {
@@ -2091,8 +2149,9 @@ pub fn parse_document_file(raw_json: &str) -> Result<AxcutDocument> {
         bail!("input JSON is not an AxcutDocument (missing schemaVersion or timeline)");
     }
     let upgraded = migrate_raw_document_to_current(raw);
-    let doc: AxcutDocument =
+    let mut doc: AxcutDocument =
         serde_json::from_value(upgraded).context("migrated document failed v9 deserialization")?;
+    fold_legacy_audio_gain(&mut doc);
     validate_document(&doc)?;
     Ok(doc)
 }
@@ -2268,8 +2327,108 @@ pub fn migrate_v2_project_to_axcut_document(
     });
 
     let upgraded = migrate_raw_document_to_current(draft);
-    let doc: AxcutDocument = serde_json::from_value(upgraded)
+    let mut doc: AxcutDocument = serde_json::from_value(upgraded)
         .context("migrated v2 project failed v9 deserialization")?;
+    fold_legacy_audio_gain(&mut doc);
     validate_document(&doc)?;
     Ok(doc)
+}
+
+#[cfg(test)]
+mod legacy_audio_gain_tests {
+    use super::*;
+
+    #[test]
+    fn parse_folds_legacy_audio_gain_into_clip_and_music_levels_idempotently() {
+        let raw = serde_json::json!({
+            "schemaVersion": 9,
+            "project": {
+                "id": "proj_gain",
+                "title": "Legacy Gain",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z"
+            },
+            "assets": [
+                { "id": "v1", "kind": "video", "label": "clip.mp4", "originalPath": "clip.mp4", "durationSec": 10.0 },
+                { "id": "m1", "kind": "audio", "label": "bg.mp3", "originalPath": "bg.mp3", "durationSec": 10.0 },
+                { "id": "vo1", "kind": "audio", "label": "vo.wav", "originalPath": "vo.wav", "durationSec": 10.0 }
+            ],
+            "timeline": {
+                "clips": [{
+                    "id": "c1",
+                    "assetId": "v1",
+                    "sourceStartSec": 0.0,
+                    "sourceEndSec": 10.0,
+                    "timelineStartSec": 0.0,
+                    "timelineEndSec": 10.0,
+                    "origin": "user"
+                }]
+            },
+            "audioTracks": [
+                { "id": "t_music", "assetId": "m1", "kind": "music", "startMs": 0.0, "endMs": 8000.0, "gainDb": -3.0 },
+                { "id": "t_vo", "assetId": "vo1", "kind": "voiceover", "startMs": 0.0, "endMs": 8000.0, "gainDb": 0.0 }
+            ],
+            "legacyEditor": {
+                "audioGainDb": -6.0,
+                "aspectRatio": "16:9"
+            }
+        });
+
+        let doc = parse_document_file(&raw.to_string()).expect("parse with audioGainDb");
+        let legacy = doc.legacy_editor.as_ref().unwrap().as_object().unwrap();
+        assert!(legacy.get("audioGainDb").is_none());
+        assert!(legacy.get("outputGainDb").is_none());
+        assert_eq!(legacy.get("aspectRatio"), Some(&serde_json::json!("16:9")));
+
+        // Single-track clip gets -6 dB on voice, keeps others neutral (no spurious System sound).
+        let sound = doc.timeline.clips[0].sound.as_ref().expect("clip sound migrated");
+        let voice_db = crate::clip_sound::decibels(sound.voice.level).unwrap();
+        assert!((voice_db + 6.0).abs() < 0.02, "voice_db={voice_db}");
+        assert!(sound.others.is_neutral());
+        let vols = crate::level_lane::clip_volumes(&doc, "c1");
+        assert_eq!(vols.len(), 1);
+        assert!((vols[0].gain_db + 6.0).abs() < 0.02);
+
+        // Music track shifts by -6 dB (-3 -> -9 dB); voiceover stays 0 dB because it follows voice curve.
+        let music = doc.audio_tracks.iter().find(|t| t.id == "t_music").unwrap();
+        let vo = doc.audio_tracks.iter().find(|t| t.id == "t_vo").unwrap();
+        assert!((music.gain_db + 9.0).abs() < 1e-6);
+        assert!(vo.gain_db.abs() < 1e-6);
+
+        // Live mix matches -6 dB on primary recording, -6 dB on voiceover, -9 dB on music.
+        let mix = crate::audio_live::resolve_audio_mix(&doc, 2.0, false);
+        let expected_neg6 = 10_f32.powf(-6.0 / 20.0);
+        assert!((mix.primary_gain - expected_neg6).abs() < 1e-3, "primary={}", mix.primary_gain);
+
+        // Saving and reloading is idempotent.
+        let reloaded = parse_document_file(&serde_json::to_string(&doc).unwrap()).unwrap();
+        assert_eq!(reloaded.timeline.clips[0].sound, doc.timeline.clips[0].sound);
+        assert_eq!(reloaded.audio_tracks[0].gain_db, doc.audio_tracks[0].gain_db);
+    }
+
+    #[test]
+    fn parse_drops_zero_legacy_gain_without_creating_clip_sound() {
+        let raw = serde_json::json!({
+            "schemaVersion": 9,
+            "project": {
+                "id": "proj_zero",
+                "title": "Zero Gain",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z"
+            },
+            "assets": [{ "id": "v1", "kind": "video", "label": "clip.mp4", "originalPath": "clip.mp4", "durationSec": 5.0 }],
+            "timeline": {
+                "clips": [{
+                    "id": "c1", "assetId": "v1", "sourceStartSec": 0.0, "sourceEndSec": 5.0,
+                    "timelineStartSec": 0.0, "timelineEndSec": 5.0, "origin": "user"
+                }]
+            },
+            "legacyEditor": { "audioGainDb": 0.0, "outputGainDb": 0.0 }
+        });
+        let doc = parse_document_file(&raw.to_string()).unwrap();
+        assert!(doc.timeline.clips[0].sound.is_none());
+        let legacy = doc.legacy_editor.as_ref().unwrap().as_object().unwrap();
+        assert!(legacy.get("audioGainDb").is_none());
+        assert!(legacy.get("outputGainDb").is_none());
+    }
 }

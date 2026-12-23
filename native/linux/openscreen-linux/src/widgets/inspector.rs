@@ -64,7 +64,7 @@ use crate::icons::{cursor_sprite_image, lucide_image, zoom_camera_preset_widget}
 use crate::secrets_linux::LinuxSecretServiceStore;
 use crate::theme::{apply_interactive_cursors, build_help_popover_button, mark_custom_cursor};
 use crate::ui_state::{
-    display_crop, extract_transcript_words, is_recording_muted, remove_legacy_editor_field,
+    display_crop, extract_transcript_words, remove_legacy_editor_field,
     set_clip_crop_region, set_legacy_editor_field, InspectorFacet, TimelineSelection, FULL_FRAME,
 };
 use crate::video_player::DecodedFrame;
@@ -455,8 +455,6 @@ struct LayoutControls {
 struct AudioControls {
     /// The volumes of the selected clip, empty without one.
     clip_box: gtk4::Box,
-    gain_scale: gtk4::Scale,
-    mute_sw: gtk4::Switch,
     voice_enhance_sw: gtk4::Switch,
 }
 
@@ -611,11 +609,11 @@ impl FloatingInspectorWidget {
         stack.add_named(&layout_scroll, Some(InspectorFacet::Layout.id()));
 
         // Facet 3: Audio
+        let _ = &on_toggle_mute;
         let (audio_page, audio_controls) = build_audio_page(
             &catalog_snap,
             &locale_reg,
             session.clone(),
-            Rc::clone(&on_toggle_mute),
             Rc::clone(&on_voice_enhance),
         );
         stack.add_named(&wrap_scroll(&audio_page), Some(InspectorFacet::Audio.id()));
@@ -1593,32 +1591,11 @@ impl FloatingInspectorWidget {
     }
 
     fn sync_audio_controls(&self, doc: &AxcutDocument) {
-        let muted = is_recording_muted(doc);
-        if self.audio_controls.mute_sw.is_active() != muted {
-            self.audio_controls.mute_sw.set_active(muted);
-        }
-        if self.audio_controls.mute_sw.state() != muted {
-            self.audio_controls.mute_sw.set_state(muted);
-        }
         let voice_enhance = doc_voice_enhance_enabled(doc);
         if self.audio_controls.voice_enhance_sw.is_active() != voice_enhance {
             self.audio_controls
                 .voice_enhance_sw
                 .set_active(voice_enhance);
-        }
-        let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
-        let db = le
-            .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                le.and_then(|m| m.get("audioOutputLevel"))
-                    .and_then(|v| v.as_f64())
-                    .map(|lvl| (lvl - 100.0) / 4.0)
-            })
-            .unwrap_or(0.0)
-            .clamp(-12.0, 12.0);
-        if (self.audio_controls.gain_scale.value() - db).abs() > 0.25 {
-            self.audio_controls.gain_scale.set_value(db);
         }
     }
 
@@ -3270,7 +3247,7 @@ impl FloatingInspectorWidget {
         for volume in volumes {
             let curve = volume.curve;
             let name = match (curve, volume.apart) {
-                (Curve::Others, _) => cat.t_or("settings.audio.otherSounds", "Other sounds"),
+                (Curve::Others, _) => cat.t_or("settings.audio.systemSound", "System sound"),
                 (Curve::Voice, true) => cat.t_or("settings.audio.voice", "Voice"),
                 (Curve::Voice, false) => cat.t_or("settings.audio.clipSound", "Clip sound"),
             };
@@ -7405,12 +7382,11 @@ fn build_layout_page(
     )
 }
 
-/// Facet 3: Audio (`Output level`, `Mute recording`, `Voice enhance`, `Reset audio`).
+/// Facet 3: Audio (volumes of the selected clip + voice enhancement).
 fn build_audio_page(
     cat: &LocaleCatalog,
     reg: &LocaleRegistry,
     session: EditSession,
-    on_toggle_mute: Rc<dyn Fn()>,
     on_voice_enhance: Rc<dyn Fn(bool)>,
 ) -> (gtk4::Box, AudioControls) {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
@@ -7421,63 +7397,24 @@ fn build_audio_page(
         cat,
         reg,
     ));
+    let help_lbl = gtk4::Label::new(Some(&cat.t_or(
+        "settings.audio.mixHelp",
+        "Adjust the volumes of the selected clip and enhance your voice.",
+    )));
+    help_lbl.add_css_class("caption");
+    help_lbl.add_css_class("openscreen-muted");
+    help_lbl.set_xalign(0.0);
+    help_lbl.set_wrap(true);
+    reg.bind_label(
+        &help_lbl,
+        "settings.audio.mixHelp",
+        "Adjust the volumes of the selected clip and enhance your voice.",
+    );
+    page.append(&help_lbl);
     page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     let clip_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     page.append(&clip_box);
-
-    let (gain_row, gain_scale) = make_labeled_scale_loc(
-        "settings.audio.outputLevel",
-        "Output level",
-        cat,
-        reg,
-        -12.0,
-        12.0,
-        0.0,
-        ".0 dB",
-    );
-    {
-        let sess = session.clone();
-        gain_scale.connect_value_changed(move |s| {
-            let db = s.value().clamp(-12.0, 12.0);
-            sess.commit_slider("Output level", |d| {
-                set_legacy_editor_field(d, "audioGainDb", serde_json::json!(db));
-                true
-            });
-        });
-    }
-    page.append(&gain_row);
-
-    let mute_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let mute_lbl = gtk4::Label::new(Some(
-        &cat.t_or("settings.audio.muteRecording", "Mute recording"),
-    ));
-    mute_lbl.add_css_class("heading");
-    mute_lbl.set_hexpand(true);
-    mute_lbl.set_xalign(0.0);
-    // The scroll bar of a selected clip leaves less room than some languages need.
-    mute_lbl.set_wrap(true);
-    reg.bind_label(&mute_lbl, "settings.audio.muteRecording", "Mute recording");
-    let mute_sw = gtk4::Switch::new();
-    mute_sw.set_valign(gtk4::Align::Center);
-    mute_sw.set_active(is_recording_muted(&session.doc.borrow()));
-    {
-        let cb = Rc::clone(&on_toggle_mute);
-        let sess = session.clone();
-        mute_sw.connect_state_set(move |_sw, requested| {
-            if sess.syncing.get() {
-                return gtk4::glib::Propagation::Proceed;
-            }
-            let current = is_recording_muted(&sess.doc.borrow());
-            if requested != current {
-                cb();
-            }
-            gtk4::glib::Propagation::Proceed
-        });
-    }
-    mute_row.append(&mute_lbl);
-    mute_row.append(&mute_sw);
-    page.append(&mute_row);
 
     let ve_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let ve_lbl = gtk4::Label::new(Some(
@@ -7512,40 +7449,10 @@ fn build_audio_page(
     ve_row.append(&voice_enhance_sw);
     page.append(&ve_row);
 
-    let reset_btn = gtk4::Button::with_label(&cat.t_or("settings.audio.resetAudio", "Reset audio"));
-    reset_btn.add_css_class("openscreen-seg-btn");
-    reset_btn.set_halign(gtk4::Align::Start);
-    reg.bind_button(&reset_btn, "settings.audio.resetAudio", "Reset audio");
-    {
-        let sc = gain_scale.clone();
-        let sw = mute_sw.clone();
-        let ve = voice_enhance_sw.clone();
-        let sess = session.clone();
-        let toggle_mute = Rc::clone(&on_toggle_mute);
-        let ve_cb = Rc::clone(&on_voice_enhance);
-        reset_btn.connect_clicked(move |_| {
-            sc.set_value(0.0);
-            ve_cb(false);
-            sess.commit("Reset audio", |d| {
-                set_legacy_editor_field(d, "audioGainDb", serde_json::json!(0.0));
-                set_legacy_editor_field(d, "voiceEnhance", serde_json::json!(false));
-                true
-            });
-            if is_recording_muted(&sess.doc.borrow()) {
-                toggle_mute();
-            }
-            sw.set_active(false);
-            ve.set_active(false);
-        });
-    }
-    page.append(&reset_btn);
-
     (
         page,
         AudioControls {
             clip_box,
-            gain_scale,
-            mute_sw,
             voice_enhance_sw,
         },
     )

@@ -2,44 +2,228 @@ import AppKit
 import OpenScreenCoreBridge
 import SwiftUI
 
-/// Volume mode of the timeline. Rust owns the lines and the gestures: this shell keeps the
-/// lanes and the drags it receives as they are, draws them, and hands them back.
+/// Selected stretch on a timeline level line (`Mute` / `Lower` / `Restore` floating bar).
+public struct LevelStretchSelection: Equatable, Sendable {
+    public let targetKind: String
+    public let targetId: String
+    public let curve: String?
+    public let secs: [Double]
+
+    public init?(raw: Any?) {
+        guard let dict = raw as? [String: Any],
+              let target = dict["target"] as? [String: Any],
+              let kind = target["kind"] as? String,
+              let secs = dict["secs"] as? [Double], secs.count == 2 else { return nil }
+        if kind == "clip", let clipId = target["clipId"] as? String, let curve = target["curve"] as? String {
+            self.targetKind = kind
+            self.targetId = clipId
+            self.curve = curve
+            self.secs = secs
+        } else if kind == "track", let trackId = target["trackId"] as? String {
+            self.targetKind = kind
+            self.targetId = trackId
+            self.curve = nil
+            self.secs = secs
+        } else {
+            return nil
+        }
+    }
+
+    public var json: [String: Any] {
+        let target: [String: Any]
+        if targetKind == "clip" {
+            target = ["kind": "clip", "clipId": targetId, "curve": curve ?? "voice"]
+        } else {
+            target = ["kind": "track", "trackId": targetId]
+        }
+        return ["target": target, "secs": secs]
+    }
+
+    public func matchesCard(id: String, isClip: Bool) -> Bool {
+        targetKind == (isClip ? "clip" : "track") && targetId == id
+    }
+
+    public func matchesLane(id: String, isClip: Bool, curve: String?) -> Bool {
+        matchesCard(id: id, isClip: isClip) && (!isClip || self.curve == curve)
+    }
+}
+
+/// Level line geometry and drawing helpers. Rust (`openscreen_core::level_lane`) owns the lines
+/// and gestures: this shell keeps the lanes and drags it receives, draws them, and hands them back.
 struct LevelLane {
+    static let ringRadius: CGFloat = 4.0
+    static let ringHotRadius: CGFloat = 6.0
+    static let trackGrip: CGFloat = 7.0
+    static let trackTrimMargin: CGFloat = 8.0
+
+    struct Hint: Equatable {
+        let spot: String
+        let at: CGPoint
+        let label: String
+
+        init?(_ value: Any?) {
+            guard let v = value as? [String: Any],
+                  let spot = v["spot"] as? String,
+                  let x = v["x"] as? Double,
+                  let y = v["y"] as? Double,
+                  let label = v["label"] as? String else { return nil }
+            self.spot = spot
+            self.at = CGPoint(x: x, y: y)
+            self.label = label
+        }
+    }
+
+    struct StretchMetrics: Equatable {
+        let rect: CGRect
+        let changed: Bool
+    }
+
     let raw: Any
     let rect: CGRect
     /// `voice`, `others`, or nil on an added sound.
     let curve: String?
+    /// `voice`, `system`, `clip`, or `added`.
+    let sound: String
     let muted: Bool
     let path: [CGPoint]
-    let keys: [CGPoint]
+    let ringsIdle: [CGPoint]
+    let ringsHovered: [CGPoint]
     let speaker: (center: CGPoint, radius: CGFloat)?
     let floor: CGFloat
     let ceiling: CGFloat
+    let edges: [Double]
+    let seen: [Double]
     /// The part of the sound on screen, from 0 to 1.
     let shown: ClosedRange<Double>
 
     init?(_ value: Any?) {
         guard let v = value as? [String: Any], let raw = v["lane"], let r = v["rect"] as? [String: Double],
-              let edges = v["edges"] as? [Double], let seen = v["seen"] as? [Double] else { return nil }
-        let points = { (key: String) in
-            (v[key] as? [[Double]] ?? []).map { CGPoint(x: $0[0], y: $0[1]) }
+              let edges = v["edges"] as? [Double], edges.count == 2,
+              let seen = v["seen"] as? [Double], seen.count == 2 else { return nil }
+        let parsePoints = { (arr: [[Double]]?) -> [CGPoint] in
+            (arr ?? []).compactMap { pt in
+                pt.count >= 2 ? CGPoint(x: pt[0], y: pt[1]) : nil
+            }
         }
         self.raw = raw
         rect = CGRect(x: r["x"] ?? 0, y: r["y"] ?? 0, width: r["width"] ?? 0, height: r["height"] ?? 0)
         curve = v["curve"] as? String
+        sound = v["sound"] as? String ?? (curve == "others" ? "system" : "clip")
         muted = v["muted"] as? Bool ?? false
-        path = points("path")
-        keys = points("keys")
-        speaker = (v["speaker"] as? [Double]).map { (CGPoint(x: $0[0], y: $0[1]), CGFloat($0[2])) }
+        path = parsePoints(v["path"] as? [[Double]])
+        if let ringGroups = v["rings"] as? [[[Double]]], ringGroups.count >= 2 {
+            ringsIdle = parsePoints(ringGroups[0])
+            ringsHovered = parsePoints(ringGroups[1])
+        } else {
+            let legacy = parsePoints(v["keys"] as? [[Double]])
+            ringsIdle = legacy
+            ringsHovered = legacy
+        }
+        if let sp = v["speaker"] as? [Double], sp.count >= 3 {
+            speaker = (CGPoint(x: sp[0], y: sp[1]), CGFloat(sp[2]))
+        } else {
+            speaker = nil
+        }
         floor = v["floor"] as? Double ?? 0
         ceiling = v["ceiling"] as? Double ?? 0
+        self.edges = edges
+        self.seen = seen
         let length = max(1e-9, edges[1] - edges[0])
         let from = min(1, max(0, (seen[0] - edges[0]) / length))
         shown = from...max(from, min(1, (seen[1] - edges[0]) / length))
     }
 
-    func onSpeaker(_ point: CGPoint) -> Bool {
-        speaker.map { hypot(point.x - $0.center.x, point.y - $0.center.y) <= $0.radius + 2 } ?? false
+    func rings(hovered: Bool) -> [CGPoint] {
+        hovered ? ringsHovered : ringsIdle
+    }
+
+    /// Top strip height of a clip card, matching `openscreen_core::level_lane::clip_grip`.
+    static func clipGrip(_ cardHeight: CGFloat) -> CGFloat {
+        min(18.0, max(14.0, cardHeight * 0.22)).rounded()
+    }
+
+    /// Evaluates the piecewise-linear level path at x (in card-local points).
+    private func pathY(atX x: Double) -> Double {
+        guard let first = path.first else { return Double(floor + ceiling) * 0.5 }
+        if path.count == 1 || x <= Double(first.x) { return Double(first.y) }
+        for i in 0..<(path.count - 1) {
+            let a = path[i], b = path[i + 1]
+            let ax = Double(a.x), bx = Double(b.x)
+            if x <= bx {
+                let dx = bx - ax
+                if dx < 1e-9 { return Double(b.y) }
+                let t = min(1.0, max(0.0, (x - ax) / dx))
+                return Double(a.y) + t * (Double(b.y) - Double(a.y))
+            }
+        }
+        return Double(path.last!.y)
+    }
+
+    /// Scales the visible portion of `peaks` live with the level line, matching `LevelLane::wave`.
+    func wave(_ peaks: [Double]) -> [Double] {
+        guard !peaks.isEmpty else { return [] }
+        let count = Double(peaks.count)
+        let from = edges[0], to = edges[1]
+        let span = max(1e-9, to - from)
+        func at(_ sec: Double) -> Double { min(count, max(0.0, (sec - from) / span * count)) }
+        let first = Int(at(seen[0]).rounded(.down))
+        let last = Int(at(seen[1]).rounded(.up))
+        guard first < last else { return [] }
+        if muted { return Array(repeating: 0.0, count: last - first) }
+        let ySpan = max(1e-6, Double(floor - ceiling))
+        let seenSpan = max(1e-9, seen[1] - seen[0])
+        return (first..<last).map { i in
+            let sec = from + (Double(i) + 0.5) / count * span
+            let x = Double(rect.minX) + ((sec - seen[0]) / seenSpan) * Double(rect.width)
+            let y = pathY(atX: x)
+            let level = min(1.0, max(0.0, (Double(floor) - y) / ySpan))
+            return min(1.0, peaks[i] * (0.62 * level / 0.5))
+        }
+    }
+
+    /// Cuts line segments around open keyframe rings so the inside of each ring stays transparent.
+    static func segmentsOutsideRings(
+        _ path: [CGPoint],
+        rings: [(center: CGPoint, radius: CGFloat)]
+    ) -> [(CGPoint, CGPoint)] {
+        guard path.count >= 2 else { return [] }
+        var out: [(CGPoint, CGPoint)] = []
+        for i in 0..<(path.count - 1) {
+            let a = path[i], b = path[i + 1]
+            let dx = Double(b.x - a.x), dy = Double(b.y - a.y)
+            let len2 = dx * dx + dy * dy
+            if len2 < 1e-9 { continue }
+            var holes: [(Double, Double)] = []
+            for ring in rings {
+                let cx = Double(ring.center.x), cy = Double(ring.center.y), r = Double(ring.radius)
+                let mid = ((cx - Double(a.x)) * dx + (cy - Double(a.y)) * dy) / len2
+                let px = Double(a.x) + mid * dx - cx
+                let py = Double(a.y) + mid * dy - cy
+                let away2 = px * px + py * py
+                let half = sqrt(max(0.0, (r * r - away2) / len2))
+                let start = mid - half
+                let end = mid + half
+                if half > 0.0 && end > 0.0 && start < 1.0 {
+                    holes.append((start, end))
+                }
+            }
+            holes.sort { $0.0 < $1.0 }
+            func pointAt(_ t: Double) -> CGPoint {
+                CGPoint(x: Double(a.x) + t * dx, y: Double(a.y) + t * dy)
+            }
+            var from = 0.0
+            for (start, end) in holes {
+                if from >= 1.0 { break }
+                if start > from {
+                    out.append((pointAt(from), pointAt(min(1.0, start))))
+                }
+                from = max(from, end)
+            }
+            if from < 1.0 {
+                out.append((pointAt(from), pointAt(1.0)))
+            }
+        }
+        return out
     }
 }
 
@@ -64,15 +248,6 @@ extension AppDocumentController {
     var clipSoundPanel: String? {
         guard mode == .edit, selectedFacet == .audio, case let .clip(id)? = selection else { return nil }
         return id
-    }
-
-    /// Volume mode opens the tab that shows the volumes of the selected clip.
-    func toggleVolumeMode() {
-        volumeMode.toggle()
-        guard volumeMode else { return }
-        if case .clip? = selection {} else { selection = nil }
-        selectedFacet = .audio
-        inspectorOpen = true
     }
 
     func clipVolumes(_ clipId: String) -> [ClipVolume] {
@@ -110,139 +285,551 @@ extension AppDocumentController {
         guard document.timeline.clips.contains(where: { $0.sound != nil }) else { return [:] }
         return (askLevels("files") as? [String: String] ?? [:]).mapValues { URL(fileURLWithPath: $0) }
     }
+
+    func levelName(sound: String, trackId: String?, i18n: LocalizationManager) -> String {
+        switch sound {
+        case "added":
+            if let trackId,
+               let label = document.audioTracks.first(where: { $0.id == trackId })?.label
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !label.isEmpty {
+                return label
+            }
+            return "Audio"
+        case "voice":
+            return i18n.string("settings.audio.voice", fallback: "Voice")
+        case "system":
+            return i18n.string("settings.audio.systemSound", fallback: "System sound")
+        default:
+            return i18n.string("settings.audio.clipSound", fallback: "Clip sound")
+        }
+    }
+
+    func levelHelpSentence(key: String, laneName: String, i18n: LocalizationManager) -> String {
+        let fallback: String
+        switch key {
+        case "line": fallback = "{{name}}: drag to raise or lower the level"
+        case "stretch": fallback = "Drag the line inside the selection to change only that part"
+        case "point": fallback = "Drag to move the point, right-click to delete it"
+        case "add": fallback = "Drag to select a part to mute, click to add a point"
+        case "release": fallback = "Release to mute or lower this part"
+        case "side": fallback = "Drag to adjust the selection"
+        case "mute": fallback = "{{name}}: click to mute"
+        case "unmute": fallback = "{{name}}: click to unmute"
+        case "muted": fallback = "Click the icon to unmute"
+        case "cancel": fallback = "Esc to cancel"
+        case "move": fallback = "Drag to move"
+        default: fallback = ""
+        }
+        return i18n.string("timeline.volume.help.\(key)", fallback: fallback)
+            .replacingOccurrences(of: "{{name}}", with: laneName)
+    }
 }
 
-/// The level lines of one clip or of one added sound, over its card.
+/// Callback target bridging native `NSMenuItem` clicks cleanly back into Swift closures.
+@MainActor
+private final class LevelMenuActionTarget: NSObject {
+    private let actions: [() -> Void]
+    init(actions: [() -> Void]) { self.actions = actions }
+
+    @objc func invoke(_ sender: NSMenuItem) {
+        let idx = sender.tag
+        if actions.indices.contains(idx) {
+            actions[idx]()
+        }
+    }
+}
+
+/// The level lines and scaled waveforms of one clip or added sound, over its card.
+/// Waves stay clipped inside `cornerRadius`; hover lines, open rings, dB readout, and the
+/// floating `Mute`/`Lower`/`Restore` stretch bar float unclipped above the card.
 struct LevelLines: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var narration: NarrationModel
+    @ObservedObject var i18n: LocalizationManager
     let id: String
     let isClip: Bool
     var title: String = ""
+    var isVoiceover: Bool = false
     let size: CGSize
+    let cornerRadius: CGFloat
     /// The part of the card on screen, from 0 to 1.
     let showing: ClosedRange<Double>
+    let interactive: Bool
+    let cardHovered: Bool
+    var onFallbackTap: (() -> Void)? = nil
+    var onFallbackDoubleTap: (() -> Void)? = nil
 
     @State private var drag: Any?
     @State private var dragged: LevelLane?
+    @State private var dragHint: LevelLane.Hint?
     @State private var pointer: CGPoint?
-    /// Escape leaves the line as it was, until the button is up.
-    @State private var cancelled = false
+    @State private var hoveredSpot: String?
+    @State private var hoveredHint: LevelLane.Hint?
+    @State private var hoveredLaneRect: CGRect?
+    @State private var menuOpen: Bool = false
+    @State private var cancelled: Bool = false
+    @State private var fallbackPressed: Bool = false
+    @State private var lastFallbackTap: Date?
+    @State private var lastPublishedHelp: String?
+    @State private var rightClickMonitor: Any?
 
     private static let ink = Color(hex: "#0b1220")
 
+    private var gripHeight: CGFloat {
+        isClip ? LevelLane.clipGrip(size.height) : LevelLane.trackGrip
+    }
+
+    private var trimInset: CGFloat {
+        (!isClip && size.width > 4.0 * LevelLane.trackTrimMargin) ? LevelLane.trackTrimMargin : 0.0
+    }
+
+    private var activeStretchForCard: LevelStretchSelection? {
+        guard interactive, let stretch = controller.levelStretch,
+              stretch.matchesCard(id: id, isClip: isClip) else { return nil }
+        return stretch
+    }
+
+    private var levelsShown: Bool {
+        guard interactive else { return false }
+        return drag != nil || menuOpen || cardHovered || pointer != nil || activeStretchForCard != nil
+    }
+
+    private var activeCursor: OSCursorKind {
+        guard interactive else { return .interactive }
+        if drag != nil {
+            switch hoveredSpot {
+            case "line", "end": return .rowResize
+            case "key": return .grabActive
+            case "side": return .columnResize
+            case "add": return .crosshair
+            default: return .interactive
+            }
+        }
+        switch hoveredSpot {
+        case "speaker": return .interactive
+        case "line", "end": return .rowResize
+        case "key": return .grabIdle
+        case "side": return .columnResize
+        case "add": return .crosshair
+        default: return .interactive
+        }
+    }
+
     var body: some View {
-        let lanes = self.lanes().map { $0.rect == dragged?.rect ? dragged ?? $0 : $0 }
-        let aimed = dragged ?? lanes.first { lane in pointer.map(lane.rect.contains) ?? false }
-        ZStack(alignment: .topLeading) {
-            curves(lanes, aimed: aimed?.rect)
-            ForEach(Array(lanes.enumerated()), id: \.offset) { _, lane in
-                speaker(lane)
-            }
-            if let lane = aimed, let p = pointer, !lane.onSpeaker(p) {
-                readout(lane, x: p.x)
-            }
+        let lanes = self.lanes().map { lane in
+            (dragged != nil && lane.rect == dragged?.rect) ? (dragged ?? lane) : lane
         }
-        .frame(width: size.width, height: size.height)
-        .contentShape(Rectangle())
-        .osCursor(.interactive)
-        .onContinuousHover { phase in
-            switch phase {
-            case let .active(point):
-                pointer = point
-            case .ended:
-                if drag == nil { pointer = nil }
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                .onChanged { value in
-                    if drag == nil && !cancelled { press(at: value.startLocation, in: lanes) }
-                    pointer = value.location
-                    move(to: value.location)
+        let shown = levelsShown
+        let activeStretch = activeStretchForCard
+        let stretchInfo: (lane: LevelLane, stretch: LevelStretchSelection, metrics: LevelLane.StretchMetrics)? = {
+            guard let stretch = activeStretch else { return nil }
+            for lane in lanes where stretch.matchesLane(id: id, isClip: isClip, curve: lane.curve) {
+                if let metrics = stretchMetrics(lane, stretch: stretch) {
+                    return (lane, stretch, metrics)
                 }
-                .onEnded { _ in release() }
-        )
-        .onChange(of: controller.selection) { selection in
-            if drag != nil && selection == nil {
+            }
+            return nil
+        }()
+
+        ZStack(alignment: .topLeading) {
+            // 1. Clipped inside the card: waveforms (+ added audio title/music icon)
+            wavesCanvas(lanes, shown: shown)
+                .frame(width: size.width, height: size.height)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+                .allowsHitTesting(false)
+
+            // 2. Interactive level-line surface strictly below the top strip (and inside audio trim handles)
+            if interactive {
+                let hitW = max(1, size.width - 2 * trimInset)
+                let hitH = max(1, size.height - gripHeight)
+                Color.clear
+                    .frame(width: hitW, height: hitH)
+                    .contentShape(Rectangle())
+                    .osCursor(activeCursor)
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case let .active(localPt):
+                            let cardPt = CGPoint(x: localPt.x + trimInset, y: localPt.y + gripHeight)
+                            pointer = cardPt
+                            updateHover(at: cardPt, in: lanes)
+                            installRightClickMonitorIfNeeded()
+                        case .ended:
+                            if drag == nil {
+                                clearHover()
+                            }
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                            .onChanged { value in
+                                let startPt = CGPoint(x: value.startLocation.x + trimInset, y: value.startLocation.y + gripHeight)
+                                let curPt = CGPoint(x: value.location.x + trimInset, y: value.location.y + gripHeight)
+                                if drag == nil && !cancelled && !fallbackPressed {
+                                    press(at: startPt, in: lanes)
+                                }
+                                pointer = curPt
+                                if drag != nil {
+                                    move(to: curPt)
+                                }
+                            }
+                            .onEnded { value in
+                                let moved = hypot(value.translation.width, value.translation.height)
+                                release(wasShortFallbackTap: fallbackPressed && moved < 4.0)
+                            }
+                    )
+                    .offset(x: trimInset, y: gripHeight)
+            }
+
+            // 3. Unclipped overlays: stretch highlight, open-ring lines, icons, dB badge, floating stretch bar
+            if interactive {
+                linesOverlayCanvas(lanes, shown: shown, stretch: stretchInfo)
+                    .frame(width: size.width, height: size.height)
+                    .allowsHitTesting(false)
+
+                ForEach(Array(lanes.enumerated()), id: \.offset) { _, lane in
+                    if shown || lane.muted {
+                        laneIcon(lane)
+                    }
+                }
+
+                if let activeHint = currentHint(in: lanes) {
+                    readoutBadge(activeHint.hint, lane: activeHint.lane)
+                }
+
+                if drag == nil && !menuOpen, let info = stretchInfo {
+                    stretchActionBar(lane: info.lane, stretch: info.stretch, metrics: info.metrics)
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .onChange(of: controller.levelCancelNonce) { _ in
+            if drag != nil {
                 cancelled = true
                 drag = nil
                 dragged = nil
+                dragHint = nil
+                controller.isLevelDragging = false
+                publishHelp(nil)
+            }
+        }
+        .onDisappear {
+            removeRightClickMonitor()
+            if drag != nil {
+                controller.isLevelDragging = false
+            }
+            if let last = lastPublishedHelp, controller.levelHelp == last {
+                controller.levelHelp = nil
             }
         }
     }
 
-    private func curves(_ lanes: [LevelLane], aimed: CGRect?) -> some View {
+    // MARK: - Drawing
+
+    private func wavesCanvas(_ lanes: [LevelLane], shown: Bool) -> some View {
         let wave = self.wave
-        let left: CGFloat = CGFloat(showing.lowerBound) * size.width + 30
-        let name = Text(title).font(.system(size: 9, weight: .semibold)).foregroundColor(Self.ink)
-        let nameBox = CGRect(x: left, y: 1, width: max(0, size.width - left - 6), height: 12)
+        let firstLane = lanes.first
         return Canvas { context, _ in
-            for lane in lanes {
-                drawWave(lane, wave, in: context)
-            }
-            if !title.isEmpty { context.draw(name, in: nameBox) }
-            for lane in lanes {
-                drawLine(lane, aimed: lane.rect == aimed, in: context)
+            if isClip {
+                for lane in lanes {
+                    drawClipWave(lane, wave, in: context)
+                }
+            } else if !title.isEmpty, size.width >= 34.0, let lane = firstLane {
+                let top = lane.rect.minY
+                let left: CGFloat = 28.0
+                let box = CGRect(x: left, y: top, width: max(0, size.width - left - 8.0), height: 15.0)
+                let text = Text(title)
+                    .font(.system(size: 11.0, weight: .semibold))
+                    .foregroundColor(Self.ink)
+                context.draw(text, in: box)
             }
         }
-    }
-
-    @ViewBuilder
-    private func speaker(_ lane: LevelLane) -> some View {
-        if let speaker = lane.speaker {
-            LucideIconView(
-                lane.muted ? "volume-x" : "volume-2", size: speaker.radius * 1.25, strokeWidth: 2.0,
-                fallback: lane.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
-            )
-            .foregroundStyle(lane.muted ? Color(hex: "#fca5a5") : Color(hex: "#ebf5fa"))
-            .frame(width: speaker.radius * 2, height: speaker.radius * 2)
-            .background(Self.ink.opacity(0.82), in: Circle())
-            .position(speaker.center)
-            .allowsHitTesting(false)
-        }
-    }
-
-    /// The point on the line and its level.
-    @ViewBuilder
-    private func readout(_ lane: LevelLane, x: CGFloat) -> some View {
-        if let point = pointed(lane, x: x) {
-            if !lane.muted {
-                Circle()
-                    .fill(Color.white)
-                    .overlay(Circle().stroke(Self.ink.opacity(0.7), lineWidth: 1.2))
-                    .frame(width: 11, height: 11)
-                    .position(point.at)
-                    .allowsHitTesting(false)
-            }
-            // Above the lane, so that neither the pointer nor the line hides it.
-            Text(point.label)
-                .font(.system(size: 11, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(Color.white)
-                .frame(width: 62, height: 19)
-                .background(Color(hex: "#212936").opacity(0.96), in: RoundedRectangle(cornerRadius: 6))
-                .position(
-                    x: max(lane.rect.minX + 31, min(lane.rect.maxX - 31, point.at.x)),
-                    y: lane.rect.minY - 12.5
+        .overlay(alignment: .topLeading) {
+            if !isClip, size.width >= 34.0, let lane = firstLane, !lane.muted && !shown {
+                LucideIconView(
+                    isVoiceover ? "mic" : "music",
+                    size: 12.0,
+                    strokeWidth: 2.0,
+                    fallback: isVoiceover ? "mic.fill" : "music.note"
                 )
+                .foregroundStyle(Self.ink)
+                .position(x: 15.0, y: (lane.rect.minY + size.height) * 0.5)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func drawClipWave(_ lane: LevelLane, _ wave: NarrationModel.ClipWave?, in context: GraphicsContext) {
+        let isSystem = lane.sound == "system"
+        if isSystem {
+            let band = CGRect(x: 0, y: lane.rect.minY, width: size.width, height: lane.rect.height)
+            context.fill(Path(band), with: .color(Self.ink.opacity(0.12)))
+        }
+        guard let wave else { return }
+        let peaks = isSystem ? wave.others : wave.levels
+        let scaled = lane.wave(peaks)
+        guard scaled.count > 1 else { return }
+        var shifted = context
+        shifted.translateBy(x: lane.rect.minX, y: 0)
+        ClipWaveform.draw(
+            scaled,
+            in: shifted,
+            width: lane.rect.width,
+            base: lane.floor,
+            height: lane.ceiling - lane.floor,
+            ink: isSystem ? .white : Self.ink,
+            area: isSystem ? 0.38 : 0.16,
+            line: isSystem ? 0.60 : 0.40
+        )
+    }
+
+    private func linesOverlayCanvas(
+        _ lanes: [LevelLane],
+        shown: Bool,
+        stretch: (lane: LevelLane, stretch: LevelStretchSelection, metrics: LevelLane.StretchMetrics)?
+    ) -> some View {
+        let activeHint = currentHint(in: lanes)
+        return Canvas { context, _ in
+            if let info = stretch {
+                let r = info.metrics.rect
+                context.fill(Path(r), with: .color(Color(hex: "#6c55ff").opacity(0.38)))
+                let sideColor = Color.white.opacity(0.60)
+                context.fill(Path(CGRect(x: r.minX - 0.75, y: r.minY, width: 1.5, height: r.height)), with: .color(sideColor))
+                context.fill(Path(CGRect(x: r.maxX - 0.75, y: r.minY, width: 1.5, height: r.height)), with: .color(sideColor))
+            }
+            guard shown else { return }
+            for lane in lanes {
+                let hintForLane = (activeHint?.lane.rect == lane.rect) ? activeHint?.hint : nil
+                let isLaneHovered = (drag != nil && dragged?.rect == lane.rect)
+                    || (pointer.map { lane.rect.contains($0) } ?? false)
+                    || hintForLane != nil
+                drawOpenRingLine(lane, hovered: isLaneHovered, hint: hintForLane, in: context)
+            }
+        }
+    }
+
+    private func drawOpenRingLine(
+        _ lane: LevelLane,
+        hovered: Bool,
+        hint: LevelLane.Hint?,
+        in context: GraphicsContext
+    ) {
+        let rings: [(center: CGPoint, radius: CGFloat)] = lane.rings(hovered: hovered).map { pt in
+            let isHot = hint.map { h in
+                h.spot != "line" && hypot(h.at.x - pt.x, h.at.y - pt.y) < 4.0
+            } ?? false
+            return (pt, isHot ? LevelLane.ringHotRadius : LevelLane.ringRadius)
+        }
+        let lineAlpha: Double = hint != nil ? 0.85 : 0.60
+        let lineWidth: CGFloat = hint != nil ? 1.9 : 1.5
+        let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+        var segmentsPath = Path()
+        for (from, to) in LevelLane.segmentsOutsideRings(lane.path, rings: rings) {
+            segmentsPath.move(to: from)
+            segmentsPath.addLine(to: to)
+        }
+        context.stroke(segmentsPath, with: .color(.white.opacity(lineAlpha)), style: style)
+
+        for ring in rings {
+            let isHot = ring.radius == LevelLane.ringHotRadius
+            let box = CGRect(
+                x: ring.center.x - ring.radius,
+                y: ring.center.y - ring.radius,
+                width: ring.radius * 2.0,
+                height: ring.radius * 2.0
+            )
+            let circle = Path(ellipseIn: box)
+            if isHot {
+                context.fill(circle, with: .color(.white.opacity(0.22)))
+            }
+            context.stroke(circle, with: .color(.white.opacity(isHot ? 0.95 : 0.72)), lineWidth: 1.5)
+        }
+    }
+
+    @ViewBuilder
+    private func laneIcon(_ lane: LevelLane) -> some View {
+        if let speaker = lane.speaker {
+            let isVoice = lane.sound == "voice"
+            let iconName = isVoice
+                ? (lane.muted ? "mic-off" : "mic")
+                : (lane.muted ? "volume-x" : "volume-2")
+            let fallback = isVoice
+                ? (lane.muted ? "mic.slash.fill" : "mic.fill")
+                : (lane.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            LucideIconView(iconName, size: speaker.radius * 1.28, strokeWidth: 2.0, fallback: fallback)
+                .foregroundStyle(lane.muted ? Color(hex: "#fca5a5") : Color(hex: "#ebf5fa"))
+                .frame(width: speaker.radius * 2, height: speaker.radius * 2)
+                .background(Self.ink.opacity(0.84), in: Circle())
+                .position(speaker.center)
                 .allowsHitTesting(false)
         }
     }
 
-    // MARK: - Gestures
+    private func currentHint(in lanes: [LevelLane]) -> (lane: LevelLane, hint: LevelLane.Hint)? {
+        if let dragHint, let dragged {
+            return (dragged, dragHint)
+        }
+        if drag == nil && !menuOpen, let hoveredHint, let rect = hoveredLaneRect,
+           let lane = lanes.first(where: { $0.rect == rect }) {
+            return (lane, hoveredHint)
+        }
+        return nil
+    }
+
+    private func readoutBadge(_ hint: LevelLane.Hint, lane: LevelLane) -> some View {
+        let badgeW: CGFloat = max(48, CGFloat(hint.label.count) * 7.5 + 14.0)
+        let centerX = max(lane.rect.minX + badgeW * 0.5, min(lane.rect.maxX - badgeW * 0.5, hint.at.x))
+        return Text(hint.label)
+            .font(.system(size: 12, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 7)
+            .frame(minWidth: badgeW, minHeight: 20, maxHeight: 20)
+            .background(Color(hex: "#212936"), in: RoundedRectangle(cornerRadius: 6))
+            .position(x: centerX, y: lane.rect.minY - 12.0)
+            .allowsHitTesting(false)
+    }
+
+    private func stretchActionBar(
+        lane: LevelLane,
+        stretch: LevelStretchSelection,
+        metrics: LevelLane.StretchMetrics
+    ) -> some View {
+        let muteLabel = i18n.string("timeline.volume.mute", fallback: "Mute")
+        let lowerLabel = i18n.string("timeline.volume.lower", fallback: "Lower")
+        let restoreLabel = i18n.string("timeline.volume.restore", fallback: "Restore")
+        let visibleLeft = CGFloat(showing.lowerBound) * size.width
+        let visibleRight = CGFloat(showing.upperBound) * size.width
+        let estHalfW: CGFloat = 112.0
+        let rawMid = metrics.rect.midX
+        let centerX = min(max(rawMid, visibleLeft + estHalfW + 4.0), max(visibleLeft + estHalfW + 4.0, visibleRight - estHalfW - 4.0))
+
+        return HStack(spacing: 2) {
+            stretchBarButton(icon: "volume-x", fallback: "speaker.slash.fill", label: muteLabel, enabled: true) {
+                applyStretchEdit(lane: lane, edit: ["edit": "muteStretch", "secs": stretch.secs], keepStretch: false)
+            }
+            stretchBarButton(icon: nil, fallback: nil, label: lowerLabel, enabled: true) {
+                applyStretchEdit(lane: lane, edit: ["edit": "lowerStretch", "secs": stretch.secs], keepStretch: true)
+            }
+            stretchBarButton(icon: nil, fallback: nil, label: restoreLabel, enabled: metrics.changed) {
+                applyStretchEdit(lane: lane, edit: ["edit": "restoreStretch", "secs": stretch.secs], keepStretch: false)
+            }
+        }
+        .padding(3)
+        .background(Color(hex: "#212936"), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
+        .fixedSize()
+        .position(x: centerX, y: lane.rect.minY - 23.0)
+    }
+
+    private func stretchBarButton(
+        icon: String?,
+        fallback: String?,
+        label: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        StretchBarButtonView(icon: icon, fallback: fallback, label: label, enabled: enabled, action: action)
+    }
+
+    private func applyStretchEdit(lane: LevelLane, edit: [String: Any], keepStretch: Bool) {
+        guard let cmd = controller.askLevels("edit", ["lane": lane.raw, "edit": edit]) as? [String: Any] else { return }
+        if !keepStretch {
+            controller.levelStretch = nil
+        }
+        _ = controller.applyCoreCommand(cmd)
+    }
+
+    // MARK: - Gestures & Hover
+
+    private func updateHover(at point: CGPoint, in lanes: [LevelLane]) {
+        guard drag == nil && !menuOpen else { return }
+        guard let lane = lanes.first(where: { $0.rect.contains(point) }) else {
+            hoveredSpot = nil
+            hoveredHint = nil
+            hoveredLaneRect = nil
+            publishHelp(nil)
+            return
+        }
+        let stretch = controller.levelStretch
+        var spotArgs: [String: Any] = ["lane": lane.raw, "x": Double(point.x), "y": Double(point.y)]
+        var helpArgs: [String: Any] = ["lane": lane.raw, "x": Double(point.x), "y": Double(point.y)]
+        if let stretch {
+            spotArgs["stretch"] = stretch.json
+            helpArgs["stretch"] = stretch.json
+        }
+        hoveredSpot = controller.askLevels("spot", spotArgs) as? String
+        hoveredHint = LevelLane.Hint(controller.askLevels("hint", ["lane": lane.raw, "x": Double(point.x), "y": Double(point.y)]))
+        hoveredLaneRect = lane.rect
+
+        if let helpKey = controller.askLevels("help", helpArgs) as? String {
+            let name = controller.levelName(sound: lane.sound, trackId: isClip ? nil : id, i18n: i18n)
+            publishHelp(controller.levelHelpSentence(key: helpKey, laneName: name, i18n: i18n))
+        } else {
+            publishHelp(nil)
+        }
+    }
+
+    private func clearHover() {
+        pointer = nil
+        hoveredSpot = nil
+        hoveredHint = nil
+        hoveredLaneRect = nil
+        removeRightClickMonitor()
+        publishHelp(nil)
+    }
+
+    private func publishHelp(_ sentence: String?) {
+        if let sentence {
+            lastPublishedHelp = sentence
+            if controller.levelHelp != sentence {
+                controller.levelHelp = sentence
+            }
+        } else if let last = lastPublishedHelp {
+            lastPublishedHelp = nil
+            if controller.levelHelp == last {
+                controller.levelHelp = nil
+            }
+        }
+    }
 
     private func press(at point: CGPoint, in lanes: [LevelLane]) {
-        guard let lane = lanes.first(where: { $0.rect.contains(point) }) else { return }
+        // Option-drag slips audio inside an added track; don't intercept it as a level edit.
+        if !isClip && NSEvent.modifierFlags.contains(.option) {
+            fallbackPressed = true
+            return
+        }
+        guard let lane = lanes.first(where: { $0.rect.contains(point) }) else {
+            fallbackPressed = true
+            return
+        }
+        var args: [String: Any] = ["lane": lane.raw, "x": Double(point.x), "y": Double(point.y)]
+        if let stretch = controller.levelStretch {
+            args["stretch"] = stretch.json
+        }
+        guard let answer = controller.askLevels("press", args) as? [String: Any],
+              answer["drag"] != nil else {
+            // Muted curve outside its speaker icon: let the clip handle click/selection.
+            fallbackPressed = true
+            return
+        }
         if let responder = NSApp.keyWindow?.firstResponder, responder is NSText {
             NSApp.keyWindow?.makeFirstResponder(nil)
         }
-        controller.selection = isClip ? .clip(id: id) : .audioTrack(id: id)
-        controller.inspectorOpen = true
-        hold(controller.askLevels("press", [
-            "lane": lane.raw, "x": Double(point.x), "y": Double(point.y),
-            "presses": NSApp.currentEvent?.clickCount ?? 1,
-        ]))
+        if isClip {
+            controller.selection = .clip(id: id)
+            controller.selectedFacet = .audio
+            controller.inspectorOpen = true
+        } else {
+            controller.selection = .audioTrack(id: id)
+            controller.inspectorOpen = true
+        }
+        controller.isLevelDragging = true
+        hold(answer)
     }
 
     private func move(to point: CGPoint) {
@@ -254,18 +841,130 @@ struct LevelLines: View {
         guard let answer = answer as? [String: Any], let next = answer["drag"] else { return }
         drag = next
         dragged = LevelLane(answer["drawn"])
+        dragHint = LevelLane.Hint(answer["hint"])
+        controller.levelStretch = LevelStretchSelection(raw: answer["stretch"])
+        if let helpKey = answer["help"] as? String {
+            let name = dragged.map { controller.levelName(sound: $0.sound, trackId: isClip ? nil : id, i18n: i18n) } ?? ""
+            publishHelp(controller.levelHelpSentence(key: helpKey, laneName: name, i18n: i18n))
+        }
     }
 
-    private func release() {
-        if let drag, let edit = controller.askLevels("release", ["drag": drag]) as? [String: Any] {
-            _ = controller.applyCoreCommand(edit)
+    private func release(wasShortFallbackTap: Bool) {
+        if let drag {
+            if let edit = controller.askLevels("release", ["drag": drag]) as? [String: Any] {
+                _ = controller.applyCoreCommand(edit)
+            }
+        } else if wasShortFallbackTap {
+            let now = Date()
+            if let prev = lastFallbackTap, now.timeIntervalSince(prev) < 0.35 {
+                lastFallbackTap = nil
+                onFallbackDoubleTap?()
+            } else {
+                lastFallbackTap = now
+                onFallbackTap?()
+            }
         }
         drag = nil
         dragged = nil
+        dragHint = nil
         cancelled = false
+        fallbackPressed = false
+        controller.isLevelDragging = false
+        if let pt = pointer {
+            updateHover(at: pt, in: lanes())
+        } else {
+            publishHelp(nil)
+        }
     }
 
-    // MARK: - Drawing
+    // MARK: - Right-click Curve Context Menu
+
+    private func installRightClickMonitorIfNeeded() {
+        guard rightClickMonitor == nil else { return }
+        rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { event in
+            guard interactive, let pt = pointer, drag == nil else { return event }
+            let currentLanes = lanes()
+            guard let lane = currentLanes.first(where: { $0.rect.contains(pt) }),
+                  let entries = controller.askLevels("menu", ["lane": lane.raw, "x": Double(pt.x), "y": Double(pt.y)]) as? [[String: Any]],
+                  !entries.isEmpty,
+                  let anchorView = event.window?.contentView else {
+                return event
+            }
+            controller.levelStretch = nil
+            controller.selection = isClip ? .clip(id: id) : .audioTrack(id: id)
+            menuOpen = true
+            publishHelp(nil)
+
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let laneTitleName = controller.levelName(sound: lane.sound, trackId: isClip ? nil : id, i18n: i18n)
+            let headingText = i18n.string("timeline.volume.title", fallback: "Volume, {{name}}")
+                .replacingOccurrences(of: "{{name}}", with: laneTitleName)
+            let headingItem = NSMenuItem(title: headingText, action: nil, keyEquivalent: "")
+            headingItem.isEnabled = false
+            headingItem.attributedTitle = NSAttributedString(
+                string: headingText,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ]
+            )
+            menu.addItem(headingItem)
+            menu.addItem(.separator())
+
+            var closures: [() -> Void] = []
+            for entry in entries {
+                guard let kind = entry["edit"] as? String else { continue }
+                let label: String
+                switch kind {
+                case "selectStretch":
+                    label = i18n.string("timeline.volume.selectStretch", fallback: "Select a part to mute")
+                case "addPoint":
+                    label = i18n.string("timeline.volume.addPoint", fallback: "Add a volume point here")
+                case "deletePoint", "removePoint":
+                    label = i18n.string("timeline.volume.deletePoint", fallback: "Delete this volume point")
+                case "clearPoints", "removeAllPoints":
+                    label = i18n.string("timeline.volume.clearPoints", fallback: "Delete all volume points")
+                default:
+                    continue
+                }
+                let actionIdx = closures.count
+                closures.append {
+                    if kind == "selectStretch", let secs = entry["secs"] as? [Double], secs.count == 2 {
+                        let target: [String: Any] = isClip
+                            ? ["kind": "clip", "clipId": id, "curve": lane.curve ?? "voice"]
+                            : ["kind": "track", "trackId": id]
+                        controller.levelStretch = LevelStretchSelection(raw: ["target": target, "secs": secs])
+                    } else if let cmd = controller.askLevels("edit", ["lane": lane.raw, "edit": entry]) as? [String: Any] {
+                        _ = controller.applyCoreCommand(cmd)
+                    }
+                }
+                let item = NSMenuItem(title: label, action: #selector(LevelMenuActionTarget.invoke(_:)), keyEquivalent: "")
+                item.tag = actionIdx
+                item.isEnabled = true
+                menu.addItem(item)
+            }
+
+            let target = LevelMenuActionTarget(actions: closures)
+            for item in menu.items where item.action != nil {
+                item.target = target
+            }
+            withExtendedLifetime(target) {
+                NSMenu.popUpContextMenu(menu, with: event, for: anchorView)
+            }
+            menuOpen = false
+            return nil
+        }
+    }
+
+    private func removeRightClickMonitor() {
+        if let monitor = rightClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            rightClickMonitor = nil
+        }
+    }
+
+    // MARK: - Rust Queries
 
     private var wave: NarrationModel.ClipWave? {
         isClip ? narration.waves.first { $0.clipId == id } : nil
@@ -283,49 +982,50 @@ struct LevelLines: View {
         return (answer as? [Any] ?? []).compactMap { LevelLane($0) }
     }
 
-    private func pointed(_ lane: LevelLane, x: CGFloat) -> (at: CGPoint, label: String)? {
-        guard let v = controller.askLevels("point", ["lane": lane.raw, "x": Double(x)]) as? [String: Any],
-              let px = v["x"] as? Double, let py = v["y"] as? Double, let label = v["label"] as? String else { return nil }
-        return (CGPoint(x: px, y: py), label)
-    }
-
-    /// Both curves of a card stand up in volume mode, so that up is louder on each.
-    private func drawWave(_ lane: LevelLane, _ wave: NarrationModel.ClipWave?, in context: GraphicsContext) {
-        guard let curve = lane.curve else { return }
-        let others = curve == "others"
-        if others {
-            context.fill(Path(lane.rect), with: .color(Self.ink.opacity(0.12)))
-        }
-        guard let wave else { return }
-        let levels = others ? wave.others : wave.levels.map { max(0.08, $0) }
-        let last = Double(max(0, levels.count - 1))
-        let from = Int((lane.shown.lowerBound * last).rounded(.down))
-        let to = Int((lane.shown.upperBound * last).rounded(.up))
-        guard from < to, to < levels.count else { return }
-        var shifted = context
-        shifted.translateBy(x: lane.rect.minX, y: 0)
-        ClipWaveform.draw(
-            Array(levels[from...to]), in: shifted, width: lane.rect.width,
-            base: lane.floor, height: lane.ceiling - lane.floor,
-            ink: others ? .white : Self.ink, area: others ? 0.38 : 0.16, line: others ? 0.6 : 0.4
-        )
-    }
-
-    private func drawLine(_ lane: LevelLane, aimed: Bool, in context: GraphicsContext) {
-        var path = Path()
-        path.addLines(lane.path)
-        let style = { (width: CGFloat) in StrokeStyle(lineWidth: width, lineJoin: .round) }
-        context.stroke(path, with: .color(Self.ink.opacity(0.45)), style: style(3.6))
-        context.stroke(path, with: .color(.white.opacity(aimed ? 1 : 0.8)), style: style(1.8))
-        for key in lane.keys {
-            let dot = Path(ellipseIn: CGRect(x: key.x - 3.5, y: key.y - 3.5, width: 7, height: 7))
-            context.fill(dot, with: .color(.white))
-            context.stroke(dot, with: .color(Self.ink.opacity(0.7)), lineWidth: 1.2)
-        }
+    private func stretchMetrics(_ lane: LevelLane, stretch: LevelStretchSelection) -> LevelLane.StretchMetrics? {
+        guard let v = controller.askLevels("stretch", ["lane": lane.raw, "stretch": stretch.json]) as? [String: Any],
+              let r = v["rect"] as? [String: Double] else { return nil }
+        let rect = CGRect(x: r["x"] ?? 0, y: r["y"] ?? 0, width: r["width"] ?? 0, height: r["height"] ?? 0)
+        return LevelLane.StretchMetrics(rect: rect, changed: v["changed"] as? Bool ?? false)
     }
 }
 
-/// The volumes of the selected clip, above those of the whole video.
+private struct StretchBarButtonView: View {
+    let icon: String?
+    let fallback: String?
+    let label: String
+    let enabled: Bool
+    let action: () -> Void
+
+    @State private var hovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon, let fallback {
+                    LucideIconView(icon, size: 13.5, strokeWidth: 2.0, fallback: fallback)
+                }
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color.white.opacity(enabled ? 1.0 : 0.38))
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(
+                (enabled && hovered) ? Color.white.opacity(0.12) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .osInteractiveCursor(enabled: enabled)
+        .onHover { hovered = $0 }
+    }
+}
+
+/// The volumes of the selected clip in the Audio tab.
 struct ClipVolumePanel: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
@@ -333,7 +1033,7 @@ struct ClipVolumePanel: View {
     let palette: ResolvedThemePalette
 
     private func name(_ volume: ClipVolume) -> String {
-        if volume.curve == "others" { return i18n.string("settings.audio.otherSounds", fallback: "Other sounds") }
+        if volume.curve == "others" { return i18n.string("settings.audio.systemSound", fallback: "System sound") }
         return volume.apart
             ? i18n.string("settings.audio.voice", fallback: "Voice")
             : i18n.string("settings.audio.clipSound", fallback: "Clip sound")

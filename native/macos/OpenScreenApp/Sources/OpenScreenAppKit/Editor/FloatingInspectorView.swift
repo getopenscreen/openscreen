@@ -466,9 +466,12 @@ public struct FloatingInspectorView: View {
                 ? "Choisissez la disposition caméra, l’ancrage, l’arrondi, le cadrage et le flou d’arrière-plan."
                 : "Choose camera layout, corner anchor, roundness, framing crop, and background blur."
         case .audio:
-            return fr
-                ? "Réglez le volume de sortie, coupez le son de la capture ou réinitialisez le mixage audio."
-                : "Adjust output gain, mute recording audio, or reset the audio mix."
+            return i18n.string(
+                "settings.audio.mixHelp",
+                fallback: fr
+                    ? "Réglez les volumes du clip sélectionné et améliorez votre voix."
+                    : "Adjust the volumes of the selected clip and enhance your voice."
+            )
         case .cursor:
             return fr
                 ? "Configurez la visibilité du curseur, son style, sa taille, le lissage, l’effet 3D et les clics."
@@ -1836,58 +1839,10 @@ public struct FloatingInspectorView: View {
     // MARK: - Audio (`13_inspector_audio.png`)
 
     private func audioPane(palette p: ResolvedThemePalette) -> some View {
-        let rawGainDb = controller.outputGain <= 0.001 ? -12.0 : 20.0 * log10(Double(controller.outputGain))
-        let gainDb = min(12.0, max(-12.0, rawGainDb))
         let isFrench = i18n.currentLocale.hasPrefix("fr")
         return VStack(alignment: .leading, spacing: 16) {
             if let clipId = controller.clipSoundPanel {
                 ClipVolumePanel(controller: controller, i18n: i18n, clipId: clipId, palette: p)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(i18n.string("inspector.outputLevel")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
-                    Spacer()
-                    let shownGainDb = abs(gainDb) < 0.05 ? 0.0 : gainDb
-                    Text(shownGainDb == 0.0 ? "0.0 dB" : String(format: "%+.1f dB", shownGainDb))
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(p.muted)
-                }
-                V4SliderView(
-                    value: Binding(
-                        get: { gainDb },
-                        set: { db in
-                            let clamped = min(12.0, max(-12.0, db))
-                            controller.outputGain = Float(pow(10.0, clamped / 20.0))
-                            controller.refreshAudioMix(force: true)
-                        }
-                    ),
-                    range: -12.0...12.0,
-                    palette: p
-                ) { editing in
-                    if editing {
-                        controller.beginCompositionDragUndo()
-                    } else {
-                        controller.commitCompositionDragUndo()
-                    }
-                }
-            }
-
-            HStack {
-                Text(i18n.string("inspector.muteRecording")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { controller.muteRecording },
-                    set: {
-                        controller.recordUndoCheckpoint()
-                        controller.muteRecording = $0
-                        controller.refreshAudioMix(force: true)
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .tint(p.brand)
-                .osInteractiveCursor()
             }
 
             HStack {
@@ -1907,27 +1862,6 @@ public struct FloatingInspectorView: View {
                 .controlSize(.small)
                 .tint(p.brand)
                 .osInteractiveCursor()
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    controller.recordUndoCheckpoint()
-                    controller.outputGain = 1.0
-                    controller.muteRecording = false
-                    controller.mutateComposition { $0.voiceEnhance = false }
-                    LiveAudioEngine.shared.setVoiceEnhanceEnabled(false)
-                    controller.refreshAudioMix(force: true)
-                } label: {
-                    Text(i18n.string("inspector.resetAudio"))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(p.fg2)
-                        .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
-                }
-                .buttonStyle(.osPlain)
-                Spacer()
             }
         }
     }

@@ -160,7 +160,7 @@ final class Wave3ParityTests: XCTestCase {
             ),
             .addAnnotation
         )
-        XCTAssertEqual(
+        XCTAssertNil(
             EditorKeyboardRouter.routeSingleKeyHotkey(
                 character: "v", keyCode: 9, hasModifiers: false, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
@@ -171,8 +171,7 @@ final class Wave3ParityTests: XCTestCase {
             EditorKeyboardRouter.routeSingleKeyHotkey(
                 character: "l", keyCode: 37, hasModifiers: false, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
-            ),
-            .volumeMode
+            )
         )
         // Blocked when text responder is focused or modifiers are pressed
         XCTAssertNil(

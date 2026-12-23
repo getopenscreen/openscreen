@@ -32,7 +32,6 @@ public enum EditorTimelineHotkey: Equatable, Sendable {
     case addTrim
     case addAnnotation
     case recordVoice
-    case volumeMode
     case deleteSelection
 }
 
@@ -101,7 +100,6 @@ public enum EditorKeyboardRouter {
         case "t": return .addTrim
         case "a": return .addAnnotation
         case "v": return .recordVoice
-        case "l": return .volumeMode
         default: return nil
         }
     }
@@ -832,6 +830,17 @@ public struct EditorShellView: View {
             }
             if event.keyCode == 53 {
                 let hasPopover = EditorKeyboardRouter.hasVisibleAppKitPopover(for: event.window)
+                if !services.isCapturingShortcut && !hasPopover && activeModal == .none && openMenu == .none {
+                    if controller.isLevelDragging {
+                        controller.levelCancelNonce &+= 1
+                        controller.levelStretch = nil
+                        return nil
+                    }
+                    if controller.levelStretch != nil {
+                        controller.levelStretch = nil
+                        return nil
+                    }
+                }
                 let action = EditorKeyboardRouter.routeEscape(
                     isCapturingShortcut: services.isCapturingShortcut,
                     hasVisiblePopover: hasPopover,
@@ -927,9 +936,6 @@ public struct EditorShellView: View {
                         controller.inspectorOpen = true
                         controller.narration.toggleTake()
                     }
-                    return nil
-                case .volumeMode:
-                    controller.toggleVolumeMode()
                     return nil
                 case .deleteSelection:
                     if controller.selection != nil {

@@ -187,8 +187,8 @@ pub struct V4TimelineModel {
     /// Computed with the static timeline, never during playhead motion.
     pub speech: std::sync::Arc<[openscreen_core::narration::SpeechSpan]>,
     pub waves: std::sync::Arc<[openscreen_core::clip_wave::ClipWave]>,
-    /// The level lines, while the timeline is in volume mode.
-    pub levels: Option<Vec<openscreen_core::level_lane::LevelLane>>,
+    /// The level lines of every clip and added sound.
+    pub levels: Vec<openscreen_core::level_lane::LevelLane>,
 }
 
 /// Raw un-trimmed clip span of the timeline (e.g. 12.0s for two 6s clips, matching v2.5.0 ruler).
@@ -447,7 +447,7 @@ impl V4TimelineModel {
             pills,
             speech: openscreen_core::narration::speech_preview(doc).into(),
             waves: Vec::new().into(),
-            levels: None,
+            levels: Vec::new(),
         }
     }
 

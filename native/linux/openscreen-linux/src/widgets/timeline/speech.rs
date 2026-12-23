@@ -2,18 +2,19 @@
 //! text still waits for a voice. Paint only, never a timeline region.
 use super::TimelinePill;
 use gtk4::cairo;
-use openscreen_core::{clip_wave::ClipWave, narration::SpeechSpan};
+use openscreen_core::narration::SpeechSpan;
 
+/// Dotted speech guide, in the lane of the voice.
 pub(super) fn paint(
     cr: &cairo::Context,
     clip: &TimelinePill,
+    voice_y: (f64, f64),
     spans: &[SpeechSpan],
     rtl: bool,
-    label_end: f64,
-    right: f64,
 ) {
     let duration = clip.end_sec - clip.start_sec;
-    let left = clip.x + if clip.width >= 44. { 38. } else { 4. };
+    let left = clip.x + 6.;
+    let right = clip.x + clip.width - 6.;
     let first = spans.partition_point(|s| s.end_sec <= clip.start_sec);
     if duration <= 0.
         || right <= left
@@ -21,8 +22,9 @@ pub(super) fn paint(
     {
         return;
     }
-    let baseline = clip.y + clip.height - 4.;
-    let amplitude = clip.height - 8.;
+    let (lane_y, lane_h) = voice_y;
+    let baseline = lane_y + lane_h - 4.;
+    let amplitude = (lane_h - 8.).max(2.);
     let scale = clip.width / duration;
     let x = |time| {
         let local = (time - clip.start_sec) * scale;
@@ -30,17 +32,7 @@ pub(super) fn paint(
     };
 
     let _ = cr.save();
-    // Keep absolute timing under the duration label. Only its lower strip is free.
-    let text_edge = label_end.clamp(left, right);
-    let border = clip.y + 3.;
-    let under_label = (clip.y + clip.height / 2. + 7.).min(baseline);
-    cr.rectangle(
-        left,
-        under_label,
-        text_edge - left,
-        baseline - under_label + 1.,
-    );
-    cr.rectangle(text_edge, border, right - text_edge, baseline - border + 1.);
+    cr.rectangle(left, lane_y + 2., right - left, (lane_h - 4.).max(1.));
     cr.clip();
     cr.set_line_cap(cairo::LineCap::Round);
     cr.set_line_width(1.7);
@@ -59,61 +51,34 @@ pub(super) fn paint(
         cr.new_sub_path();
         for (i, &level) in span.levels.iter().enumerate() {
             let point = x0 + step * i as f64;
-            // Keep short passages visible under the label without moving
-            // their timestamps or covering the pencil and trash controls.
-            let height = if point <= text_edge {
-                (baseline - under_label - 1.).max(0.)
-            } else {
-                amplitude
-            };
-            cr.line_to(point, baseline - height * f64::from(level));
+            cr.line_to(point, baseline - amplitude * f64::from(level));
         }
     }
     let _ = cr.stroke();
     let _ = cr.restore();
 }
 
-/// The lower part of the card, under the label and the badges. The voice stands
-/// up, the system sound and the imported tracks hang below it.
-pub(super) fn wave(cr: &cairo::Context, clip: &TimelinePill, wave: &ClipWave, rtl: bool) {
-    if clip.width <= 36. {
-        return;
-    }
-    let height = clip.height * 0.58;
-    let below = if wave.others.is_empty() { 0. } else { height * 0.36 };
-    let base = clip.y + clip.height - below;
-    let _ = cr.save();
-    let radius = super::pill_corner_radius(clip.lane, clip.width, clip.height);
-    super::rounded_rect_path(cr, clip.x, clip.y, clip.width, clip.height, radius);
-    cr.clip();
-    // A floor keeps a silent card readable as sound.
-    curve(cr, clip, &wave.levels, rtl, (base, below - height, 0.08), ((0.043, 0.071, 0.125), 0.16, 0.5));
-    curve(cr, clip, &wave.others, rtl, (base + 1., below - 1., 0.), ((1., 1., 1.), 0.38, 0.7));
-    let _ = cr.restore();
-}
-
 /// `height` is negative for a curve that stands up from `base`.
+/// `levels` are already ordered left-to-right for the span `(x, width)` (see `LevelLane::wave`).
 pub(super) fn curve(
     cr: &cairo::Context,
-    clip: &TimelinePill,
+    (x, width): (f64, f64),
     levels: &[f32],
-    rtl: bool,
-    (base, height, floor): (f64, f64, f64),
+    (base, height): (f64, f64),
     ((r, g, b), area, line): ((f64, f64, f64), f64, f64),
 ) {
     let n = levels.len();
-    if n < 2 {
+    if n < 2 || width <= 0. {
         return;
     }
     let point = |i: usize| {
         let i = i.min(n - 1);
-        let along = clip.width * i as f64 / (n - 1) as f64;
-        let x = if rtl { clip.width - along } else { along };
-        (clip.x + x, base + height * f64::from(levels[i]).clamp(floor, 1.))
+        let along = width * i as f64 / (n - 1) as f64;
+        (x + along, base + height * f64::from(levels[i]).clamp(0., 1.))
     };
     let draw = || {
-        let (x, y) = point(0);
-        cr.line_to(x, y);
+        let (px, py) = point(0);
+        cr.line_to(px, py);
         for i in 0..n - 1 {
             // Catmull-Rom, held inside the box like the original waveform.
             let ((ax, ay), (bx, by)) = (point(i), point(i + 1));
@@ -169,7 +134,7 @@ mod tests {
         for rtl in [false, true] {
             let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 400, 34).unwrap();
             let cr = cairo::Context::new(&surface).unwrap();
-            paint(&cr, &pill, &spans, rtl, 85., 365.);
+            paint(&cr, &pill, (0., 34.), &spans, rtl);
             drop(cr);
             let pixels = surface.data().unwrap();
             let mut visible = 0;

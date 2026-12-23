@@ -786,25 +786,25 @@ fn timeline_empty_scrub_pill_edit_and_clip_pencil_trash_dispatch() {
         "ew-resize"
     );
 
-    // 3. Clip pill has BOTH disjoint Edit (pencil) AND Delete (trash) badges!
+    // 3. Clip pill has BOTH disjoint Edit (pencil) AND Delete (trash) badges in its top strip!
     let c1_pill = model
         .pills
         .iter()
         .find(|p| p.id == "c1")
         .expect("c1 clip pill")
         .clone();
-    let c1_mid_y = c1_pill.y + c1_pill.height * 0.5;
-    let pencil_x = c1_pill.x + 24.0;
-    let (trash_x, trash_y, _) =
+    let (trash_x, trash_y, trash_r) =
         clip_trash_badge_center(&c1_pill).expect("clip pill must render trash badge");
+    let pencil_x = trash_x - (trash_r * 2.0 + 4.0);
+    let pencil_y = trash_y;
 
-    assert!(clip_pencil_badge_hit(&c1_pill, pencil_x, c1_mid_y));
-    assert!(!clip_trash_badge_hit(&c1_pill, pencil_x, c1_mid_y));
+    assert!(clip_pencil_badge_hit(&c1_pill, pencil_x, pencil_y));
+    assert!(!clip_trash_badge_hit(&c1_pill, pencil_x, pencil_y));
     assert!(clip_trash_badge_hit(&c1_pill, trash_x, trash_y));
     assert!(!clip_pencil_badge_hit(&c1_pill, trash_x, trash_y));
 
     assert_eq!(
-        classify_timeline_press(&model, width, 1, pencil_x, c1_mid_y),
+        classify_timeline_press(&model, width, 1, pencil_x, pencil_y),
         TimelinePressTarget::OpenClipEditor("c1".into())
     );
     assert_eq!(

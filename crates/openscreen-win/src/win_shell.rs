@@ -732,6 +732,8 @@ struct SttJobState {
     backend_label: String,
     models_disk_bytes: Option<u64>,
     pending_transcript: Option<(String, Option<String>, AxcutTranscript)>,
+    /// The project, and where the voice is in its recordings.
+    pending_pauses: Option<(String, Vec<(String, Vec<openscreen_core::stt::SttVadSegment>)>)>,
     pending_status: Option<String>,
     pending_stt_status: Option<String>,
     pending_settings_status: Option<String>,
@@ -2447,6 +2449,7 @@ impl Win32PilotSession {
             // Round 15.5: Pre-fetch live ElevenLabs voices off-thread when configured so the user's
             // personal / Professional Voice Clone is ready immediately on first interaction.
             spawn_fetch_elevenlabs_voices(&mut ctx, false);
+            find_pauses(&ctx);
             if start_hud_only {
                 let _ = ShowWindow(hud_hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hud_hwnd);
@@ -2686,6 +2689,18 @@ impl Win32PilotSession {
                         Err(err) => {
                             state.status_banner = Some(err.to_string());
                             stt.pending_error = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some((project, found)) = stt.pending_pauses.take() {
+                let state = &mut self.ctx.state;
+                if state.doc.project.id == project {
+                    for (asset, speech) in found {
+                        if openscreen_core::stt::trim_pauses(&mut state.doc, &asset, &speech) {
+                            state.scene_dirty = true;
+                            self.ctx.layout_dirty = true;
+                            self.ctx.needs_render = true;
                         }
                     }
                 }
@@ -12576,6 +12591,17 @@ fn enqueue_auto_transcribe_asset(ctx: &mut EditorWindowCtx, asset_id: String) {
     }
 }
 
+/// Show the pauses of a project whose words were timed over them.
+fn find_pauses(ctx: &EditorWindowCtx) {
+    let (doc, job) = (ctx.state.doc.clone(), Arc::clone(&ctx.stt_job));
+    std::thread::spawn(move || {
+        let found = openscreen_app::local_stt::pauses(&doc);
+        if let (false, Ok(mut job)) = (found.is_empty(), job.lock()) {
+            job.pending_pauses = Some((doc.project.id, found));
+        }
+    });
+}
+
 fn enqueue_auto_transcribe_for_doc(ctx: &mut EditorWindowCtx) {
     if !ctx.state.auto_transcribe_import {
         return;
@@ -14645,6 +14671,7 @@ fn open_project_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
             ctx.gpu.reset_compositor_session();
             spawn_decode_audio_for_doc(&doc, &ctx.audio);
             sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+            find_pauses(ctx);
             enqueue_auto_transcribe_for_doc(ctx);
         }
         Err(err) => {

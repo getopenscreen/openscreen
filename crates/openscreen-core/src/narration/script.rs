@@ -12,7 +12,8 @@ use std::ops::Range;
 const SMALL_GAP_SEC: f64 = 0.30;
 /// A letter typed over a silence takes this long, about two and a half words per second.
 const LETTER_SEC: f64 = 0.08;
-/// How much faster than that a word may be said, give or take one letter.
+/// How much faster than that a word may be said, give or take one letter. A word
+/// that was recorded faster keeps its own pace.
 // ponytail: an average for every language and speaker. Measure the pace of the
 // recording if generated voices sound rushed.
 const TIGHT: f64 = 1.25;
@@ -414,12 +415,19 @@ fn change(
             continue;
         }
         let end = free_end(cells, sheet, doc, clip, cells[i].time.end);
+        let word = &cells[i];
+        let letter = if word.edited {
+            pace(cells, doc, clip, word.time.start)
+        } else {
+            (word.was.end - word.was.start) / letters(&word.before.chars().collect::<Vec<_>>()) as f64
+        }
+        .min(LETTER_SEC);
         let word = &mut cells[i];
         let before = letters(&word.text);
         word.text.insert(k, ch);
         resize(word, before, end);
-        let needed = letters(&word.text) as f64 * LETTER_SEC;
-        if needed > (word.time.end - word.time.start) * TIGHT + LETTER_SEC + EPS {
+        let needed = letters(&word.text) as f64 * letter;
+        if needed > (word.time.end - word.time.start) * TIGHT + letter + EPS {
             // Too long for its place, even with all the free time. The whole word goes on.
             word.text.remove(k);
             let word = std::mem::take(&mut word.text);
@@ -616,6 +624,9 @@ impl<G> Session<'_, G> {
                 WordSource::Script,
                 Some(original),
             )?;
+        }
+        for id in rows.iter().filter(|c| c.dirty && !c.elastic).map(|c| &self.doc.timeline.clips[c.clip].id) {
+            edits::take_back(&mut next, id)?;
         }
         for id in emptied {
             crate::commands::apply_command_raw(&mut next, DocumentCommand::DeleteClip { clip_id: id })?;

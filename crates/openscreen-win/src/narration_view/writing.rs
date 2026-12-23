@@ -236,27 +236,31 @@ pub(super) fn flow(
             .slice(piece.range.clone())
             .replace(['\n', '\r', '\t'], " ");
         let w = if piece.gap() {
-            // What a removed text leaves is about as wide as the text that fits in it.
-            let pace = if piece.erased.is_some() { 85. } else { 28. };
-            ((piece.time.end - piece.time.start) as f32 * pace).clamp(6., pace * 1.5)
+            // A silence is about as wide as the text that fits in it.
+            ((piece.time.end - piece.time.start) as f32 * 85.).clamp(6., width.max(6.))
         } else {
             crate::inspector_layout::estimate_prose_word_width(&text, false, width)
         };
+        // The line goes behind the marker of a cut that starts it.
+        let mut behind = None;
         while let Some((id, _)) = cuts.next_if(|(_, c)| c.end <= piece.time.start + EPS) {
             let previous_y = y;
+            let first = list.len();
             cut(sheet, id, fr, (x, width), &mut column, &mut y, list);
             if previous_y != y {
                 row = None;
+                behind = Some(first);
             }
         }
         if column > x && column + w > x + width {
             y += LINE;
             column = x;
             row = None;
+            behind = None;
         }
         let line = *row.get_or_insert_with(|| {
-            let at = list.len();
-            list.push(control(
+            let at = behind.unwrap_or(list.len());
+            list.insert(at, control(
                 &format!("tr.line.{start}"),
                 rect(x, y, width, LINE),
                 "",

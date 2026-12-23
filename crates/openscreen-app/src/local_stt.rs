@@ -587,23 +587,44 @@ pub fn transcribe_clip(
     Ok(json!({"clipId":clip_id,"assetId":clip.asset_id,"language":language,"wordCount":clip.word_refs.len()}))
 }
 
+/// Where the voice is in each recording whose words may still cover its pauses.
+/// Reading the sound takes time: call it off the interface thread.
+pub fn pauses(doc: &openscreen_core::document::AxcutDocument) -> Vec<(String, Vec<openscreen_core::stt::SttVadSegment>)> {
+    use openscreen_core::document::WordSource;
+    // Nobody says a word that slowly.
+    let long = |w: &openscreen_core::document::AxcutWord| {
+        w.source == Some(WordSource::Asr) && w.end_sec - w.start_sec > 0.3 + 0.1 * w.text.chars().count() as f64
+    };
+    doc.transcripts
+        .iter()
+        .filter(|t| t.words.iter().any(long))
+        .filter_map(|t| {
+            let asset = doc.assets.iter().find(|a| a.id == t.asset_id)?;
+            let voice = crate::take_sounds::speech_source(Path::new(asset.effective_audio_source_path())).ok()?;
+            Some((t.asset_id.clone(), openscreen_core::stt::speech_in(&voice_pcm(&voice).ok()?)))
+        })
+        .collect()
+}
+
+/// A sound as the recognition reads it: one channel, 16 kHz.
+fn voice_pcm(sound: &Path) -> Result<Vec<f32>> {
+    use crate::settings_store as cfg;
+    let mut command = std::process::Command::new(cfg::find_ffmpeg_binary().context("FFmpeg is missing")?);
+    cfg::configure_hidden_command(&mut command);
+    let out = command
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(sound)
+        .args(["-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
+        .output()?;
+    ensure!(out.status.success(), "No usable audio in this recording");
+    Ok(out.stdout.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.).collect())
+}
+
 /// The words of a take from the microphone, timed from its start. The language
 /// and the model come from the voice settings. Nothing comes back from a muted microphone.
 pub fn hear(config_dir: &Path, take: &Path, vocabulary: &str, stop: &AtomicBool) -> Result<Option<Vec<Heard>>> {
     use crate::settings_store as cfg;
-    let mut command = std::process::Command::new(cfg::find_ffmpeg_binary().context("FFmpeg is missing")?);
-    cfg::configure_hidden_command(&mut command);
-    let sound = command
-        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(take)
-        .args(["-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
-        .output()?;
-    ensure!(sound.status.success(), "No usable audio in this recording");
-    let pcm: Vec<f32> = sound
-        .stdout
-        .chunks_exact(2)
-        .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.)
-        .collect();
+    let pcm = voice_pcm(take)?;
     if !recording::audible(&pcm, 16_000, 1) {
         return Ok(None);
     }

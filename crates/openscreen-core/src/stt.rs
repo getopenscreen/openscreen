@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::document::AxcutTranscript;
+use crate::document::{AxcutDocument, AxcutTranscript, AxcutWord, WordSource};
 
 pub const MIN_WORD_SEC: f64 = 0.02;
 pub const MAX_ANCHOR_SEC: f64 = 1.0;
@@ -410,7 +410,9 @@ pub struct SttPhraseSegment {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SttVadSegment {
+    #[serde(alias = "start")]
     pub start_sec: f64,
+    #[serde(alias = "end")]
     pub end_sec: f64,
 }
 
@@ -572,80 +574,128 @@ pub fn own_words(mut words: Vec<SttWordSegment>, duration_sec: Option<f64>) -> V
     words
 }
 
-/// Snap word starts/ends onto nearby Silero VAD speech boundaries (`anchorWordsOnSpeech`),
-/// fixing Whisper's tendency to stretch leading/trailing silence into the first/last word.
-pub fn anchor_words_on_speech(
-    mut words: Vec<SttWordSegment>,
-    vad_segments: &[SttVadSegment],
-) -> Vec<SttWordSegment> {
-    if words.is_empty() || vad_segments.is_empty() {
-        return words;
-    }
-
-    let mut vad: Vec<SttVadSegment> = vad_segments
+/// Put the first and last word of every stretch of speech on its edges, as v2 did
+/// (`snapWordBoundaries.ts`). The engine starts a word at the end of the one before
+/// it, so the first word after a pause covers the whole pause.
+pub fn anchor_words_on_speech(words: Vec<SttWordSegment>, speech: &[SttVadSegment]) -> Vec<SttWordSegment> {
+    let inside = |t: f64| speech.iter().any(|v| v.start_sec <= t && t < v.end_sec + TAIL_SEC);
+    // Only the start is stretched, unless the end is in a pause.
+    let anchors: Vec<_> = words
         .iter()
-        .copied()
-        .filter(|v| v.start_sec.is_finite() && v.end_sec.is_finite() && v.end_sec > v.start_sec)
+        .map(|w| if !inside(w.end_sec) && inside(w.start_sec) { w.start_sec } else { w.end_sec })
         .collect();
-    if vad.is_empty() {
-        return words;
-    }
-    vad.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    anchor_words(words, &anchors, speech)
+}
 
-    for w in &mut words {
-        // Find the VAD window with the greatest overlap, or the nearest one within MAX_ANCHOR_SEC.
-        let best = vad
-            .iter()
-            .filter_map(|v| {
-                let overlap = (w.end_sec.min(v.end_sec) - w.start_sec.max(v.start_sec)).max(0.0);
-                let dist = if overlap > 0.0 {
-                    0.0
-                } else if w.end_sec < v.start_sec {
-                    v.start_sec - w.end_sec
-                } else {
-                    w.start_sec - v.end_sec
-                };
-                if dist <= MAX_ANCHOR_SEC {
-                    Some((v, overlap, dist))
-                } else {
-                    None
-                }
-            })
-            .max_by(|a, b| {
-                a.1.total_cmp(&b.1)
-                    .then_with(|| b.2.total_cmp(&a.2))
-            });
-
-        if let Some((seg, _, _)) = best {
-            let (new_start, new_end) = anchor_edges(w.start_sec, w.end_sec, seg);
-            w.start_sec = round_ms(new_start);
-            w.end_sec = round_ms(new_end);
+/// `anchors` gives, for each word, a time that is certainly inside it.
+fn anchor_words(mut words: Vec<SttWordSegment>, anchors: &[f64], speech: &[SttVadSegment]) -> Vec<SttWordSegment> {
+    let spoken: Vec<bool> = words.iter().map(|w| w.text.chars().any(char::is_alphanumeric)).collect();
+    let mut speech: Vec<_> = speech.iter().copied().filter(|v| v.end_sec > v.start_sec).collect();
+    speech.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    let mut next = 0;
+    for (i, stretch) in speech.iter().enumerate() {
+        let from = next;
+        let onset = speech.get(i + 1).map_or(f64::INFINITY, |v| v.start_sec);
+        let until = (stretch.end_sec + TAIL_SEC).min(onset);
+        while next < words.len() && anchors[next] < until {
+            next += 1;
+        }
+        // The last word of a sentence may be found in the pause after it (#948).
+        let first = (next..words.len()).find(|k| spoken[*k]).unwrap_or(words.len());
+        let end = (first + 1..words.len()).find(|k| spoken[*k]).unwrap_or(words.len());
+        if onset.is_finite()
+            && first < words.len()
+            && anchors[first] < onset
+            && spoken[from..next].contains(&true)
+            && words[first..end].iter().any(|w| w.text.contains(['.', '!', '?', '…', '。', '！', '？']))
+        {
+            next = end;
+        }
+        let Some(first) = (from..next).find(|k| spoken[*k]) else { continue };
+        let last = (from..next).rfind(|k| spoken[*k]).unwrap_or(first);
+        // Further than that from the edge, a word is missing between the two.
+        if words[first].start_sec - stretch.start_sec <= MAX_ANCHOR_SEC {
+            words[first].start_sec = stretch.start_sec;
+            words[first].end_sec = words[first].end_sec.max(stretch.start_sec + MIN_WORD_SEC);
+            for word in words[..first].iter_mut().rev().take_while(|w| w.end_sec > stretch.start_sec) {
+                word.end_sec = stretch.start_sec;
+                word.start_sec = word.start_sec.min(stretch.start_sec);
+            }
+        }
+        if stretch.end_sec - words[last].end_sec <= MAX_ANCHOR_SEC {
+            words[last].end_sec = stretch.end_sec.max(words[last].start_sec + MIN_WORD_SEC);
+            for word in &mut words[last + 1..next] {
+                word.start_sec = stretch.end_sec;
+                word.end_sec = stretch.end_sec;
+            }
         }
     }
-
     own_words(words, None)
 }
 
-fn anchor_edges(start: f64, end: f64, vad: &SttVadSegment) -> (f64, f64) {
-    let mut s = if start < vad.start_sec && (vad.start_sec - start) <= MAX_ANCHOR_SEC {
-        vad.start_sec
-    } else {
-        start
-    };
-    let mut e = if end > vad.end_sec + TAIL_SEC && (end - vad.end_sec) <= MAX_ANCHOR_SEC {
-        vad.end_sec + TAIL_SEC
-    } else {
-        end
-    };
-    if e < s + MIN_WORD_SEC {
-        if s + MIN_WORD_SEC <= vad.end_sec + TAIL_SEC {
-            e = s + MIN_WORD_SEC;
-        } else {
-            s = (vad.end_sec - MIN_WORD_SEC).max(vad.start_sec);
-            e = (s + MIN_WORD_SEC).max(e);
+/// Where a 16 kHz mono recording is not silent. Pauses are at least 0.3 s long and
+/// 25 dB under the voice, so background noise or music never counts as one.
+pub fn speech_in(pcm: &[f32]) -> Vec<SttVadSegment> {
+    const HOP: usize = 320;
+    const PAUSE: usize = 15;
+    let level: Vec<f32> = pcm.chunks(HOP).map(|b| b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).collect();
+    let mut sorted = level.clone();
+    sorted.sort_by(f32::total_cmp);
+    let Some(voice) = sorted.get(sorted.len() * 9 / 10).filter(|v| **v > 0.) else { return Vec::new() };
+    let time = |i: usize| i as f64 * HOP as f64 / 16_000.;
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for i in (0..level.len()).filter(|i| level[*i] > voice * 0.003) {
+        match out.last_mut() {
+            Some(run) if i < run.1 + PAUSE => run.1 = i + 1,
+            _ => out.push((i, i + 1)),
         }
     }
-    (s, e)
+    // A click in a pause is not a word.
+    out.retain(|(a, b)| b - a >= 3);
+    out.into_iter().map(|(a, b)| SttVadSegment { start_sec: time(a), end_sec: time(b) }).collect()
+}
+
+/// Take the pauses out of the words of a project transcribed before
+/// [`anchor_words_on_speech`] did it. Words only get shorter, and a word that was
+/// written or corrected keeps its time.
+pub fn trim_pauses(doc: &mut AxcutDocument, asset_id: &str, speech: &[SttVadSegment]) -> bool {
+    let mut changed = false;
+    let mut trim = |word: &mut AxcutWord| {
+        // A word covering a pause was said on the side that has more of it.
+        let said = speech
+            .iter()
+            .map(|v| (word.start_sec.max(v.start_sec), word.end_sec.min(v.end_sec)))
+            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+            .filter(|(start, end)| end - start >= MIN_WORD_SEC);
+        if let Some(said) = said.filter(|s| *s != (word.start_sec, word.end_sec)) {
+            (word.start_sec, word.end_sec) = said;
+            changed = true;
+        }
+    };
+    let Some(tr) = doc.transcripts.iter_mut().find(|t| t.asset_id == asset_id) else { return false };
+    tr.words.iter_mut().filter(|w| w.source == Some(WordSource::Asr)).for_each(&mut trim);
+    let clips = &mut doc.timeline.clips;
+    for erased in &mut doc.timeline.erased_narration {
+        if clips.iter().any(|c| c.id == erased.clip_id && c.asset_id == asset_id) {
+            trim(&mut erased.word);
+        }
+    }
+    if !changed {
+        return false;
+    }
+    for seg in &mut tr.segments {
+        let mut said = tr.words.iter().filter(|w| w.segment_id == seg.id);
+        if let Some(first) = said.next() {
+            (seg.start_sec, seg.end_sec) = (first.start_sec, said.next_back().unwrap_or(first).end_sec);
+        }
+    }
+    for clip in clips.iter_mut().filter(|c| c.asset_id == asset_id) {
+        crate::timeline::sync_clip_words(clip, tr);
+    }
+    if doc.transcript.as_ref().is_some_and(|t| t.asset_id == asset_id) {
+        doc.transcript = Some(tr.clone());
+    }
+    true
 }
 
 fn round_ms(sec: f64) -> f64 {
@@ -911,6 +961,9 @@ pub struct WhisperWordJson {
     pub end: f64,
     #[serde(default, alias = "p")]
     pub probability: Option<f64>,
+    /// End of the word's first token. It tells which stretch of speech owns the word.
+    #[serde(default)]
+    pub anchor: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -935,7 +988,8 @@ pub struct WhisperInferenceJson {
     pub language: Option<String>,
     #[serde(default)]
     pub segments: Vec<WhisperSegmentJson>,
-    #[serde(default)]
+    /// The helper calls it `speech`.
+    #[serde(default, alias = "speech")]
     pub vad_segments: Vec<SttVadSegment>,
 }
 
@@ -1159,33 +1213,40 @@ pub fn normalize_whisper_inference(
         .unwrap_or_else(|| raw.vad_segments.clone());
 
     let mut phrase_segments = Vec::new();
-    let mut word_counter = 0usize;
     let mut seg_counter = 0usize;
 
+    // A pause often falls between two segments, so words are placed all together.
+    let mut words = Vec::new();
+    let mut anchors = HashMap::new();
+    for seg in &raw.segments {
+        for w in seg.words.iter().filter(|w| !w.word.trim().is_empty()) {
+            let id = format!("w_{}", words.len() + 1);
+            if let Some(anchor) = w.anchor {
+                anchors.insert(id.clone(), anchor);
+            }
+            words.push(SttWordSegment {
+                id,
+                text: w.word.trim().to_string(),
+                start_sec: w.start,
+                end_sec: w.end,
+                confidence: w.probability,
+            });
+        }
+    }
+    words = own_words(words, duration_sec);
+    let known: Vec<f64> = words.iter().filter_map(|w| anchors.get(&w.id).copied()).collect();
+    words = if known.len() == words.len() {
+        anchor_words(words, &known, &vad_segments)
+    } else {
+        anchor_words_on_speech(words, &vad_segments)
+    };
+    let mut words = words.into_iter();
     for seg in raw.segments {
         seg_counter += 1;
-        let seg_id = format!("seg_{seg_counter}");
-        let mut words: Vec<SttWordSegment> = seg
-            .words
-            .into_iter()
-            .filter(|w| !w.word.trim().is_empty())
-            .map(|w| {
-                word_counter += 1;
-                SttWordSegment {
-                    id: format!("w_{word_counter}"),
-                    text: w.word.trim().to_string(),
-                    start_sec: w.start,
-                    end_sec: w.end,
-                    confidence: w.probability,
-                }
-            })
-            .collect();
-
-        words = own_words(words, duration_sec);
-        words = anchor_words_on_speech(words, &vad_segments);
-
+        let count = seg.words.iter().filter(|w| !w.word.trim().is_empty()).count();
+        let words: Vec<_> = words.by_ref().take(count).collect();
         phrase_segments.push(SttPhraseSegment {
-            id: seg_id,
+            id: format!("seg_{seg_counter}"),
             start_sec: words.first().map(|w| w.start_sec).unwrap_or(seg.start),
             end_sec: words.last().map(|w| w.end_sec).unwrap_or(seg.end),
             text: seg.text.trim().to_string(),
@@ -1308,12 +1369,14 @@ mod tests {
                             start: 0.4,
                             end: 1.4,
                             probability: Some(0.95),
+                            anchor: None,
                         },
                         WhisperWordJson {
                             word: "world".into(),
                             start: 1.38,
                             end: 3.1,
                             probability: Some(0.91),
+                            anchor: None,
                         },
                     ],
                 },
@@ -1327,6 +1390,7 @@ mod tests {
                         start: 5.0,
                         end: 5.4,
                         probability: Some(0.1),
+                        anchor: None,
                     }],
                 },
             ],
@@ -1349,8 +1413,44 @@ mod tests {
         assert!((words[0].start_sec - 1.0).abs() < 1e-6);
         // Overlapping start 1.38 clamped after words[0].end_sec = 1.4.
         assert!(words[1].start_sec >= words[0].end_sec);
-        // Trailing silence 3.1 clamped near vad.end + TAIL_SEC = 2.6.
-        assert!((words[1].end_sec - 2.6).abs() < 1e-6);
+        // Trailing silence 3.1 clamped to the end of the speech.
+        assert!((words[1].end_sec - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_pause_is_never_inside_the_word_that_follows_it() {
+        // The helper's own reply for a real recording, pauses of 2.3 s, 1.7 s and 0.4 s.
+        let raw: WhisperInferenceJson = serde_json::from_str(
+            r#"{"language":"fr","segments":[{"start":4.3,"end":10.19,"text":"","words":[
+              {"word":"l'enregistrement.","start":4.38,"end":5.16,"anchor":4.4},
+              {"word":"Donc","start":5.16,"end":7.69,"anchor":7.69},
+              {"word":"transcript,","start":9.55,"end":10.19,"anchor":9.7}]},
+              {"start":10.19,"end":17.27,"text":"","words":[
+              {"word":"et","start":10.19,"end":12.1,"anchor":12.1},
+              {"word":"ou","start":15.58,"end":15.72,"anchor":15.72},
+              {"word":"alors","start":15.72,"end":16.37,"anchor":16.3}]}],
+              "speech":[{"start":1.86,"end":5.21},{"start":7.52,"end":10.33},{"start":12.0,"end":15.71},{"start":16.1,"end":17.21}]}"#,
+        )
+        .unwrap();
+        let got = normalize_whisper_inference("a.wav".into(), SttBackend::WhispercppCpu, raw, None, Some(18.13), SttTiming::default());
+        let words: Vec<_> = got.segments.iter().flat_map(|s| &s.words).collect();
+        let at = |i: usize| (words[i].start_sec, words[i].end_sec);
+        assert_eq!(words.len(), 6);
+        assert_eq!((at(0), at(1)), ((4.38, 5.21), (7.52, 7.69)));
+        assert_eq!((at(2), at(3)), ((9.55, 10.33), (12.0, 12.1)));
+        assert_eq!((at(4), at(5)), ((15.58, 15.71), (16.1, 17.21)));
+
+        // The sound alone finds the same pause, and never one under a constant noise.
+        let tone = |quiet: f32| -> Vec<f32> {
+            (0..48_000)
+                .map(|i| if (16_000..32_000).contains(&i) { quiet } else { 0.2 } * (i as f32 * 0.3).sin())
+                .collect()
+        };
+        let found = speech_in(&tone(0.0005));
+        assert_eq!(found.len(), 2);
+        assert!((found[0].end_sec - 1.).abs() < 0.03 && (found[1].start_sec - 2.).abs() < 0.03, "{found:?}");
+        assert_eq!(speech_in(&tone(0.02)).len(), 1);
+        assert!(speech_in(&[0.; 16_000]).is_empty());
     }
 
     #[test]

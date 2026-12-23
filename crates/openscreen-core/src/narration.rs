@@ -288,12 +288,15 @@ fn fill_gap(
         return;
     }
     let mut at = from;
+    // The end of a long silence belongs to it, however short.
+    let mut silent = false;
     while end - at > EPS {
         if let Some(cut) = cuts
             .iter()
             .find(|r| r.start <= at + EPS && at < r.end - EPS)
         {
             at = end.min(cut.end);
+            silent = false;
             continue;
         }
         let mut to = (at + 1.).min(end);
@@ -315,10 +318,11 @@ fn fill_gap(
                 to = to.min(span.start);
             }
         }
-        if !empty && erased.is_none() && !erasures.is_empty() && to - at < 0.30 - EPS {
+        if !empty && !silent && erased.is_none() && !erasures.is_empty() && to - at < 0.30 - EPS {
             at = to;
             continue;
         }
+        silent = erased.is_none();
         sheet.push(
             Piece {
                 clip,

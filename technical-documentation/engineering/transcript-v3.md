@@ -32,6 +32,10 @@ Le texte se lit et se modifie en continu. Aucune bascule de mode. Le curseur tra
 
 **Durée d’une lettre.** Chaque lettre a sa durée, la ponctuation n’en a pas. Effacer une lettre raccourcit le mot et laisse sa durée libre juste après. La retaper rend au mot son calage d’origine. Un mot n’est jamais partagé entre la vidéo et un clip inséré : il se resserre jusqu’à environ 1,25 fois un débit normal, puis passe en entier dans le clip.
 
+**Pauses.** Le temps d’un mot s’arrête où la voix s’arrête : une pause n’est jamais comptée dans le mot qui la suit. Les projets transcrits avant cette règle sont corrigés d’après le son à l’ouverture. Un blanc est large comme le texte qui y tient.
+
+**Retaper.** Effacer des lettres puis taper les mêmes rend l’état de départ, quel que soit le débit du mot. Seul un texte plus long que l’original peut demander un clip.
+
 **Espaces.** Le premier espace après un mot sépare et ne prend pas de temps. Les suivants avancent dans le silence. Devant un texte, sans temps libre, ils allongent la pause dans un clip inséré.
 
 **Image figée extensible.** Elle vient de la frappe, du micro, ou de clic droit puis « Insérer un clip ». Le texte peut y grandir ou rétrécir. Sa durée de parole déplace les éléments suivants sans écraser leurs mots. L’image reste figée. Un fond discret dans le texte et une teinte dédiée sur la timeline identifient cette insertion. Vidée de son texte, elle disparaît.

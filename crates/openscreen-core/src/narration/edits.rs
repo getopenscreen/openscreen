@@ -270,6 +270,27 @@ fn restore_original_words(
     sync(doc, &host.id)
 }
 
+/// The recorded text typed again in its own place is the recording again.
+pub(super) fn take_back(doc: &mut AxcutDocument, id: &str) -> Result<()> {
+    let mut erased = std::mem::take(&mut doc.timeline.erased_narration);
+    let tr = transcript(doc, id)?;
+    let count = erased.len();
+    erased.retain(|e| {
+        let same = |w: &&mut AxcutWord| {
+            w.text == e.word.text
+                && (w.start_sec - e.word.start_sec).abs() < 1e-6
+                && (w.end_sec - e.word.end_sec).abs() < 1e-6
+        };
+        let plain = e.clip_id == id && e.takes.is_empty() && e.previous_mutes.is_empty() && e.audio_end_sec.is_none();
+        let Some(word) = tr.words.iter_mut().find(same).filter(|_| plain) else { return true };
+        *word = e.word.clone();
+        false
+    });
+    let changed = erased.len() < count;
+    doc.timeline.erased_narration = erased;
+    if changed { sync(doc, id) } else { Ok(()) }
+}
+
 fn remove_rendered_voice(
     sheet: &Sheet,
     doc: &mut AxcutDocument,
@@ -2378,6 +2399,78 @@ mod tests {
         // The head of a word too, without splitting it in two.
         let (doc, _) = typed(&[("bonjour", 0., 0.7), ("tout", 0.7, 1.1)], 1.1, "b", "<B");
         assert_eq!(said(&doc), [(0, "Bonjour".into(), 0, 700), (0, "tout".into(), 700, 1100)]);
+    }
+
+    /// Whatever the word, its pace and its neighbours.
+    fn retype_every_word(doc: &AxcutDocument) {
+        let sheet = Sheet::new(doc);
+        let state = |doc: &AxcutDocument| {
+            let sheet = Sheet::new(doc);
+            let voices: Vec<_> = sheet.pieces.iter().map(|p| (p.edited, p.has_voice, p.audible, p.erased.is_some())).collect();
+            (said(doc), doc.timeline.clips.len(), sheet.writing_text(), voices, doc.timeline.erased_narration.len())
+        };
+        for piece in sheet.pieces.iter().filter(|p| !p.gap()) {
+            for end in piece.range.start + 1..=piece.range.end {
+                for count in 1..=end - piece.range.start {
+                    let (mut doc, before) = (doc.clone(), state(doc));
+                    let mut editor = Editor::<Option<()>>::default();
+                    let mut sec = editor.place(&sheet, end, false);
+                    let gone: String = sheet.text[end - count..end].iter().collect();
+                    keys(&mut doc, &mut editor, &mut sec, &("<".repeat(count) + &gone));
+                    assert_eq!(state(&doc), before, "{gone:?} retyped in {:?}", sheet.slice(piece.range.clone()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn typing_removed_letters_again_gives_the_recording_back() {
+        // Real words, from very fast to very slow, touching or not.
+        retype_every_word(&make_narrated_doc(&[(
+            "host",
+            6.,
+            &[
+                ("voit", 0.55, 0.77),
+                ("comment", 0.77, 1.09),
+                ("on", 1.09, 1.19),
+                ("s'il", 1.36, 1.56),
+                ("y", 1.56, 1.58),
+                ("a", 1.58, 1.6),
+                ("l'enregistrement.", 1.6, 2.38),
+                ("Donc", 4.5, 5.69),
+            ],
+        )]));
+        // Any project: RETYPE=project.openscreen cargo test typing_removed
+        if let Ok(path) = std::env::var("RETYPE") {
+            retype_every_word(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap());
+        }
+        // Only text beyond the word needs a clip.
+        let fast: &[WordSpec<'_>] = &[("comment", 0., 0.32), ("on", 0.32, 0.42)];
+        let (doc, _) = typed(fast, 0.42, "comment", "s");
+        assert_eq!(said(&doc)[0], (0, "comments".into(), 0, 320));
+        let (doc, _) = typed(fast, 0.42, "comment", " donc");
+        assert_eq!((said(&doc)[0].clone(), doc.timeline.clips.len()), ((0, "comment".into(), 0, 320), 3));
+    }
+
+    #[test]
+    fn a_pause_inside_a_recorded_word_becomes_free_time() {
+        let words: &[WordSpec<'_>] = &[("fin.", 0., 1.1), ("Donc", 1.1, 3.6), ("après", 3.6, 4.)];
+        let mut doc = make_narrated_doc(&[("host", 4., words)]);
+        let speech: Vec<crate::stt::SttVadSegment> =
+            serde_json::from_str(r#"[{"start":0.0,"end":1.16},{"start":3.3,"end":4.0}]"#).unwrap();
+        let asset = doc.timeline.clips[0].asset_id.clone();
+        for w in &mut doc.transcripts[0].words {
+            w.source = Some(WordSource::Asr);
+        }
+        assert!(crate::stt::trim_pauses(&mut doc, &asset, &speech));
+        assert!(!crate::stt::trim_pauses(&mut doc, &asset, &speech), "nothing left to do");
+        assert_eq!(said(&doc)[1], (0, "Donc".into(), 3300, 3600));
+        // Typing there fills the pause. It opens no clip.
+        let mut editor = Editor::<Option<()>>::default();
+        let mut sec = editor.place(&Sheet::new(&doc), 4, false);
+        keys(&mut doc, &mut editor, &mut sec, " voici la suite");
+        assert_eq!((doc.timeline.clips.len(), said(&doc).len()), (1, 6));
+        assert_eq!(said(&doc)[4], (0, "Donc".into(), 3300, 3600));
     }
 
     #[test]

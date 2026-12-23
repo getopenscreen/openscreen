@@ -795,6 +795,7 @@ public struct ManageRecordingsModalView: View {
     @State private var usedProjectFileNames: Set<String> = []
     @State private var usedProjectPaths: Set<String> = []
     @State private var unreadableProjects: [String] = []
+    @State private var projectsByPath: [String: [String]] = [:]
     @State private var trashError: String?
     @State private var showDeleteConfirmation: Bool = false
     @State private var pendingOpenProjectURL: URL?
@@ -1115,9 +1116,11 @@ public struct ManageRecordingsModalView: View {
             }
         } message: {
             let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(selectedSizeBytes), countStyle: .file)
-            Text(isFr
+            let users = Set(selectedPaths.flatMap { projectsByPath[$0] ?? [] }).sorted().joined(separator: ", ")
+            Text((isFr
                 ? "Déplacer \(selectedPaths.count) élément(s) (\(sizeStr)) vers la Corbeille ?"
                 : "Move \(selectedPaths.count) selected item(s) (\(sizeStr)) to Trash?")
+                + (users.isEmpty ? "" : "\n" + (isFr ? "Utilisé par : " : "Used by: ") + users))
         }
     }
 
@@ -1184,6 +1187,7 @@ public struct ManageRecordingsModalView: View {
             projectFiles.insert(URL(fileURLWithPath: entry.path).standardizedFileURL)
         }
         var unreadable: [String] = []
+        var projectsUsing: [String: [String]] = [:]
         for projURL in projectFiles {
             guard let data = try? Data(contentsOf: projURL),
                   let rawText = String(data: data, encoding: .utf8),
@@ -1194,6 +1198,7 @@ public struct ManageRecordingsModalView: View {
             for entry in services.recordings where !entry.isProject {
                 if rawText.contains(entry.name) {
                     allPaths.insert(normalizedPath(entry.path))
+                    projectsUsing[entry.path, default: []].append(projURL.deletingPathExtension().lastPathComponent)
                     allNames.insert(entry.name.lowercased())
                 }
             }
@@ -1203,6 +1208,7 @@ public struct ManageRecordingsModalView: View {
         usedProjectPaths = allPaths
         usedProjectFileNames = allNames
         unreadableProjects = unreadable.sorted()
+        projectsByPath = projectsUsing
         selectedPaths = selectedPaths.filter { !openSet.contains(normalizedPath($0)) }
     }
 }

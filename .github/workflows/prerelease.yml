@@ -195,3 +195,57 @@ jobs:
             echo "- #rc-testing is announced automatically once the build publishes the pre-release."
             echo "- Run \`Promote RC to stable\` when QA is green."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Initialize RC campaign in Rusuban Cloud
+        continue-on-error: true
+        env:
+          RUSUBAN_CLOUD_URL: ${{ vars.RUSUBAN_CLOUD_URL }}
+          RUSUBAN_PROJECT_ID: openscreen
+          RC_TAG: ${{ steps.version.outputs.rc_tag }}
+          TARGET_VERSION: ${{ steps.version.outputs.next }}
+          RELEASE_BRANCH: release/v${{ steps.version.outputs.next }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          RUSUBAN_CI_TOKEN: ${{ secrets.RUSUBAN_CI_TOKEN }}
+        run: |
+          node --input-type=module - <<'EOF'
+          const baseUrl = (process.env.RUSUBAN_CLOUD_URL || "").trim().replace(/\/+$/, "");
+          if (!baseUrl) {
+            console.log("::warning::RUSUBAN_CLOUD_URL is not configured; skipping Rusuban Cloud RC campaign initialization.");
+            process.exit(0);
+          }
+          const projectId = (process.env.RUSUBAN_PROJECT_ID || "openscreen").trim() || "openscreen";
+          const rcTag = (process.env.RC_TAG || "").trim();
+          const url = `${baseUrl}/api/v1/projects/${encodeURIComponent(projectId)}/rc/campaigns`;
+          const headers = {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          };
+          const cfId = (process.env.CF_ACCESS_CLIENT_ID || "").trim();
+          const cfSecret = (process.env.CF_ACCESS_CLIENT_SECRET || "").trim();
+          const token = (process.env.RUSUBAN_CI_TOKEN || "").trim();
+          if (cfId) headers["CF-Access-Client-Id"] = cfId;
+          if (cfSecret) headers["CF-Access-Client-Secret"] = cfSecret;
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const payload = {
+            projectId,
+            rcTag,
+            targetVersion: (process.env.TARGET_VERSION || "").trim(),
+            branch: (process.env.RELEASE_BRANCH || "").trim(),
+            commitSha: (process.env.GITHUB_SHA || "").trim(),
+            repository: (process.env.GITHUB_REPOSITORY || "").trim(),
+            workflowRunId: (process.env.GITHUB_RUN_ID || "").trim(),
+            status: "cutting",
+          };
+          const res = await fetch(url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) {
+            const body = await res.text().catch(() => "");
+            console.log(`::warning::Rusuban Cloud RC campaign initialization failed (HTTP ${res.status}): ${body.slice(0, 300)}`);
+            process.exit(1);
+          }
+          console.log(`Initialized Rusuban Cloud RC campaign for ${rcTag} (HTTP ${res.status}).`);
+          EOF

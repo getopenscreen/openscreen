@@ -1,0 +1,31 @@
+{
+	"$schema": "../refract/schema/parity.config.schema.json",
+	"name": "openscreen",
+	"platforms": {
+		"windows": {
+			"lang": "ts-cpp",
+			"root": ".",
+			"extensions": [".ts", ".tsx", ".cpp", ".h"]
+		},
+		"macos": {
+			"lang": "ts-swift",
+			"root": ".",
+			"extensions": [".ts", ".tsx", ".swift"]
+		},
+		"linux": {
+			"lang": "ts-rust",
+			"root": ".",
+			"extensions": [".ts", ".tsx", ".rs"]
+		}
+	},
+	"core": {
+		"root": "src"
+	},
+	"ssot": {
+		"states": "parity/states.json",
+		"contracts": "parity/contracts.json",
+		"rubric": "parity/rubric.json",
+		"invariants": "parity/invariants.yaml",
+		"sequences": "parity/sequences.json"
+	}
+}

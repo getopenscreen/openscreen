@@ -1,0 +1,170 @@
+{
+	"sequences": [
+		{
+			"id": "seq_timeline_scrub_full_camera_zoom",
+			"group": "Timeline / Preview",
+			"surface": "Preview Canvas & Timeline Ruler",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"src/components/ai-edition/Preview.tsx",
+				"src/components/ai-edition/PreviewCanvas.tsx",
+				"src/components/ai-edition/WebcamOverlay.tsx"
+			],
+			"preconditions": {
+				"fixture": "golden-timecode",
+				"regions": ["cameraFullscreenRegions", "zoomRegions", "annotationRegions"]
+			},
+			"actions": [
+				{ "type": "loadProject", "project": "golden-timecode/project.openscreen" },
+				{ "type": "scrub", "fromSec": 0.5, "toSec": 6.5, "durationMs": 2200 },
+				{ "type": "pause" },
+				{ "type": "seek", "timeSec": 4.2, "expect": "full-camera-active" },
+				{ "type": "scrub", "fromSec": 9.0, "toSec": 12.0, "durationMs": 1500 }
+			],
+			"assertions": {
+				"minDurationSec": 3.0,
+				"maxFrozenFrameRun": 2,
+				"requireMonotonicTimecode": false,
+				"maxPreviewExportDelta": 0.05
+			},
+			"rubric": ["os_red_frozen_or_desynced_playback"],
+			"platformExceptions": []
+		},
+		{
+			"id": "seq_playback_cross_clip_seek",
+			"group": "Timeline / Preview",
+			"surface": "Transport & Multi-Clip VirtualPreview",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"src/components/ai-edition/VirtualPreview.tsx",
+				"src/components/ai-edition/Preview.tsx",
+				"src/components/ai-edition/TransportBar.tsx"
+			],
+			"preconditions": {
+				"clipCount": 2,
+				"totalDurationSec": 15
+			},
+			"actions": [
+				{ "type": "play", "startSec": 4.8 },
+				{ "type": "wait", "ms": 3000, "expect": "crosses-clip-junction-playing" },
+				{ "type": "seek", "timeSec": 2.0 },
+				{ "type": "wait", "ms": 1000, "expect": "playing-advances-from-2s" },
+				{ "type": "seek", "timeSec": 11.0 },
+				{ "type": "wait", "ms": 1000, "expect": "playing-advances-from-11s" },
+				{ "type": "pause" }
+			],
+			"assertions": {
+				"minDurationSec": 4.5,
+				"maxFrozenFrameRun": 2,
+				"requireMonotonicTimecode": true,
+				"requireAudioTrack": true,
+				"maxPreviewExportDelta": 0.05
+			},
+			"rubric": ["os_red_frozen_or_desynced_playback"],
+			"platformExceptions": []
+		},
+		{
+			"id": "seq_hud_drag_and_tooltips",
+			"group": "Launch / HUD",
+			"surface": "HUD Overlay",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"electron/windows.ts",
+				"electron/hudWindowBounds.ts",
+				"src/components/launch/HudControls.tsx",
+				"src/components/launch/LaunchWindow.tsx"
+			],
+			"preconditions": {
+				"hudVisible": true,
+				"inputMethod": "real-os-pointer"
+			},
+			"actions": [
+				{ "type": "hover", "target": "launch-record-button", "expect": "single-tooltip-visible" },
+				{ "type": "drag", "target": "hud-drag-handle", "dx": 280, "dy": -120, "durationMs": 900 },
+				{ "type": "wait", "ms": 400, "expect": "hud-position-stable" },
+				{ "type": "click", "target": "launch-tray-layout-button" },
+				{ "type": "hover", "target": "launch-device-settings-button", "expect": "single-tooltip-visible" }
+			],
+			"assertions": {
+				"minDurationSec": 2.0,
+				"maxFrozenFrameRun": 4,
+				"requireMonotonicTimecode": false
+			},
+			"rubric": ["os_adapt_hud_click_through_mechanism", "os_red_unclickable_or_clipped_hud"],
+			"platformExceptions": []
+		},
+		{
+			"id": "seq_live_capture_pause_resume_stop",
+			"group": "Recording / Capture",
+			"surface": "Live Recording Lifecycle",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"electron/main.ts",
+				"electron/ipc/handlers.ts",
+				"electron/native/**",
+				"src/components/launch/LaunchWindow.tsx"
+			],
+			"preconditions": {
+				"sourceSelected": true,
+				"audioEnabled": true
+			},
+			"actions": [
+				{ "type": "click", "target": "launch-record-button" },
+				{ "type": "wait", "ms": 3500, "expect": "countdown-and-recording-active" },
+				{ "type": "click", "target": "launch-pause-button" },
+				{ "type": "wait", "ms": 1000, "expect": "elapsed-timer-paused" },
+				{ "type": "click", "target": "launch-resume-button" },
+				{ "type": "wait", "ms": 1500, "expect": "elapsed-timer-advancing" },
+				{ "type": "click", "target": "launch-record-button", "expect": "editor-opens-with-asset" }
+			],
+			"assertions": {
+				"minDurationSec": 5.0,
+				"maxFrozenFrameRun": 3,
+				"requireMonotonicTimecode": true,
+				"requireAudioTrack": true
+			},
+			"rubric": ["os_red_silent_recording_or_data_loss", "os_red_black_or_wrong_dimension_capture"],
+			"platformExceptions": []
+		},
+		{
+			"id": "seq_export_preview_parity",
+			"group": "Export",
+			"surface": "Native Compositor Export",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"src/native/compositorViewClient.ts",
+				"src/components/ai-edition/ExportDialog.tsx",
+				"crates/compositor/**"
+			],
+			"preconditions": {
+				"fixture": "golden-timecode",
+				"exportFormat": "mp4"
+			},
+			"actions": [
+				{ "type": "loadProject", "project": "golden-timecode/project.openscreen" },
+				{ "type": "capturePreviewFrames", "timestampsSec": [1.0, 4.5, 8.0, 11.0] },
+				{ "type": "exportMp4", "quality": "source" },
+				{ "type": "compareExportFrames", "timestampsSec": [1.0, 4.5, 8.0, 11.0] }
+			],
+			"assertions": {
+				"minDurationSec": 4.0,
+				"maxFrozenFrameRun": 1,
+				"requireMonotonicTimecode": true,
+				"requireAudioTrack": true,
+				"maxPreviewExportDelta": 0.03
+			},
+			"rubric": ["os_red_preview_export_divergence"],
+			"platformExceptions": []
+		}
+	]
+}

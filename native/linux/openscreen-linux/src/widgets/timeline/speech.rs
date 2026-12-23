@@ -2,7 +2,7 @@
 //! text still waits for a voice. Paint only, never a timeline region.
 use super::TimelinePill;
 use gtk4::cairo;
-use openscreen_core::narration::SpeechSpan;
+use openscreen_core::{clip_wave::ClipWave, narration::SpeechSpan};
 
 pub(super) fn paint(
     cr: &cairo::Context,
@@ -73,29 +73,52 @@ pub(super) fn paint(
     let _ = cr.restore();
 }
 
-/// The lower part of the card, under the label and the badges.
-pub(super) fn wave(cr: &cairo::Context, clip: &TimelinePill, levels: &[f32], rtl: bool) {
-    let n = levels.len();
-    if n < 2 || clip.width <= 36. {
+/// The lower part of the card, under the label and the badges. The voice stands
+/// up, the system sound and the imported tracks hang below it.
+pub(super) fn wave(cr: &cairo::Context, clip: &TimelinePill, wave: &ClipWave, rtl: bool) {
+    if clip.width <= 36. {
         return;
     }
-    let (bottom, height) = (clip.y + clip.height, clip.height * 0.58);
+    let height = clip.height * 0.58;
+    let below = if wave.others.is_empty() { 0. } else { height * 0.36 };
+    let base = clip.y + clip.height - below;
+    let _ = cr.save();
+    let radius = super::pill_corner_radius(clip.lane, clip.width, clip.height);
+    super::rounded_rect_path(cr, clip.x, clip.y, clip.width, clip.height, radius);
+    cr.clip();
+    // A floor keeps a silent card readable as sound.
+    curve(cr, clip, &wave.levels, rtl, (base, below - height, 0.08), ((0.043, 0.071, 0.125), 0.16, 0.5));
+    curve(cr, clip, &wave.others, rtl, (base + 1., below - 1., 0.), ((1., 1., 1.), 0.38, 0.7));
+    let _ = cr.restore();
+}
+
+/// `height` is negative for a curve that stands up from `base`.
+fn curve(
+    cr: &cairo::Context,
+    clip: &TimelinePill,
+    levels: &[f32],
+    rtl: bool,
+    (base, height, floor): (f64, f64, f64),
+    ((r, g, b), area, line): ((f64, f64, f64), f64, f64),
+) {
+    let n = levels.len();
+    if n < 2 {
+        return;
+    }
     let point = |i: usize| {
         let i = i.min(n - 1);
         let along = clip.width * i as f64 / (n - 1) as f64;
-        // A floor keeps a silent card readable as sound.
-        let level = f64::from(levels[i]).clamp(0.08, 1.);
         let x = if rtl { clip.width - along } else { along };
-        (clip.x + x, bottom - height * level)
+        (clip.x + x, base + height * f64::from(levels[i]).clamp(floor, 1.))
     };
-    let curve = || {
+    let draw = || {
         let (x, y) = point(0);
         cr.line_to(x, y);
         for i in 0..n - 1 {
             // Catmull-Rom, held inside the box like the original waveform.
             let ((ax, ay), (bx, by)) = (point(i), point(i + 1));
             let (before, after) = (point(i.saturating_sub(1)).1, point(i + 2).1);
-            let inside = |y: f64| y.clamp(bottom - height, bottom);
+            let inside = |y: f64| y.clamp(base.min(base + height), base.max(base + height));
             let third = (bx - ax) / 6.;
             cr.curve_to(
                 ax + third,
@@ -107,21 +130,16 @@ pub(super) fn wave(cr: &cairo::Context, clip: &TimelinePill, levels: &[f32], rtl
             );
         }
     };
-    let _ = cr.save();
-    let radius = super::pill_corner_radius(clip.lane, clip.width, clip.height);
-    super::rounded_rect_path(cr, clip.x, clip.y, clip.width, clip.height, radius);
-    cr.clip();
-    cr.move_to(point(0).0, bottom);
-    curve();
-    cr.line_to(point(n - 1).0, bottom);
+    cr.move_to(point(0).0, base);
+    draw();
+    cr.line_to(point(n - 1).0, base);
     cr.close_path();
-    cr.set_source_rgba(0.043, 0.071, 0.125, 0.16);
+    cr.set_source_rgba(r, g, b, area);
     let _ = cr.fill();
-    curve();
-    cr.set_source_rgba(0.043, 0.071, 0.125, 0.5);
+    draw();
+    cr.set_source_rgba(r, g, b, line);
     cr.set_line_width(1.2);
     let _ = cr.stroke();
-    let _ = cr.restore();
 }
 
 #[cfg(test)]

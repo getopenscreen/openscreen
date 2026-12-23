@@ -2347,7 +2347,7 @@ fn draw_timeline_static_lanes_fitted(
             cr.set_line_width(1.0);
             let _ = cr.stroke();
             if let Some(wave) = model.waves.iter().find(|w| w.clip_id == pill.id) {
-                speech::wave(cr, pill, &wave.levels, model.rtl);
+                speech::wave(cr, pill, wave, model.rtl);
             }
 
             // Circular dark Edit (pencil) badge + duration label + right Trash (delete) badge

@@ -377,7 +377,9 @@ final class NarrationModel: ObservableObject {
     /// Real sound of each clip card, decoded away from the main thread.
     struct ClipWave: Decodable, Equatable {
         let clipId: String
+        /// The voice, then every other sound. `others` is empty when there are none.
         let levels: [Double]
+        let others: [Double]
     }
     @Published private(set) var waves: [ClipWave] = []
     private var heard: AxcutDocumentModel?

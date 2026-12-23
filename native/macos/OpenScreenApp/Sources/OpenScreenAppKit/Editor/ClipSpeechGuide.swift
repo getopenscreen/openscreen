@@ -32,36 +32,50 @@ struct ClipSpeechGuide: View {
     }
 }
 
-/// The recorded or generated sound of one card, on its lower part.
+/// The sound of one card, on its lower part. The voice stands up, the system sound and the
+/// imported tracks hang below it.
 struct ClipWaveform: View {
     @ObservedObject var narration: NarrationModel
     let clipID: String
 
     var body: some View {
-        let levels = narration.waves.first { $0.clipId == clipID }?.levels ?? []
+        let wave = narration.waves.first { $0.clipId == clipID }
         Canvas { context, size in
-            guard levels.count > 1, size.width > 36 else { return }
+            guard let wave, size.width > 36 else { return }
+            let below = wave.others.isEmpty ? 0 : size.height * 0.36
+            let base = size.height - below
             // A floor keeps a silent card readable as sound.
-            let y = levels.map { size.height * (1 - min(1, max(0.08, $0))) }
-            let step = size.width / Double(y.count - 1)
-            func inside(_ value: Double) -> Double { min(size.height, max(0, value)) }
-            var line = Path()
-            line.move(to: CGPoint(x: 0, y: y[0]))
-            for i in 0..<(y.count - 1) {
-                // Catmull-Rom, held inside the box like the original waveform.
-                let (x, before, after) = (Double(i) * step, y[max(0, i - 1)], y[min(y.count - 1, i + 2)])
-                line.addCurve(
-                    to: CGPoint(x: x + step, y: y[i + 1]),
-                    control1: CGPoint(x: x + step / 6, y: inside(y[i] + (y[i + 1] - before) / 6)),
-                    control2: CGPoint(x: x + step * 5 / 6, y: inside(y[i + 1] - (after - y[i]) / 6)))
-            }
-            var area = line
-            area.addLine(to: CGPoint(x: size.width, y: size.height))
-            area.addLine(to: CGPoint(x: 0, y: size.height))
-            area.closeSubpath()
-            let ink = Color(hex: "#0b1220")
-            context.fill(area, with: .color(ink.opacity(0.16)))
-            context.stroke(line, with: .color(ink.opacity(0.5)), lineWidth: 1.2)
+            draw(wave.levels.map { max(0.08, $0) }, in: context, width: size.width,
+                 base: base, height: -base, ink: Color(hex: "#0b1220"), area: 0.16, line: 0.5)
+            draw(wave.others, in: context, width: size.width,
+                 base: base + 1, height: below - 1, ink: .white, area: 0.38, line: 0.7)
         }
+    }
+
+    /// `height` is negative for a curve that stands up from `base`.
+    private func draw(
+        _ levels: [Double], in context: GraphicsContext, width: Double,
+        base: Double, height: Double, ink: Color, area: Double, line: Double
+    ) {
+        guard levels.count > 1 else { return }
+        let y = levels.map { base + height * min(1, max(0, $0)) }
+        let step = width / Double(y.count - 1)
+        func inside(_ value: Double) -> Double { min(max(base, base + height), max(min(base, base + height), value)) }
+        var curve = Path()
+        curve.move(to: CGPoint(x: 0, y: y[0]))
+        for i in 0..<(y.count - 1) {
+            // Catmull-Rom, held inside the box like the original waveform.
+            let (x, before, after) = (Double(i) * step, y[max(0, i - 1)], y[min(y.count - 1, i + 2)])
+            curve.addCurve(
+                to: CGPoint(x: x + step, y: y[i + 1]),
+                control1: CGPoint(x: x + step / 6, y: inside(y[i] + (y[i + 1] - before) / 6)),
+                control2: CGPoint(x: x + step * 5 / 6, y: inside(y[i + 1] - (after - y[i]) / 6)))
+        }
+        var filled = curve
+        filled.addLine(to: CGPoint(x: width, y: base))
+        filled.addLine(to: CGPoint(x: 0, y: base))
+        filled.closeSubpath()
+        context.fill(filled, with: .color(ink.opacity(area)))
+        context.stroke(curve, with: .color(ink.opacity(line)), lineWidth: 1.2)
     }
 }

@@ -917,6 +917,8 @@ impl ZeroCopyGpuPipeline {
         let clip_badge_hov_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
         let wave_area_b = self.make_brush(RgbaColor::from_hex(0x0b1220, 0.16))?;
         let wave_line_b = self.make_brush(RgbaColor::from_hex(0x0b1220, 0.50))?;
+        let others_area_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.38))?;
+        let others_line_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.70))?;
         let handle_hot_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.94))?;
         let handle_band_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.24))?;
         let glow_alpha = if tokens.mode == ThemeMode::Dark {
@@ -1092,21 +1094,33 @@ impl ZeroCopyGpuPipeline {
             }
 
             if pill.kind == TimelinePillKind::Clip {
-                // Smooth Catmull-Rom Audio Waveform standing on bottom 58% of clip card
-                if let Some(levels) = state.clip_waves.get(&pill.id).filter(|_| pill.rect.width > 36.0) {
+                // The bottom 58% of the card: the voice stands up, the other sounds hang below it.
+                if let Some(wave) = state.clip_waves.get(&pill.id).filter(|_| pill.rect.width > 36.0) {
                     let wave_h = pill.rect.height * 0.58;
+                    let others_h = if wave.others.is_empty() { 0.0 } else { wave_h * 0.36 };
                     let wave_rect = RectF {
                         x: pill.rect.x,
                         y: pill.rect.y + pill.rect.height - wave_h,
                         width: pill.rect.width,
-                        height: wave_h,
+                        height: wave_h - others_h,
                     };
                     self.draw_catmull_rom_waveform(
                         pill.rect,
                         radius,
-                        wave_rect,
-                        levels,
+                        RectF { y: wave_rect.y + wave_rect.height + 1.0, height: others_h - 1.0, ..wave_rect },
+                        &wave.others,
                         output_gain,
+                        true,
+                        &others_area_b,
+                        &others_line_b,
+                    );
+                    self.draw_catmull_rom_waveform(
+                        pill.rect,
+                        radius,
+                        wave_rect,
+                        &wave.levels,
+                        output_gain,
+                        false,
                         &wave_area_b,
                         &wave_line_b,
                     );
@@ -1270,6 +1284,7 @@ impl ZeroCopyGpuPipeline {
                                 wave_rect,
                                 &sliced_peaks,
                                 tr_gain,
+                                false,
                                 &aud_wave_area_b,
                                 &aud_wave_line_b,
                             );
@@ -1723,6 +1738,7 @@ impl ZeroCopyGpuPipeline {
         wave_rect: RectF,
         peaks: &[f32],
         gain: f32,
+        hanging: bool,
         area_brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
         line_brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
     ) {
@@ -1763,8 +1779,9 @@ impl ZeroCopyGpuPipeline {
                 let ys: Vec<f32> = peaks
                     .iter()
                     .map(|&pk| {
-                        let pct = (pk * gain).clamp(0.0, 1.0).max(0.08);
-                        wave_rect.y + wave_rect.height * (1.0 - pct)
+                        let pct = (pk * gain).clamp(0.0, 1.0);
+                        // A floor keeps a silent card readable as sound.
+                        wave_rect.y + wave_rect.height * if hanging { pct } else { 1.0 - pct.max(0.08) }
                     })
                     .collect();
                 let x_of = |i: f32| wave_rect.x + (i / ((n - 1) as f32)) * wave_rect.width;
@@ -1782,7 +1799,7 @@ impl ZeroCopyGpuPipeline {
                         }),
                 ) {
                     if let (Ok(asink), Ok(lsink)) = (area_geom.Open(), line_geom.Open()) {
-                        let bottom_y = wave_rect.y + wave_rect.height;
+                        let bottom_y = wave_rect.y + if hanging { 0.0 } else { wave_rect.height };
                         let p0 = D2D_POINT_2F {
                             x: x_of(0.0),
                             y: ys[0],

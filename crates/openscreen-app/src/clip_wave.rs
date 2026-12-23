@@ -1,12 +1,13 @@
 //! Decoded peaks behind `openscreen_core::clip_wave`, shared by the three shells.
-use openscreen_core::clip_wave::{clip_waves as project, ClipWave};
+use openscreen_core::clip_wave::{clip_waves as project, ClipWave, Sounds};
 use openscreen_core::document::AxcutDocument;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 type Peaks = Option<Arc<[f32]>>;
-type Key = (String, u64, Option<SystemTime>);
+/// File, size and date, and the file whose level it is heard at.
+type Key = (String, u64, Option<SystemTime>, String);
 
 /// Keeps the waves of an edited document up to date without blocking its window.
 #[derive(Debug)]
@@ -28,8 +29,8 @@ impl ClipWaves {
         self.shown.clone()
     }
 
-    pub fn get(&self, clip_id: &str) -> Option<&[f32]> {
-        self.shown.iter().find(|w| w.clip_id == clip_id).map(|w| &w.levels[..])
+    pub fn get(&self, clip_id: &str) -> Option<&ClipWave> {
+        self.shown.iter().find(|w| w.clip_id == clip_id)
     }
 
     /// Call from the UI tick. True when the timeline must be redrawn.
@@ -66,15 +67,23 @@ impl ClipWaves {
 pub fn clip_waves(doc: &AxcutDocument) -> Vec<ClipWave> {
     project(doc, |asset| {
         let path = crate::settings_store::resolve_bundled_asset_path(asset.effective_audio_source_path());
-        peaks(&path, asset.duration_sec)
+        let of = |file: &std::path::Path| peaks(&file.to_string_lossy(), asset.duration_sec, &path);
+        match crate::take_sounds::apart(path.as_ref()) {
+            Some([voice, system]) => Sounds {
+                voice: voice.as_deref().and_then(of),
+                system: system.as_deref().and_then(of),
+            },
+            None => Sounds { voice: of(path.as_ref()), system: None },
+        }
     })
 }
 
-fn peaks(path: &str, duration: Option<f64>) -> Peaks {
+/// `heard_as` is the file playback levels: both sounds of a take follow its mix.
+fn peaks(path: &str, duration: Option<f64>, heard_as: &str) -> Peaks {
     // ponytail: one lock around decoding, per-file locks if imports ever queue up.
     static CACHE: Mutex<Option<HashMap<Key, Peaks>>> = Mutex::new(None);
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    let key = (path.to_owned(), meta.len(), meta.modified().ok());
+    let key = (path.to_owned(), meta.len(), meta.modified().ok(), heard_as.to_owned());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_default();
     if let Some(hit) = cache.get(&key) {
@@ -83,7 +92,7 @@ fn peaks(path: &str, duration: Option<f64>) -> Peaks {
     // A generated voice can be ten times quieter than the recording next to it.
     // Playback and export level both with this gain, so the curve does too.
     let found = decode(path, duration.filter(|d| d.is_finite() && *d > 0.)).map(|p| {
-        let gain = heard_gain(path);
+        let gain = heard_gain(heard_as);
         p.iter().map(|v| (v * gain).min(1.)).collect()
     });
     cache.insert(key, found.clone());

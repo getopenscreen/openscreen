@@ -106,6 +106,7 @@ struct TranscriptWritingView: View {
         .onReceive(controller.clockStore.$timelineSec) { position in
             narration.editor?.followPlayback(position)
         }
+        .onChange(of: controller.playing) { _ in narration.editor?.needsDisplay = true }
         .onChange(of: narration.operation) { progress in
             if progress == nil { narration.reload(controller) }
         }

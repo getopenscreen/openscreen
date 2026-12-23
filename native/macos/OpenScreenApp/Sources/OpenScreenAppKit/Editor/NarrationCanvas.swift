@@ -93,7 +93,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
     private(set) var markerTooltipByTag: [NSView.ToolTipTag: String] = [:]
     private var fr: Bool { localeCode.hasPrefix("fr") }
     private var editingRun = false
-    private(set) var insertMode = false
+    private(set) var insertMode = false { didSet { needsDisplay = true } }
     var selection: Range<Int> { indices.selection(selectedRange()) }
 
     override func setSelectedRanges(
@@ -252,7 +252,9 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         extending = false
         if value.caret != nil { scrollRangeToVisible(selectedRange()) }
         insertMode = false
-        insertionPointColor = NSColor(palette.fg)
+        // draw(_:) paints the one line that is both the caret and the playhead.
+        insertionPointColor = .clear
+        if !reading { followPlayback(model?.controller?.timelineSec) }
         window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
@@ -265,7 +267,19 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
     }
 
     func followPlayback(_ time: Double?) {
-        guard let time, let (piece, progress) = view?.playhead(at: time),
+        // The caret goes with the timeline. A selection stays where it is.
+        if let time, time.isFinite, let view, !reading, selectedRange().length == 0,
+           !view.holds(selection.lowerBound, at: time) {
+            let caret = NSRange(location: indices.utf16(view.offset(at: time)), length: 0)
+            if caret != selectedRange() {
+                extending = true
+                setSelectedRange(caret)
+                extending = false
+                editingRun = false
+            }
+        }
+        guard let time, let (piece, progress) = selectedRange().length == 0
+                ? view?.spot(caret: selection.lowerBound, at: time) : view?.playhead(at: time),
               let layout = layoutManager, let container = textContainer else {
             playheadRect = nil
             return
@@ -292,7 +306,10 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if let playheadRect {
-            NSColor(srgbRed: 0.58, green: 0.51, blue: 1, alpha: 1).setFill()
+            let writing = window?.firstResponder === self && selectedRange().length == 0
+                && model?.controller?.playing != true
+            let idle = NSColor(srgbRed: 0.58, green: 0.51, blue: 1, alpha: 1)
+            (writing ? (insertMode ? .systemOrange : colors.map { NSColor($0.brand) } ?? idle) : idle).setFill()
             playheadRect.fill()
         }
         markers.removeAll(keepingCapacity: true)
@@ -526,13 +543,16 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         setSelectedRange(NSRange(location: selectedRange().location, length: 0))
         insertMode = true
         editingRun = false
-        insertionPointColor = .systemOrange
         window?.makeFirstResponder(self)
     }
 
     func clearInsertMode() {
         insertMode = false
-        if let colors { insertionPointColor = NSColor(colors.fg) }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {

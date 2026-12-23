@@ -67,6 +67,16 @@ struct NarrationSheet: Decodable, Equatable {
         return (piece, min(1, max(0, (time - piece.startSec) / duration)))
     }
 
+    /// Where the one line stands: on the caret's side of a boundary while the
+    /// caret holds this time, else at the exact time.
+    func spot(caret: Int, at time: Double) -> (piece: Piece, fraction: Double)? {
+        guard let piece = at(caret), holds(caret, at: time) else { return playhead(at: time) }
+        let count = max(1, piece.end - piece.start)
+        return (piece, Double(min(count, max(0, caret - piece.start))) / Double(count))
+    }
+
+    func holds(_ caret: Int, at time: Double) -> Bool { abs(position(caret) - time) < 1e-3 }
+
     func offset(at time: Double) -> Int {
         guard let (piece, fraction) = playhead(at: time) else { return 0 }
         return piece.start + Int((Double(piece.end - piece.start) * fraction).rounded())

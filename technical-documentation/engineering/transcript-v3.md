@@ -42,7 +42,7 @@ Sélectionner puis utiliser la commande de coupe. Le texte reste visible, barré
 
 ### Lecture et saisie
 
-La timeline et les sous-titres reflètent chaque modification du texte, des coupes et des insertions dès la saisie. Seule la modification des prises attend une confirmation. Un clic dans le texte situe la tête de lecture. En sens inverse, le déplacement de la tête de lecture ou le scrub dessine un trait fin à la position temporelle correspondante dans le passage, y compris dans les blancs et les insertions. À une jonction, le passage suivant porte le repère. Ce repère de lecture est indépendant du point d’insertion. Le déplacement dans la timeline préserve le focus, la sélection, la frappe en cours et l’historique.
+La timeline et les sous-titres reflètent chaque modification du texte, des coupes et des insertions dès la saisie. Seule la modification des prises attend une confirmation. Un clic dans le texte situe la tête de lecture. **Une seule position.** Le curseur du texte et la tête de lecture sont le même trait, à l’instant exact de la timeline, y compris au milieu d’une lettre, dans les blancs et les insertions. Déplacer la tête de lecture déplace donc le curseur, sans recalage au relâchement. La saisie part de la limite de lettre la plus proche. À une jonction, le passage suivant porte le trait, sauf si le curseur est placé après le mot précédent. Le trait prend la couleur de l’application quand le texte a le clavier, l’orange quand la saisie va insérer un clip. Le déplacement dans la timeline préserve la sélection et l’historique.
 
 ### Annuler et restaurer
 

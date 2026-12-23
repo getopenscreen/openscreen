@@ -373,6 +373,27 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertNil(view.playheadRect)
     }
 
+    func testNarrationCaretAndPlayheadAreOnePosition() throws {
+        let harness = makeNarrationHarness()
+        defer { harness.tearDown() }
+        let view = harness.textView
+        let sheet = try XCTUnwrap(harness.editor.sheet)
+        let words = sheet.pieces.filter { !$0.silence }
+        let last = try XCTUnwrap(words.last)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        // The timeline moves: the caret goes to the nearest letter, the line stays exact.
+        let time = last.startSec + (last.endSec - last.startSec) * 0.4
+        view.followPlayback(time)
+        XCTAssertEqual(view.selection, sheet.offset(at: time)..<sheet.offset(at: time))
+        XCTAssertEqual(try XCTUnwrap(sheet.spot(caret: view.selection.lowerBound, at: time)).fraction, 0.4, accuracy: 1e-6)
+        // The caret after a word keeps its side of the boundary.
+        let end = words[0].end
+        view.setSelectedRange(NSRange(location: NarrationIndices(sheet.text).utf16(end), length: 0))
+        view.followPlayback(sheet.position(end))
+        XCTAssertEqual(view.selection, end..<end)
+        XCTAssertEqual(view.insertionPointColor, .clear)
+    }
+
     func testNarrationWordDeleteNeverCutsVideo() throws {
         for modifier: NSEvent.ModifierFlags in [.option, .control] {
             for code: UInt16 in [51, 117] {

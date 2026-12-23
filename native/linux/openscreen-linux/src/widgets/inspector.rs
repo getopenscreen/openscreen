@@ -7444,8 +7444,11 @@ fn build_audio_page(
     mute_lbl.add_css_class("heading");
     mute_lbl.set_hexpand(true);
     mute_lbl.set_xalign(0.0);
+    // The scroll bar of a selected clip leaves less room than some languages need.
+    mute_lbl.set_wrap(true);
     reg.bind_label(&mute_lbl, "settings.audio.muteRecording", "Mute recording");
     let mute_sw = gtk4::Switch::new();
+    mute_sw.set_valign(gtk4::Align::Center);
     mute_sw.set_active(is_recording_muted(&session.doc.borrow()));
     {
         let cb = Rc::clone(&on_toggle_mute);

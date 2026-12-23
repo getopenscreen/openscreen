@@ -1927,9 +1927,14 @@ impl OpenScreenAppWindow {
 
         // Mode 1: Edit workspace (Chat | Stage/Empty | Inspector) + V4Timeline
         let edit_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        let main_hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        main_hbox.set_vexpand(true);
-        main_hbox.append(&chat.root);
+        let chat_split = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        chat_split.add_css_class("openscreen-split");
+        chat_split.set_wide_handle(true);
+        chat_split.set_vexpand(true);
+        chat_split.set_start_child(Some(&chat.root));
+        chat_split.set_shrink_start_child(false);
+        chat_split.set_shrink_end_child(false);
+        chat_split.set_resize_start_child(false);
         let workspace = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         workspace.add_css_class("openscreen-split");
         workspace.set_wide_handle(true);
@@ -1939,11 +1944,11 @@ impl OpenScreenAppWindow {
         workspace.set_shrink_start_child(false);
         workspace.set_shrink_end_child(false);
         workspace.set_resize_end_child(false);
-        main_hbox.append(&workspace);
+        chat_split.set_end_child(Some(&workspace));
         let split = gtk4::Paned::new(gtk4::Orientation::Vertical);
         split.add_css_class("openscreen-split");
         split.set_wide_handle(true);
-        split.set_start_child(Some(&main_hbox));
+        split.set_start_child(Some(&chat_split));
         split.set_end_child(Some(&timeline.root));
         split.set_shrink_start_child(false);
         split.set_shrink_end_child(false);
@@ -2150,7 +2155,7 @@ impl OpenScreenAppWindow {
                                 tr_open,
                                 Some(sp_r.position()),
                             );
-                            c.set_responsive_width(layout.chat_width);
+                            let chat_extra = c.set_responsive_width(layout.chat_width);
                             if let Some(hdr) = hdr_s.borrow().as_ref() {
                                 hdr.set_compact(layout.compact_toolbar);
                             }
@@ -2165,7 +2170,7 @@ impl OpenScreenAppWindow {
                                     layout.inspector_margin_end,
                                 );
                             }
-                            ws_r.set_position(layout.horizontal_split_pos);
+                            ws_r.set_position((layout.horizontal_split_pos - chat_extra).max(320));
                             sp_r.set_position(layout.vertical_split_pos);
                         }
                     })
@@ -2556,14 +2561,14 @@ impl OpenScreenAppWindow {
                     );
                     hdr_r.set_compact(layout.compact_toolbar);
                     tl_r.set_compact(layout.compact_toolbar);
-                    ch_r.set_responsive_width(layout.chat_width);
+                    let chat_extra = ch_r.set_responsive_width(layout.chat_width);
                     insp_r.set_responsive_bounds(
                         layout.max_inspector_card_width,
                         layout.inspector_margin_top,
                         layout.inspector_margin_bottom,
                         layout.inspector_margin_end,
                     );
-                    ws_r.set_position(layout.horizontal_split_pos);
+                    ws_r.set_position((layout.horizontal_split_pos - chat_extra).max(320));
                     sp_r.set_position(layout.vertical_split_pos);
                 },
             );
@@ -2775,7 +2780,7 @@ impl OpenScreenAppWindow {
         );
         self.header.set_compact(layout.compact_toolbar);
         self.timeline.set_compact(layout.compact_toolbar);
-        self.chat.set_responsive_width(layout.chat_width);
+        let chat_extra = self.chat.set_responsive_width(layout.chat_width);
         self.inspector.set_responsive_bounds(
             layout.max_inspector_card_width,
             layout.inspector_margin_top,
@@ -2783,7 +2788,7 @@ impl OpenScreenAppWindow {
             layout.inspector_margin_end,
         );
         self.workspace_paned
-            .set_position(layout.horizontal_split_pos);
+            .set_position((layout.horizontal_split_pos - chat_extra).max(320));
         self.timeline_paned.set_position(layout.vertical_split_pos);
         layout
     }

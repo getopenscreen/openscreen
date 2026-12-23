@@ -8,7 +8,7 @@
 //! - Per-message Copy to clipboard, Rewind-to-message (restoring prompt + pre-turn document
 //!   snapshot), and collapsible Steps disclosure (`gtk4::Expander`) for tool executions.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -355,6 +355,8 @@ pub struct ChatStripPanelWidget {
     placeholder_label: gtk4::Label,
     view_ctx: ChatViewCtx,
     locale_reg: LocaleRegistry,
+    /// Last width this window size asked for, see `set_responsive_width`.
+    applied_width: Cell<i32>,
 }
 
 impl ChatStripPanelWidget {
@@ -372,7 +374,7 @@ impl ChatStripPanelWidget {
 
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.add_css_class("openscreen-timeline");
-        root.set_size_request(392, -1);
+        root.set_size_request(248, -1);
         root.set_hexpand(false);
         root.set_vexpand(true);
         root.set_visible(false); // Hidden by default matching v2.5.0 02_editor_dark.png
@@ -1218,14 +1220,26 @@ impl ChatStripPanelWidget {
             placeholder_label,
             view_ctx,
             locale_reg,
+            applied_width: Cell::new(0),
         };
 
         panel.refresh(&catalog.borrow());
         panel
     }
 
-    pub fn set_responsive_width(&self, width: i32) {
-        self.root.set_size_request(width.max(248), -1);
+    /// Applies the default width for this window, unless the user dragged the edge.
+    /// Returns how much wider than that default the chat is.
+    pub fn set_responsive_width(&self, width: i32) -> i32 {
+        let Some(split) = self.root.parent().and_downcast::<gtk4::Paned>() else {
+            return 0;
+        };
+        let (now, applied) = (split.position(), self.applied_width.get());
+        if self.root.get_visible() && applied > 0 && now != applied {
+            return now - width;
+        }
+        self.applied_width.set(width);
+        split.set_position(width);
+        0
     }
 
     /// Conversations belong to a project: follow the one that is open.

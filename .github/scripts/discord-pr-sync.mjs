@@ -1,6 +1,16 @@
 import { info, warning } from "@actions/core";
 import { context, getOctokit } from "@actions/github";
-import { createForumThread, patchChannel, postChannelMessage } from "./discord-bot-api.mjs";
+import { createForumThread, postChannelMessage } from "./discord-bot-api.mjs";
+import {
+	cleanDescription,
+	desiredStatusTag,
+	extractThreadId,
+	NO_MENTIONS,
+	safePatchChannel,
+	tagIdsFromLabels,
+	trimThreadName,
+	upsertThreadMarker,
+} from "./discord-pr-shared.mjs";
 import { validateThreadChannel } from "./discord-thread-validator.mjs";
 
 const botToken = (process.env.DISCORD_BOT_TOKEN || "").trim();
@@ -8,82 +18,8 @@ const reviewerRoleId = (process.env.DISCORD_REVIEWER_ROLE_ID || "").trim();
 const forumChannelId = (process.env.DISCORD_PR_FORUM_CHANNEL_ID || "").trim();
 const alertChannelId = (process.env.DISCORD_ALERT_CHANNEL_ID || "").trim();
 
-const THREAD_MARKER_REGEX = /<!--\s*discord-thread-id:(\d+)\s*-->/i;
-
-const TAGS = {
-	open: "1493976692967080096",
-	draft: "1493976782028935279",
-	ready: "1493976833626996756",
-	changes: "1493976909875515564",
-	approved: "1493976951038152764",
-	merged: "1493977049709281320",
-	closed: "1493977108102516786",
-};
-
-const labelTagMap = {
-	bug: "1493977562773458975",
-	enhancement: "1493977619216207993",
-	documentation: "1493978565153394830",
-};
-
-function cleanDescription(text, maxLen = 3500) {
-	if (!text) return "No description provided.";
-	const normalized = text
-		.replace(/\r\n/g, "\n")
-		.replace(/\n{3,}/g, "\n\n")
-		.trim();
-	if (normalized.length <= maxLen) return normalized;
-	return `${normalized.slice(0, maxLen - 1)}…`;
-}
-
-function trimThreadName(name) {
-	return name.length > 95 ? name.slice(0, 95) : name;
-}
-
-function extractThreadId(body) {
-	if (!body) return null;
-	const match = body.match(THREAD_MARKER_REGEX);
-	return match ? match[1] : null;
-}
-
-function upsertThreadMarker(body, threadId) {
-	const cleaned = (body || "").replace(THREAD_MARKER_REGEX, "").trim();
-	return `${cleaned}\n\n<!-- discord-thread-id:${threadId} -->`.trim();
-}
-
-const NO_MENTIONS = { allowed_mentions: { parse: [] } };
-
-async function safePatchChannel(args, contextLabel) {
-	try {
-		await patchChannel(args);
-	} catch (err) {
-		warning(
-			`Discord thread patch failed for ${contextLabel} (continuing): ${err && err.message ? err.message : err}`,
-		);
-	}
-}
-
-function desiredStatusTag(prState) {
-	if (prState.merged && TAGS.merged) return TAGS.merged;
-	if (prState.closed && !prState.merged && TAGS.closed) return TAGS.closed;
-	if (prState.reviewState === "CHANGES_REQUESTED" && TAGS.changes) return TAGS.changes;
-	if (prState.reviewState === "APPROVED" && TAGS.approved) return TAGS.approved;
-	if (prState.draft && TAGS.draft) return TAGS.draft;
-	if (!prState.draft && TAGS.ready) return TAGS.ready;
-	return TAGS.open || null;
-}
-
-function tagIdsFromLabels(labels) {
-	const out = [];
-	for (const label of labels) {
-		const mapped = labelTagMap[label.toLowerCase()] || labelTagMap[label];
-		if (mapped) out.push(String(mapped));
-	}
-	return out;
-}
-
 async function getPullRequest(octokit) {
-	if (context.eventName === "pull_request_target" || context.eventName === "pull_request_review") {
+	if (context.eventName === "pull_request_target") {
 		return context.payload.pull_request || null;
 	}
 	if (context.eventName === "issue_comment") {
@@ -345,47 +281,6 @@ async function main() {
 				if (reviewerRoleId) updateMessage += ` <@&${reviewerRoleId}>`;
 			} else if (action === "converted_to_draft") {
 				updateMessage = `📝 PR #${number} converted to draft`;
-			}
-		} else if (context.eventName === "pull_request_review") {
-			const review = context.payload.review;
-			if (review) {
-				const state = (review.state || "commented").toUpperCase();
-				const reviewer = review.user?.login || "reviewer";
-				updateMessage = `🧪 Review ${state} by **${reviewer}** on PR #${number}`;
-				if (state === "CHANGES_REQUESTED" && reviewerRoleId)
-					updateMessage += ` <@&${reviewerRoleId}>`;
-				updateEmbed = {
-					title: `Review ${state} • PR #${number}`,
-					url: review.html_url || url,
-					description: cleanDescription(review.body || "No review note.", 1000),
-					color:
-						state === "APPROVED" ? 5763719 : state === "CHANGES_REQUESTED" ? 15158332 : 1998671,
-					timestamp: new Date().toISOString(),
-				};
-
-				if (state === "CHANGES_REQUESTED" || state === "APPROVED") {
-					const statusTag = desiredStatusTag({
-						draft: pr.draft,
-						reviewState: state,
-						merged: false,
-						closed: false,
-					});
-					const mappedLabelTags = tagIdsFromLabels(labels);
-					const appliedTags = [...new Set([statusTag, ...mappedLabelTags].filter(Boolean))].slice(
-						0,
-						5,
-					);
-					await safePatchChannel(
-						{
-							botToken,
-							channelId: threadId,
-							payload: {
-								...(appliedTags.length ? { applied_tags: appliedTags } : {}),
-							},
-						},
-						`review ${state}`,
-					);
-				}
 			}
 		} else if (context.eventName === "issue_comment") {
 			const comment = context.payload.comment;

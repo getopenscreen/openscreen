@@ -531,6 +531,7 @@ pub(super) fn key(
         return true;
     }
     let s = Sheet::new(&ctx.state.doc);
+    ctx.state.narration.follow_time(&s, ctx.state.timeline_sec);
     let n = &ctx.state.narration;
     let pos = n.caret.min(s.text.len());
     let r = n.selection();
@@ -642,17 +643,22 @@ pub(super) fn tick(ctx: &mut EditorWindowCtx) {
         };
     }
     if ctx.state.narration_panel() {
-        let moving =
-            ctx.state.playing || !ctx.state.narration.focused;
+        // Same instant for the text cursor and the timeline, whoever moved last.
+        let projection = ctx
+            .state
+            .transcript_projection
+            .get(&ctx.state.doc, ctx.state.scene_dirty);
+        if !ctx.state.narration.taking() {
+            ctx.state.narration.follow_time(&projection.sheet, ctx.state.timeline_sec);
+        }
         if ctx.state.narration.follow
-            || (moving
-                && ctx.needs_render
+            || (ctx.needs_render
                 && ctx
                     .last_user_inspector_scroll
                     .is_none_or(|t| t.elapsed().as_secs_f32() > 2.5))
         {
-            let at = if moving {
-                Sheet::new(&ctx.state.doc).at_time(ctx.state.timeline_sec)
+            let at = if ctx.state.playing || !ctx.state.narration.focused {
+                projection.sheet.at_time(ctx.state.timeline_sec)
             } else {
                 ctx.state.narration.caret
             };

@@ -97,18 +97,25 @@ impl ZeroCopyGpuPipeline {
                 if focused && sel.contains(&offset) {
                     fill(r, t.brand.with_alpha(0.24), 2.)?;
                 }
-                if ctl.active && !review && focused && !state.playing && sel.is_empty() {
-                    let x = if n.caret > offset {
-                        r.x + r.width - 1.
-                    } else {
-                        r.x
-                    };
-                    rule(x, cy - 9., 1.4, 18., t.brand)?;
-                }
             }
             Visual::Narration(D::Playhead) => {
-                rule(r.x, r.y, r.width, r.height, t.fg_emphasis.with_alpha(0.65))?;
-                rule(r.x - 1.5, r.y, 4., 1.5, t.fg_emphasis)?;
+                let text = &ctl.value_label;
+                let advance = |i: usize| {
+                    let prefix = &text[..crate::ui_model::char_to_byte_idx(text, i)];
+                    self.measure_text_width(prefix, 13., normal, FontFamilyKind::Ui, locale)
+                };
+                let mut x = r.x;
+                if !text.is_empty() {
+                    let at = ctl.slider_frac * text.chars().count() as f32;
+                    let left = advance(at as usize);
+                    x += 1. + left + (advance(at as usize + 1) - left) * at.fract();
+                }
+                if focused && !state.playing && sel.is_empty() {
+                    rule(x, r.y, 1.4, r.height, if n.mode == Mode::Insert { t.warn } else { t.brand })?;
+                } else {
+                    rule(x, r.y, r.width, r.height, t.fg_emphasis.with_alpha(0.65))?;
+                    rule(x - 1.5, r.y, 4., 1.5, t.fg_emphasis)?;
+                }
             }
             Visual::Narration(D::Footer) => {
                 fill(r, t.surface.with_alpha(1.), 0.)?;
@@ -389,27 +396,6 @@ impl ZeroCopyGpuPipeline {
                         20.,
                         t.brand.with_alpha(0.27),
                     )?;
-                }
-                if ctl.active && !review && focused && !state.playing && sel.is_empty()
-                {
-                    let x = advance(n.caret);
-                    if n.mode == Mode::Overtype && n.caret < end {
-                        let w = (advance(n.caret + 1) - x).max(3.);
-                        rule(x, cy - 9., w, 18., t.brand.with_alpha(0.23))?;
-                        rule(x, cy + 8., w, 1.5, t.brand)?;
-                    } else {
-                        rule(
-                            x,
-                            cy - 9.,
-                            1.4,
-                            18.,
-                            if n.mode == Mode::Insert {
-                                t.warn
-                            } else {
-                                t.brand
-                            },
-                        )?;
-                    }
                 }
                 self.draw_text(
                     if blanked { "···" } else { &ctl.label },

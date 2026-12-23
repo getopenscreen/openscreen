@@ -7,6 +7,10 @@ impl EditorPilotState {
         &mut self,
         f: impl FnOnce(&mut Session<'_, progress::Progress>) -> Result<T>,
     ) -> Result<T> {
+        if self.narration.focused {
+            let sheet = Sheet::new(&self.doc);
+            self.narration.follow_time(&sheet, self.timeline_sec);
+        }
         let mut session = Session::new(&mut self.doc, &mut self.narration, &self.locale);
         session.history = Some(&mut self.history);
         session.timeline_sec = self.timeline_sec;

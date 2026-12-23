@@ -111,6 +111,38 @@ impl<G> Editor<Option<G>> {
     pub fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
+
+    /// The text has no position of its own: the timeline says when, and the caret
+    /// only says on which side of that instant to write, after one word or before
+    /// the next. A caret that no longer matches the time gives way to it.
+    fn caret_holds(&self, sheet: &Sheet, sec: f64) -> bool {
+        (sheet.at(self.caret) - sec).abs() < 1e-3
+    }
+
+    /// Call after the time moved. A selection is a range, not a position, and stays.
+    pub fn follow_time(&mut self, sheet: &Sheet, sec: f64) {
+        if self.focused && self.selection().is_empty() && !self.caret_holds(sheet, sec) {
+            let at = sheet.at_time(sec);
+            if at != self.caret {
+                self.typing = None;
+            }
+            self.caret = at;
+            self.anchor = at;
+        }
+    }
+
+    /// Where to draw the one line that is both the text cursor and the playhead:
+    /// a piece, and how far through it. The time stays exact, even inside a letter.
+    pub fn spot(&self, sheet: &Sheet, sec: f64) -> Option<(usize, f64)> {
+        if self.focused && self.selection().is_empty() && self.caret_holds(sheet, sec) {
+            let i = sheet.index(self.caret);
+            let p = sheet.pieces.get(i)?;
+            let n = self.caret.saturating_sub(p.range.start).min(p.range.len());
+            return Some((i, n as f64 / p.range.len().max(1) as f64));
+        }
+        sheet.playhead(sec)
+    }
+
     pub fn after_history(&mut self) {
         self.typing = None;
         self.notice.clear();

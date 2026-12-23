@@ -211,7 +211,7 @@ pub(super) fn flow(
     mut y: f32,
     list: &mut Vec<PanelControl>,
 ) -> f32 {
-    let cursor = sheet.playhead(state.timeline_sec);
+    let cursor = state.narration.spot(sheet, state.timeline_sec);
     let writing: Vec<char> = sheet.writing_text().chars().collect();
     let editor = &state.narration;
     let caret = if editor.focused {
@@ -316,14 +316,21 @@ pub(super) fn flow(
         }
         list.push(word);
         if let Some((_, f)) = cursor.filter(|(i, _)| *i == index) {
-            list.push(control(
+            // The painter measures the real glyphs, so a word only gives its left edge.
+            let x = if piece.gap() { (w - 1.) * f as f32 } else { 0. };
+            let mut line = control(
                 "tr.playhead",
-                rect(column + (w - 1.) * f as f32, y + 4., 1., 18.),
+                rect(column + x, y + 4., 1., 18.),
                 "",
                 D::Playhead,
                 false,
                 Hit::None,
-            ));
+            );
+            line.slider_frac = f as f32;
+            if !piece.gap() {
+                line.value_label = sheet.slice(piece.range.clone());
+            }
+            list.push(line);
         }
         column += w + 2.;
     }

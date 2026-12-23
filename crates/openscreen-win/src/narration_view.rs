@@ -389,4 +389,27 @@ mod tests {
         assert_eq!(st.narration.selection(), original);
     }
 
+    #[test]
+    fn the_text_cursor_and_the_playhead_are_one_position() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "fr");
+        let s = Sheet::new(&st.doc);
+        let i = s.pieces.iter().position(|p| p.has_text && p.range.len() > 3).unwrap();
+        let word = s.pieces[i].clone();
+        // Placed after a word, the line stays there although the next piece starts then.
+        st.narration_place(&s, word.range.end, false);
+        assert_eq!(st.narration.spot(&s, st.timeline_sec), Some((i, 1.)));
+        // Moving the time draws the exact instant, and writing starts at that letter.
+        let step = (word.time.end - word.time.start) / word.range.len() as f64;
+        st.timeline_sec = word.time.start + step * 2.3;
+        let (at, f) = st.narration.spot(&s, st.timeline_sec).unwrap();
+        assert!(at == i && (f * word.range.len() as f64 - 2.3).abs() < 1e-6);
+        st.erase_script(true).unwrap();
+        let mut expected: Vec<char> = s.slice(word.range.clone()).chars().collect();
+        expected.remove(1);
+        let after = Sheet::new(&st.doc);
+        assert_eq!(after.slice(after.pieces[i].range.clone()), expected.iter().collect::<String>());
+        let lines = controls(&st, rect(0., 0., 410., 800.)).0;
+        assert_eq!(lines.iter().filter(|c| c.id == "tr.playhead").count(), 1);
+    }
+
 }

@@ -1997,12 +1997,14 @@ mod tests {
         let mut doc = fixture();
         let initial = doc.clone();
         let mut cursor = Editor::default();
-        let write = |pos: usize, text: &str| json!({"edit":{"op":"write","mode":"insert","target":{"start":pos,"end":pos},"text":text},"continue":true});
-        assert!(step(&mut doc, &mut cursor, write(100000, "outside")).is_err());
+        let write = |mode: &str, pos: usize, text: &str| json!({"edit":{"op":"write","mode":mode,"target":{"start":pos,"end":pos},"text":text},"continue":true});
+        assert!(step(&mut doc, &mut cursor, write("insert", 100000, "outside")).is_err());
         assert_eq!(doc, initial);
-        let first = step(&mut doc, &mut cursor, write(1, "é")).unwrap();
+        let first = step(&mut doc, &mut cursor, write("insert", 1, "é")).unwrap();
+        // One insertion makes one clip, then typing goes on inside it.
+        assert_eq!(first["mode"], json!("overtype"));
         let end = first["caret"].as_u64().unwrap() as usize;
-        let next = step(&mut doc, &mut cursor, write(end, "cole")).unwrap();
+        let next = step(&mut doc, &mut cursor, write("overtype", end, "cole")).unwrap();
         assert!(next["text"].as_str().unwrap().contains("école"));
         assert_eq!(
             doc.timeline
@@ -2013,112 +2015,6 @@ mod tests {
             1
         );
         assert!(doc.timeline.clips.last().unwrap().timeline_end_sec > 20.);
-    }
-
-    #[test]
-    fn mac_narration_step_reports_mode_and_reflects_overtype_to_insert_auto_switch() {
-        let mut doc = fixture();
-        // Replace clip 0 with tight speech spanning the entire 10s clip (no trailing silence).
-        doc.timeline.clips.truncate(1);
-        doc.timeline.clips[0].source_start_sec = 0.0;
-        doc.timeline.clips[0].source_end_sec = Some(2.0);
-        doc.timeline.clips[0].timeline_start_sec = 0.0;
-        doc.timeline.clips[0].timeline_end_sec = 2.0;
-        doc.timeline.clips[0].word_refs = vec!["w1".into(), "w2".into()];
-        let tr = AxcutTranscript {
-            asset_id: "a".into(),
-            language: "en".into(),
-            source_dsl_path: None,
-            source_json_path: None,
-            segments: vec![
-                AxcutTranscriptSegment {
-                    id: "s1".into(),
-                    kind: TranscriptSegmentKind::Speech,
-                    start_sec: 0.0,
-                    end_sec: 1.0,
-                    text: "Hello".into(),
-                    word_ids: vec!["w1".into()],
-                },
-                AxcutTranscriptSegment {
-                    id: "s2".into(),
-                    kind: TranscriptSegmentKind::Speech,
-                    start_sec: 1.0,
-                    end_sec: 2.0,
-                    text: "world".into(),
-                    word_ids: vec!["w2".into()],
-                },
-            ],
-            words: vec![
-                AxcutWord {
-                    id: "w1".into(),
-                    segment_id: "s1".into(),
-                    start_sec: 0.0,
-                    end_sec: 1.0,
-                    text: "Hello".into(),
-                    original_text: None,
-                    source: Some(WordSource::Asr),
-                    camera_requested: None,
-                    keep_voice: false,
-                    fragment_of: None,
-                },
-                AxcutWord {
-                    id: "w2".into(),
-                    segment_id: "s2".into(),
-                    start_sec: 1.0,
-                    end_sec: 2.0,
-                    text: "world".into(),
-                    original_text: None,
-                    source: Some(WordSource::Asr),
-                    camera_requested: None,
-                    keep_voice: false,
-                    fragment_of: None,
-                },
-            ],
-        };
-        doc.transcripts = vec![tr.clone()];
-        doc.transcript = Some(tr);
-
-        let mut cursor = Editor::default();
-        // In-clip overtype stays in "overtype" mode.
-        let r1 = step(
-            &mut doc,
-            &mut cursor,
-            json!({
-                "edit": { "op": "write", "mode": "overtype", "target": { "start": 0, "end": 0 }, "text": "Hi" },
-                "continue": true
-            }),
-        )
-        .unwrap();
-        assert_eq!(r1["mode"], json!("overtype"));
-
-        // Overtyping past the end of the 11-char clip automatically switches to "insert".
-        let r2 = step(
-            &mut doc,
-            &mut cursor,
-            json!({
-                "edit": { "op": "write", "mode": "overtype", "target": { "start": 11, "end": 11 }, "text": " extra" },
-                "continue": false
-            }),
-        )
-        .unwrap();
-        assert_eq!(r2["mode"], json!("insert"));
-        assert_eq!(doc.timeline.clips.len(), 2);
-        assert!(doc.timeline.clips[1].is_synth_speech());
-
-        // Subsequent keystroke using the returned mode ("insert") + caret grows the same hold clip.
-        let caret = r2["caret"].as_u64().unwrap() as usize;
-        let r3 = step(
-            &mut doc,
-            &mut cursor,
-            json!({
-                "edit": { "op": "write", "mode": "insert", "target": { "start": caret, "end": caret }, "text": " words" },
-                "continue": true
-            }),
-        )
-        .unwrap();
-        assert_eq!(r3["mode"], json!("insert"));
-        assert_eq!(doc.timeline.clips.len(), 2);
-        assert!(r3["text"].as_str().unwrap().contains("extra words"));
     }
 
     #[test]

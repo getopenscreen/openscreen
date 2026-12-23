@@ -106,8 +106,7 @@ fn cut(
     sheet: &Sheet,
     id: usize,
     fr: bool,
-    x: f32,
-    width: f32,
+    (x, width): (f32, f32),
     column: &mut f32,
     y: &mut f32,
     list: &mut Vec<PanelControl>,
@@ -188,7 +187,7 @@ pub(super) fn flow(
         };
         while let Some((id, _)) = cuts.next_if(|(_, c)| c.end <= piece.time.start + EPS) {
             let previous_y = y;
-            cut(sheet, id, fr, x, width, &mut column, &mut y, list);
+            cut(sheet, id, fr, (x, width), &mut column, &mut y, list);
             if previous_y != y {
                 row = None;
             }
@@ -274,7 +273,7 @@ pub(super) fn flow(
         column += w + 2.;
     }
     for (id, _) in cuts {
-        cut(sheet, id, fr, x, width, &mut column, &mut y, list);
+        cut(sheet, id, fr, (x, width), &mut column, &mut y, list);
     }
     y + LINE
 }

@@ -50,9 +50,6 @@ impl EditorPilotState {
     pub fn narration_requests(&self) -> Vec<Request> {
         narration::requests(&self.doc)
     }
-    pub(crate) fn requests_for_sheet(&self, sheet: &Sheet) -> Vec<Request> {
-        narration::requests_for_sheet(&self.doc, sheet)
-    }
     pub fn narration_shortage(&self) -> f64 {
         narration::shortage(&self.doc, &self.narration)
     }

@@ -155,8 +155,8 @@ mod tests {
             drop(cr);
             let pixels = surface.data().unwrap();
             let mut visible = 0;
-            for (i, pixel) in pixels.chunks_exact(4).enumerate() {
-                if pixel != [0; 4] {
+            for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                if *pixel != [0; 4] {
                     let x = i % 400;
                     assert!(if rtl {
                         (239..=280).contains(&x)

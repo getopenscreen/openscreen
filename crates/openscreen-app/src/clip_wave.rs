@@ -1,5 +1,5 @@
 //! Decoded peaks behind `openscreen_core::clip_wave`, shared by the three shells.
-use openscreen_core::clip_wave::{clip_waves as project, ClipWave, PEAKS_PER_SEC};
+use openscreen_core::clip_wave::{clip_waves as project, ClipWave};
 use openscreen_core::document::AxcutDocument;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
@@ -90,14 +90,14 @@ fn peaks(path: &str, duration: Option<f64>) -> Peaks {
 fn decode(path: &str, duration: Option<f64>) -> Peaks {
     use openscreen_compositor::audio::{decode_clip_audio, AUDIO_OUTPUT_SAMPLE_RATE};
     const WINDOW: f64 = 60.;
-    let block = (AUDIO_OUTPUT_SAMPLE_RATE as f64 / PEAKS_PER_SEC) as usize;
+    let block = (AUDIO_OUTPUT_SAMPLE_RATE as f64 / openscreen_core::clip_wave::PEAKS_PER_SEC) as usize;
     let end = duration.unwrap_or(WINDOW);
     let mut out = Vec::new();
     let mut start = 0.;
     while start < end {
         let Ok(Some(pcm)) = decode_clip_audio(path, start, (start + WINDOW).min(end)) else { break };
         let frames = pcm.iter().map(Vec::len).max().unwrap_or(0);
-        out.resize((start * PEAKS_PER_SEC) as usize, 0.);
+        out.resize((start * openscreen_core::clip_wave::PEAKS_PER_SEC) as usize, 0.);
         out.extend((0..frames).step_by(block).map(|i| {
             pcm.iter()
                 .flat_map(|c| c.iter().take(i + block).skip(i))

@@ -1,0 +1,80 @@
+name: Trial - Apple Silicon package built on an Intel Mac (unsigned)
+
+# GitHub regularly runs out of Apple Silicon runners. This builds the same arm64
+# package on an Intel one, without any release credential.
+on:
+  push:
+    branches: [claude/macos-arm64-on-intel]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: macos-intel-trial
+  cancel-in-progress: true
+
+env:
+  VERSION: 3.0.0-rc.6
+
+jobs:
+  build:
+    name: Build arm64 on Intel
+    runs-on: macos-26-intel
+    env:
+      OPENSCREEN_MAC_ARCH: arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Show toolchains
+        run: |
+          uname -m
+          swift --version
+          xcodebuild -version
+          rustup target add aarch64-apple-darwin
+          rustc --version
+      - uses: actions/cache@v6
+        with:
+          path: crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared
+          key: ffmpeg-macos-cross-arm64-${{ hashFiles('scripts/fetch-ffmpeg-macos.mjs') }}
+      - run: node scripts/fetch-ffmpeg-macos.mjs
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/stage-whisper-stt.sh darwin-arm64
+      - run: node scripts/fetch-onnxruntime.mjs --target=darwin-arm64
+      - name: Build and package, ad-hoc signature
+        run: |
+          bash native/macos/scripts/package-macos-native.sh \
+            --version "$VERSION" --out-dir "$RUNNER_TEMP/v3-mac"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trial-unsigned-macos-arm64-from-intel
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/v3-mac/OpenScreen-macOS-native.dmg
+            ${{ runner.temp }}/v3-mac/OpenScreen-macOS-native.dmg.sha256
+
+  run-on-arm64:
+    name: Run the package on Apple Silicon
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: trial-unsigned-macos-arm64-from-intel
+      - run: |
+          shasum -a 256 -c OpenScreen-macOS-native.dmg.sha256
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/osdmg OpenScreen-macOS-native.dmg
+          ditto /tmp/osdmg/OpenScreen.app OpenScreen.app
+          codesign --verify --deep --strict OpenScreen.app
+          bin=OpenScreen.app/Contents/MacOS
+          test "$("$bin/OpenScreenApp" --version)" = "$VERSION"
+          "$bin/openscreen-cli" --version
+          "$bin/ffmpeg" -L 2>&1 | grep 'Lesser General Public'
+          "$bin/ffprobe" -version | head -1
+          usage="$("$bin/whisper-stt-server" --help 2>&1 || true)"
+          [[ "$usage" == *"OPENSCREEN_WHISPER_MODEL is required"* ]] || { echo "$usage"; exit 1; }

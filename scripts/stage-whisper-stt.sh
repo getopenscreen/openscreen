@@ -208,6 +208,14 @@ assert_openmp_runtime_staged
 # process in the loader (0xC0000135) before main() — so it printed nothing and
 # the app reported only "did not respond within 30000ms".
 #
+# An arm64 helper cannot run on an Intel Mac, which cross-builds the release: check
+# its architecture here. The load check then has to run on an Apple Silicon Mac.
+if [ "${TAG}" = darwin-arm64 ] && [ "$(uname -m)" = x86_64 ]; then
+  [ "$(lipo -archs "${BIN}")" = arm64 ] || { echo "FATAL: ${BIN} is not arm64" >&2; exit 1; }
+  echo "Load check skipped: arm64 helper on an Intel Mac. Staged in ${DEST}"
+  exit 0
+fi
+
 # So actually LOAD it. The PATH scrub is the whole point: the build runner has
 # OpenSSL installed, so an unscrubbed run resolves the very DLLs the installer
 # omits and the check passes on exactly the builds that are broken for users.

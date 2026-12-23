@@ -13,7 +13,10 @@ let coreIncludeDir = cratesDir.appendingPathComponent("openscreen-core/include")
 
 // One Rust staticlib includes the portable narration editor, openscreen-app and
 // openscreen-core. Linking separate archives here risks duplicate Rust runtimes.
-let staticLibFlags = [cratesTargetDir.appendingPathComponent("release/libopenscreen_win.a").path]
+// A cross build (package-macos-native.sh) puts it under the target triple instead.
+let cargoReleaseDir = ProcessInfo.processInfo.environment["OPENSCREEN_CARGO_RELEASE_DIR"]
+    ?? cratesTargetDir.appendingPathComponent("release").path
+let staticLibFlags = [cargoReleaseDir + "/libopenscreen_win.a"]
 
 let ffmpegDir = ProcessInfo.processInfo.environment["MAC_FFMPEG_DIR"]
     ?? cratesDir.appendingPathComponent("thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared").path

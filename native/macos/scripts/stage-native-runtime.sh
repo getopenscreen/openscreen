@@ -10,11 +10,22 @@ bin="$contents/MacOS"
 libs="$contents/Frameworks"
 mkdir -p "$libs" "$contents/Resources/Licenses"
 
-"$sdk/bin/ffmpeg" -L 2>&1 | grep -i 'Lesser General Public License' >/dev/null || {
-  echo "Expected the LGPL shared FFmpeg SDK" >&2
-  exit 1
-}
-"$sdk/bin/ffmpeg" -L > "$contents/Resources/Licenses/FFmpeg.txt" 2>&1
+# Set by package-macos-native.sh when this Mac cannot run the binaries it packages.
+cross="${OPENSCREEN_MAC_CROSS:-0}"
+
+if [[ "$cross" == 1 ]]; then
+  grep -a 'libavutil license: LGPL version' "$sdk/lib/libavutil.dylib" >/dev/null || {
+    echo "Expected the LGPL shared FFmpeg SDK" >&2
+    exit 1
+  }
+  cp "$sdk/COPYING.LGPLv2.1" "$contents/Resources/Licenses/FFmpeg.txt"
+else
+  "$sdk/bin/ffmpeg" -L 2>&1 | grep -i 'Lesser General Public License' >/dev/null || {
+    echo "Expected the LGPL shared FFmpeg SDK" >&2
+    exit 1
+  }
+  "$sdk/bin/ffmpeg" -L > "$contents/Resources/Licenses/FFmpeg.txt" 2>&1
+fi
 printf '\nBuild source: https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz\nBuild instructions: https://github.com/getopenscreen/openscreen/blob/feat/native-openscreen-core/scripts/fetch-ffmpeg-macos.mjs\n' >> "$contents/Resources/Licenses/FFmpeg.txt"
 cp "$sdk/bin/ffmpeg" "$bin/ffmpeg"
 cp "$sdk/bin/ffprobe" "$bin/ffprobe"
@@ -55,6 +66,10 @@ if [[ -f "$stt/libonnxruntime.dylib" ]]; then
     exit 1
   fi
   codesign --force --sign - "$libs/libonnxruntime.dylib"
+fi
+if [[ "$cross" == 1 ]]; then
+  echo "Run checks skipped: these binaries need an Apple Silicon Mac"
+  exit 0
 fi
 "$bin/ffmpeg" -version >/dev/null
 "$bin/ffprobe" -version >/dev/null

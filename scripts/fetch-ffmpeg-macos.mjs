@@ -47,6 +47,15 @@ const VERSION = "8.1.2";
 const TARBALL_SHA256 = "464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c";
 const DEST = path.join(CRATES_DIR, "thirdparty", `ffmpeg-n${VERSION}-macos64-lgpl-shared`);
 
+// OPENSCREEN_MAC_ARCH=arm64 on an Intel Mac cross-compiles: the arm64 result cannot run
+// there, so the checks below read the binaries instead of executing them.
+const HOST_ARCH = process.arch === "arm64" ? "arm64" : "x86_64";
+const TARGET_ARCH = process.env.OPENSCREEN_MAC_ARCH || HOST_ARCH;
+if (!["arm64", "x86_64"].includes(TARGET_ARCH)) {
+	throw new Error(`OPENSCREEN_MAC_ARCH must be arm64 or x86_64, got ${TARGET_ARCH}`);
+}
+const CROSS = TARGET_ARCH !== HOST_ARCH;
+
 function run(cmd, args, opts = {}) {
 	const r = spawnSync(cmd, args, { stdio: "inherit", ...opts });
 	if (r.status !== 0) {
@@ -158,6 +167,11 @@ function downloadTarball(dest) {
 function isLgpl(dir) {
 	const bin = path.join(dir, "bin", "ffmpeg");
 	if (!fs.existsSync(bin)) return false;
+	if (CROSS) {
+		// What avutil_license() returns, compiled in from configure's own verdict.
+		const lib = fs.readFileSync(path.join(dir, "lib", "libavutil.dylib"));
+		return lib.includes("libavutil license: LGPL version");
+	}
 	const banner = execFileSync(bin, ["-hide_banner", "-L"], { encoding: "utf8" });
 	return /Lesser General Public/i.test(banner) && !/GNU General Public License/i.test(banner);
 }
@@ -192,6 +206,14 @@ if (process.platform !== "darwin") {
 	process.exit(0);
 }
 
+if (CROSS && fs.existsSync(path.join(DEST, "include"))) {
+	const archs = execFileSync("lipo", ["-archs", path.join(DEST, "bin", "ffmpeg")], {
+		encoding: "utf8",
+	}).trim();
+	if (archs !== TARGET_ARCH) {
+		throw new Error(`${DEST} is built for ${archs}, not ${TARGET_ARCH}. Delete it and re-run.`);
+	}
+}
 if (fs.existsSync(path.join(DEST, "include")) && isLgpl(DEST) && isAtDeploymentTarget(DEST)) {
 	console.log(
 		`ffmpeg already vendored at ${DEST}: LGPL, built for macOS ${MACOS_DEPLOYMENT_TARGET}. Nothing to do.`,
@@ -249,8 +271,15 @@ run(
 		"--enable-videotoolbox",
 		"--enable-audiotoolbox",
 		"--disable-x86asm",
-		`--arch=${process.arch === "arm64" ? "arm64" : "x86_64"}`,
-		"--cc=clang",
+		`--arch=${TARGET_ARCH}`,
+		...(CROSS
+			? [
+					"--enable-cross-compile",
+					"--target-os=darwin",
+					`--cc=clang -arch ${TARGET_ARCH}`,
+					"--host-cc=clang",
+				]
+			: ["--cc=clang"]),
 		// Both, not just cflags: the deployment target has to reach the link step too, or
 		// the dylibs are stamped with the build machine's floor however they were compiled.
 		`--extra-cflags=-mmacosx-version-min=${MACOS_DEPLOYMENT_TARGET}`,
@@ -263,6 +292,8 @@ console.log("Building…");
 const jobs = execFileSync("sysctl", ["-n", "hw.ncpu"], { encoding: "utf8" }).trim();
 run("make", ["-j", jobs], { cwd: src });
 run("make", ["install"], { cwd: src });
+// The packaging step ships this text when it cannot run `ffmpeg -L`.
+fs.copyFileSync(path.join(src, "COPYING.LGPLv2.1"), path.join(DEST, "COPYING.LGPLv2.1"));
 
 if (!isLgpl(DEST)) {
 	fs.rmSync(DEST, { recursive: true, force: true });

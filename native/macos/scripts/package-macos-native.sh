@@ -50,24 +50,38 @@ mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 
 export MAC_FFMPEG_DIR="${MAC_FFMPEG_DIR:-$REPO_ROOT/crates/thirdparty/ffmpeg-n8.1.2-macos64-lgpl-shared}"
-ARCH="$(uname -m)"
+# OPENSCREEN_MAC_ARCH=arm64 on an Intel Mac builds the Apple Silicon package there.
+# Nothing it produces can run on that Mac, so run checks are left to an arm64 one.
+HOST_ARCH="$(uname -m)"
+ARCH="${OPENSCREEN_MAC_ARCH:-$HOST_ARCH}"
+export OPENSCREEN_MAC_CROSS=0
+CARGO_TARGET_ARGS=()
+SWIFT_ARCH_ARGS=()
+export OPENSCREEN_CARGO_RELEASE_DIR="${REPO_ROOT}/crates/target/release"
+if [[ "$ARCH" != "$HOST_ARCH" ]]; then
+  if [[ "$ARCH" != arm64 ]]; then echo "Only arm64 can be cross-built, got $ARCH" >&2; exit 1; fi
+  OPENSCREEN_MAC_CROSS=1
+  CARGO_TARGET_ARGS=(--target aarch64-apple-darwin)
+  SWIFT_ARCH_ARGS=(--arch arm64)
+  OPENSCREEN_CARGO_RELEASE_DIR="${REPO_ROOT}/crates/target/aarch64-apple-darwin/release"
+fi
 if [[ "$ARCH" == x86_64 ]]; then ARCH=x64; fi
 STT_DIR="${OPENSCREEN_STT_DIR:-$REPO_ROOT/electron/native/bin/darwin-$ARCH}"
 if [[ "${SKIP_RUST}" -eq 0 ]]; then
-  cargo build --locked --release -p openscreen-cli --features compositor-bridge --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
+  cargo build --locked --release ${CARGO_TARGET_ARGS[@]+"${CARGO_TARGET_ARGS[@]}"} -p openscreen-cli --features compositor-bridge --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
   echo "==> Building the shared editor static library (release)"
-  cargo rustc --locked --release -p openscreen-win --lib --features compositor-bridge --crate-type staticlib --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
+  cargo rustc --locked --release ${CARGO_TARGET_ARGS[@]+"${CARGO_TARGET_ARGS[@]}"} -p openscreen-win --lib --features compositor-bridge --crate-type staticlib --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
 fi
 
-EDITOR_LIB="${REPO_ROOT}/crates/target/release/libopenscreen_win.a"
+EDITOR_LIB="${OPENSCREEN_CARGO_RELEASE_DIR}/libopenscreen_win.a"
 if [[ ! -f "${EDITOR_LIB}" ]]; then
   echo "Error: missing static library (${EDITOR_LIB})" >&2
   exit 1
 fi
 
 echo "==> Building OpenScreenApp (release)"
-swift build -c release --package-path "${REPO_ROOT}/native/macos/OpenScreenApp"
-BIN_DIR="$(swift build -c release --package-path "${REPO_ROOT}/native/macos/OpenScreenApp" --show-bin-path)"
+swift build -c release ${SWIFT_ARCH_ARGS[@]+"${SWIFT_ARCH_ARGS[@]}"} --package-path "${REPO_ROOT}/native/macos/OpenScreenApp"
+BIN_DIR="$(swift build -c release ${SWIFT_ARCH_ARGS[@]+"${SWIFT_ARCH_ARGS[@]}"} --package-path "${REPO_ROOT}/native/macos/OpenScreenApp" --show-bin-path)"
 BIN_PATH="${BIN_DIR}/OpenScreenApp"
 
 if [[ ! -x "${BIN_PATH}" ]]; then
@@ -86,7 +100,7 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/OpenScreenApp"
 chmod +x "${MACOS_DIR}/OpenScreenApp"
 
-cp "$REPO_ROOT/crates/target/release/openscreen-cli" "$REPO_ROOT/crates/target/release/openscreen-mcp" "$MACOS_DIR/"
+cp "$OPENSCREEN_CARGO_RELEASE_DIR/openscreen-cli" "$OPENSCREEN_CARGO_RELEASE_DIR/openscreen-mcp" "$MACOS_DIR/"
 bash "$SCRIPT_DIR/stage-native-runtime.sh" "$CONTENTS_DIR" "$MAC_FFMPEG_DIR" "$STT_DIR"
 
 # The app and both CLI entry points resolve these shared render assets
@@ -242,6 +256,15 @@ ${DT_SDK_PLIST_ENTRIES}  <key>CFBundleDocumentTypes</key>
 </plist>
 PLIST
 
+echo "==> Verifying that every binary is ${ARCH}"
+LIPO_ARCH="${ARCH/x64/x86_64}"
+while IFS= read -r -d '' binary; do
+  if file -b "$binary" | grep -q Mach-O && ! lipo "$binary" -verify_arch "$LIPO_ARCH"; then
+    echo "Error: $binary is not built for $LIPO_ARCH" >&2
+    exit 1
+  fi
+done < <(find "$CONTENTS_DIR" -type f -print0)
+
 echo "==> Verifying static linkage of the Rust editor"
 if otool -L "${MACOS_DIR}/OpenScreenApp" | grep -qE "openscreen_(win|core|app)"; then
   echo "Error: OpenScreenApp dynamically links the Rust editor" >&2
@@ -276,7 +299,7 @@ else
 fi
 
 plutil -lint "${CONTENTS_DIR}/Info.plist"
-if [[ "$("${MACOS_DIR}/OpenScreenApp" --version)" != "$VERSION" ]]; then
+if [[ "$OPENSCREEN_MAC_CROSS" == 0 && "$("${MACOS_DIR}/OpenScreenApp" --version)" != "$VERSION" ]]; then
   echo "Error: packaged app did not report $VERSION" >&2
   exit 1
 fi

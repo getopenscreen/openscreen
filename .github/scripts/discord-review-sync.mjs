@@ -8,7 +8,6 @@ import {
 	extractThreadId,
 	NO_MENTIONS,
 	reviewStateOf,
-	safePatchChannel,
 	tagIdsFromLabels,
 } from "./discord-pr-shared.mjs";
 import { validateThreadChannel } from "./discord-thread-validator.mjs";
@@ -114,18 +113,18 @@ async function main() {
 
 	// A failure fails the run, so the next one starts from the same point and tries
 	// again; what did get through is recognised in the thread and not sent twice.
+	// The archive state and the tag are written on every attempt, so a retry mends them.
 	const failures = [];
 	for (const { number, threadId, all, fresh } of pending) {
 		if (!(await validateThreadChannel(threadId, number, { botToken, forumChannelId }))) continue;
 		try {
 			const messages = await listChannelMessages({ botToken, channelId: threadId });
 			const unsent = notYetPosted(fresh, messages);
-			if (!unsent.length) continue;
 
 			// Read again: the list above can be minutes old, and the thread of a merged
 			// pull request is archived and locked, which refuses new messages.
 			const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
-			if (pr.merged) {
+			if (pr.merged && unsent.length) {
 				await patchChannel({ botToken, channelId: threadId, payload: { archived: false } });
 			}
 			try {
@@ -157,10 +156,11 @@ async function main() {
 			});
 			const labelTags = tagIdsFromLabels((pr.labels || []).map((label) => label.name));
 			const appliedTags = [...new Set([statusTag, ...labelTags].filter(Boolean))].slice(0, 5);
-			await safePatchChannel(
-				{ botToken, channelId: threadId, payload: { applied_tags: appliedTags } },
-				`review ${reviewState}`,
-			);
+			await patchChannel({
+				botToken,
+				channelId: threadId,
+				payload: { applied_tags: appliedTags },
+			});
 		} catch (err) {
 			failures.push(number);
 			warning(`Reviews of PR #${number} were not all posted: ${err?.message ?? err}`);

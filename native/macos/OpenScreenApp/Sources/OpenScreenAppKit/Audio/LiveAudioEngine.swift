@@ -520,10 +520,7 @@ public final class LiveAudioEngine: ObservableObject {
             return targetFormat
         }
         player.stop()
-        let wasRunning = engine.isRunning
-        if wasRunning {
-            engine.pause()
-        }
+        // The engine keeps running: pausing it would make every other sound fall behind the picture.
         engine.disconnectNodeOutput(player)
         engine.disconnectNodeOutput(timePitch)
         // Once it has played, this unit refuses another channel count (-10868) until attached again.
@@ -531,9 +528,6 @@ public final class LiveAudioEngine: ObservableObject {
         engine.attach(timePitch)
         engine.connect(player, to: timePitch, format: targetFormat)
         engine.connect(timePitch, to: preEnhanceMixer, format: targetFormat)
-        if wasRunning {
-            try? engine.start()
-        }
         return targetFormat
     }
 

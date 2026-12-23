@@ -1781,6 +1781,10 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
     if !ctx.state.install_channel.offers_update_check(ctx.capture.is_some()) {
         return;
     }
+    static CHECKING: AtomicBool = AtomicBool::new(false);
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let ai_arc = Arc::clone(&ctx.ai_job);
     let channel = ctx.state.install_channel;
     ctx.state.status_banner = Some("Checking for updates...".into());
@@ -1788,6 +1792,7 @@ fn spawn_update_check(ctx: &mut EditorWindowCtx) {
         let current = crate::settings_store::APP_VERSION;
         let cache = openscreen_app::updater::default_updater_cache_dir();
         let res = openscreen_app::updater::check_and_prepare_update(current, channel, &cache, None);
+        CHECKING.store(false, Ordering::SeqCst);
         if let Ok(mut j) = ai_arc.lock() {
             match res {
                 Ok(Some(prepared)) => {
@@ -2747,6 +2752,12 @@ impl Win32PilotSession {
                 self.ctx.needs_render = true;
             }
             if let Some(msg) = ai.pending_status.take() {
+                // The recording bar announced the update check: give it the answer too.
+                if self.ctx.hud.checking_for_updates {
+                    self.ctx.hud.checking_for_updates = false;
+                    self.ctx.hud.status_notice = Some(msg.clone());
+                    self.ctx.hud_needs_paint = true;
+                }
                 self.ctx.state.status_banner = Some(msg);
                 self.ctx.needs_render = true;
             }
@@ -6904,7 +6915,8 @@ unsafe extern "system" fn editor_wnd_proc(
                             orig_offset_ms,
                             duration_sec,
                         } => {
-                            let dt_ms = (((x - anchor_x) as f64 / track_w as f64) * vis_span * dir * 1000.0).round() as i64;
+                            // One track width crosses the whole file, never slower than the ruler.
+                            let dt_ms = (((x - anchor_x) as f64 / track_w as f64) * vis_span.max(duration_sec) * dir * 1000.0).round() as i64;
                             if let Some(tr) = ctx.state.doc.audio_tracks.iter_mut().find(|a| a.id == *id) {
                                 let span_ms = (tr.end_ms - tr.start_ms).max(0.0) as i64;
                                 let max_off = ((duration_sec * 1000.0).round() as i64 - span_ms).max(0);
@@ -13903,6 +13915,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             HudPopoverAction::CheckForUpdates => {
                 if !ctx.hud.managed_install_channel && ctx.capture.is_none() {
                     spawn_update_check(ctx);
+                    ctx.hud.checking_for_updates = true;
                     ctx.hud.status_notice = Some(
                         if ctx.hud.active_locale.starts_with("fr") {
                             "Recherche de mises à jour…".into()

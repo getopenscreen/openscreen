@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+use openscreen_app::live_mix::live_mix;
 use openscreen_app::scene_assets::click_sound_for_document;
 use openscreen_app::settings_store::resolve_ffmpeg_executable;
 use openscreen_core::take_sounds;
@@ -493,7 +494,7 @@ impl LiveAudioWorker {
                         }
                         let start_t = master.timeline_sec;
                         let start_plan =
-                            resolve_audio_mix(&doc_snap, start_t, master.mute_recording);
+                            live_mix(&doc_snap, start_t, master.mute_recording).0;
                         let _ = master.advance(QUANTUM_SEC, &doc_snap);
                         let end_t = master.timeline_sec;
 

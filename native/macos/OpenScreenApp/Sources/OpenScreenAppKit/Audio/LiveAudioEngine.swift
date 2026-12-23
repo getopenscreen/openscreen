@@ -526,6 +526,9 @@ public final class LiveAudioEngine: ObservableObject {
         }
         engine.disconnectNodeOutput(player)
         engine.disconnectNodeOutput(timePitch)
+        // Once it has played, this unit refuses another channel count (-10868) until attached again.
+        engine.detach(timePitch)
+        engine.attach(timePitch)
         engine.connect(player, to: timePitch, format: targetFormat)
         engine.connect(timePitch, to: preEnhanceMixer, format: targetFormat)
         if wasRunning {

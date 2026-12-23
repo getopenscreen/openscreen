@@ -156,6 +156,32 @@ pub unsafe extern "C" fn os_mac_programme_time(doc: *const OsDocument, raw: f64)
     })
 }
 
+/// The mix plan at the levels of the export. `settled` is false while a voice is measured:
+/// ask again soon.
+///
+/// # Safety
+/// Caller retains an immutable live document for the duration of this call. On success free
+/// the result with os_str_free.
+#[no_mangle]
+pub unsafe extern "C" fn os_mac_live_mix(
+    doc: *const OsDocument,
+    at: f64,
+    mute_recording: bool,
+    out: *mut OsOwnedStr,
+    settled: *mut bool,
+) -> OsStatus {
+    status((|| {
+        let doc = unsafe { doc.as_ref() }.context("Missing document")?;
+        let out = unsafe { out.as_mut() }.context("Missing output")?;
+        let settled = unsafe { settled.as_mut() }.context("Missing output")?;
+        ensure!(at.is_finite() && at >= 0., "Invalid time");
+        let (plan, done) = openscreen_app::live_mix::live_mix(doc.doc(), at, mute_recording);
+        *settled = done;
+        *out = OsOwnedStr::from_string(serde_json::to_string(&plan)?);
+        Ok(())
+    })())
+}
+
 /// Preview and export share the core's visible segments, camera layers and
 /// caption cues. The Swift shell caches this projection until a document edit.
 fn preview_plan(doc: &openscreen_core::document::AxcutDocument) -> Value {

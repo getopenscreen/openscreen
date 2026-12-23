@@ -12,7 +12,7 @@ use anyhow::Result;
 pub use openscreen_core::audio_live::AtomicPlaybackClock;
 use openscreen_core::audio_live::{
     heard_ceiling_in_kept_span, mix_pcm_buffers, next_playback_boundary_dt_sec,
-    project_doc_raw_to_programme_sec, resolve_audio_mix, retreat_raw_by_programme_sec,
+    duck_music, project_doc_raw_to_programme_sec, resolve_audio_mix, retreat_raw_by_programme_sec,
     AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
@@ -1022,11 +1022,12 @@ impl SharedAudioMixerState {
             let mut rendered_frames = 0usize;
             while rendered_frames < frames && self.clock.playing {
                 let start_timeline_sec = self.clock.timeline_sec;
-                let sub_plan = resolve_audio_mix(
+                let mut sub_plan = resolve_audio_mix(
                     &self.doc,
                     start_timeline_sec,
                     self.clock.mute_recording,
                 );
+                duck_music(&mut sub_plan);
                 let rate = sub_plan.playback_rate.max(0.1);
                 self.last_effective_rate = rate;
 
@@ -1093,25 +1094,12 @@ impl SharedAudioMixerState {
                 }
 
                 // 2. Auxiliary `doc.audio_tracks` (voiceover WAVs, music/SFX) with fade, gain & -10 dB ducking
-                let speech_active = (!sub_plan.primary_muted && sub_plan.primary_gain > 0.01)
-                    || sub_plan.tracks.iter().any(|t| {
-                        !t.muted
-                            && t.gain > 0.01
-                            && t.kind == openscreen_core::audio_live::AudioSourceKind::Voiceover
-                    });
                 for track in &sub_plan.tracks {
                     if track.muted || track.gain <= 0.0 {
                         continue;
                     }
                     let Some(pcm) = self.asset_pcm.get(&track.asset_id) else {
                         continue;
-                    };
-                    let duck = if speech_active
-                        && track.kind == openscreen_core::audio_live::AudioSourceKind::Music
-                    {
-                        0.316_227_76_f32
-                    } else {
-                        1.0_f32
                     };
                     let loudness_lin = if track.kind
                         == openscreen_core::audio_live::AudioSourceKind::Voiceover
@@ -1123,7 +1111,7 @@ impl SharedAudioMixerState {
                     } else {
                         1.0
                     };
-                    let t_gain = track.gain * loudness_lin * duck * plan_gain_adjust;
+                    let t_gain = track.gain * loudness_lin * plan_gain_adjust;
                     let t_rate = track.playback_rate.max(0.1);
                     let wsola = self
                         .track_wsolas

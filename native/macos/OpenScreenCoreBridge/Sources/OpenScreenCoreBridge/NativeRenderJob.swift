@@ -70,6 +70,14 @@ public extension OpenScreenDocument {
     }
 
     func programmeTime(raw: Double) -> Double { os_mac_programme_time(handle, raw) }
+
+    /// The mix at the levels of the export. Not settled while a voice is measured: ask again soon.
+    func liveMix(timelineSec: Double, muteRecording: Bool) throws -> (plan: AudioMixerPlanDTO, settled: Bool) {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0), settled = true
+        try checkStatus(os_mac_live_mix(handle, timelineSec, muteRecording, &owned, &settled))
+        let json = consumeOwnedString(owned)
+        return (try JSONDecoder().decode(AudioMixerPlanDTO.self, from: Data(json.utf8)), settled)
+    }
 }
 
 public final class NativeNarrationBatch: @unchecked Sendable {

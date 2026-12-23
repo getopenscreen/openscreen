@@ -123,12 +123,12 @@ fn decode(path: &str, duration: Option<f64>) -> Peaks {
 }
 
 #[cfg(feature = "compositor-bridge")]
-fn heard_gain(path: &str) -> f32 {
+pub(crate) fn heard_gain(path: &str) -> f32 {
     10_f32.powf(openscreen_compositor::audio::loudness_gain_db(path) / 20.)
 }
 
 #[cfg(not(feature = "compositor-bridge"))]
-fn heard_gain(_: &str) -> f32 {
+pub(crate) fn heard_gain(_: &str) -> f32 {
     1.
 }
 

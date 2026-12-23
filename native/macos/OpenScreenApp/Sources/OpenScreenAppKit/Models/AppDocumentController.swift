@@ -1829,6 +1829,11 @@ public final class AppDocumentController: ObservableObject {
         return (segStart, segEnd, inFade)
     }
 
+    /// A volume curve changes the gain inside a clip, not only at its edges.
+    private var hasLevelCurves: Bool {
+        document.timeline.clips.contains { $0.sound != nil } || document.audioTracks.contains { $0.levelKeys != nil }
+    }
+
     public func refreshAudioMix(force: Bool = false) {
         guard let coreDocument else { return }
         let t = timelineSec
@@ -1841,7 +1846,7 @@ public final class AppDocumentController: ObservableObject {
            cached.playing == playing,
            t >= cached.startSec,
            t < cached.endSec {
-            let fadeTickNeeded = cached.inFadeWindow && abs(t - cached.lastResolveTimelineSec) >= (1.0 / 15.0)
+            let fadeTickNeeded = cached.inFadeWindow && abs(t - cached.lastResolveTimelineSec) >= (1.0 / 30.0)
             if !fadeTickNeeded {
                 // Piecewise-constant interior of a clip/region: zero FFI, zero JSONDecoder, zero audio reschedule!
                 latestAudioPlan = cached.plan
@@ -1850,12 +1855,9 @@ public final class AppDocumentController: ObservableObject {
         }
 
         debugAudioMixFFIResolveCount += 1
-        let resolved = try? coreDocument.resolveAudioMix(
-            timelineSec: t,
-            muteRecording: muteRecording
-        )
-        latestAudioPlan = resolved
-        if let plan = resolved {
+        let resolved = try? coreDocument.liveMix(timelineSec: t, muteRecording: muteRecording)
+        latestAudioPlan = resolved?.plan
+        if let (plan, settled) = resolved {
             let seg = audioSegmentInterval(for: t)
             cachedAudioSegment = CachedAudioMixSegment(
                 docRevision: documentRevision,
@@ -1864,7 +1866,7 @@ public final class AppDocumentController: ObservableObject {
                 playing: playing,
                 startSec: seg.start,
                 endSec: seg.end,
-                inFadeWindow: seg.inFade,
+                inFadeWindow: seg.inFade || !settled || hasLevelCurves,
                 lastResolveTimelineSec: t,
                 plan: plan
             )

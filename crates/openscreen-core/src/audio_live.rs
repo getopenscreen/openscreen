@@ -877,6 +877,17 @@ pub fn resolve_audio_mix(
     }
 }
 
+/// Music steps back by 10 dB while a voice plays, like in the export.
+pub fn duck_music(plan: &mut AudioMixerPlan) {
+    let speech = (!plan.primary_muted && plan.primary_gain > 0.01)
+        || plan.tracks.iter().any(|t| !t.muted && t.gain > 0.01 && t.kind == AudioSourceKind::Voiceover);
+    if speech {
+        for t in plan.tracks.iter_mut().filter(|t| t.kind == AudioSourceKind::Music) {
+            t.gain *= 0.316_227_76;
+        }
+    }
+}
+
 fn evaluate_audio_track(
     doc: &AxcutDocument,
     track: &AxcutAudioTrack,

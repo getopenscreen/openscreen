@@ -21,6 +21,7 @@ OsStatus os_mac_narration_media(OsDocument *, const char *, const char *, bool, 
 OsStatus os_mac_narration_apply(const OsMacBatch *, OsDocument *, OsOwnedStr *);
 OsStatus os_mac_presenter(const char *, const char *, OsOwnedStr *);
 double os_mac_programme_time(const OsDocument *, double);
+OsStatus os_mac_live_mix(const OsDocument *, double, bool, OsOwnedStr *, bool *);
 
 typedef struct OsMacSegmenter OsMacSegmenter;
 uint32_t os_mac_segmenter_mask_width(void);

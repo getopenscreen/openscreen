@@ -6437,6 +6437,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     if ctx.state.open_dropdown.is_none() && ctx.state.level_stretch.take().is_some() {
                         ctx.needs_render = true;
+                        ctx.uia_deferred = true;
                         return LRESULT(0);
                     }
                     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
@@ -7887,10 +7888,14 @@ fn press_level(
         sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
         ctx.layout_dirty = true;
         ctx.needs_render = true;
+        ctx.uia_deferred = true;
         return true;
     }
     let stretch = ctx.state.level_stretch.take();
-    ctx.needs_render |= stretch.is_some();
+    if stretch.is_some() {
+        ctx.needs_render = true;
+        ctx.uia_deferred = true;
+    }
     // Alt slips the sound under its pill instead.
     let slips = |lane: &openscreen_core::level_lane::LevelLane| {
         lane.sound == openscreen_core::level_lane::LevelSound::Added && unsafe { GetKeyState(VK_MENU.0 as i32) } < 0
@@ -7921,7 +7926,10 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
     ctx.layout_dirty = true;
     let layout = current_layout(ctx, hwnd);
     if !layout.track_viewport.contains(x, y) && !ctx.state.level_stretch_bar(&layout).iter().any(|b| b.rect.contains(x, y)) {
-        ctx.needs_render |= ctx.state.level_stretch.take().is_some();
+        if ctx.state.level_stretch.take().is_some() {
+            ctx.needs_render = true;
+            ctx.uia_deferred = true;
+        }
     }
 
     if let Some(panel) = ctx.state.divider_at(&layout, x, y) {
@@ -11592,6 +11600,19 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
             ctx.uia_deferred = true;
         }
+        UiControlHit::LevelStretchButton(idx) => {
+            let layout = current_layout(ctx, hwnd);
+            let bar = ctx.state.level_stretch_bar(&layout);
+            if let Some(button) = bar.get(idx) {
+                if let Err(err) = ctx.state.apply_level_stretch(&layout, button) {
+                    eprintln!("[win_shell] level stretch failed: {err:#}");
+                }
+                sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                ctx.layout_dirty = true;
+                ctx.needs_render = true;
+                ctx.uia_deferred = true;
+            }
+        }
         UiControlHit::Overlay(id) => {
             ctx.state.selected_id = Some(id);
             ctx.state.inspector_open = true;
@@ -11717,6 +11738,7 @@ fn execute_dropdown_action(
         DropdownOptionAction::Title => {}
         DropdownOptionAction::ContextLevel(lane, openscreen_core::level_lane::LevelEdit::SelectStretch { secs }) => {
             ctx.state.level_stretch = Some(openscreen_core::level_lane::LevelStretch { target: lane.target, secs });
+            ctx.uia_deferred = true;
         }
         DropdownOptionAction::ContextLevel(lane, edit) => {
             let command = lane.edited(edit).command(&ctx.state.doc);
@@ -12968,6 +12990,9 @@ fn map_uia_action_to_hit(
                     .chain(layout.chat_controls.iter())
                     .find(|ctrl| ctrl.id == rest)
                     .map(|ctrl| UiControlHit::PanelControl(ctrl.action.clone()))
+            } else if let Some(rest) = automation_id.strip_prefix("timeline.levelStretch.") {
+                let idx = rest.parse::<usize>().ok()?;
+                Some(UiControlHit::LevelStretchButton(idx))
             } else if let Some(rest) = automation_id.strip_prefix("timeline.pill.") {
                 let layout = current_layout(ctx, hwnd);
                 layout

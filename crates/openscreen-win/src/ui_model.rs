@@ -12097,7 +12097,7 @@ impl EditorPilotState {
         if kind == TimelinePillKind::Clip {
             items.push(DropdownOption {
                 id: "ctx.editClip".into(),
-                label: self.tr("editor.editClip", "Edit clip").to_string(),
+                label: self.tr("editor.editClipDialog.title", "Edit clip").to_string(),
                 badge: None,
                 checked: false,
                 danger: false,
@@ -12436,6 +12436,7 @@ pub enum UiControlHit {
     OpenEditClip(Option<String>),
     DeleteClip(String),
     Overlay(String),
+    LevelStretchButton(usize),
     DropdownOption(usize),
     DismissDropdown,
     ColorPickerHit(ColorPickerHitKind),
@@ -18138,6 +18139,42 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         });
     }
 
+    let stretch_bar = state.level_stretch_bar(layout);
+    if let (Some(first), Some(last)) = (stretch_bar.first(), stretch_bar.last()) {
+        let bar_bounds = RectF {
+            x: first.rect.x - 3.0,
+            y: first.rect.y - 3.0,
+            width: last.rect.x + last.rect.width - first.rect.x + 6.0,
+            height: first.rect.height + 6.0,
+        };
+        let bar_children = stretch_bar
+            .iter()
+            .enumerate()
+            .map(|(i, btn)| UiAutomationNode {
+                automation_id: format!("timeline.levelStretch.{i}"),
+                role: UiaRole::Button,
+                name: btn.label.clone(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: btn.rect,
+                value: if btn.enabled { None } else { Some("disabled".into()) },
+                children: Vec::new(),
+            })
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.levelStretchBar".into(),
+            role: UiaRole::Pane,
+            name: state
+                .tr("timeline.volume.selectStretch", "Select a part to mute")
+                .into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: bar_bounds,
+            value: None,
+            children: bar_children,
+        });
+    }
+
     if let Some(ref dd) = state.open_dropdown {
         let panel = dd.panel_rect(layout.width, layout.height);
         let body_top = panel.y + OpenDropdownState::PAD_Y;
@@ -18150,7 +18187,11 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             }
             dd_children.push(UiAutomationNode {
                 automation_id: format!("dropdown.{i}"),
-                role: UiaRole::Button,
+                role: if item.action == DropdownOptionAction::Title {
+                    UiaRole::Text
+                } else {
+                    UiaRole::Button
+                },
                 name: item.label.clone(),
                 locale: state.locale.clone(),
                 rtl: layout.rtl,
@@ -20369,6 +20410,10 @@ mod zoom_3d_parity_tests {
                 assert!(!st.open_level_context_menu(&lay, x, strip));
                 // The title of the menu of a curve says which one, and cannot be chosen.
                 assert!(st.open_level_context_menu(&lay, x, on_line));
+                let uia_dd = build_uia_tree(&st, &lay);
+                let dd_pane = uia_dd.children.iter().find(|c| c.automation_id == "openscreen.dropdown").unwrap();
+                assert_eq!(dd_pane.children[0].role, UiaRole::Text);
+                assert_eq!(dd_pane.children[1].role, UiaRole::Button);
                 let menu = st.open_dropdown.take().unwrap();
                 assert!(menu.items[0].label.starts_with("Volume, ") && menu.items.len() == 3);
                 let title = menu.row_rect(menu.panel_rect(w, h), 0);
@@ -20389,6 +20434,11 @@ mod zoom_3d_parity_tests {
         drag.moved(to, y);
         st.level_stretch = drag.stretch.clone();
         let bar = st.level_stretch_bar(&lay);
+        let uia_bar = build_uia_tree(&st, &lay);
+        let bar_pane = uia_bar.children.iter().find(|c| c.automation_id == "openscreen.levelStretchBar").unwrap();
+        assert_eq!(bar_pane.children.len(), 3);
+        assert_eq!(bar_pane.children[0].role, UiaRole::Button);
+        assert_eq!(bar_pane.children[2].value.as_deref(), Some("disabled"));
         assert_eq!(bar.iter().map(|b| b.enabled).collect::<Vec<_>>(), [true, true, false]);
         assert!(bar.iter().all(|b| lay.track_viewport.x <= b.rect.x && b.rect.y + b.rect.height < lane.rect.y as f32));
         st.apply_level_stretch(&lay, &bar[1]).unwrap();

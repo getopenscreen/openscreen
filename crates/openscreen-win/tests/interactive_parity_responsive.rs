@@ -450,14 +450,14 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
         CamAnchorKind::TopLeft
     );
 
-    // Audio pill left/right edge -> ResizeEw, body -> GrabMove; Layout seam -> ResizeEw
+    // Strip on top of the audio pill: edges -> ResizeEw, middle -> GrabMove; Layout seam -> ResizeEw
     let aud_pill = lay_sel
         .pills
         .iter()
         .find(|p| p.kind == TimelinePillKind::Audio && p.id == "aud_cur")
         .expect("audio pill");
     assert_eq!(
-        resolve_editor_cursor(&state, &lay_sel, aud_pill.rect.x + 2.0, aud_pill.rect.y + 8.0),
+        resolve_editor_cursor(&state, &lay_sel, aud_pill.rect.x + 2.0, aud_pill.rect.y + 3.0),
         NativeCursorKind::ResizeEw
     );
     assert_eq!(
@@ -465,7 +465,7 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
             &state,
             &lay_sel,
             aud_pill.rect.x + aud_pill.rect.width - 2.0,
-            aud_pill.rect.y + 8.0
+            aud_pill.rect.y + 3.0
         ),
         NativeCursorKind::ResizeEw
     );
@@ -474,7 +474,7 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
             &state,
             &lay_sel,
             aud_pill.rect.x + aud_pill.rect.width * 0.5,
-            aud_pill.rect.y + 8.0
+            aud_pill.rect.y + 3.0
         ),
         NativeCursorKind::GrabMove
     );

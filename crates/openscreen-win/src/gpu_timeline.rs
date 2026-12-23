@@ -411,8 +411,8 @@ impl ZeroCopyGpuPipeline {
             }
 
             // Right Timeline Shortcut Hints: borderless bold `Shift+Scroll` muted `Pan`, bold `Ctrl+Scroll` muted `Zoom`
-            // Gracefully hidden on compact viewports so transport timecode & zoom controls NEVER overlap.
-            if layout.width >= 1240.0 && !layout.rtl {
+            // Gracefully hidden on compact viewports so transport timecode & zoom controls NEVER overlap. The volume help takes their place.
+            if layout.width >= 1240.0 && !layout.rtl && state.level_help(layout).is_none() {
                 let hint_y = layout.timeline_dock.y + 14.0;
                 let hint_h = 20.0;
                 let zoom_lbl = state.tr("timeline.labels.zoom", "Zoom");

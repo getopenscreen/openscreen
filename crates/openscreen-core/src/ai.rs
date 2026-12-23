@@ -17,9 +17,10 @@ use crate::document::{
     ShaderEffectKeyframe, ShaderEffectParam, ShaderEffectTarget, ShaderEffectValue, ZoomFocus,
     ZoomFocusMode, ZoomSource,
 };
+use crate::commands::{apply_command_raw, DocumentCommand};
 use crate::scene::{build_scene_description, SceneOutput, ShaderParamDecl, ShaderParamType};
 use crate::store::{next_unique_id, now_iso8601};
-use crate::timeline::{pills, resequence_clips, SpanBounds};
+use crate::timeline::{pills, SpanBounds};
 
 pub const ANTHROPIC_API_MAX_OUTPUT_TOKENS: u32 = 16_384;
 pub const CHARS_PER_TOKEN: usize = 4;
@@ -1556,13 +1557,11 @@ pub fn execute_agent_tool_with_checker(
                 return err_exec("missing `targetIndex`");
             };
             let mut next = doc.clone();
-            let Some(from_idx) = next.timeline.clips.iter().position(|c| c.id == clip_id) else {
-                return err_exec(format!("clip `{clip_id}` not found"));
-            };
-            let clip = next.timeline.clips.remove(from_idx);
-            let dest = (target_idx as usize).min(next.timeline.clips.len());
-            next.timeline.clips.insert(dest, clip);
-            next.timeline.clips = resequence_clips(&next.timeline.clips);
+            let dest = (target_idx as usize).min(next.timeline.clips.len().saturating_sub(1));
+            let reorder = DocumentCommand::ReorderClip { clip_id: clip_id.into(), to_index: dest };
+            if let Err(err) = apply_command_raw(&mut next, reorder) {
+                return err_exec(err.to_string());
+            }
             AgentToolExecution {
                 ok: true,
                 mutated: true,

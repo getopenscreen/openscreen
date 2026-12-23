@@ -635,6 +635,7 @@ pub fn apply_command_raw(
                 bail!("clip `{clip_id}` not found");
             };
             pills::prepare_clip_edit(doc);
+            let previous = doc.timeline.clips.clone();
             let removed = doc.timeline.clips.remove(removed_idx);
             let rem_start = removed.timeline_start_sec;
             let rem_end = removed.timeline_end_sec;
@@ -690,6 +691,8 @@ pub fn apply_command_raw(
                     !empty && r.end_sec > r.start_sec
                 });
             }
+            let packed = resequence_clips(&doc.timeline.clips);
+            pills::follow_clips(&mut doc.audio_tracks, &previous, &packed, false);
             doc.audio_tracks.retain_mut(|take| {
                 if take.kind != AudioTrackKind::Voiceover {
                     return true;
@@ -803,6 +806,7 @@ pub fn apply_command_raw(
             doc.timeline.clips.insert(target, clip);
             let packed = resequence_clips(&doc.timeline.clips);
             let previous = std::mem::replace(&mut doc.timeline.clips, packed);
+            pills::follow_clips(&mut doc.audio_tracks, &previous, &doc.timeline.clips, true);
             pills::reanchor_clip_links(doc, &previous);
             Ok(("Reorder clip".to_string(), Some(clip_id)))
         }
@@ -832,6 +836,7 @@ pub fn apply_command_raw(
             clip.crop_region = crop_region;
             clip.rotation = rotation;
             doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+            pills::follow_clips(&mut doc.audio_tracks, &previous, &doc.timeline.clips, false);
             pills::reanchor_clip_links(doc, &previous);
             Ok(("Edit clip".to_string(), Some(clip_id)))
         }
@@ -2717,6 +2722,41 @@ mod tests {
             )
             .unwrap();
         let z_id = z_out.created_id.unwrap();
+
+        // Imported audio: "hit" lies on c2, "bed" runs from c1 into c2.
+        let mut sounds = doc.clone();
+        for (label, start_ms, end_ms) in [("hit", 5000., 7000.), ("bed", 1000., 9000.)] {
+            let track = DocumentCommand::AddAudioTrack {
+                asset_id: "s".into(),
+                start_ms,
+                end_ms,
+                kind: AudioTrackKind::Music,
+                gain_db: 0.,
+                label: Some(label.into()),
+            };
+            apply_command_raw(&mut sounds, track).unwrap();
+        }
+        let after = |json: &str| {
+            let mut d = sounds.clone();
+            apply_command_raw(&mut d, serde_json::from_str(json).unwrap()).unwrap();
+            let spans = d.audio_tracks.iter().map(|t| (t.label.clone(), t.start_ms, t.end_ms));
+            spans.collect::<Vec<_>>()
+        };
+        let hit = |a, b| ("hit".to_string(), a, b);
+        let bed = |a, b| ("bed".to_string(), a, b);
+        assert_eq!(
+            after(r#"{"type":"reorderClip","clipId":"c2","toIndex":0}"#),
+            [hit(1000., 3000.), bed(1000., 9000.)]
+        );
+        assert_eq!(after(r#"{"type":"deleteClip","clipId":"c2"}"#), [bed(1000., 9000.)]);
+        assert_eq!(
+            after(r#"{"type":"deleteClip","clipId":"c1"}"#),
+            [hit(1000., 3000.), bed(0., 8000.)]
+        );
+        assert_eq!(
+            after(r#"{"type":"editClip","clipId":"c1","sourceStartSec":0,"sourceEndSec":3}"#)[0],
+            hit(4000., 6000.)
+        );
 
         // Shortening the clip clamps its zoom and pulls the next clip back.
         let mut edited = doc.clone();

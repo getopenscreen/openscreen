@@ -2,7 +2,7 @@
 //! A pill is a view, never an extra persisted group or a second set of times.
 use super::*;
 use crate::document::{
-    AxcutAnnotationRegion, AxcutRange, AxcutShaderEffectRange, AxcutZoomRegion, LayoutRegion,
+    AudioTrackKind, AxcutAnnotationRegion, AxcutAudioTrack, AxcutRange, AxcutShaderEffectRange, AxcutZoomRegion, LayoutRegion,
 };
 
 /// All four effect types have the same persisted fields, with clip/source as
@@ -432,7 +432,7 @@ pub fn rederive_region_times(doc: &mut AxcutDocument) {
 
 /// Range-only lanes are encoded on the raw ruler. Intersect BEFORE the move,
 /// follow the same occurrence through source time, then write the new ruler.
-/// Music and SFX have their own clock and deliberately do not follow clips.
+/// Imported audio follows through `follow_clips`, which commands call themselves.
 pub fn reanchor_clip_links(doc: &mut AxcutDocument, previous: &[AxcutClip]) {
     reanchor_narration(doc, previous);
     rederive_region_times(doc);
@@ -471,6 +471,57 @@ pub fn reanchor_clip_links(doc: &mut AxcutDocument, previous: &[AxcutClip]) {
         }
     }
     sync_speed_cache(doc);
+}
+
+/// Keep imported audio over the picture it was placed on when `before` becomes `after`.
+/// A sound that fits inside one clip moves, and goes, with that clip. A longer bed plays
+/// across clips: it follows the clip it starts on, but stays put when clips swap places.
+pub fn follow_clips(
+    tracks: &mut Vec<AxcutAudioTrack>,
+    before: &[AxcutClip],
+    after: &[AxcutClip],
+    reordered: bool,
+) {
+    const EPS_MS: f64 = 1.;
+    // Projects from 2.5 store one bed as a fragment per clip, sharing a track id.
+    let group = |t: &AxcutAudioTrack| t.track_id.clone().unwrap_or_else(|| t.id.clone());
+    let mut spans: HashMap<String, (f64, f64)> = HashMap::new();
+    for t in tracks.iter().filter(|t| t.kind != AudioTrackKind::Voiceover) {
+        let span = spans.entry(group(t)).or_insert((t.start_ms, t.end_ms));
+        *span = (span.0.min(t.start_ms), span.1.max(t.end_ms));
+    }
+    tracks.retain_mut(|t| {
+        let Some(&(start, end)) = spans.get(&group(t)) else {
+            return true;
+        };
+        // `before` may already be in its new order, still carrying the old times.
+        let Some(host) = before
+            .iter()
+            .filter(|c| start >= c.timeline_start_sec * 1000. - EPS_MS)
+            .max_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec))
+        else {
+            return true;
+        };
+        let inside = end <= host.timeline_end_sec * 1000. + EPS_MS;
+        if !inside && reordered {
+            return true;
+        }
+        let shift = match after.iter().find(|c| c.id == host.id) {
+            Some(now) => {
+                let source = host.source_start_sec + start / 1000. - host.timeline_start_sec;
+                let kept = source.clamp(
+                    now.source_start_sec,
+                    now.resolved_source_end_sec().max(now.source_start_sec),
+                );
+                (now.timeline_start_sec + kept - now.source_start_sec) * 1000. - start
+            }
+            None if inside => return false,
+            None => host.timeline_start_sec * 1000. - start,
+        };
+        t.start_ms = (t.start_ms + shift).max(0.);
+        t.end_ms = (t.end_ms + shift).max(t.start_ms);
+        true
+    });
 }
 
 /// A compatibility view only. In particular removing the last speed must

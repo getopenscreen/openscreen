@@ -106,9 +106,7 @@ pub(super) fn review_command(ctx: &mut EditorWindowCtx, cmd: crate::transcript_r
 fn available(ctx: &EditorWindowCtx) -> bool {
     ctx.state.narration_panel()
         && ctx.state.dialog == ActiveDialog::None
-        && ctx.state.open_dropdown.is_none()
-        && !ctx.state.app_menu_open
-        && !ctx.state.presets_menu_open
+        && !ctx.state.floating_menu_open()
 }
 
 fn sheet_hit(controls: &[crate::ui_model::PanelControl], x: f32, y: f32) -> Option<usize> {

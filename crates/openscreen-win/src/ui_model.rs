@@ -7708,8 +7708,13 @@ impl EditorPilotState {
     pub const TOOLTIP_INSTANT_SWITCH_WINDOW_MS: u64 = 300;
 
     pub fn has_blocking_tooltip_overlay(&self) -> bool {
-        self.active_drag.is_some()
-            || self.open_dropdown.is_some()
+        self.active_drag.is_some() || self.floating_menu_open()
+    }
+
+    /// A menu or picker drawn above the panels. It owns every click and key.
+    pub fn floating_menu_open(&self) -> bool {
+        self.open_dropdown.is_some()
+            || self.color_picker.is_some()
             || self.app_menu_open
             || self.presets_menu_open
             || self.auto_enhance_popover_open

@@ -1570,7 +1570,7 @@ fn removing_silence_collapses_inline_gaps_and_one_marker_reopens_the_timeline_pi
         layout(st)
             .inspector_controls
             .into_iter()
-            .filter(|c| matches!(c.visual,ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(_))))
+            .filter(|c| matches!(c.visual,ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(..))))
             .map(|c| c.id)
             .collect::<Vec<_>>()
     };
@@ -1584,7 +1584,7 @@ fn removing_silence_collapses_inline_gaps_and_one_marker_reopens_the_timeline_pi
     let compact = times(&st);
     assert_eq!(compact.len() + 2, original.len());
     assert!(s.pieces.iter().any(|p| p.gap() && (p.time.start - 9.6).abs()<EPS));
-    assert_eq!(s.text.len() + 2, sheet.text.len());
+    assert!(s.text.len() < sheet.text.len());
     assert_eq!(st.doc.timeline.trim_ranges.len(), 2);
     roundtrip(&mut st);
     let lay = layout(&st);

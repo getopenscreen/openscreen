@@ -15,7 +15,8 @@ pub enum Decoration {
     Row { first: usize, last: usize },
     Footer,
     Playhead,
-    InlineGap(usize),
+    /// Its first offset and how many caret positions it holds.
+    InlineGap(usize, usize),
     InsertBackground,
     CutText,
     Menu,
@@ -68,7 +69,7 @@ pub(crate) fn control(
 pub fn offset(c: &PanelControl) -> Option<usize> {
     match c.visual {
         Visual::ProseWord { offset, .. } => offset,
-        Visual::Narration(D::InlineGap(at)) => Some(at),
+        Visual::Narration(D::InlineGap(at, _)) => Some(at),
         _ => None,
     }
 }
@@ -353,7 +354,7 @@ mod tests {
             assert_eq!(first.rect.x, 28.);
             assert!(rows
                 .iter()
-                .any(|c| matches!(c.visual, Visual::Narration(D::InlineGap(_)))));
+                .any(|c| matches!(c.visual, Visual::Narration(D::InlineGap(..)))));
             assert!(rows
                 .iter()
                 .all(|c| !matches!(c.visual, Visual::SilencePill { .. })));

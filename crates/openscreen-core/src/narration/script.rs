@@ -1,6 +1,6 @@
 //! Native writing surface. Cells own text and time, never generation choices.
 //! The edit reducer is independent of the project format and of the host UI.
-use super::{edits, source, Edge, Mode, Session, Sheet, EPS};
+use super::{edits, source, Edge, Mode, Session, Sheet, EPS, LETTER_SEC};
 use crate::commands::DocumentCommand;
 use crate::document::{AxcutDocument, InsertedSpeechMode, WordSource};
 use crate::narration_clips::{resize_hold, PROVIDER};
@@ -10,8 +10,6 @@ use std::ops::Range;
 /// Gaps shorter than `Sheet`'s pause threshold (0.30 s) are tiny word splits
 /// (a letter or two removed), not full pauses.
 const SMALL_GAP_SEC: f64 = 0.30;
-/// A letter typed over a silence takes this long, about two and a half words per second.
-const LETTER_SEC: f64 = 0.08;
 /// How much faster than that a word may be said, give or take one letter. A word
 /// that was recorded faster keeps its own pace.
 // ponytail: an average for every language and speaker. Measure the pace of the
@@ -233,8 +231,9 @@ fn change(
             (i, k) = merge_cells(cells, i, right_edge);
         }
     }
-    // One caret offset covers a whole silence. The timeline has the exact time.
-    let written = cells[i].time.start;
+    // A caret offset covers one letter of a silence. The timeline has the exact time.
+    let gap = sheet.piece(selection.start).is_some_and(|p| p.gap()) && !cells[i].elastic;
+    let written = if gap { sheet.at(selection.start) } else { cells[i].time.start };
     let exact = selection.is_empty()
         && sheet.at_time(sec) == selection.start
         && (if cells[i].text.is_empty() { sec >= written } else { sec < written });

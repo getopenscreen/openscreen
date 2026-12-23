@@ -268,7 +268,7 @@ impl Plan {
         let mut marks: Vec<(usize, Range<usize>, &'static str)> = Vec::new();
         for (p, choice) in sheet.pieces.iter().zip(&self.choices) {
             let status = status(p, *choice);
-            let end = p.range.end.max(p.range.start + 1).min(sheet.text.len());
+            let end = (p.range.start + p.letters.max(1)).min(sheet.text.len());
             match marks.last_mut() {
                 Some((clip, range, last))
                     if *clip == p.clip && *last == status && range.end + 1 >= p.range.start =>

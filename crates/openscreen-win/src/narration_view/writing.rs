@@ -303,7 +303,7 @@ pub(super) fn flow(
             &format!("tr.word.{}.{start}", piece.clip + 1),
             area,
             text,
-            D::InlineGap(start),
+            D::InlineGap(start, piece.letters),
             start <= caret && caret <= end,
             hit,
         );
@@ -338,7 +338,9 @@ pub(super) fn flow(
             }
             list.push(line);
         }
-        column += w + 2.;
+        // One silence is one blank, however many pieces it wraps in.
+        let goes_on = piece.gap() && sheet.pieces.get(index + 1).is_some_and(|next| next.gap() && next.clip == piece.clip);
+        column += if goes_on { w } else { w + 2. };
     }
     for (id, _) in cuts {
         cut(sheet, id, fr, (x, width), &mut column, &mut y, list);

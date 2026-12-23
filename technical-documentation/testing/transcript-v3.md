@@ -72,7 +72,9 @@ speech. A silent audio track is a different case. Confirm the stream layout with
   “too”, the caret after the new letter, captions updated during typing, the recorded voice
   unchanged and the word in D still “two”.
 - [ ] **TS-03 Type in time.** Type a word shorter than the pause in A. The next word stays.
-  The pause shows as a blank as wide as its length, also after « Restore originals ». Erase the last letter of a word said fast,
+  The pause shows as a blank as wide as its length, also after « Restore originals ». Click
+  anywhere in it: the caret and the playhead go to that instant, `Left` and `Right` move by a
+  letter, and a selection inside it is one unbroken highlight. Erase the last letter of a word said fast,
   type it again: the word, its curve and the clips are exactly as before.
   Continue past the pause: a clip opens there by itself, the typing goes on in it, and no
   following word is lost. Delete a letter then type it again: nothing changes, punctuation

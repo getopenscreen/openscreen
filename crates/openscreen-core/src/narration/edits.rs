@@ -1969,6 +1969,7 @@ mod tests {
             text: vec!['a'],
             pieces: vec![Piece {
                 clip: 0,
+                letters: 1,
                 range: 0..1,
                 time: 0.0..1.0,
                 word: Some("word".into()),
@@ -2528,6 +2529,23 @@ mod tests {
         // The same word again is the recording again, whatever its pace.
         let (again, _) = typed(words, 1., "bon", "<<<bon");
         assert!(speech_preview(&again).is_empty());
+        // Every letter of a silence is a place for the caret, and text starts right there.
+        let words2: &[WordSpec<'_>] = &[("bon", 0., 0.4), ("tout", 2.4, 2.8)];
+        let mut doc = make_narrated_doc(&[("host", 2.8, words2)]);
+        let sheet = Sheet::new(&doc);
+        let (first, last) = (sheet.at_time(0.4), sheet.at_time(2.4));
+        let times: Vec<f64> = (first..=last).map(|i| sheet.at(i)).collect();
+        assert!(times.windows(2).all(|t| t[1] - t[0] > 0.05 && t[1] - t[0] < 0.1), "{times:?}");
+        assert!((first..=last).all(|i| sheet.at_time(sheet.at(i)) == i));
+        let mut editor = Editor::<Option<()>>::default();
+        let at = sheet.at_time(1.51);
+        let mut sec = editor.place(&sheet, at, false);
+        let start = sec;
+        assert!((start - 1.51).abs() < 0.09);
+        keys(&mut doc, &mut editor, &mut sec, "oui");
+        let typed_at = said(&doc)[1].clone();
+        assert_eq!((typed_at.1.as_str(), typed_at.2), ("oui", (start * 1000.).round() as i64));
+        assert_eq!(doc.timeline.clips.len(), 1);
         // Letters typed in a silence and removed again leave nothing behind.
         let pause: &[WordSpec<'_>] = &[("bon", 0., 0.4), ("tout", 2.4, 2.8)];
         let (none, _) = typed(pause, 2.8, "bon", " oui<<<");

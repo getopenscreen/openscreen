@@ -1249,7 +1249,7 @@ mod tests {
         );
         assert!(
             layout_empty.inspector_controls.iter().any(|c|
-                matches!(c.visual,ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(_))))
+                matches!(c.visual,ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(..))))
             && !layout_empty.inspector_controls.iter().any(|c|
                 matches!(c.visual,ControlVisual::ProseWord{..})),
             "A v9 project with no transcripts[] must expose the footage as editable silence"
@@ -1307,7 +1307,7 @@ mod tests {
             layout_filled
                 .inspector_controls
                 .iter()
-                .any(|c| matches!(c.visual, ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(_)))),
+                .any(|c| matches!(c.visual, ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(..)))),
             "0.4s gap between w1 and w2 must remain selectable inline"
         );
 

@@ -19,6 +19,8 @@ pub(crate) use edits::rejoin_word_fragments;
 pub use edits::{requests, requests_for_sheet, shortage, Session};
 pub use media::*;
 pub const EPS: f64 = 1e-6;
+/// A letter typed over a silence takes this long, about two and a half words per second.
+const LETTER_SEC: f64 = 0.08;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -151,8 +153,8 @@ impl<G> Editor<Option<G>> {
         if self.focused && self.selection().is_empty() && self.caret_holds(sheet, sec) {
             let i = sheet.index(self.caret);
             let p = sheet.pieces.get(i)?;
-            let n = self.caret.saturating_sub(p.range.start).min(p.range.len());
-            return Some((i, n as f64 / p.range.len().max(1) as f64));
+            let length = (p.time.end - p.time.start).max(EPS);
+            return Some((i, (p.time_at(self.caret) - p.time.start) / length));
         }
         sheet.playhead(sec)
     }
@@ -184,6 +186,8 @@ impl<G> Editor<Option<G>> {
 pub struct Piece {
     pub clip: usize,
     pub range: Range<usize>,
+    /// Caret positions its time is shared between. A silence has one per letter that fits in it.
+    pub letters: usize,
     pub time: Range<f64>,
     pub word: Option<String>,
     /// Whitespace-only drafts remain editable and timed, but have nothing to pronounce.
@@ -239,8 +243,7 @@ impl Piece {
     }
     pub fn time_at(&self, ch: usize) -> f64 {
         let n = ch.saturating_sub(self.range.start).min(self.range.len());
-        self.time.start
-            + (self.time.end - self.time.start) * n as f64 / self.range.len().max(1) as f64
+        self.time.start + (self.time.end - self.time.start) * n as f64 / self.letters.max(1) as f64
     }
 }
 
@@ -248,6 +251,7 @@ impl Piece {
 pub struct Sheet {
     pub pieces: Vec<Piece>,
     inserted: std::collections::BTreeSet<usize>,
+    held: std::collections::BTreeSet<usize>,
     pub text: Vec<char>,
     // Raw intervals, grouped with the same rule as the horizontal timeline.
     // They never own a character offset or a navigable row.
@@ -323,10 +327,14 @@ fn fill_gap(
             continue;
         }
         silent = erased.is_none();
+        // The separator after a silence is its last position. The text of a held picture has
+        // no silence, its picture lasts as long as the text.
+        let letters = if sheet.held.contains(&clip) { 1 } else { ((to - at) / LETTER_SEC).round().max(1.) as usize };
         sheet.push(
             Piece {
                 clip,
                 range: 0..0,
+                letters,
                 time: at..to,
                 word: None,
                 has_text: false,
@@ -343,7 +351,7 @@ fn fill_gap(
                 camera: false,
                 camera_opt_out: false,
             },
-            "",
+            &" ".repeat(letters - 1),
         );
         at = to;
     }
@@ -379,6 +387,9 @@ impl Sheet {
         }
         for (i, c) in doc.timeline.clips.iter().enumerate() {
             if c.is_synth_speech() { out.inserted.insert(i); }
+            if c.inserted_speech.as_ref().is_some_and(|m| m.mode == crate::document::InsertedSpeechMode::SubtitleOnly) {
+                out.held.insert(i);
+            }
             let mut cuts = Vec::new();
             for t in doc
                 .timeline
@@ -507,6 +518,7 @@ impl Sheet {
                     Piece {
                         clip: i,
                         range: 0..0,
+                        letters: w.text.chars().count(),
                         time: a..b,
                         word: Some(w.word_id.clone()),
                         has_text,
@@ -622,11 +634,11 @@ impl Sheet {
         let Some(p) = self.pieces.get(i) else {
             return 0;
         };
+        let n = ((t - p.time.start) / (p.time.end - p.time.start).max(EPS)).clamp(0., 1.) * p.letters as f64;
         if p.gap() && t < p.time.end - EPS {
-            return p.range.start;
+            return p.range.start + ((n + 1e-4) as usize).min(p.letters - 1);
         }
-        let f = ((t - p.time.start) / (p.time.end - p.time.start).max(EPS)).clamp(0., 1.);
-        p.range.start + (f * p.range.len() as f64).round() as usize
+        p.range.start + n.round() as usize
     }
     pub fn at(&self, index: usize) -> f64 {
         self.piece(index).map_or(0., |p| p.time_at(index))

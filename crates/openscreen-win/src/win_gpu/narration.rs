@@ -93,9 +93,12 @@ impl ZeroCopyGpuPipeline {
             Visual::Narration(D::InsertBackground) => {
                 fill(r, generated_voice.with_alpha(0.13), 0.)?;
             }
-            Visual::Narration(D::InlineGap(offset)) => {
-                if focused && sel.contains(&offset) {
-                    fill(r, t.brand.with_alpha(0.24), 2.)?;
+            Visual::Narration(D::InlineGap(offset, letters)) => {
+                let (from, to) = (sel.start.max(offset) - offset, sel.end.saturating_sub(offset).min(letters));
+                if focused && from < to {
+                    let letter = r.width / letters as f32;
+                    let part = RectF { x: r.x + letter * from as f32, width: letter * (to - from) as f32, ..r };
+                    fill(part, t.brand.with_alpha(0.24), 0.)?;
                 }
             }
             Visual::Narration(D::Playhead) => {

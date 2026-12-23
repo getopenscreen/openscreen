@@ -143,8 +143,9 @@ fn sheet_hit(controls: &[crate::ui_model::PanelControl], x: f32, y: f32) -> Opti
             return Some(if x < c.rect.x - 2. { at } else { offset });
         }
         if x <= c.rect.x + c.rect.width {
-            if matches!(c.visual, ControlVisual::Narration(Decoration::InlineGap(_))) {
-                return Some(offset + usize::from(x >= c.rect.x + c.rect.width * 0.5));
+            if let ControlVisual::Narration(Decoration::InlineGap(_, letters)) = c.visual {
+                let part = (x - c.rect.x) / c.rect.width.max(1.);
+                return Some(offset + (part * letters as f32).round() as usize);
             }
             return Some(crate::ui_model::hit_test_inline_char_in_segment(
                 &c.label, c.rect, offset, x,
@@ -291,7 +292,7 @@ pub(super) fn click(
         if double {
             if let Some(p) = s.piece(i) {
                 ctx.state.narration.anchor = p.range.start;
-                ctx.state.narration_place(&s, p.range.end, true);
+                ctx.state.narration_place(&s, p.range.start + p.letters, true);
             }
         } else {
             ctx.state.narration.dragging = true;
@@ -541,7 +542,10 @@ pub(super) fn key(
     } else if ctrl && (vk == 0x43 || vk == 0x58) {
         if !r.is_empty() {
             if let Ok(mut cb) = arboard::Clipboard::new() {
-                if cb.set_text(s.slice(r)).is_ok() && vk == 0x58 {
+                // The blanks of a silence are positions, not text.
+                let text = s.slice(r);
+                let lines: Vec<_> = text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
+                if cb.set_text(lines.join("\n")).is_ok() && vk == 0x58 {
                     if let Err(e) = ctx.state.erase_script(true) {
                         ctx.state.narration.notice = e.to_string();
                     }

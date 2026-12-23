@@ -8,7 +8,10 @@
 		"addAnnotation": "Adicionar texto, seta, imagem ou desfoque no momento atual",
 		"addSpeed": "Adicionar uma mudança de velocidade no momento atual",
 		"addCameraFullscreen": "Alterar disposição aqui",
-		"volumeMode": "Ajustar o volume na linha do tempo: clique em uma curva para definir o nível, arraste para adicionar um quadro-chave"
+		"volumeMode": "Ajustar o volume na linha do tempo: arraste a linha para mudar o nível, clique ao lado para adicionar um ponto",
+		"volumePointAdd": "Adicionar um ponto de volume aqui",
+		"volumePointDelete": "Excluir este ponto de volume",
+		"volumePointsClear": "Excluir todos os pontos de volume"
 	},
 	"hints": {
 		"pressZoom": "Pressione {{key}} para adicionar zoom",

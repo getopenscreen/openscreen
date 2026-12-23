@@ -7474,6 +7474,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         } else {
                             ctx.state.open_dropdown = None;
                         }
+                    } else if ctx.state.open_level_context_menu(&layout, x, y) {
                     } else if let Some(pill) = layout
                         .pills
                         .iter()
@@ -7564,7 +7565,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     && !ctx.state.layout_change_popover_open
                     && !ctx.state.clip_picker_open
                 {
-                    if press_level(hwnd, ctx, &layout, x, y, 2) {
+                    if press_level(hwnd, ctx, &layout, x, y) {
                         return LRESULT(0);
                     }
                     // 1. Transcript double-click:
@@ -7680,9 +7681,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         layout.track_viewport.contains(x, y)
                             && p.kind == TimelinePillKind::Clip
                             && pill_expanded_hit(p.rect, p.kind, x, y)
-                            && !clip_edit_badge_rect(p.rect).is_some_and(|b| b.contains(x, y))
-                            && !clip_delete_badge_rect(p.rect, p.selected || p.is_synth_speech)
-                                .is_some_and(|b| b.contains(x, y))
+                            && !(layout.levels.is_empty()
+                                && (clip_edit_badge_rect(p.rect).is_some_and(|b| b.contains(x, y))
+                                    || clip_delete_badge_rect(p.rect, p.selected || p.is_synth_speech)
+                                        .is_some_and(|b| b.contains(x, y))))
                     }) {
                         if pill.is_synth_speech {
                             narration_input::select_clip(ctx, &pill.id, true);
@@ -7861,19 +7863,19 @@ fn update_inspector_slider(
     }
 }
 
-/// In volume mode a press on a level line belongs to it, whatever is under.
+/// In volume mode a press on a curve belongs to it. The strip above moves the clip.
 fn press_level(
     hwnd: HWND,
     ctx: &mut EditorWindowCtx,
     layout: &crate::ui_model::EditorLayout,
     x: f32,
     y: f32,
-    presses: u32,
 ) -> bool {
-    let Some(lane) = layout.level_at(x, y).cloned() else { return false };
+    let Some(drag) = layout.level_at(x, y).cloned()
+        .and_then(|lane| openscreen_core::level_lane::LevelDrag::press(lane, x.into(), y.into())) else { return false };
+    let lane = &drag.lane;
     ctx.state.selected_id = Some(crate::ui_model::level_pill(&lane.target).0.to_owned());
     ctx.state.inspector_open = true;
-    let drag = openscreen_core::level_lane::LevelDrag::press(lane, x.into(), y.into(), presses);
     ctx.state.active_drag = Some(ActiveDrag::Level(Box::new(drag)));
     ctx.state.hover_point = Some((x, y));
     ctx.layout_dirty = true;
@@ -8433,7 +8435,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 ctx.uia_deferred = true;
             }
         } else if !started_direct_drag {
-            if press_level(hwnd, ctx, &layout, x, y, 1) {
+            if press_level(hwnd, ctx, &layout, x, y) {
                 return LRESULT(0);
             }
             if layout.track_viewport.contains(x, y) {
@@ -8461,6 +8463,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
                 {
                     let on_clip_badge = pill.kind == TimelinePillKind::Clip
+                        && layout.levels.is_empty()
                         && (clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y))
                             || clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
                                 .is_some_and(|b| b.contains(x, y)));
@@ -11677,6 +11680,13 @@ fn execute_dropdown_action(
                     sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 }
             }
+        }
+        DropdownOptionAction::ContextLevel(lane, edit) => {
+            let command = lane.edited(edit).command(&ctx.state.doc);
+            if let Err(err) = ctx.state.apply_command(command) {
+                eprintln!("[win_shell] level point failed: {err:#}");
+            }
+            sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
         }
         DropdownOptionAction::ContextEditClip(id) => {
             ctx.state.open_edit_clip(Some(&id));

@@ -8,7 +8,10 @@
 		"addAnnotation": "Přidat text, šipku, obrázek nebo rozmazání v aktuálním čase",
 		"addSpeed": "Přidat změnu rychlosti v aktuálním čase",
 		"addCameraFullscreen": "Změnit rozvržení zde",
-		"volumeMode": "Upravit hlasitost na časové ose: kliknutím na křivku nastavíte úroveň, tažením přidáte klíčový snímek"
+		"volumeMode": "Upravit hlasitost na časové ose: tažením čáry změníte úroveň, kliknutím vedle přidáte bod",
+		"volumePointAdd": "Přidat sem bod hlasitosti",
+		"volumePointDelete": "Odstranit tento bod hlasitosti",
+		"volumePointsClear": "Odstranit všechny body hlasitosti"
 	},
 	"hints": {
 		"pressZoom": "Stiskněte {{key}} pro přidání přiblížení",

@@ -8,7 +8,10 @@
 		"addAnnotation": "Tekst, pijl, afbeelding of blur toevoegen op het huidige tijdstip",
 		"addSpeed": "Snelheidswijziging toevoegen op het huidige tijdstip",
 		"addCameraFullscreen": "Full Camera toevoegen: toont de camera op volledig scherm op het huidige tijdstip",
-		"volumeMode": "Volume aanpassen op de tijdlijn: klik op een curve om het niveau in te stellen, sleep om een keyframe toe te voegen"
+		"volumeMode": "Volume aanpassen op de tijdlijn: sleep de lijn om het niveau te wijzigen, klik ernaast om een punt toe te voegen",
+		"volumePointAdd": "Hier een volumepunt toevoegen",
+		"volumePointDelete": "Dit volumepunt verwijderen",
+		"volumePointsClear": "Alle volumepunten verwijderen"
 	},
 	"hints": {
 		"pressZoom": "Druk op {{key}} om zoom toe te voegen",

@@ -8,7 +8,10 @@
 		"addAnnotation": "在当前时间添加文字、箭头、图片或模糊效果",
 		"addSpeed": "在当前时间添加变速效果",
 		"addCameraFullscreen": "在此更改布局",
-		"volumeMode": "在时间轴上调节音量：点击曲线设定音量，拖动添加关键帧"
+		"volumeMode": "在时间轴上调整音量：拖动线条改变音量，点击线条旁边添加控制点",
+		"volumePointAdd": "在此处添加音量控制点",
+		"volumePointDelete": "删除此音量控制点",
+		"volumePointsClear": "删除所有音量控制点"
 	},
 	"hints": {
 		"pressZoom": "按 {{key}} 添加缩放",

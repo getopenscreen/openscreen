@@ -8,7 +8,10 @@
 		"addAnnotation": "Dodaj tekst, strzałkę, obraz lub rozmycie w bieżącym czasie",
 		"addSpeed": "Dodaj zmianę prędkości w bieżącym czasie",
 		"addCameraFullscreen": "Zmień układ tutaj",
-		"volumeMode": "Dostosuj głośność na osi czasu: kliknij krzywą, aby ustawić poziom, przeciągnij, aby dodać klatkę kluczową"
+		"volumeMode": "Dostosuj głośność na osi czasu: przeciągnij linię, aby zmienić poziom, kliknij obok, aby dodać punkt",
+		"volumePointAdd": "Dodaj tutaj punkt głośności",
+		"volumePointDelete": "Usuń ten punkt głośności",
+		"volumePointsClear": "Usuń wszystkie punkty głośności"
 	},
 	"hints": {
 		"pressZoom": "Naciśnij {{key}}, aby dodać powiększenie",

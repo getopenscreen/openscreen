@@ -8,7 +8,10 @@
 		"addAnnotation": "Add text, an arrow, an image or a blur at the current time",
 		"addSpeed": "Add a speed change at the current time",
 		"addCameraFullscreen": "Change layout here",
-		"volumeMode": "Adjust volume on the timeline: click a curve to set its level, drag to add a keyframe"
+		"volumeMode": "Adjust volume on the timeline: drag the line to change the level, click beside it to add a point",
+		"volumePointAdd": "Add a volume point here",
+		"volumePointDelete": "Delete this volume point",
+		"volumePointsClear": "Delete all volume points"
 	},
 	"hints": {
 		"pressZoom": "Press {{key}} to add zoom",

@@ -71,8 +71,8 @@ pub fn level_of(db: f64) -> f64 {
 
 impl LevelLine {
     pub fn is_neutral(&self) -> bool {
-        !self.muted && self.keys.iter().map(|k| k.level).chain(self.keys.is_empty().then_some(self.level))
-            .all(|l| (l - UNITY).abs() < 1e-6)
+        // A keyframe counts even at the recorded level: it is there to be moved.
+        !self.muted && self.keys.is_empty() && (self.level - UNITY).abs() < 1e-6
     }
 
     /// Height of the line, whether or not the curve is muted.
@@ -161,7 +161,7 @@ impl LevelLine {
         }
         self.keys.remove(index);
         if let [first, rest @ ..] = &self.keys[..] {
-            if rest.iter().all(|k| (k.level - first.level).abs() < 1e-6) {
+            if rest.len() < 2 && rest.iter().all(|k| (k.level - first.level).abs() < 1e-6) {
                 self.level = first.level;
                 self.keys.clear();
             }

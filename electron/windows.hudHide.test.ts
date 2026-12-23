@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const electron = vi.hoisted(() => {
 	class FakeWindow {
 		options: { x?: number; y?: number; width?: number; height?: number };
+		position: [number, number];
 		constructor(options: { x?: number; y?: number; width?: number; height?: number } = {}) {
 			this.options = options;
+			this.position = [options.x ?? 0, options.y ?? 0];
 		}
 		webContents = {
 			on: vi.fn(),
@@ -20,7 +22,6 @@ const electron = vi.hoisted(() => {
 		hide = vi.fn();
 		minimize = vi.fn();
 		show = vi.fn();
-		position = [0, 0];
 		setResizable = vi.fn();
 		setBounds = vi.fn((next: { x: number; y: number; width: number; height: number }) => {
 			this.position = [next.x, next.y];
@@ -92,6 +93,7 @@ async function createHudOn(platform: NodeJS.Platform, wayland = false) {
 	electron.handlers.clear();
 	electron.getPrimaryDisplay.mockClear();
 	electron.getDisplayNearestPoint.mockClear();
+	electron.getDisplayMatching.mockClear();
 	const { createHudOverlayWindow } = await import("./windows");
 	return createHudOverlayWindow() as unknown as InstanceType<typeof electron.FakeWindow>;
 }
@@ -158,10 +160,36 @@ describe("Initial HUD visibility", () => {
 		electron.getDisplayMatching.mockReturnValueOnce(shortDisplay);
 		electron.getDisplayNearestPoint.mockReturnValueOnce(tallDisplay);
 		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(electron.getDisplayMatching).toHaveBeenLastCalledWith({
+			x: 2220,
+			y: 0,
+			width: 600,
+			height: 120,
+		});
 		expect(win.setBounds).toHaveBeenLastCalledWith(
 			expect.objectContaining({ width: 600, height: 120 }),
 			false,
 		);
+	});
+
+	it("skips moving when the cursor is already on the HUD's display on X11", async () => {
+		const display = {
+			id: 2,
+			workArea: { x: 1920, y: 0, width: 1920, height: 1080 },
+		};
+		const win = await createHudOn("linux", false);
+		const { moveHudToCursorDisplay } = await import("./windows");
+
+		electron.getDisplayMatching.mockReturnValueOnce(display);
+		electron.getDisplayNearestPoint.mockReturnValueOnce(display);
+		expect(moveHudToCursorDisplay()).toBe(false);
+		expect(electron.getDisplayMatching).toHaveBeenLastCalledWith({
+			x: 2580,
+			y: 885,
+			width: 600,
+			height: 190,
+		});
+		expect(win.setBounds).not.toHaveBeenCalled();
 	});
 
 	it("updates the cached HUD size when moving to a smaller work area on X11", async () => {
@@ -182,6 +210,12 @@ describe("Initial HUD visibility", () => {
 		});
 		electron.getDisplayNearestPoint.mockReturnValueOnce(shortDisplay);
 		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(electron.getDisplayMatching).toHaveBeenLastCalledWith({
+			x: 2580,
+			y: 885,
+			width: 600,
+			height: 190,
+		});
 		expect(win.setBounds).toHaveBeenLastCalledWith(
 			expect.objectContaining({ width: 600, height: 120 }),
 			false,
@@ -191,6 +225,12 @@ describe("Initial HUD visibility", () => {
 		electron.getDisplayMatching.mockReturnValueOnce(shortDisplay);
 		electron.getDisplayNearestPoint.mockReturnValueOnce(tallDisplay);
 		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(electron.getDisplayMatching).toHaveBeenLastCalledWith({
+			x: 2220,
+			y: 0,
+			width: 600,
+			height: 120,
+		});
 		expect(win.setBounds).toHaveBeenLastCalledWith(
 			expect.objectContaining({ width: 600, height: 120 }),
 			false,

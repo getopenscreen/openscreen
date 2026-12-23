@@ -887,7 +887,8 @@ public final class LiveAudioEngine: ObservableObject {
         assetURL: URL,
         sourceSec: Double,
         rate: Double,
-        volume: Float
+        volume: Float,
+        loops: Bool = true
     ) {
         let pair = ensureAuxiliaryPair(for: trackId)
         let engine = ensureGraphConfigured().engine
@@ -916,7 +917,8 @@ public final class LiveAudioEngine: ObservableObject {
         let sr = file.processingFormat.sampleRate
         let fileDurSec = sr > 0 ? (Double(file.length) / sr) : 0.0
         let wrappedSourceSec: Double = {
-            guard fileDurSec > 1e-3 else { return max(0.0, sourceSec) }
+            // The sound of a take ends with its file, it never starts over.
+            guard fileDurSec > 1e-3, loops else { return max(0.0, sourceSec) }
             if sourceSec >= fileDurSec {
                 return sourceSec.truncatingRemainder(dividingBy: fileDurSec)
             }
@@ -1039,7 +1041,8 @@ public final class LiveAudioEngine: ObservableObject {
                         assetURL: url,
                         sourceSec: track.sourceTimeSec,
                         rate: clampedTrackRate,
-                        volume: effGain
+                        volume: effGain,
+                        loops: !track.assetId.contains("#")
                     )
                 }
             } else if let pair = auxiliaryNodes[track.trackId], auxiliarySchedules[track.trackId]?.active == true {

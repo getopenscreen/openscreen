@@ -20,15 +20,24 @@ pub(super) fn tooltip(catalog: &LocaleCatalog) -> String {
     format!("{tip} (L)")
 }
 
-pub(super) fn lanes(doc: &AxcutDocument, model: &V4TimelineModel) -> Vec<LevelLane> {
+/// `left` and `width` are the part of the timeline on screen.
+pub(super) fn lanes(doc: &AxcutDocument, model: &V4TimelineModel, (left, width): (f64, f64)) -> Vec<LevelLane> {
     let others = |id: &str| model.waves.iter().any(|w| w.clip_id == id && !w.others.is_empty());
     model.pills.iter().flat_map(|pill| {
-        let rect = Rect { x: pill.x, y: pill.y, width: pill.width, height: pill.height };
-        match pill.lane {
+        let (mut from, mut to) = (pill.x.max(left), (pill.x + pill.width).min(left + width));
+        if to <= from {
+            // Off screen, or not drawn yet: the whole card.
+            (from, to) = (pill.x, pill.x + pill.width);
+        }
+        let rect = Rect { x: from, y: pill.y, width: to - from, height: pill.height };
+        let along = |x: f64| (x - pill.x) / pill.width.max(1.);
+        let part = if model.rtl { [1. - along(to), 1. - along(from)] } else { [along(from), along(to)] };
+        let lanes = match pill.lane {
             TimelineTrackLane::Clip => clip_lanes(doc, &pill.id, rect, others(&pill.id), model.rtl),
             TimelineTrackLane::AudioTrack => track_lane(doc, &pill.id, rect, model.rtl).into_iter().collect(),
             _ => Vec::new(),
-        }
+        };
+        lanes.into_iter().map(move |l| l.showing(part)).collect::<Vec<_>>()
     }).collect()
 }
 
@@ -52,7 +61,7 @@ pub(super) fn waves(cr: &cairo::Context, pill: &TimelinePill, wave: Option<&Clip
             Curve::Voice => (wave.map(|w| &w.levels), (INK, 0.16, 0.4)),
             Curve::Others => {
                 cr.set_source_rgba(INK.0, INK.1, INK.2, 0.12);
-                cr.rectangle(r.x, r.y, r.width, r.height);
+                cr.rectangle(pill.x, r.y, pill.width, r.height);
                 let _ = cr.fill();
                 (wave.map(|w| &w.others), ((1., 1., 1.), 0.38, 0.6))
             }

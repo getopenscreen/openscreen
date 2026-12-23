@@ -6,7 +6,9 @@ use crate::{
     commands::DocumentCommand,
     document::{AxcutClip, AxcutDocument},
 };
+use crate::take_sounds::{planned, SYSTEM, VOICE};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 /// Room kept above and below a line, so that its keyframes stay whole.
 const PAD: f64 = 4.;
@@ -242,7 +244,7 @@ pub fn set_clip_volume(doc: &AxcutDocument, clip_id: &str, curve: Curve, gain_db
 }
 
 /// From the press to the release. `lane` always holds the line to draw meanwhile.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LevelDrag {
     pub lane: LevelLane,
     before: LevelLine,
@@ -308,6 +310,69 @@ impl LevelLane {
     }
 }
 
+/// What the macOS shell asks for, one JSON value at a time. It keeps the lanes and the
+/// drags it receives as they are, and hands them back.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "ask", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum LevelAsk {
+    /// The lines of a clip or of an added sound. `showing` is the part on screen.
+    Lanes { id: String, rect: Rect, others: bool, showing: [f64; 2] },
+    /// What to show under the pointer.
+    Point { lane: LevelLane, x: f64 },
+    Press { lane: LevelLane, x: f64, y: f64, presses: u32 },
+    Move { drag: LevelDrag, x: f64, y: f64 },
+    /// Answers with the edit to apply, or null.
+    Release { drag: LevelDrag },
+    Volumes { clip_id: String },
+    SetVolume { clip_id: String, curve: Curve, gain_db: Option<f64>, muted: Option<bool> },
+    /// The files behind the sounds that the mix plan names apart.
+    Files,
+}
+
+pub fn answer(doc: &AxcutDocument, ask: LevelAsk) -> serde_json::Result<Value> {
+    let drawn = |lane: &LevelLane| json!({
+        "lane": lane,
+        "rect": lane.rect,
+        "curve": match lane.target { LevelTarget::Clip { curve, .. } => Some(curve), _ => None },
+        "muted": lane.line.muted,
+        "path": lane.path(),
+        "keys": lane.keys(),
+        "speaker": lane.speaker(),
+        "floor": lane.y_of(0.),
+        "ceiling": lane.y_of(1.),
+        "edges": lane.edges,
+        "seen": lane.seen,
+    });
+    let dragged = |drag: LevelDrag| json!({"drawn": drawn(&drag.lane), "drag": drag});
+    Ok(match ask {
+        LevelAsk::Lanes { id, rect, others, showing } => {
+            let mut lanes = clip_lanes(doc, &id, rect, others, false);
+            lanes.extend(track_lane(doc, &id, rect, false));
+            lanes.into_iter().map(|lane| drawn(&lane.showing(showing))).collect()
+        }
+        LevelAsk::Point { lane, x } => {
+            let x = x.clamp(lane.rect.x, lane.rect.x + lane.rect.width);
+            let level = if lane.line.muted { 0. } else { lane.line.level_at(lane.sec_at_x(x)) };
+            json!({"x": x, "y": lane.y_of(level), "label": LevelLane::label(level)})
+        }
+        LevelAsk::Press { lane, x, y, presses } => dragged(LevelDrag::press(lane, x, y, presses)),
+        LevelAsk::Move { mut drag, x, y } => {
+            drag.moved(x, y);
+            dragged(drag)
+        }
+        LevelAsk::Release { drag } => serde_json::to_value(drag.release(doc))?,
+        LevelAsk::Volumes { clip_id } => serde_json::to_value(clip_volumes(doc, &clip_id))?,
+        LevelAsk::SetVolume { clip_id, curve, gain_db, muted } => {
+            serde_json::to_value(set_clip_volume(doc, &clip_id, curve, gain_db, muted))?
+        }
+        LevelAsk::Files => doc.timeline.clips.iter()
+            .filter(|c| c.sound.as_ref().is_some_and(|s| s.apart))
+            .flat_map(|c| [VOICE, SYSTEM].map(|source| format!("{}{source}", c.asset_id)))
+            .filter_map(|id| planned(doc, &id).map(|(path, _)| (id, Value::from(path))))
+            .collect::<serde_json::Map<_, _>>().into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,6 +401,32 @@ mod tests {
         if let Some(command) = drag.release(doc) {
             CommandHistory::default().apply(doc, command).unwrap();
         }
+    }
+
+    /// The gestures of the macOS shell, which only holds JSON, give the same line.
+    #[test]
+    fn a_shell_that_only_holds_json_makes_the_same_edits() {
+        let mut doc = doc();
+        let ask = |doc: &AxcutDocument, v: Value| answer(doc, serde_json::from_value(v).unwrap()).unwrap();
+        let lanes = ask(&doc, json!({"ask": "lanes", "id": "c", "rect": CARD, "others": true, "showing": [0., 1.]}));
+        assert_eq!((lanes.as_array().unwrap().len(), &lanes[1]["curve"]), (2, &json!("others")));
+        let lane = &lanes[0]["lane"];
+        assert_eq!(ask(&doc, json!({"ask": "point", "lane": lane, "x": 300.}))["label"], "0 dB");
+
+        let mut held = ask(&doc, json!({"ask": "press", "lane": lane, "x": 600., "y": 229., "presses": 1}));
+        for x in [610., 700.] {
+            held = ask(&doc, json!({"ask": "move", "drag": held["drag"], "x": x, "y": 254.}));
+        }
+        assert_eq!(held["drawn"]["keys"].as_array().unwrap().len(), 3);
+        let edit = ask(&doc, json!({"ask": "release", "drag": held["drag"]}));
+        CommandHistory::default().apply(&mut doc, serde_json::from_value(edit).unwrap()).unwrap();
+        assert_eq!(clip_lanes(&doc, "c", CARD, true, false)[0].line.level_at(11.), 0.);
+
+        let edit = ask(&doc, json!({"ask": "setVolume", "clipId": "c", "curve": "others", "gainDb": -6.}));
+        assert_eq!((&edit["type"], edit["sound"].is_object()), (&json!("setClipSound"), true));
+        CommandHistory::default().apply(&mut doc, serde_json::from_value(edit).unwrap()).unwrap();
+        assert!((ask(&doc, json!({"ask": "volumes", "clipId": "c"}))[1]["gainDb"].as_f64().unwrap() + 6.).abs() < 1e-6);
+        assert_eq!(ask(&doc, json!({"ask": "files"})), json!({}));
     }
 
     /// The same gestures on a clip and on an added sound.

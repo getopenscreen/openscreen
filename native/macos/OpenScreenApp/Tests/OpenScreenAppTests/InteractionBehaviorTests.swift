@@ -7,6 +7,42 @@ import XCTest
 
 @MainActor
 final class InteractionBehaviorTests: XCTestCase {
+    /// Volume mode: the gestures made on a card end up in the document, and undo takes them back.
+    func testLevelLineGesturesEditTheClipAndTheAudioTabShowsItsVolume() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let clipId = try XCTUnwrap(controller.document.timeline.clips.first?.id)
+        controller.mode = .edit
+        controller.selection = .clip(id: clipId)
+        controller.toggleVolumeMode()
+        XCTAssertTrue(controller.volumeMode)
+        XCTAssertEqual(controller.clipSoundPanel, clipId)
+
+        let lanes = { () -> [LevelLane] in
+            let answer = controller.askLevels("lanes", [
+                "id": clipId, "rect": ["x": 0.0, "y": 0.0, "width": 1000.0, "height": 100.0],
+                "others": false, "showing": [0.0, 1.0],
+            ])
+            return (answer as? [Any] ?? []).compactMap { LevelLane($0) }
+        }
+        let lane = try XCTUnwrap(lanes().first)
+        XCTAssertEqual(lane.keys.count, 2)
+        var held = try XCTUnwrap(
+            controller.askLevels("press", ["lane": lane.raw, "x": 500.0, "y": 50.0, "presses": 1]) as? [String: Any])
+        held = try XCTUnwrap(
+            controller.askLevels("move", ["drag": held["drag"] as Any, "x": 520.0, "y": 96.0]) as? [String: Any])
+        let edit = try XCTUnwrap(controller.askLevels("release", ["drag": held["drag"] as Any]) as? [String: Any])
+        XCTAssertNotNil(controller.applyCoreCommand(edit))
+        XCTAssertEqual(lanes().first?.keys.count, 3)
+        XCTAssertNotNil(controller.document.timeline.clips.first?.sound)
+        controller.undo()
+        XCTAssertEqual(lanes().first?.keys.count, 2)
+
+        controller.setClipGain(clipId, curve: "voice", gainDb: -6)
+        XCTAssertEqual(try XCTUnwrap(controller.clipVolumes(clipId).first).gainDb, -6, accuracy: 0.001)
+        controller.toggleClipMute(clipId, volume: try XCTUnwrap(controller.clipVolumes(clipId).first))
+        XCTAssertEqual(lanes().first?.muted, true)
+    }
+
     // MARK: - Helpers
 
     @MainActor

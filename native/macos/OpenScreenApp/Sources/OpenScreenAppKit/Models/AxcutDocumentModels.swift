@@ -338,6 +338,8 @@ public struct AxcutClipModel: Codable, Equatable, Identifiable, Sendable {
     public var cropRegion: AxcutClipCropRegionModel?
     public var rotation: UInt16?
     public var insertedSpeech: AnyCodableValue?
+    /// Its level lines. Only Rust reads them.
+    public var sound: AnyCodableValue?
 }
 
 public struct AxcutGapModel: Codable, Equatable, Identifiable, Sendable {
@@ -648,10 +650,12 @@ public struct AxcutAudioTrackModel: Codable, Equatable, Identifiable, Sendable {
     public var sourceStartSec: Double?
     public var sourceEndSec: Double?
     public var endOverflowMs: UInt64?
+    /// The keyframes of its level line. Only Rust reads them.
+    public var levelKeys: AnyCodableValue?
 
     enum CodingKeys: String, CodingKey {
         case id, trackId, startMs, endMs, assetId, kind, durationSec, offsetMs, gainDb
-        case clipId, sourceStartSec, sourceEndSec, endOverflowMs
+        case clipId, sourceStartSec, sourceEndSec, endOverflowMs, levelKeys
         case loopEnabled = "loop"
         case fadeInMs, fadeOutMs, muted, label, origin
     }

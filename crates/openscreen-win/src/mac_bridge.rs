@@ -255,6 +255,10 @@ fn step(
         doc.timeline.caption_ranges.clear();
         return Ok(Value::Null);
     }
+    if let Some(ask) = input.get("levels") {
+        use openscreen_core::level_lane::{answer, LevelAsk};
+        return Ok(answer(doc, serde_json::from_value::<LevelAsk>(ask.clone())?)?);
+    }
     if let Some(request) = input.get("ruler") {
         return ruler(doc, request);
     }

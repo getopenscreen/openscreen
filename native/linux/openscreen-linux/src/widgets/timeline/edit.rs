@@ -25,7 +25,7 @@ pub enum TimelineEdit {
     Duplicate(String),
     Delete(String),
     Resize(Lane, String, SpanBounds),
-    Command(DocumentCommand),
+    Command(Box<DocumentCommand>),
 }
 
 fn replace_region<T: EditableRegion>(
@@ -99,7 +99,7 @@ impl TimelineEdit {
                 history.apply(doc, DocumentCommand::ReorderClip { clip_id, to_index })?;
             }
             Self::Command(command) => {
-                history.apply(doc, command)?;
+                history.apply(doc, *command)?;
             }
             Self::Delete(clip_id) => {
                 history.apply(doc, DocumentCommand::DeleteClip { clip_id })?;

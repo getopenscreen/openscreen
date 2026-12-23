@@ -195,6 +195,9 @@ pub struct TimelineModelCache {
     misses: u64,
     /// Volume mode: the cards and the added sounds grow and show their level lines.
     pub volume: bool,
+    /// Left side and width of the part on screen, which holds the lines and their speakers.
+    pub shown: (f64, f64),
+    lanes_shown: (f64, f64),
 }
 
 impl TimelineModelCache {
@@ -228,11 +231,12 @@ impl TimelineModelCache {
             built.waves = self.waves.shown();
             built.levels = self.volume.then(Vec::new);
             fit_lanes(&mut built, height);
-            if self.volume {
-                built.levels = Some(volume::lanes(doc, &built));
-            }
             built
         });
+        if self.volume && (!hit || self.lanes_shown != self.shown) {
+            model.levels = Some(volume::lanes(doc, model, self.shown));
+            self.lanes_shown = self.shown;
+        }
         if hit {
             self.hits += 1;
             model.timeline_sec = timeline_sec.clamp(0.0, model.duration_sec);
@@ -840,9 +844,14 @@ impl V4TimelineWidget {
             let scroll_ref = Rc::clone(&scroll_frac);
             let sync_s = Rc::clone(&syncing_scroll);
             let nav_ref = navigator_area.clone();
+            let volume_ref = volume_btn.clone();
+            let area_ref = drawing_area.clone();
             timeline_scroll
                 .hadjustment()
                 .connect_value_changed(move |adj| {
+                    if volume_ref.is_active() {
+                        area_ref.queue_draw();
+                    }
                     if sync_s.get() {
                         return;
                     }
@@ -998,6 +1007,7 @@ impl V4TimelineWidget {
             let movement = Rc::clone(&movement);
             let level_ref = Rc::clone(&level_drag);
             let hover_ref = Rc::clone(&last_hover);
+            let shown_ref = timeline_scroll.hadjustment();
             drawing_area.set_draw_func(move |area, cr, width, height| {
                 let w = width as f64;
                 let h = height as f64;
@@ -1006,6 +1016,7 @@ impl V4TimelineWidget {
                 let scale = area.scale_factor().max(1);
                 let doc_b = doc_ref.borrow();
                 let mut cache = cache_ref.borrow_mut();
+                cache.shown = (shown_ref.value(), shown_ref.page_size());
                 let (model_key, model) = cache.get_or_build(
                     &doc_b,
                     rev_ref.get(),
@@ -1457,7 +1468,7 @@ impl V4TimelineWidget {
                 if let Some(level) = level_ref.take() {
                     let command = level.release(&doc.borrow());
                     if let Some(command) = command {
-                        on_edit(TimelineEdit::Command(command));
+                        on_edit(TimelineEdit::Command(Box::new(command)));
                     }
                     area.queue_draw();
                 }

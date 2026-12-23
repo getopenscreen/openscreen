@@ -371,6 +371,8 @@ public final class AppDocumentController: ObservableObject {
     @Published public var mode: EditorMode = .edit
     @Published public var selectedFacet: InspectorFacet = .effects
     @Published public var inspectorOpen: Bool = true
+    /// The timeline shows the level lines and the pointer edits them.
+    @Published public var volumeMode: Bool = false
     @Published public var chatOpen: Bool = false
     @Published public var selection: TimelineSelection?
     @Published public var livePillPreview: LiveTimelineSpanPreview?
@@ -857,6 +859,7 @@ public final class AppDocumentController: ObservableObject {
         for asset in document.assets where !asset.originalPath.isEmpty {
             map[asset.id] = URL(fileURLWithPath: asset.originalPath)
         }
+        map.merge(soundsApart()) { _, sound in sound }
         LiveAudioEngine.shared.registerDocumentAssets(map)
         LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
         if let primaryId = document.project.primaryAssetId ?? document.timeline.clips.first?.assetId ?? document.assets.first(where: { $0.kind == .video })?.id,

@@ -104,6 +104,11 @@ public struct FloatingInspectorView: View {
         }
     }
 
+    /// The selected item that replaces the tab.
+    private var paneSelection: TimelineSelection? {
+        controller.clipSoundPanel == nil ? controller.selection : nil
+    }
+
     private var isCompactAutoHeightPane: Bool {
         if controller.selection != nil { return false }
         if controller.selectedFacet == .audio && controller.document.audioTracks.isEmpty {
@@ -121,7 +126,7 @@ public struct FloatingInspectorView: View {
         let compactRail = (cardHeightBudget ?? 409) < 276
         let railSnapshot = FloatingFacetRailSnapshot(
             inspectorOpen: controller.inspectorOpen,
-            hasSelection: controller.selection != nil,
+            hasSelection: paneSelection != nil,
             selectedFacet: controller.selectedFacet,
             showCursorFacet: controller.hasRecordedCursor || controller.composition.editableCursorEnabled,
             clips: controller.document.timeline.clips,
@@ -193,12 +198,12 @@ public struct FloatingInspectorView: View {
                     showClipPickerMenu: $showClipPickerMenu,
                     onSelectFacet: { facet in
                         let active = controller.inspectorOpen
-                            && controller.selection == nil
+                            && paneSelection == nil
                             && (controller.selectedFacet == facet || (facet == .effects && controller.selectedFacet == .background))
                         if active {
                             controller.inspectorOpen = false
                         } else {
-                            controller.selection = nil
+                            if facet == .audio, case .clip? = controller.selection {} else { controller.selection = nil }
                             controller.selectedFacet = facet
                             if facet != .transcript { showCaptionsSubpane = false }
                             controller.inspectorOpen = true
@@ -242,7 +247,7 @@ public struct FloatingInspectorView: View {
             return 409
         }()
         return VStack(spacing: 0) {
-            if let selection = controller.selection, !showingNarration {
+            if let selection = paneSelection, !showingNarration {
                 selectionHeader(selection, palette: p)
                 Rectangle().fill(p.borderSoft).frame(height: 1)
                 ScrollViewReader { proxy in
@@ -1835,6 +1840,9 @@ public struct FloatingInspectorView: View {
         let gainDb = min(12.0, max(-12.0, rawGainDb))
         let isFrench = i18n.currentLocale.hasPrefix("fr")
         return VStack(alignment: .leading, spacing: 16) {
+            if let clipId = controller.clipSoundPanel {
+                ClipVolumePanel(controller: controller, i18n: i18n, clipId: clipId, palette: p)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(i18n.string("inspector.outputLevel")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)

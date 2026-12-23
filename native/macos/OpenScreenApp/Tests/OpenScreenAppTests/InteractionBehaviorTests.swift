@@ -1318,7 +1318,7 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(controller.document.timeline.clips.map(\.id), ["clip_3", "clip_1", "clip_2"])
         XCTAssertEqual(controller.totalDurationSec, 24.0, accuracy: 0.001)
 
-        // 4) Atomic inserted-speech clip MUST reject reorderClip.
+        // 4) An inserted-speech clip moves like any other.
         var docWithSpeech = makeThreeClipDocument()
         docWithSpeech.timeline.clips[1].insertedSpeech = .object([
             "text": .string("Inserted line"),
@@ -1327,13 +1327,13 @@ final class InteractionBehaviorTests: XCTestCase {
             "splitSourceSec": .double(8.0),
         ])
         let speechController = AppDocumentController(document: docWithSpeech)
-        let rejected = speechController.applyCoreCommand([
+        let moved = speechController.applyCoreCommand([
             "type": "reorderClip",
             "clipId": "clip_2",
             "toIndex": 0,
         ])
-        XCTAssertNil(rejected, "Inserted speech clips must be locked to their transcript anchor and reject reorder")
-        XCTAssertEqual(speechController.document.timeline.clips.map(\.id), ["clip_1", "clip_2", "clip_3"])
+        XCTAssertNotNil(moved)
+        XCTAssertEqual(speechController.document.timeline.clips.map(\.id), ["clip_2", "clip_1", "clip_3"])
     }
 
     // MARK: - 4. Cursor Style, `.osPlain` Full-Bounds Hit-Testing, Window Tooltips & Inspector `?` Help

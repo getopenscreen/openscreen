@@ -922,6 +922,7 @@ public struct EditorShellView: View {
                     return nil
                 case .recordVoice:
                     if !event.isARepeat {
+                        controller.selection = nil
                         controller.selectedFacet = .transcript
                         controller.inspectorOpen = true
                         controller.narration.toggleTake()

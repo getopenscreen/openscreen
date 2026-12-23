@@ -713,7 +713,11 @@ pub fn build_open_project_dialog(
                                     sl.set_visible(true);
                                 }
                                 Err(err) => {
-                                    sl.set_text(&format!("Delete failed: {err}"));
+                                    sl.set_text(&if fr {
+                                        format!("Suppression impossible : {err}")
+                                    } else {
+                                        format!("Delete failed: {err}")
+                                    });
                                     sl.set_visible(true);
                                 }
                             }

@@ -563,7 +563,7 @@ impl V4TimelineWidget {
         volume_btn.add_css_class("openscreen-timeline-btn");
         set_interactive_cursor(&volume_btn);
         volume_btn.set_child(Some(&lucide_image(
-            VectorIcon::Volume2,
+            VectorIcon::Spline,
             16,
             "#8b95a3",
             "audio-volume-high-symbolic",
@@ -1068,7 +1068,8 @@ impl V4TimelineWidget {
                     draw_timeline_static_lanes_fitted(cr, w, h, model, &tok);
                 }
 
-                volume::draw(cr, model, level_ref.borrow().as_ref(), hover_ref.get());
+                let pointer = hover_ref.get().filter(|_| movement.borrow().is_none());
+                volume::draw(cr, model, level_ref.borrow().as_ref(), pointer);
                 draw_timeline_playhead(cr, w, h, model, &tok);
                 if let Some(drag) = movement.borrow().as_ref() {
                     drag.draw(model, cr, w, is_light);
@@ -1084,24 +1085,24 @@ impl V4TimelineWidget {
         let drag = gtk4::GestureDrag::new();
         drag.set_button(1);
         let drag_start_x = Rc::new(RefCell::new(0.0_f64));
-        // In volume mode a press on a level line belongs to it, whatever is under.
-        let press_level: Rc<dyn Fn(f64, f64, i32) -> bool> = {
+        // In volume mode a press on a curve belongs to it. The strip above moves the clip.
+        let press_level: Rc<dyn Fn(f64, f64) -> bool> = {
             let cache_ref = Rc::clone(&model_cache);
             let level_ref = Rc::clone(&level_drag);
             let mode_ref = Rc::clone(&drag_mode);
             let selected = Rc::clone(&clip_selection);
             let select_cb = Rc::clone(&on_select);
             let area_ref = drawing_area.clone();
-            Rc::new(move |x, y, presses| {
+            Rc::new(move |x, y| {
                 let lane = cache_ref.borrow().model.as_ref().and_then(|m| volume::lane_at(m, x, y)).cloned();
-                let Some(lane) = lane else { return false };
-                let (clip, selection) = match &lane.target {
+                let Some(level) = lane.and_then(|lane| LevelDrag::press(lane, None, x, y)) else { return false };
+                let (clip, selection) = match &level.lane.target {
                     LevelTarget::Clip { clip_id, .. } => {
                         (Some(clip_id.clone()), TimelineSelection::Clip(clip_id.clone()))
                     }
                     LevelTarget::Track { track_id } => (None, TimelineSelection::AudioTrack(track_id.clone())),
                 };
-                level_ref.replace(Some(LevelDrag::press(lane, x, y, presses.max(1) as u32)));
+                level_ref.replace(Some(level));
                 mode_ref.set(TimelineDragMode::Level);
                 selected.replace(clip);
                 select_cb(Some(selection));
@@ -1132,7 +1133,7 @@ impl V4TimelineWidget {
             click.connect_pressed(move |_gesture, n_press, x, y| {
                 area_ref.grab_focus();
                 *sx_ref.borrow_mut() = x;
-                if press_level(x, y, n_press) {
+                if press_level(x, y) {
                     movement_ref.replace(None);
                     return;
                 }
@@ -1242,6 +1243,10 @@ impl V4TimelineWidget {
             let rtl = Rc::clone(&rtl);
             let zoom_ref = Rc::clone(&zoom_level);
             context.connect_pressed(move |_, _, x, y| {
+                let lane = cache_ref.borrow().model.as_ref().and_then(|m| volume::lane_at(m, x, y)).cloned();
+                if lane.is_some_and(|lane| volume::menu(&area, lane, (x, y), &doc, &edit)) {
+                    return;
+                }
                 let clip_id = {
                     let doc_b = doc.borrow();
                     let mut cache = cache_ref.borrow_mut();
@@ -1331,7 +1336,7 @@ impl V4TimelineWidget {
                 }
                 // Claim the grouped click+drag pair so ScrolledWindow/Paned never steal scrubs.
                 g.set_state(gtk4::EventSequenceState::Claimed);
-                if mode_ref.get() == TimelineDragMode::Idle && !press_level(start_x, start_y, 1) {
+                if mode_ref.get() == TimelineDragMode::Idle && !press_level(start_x, start_y) {
                     let width = f64::from(area.width().max(1));
                     let height = f64::from(area.height().max(1));
                     let target = {
@@ -1384,7 +1389,7 @@ impl V4TimelineWidget {
                             movement_ref.borrow().as_ref().is_some_and(edit::Drag::is_resize);
                         set_cur(if is_resize { "ew-resize" } else { "pointer" });
                     }
-                    TimelineDragMode::Level => set_cur("grabbing"),
+                    TimelineDragMode::Level => {}
                     TimelineDragMode::Idle | TimelineDragMode::Ignored => {}
                 }
             });
@@ -1408,6 +1413,7 @@ impl V4TimelineWidget {
                         let at = (x + offset_x, y + offset_y);
                         if let Some(level) = level_ref.borrow_mut().as_mut() {
                             level.moved(at.0, at.1);
+                            set_cur(volume::cursor(level.hint().map_or(level.spot, |h| h.spot)));
                         }
                         hover_ref.set(Some(at));
                         area_ref.queue_draw();
@@ -1587,15 +1593,15 @@ impl V4TimelineWidget {
                 });
                 let xf = f64::from(x);
                 let yf = f64::from(y);
-                if volume::lane_at(model, xf, yf).is_some() {
+                if volume::lane_at(model, xf, yf).is_some_and(|l| l.spot(xf, yf).is_some()) {
                     return false;
                 }
                 if let Some(pill) = model.hit_test_pill(xf, yf) {
-                    if clip_trash_badge_hit(pill, xf, yf) {
+                    if model.levels.is_none() && clip_trash_badge_hit(pill, xf, yf) {
                         tip.set_text(Some(if fr { "Supprimer le clip" } else { "Delete clip" }));
                         return true;
                     }
-                    if clip_pencil_badge_hit(pill, xf, yf) {
+                    if model.levels.is_none() && clip_pencil_badge_hit(pill, xf, yf) {
                         tip.set_text(Some(if fr { "Modifier le clip" } else { "Edit clip" }));
                         return true;
                     }
@@ -1977,10 +1983,12 @@ pub fn classify_timeline_press(
     if let Some(pill) = model.hit_test_pill(x, y) {
         let selection = match pill.lane {
             TimelineTrackLane::Clip => {
-                if clip_trash_badge_hit(pill, x, y) {
+                // Volume mode does not show the buttons of a card.
+                let buttons = model.levels.is_none();
+                if buttons && clip_trash_badge_hit(pill, x, y) {
                     return TimelinePressTarget::DeleteClip(pill.id.clone());
                 }
-                if n_press >= 2 || clip_pencil_badge_hit(pill, x, y) {
+                if n_press >= 2 || (buttons && clip_pencil_badge_hit(pill, x, y)) {
                     return TimelinePressTarget::OpenClipEditor(pill.id.clone());
                 }
                 TimelineSelection::Clip(pill.id.clone())
@@ -2015,8 +2023,8 @@ pub fn timeline_hover_cursor_name(
     x: f64,
     y: f64,
 ) -> &'static str {
-    if volume::lane_at(model, x, y).is_some() {
-        "pointer"
+    if let Some(spot) = volume::lane_at(model, x, y).and_then(|l| l.spot(x, y)) {
+        volume::cursor(spot)
     } else if let Some(pill) = model.hit_test_pill(x, y) {
         if edit::is_resizable_edge_in_model(model, pill, x) {
             "ew-resize"

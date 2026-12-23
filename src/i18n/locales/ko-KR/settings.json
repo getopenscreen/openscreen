@@ -400,9 +400,11 @@
 		"selectedClip": "선택한 클립",
 		"voice": "음성",
 		"otherSounds": "기타 소리",
-		"clipSound": "클립 소리",
 		"outputLevel": "출력 레벨",
-		"resetAudio": "재설정"
+		"resetAudio": "재설정",
+		"systemSound": "시스템 소리",
+		"clipSound": "클립 소리",
+		"mixHelp": "선택한 클립의 볼륨을 조절하고 음성을 개선하세요."
 	},
 	"language": {
 		"title": "언어"

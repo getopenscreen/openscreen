@@ -400,9 +400,11 @@
 		"selectedClip": "所选片段",
 		"voice": "人声",
 		"otherSounds": "其他声音",
-		"clipSound": "片段声音",
 		"outputLevel": "输出电平",
-		"resetAudio": "重置"
+		"resetAudio": "重置",
+		"systemSound": "系统声音",
+		"clipSound": "片段声音",
+		"mixHelp": "调整所选片段的音量并增强人声。"
 	},
 	"language": {
 		"title": "语言"

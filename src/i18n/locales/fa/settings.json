@@ -400,9 +400,11 @@
 		"selectedClip": "کلیپ انتخاب‌شده",
 		"voice": "صدای گوینده",
 		"otherSounds": "صداهای دیگر",
-		"clipSound": "صدای کلیپ",
 		"outputLevel": "سطح خروجی",
-		"resetAudio": "بازنشانی"
+		"resetAudio": "بازنشانی",
+		"systemSound": "صدای سیستم",
+		"clipSound": "صدای کلیپ",
+		"mixHelp": "بلندی صداهای کلیپ انتخاب‌شده را تنظیم کنید و صدای خود را بهبود دهید."
 	},
 	"language": {
 		"title": "زبان"

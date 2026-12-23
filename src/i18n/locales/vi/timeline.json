@@ -7,11 +7,30 @@
 		"addTrim": "Thêm cắt: xóa một đoạn video tại thời điểm hiện tại",
 		"addAnnotation": "Thêm văn bản, mũi tên, hình ảnh hoặc làm mờ tại thời điểm hiện tại",
 		"addSpeed": "Thêm thay đổi tốc độ tại thời điểm hiện tại",
-		"addCameraFullscreen": "Đổi bố cục tại đây",
-		"volumeMode": "Chỉnh âm lượng trên dòng thời gian: kéo đường để đổi mức, nhấp bên cạnh để thêm điểm",
-		"volumePointAdd": "Thêm điểm âm lượng tại đây",
-		"volumePointDelete": "Xóa điểm âm lượng này",
-		"volumePointsClear": "Xóa tất cả điểm âm lượng"
+		"addCameraFullscreen": "Đổi bố cục tại đây"
+	},
+	"volume": {
+		"title": "Âm lượng, {{name}}",
+		"selectStretch": "Chọn một đoạn để tắt tiếng",
+		"addPoint": "Thêm điểm âm lượng tại đây",
+		"deletePoint": "Xóa điểm âm lượng này",
+		"clearPoints": "Xóa tất cả điểm âm lượng",
+		"mute": "Tắt tiếng",
+		"lower": "Giảm",
+		"restore": "Khôi phục",
+		"help": {
+			"line": "{{name}}: kéo để tăng hoặc giảm mức",
+			"stretch": "Kéo đường trong vùng chọn để chỉ thay đổi đoạn đó",
+			"point": "Kéo để di chuyển điểm, nhấp chuột phải để xóa",
+			"add": "Kéo để chọn một đoạn, nhấp để thêm điểm",
+			"release": "Thả ra để tắt tiếng hoặc giảm đoạn này",
+			"side": "Kéo để điều chỉnh vùng chọn",
+			"mute": "{{name}}: nhấp để tắt tiếng",
+			"unmute": "{{name}}: nhấp để bật tiếng",
+			"muted": "Nhấp vào biểu tượng để bật tiếng",
+			"cancel": "Esc để hủy",
+			"move": "Kéo để di chuyển"
+		}
 	},
 	"hints": {
 		"pressZoom": "Nhấn {{key}} để thêm thu phóng",

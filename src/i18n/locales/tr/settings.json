@@ -400,9 +400,11 @@
 		"selectedClip": "Seçili klip",
 		"voice": "Ses",
 		"otherSounds": "Diğer sesler",
-		"clipSound": "Klip sesi",
 		"outputLevel": "Çıkış seviyesi",
-		"resetAudio": "Sıfırla"
+		"resetAudio": "Sıfırla",
+		"systemSound": "Sistem sesi",
+		"clipSound": "Klip sesi",
+		"mixHelp": "Seçili klibin ses düzeylerini ayarlayın ve sesinizi iyileştirin."
 	},
 	"language": {
 		"title": "Dil"

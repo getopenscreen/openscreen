@@ -1,5 +1,5 @@
-//! Dotted speech guide. Clip bounds exclude the timecode, action badges and
-//! rounded edges. The projection is evaluated once per visible word.
+//! Dotted speech guide, in the lane of the voice. The projection is evaluated once per
+//! visible word.
 use crate::ui_model::RectF;
 use openscreen_core::narration::SpeechSpan;
 
@@ -15,8 +15,6 @@ impl Axis {
         &self,
         spans: &[SpeechSpan],
         card: RectF,
-        reserve_left: f32,
-        reserve_right: f32,
         mut dot: impl FnMut(f32, f32),
     ) {
         let left = (card.x + 6.).max(self.viewport.x);
@@ -49,15 +47,7 @@ impl Axis {
                 let t = ((x - from) / width).clamp(0., 1.) * (span.levels.len() - 1) as f32;
                 let i = (t as usize).min(span.levels.len() - 2);
                 let level = span.levels[i] + (span.levels[i + 1] - span.levels[i]) * (t - i as f32);
-                // Keep the entire height in the open part of short cards.
-                // Compress only the dots directly below a badge or timecode.
-                let available =
-                    if x < card.x + reserve_left || x > card.x + card.width - reserve_right {
-                        height.min((base - card.y - 39.).max(0.))
-                    } else {
-                        height
-                    };
-                dot(x, base - available * level);
+                dot(x, base - height * level);
                 x += 3.8;
             }
         }
@@ -67,35 +57,6 @@ impl Axis {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn short_cards_keep_peaks_outside_the_label() {
-        let card = RectF {
-            x: 0.,
-            y: 0.,
-            width: 200.,
-            height: 48.,
-        };
-        let axis = Axis {
-            viewport: card,
-            start: 0.,
-            duration: 1.,
-            rtl: false,
-        };
-        let spans = [SpeechSpan {
-            start_sec: 0.,
-            end_sec: 1.,
-            levels: vec![1., 1.],
-        }];
-        let mut points = vec![];
-        axis.paint(&spans, card, 90., 40., |x, y| points.push((x, y)));
-        assert!(points
-            .iter()
-            .any(|&(x, y)| (90. ..160.).contains(&x) && y < 25.));
-        assert!(points
-            .iter()
-            .all(|&(x, y)| (90. ..=160.).contains(&x) || y >= 39.));
-    }
-
     #[test]
     fn speech_guide_tracks_zoom_and_stays_inside_each_card() {
         let viewport = RectF {
@@ -122,7 +83,7 @@ mod tests {
                 width: 200.,
                 ..viewport
             };
-            axis.paint(&spans, card, 40., 0., |x, y| dots.push((x, y)));
+            axis.paint(&spans, card, |x, y| dots.push((x, y)));
             assert!(dots.len() > 12);
             assert!(dots.iter().any(|&(_, y)| y < 43.));
             assert!(dots.iter().all(|&(x, y)| x >= card.x + 6.
@@ -132,7 +93,7 @@ mod tests {
                 x: 200. - card.x,
                 ..card
             };
-            axis.paint(&spans, empty, 40., 0., |_, _| {
+            axis.paint(&spans, empty, |_, _| {
                 panic!("speech leaked into adjacent clip")
             });
         }

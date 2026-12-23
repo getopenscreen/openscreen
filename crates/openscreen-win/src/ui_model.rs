@@ -83,6 +83,7 @@ pub enum NativeCursorKind {
     ResizeNesw,
     GrabMove,
     TextIbeam,
+    Cross,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -753,30 +754,21 @@ pub fn pill_expanded_hit(rect: RectF, kind: TimelinePillKind, px: f32, py: f32) 
     rect.contains(px, py) || pill_resize_edge_hit(rect, kind, px, py).is_some()
 }
 
-/// Circular edit-clip badge (`30×30`, inset `8px`) matching `.tlClipEdit` in `EditorShellV4.module.css`.
-pub fn clip_edit_badge_rect(pill_rect: RectF) -> Option<RectF> {
-    if pill_rect.width <= 40.0 {
-        return None;
-    }
-    Some(RectF {
-        x: pill_rect.x + 8.0,
-        y: pill_rect.y + 8.0,
-        width: 30.0,
-        height: 30.0,
-    })
+/// The strip on top of a clip card: its duration, the handle, then the pencil and the trash.
+/// Clicking anywhere else on it selects the clip, and dragging it moves the clip.
+fn clip_strip_button(card: RectF, from_end: f32) -> RectF {
+    let size = openscreen_core::level_lane::clip_grip(card.height.into()) as f32;
+    RectF { x: card.x + card.width - 5.0 - (size + 4.0) * from_end - size, y: card.y, width: size, height: size }
 }
 
-/// Circular delete-clip (`Trash2`) badge (`30×30`, top-right inset `8px`) shown on the selected clip card.
-pub fn clip_delete_badge_rect(pill_rect: RectF, selected: bool) -> Option<RectF> {
-    if !selected || pill_rect.width < 76.0 {
-        return None;
-    }
-    Some(RectF {
-        x: pill_rect.x + pill_rect.width - 38.0,
-        y: pill_rect.y + 8.0,
-        width: 30.0,
-        height: 30.0,
-    })
+/// Opens the start and end of the clip. Alone on a card too narrow for the trash.
+pub fn clip_edit_badge_rect(card: RectF) -> Option<RectF> {
+    let from_end = if clip_delete_badge_rect(card).is_some() { 1.0 } else { 0.0 };
+    (card.width > 40.0).then(|| clip_strip_button(card, from_end))
+}
+
+pub fn clip_delete_badge_rect(card: RectF) -> Option<RectF> {
+    (card.width >= 76.0).then(|| clip_strip_button(card, 0.0))
 }
 
 pub fn zoom_transition_sec(scale: f64) -> f64 {
@@ -972,7 +964,6 @@ pub enum TimelineToolKind {
     AutoFocusAll,
     ChangeLayout,
     ClearTimeline,
-    VolumeMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1042,6 +1033,8 @@ pub enum DropdownOptionAction {
     ContextSplitClipAtPlayhead(String),
     ContextEditClip(String),
     /// An entry of the menu of a volume curve. The clip has its own menu.
+    /// Names what the menu is about. Not a choice.
+    Title,
     ContextLevel(Box<openscreen_core::level_lane::LevelLane>, openscreen_core::level_lane::LevelEdit),
     ContextRevealInExplorer(String),
     ContextAddMediaToTimeline(String),
@@ -1134,7 +1127,7 @@ impl OpenDropdownState {
                 continue;
             }
             if r.contains(px, py) {
-                return Some(i);
+                return (self.items[i].action != DropdownOptionAction::Title).then_some(i);
             }
         }
         None
@@ -1813,6 +1806,8 @@ pub struct EditorLayout {
     pub zoom_trails: Vec<ZoomTrailRect>,
     /// The level lines, in volume mode only.
     pub levels: Vec<openscreen_core::level_lane::LevelLane>,
+    /// Whether the pointer works on `levels`, in the Edit mode.
+    pub levels_live: bool,
     pub overlays: Vec<OverlayHitBox>,
     pub app_menu_panel: Option<RectF>,
     /// Action, label, hit rectangle, and whether to draw a separator after this row.
@@ -4368,8 +4363,8 @@ pub struct EditorPilotState {
     pub auto_enhance_popover_open: bool,
     pub add_audio_popover_open: bool,
     pub layout_change_popover_open: bool,
-    /// The timeline shows the level lines and the pointer edits them.
-    pub volume_mode: bool,
+    /// The part of a level line that the next edits change alone.
+    pub level_stretch: Option<openscreen_core::level_lane::LevelStretch>,
     pub media_detail_transcript_scroll_y: f32,
     pub hover_tooltip_target: Option<EditorTooltipSpec>,
     pub hover_tooltip_since: Option<std::time::Instant>,
@@ -5068,7 +5063,7 @@ impl EditorPilotState {
             auto_enhance_popover_open: false,
             add_audio_popover_open: false,
             layout_change_popover_open: false,
-            volume_mode: false,
+            level_stretch: None,
             media_detail_transcript_scroll_y: 0.0,
             hover_tooltip_target: None,
             hover_tooltip_since: None,
@@ -5541,14 +5536,6 @@ impl EditorPilotState {
         } else {
             format!("{count} ElevenLabs voices loaded")
         };
-    }
-
-    /// Volume mode opens the tab that shows the volumes of the selected clip.
-    pub fn toggle_volume_mode(&mut self) {
-        self.volume_mode = !self.volume_mode;
-        if self.volume_mode && !(self.inspector_open && self.facet == InspectorFacet::Audio) {
-            self.select_inspector_facet(InspectorFacet::Audio);
-        }
     }
 
     /// The Audio tab stays open on a clip, with the volumes of that clip.
@@ -12048,7 +12035,21 @@ impl EditorPilotState {
         });
     }
 
-    /// In volume mode, a curve has its own menu. False when the menu of the clip should open.
+    /// What a level line changes, as the tooltips and the Audio tab call it.
+    pub fn level_name(&self, lane: &openscreen_core::level_lane::LevelLane) -> String {
+        use openscreen_core::level_lane::{LevelSound, LevelTarget};
+        match (lane.sound, &lane.target) {
+            (LevelSound::Added, LevelTarget::Track { track_id }) => self.doc.audio_tracks.iter()
+                .find(|t| &t.id == track_id).map(|t| t.label.trim()).filter(|l| !l.is_empty())
+                .unwrap_or("Audio").to_owned(),
+            (LevelSound::Voice, _) => self.tr("settings.audio.voice", "Voice").to_owned(),
+            (LevelSound::System, _) => self.tr("settings.audio.systemSound", "System sound").to_owned(),
+            _ => self.tr("settings.audio.clipSound", "Clip sound").to_owned(),
+        }
+    }
+
+    /// A curve has its own menu, titled so that it is never taken for the menu of the clip.
+    /// False when that one should open.
     pub fn open_level_context_menu(&mut self, layout: &EditorLayout, px: f32, py: f32) -> bool {
         use openscreen_core::level_lane::LevelEdit;
         let Some(lane) = layout.level_at(px, py) else { return false };
@@ -12056,31 +12057,125 @@ impl EditorPilotState {
         if edits.is_empty() {
             return false;
         }
+        self.level_stretch = None;
         self.selected_id = Some(level_pill(&lane.target).0.to_owned());
-        let items = edits.into_iter().map(|edit| {
+        let item = |id: &str, label: String, action| DropdownOption {
+            id: id.into(), label, badge: None, checked: false, danger: false, action,
+        };
+        let title = self.tr("timeline.volume.title", "Volume, {{name}}").replace("{{name}}", &self.level_name(lane));
+        let mut items = vec![item("ctx.levelTitle", title, DropdownOptionAction::Title)];
+        items.extend(edits.into_iter().filter_map(|edit| {
             let (id, key, fallback) = match edit {
-                LevelEdit::AddPoint { .. } => ("ctx.levelAdd", "volumePointAdd", "Add a volume point here"),
-                LevelEdit::RemovePoint { .. } => ("ctx.levelDelete", "volumePointDelete", "Delete this volume point"),
-                LevelEdit::RemoveAllPoints => ("ctx.levelClear", "volumePointsClear", "Delete all volume points"),
+                LevelEdit::SelectStretch { .. } => ("ctx.levelStretch", "selectStretch", "Select a part to mute"),
+                LevelEdit::AddPoint { .. } => ("ctx.levelAdd", "addPoint", "Add a volume point here"),
+                LevelEdit::RemovePoint { .. } => ("ctx.levelDelete", "deletePoint", "Delete this volume point"),
+                LevelEdit::RemoveAllPoints => ("ctx.levelClear", "clearPoints", "Delete all volume points"),
+                LevelEdit::MuteStretch { .. } | LevelEdit::LowerStretch { .. } | LevelEdit::RestoreStretch { .. } => return None,
             };
-            DropdownOption {
-                id: id.into(),
-                label: self.tr(&format!("timeline.buttons.{key}"), fallback).to_string(),
-                badge: None,
-                checked: false,
-                danger: false,
-                action: DropdownOptionAction::ContextLevel(Box::new(lane.clone()), edit),
-            }
-        }).collect();
+            let label = self.tr(&format!("timeline.volume.{key}"), fallback).to_owned();
+            Some(item(id, label, DropdownOptionAction::ContextLevel(Box::new(lane.clone()), edit)))
+        }));
         self.open_dropdown = Some(OpenDropdownState {
             kind: DropdownKind::TimelineContext,
             anchor: RectF { x: px, y: py, width: 1.0, height: 1.0 },
             items,
             scroll_y: 0.0,
-            hovered_idx: Some(0),
-            min_width: 250.0,
+            hovered_idx: Some(1),
+            min_width: 270.0,
         });
         true
+    }
+
+    /// Whether the lines and the icons of a card show: only under the pointer, during a
+    /// gesture on it, or while a part of it is selected.
+    pub fn levels_shown(&self, pill: &TimelinePillRect) -> bool {
+        let on = |target| level_pill(target) == (&pill.id, pill.kind);
+        if let Some(drag) = &self.active_drag {
+            return matches!(drag, ActiveDrag::Level(level) if on(&level.lane.target));
+        }
+        match &self.open_dropdown {
+            Some(menu) => menu.kind == DropdownKind::TimelineContext && pill.selected,
+            None => self.level_stretch.as_ref().is_some_and(|s| on(&s.target))
+                || self.hover_point.is_some_and(|(x, y)| pill.rect.contains(x, y)),
+        }
+    }
+
+    /// The bar above the selected part of a line.
+    pub fn level_stretch_bar(&self, layout: &EditorLayout) -> Vec<LevelStretchButton> {
+        use openscreen_core::level_lane::LevelEdit;
+        if self.active_drag.is_some() || self.open_dropdown.is_some() {
+            return Vec::new();
+        }
+        let Some((lane, part)) = self.level_stretch.as_ref().and_then(|stretch| {
+            layout.levels.iter().find_map(|lane| Some((lane, lane.stretch_rect(stretch)?)))
+        }) else { return Vec::new() };
+        let Some(stretch) = &self.level_stretch else { return Vec::new() };
+        let secs = stretch.secs;
+        let mut buttons: Vec<_> = [
+            (LevelEdit::MuteStretch { secs }, "mute", "Mute", true),
+            (LevelEdit::LowerStretch { secs }, "lower", "Lower", true),
+            (LevelEdit::RestoreStretch { secs }, "restore", "Restore", lane.stretch_changed(stretch)),
+        ].into_iter().map(|(edit, key, fallback, enabled)| {
+            let label = self.tr(&format!("timeline.volume.{key}"), fallback).to_owned();
+            // Wide scripts take about twice the room of a Latin letter.
+            let units: f32 = label.chars().map(|c| if c > '\u{2e80}' { 13.0 } else { 7.2 }).sum();
+            let icon = if matches!(edit, LevelEdit::MuteStretch { .. }) { 20.0 } else { 0.0 };
+            LevelStretchButton { edit, label, enabled, rect: RectF { x: 0.0, y: 0.0, width: units + 20.0 + icon, height: 26.0 } }
+        }).collect();
+        let width = buttons.iter().map(|b| b.rect.width).sum::<f32>();
+        let view = layout.track_viewport;
+        let middle = (part.x + part.width / 2.0) as f32;
+        let mut x = (middle - width / 2.0).min(view.x + view.width - width - 4.0).max(view.x + 4.0);
+        for button in &mut buttons {
+            button.rect.x = x;
+            button.rect.y = lane.rect.y as f32 - 36.0;
+            x += button.rect.width;
+        }
+        buttons
+    }
+
+    /// One of the three buttons of that bar. Lowering can go on, so the part stays selected.
+    pub fn apply_level_stretch(&mut self, layout: &EditorLayout, button: &LevelStretchButton) -> anyhow::Result<()> {
+        use openscreen_core::level_lane::LevelEdit;
+        let Some(stretch) = self.level_stretch.as_ref().filter(|_| button.enabled) else { return Ok(()) };
+        let Some(lane) = layout.levels.iter().find(|l| l.target == stretch.target) else { return Ok(()) };
+        let edit = lane.clone().edited(button.edit).command(&self.doc);
+        if !matches!(button.edit, LevelEdit::LowerStretch { .. }) {
+            self.level_stretch = None;
+        }
+        self.apply_command(edit).map(|_| ())
+    }
+
+    /// The sentence beside the timeline tools: what the pointer can do here.
+    pub fn level_help(&self, layout: &EditorLayout) -> Option<String> {
+        use openscreen_core::level_lane::LevelHelp;
+        let (px, py) = self.hover_point.filter(|_| self.open_dropdown.is_none())?;
+        let (help, lane) = if let Some(ActiveDrag::Level(drag)) = &self.active_drag {
+            (drag.help(), Some(&drag.lane))
+        } else if self.active_drag.is_some() || !layout.track_viewport.contains(px, py) {
+            return None;
+        } else {
+            let lane = layout.level_at(px, py);
+            let on_curve = lane.and_then(|l| l.help(self.level_stretch.as_ref(), px.into(), py.into()));
+            let on_card = || layout.pills.iter()
+                .any(|p| matches!(p.kind, TimelinePillKind::Clip | TimelinePillKind::Audio) && p.rect.contains(px, py));
+            (on_curve.or_else(|| on_card().then_some(LevelHelp::Move))?, lane)
+        };
+        let fallback = match help {
+            LevelHelp::Line => "{{name}}: drag to raise or lower the level",
+            LevelHelp::Stretch => "Drag the line inside the selection to change only that part",
+            LevelHelp::Point => "Drag to move the point, right-click to delete it",
+            LevelHelp::Add => "Drag to select a part to mute, click to add a point",
+            LevelHelp::Release => "Release to mute or lower this part",
+            LevelHelp::Side => "Drag to adjust the selection",
+            LevelHelp::Mute => "{{name}}: click to mute",
+            LevelHelp::Unmute => "{{name}}: click to unmute",
+            LevelHelp::Muted => "Click the icon to unmute",
+            LevelHelp::Cancel => "Esc to cancel",
+            LevelHelp::Move => "Drag to move",
+        };
+        let name = lane.map(|l| self.level_name(l)).unwrap_or_default();
+        Some(self.tr(&format!("timeline.volume.help.{}", help.key()), fallback).replace("{{name}}", &name))
     }
 
     /// Open a native right-click context menu on a Media Stage card (`D-12`).
@@ -13768,7 +13863,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             TimelineToolKind::SplitClip,
             TimelineToolKind::AddAnnotation,
             TimelineToolKind::AddAudio,
-            TimelineToolKind::VolumeMode,
             TimelineToolKind::AddSpeed,
             TimelineToolKind::AddZoom,
             TimelineToolKind::AutoFocusAll,
@@ -13907,9 +14001,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         .shader_effect_ranges
         .as_ref()
         .is_some_and(|rs| !rs.is_empty());
-    let normal_audio_row_h = if audio_row_count == 1 { 32.0 } else { 24.0 };
+    let normal_audio_row_h = if audio_row_count == 1 { 36.0 } else { 28.0 };
     let normal_audio_h = audio_row_count as f32 * (normal_audio_row_h + audio_row_gap) - audio_row_gap;
-    let normal_stack_h = 66.0
+    let normal_stack_h = 82.0
         + 6.0
         + normal_audio_h
         + if show_layout_lane { 28.0 + 5.0 } else { 0.0 }
@@ -13919,30 +14013,19 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let clip_h = if state.mode == EditorWorkspaceMode::Media {
         65.0_f32.min((timeline_dock.height - 96.0).max(40.0))
     } else if compact_lanes {
-        48.0
+        62.0
     } else {
-        66.0
+        82.0
     };
-    let mut effect_h = if compact_lanes { 20.0 } else { 24.0 };
-    let mut lane_gap = if compact_lanes { 3.0 } else { 5.0 };
-    let mut audio_row_h = match (compact_lanes, audio_row_count) {
-        (true, 1) => 22.0,
-        (true, _) => 18.0,
-        (false, 1) => 32.0,
-        (false, _) => 24.0,
+    let effect_h = if compact_lanes { 20.0 } else { 24.0 };
+    let lane_gap = if compact_lanes { 3.0 } else { 5.0 };
+    let audio_row_h = match (compact_lanes, audio_row_count) {
+        (true, 1) => 26.0,
+        (true, _) => 22.0,
+        (false, 1) => 36.0,
+        (false, _) => 28.0,
     };
-    let mut layout_lane_h = if compact_lanes { 24.0 } else { 28.0 };
-    let mut clip_h: f32 = clip_h;
-    let volume_mode = state.volume_mode && editing;
-    if volume_mode {
-        // The lanes without sound give their height to the level lines.
-        (effect_h, lane_gap) = (12.0, 2.0);
-        layout_lane_h = effect_h;
-        let lanes = 4 + extra_rows + usize::from(has_shader_ranges) + usize::from(show_layout_lane);
-        let room = track_viewport_h - 10.0 - lanes as f32 * (effect_h + lane_gap);
-        clip_h = (room * 0.66).clamp(clip_h, 150.0);
-        audio_row_h = (room * 0.34 / audio_row_count as f32 - audio_row_gap).clamp(audio_row_h, 60.0);
-    }
+    let layout_lane_h = if compact_lanes { 24.0 } else { 28.0 };
     let lane_clip_rect = if state.mode == EditorWorkspaceMode::Media {
         RectF {
             x: track_x,
@@ -14338,7 +14421,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     }
 
     let mut levels = Vec::new();
-    if volume_mode {
+    {
         let shown = |start: f64, end: f64| {
             let part = |sec: f64| ((sec - start) / (end - start).max(1e-9)).clamp(0.0, 1.0);
             [part(scroll_s), part(scroll_s + vis_span)]
@@ -15390,6 +15473,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         layout_segments,
         zoom_trails,
         levels,
+        levels_live: editing,
         overlays,
         app_menu_panel,
         app_menu_items,
@@ -16574,9 +16658,8 @@ pub fn hit_test_editor_ui(
         return Some(UiControlHit::TimelinePill { id: id.to_owned(), kind });
     }
     for pill in layout.pills.iter().rev() {
-        // Volume mode does not show the buttons of a card.
-        if pill.kind == TimelinePillKind::Clip && layout.levels.is_empty() {
-            if clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
+        if pill.kind == TimelinePillKind::Clip {
+            if clip_delete_badge_rect(pill.rect)
                 .is_some_and(|b| b.contains(px, py))
             {
                 return Some(UiControlHit::DeleteClip(pill.id.clone()));
@@ -16595,6 +16678,15 @@ pub fn hit_test_editor_ui(
     None
 }
 
+/// A button of the bar above the selected part of a level line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelStretchButton {
+    pub edit: openscreen_core::level_lane::LevelEdit,
+    pub label: String,
+    pub enabled: bool,
+    pub rect: RectF,
+}
+
 /// The pill that carries a level line.
 pub fn level_pill(target: &openscreen_core::level_lane::LevelTarget) -> (&str, TimelinePillKind) {
     use openscreen_core::level_lane::LevelTarget;
@@ -16606,7 +16698,8 @@ pub fn level_pill(target: &openscreen_core::level_lane::LevelTarget) -> (&str, T
 
 impl EditorLayout {
     pub fn level_at(&self, px: f32, py: f32) -> Option<&openscreen_core::level_lane::LevelLane> {
-        self.levels.iter().find(|l| self.track_viewport.contains(px, py) && l.contains(px.into(), py.into()))
+        // The other modes show the curves without their lines.
+        self.levels.iter().filter(|_| self.levels_live).find(|l| self.track_viewport.contains(px, py) && l.contains(px.into(), py.into()))
     }
 }
 
@@ -16616,8 +16709,8 @@ fn level_cursor(spot: openscreen_core::level_lane::LevelSpot) -> NativeCursorKin
         LevelSpot::Speaker => NativeCursorKind::Hand,
         LevelSpot::Line | LevelSpot::End => NativeCursorKind::ResizeNs,
         LevelSpot::Key => NativeCursorKind::GrabMove,
-        // A small plus is drawn beside it.
-        LevelSpot::Add => NativeCursorKind::Arrow,
+        LevelSpot::Side => NativeCursorKind::ResizeEw,
+        LevelSpot::Add => NativeCursorKind::Cross,
     }
 }
 
@@ -16978,7 +17071,11 @@ pub fn resolve_editor_cursor(
                 return NativeCursorKind::ResizeEw;
             }
         }
-        if let Some(spot) = layout.level_at(px, py).and_then(|l| l.spot(px.into(), py.into())) {
+        if state.level_stretch_bar(layout).iter().any(|b| b.rect.contains(px, py)) {
+            return NativeCursorKind::Hand;
+        }
+        let stretch = state.level_stretch.as_ref();
+        if let Some(spot) = layout.level_at(px, py).and_then(|l| l.spot_with(stretch, px.into(), py.into())) {
             return level_cursor(spot);
         }
         for seg in &layout.layout_segments {
@@ -17422,7 +17519,6 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             TimelineToolKind::AddAnnotation => ("addAnnotation", "Add annotation"),
             TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
             TimelineToolKind::AddAudio => ("addAudio", "Import audio file"),
-            TimelineToolKind::VolumeMode => ("volumeMode", "Adjust volume"),
             TimelineToolKind::AutoFocusAll => ("autoFocusAll", "Auto-focus zooms"),
             TimelineToolKind::ChangeLayout => ("changeLayout", "Change layout here"),
             TimelineToolKind::ClearTimeline => ("clearTimeline", "Clear timeline"),
@@ -18659,16 +18755,6 @@ pub fn resolve_editor_tooltip(
                         },
                         kbd(crate::shortcuts_store::ShortcutActionId::AddAudio),
                     ),
-                    TimelineToolKind::VolumeMode => (
-                        "tl.volumeMode",
-                        state
-                            .tr(
-                                "timeline.buttons.volumeMode",
-                                "Adjust volume on the timeline: click a curve to set its level, drag to add a keyframe",
-                            )
-                            .to_string(),
-                        kbd(crate::shortcuts_store::ShortcutActionId::VolumeMode),
-                    ),
                     TimelineToolKind::AddSpeed => (
                         "tl.addSpeed",
                         state
@@ -18785,9 +18871,9 @@ pub fn resolve_editor_tooltip(
         if layout.track_viewport.contains(px, py) {
             // Clip card pencil/sparkles & trash badges
             for pill in layout.pills.iter().rev() {
-                if pill.kind == TimelinePillKind::Clip && layout.levels.is_empty() {
+                if pill.kind == TimelinePillKind::Clip {
                     if let Some(del_r) =
-                        clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
+                        clip_delete_badge_rect(pill.rect)
                     {
                         if del_r.contains(px, py) {
                             return Some(tip(
@@ -20181,45 +20267,75 @@ mod zoom_3d_parity_tests {
     }
 
     #[test]
-    fn volume_mode_gives_every_sound_a_level_line_and_keeps_the_clip_in_the_audio_tab() {
+    fn every_sound_has_a_level_line_that_shows_under_the_pointer_and_leaves_the_clip_its_strip() {
+        use openscreen_core::level_lane::{LevelDrag, LevelEdit};
         let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
         st.mode = EditorWorkspaceMode::Edit;
         let clip = st.doc.timeline.clips[0].clone();
         st.doc.audio_tracks.push(serde_json::from_value(serde_json::json!({
-            "id": "music", "assetId": clip.asset_id, "startMs": 0.0, "endMs": 2000.0
+            "id": "music", "assetId": clip.asset_id, "startMs": 0.0, "endMs": 4000.0
         })).unwrap());
         for (w, h) in [(1024.0, 680.0), (1440.0, 900.0)] {
-            st.volume_mode = false;
-            assert!(compute_editor_layout(&st, w, h).levels.is_empty());
-            st.toggle_volume_mode();
             let lay = compute_editor_layout(&st, w, h);
             assert_eq!(lay.levels.len(), st.doc.timeline.clips.len() + st.doc.audio_tracks.len());
             for lane in &lay.levels {
-                let (x, y) = (lane.rect.x as f32 + lane.rect.width as f32 * 0.5, lane.rect.y as f32 + 4.0);
+                let (x, y) = (lane.rect.x as f32 + lane.rect.width as f32 * 0.5, lane.rect.y as f32 + 3.0);
                 assert!(lane.rect.y + lane.rect.height <= f64::from(lay.track_viewport.y + lay.track_viewport.height));
                 let (id, kind) = level_pill(&lane.target);
-                assert_eq!(
-                    hit_test_editor_ui(&st, &lay, x, y),
-                    Some(UiControlHit::TimelinePill { id: id.to_owned(), kind })
-                );
-                // The line is pulled up and down, and the strip above it moves the clip.
-                assert_eq!(resolve_editor_cursor(&st, &lay, x, y), NativeCursorKind::Arrow);
+                let card = lay.pills.iter().find(|p| (p.id.as_str(), p.kind) == (id, kind)).unwrap();
+                let hit = Some(UiControlHit::TimelinePill { id: id.to_owned(), kind });
+                assert_eq!(hit_test_editor_ui(&st, &lay, x, y), hit);
+                // A cross beside the line, up and down on it, and the strip above is the clip's.
+                assert_eq!(resolve_editor_cursor(&st, &lay, x, y), NativeCursorKind::Cross);
                 let on_line = lane.y_of(0.5) as f32;
                 assert_eq!(resolve_editor_cursor(&st, &lay, x, on_line), NativeCursorKind::ResizeNs);
-                assert!(!st.open_level_context_menu(&lay, x, lane.rect.y as f32 - 3.0));
+                let strip = card.rect.y + 2.0;
+                assert_eq!(hit_test_editor_ui(&st, &lay, x, strip), hit);
+                assert!(!st.open_level_context_menu(&lay, x, strip));
+                // The title of the menu of a curve says which one, and cannot be chosen.
                 assert!(st.open_level_context_menu(&lay, x, on_line));
                 let menu = st.open_dropdown.take().unwrap();
-                assert!(matches!(menu.items[..], [DropdownOption { action: DropdownOptionAction::ContextLevel(..), .. }]));
+                assert!(menu.items[0].label.starts_with("Volume, ") && menu.items.len() == 3);
+                let title = menu.row_rect(menu.panel_rect(w, h), 0);
+                assert_eq!(menu.hit_test(w, h, title.x + 9.0, title.y + 9.0), None);
+
+                st.hover_point = Some((1.0, 1.0));
+                assert!(!st.levels_shown(card) && st.level_help(&lay).is_none());
+                st.hover_point = Some((x, strip));
+                assert!(st.levels_shown(card) && st.level_help(&lay).as_deref() == Some("Drag to move"));
             }
         }
+
+        // A drag beside the line selects a part, and its bar mutes only that part.
+        let lay = compute_editor_layout(&st, 1440.0, 900.0);
+        let lane = lay.levels[0].clone();
+        let (from, to, y) = (lane.rect.x + lane.rect.width * 0.4, lane.rect.x + lane.rect.width * 0.6, lane.rect.y + 3.0);
+        let mut drag = LevelDrag::press(lane.clone(), None, from, y).unwrap();
+        drag.moved(to, y);
+        st.level_stretch = drag.stretch.clone();
+        let bar = st.level_stretch_bar(&lay);
+        assert_eq!(bar.iter().map(|b| b.enabled).collect::<Vec<_>>(), [true, true, false]);
+        assert!(bar.iter().all(|b| lay.track_viewport.x <= b.rect.x && b.rect.y + b.rect.height < lane.rect.y as f32));
+        st.apply_level_stretch(&lay, &bar[1]).unwrap();
+        assert!(st.level_stretch.is_some());
+        st.apply_level_stretch(&lay, &bar[0]).unwrap();
+        assert!(st.level_stretch.is_none() && matches!(bar[0].edit, LevelEdit::MuteStretch { .. }));
+        let line = &compute_editor_layout(&st, 1440.0, 900.0).levels[0].line;
+        assert_eq!((line.level_at(lane.sec_at_x((from + to) / 2.0)), line.level_at(lane.sec_at_x(from - 20.0))), (0.0, 0.5));
+        assert!(st.undo().is_some() && st.undo().is_some());
+        assert!(compute_editor_layout(&st, 1440.0, 900.0).levels[0].line.is_neutral());
+
         // The volume of the clip sits in the Audio tab, and moves the same line.
+        st.facet = InspectorFacet::Audio;
         st.selected_id = Some(clip.id.clone());
         assert!(st.clip_sound_panel() && !st.selection_pane());
         st.apply_panel_action(InspectorControlAction::SetClipGainDb(openscreen_core::clip_sound::Curve::Voice, -6.0));
         let volumes = openscreen_core::level_lane::clip_volumes(&st.doc, &clip.id);
         assert!((volumes[0].gain_db + 6.0).abs() < 1e-6);
         let lay = compute_editor_layout(&st, 1440.0, 900.0);
-        assert!(lay.inspector_controls.iter().any(|c| c.id == "aud.clip.voice" && c.value_label == "-6.0 dB"));
+        let panel: Vec<_> = lay.inspector_controls.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(panel, ["aud.clip", "aud.clip.voice", "aud.clip.voice.mute", "aud.clip.div", "aud.enhance"]);
+        assert_eq!(lay.inspector_controls[1].value_label, "-6.0 dB");
     }
 
     #[test]

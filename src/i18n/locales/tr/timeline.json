@@ -7,11 +7,30 @@
 		"addTrim": "Kırpma ekle: videonun bir bölümünü şu anki zamanda çıkarır",
 		"addAnnotation": "Şu anki zamanda metin, ok, resim veya bulanıklık ekle",
 		"addSpeed": "Şu anki zamanda hız değişikliği ekle",
-		"addCameraFullscreen": "Yerleşimi burada değiştir",
-		"volumeMode": "Zaman çizelgesinde sesi ayarla: seviyeyi değiştirmek için çizgiyi sürükleyin, nokta eklemek için yanına tıklayın",
-		"volumePointAdd": "Buraya ses düzeyi noktası ekle",
-		"volumePointDelete": "Bu ses düzeyi noktasını sil",
-		"volumePointsClear": "Tüm ses düzeyi noktalarını sil"
+		"addCameraFullscreen": "Yerleşimi burada değiştir"
+	},
+	"volume": {
+		"title": "Ses düzeyi, {{name}}",
+		"selectStretch": "Sessize alınacak bölümü seç",
+		"addPoint": "Buraya ses düzeyi noktası ekle",
+		"deletePoint": "Bu ses düzeyi noktasını sil",
+		"clearPoints": "Tüm ses düzeyi noktalarını sil",
+		"mute": "Sessize al",
+		"lower": "Kıs",
+		"restore": "Geri yükle",
+		"help": {
+			"line": "{{name}}: düzeyi değiştirmek için sürükleyin",
+			"stretch": "Yalnızca bu bölümü değiştirmek için seçimdeki çizgiyi sürükleyin",
+			"point": "Noktayı taşımak için sürükleyin, silmek için sağ tıklayın",
+			"add": "Bölüm seçmek için sürükleyin, nokta eklemek için tıklayın",
+			"release": "Bu bölümü sessize almak veya kısmak için bırakın",
+			"side": "Seçimi ayarlamak için sürükleyin",
+			"mute": "{{name}}: sessize almak için tıklayın",
+			"unmute": "{{name}}: sesi açmak için tıklayın",
+			"muted": "Sesi açmak için simgeye tıklayın",
+			"cancel": "İptal için Esc",
+			"move": "Taşımak için sürükleyin"
+		}
 	},
 	"hints": {
 		"pressZoom": "Yakınlaştırma eklemek için {{key}} tuşuna basın",

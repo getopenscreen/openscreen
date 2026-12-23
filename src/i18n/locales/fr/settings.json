@@ -400,9 +400,11 @@
 		"selectedClip": "Clip sélectionné",
 		"voice": "Voix",
 		"otherSounds": "Autres sons",
-		"clipSound": "Son du clip",
 		"outputLevel": "Niveau de sortie",
-		"resetAudio": "Réinitialiser"
+		"resetAudio": "Réinitialiser",
+		"systemSound": "Son du système",
+		"clipSound": "Son du clip",
+		"mixHelp": "Réglez les volumes du clip sélectionné et améliorez la voix."
 	},
 	"language": {
 		"title": "Langue"

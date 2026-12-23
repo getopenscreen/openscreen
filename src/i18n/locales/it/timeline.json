@@ -7,11 +7,30 @@
 		"addTrim": "Aggiungi un taglio: rimuove una parte del video nel momento attuale",
 		"addAnnotation": "Aggiungi testo, una freccia, un'immagine o una sfocatura nel momento attuale",
 		"addSpeed": "Aggiungi un cambio di velocità nel momento attuale",
-		"addCameraFullscreen": "Cambia disposizione qui",
-		"volumeMode": "Regola il volume sulla timeline: trascina la linea per cambiare il livello, fai clic accanto per aggiungere un punto",
-		"volumePointAdd": "Aggiungi un punto di volume qui",
-		"volumePointDelete": "Elimina questo punto di volume",
-		"volumePointsClear": "Elimina tutti i punti di volume"
+		"addCameraFullscreen": "Cambia disposizione qui"
+	},
+	"volume": {
+		"title": "Volume, {{name}}",
+		"selectStretch": "Seleziona una parte da silenziare",
+		"addPoint": "Aggiungi un punto di volume qui",
+		"deletePoint": "Elimina questo punto di volume",
+		"clearPoints": "Elimina tutti i punti di volume",
+		"mute": "Silenzia",
+		"lower": "Abbassa",
+		"restore": "Ripristina",
+		"help": {
+			"line": "{{name}}: trascina per alzare o abbassare il livello",
+			"stretch": "Trascina la linea nella selezione per modificare solo quella parte",
+			"point": "Trascina per spostare il punto, clic destro per eliminarlo",
+			"add": "Trascina per selezionare una parte da silenziare, fai clic per aggiungere un punto",
+			"release": "Rilascia per silenziare o abbassare questa parte",
+			"side": "Trascina per regolare la selezione",
+			"mute": "{{name}}: fai clic per silenziare",
+			"unmute": "{{name}}: fai clic per riattivare l’audio",
+			"muted": "Fai clic sull’icona per riattivare l’audio",
+			"cancel": "Esc per annullare",
+			"move": "Trascina per spostare"
+		}
 	},
 	"hints": {
 		"pressZoom": "Premi {{key}} per aggiungere zoom",

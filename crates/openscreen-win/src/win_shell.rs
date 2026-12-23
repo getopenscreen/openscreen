@@ -64,7 +64,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, GWL_EXSTYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+    IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
     IDC_SIZEWE, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_NOACTIVATE, MF_SEPARATOR,
     MF_STRING, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXICON,
     SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSCREEN, SM_CYSIZEFRAME,
@@ -694,6 +694,7 @@ fn cursor_id_for(kind: NativeCursorKind) -> PCWSTR {
         NativeCursorKind::ResizeNesw => IDC_SIZENESW,
         NativeCursorKind::GrabMove => IDC_SIZEALL,
         NativeCursorKind::TextIbeam => IDC_IBEAM,
+        NativeCursorKind::Cross => IDC_CROSS,
     }
 }
 
@@ -4355,6 +4356,9 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
             }
         } else if let ActiveDrag::Level(level) = drag {
             // Capture loss, cancellation and Escape leave the line as it was.
+            if release_x.is_none() {
+                ctx.state.level_stretch = None;
+            }
             if let Some(edit) = release_x.and_then(|_| level.release(&ctx.state.doc)) {
                 if let Err(err) = ctx.state.apply_command(edit) {
                     eprintln!("[win_shell] level line failed: {err:#}");
@@ -6285,10 +6289,6 @@ unsafe extern "system" fn editor_wnd_proc(
                                 import_audio_track_dialog(ctx);
                                 return LRESULT(0);
                             }
-                            ShortcutActionId::VolumeMode => {
-                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::VolumeMode));
-                                return LRESULT(0);
-                            }
                             ShortcutActionId::ChangeLayout => {
                                 handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::ChangeLayout));
                                 return LRESULT(0);
@@ -6439,6 +6439,10 @@ unsafe extern "system" fn editor_wnd_proc(
                 } else if vk == VK_ESCAPE.0 {
                     if matches!(ctx.state.active_drag, Some(ActiveDrag::ClipReorder(_) | ActiveDrag::Level(_))) {
                         finish_active_drag(ctx, hwnd, true, None);
+                        return LRESULT(0);
+                    }
+                    if ctx.state.open_dropdown.is_none() && ctx.state.level_stretch.take().is_some() {
+                        ctx.needs_render = true;
                         return LRESULT(0);
                     }
                     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
@@ -6755,7 +6759,13 @@ unsafe extern "system" fn editor_wnd_proc(
                     finish_active_drag(ctx, hwnd, true, None);
                 }
                 let (x, y) = logical_coords(hwnd, lparam);
-                ctx.state.hover_point = Some((x, y));
+                let was = ctx.state.hover_point.replace((x, y));
+                // The lines of a card show under the pointer, and leave with it.
+                let on_tracks = |p: (f32, f32)| ctx.cached_layout.as_ref()
+                    .is_some_and(|c| c.3.levels_live && c.3.track_viewport.contains(p.0, p.1));
+                if on_tracks((x, y)) || was.is_some_and(on_tracks) {
+                    ctx.needs_render = true;
+                }
                 // WIN-P1-1: Hoist ultra-fast zero-allocation `TimelineScrub` path ABOVE full UI
                 // cursor & tooltip hit-tests so 240-1000 Hz mouse-move scrubbing never pays linear scans!
                 if matches!(ctx.state.active_drag, Some(ActiveDrag::TimelineScrub)) {
@@ -6808,12 +6818,9 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
                 if let Some(ActiveDrag::Level(level)) = &mut ctx.state.active_drag {
                     level.moved(x.into(), y.into());
+                    ctx.state.level_stretch = level.stretch.clone();
                     ctx.needs_render = true;
                     return LRESULT(0);
-                }
-                if ctx.state.volume_mode {
-                    // The point follows the pointer along the line.
-                    ctx.needs_render = true;
                 }
                 if let Some(ActiveDrag::ClipReorder(reorder)) = &mut ctx.state.active_drag {
                     reorder.update(x, Instant::now());
@@ -7681,10 +7688,8 @@ unsafe extern "system" fn editor_wnd_proc(
                         layout.track_viewport.contains(x, y)
                             && p.kind == TimelinePillKind::Clip
                             && pill_expanded_hit(p.rect, p.kind, x, y)
-                            && !(layout.levels.is_empty()
-                                && (clip_edit_badge_rect(p.rect).is_some_and(|b| b.contains(x, y))
-                                    || clip_delete_badge_rect(p.rect, p.selected || p.is_synth_speech)
-                                        .is_some_and(|b| b.contains(x, y))))
+                            && !(clip_edit_badge_rect(p.rect).is_some_and(|b| b.contains(x, y))
+                                || clip_delete_badge_rect(p.rect).is_some_and(|b| b.contains(x, y)))
                     }) {
                         if pill.is_synth_speech {
                             narration_input::select_clip(ctx, &pill.id, true);
@@ -7863,7 +7868,8 @@ fn update_inspector_slider(
     }
 }
 
-/// In volume mode a press on a curve belongs to it. The strip above moves the clip.
+/// A press on a curve or on the bar of its selected part belongs to them. The strip above
+/// moves the clip.
 fn press_level(
     hwnd: HWND,
     ctx: &mut EditorWindowCtx,
@@ -7871,11 +7877,33 @@ fn press_level(
     x: f32,
     y: f32,
 ) -> bool {
-    let Some(drag) = layout.level_at(x, y).cloned()
-        .and_then(|lane| openscreen_core::level_lane::LevelDrag::press(lane, x.into(), y.into())) else { return false };
-    let lane = &drag.lane;
-    ctx.state.selected_id = Some(crate::ui_model::level_pill(&lane.target).0.to_owned());
+    let bar = ctx.state.level_stretch_bar(layout);
+    if let Some(button) = bar.iter().find(|b| b.rect.contains(x, y)) {
+        if let Err(err) = ctx.state.apply_level_stretch(layout, button) {
+            eprintln!("[win_shell] level stretch failed: {err:#}");
+        }
+        sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+        ctx.layout_dirty = true;
+        ctx.needs_render = true;
+        return true;
+    }
+    let stretch = ctx.state.level_stretch.take();
+    ctx.needs_render |= stretch.is_some();
+    // Alt slips the sound under its pill instead.
+    let slips = |lane: &openscreen_core::level_lane::LevelLane| {
+        lane.sound == openscreen_core::level_lane::LevelSound::Added && unsafe { GetKeyState(VK_MENU.0 as i32) } < 0
+    };
+    let Some(drag) = layout.level_at(x, y).filter(|l| !slips(l)).cloned().and_then(|lane| {
+        openscreen_core::level_lane::LevelDrag::press(lane, stretch.as_ref(), x.into(), y.into())
+    }) else { return false };
+    let (id, kind) = crate::ui_model::level_pill(&drag.lane.target);
+    if kind == TimelinePillKind::Clip {
+        // The tab that shows the volumes of the selected clip.
+        ctx.state.facet = InspectorFacet::Audio;
+    }
+    ctx.state.selected_id = Some(id.to_owned());
     ctx.state.inspector_open = true;
+    ctx.state.level_stretch = drag.stretch.clone();
     ctx.state.active_drag = Some(ActiveDrag::Level(Box::new(drag)));
     ctx.state.hover_point = Some((x, y));
     ctx.layout_dirty = true;
@@ -7890,6 +7918,9 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
     let (x, y) = logical_coords(hwnd, lparam);
     ctx.layout_dirty = true;
     let layout = current_layout(ctx, hwnd);
+    if !layout.track_viewport.contains(x, y) && !ctx.state.level_stretch_bar(&layout).iter().any(|b| b.rect.contains(x, y)) {
+        ctx.needs_render |= ctx.state.level_stretch.take().is_some();
+    }
 
     if let Some(panel) = ctx.state.divider_at(&layout, x, y) {
         ctx.state.active_drag = Some(ActiveDrag::PanelResize(panel.start(&layout, x, y)));
@@ -8463,10 +8494,8 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
                 {
                     let on_clip_badge = pill.kind == TimelinePillKind::Clip
-                        && layout.levels.is_empty()
                         && (clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y))
-                            || clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
-                                .is_some_and(|b| b.contains(x, y)));
+                            || clip_delete_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y)));
                     if !on_clip_badge && pill.kind == TimelinePillKind::Clip {
                         // Defer selection until release so dragging cannot seek the playhead
                         // or open a different inspector under the pointer.
@@ -11148,10 +11177,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::TimelineTool(tool) => {
             let t_ms = (ctx.state.timeline_sec * 1000.0).max(0.0);
             match tool {
-                TimelineToolKind::VolumeMode => {
-                    ctx.state.toggle_volume_mode();
-                    ctx.uia_deferred = true;
-                }
                 TimelineToolKind::AutoEnhance => {
                     ctx.state.auto_enhance_popover_open = !ctx.state.auto_enhance_popover_open;
                     ctx.state.add_audio_popover_open = false;
@@ -11680,6 +11705,10 @@ fn execute_dropdown_action(
                     sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 }
             }
+        }
+        DropdownOptionAction::Title => {}
+        DropdownOptionAction::ContextLevel(lane, openscreen_core::level_lane::LevelEdit::SelectStretch { secs }) => {
+            ctx.state.level_stretch = Some(openscreen_core::level_lane::LevelStretch { target: lane.target, secs });
         }
         DropdownOptionAction::ContextLevel(lane, edit) => {
             let command = lane.edited(edit).command(&ctx.state.doc);

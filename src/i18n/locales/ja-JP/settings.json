@@ -400,9 +400,11 @@
 		"selectedClip": "選択中のクリップ",
 		"voice": "音声",
 		"otherSounds": "その他の音",
-		"clipSound": "クリップの音",
 		"outputLevel": "出力レベル",
-		"resetAudio": "リセット"
+		"resetAudio": "リセット",
+		"systemSound": "システム音",
+		"clipSound": "クリップの音",
+		"mixHelp": "選択中のクリップの音量を調整し、声を改善します。"
 	},
 	"language": {
 		"title": "言語"

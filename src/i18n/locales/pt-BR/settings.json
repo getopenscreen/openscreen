@@ -400,9 +400,11 @@
 		"selectedClip": "Clipe selecionado",
 		"voice": "Voz",
 		"otherSounds": "Outros sons",
-		"clipSound": "Som do clipe",
 		"outputLevel": "Nível de saída",
-		"resetAudio": "Redefinir"
+		"resetAudio": "Redefinir",
+		"systemSound": "Som do sistema",
+		"clipSound": "Som do clipe",
+		"mixHelp": "Ajuste os volumes do clipe selecionado e melhore sua voz."
 	},
 	"language": {
 		"title": "Idioma"

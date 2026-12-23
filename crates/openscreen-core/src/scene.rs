@@ -761,16 +761,16 @@ fn clip_sounds(sound: &ClipSound, mix: &str, window: [f64; 2]) -> Vec<SceneClipS
         .collect()
 }
 
-/// The level lines of one curve over the whole film, as `[programme second, level]`, for
+/// The level lines of the voice over the whole film, as `[programme second, level]`, for
 /// the sounds that run across clips. Empty when nobody touched that curve.
-fn programme_line(doc: &AxcutDocument, kept: &[Interval], speeds: &[SpeedSpan], curve: Curve) -> Vec<[f64; 2]> {
-    if doc.timeline.clips.iter().all(|c| c.sound.as_ref().is_none_or(|s| s.line(curve).is_neutral())) {
+fn programme_line(doc: &AxcutDocument, kept: &[Interval], speeds: &[SpeedSpan]) -> Vec<[f64; 2]> {
+    if doc.timeline.clips.iter().all(|c| c.sound.as_ref().is_none_or(|s| s.voice.is_neutral())) {
         return Vec::new();
     }
     let untouched = LevelLine::default();
     let mut out = Vec::new();
     for clip in &doc.timeline.clips {
-        let line = clip.sound.as_ref().map_or(&untouched, |s| s.line(curve));
+        let line = clip.sound.as_ref().map_or(&untouched, |s| &s.voice);
         let base = clip.timeline_start_sec - clip.source_start_sec;
         for span in kept {
             let (a, b) = (span.start_sec.max(clip.timeline_start_sec), span.end_sec.min(clip.timeline_end_sec));
@@ -1593,13 +1593,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             lines: keys_line(piece.track, piece.source.start_sec),
         });
     }
-    // What runs across clips also follows the curve of the clip it is heard on.
-    for (kind, curve) in [(SceneAudioTrackKind::Voiceover, Curve::Voice), (SceneAudioTrackKind::Music, Curve::Others)] {
-        let film = programme_line(doc, &kept, &speeds, curve);
-        if !film.is_empty() {
-            for t in audio_tracks.iter_mut().filter(|t| t.kind == kind) {
-                t.lines.push(film.iter().map(|[at, level]| [at - t.start_sec, *level]).collect());
-            }
+    // A voice that runs across clips also follows the line of the clip it is heard on.
+    let film = programme_line(doc, &kept, &speeds);
+    if !film.is_empty() {
+        for t in audio_tracks.iter_mut().filter(|t| t.kind == SceneAudioTrackKind::Voiceover) {
+            t.lines.push(film.iter().map(|[at, level]| [at - t.start_sec, *level]).collect());
         }
     }
     // Visual seams do not split a WAV or add new audio fades.

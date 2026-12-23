@@ -7,11 +7,30 @@
 		"addTrim": "Ajouter une coupe : retire une partie de la vidéo à l'instant actuel",
 		"addAnnotation": "Ajouter du texte, une flèche, une image ou un flou à l'instant actuel",
 		"addSpeed": "Ajouter un changement de vitesse à l'instant actuel",
-		"addCameraFullscreen": "Changer la disposition ici",
-		"volumeMode": "Régler le volume sur la timeline : tirez la ligne pour changer le niveau, cliquez à côté pour ajouter un point",
-		"volumePointAdd": "Ajouter un point de volume ici",
-		"volumePointDelete": "Supprimer ce point de volume",
-		"volumePointsClear": "Supprimer tous les points de volume"
+		"addCameraFullscreen": "Changer la disposition ici"
+	},
+	"volume": {
+		"title": "Volume, {{name}}",
+		"selectStretch": "Sélectionner un morceau à couper",
+		"addPoint": "Ajouter un point de volume ici",
+		"deletePoint": "Supprimer ce point de volume",
+		"clearPoints": "Supprimer tous les points de volume",
+		"mute": "Couper",
+		"lower": "Baisser",
+		"restore": "Rétablir",
+		"help": {
+			"line": "{{name}} : tirez pour monter ou baisser le niveau",
+			"stretch": "Tirez la ligne dans la sélection pour ne régler que ce morceau",
+			"point": "Glissez pour déplacer le point, clic droit pour le supprimer",
+			"add": "Glissez pour sélectionner un morceau à couper, cliquez pour ajouter un point",
+			"release": "Relâchez pour couper ou baisser ce morceau",
+			"side": "Glissez pour ajuster la sélection",
+			"mute": "{{name}} : cliquez pour couper le son",
+			"unmute": "{{name}} : cliquez pour remettre le son",
+			"muted": "Cliquez sur l’icône pour remettre le son",
+			"cancel": "Échap pour annuler",
+			"move": "Glissez pour déplacer"
+		}
 	},
 	"hints": {
 		"pressZoom": "Appuyez sur {{key}} pour ajouter un zoom",

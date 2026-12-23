@@ -7,11 +7,30 @@
 		"addTrim": "Add a trim: removes a section of the video at the current time",
 		"addAnnotation": "Add text, an arrow, an image or a blur at the current time",
 		"addSpeed": "Add a speed change at the current time",
-		"addCameraFullscreen": "Change layout here",
-		"volumeMode": "Adjust volume on the timeline: drag the line to change the level, click beside it to add a point",
-		"volumePointAdd": "Add a volume point here",
-		"volumePointDelete": "Delete this volume point",
-		"volumePointsClear": "Delete all volume points"
+		"addCameraFullscreen": "Change layout here"
+	},
+	"volume": {
+		"title": "Volume, {{name}}",
+		"selectStretch": "Select a part to mute",
+		"addPoint": "Add a volume point here",
+		"deletePoint": "Delete this volume point",
+		"clearPoints": "Delete all volume points",
+		"mute": "Mute",
+		"lower": "Lower",
+		"restore": "Restore",
+		"help": {
+			"line": "{{name}}: drag to raise or lower the level",
+			"stretch": "Drag the line inside the selection to change only that part",
+			"point": "Drag to move the point, right-click to delete it",
+			"add": "Drag to select a part to mute, click to add a point",
+			"release": "Release to mute or lower this part",
+			"side": "Drag to adjust the selection",
+			"mute": "{{name}}: click to mute",
+			"unmute": "{{name}}: click to unmute",
+			"muted": "Click the icon to unmute",
+			"cancel": "Esc to cancel",
+			"move": "Drag to move"
+		}
 	},
 	"hints": {
 		"pressZoom": "Press {{key}} to add zoom",

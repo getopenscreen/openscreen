@@ -450,9 +450,10 @@ mod tests {
 
         let mut state = editor();
         state.facet = InspectorFacet::Audio;
+        state.selected_id = Some(state.doc.timeline.clips[0].id.clone());
         let mut view = layout(&state);
         let gain = view.inspector_controls.iter_mut().find(|c| {
-            matches!(c.action, InspectorControlAction::SetOutputGain(_))
+            matches!(c.action, InspectorControlAction::SetClipGainDb(..))
         }).unwrap();
         // A scrolled row straddles the top clip boundary.
         let edge = view.inspector_body_rect.y;
@@ -461,7 +462,7 @@ mod tests {
         assert_eq!(state.begin_inspector_slider_drag(&view, x, edge - 2.), None);
         assert!(state.active_drag.is_none());
         let i = state.begin_inspector_slider_drag(&view, x, edge + 2.).unwrap();
-        assert!(matches!(view.inspector_controls[i].action, InspectorControlAction::SetOutputGain(_)));
+        assert!(matches!(view.inspector_controls[i].action, InspectorControlAction::SetClipGainDb(..)));
     }
 
     #[test]

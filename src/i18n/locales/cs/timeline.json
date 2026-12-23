@@ -7,11 +7,30 @@
 		"addTrim": "Přidat oříznutí: odstraní část videa v aktuálním čase",
 		"addAnnotation": "Přidat text, šipku, obrázek nebo rozmazání v aktuálním čase",
 		"addSpeed": "Přidat změnu rychlosti v aktuálním čase",
-		"addCameraFullscreen": "Změnit rozvržení zde",
-		"volumeMode": "Upravit hlasitost na časové ose: tažením čáry změníte úroveň, kliknutím vedle přidáte bod",
-		"volumePointAdd": "Přidat sem bod hlasitosti",
-		"volumePointDelete": "Odstranit tento bod hlasitosti",
-		"volumePointsClear": "Odstranit všechny body hlasitosti"
+		"addCameraFullscreen": "Změnit rozvržení zde"
+	},
+	"volume": {
+		"title": "Hlasitost, {{name}}",
+		"selectStretch": "Vybrat část ke ztlumení",
+		"addPoint": "Přidat sem bod hlasitosti",
+		"deletePoint": "Odstranit tento bod hlasitosti",
+		"clearPoints": "Odstranit všechny body hlasitosti",
+		"mute": "Ztlumit",
+		"lower": "Zeslabit",
+		"restore": "Obnovit",
+		"help": {
+			"line": "{{name}}: tažením změníte úroveň",
+			"stretch": "Tažením čáry ve výběru změníte jen tuto část",
+			"point": "Tažením bod přesunete, pravým kliknutím odstraníte",
+			"add": "Tažením vyberete část, kliknutím přidáte bod",
+			"release": "Uvolněním tuto část ztlumíte nebo zeslabíte",
+			"side": "Tažením upravíte výběr",
+			"mute": "{{name}}: kliknutím ztlumíte",
+			"unmute": "{{name}}: kliknutím zapnete zvuk",
+			"muted": "Kliknutím na ikonu zapnete zvuk",
+			"cancel": "Esc zruší akci",
+			"move": "Tažením přesunete"
+		}
 	},
 	"hints": {
 		"pressZoom": "Stiskněte {{key}} pro přidání přiblížení",

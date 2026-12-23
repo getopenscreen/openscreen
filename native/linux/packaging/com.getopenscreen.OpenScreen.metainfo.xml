@@ -35,6 +35,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.6" date="2026-12-23">
+      <description>
+        <p>The transcript of a new recording only reads your voice, not the system sound. Clips show your voice and the other sounds as two separate curves, and inserted clips can be moved on the timeline.</p>
+        <p>Resize the chat by dragging its edge, drag the start and end of a clip in Edit clip, and click the ruler without stopping playback.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.5" date="2026-12-23">
       <description>
         <p>Rebuilds the Transcript panel as one continuous text. Imported videos stay in place when you delete a project, edits are saved automatically, and AI chat uses the provider and model you chose.</p>

@@ -1905,7 +1905,7 @@ public struct V4TimelineView: View {
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .global)
                             .onChanged { value in
-                                if !hold && clips.count > 1 && (clipDidDrag || abs(value.translation.width) >= 4) {
+                                if clips.count > 1 && (clipDidDrag || abs(value.translation.width) >= 4) {
                                     clipDidDrag = true
                                     draggedClip = clip.id
                                     clipShift = value.translation.width
@@ -1917,7 +1917,6 @@ public struct V4TimelineView: View {
                                 clipShift = 0
                                 clipDidDrag = false
                                 if wasReorderDrag {
-                                    guard !hold else { return }
                                     let mid = clip.timelineStartSec + dur / 2 + Double(value.translation.width) / max(1.0, pixelsPerSecond)
                                     let destination = clips.filter { $0.id != clip.id && ($0.timelineStartSec + $0.timelineEndSec) / 2 <= mid }.count
                                     if destination != idx {

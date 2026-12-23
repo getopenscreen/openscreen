@@ -8418,7 +8418,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     if !on_clip_badge && pill.kind == TimelinePillKind::Clip {
                         // Defer selection until release so dragging cannot seek the playhead
                         // or open a different inspector under the pointer.
-                        if !pill.is_synth_speech && ctx.state.doc.timeline.clips.len() > 1 {
+                        if ctx.state.doc.timeline.clips.len() > 1 {
                             if let Some(orig_index) = ctx
                                 .state
                                 .doc

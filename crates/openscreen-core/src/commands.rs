@@ -794,9 +794,6 @@ pub fn apply_command_raw(
             let Some(from_idx) = doc.timeline.clips.iter().position(|c| c.id == clip_id) else {
                 bail!("clip `{clip_id}` not found");
             };
-            if doc.timeline.clips[from_idx].is_synth_speech() {
-                bail!("inserted speech clip `{clip_id}` is locked to its transcript anchor and cannot be reordered");
-            }
             let target = to_index.min(doc.timeline.clips.len().saturating_sub(1));
             if from_idx == target {
                 return Ok(("Reorder clip".to_string(), Some(clip_id)));
@@ -2429,17 +2426,25 @@ mod tests {
         ];
 
         let mut hist = CommandHistory::default();
-        // 1. ReorderClip MUST reject atomic inserted-speech clip!
-        let err = hist
-            .apply(
-                &mut doc,
-                DocumentCommand::ReorderClip {
-                    clip_id: "c_synth".into(),
-                    to_index: 0,
-                },
-            )
-            .expect_err("inserted speech clips must not be reorderable");
-        assert!(err.to_string().contains("cannot be reordered"));
+        // 1. An inserted clip moves like any other and takes its voice along.
+        doc.audio_tracks.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"v","assetId":"ext:synth_1","kind":"voiceover","trackId":"narration.generated",
+                "clipId":"c_synth","startMs":4000.0,"endMs":6500.0,"sourceStartSec":0.0,
+                "sourceEndSec":2.5,"offsetMs":0,"durationSec":2.5
+            }))
+            .unwrap(),
+        );
+        hist.apply(
+            &mut doc,
+            DocumentCommand::ReorderClip { clip_id: "c_synth".into(), to_index: 0 },
+        )
+        .unwrap();
+        assert_eq!(doc.timeline.clips[0].id, "c_synth");
+        assert_eq!((doc.audio_tracks[0].start_ms, doc.audio_tracks[0].end_ms), (0.0, 2500.0));
+        hist.undo(&mut doc).unwrap();
+        assert_eq!(doc.timeline.clips[1].id, "c_synth");
+        assert_eq!(doc.audio_tracks[0].start_ms, 4000.0);
 
         // 2. DeleteClip removes synth clip + ext asset AND rejoins c1a + c1b in ONE Undo step!
         hist.apply(

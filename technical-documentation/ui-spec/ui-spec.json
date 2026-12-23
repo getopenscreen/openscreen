@@ -1007,16 +1007,6 @@
           ]
         },
         {
-          "id": "tl.volume_mode",
-          "group": "Toolbar",
-          "label": "Adjust volume on the timeline (level lines)",
-          "kind": "toggle",
-          "scope": "all",
-          "visibility": [
-            "when_edit_mode"
-          ]
-        },
-        {
           "id": "tl.add_speed",
           "group": "Toolbar",
           "label": "Add speed range",
@@ -1264,7 +1254,7 @@
         {
           "id": "aud.controls",
           "group": "Audio",
-          "label": "Output gain, Mute recording, Reset",
+          "label": "Volume and mute of each sound of the selected clip",
           "kind": "slider",
           "scope": "all",
           "visibility": [

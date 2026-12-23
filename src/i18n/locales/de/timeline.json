@@ -7,11 +7,30 @@
 		"addTrim": "Trim hinzufügen: entfernt einen Abschnitt des Videos zum aktuellen Zeitpunkt",
 		"addAnnotation": "Text, Pfeil, Bild oder Weichzeichner zum aktuellen Zeitpunkt hinzufügen",
 		"addSpeed": "Tempowechsel zum aktuellen Zeitpunkt hinzufügen",
-		"addCameraFullscreen": "Layout hier ändern",
-		"volumeMode": "Lautstärke auf der Timeline anpassen: Linie ziehen, um den Pegel zu ändern, daneben klicken, um einen Punkt hinzuzufügen",
-		"volumePointAdd": "Lautstärkepunkt hier hinzufügen",
-		"volumePointDelete": "Diesen Lautstärkepunkt löschen",
-		"volumePointsClear": "Alle Lautstärkepunkte löschen"
+		"addCameraFullscreen": "Layout hier ändern"
+	},
+	"volume": {
+		"title": "Lautstärke, {{name}}",
+		"selectStretch": "Abschnitt zum Stummschalten auswählen",
+		"addPoint": "Lautstärkepunkt hier hinzufügen",
+		"deletePoint": "Diesen Lautstärkepunkt löschen",
+		"clearPoints": "Alle Lautstärkepunkte löschen",
+		"mute": "Stumm",
+		"lower": "Leiser",
+		"restore": "Zurücksetzen",
+		"help": {
+			"line": "{{name}}: ziehen, um den Pegel zu ändern",
+			"stretch": "Linie in der Auswahl ziehen, um nur diesen Abschnitt zu ändern",
+			"point": "Ziehen, um den Punkt zu verschieben, Rechtsklick zum Löschen",
+			"add": "Ziehen, um einen Abschnitt auszuwählen, klicken, um einen Punkt hinzuzufügen",
+			"release": "Loslassen, um diesen Abschnitt stumm oder leiser zu schalten",
+			"side": "Ziehen, um die Auswahl anzupassen",
+			"mute": "{{name}}: klicken zum Stummschalten",
+			"unmute": "{{name}}: klicken, um den Ton einzuschalten",
+			"muted": "Auf das Symbol klicken, um den Ton einzuschalten",
+			"cancel": "Esc zum Abbrechen",
+			"move": "Zum Verschieben ziehen"
+		}
 	},
 	"hints": {
 		"pressZoom": "Drücke {{key}}, um einen Zoom hinzuzufügen",

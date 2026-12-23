@@ -1,4 +1,4 @@
-//! Volume mode of the timeline: where each level line is on screen, and what the pointer
+//! The level lines of the timeline: where each one is on screen, and what the pointer
 //! does to it. The three shells only draw a [`LevelLane`] and forward the pointer to a
 //! [`LevelDrag`], so a gesture gives the same line everywhere.
 use crate::{
@@ -17,6 +17,10 @@ const DRAG_PX: f64 = 3.;
 const KEY_REACH_PX: f64 = 8.;
 const LINE_REACH_PX: f64 = 5.;
 const SIDE_REACH_PX: f64 = 6.;
+/// Height of the loudest sound when its line is in the middle.
+const WAVE_AS_RECORDED: f64 = 0.62;
+/// Sides of an added sound, which trim it.
+const TRIM_PX: f64 = 8.;
 /// The shortest stretch worth selecting.
 const MIN_STRETCH_SEC: f64 = 0.12;
 
@@ -71,6 +75,60 @@ pub struct LevelStretch {
     pub secs: [f64; 2],
 }
 
+/// What a curve plays, which gives its name and its icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LevelSound {
+    /// The microphone, or the voice that replaced it.
+    Voice,
+    /// The system sound of the same take.
+    System,
+    /// All the sound of a clip that only has one.
+    Clip,
+    /// Music or an effect, on its own pill.
+    Added,
+}
+
+/// The sentence that says what the pointer can do. Each is a key of the translations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LevelHelp {
+    Line,
+    /// With a stretch selected.
+    Stretch,
+    Point,
+    Add,
+    /// While a stretch is being selected.
+    Release,
+    Side,
+    Mute,
+    Unmute,
+    /// On a muted curve, which only its icon wakes up.
+    Muted,
+    /// During any other drag.
+    Cancel,
+    /// On the strip, which moves the clip.
+    Move,
+}
+
+impl LevelHelp {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Line => "line",
+            Self::Stretch => "stretch",
+            Self::Point => "point",
+            Self::Add => "add",
+            Self::Release => "release",
+            Self::Side => "side",
+            Self::Mute => "mute",
+            Self::Unmute => "unmute",
+            Self::Muted => "muted",
+            Self::Cancel => "cancel",
+            Self::Move => "move",
+        }
+    }
+}
+
 /// An entry of the menu of a curve, which is never the menu of its clip.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "edit", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -85,13 +143,16 @@ pub enum LevelEdit {
     RestoreStretch { secs: [f64; 2] },
 }
 
-/// The strip above the curves, which still moves and trims the clip.
-fn grip(card: Rect) -> f64 {
-    (card.height * 0.2).clamp(7., 14.).round()
+/// The strip above the curves of a clip card, which moves the clip and holds its name and
+/// its buttons.
+pub fn clip_grip(card_height: f64) -> f64 {
+    (card_height * 0.22).clamp(14., 18.).round()
 }
 
-fn under_grip(card: Rect) -> Rect {
-    let grip = grip(card);
+/// The one of an added sound, whose name is on its curve.
+const TRACK_GRIP: f64 = 7.;
+
+fn under(grip: f64, card: Rect) -> Rect {
     Rect { y: card.y + grip, height: (card.height - grip).max(1.), ..card }
 }
 
@@ -100,6 +161,7 @@ fn under_grip(card: Rect) -> Rect {
 #[serde(rename_all = "camelCase")]
 pub struct LevelLane {
     pub target: LevelTarget,
+    pub sound: LevelSound,
     pub rect: Rect,
     pub rtl: bool,
     /// Source seconds at the two ends of the clip.
@@ -109,14 +171,19 @@ pub struct LevelLane {
     pub line: LevelLine,
 }
 
-/// The lines of a clip card: the voice on top, the other sounds under it when it has some.
+/// The lines of a clip card: the voice on top, the system sound under it when it has some.
 pub fn clip_lanes(doc: &AxcutDocument, clip_id: &str, card: Rect, others: bool, rtl: bool) -> Vec<LevelLane> {
     let Some(clip) = doc.timeline.clips.iter().find(|c| c.id == clip_id) else { return Vec::new() };
     let sound = clip.sound.clone().unwrap_or_default();
-    let card = under_grip(card);
-    let split = if others { (card.height * 0.58).round() } else { card.height };
+    let card = under(clip_grip(card.height), card);
+    let split = if others { (card.height / 2.).round() } else { card.height };
     let lane = |curve, y, height| LevelLane {
         target: LevelTarget::Clip { clip_id: clip_id.to_owned(), curve },
+        sound: match (curve, others) {
+            (Curve::Others, _) => LevelSound::System,
+            (Curve::Voice, true) => LevelSound::Voice,
+            (Curve::Voice, false) => LevelSound::Clip,
+        },
         rect: Rect { y: card.y + y, height, ..card },
         rtl,
         edges: clip_sound::edges(clip),
@@ -137,7 +204,8 @@ pub fn track_lane(doc: &AxcutDocument, track_id: &str, pill: Rect, rtl: bool) ->
     let edges = [from, from + (track.end_ms - track.start_ms).max(0.) / 1000.];
     Some(LevelLane {
         target: LevelTarget::Track { track_id: track_id.to_owned() },
-        rect: under_grip(pill),
+        sound: LevelSound::Added,
+        rect: under(TRACK_GRIP, pill),
         rtl,
         edges,
         seen: edges,
@@ -188,6 +256,31 @@ impl LevelLane {
             .collect()
     }
 
+    /// The part of a curve that is on screen, as tall as it plays: it grows and shrinks with
+    /// the line, and lies flat where the line is at the bottom. `peaks` cover the whole clip.
+    pub fn wave(&self, peaks: &[f32]) -> Vec<f32> {
+        let count = peaks.len() as f64;
+        let [from, to] = self.edges;
+        let at = |sec: f64| ((sec - from) / (to - from).max(1e-9) * count).clamp(0., count);
+        let (first, last) = (at(self.seen[0]).floor() as usize, at(self.seen[1]).ceil() as usize);
+        let mut wave: Vec<f32> = (first..last).map(|i| {
+            let sec = from + (i as f64 + 0.5) / count * (to - from);
+            self.wave_height(peaks[i], sec)
+        }).collect();
+        if self.rtl {
+            wave.reverse();
+        }
+        wave
+    }
+
+    /// Part of the lane that a peak fills. As recorded, the loudest one leaves some room.
+    fn wave_height(&self, peak: f32, sec: f64) -> f32 {
+        if self.line.muted {
+            return 0.;
+        }
+        (peak * (WAVE_AS_RECORDED * self.line.level_at(sec) / clip_sound::UNITY) as f32).min(1.)
+    }
+
     /// The keyframes to draw. A flat line has one at each end.
     pub fn keys(&self) -> Vec<(f64, f64)> {
         if self.line.muted {
@@ -199,6 +292,15 @@ impl LevelLane {
         inside.chain(ends.into_iter().filter(|_| self.line.keys.is_empty()))
             .filter(|(sec, _)| shown(*sec))
             .map(|(sec, level)| (self.x_of(sec), self.y_of(level)))
+            .collect()
+    }
+
+    /// The keyframes to draw as rings, which the line leaves open. Those at the ends of the
+    /// clip only show under the pointer: they would overlap between two clips.
+    pub fn rings(&self, hovered: bool) -> Vec<(f64, f64)> {
+        let ends = self.edges.map(|sec| self.x_of(sec));
+        self.keys().into_iter()
+            .filter(|(x, _)| hovered || ends.iter().all(|end| (end - x).abs() > 0.5))
             .collect()
     }
 
@@ -231,6 +333,11 @@ impl LevelLane {
         })
     }
 
+    fn on_trim(&self, x: f64) -> bool {
+        let r = self.rect;
+        r.width > 4. * TRIM_PX && (x - r.x < TRIM_PX || r.x + r.width - x < TRIM_PX)
+    }
+
     /// `None` where the pointer still works on the clip: off the curve, or on a muted one.
     pub fn spot(&self, x: f64, y: f64) -> Option<LevelSpot> {
         if self.on_speaker(x, y) {
@@ -241,6 +348,8 @@ impl LevelLane {
             let sec = self.sec_at_x(kx);
             let end = self.edges.iter().any(|e| (e - sec).abs() < self.sec_per_px() / 2.);
             Some(if end { LevelSpot::End } else { LevelSpot::Key })
+        } else if self.sound == LevelSound::Added && self.on_trim(x) {
+            None
         } else if self.on_line(x, y) {
             Some(LevelSpot::Line)
         } else {
@@ -248,9 +357,27 @@ impl LevelLane {
         }
     }
 
-    /// What the pointer aims at. The shells draw nothing for [`LevelSpot::Add`] but a cross
-    /// as pointer.
+    /// What to draw where the pointer aims. Beside the line, the cross of the pointer is enough.
     pub fn hint(&self, x: f64, y: f64) -> Option<LevelHint> {
+        self.aim(x, y).filter(|hint| hint.spot != LevelSpot::Add)
+    }
+
+    /// The sentence to show for the pointer, if it is on this lane.
+    pub fn help(&self, stretch: Option<&LevelStretch>, x: f64, y: f64) -> Option<LevelHelp> {
+        Some(match self.spot_with(stretch, x, y) {
+            Some(LevelSpot::Speaker) if self.line.muted => LevelHelp::Unmute,
+            Some(LevelSpot::Speaker) => LevelHelp::Mute,
+            Some(LevelSpot::Side) => LevelHelp::Side,
+            Some(_) if stretch.is_some() => LevelHelp::Stretch,
+            Some(LevelSpot::Line) => LevelHelp::Line,
+            Some(LevelSpot::Key | LevelSpot::End) => LevelHelp::Point,
+            Some(LevelSpot::Add) => LevelHelp::Add,
+            None if self.line.muted && self.contains(x, y) => LevelHelp::Muted,
+            None => return None,
+        })
+    }
+
+    fn aim(&self, x: f64, y: f64) -> Option<LevelHint> {
         let spot = self.spot(x, y).filter(|s| *s != LevelSpot::Speaker)?;
         let (x, level) = match spot {
             LevelSpot::Add => (x, self.level_at_y(y)),
@@ -301,7 +428,7 @@ impl LevelLane {
 
     /// The entries of the right-click menu, or none where the menu of the clip opens.
     pub fn menu(&self, x: f64, y: f64) -> Vec<LevelEdit> {
-        let Some(hint) = self.hint(x, y) else { return Vec::new() };
+        let Some(hint) = self.aim(x, y) else { return Vec::new() };
         let sec = self.sec_at_x(hint.x);
         let mut menu = match hint.spot {
             LevelSpot::Key => vec![LevelEdit::RemovePoint { sec }],
@@ -400,23 +527,18 @@ pub const MAX_DB: f64 = 12.;
 
 pub fn clip_volumes(doc: &AxcutDocument, clip_id: &str) -> Vec<ClipVolume> {
     let Some(clip) = doc.timeline.clips.iter().find(|c| c.id == clip_id) else { return Vec::new() };
-    let take = take(doc, clip);
-    let system = matches!(take, Some([_, Some(_)]));
-    let added = doc.audio_tracks.iter().any(|t| {
-        !crate::audio_live::is_narration(t)
-            && t.start_ms < clip.timeline_end_sec * 1000.
-            && t.end_ms > clip.timeline_start_sec * 1000.
-    });
+    let system = matches!(take(doc, clip), Some([_, Some(_)]));
     let sound = clip.sound.clone().unwrap_or_default();
+    let system = system || !sound.others.is_neutral();
     let mut volumes = vec![Curve::Voice];
-    if system || added {
+    if system {
         volumes.push(Curve::Others);
     }
     volumes.into_iter().map(|curve| {
         let line = sound.line(curve);
         ClipVolume {
             curve,
-            apart: take.is_some() || added,
+            apart: system,
             gain_db: clip_sound::decibels(line.top()).map_or(MIN_DB, f64::from).clamp(MIN_DB, MAX_DB),
             muted: line.muted,
         }
@@ -540,6 +662,11 @@ impl LevelDrag {
         Some(LevelHint { spot: self.spot, x, y: lane.y_of(level), label: LevelLane::label(level) })
     }
 
+    /// The sentence to show meanwhile.
+    pub fn help(&self) -> LevelHelp {
+        if self.held == Held::Empty && self.moving { LevelHelp::Release } else { LevelHelp::Cancel }
+    }
+
     /// The edit to apply, if the line changed.
     pub fn release(mut self, doc: &AxcutDocument) -> Option<DocumentCommand> {
         if self.held == Held::Empty && !self.moving {
@@ -567,6 +694,8 @@ pub enum LevelAsk {
     Lanes { id: String, rect: Rect, others: bool, showing: [f64; 2] },
     /// What to show under the pointer.
     Hint { lane: LevelLane, x: f64, y: f64 },
+    /// The sentence for the pointer, or null.
+    Help { lane: LevelLane, stretch: Option<LevelStretch>, x: f64, y: f64 },
     /// The entries of the menu of a curve, or none for the menu of the clip.
     Menu { lane: LevelLane, x: f64, y: f64 },
     /// What the pointer is on, or null, and where the selected stretch is.
@@ -590,16 +719,17 @@ pub fn answer(doc: &AxcutDocument, ask: LevelAsk) -> serde_json::Result<Value> {
         "lane": lane,
         "rect": lane.rect,
         "curve": match lane.target { LevelTarget::Clip { curve, .. } => Some(curve), _ => None },
+        "sound": lane.sound,
         "muted": lane.line.muted,
         "path": lane.path(),
-        "keys": lane.keys(),
+        "rings": [lane.rings(false), lane.rings(true)],
         "speaker": lane.speaker(),
         "floor": lane.y_of(0.),
         "ceiling": lane.y_of(1.),
         "edges": lane.edges,
         "seen": lane.seen,
     });
-    let dragged = |drag: LevelDrag| json!({"drawn": drawn(&drag.lane), "hint": drag.hint(), "stretch": drag.stretch, "drag": drag});
+    let dragged = |drag: LevelDrag| json!({"drawn": drawn(&drag.lane), "hint": drag.hint(), "help": drag.help(), "stretch": drag.stretch, "drag": drag});
     Ok(match ask {
         LevelAsk::Lanes { id, rect, others, showing } => {
             let mut lanes = clip_lanes(doc, &id, rect, others, false);
@@ -607,6 +737,7 @@ pub fn answer(doc: &AxcutDocument, ask: LevelAsk) -> serde_json::Result<Value> {
             lanes.into_iter().map(|lane| drawn(&lane.showing(showing))).collect()
         }
         LevelAsk::Hint { lane, x, y } => serde_json::to_value(lane.hint(x, y))?,
+        LevelAsk::Help { lane, stretch, x, y } => serde_json::to_value(lane.help(stretch.as_ref(), x, y))?,
         LevelAsk::Menu { lane, x, y } => serde_json::to_value(lane.menu(x, y))?,
         LevelAsk::Spot { lane, stretch, x, y } => serde_json::to_value(lane.spot_with(stretch.as_ref(), x, y))?,
         LevelAsk::Stretch { lane, stretch } => json!({
@@ -637,7 +768,9 @@ mod tests {
     use super::*;
     use crate::commands::CommandHistory;
 
-    const CARD: Rect = Rect { x: 100., y: 200., width: 1000., height: 100. };
+    /// Both leave a curve from y 214 to 300 under their strip.
+    const CARD: Rect = Rect { x: 100., y: 196., width: 1000., height: 104. };
+    const PILL: Rect = Rect { x: 100., y: 207., width: 1000., height: 93. };
 
     fn doc() -> AxcutDocument {
         let mut doc: AxcutDocument = serde_json::from_value(serde_json::json!({
@@ -670,14 +803,14 @@ mod tests {
         let lanes = ask(&doc, json!({"ask": "lanes", "id": "c", "rect": CARD, "others": true, "showing": [0., 1.]}));
         assert_eq!((lanes.as_array().unwrap().len(), &lanes[1]["curve"]), (2, &json!("others")));
         let lane = &lanes[0]["lane"];
-        // The voice goes from y 218 at the top to 260 at the bottom, under the grip.
+        // The voice goes from y 218 at the top to 253 at the bottom, under the grip.
         assert_eq!(ask(&doc, json!({"ask": "press", "lane": lane, "x": 600., "y": 205.})), Value::Null);
-        let hint = ask(&doc, json!({"ask": "hint", "lane": lane, "x": 300., "y": 240.}));
+        let hint = ask(&doc, json!({"ask": "hint", "lane": lane, "x": 300., "y": 237.}));
         assert_eq!((&hint["label"], &hint["spot"]), (&json!("0 dB"), &json!("line")));
-        assert_eq!(ask(&doc, json!({"ask": "menu", "lane": lane, "x": 300., "y": 239.}))[1]["edit"], "addPoint");
+        assert_eq!(ask(&doc, json!({"ask": "menu", "lane": lane, "x": 300., "y": 237.}))[1]["edit"], "addPoint");
 
         // Beside the line, a drag selects a stretch, which can be muted alone.
-        let mut held = ask(&doc, json!({"ask": "press", "lane": lane, "stretch": null, "x": 600., "y": 250.}));
+        let mut held = ask(&doc, json!({"ask": "press", "lane": lane, "stretch": null, "x": 600., "y": 246.}));
         for x in [610., 800.] {
             held = ask(&doc, json!({"ask": "move", "drag": held["drag"], "x": x, "y": 255.}));
         }
@@ -704,7 +837,7 @@ mod tests {
         for on_track in [false, true] {
             let mut doc = doc();
             let lane = |doc: &AxcutDocument| if on_track {
-                track_lane(doc, "m", CARD, false).unwrap()
+                track_lane(doc, "m", PILL, false).unwrap()
             } else {
                 clip_lanes(doc, "c", CARD, false, false).remove(0)
             };
@@ -811,7 +944,7 @@ mod tests {
     fn a_card_with_other_sounds_has_two_lines_and_each_keeps_its_own_level() {
         let mut doc = doc();
         let lanes = clip_lanes(&doc, "c", CARD, true, true);
-        assert_eq!(lanes[0].rect.height + lanes[1].rect.height, CARD.height - 14.);
+        assert_eq!(lanes[0].rect.height + lanes[1].rect.height, 86.);
         // Right to left, the clip starts on the right.
         assert_eq!((lanes[1].x_of(5.), lanes[1].sec_at_x(100.)), (1100., 15.));
         // Zoomed in on its second half, only the last keyframe is on screen.

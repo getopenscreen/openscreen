@@ -7,11 +7,30 @@
 		"addTrim": "Dodaj przycięcie: usuwa fragment wideo w bieżącym czasie",
 		"addAnnotation": "Dodaj tekst, strzałkę, obraz lub rozmycie w bieżącym czasie",
 		"addSpeed": "Dodaj zmianę prędkości w bieżącym czasie",
-		"addCameraFullscreen": "Zmień układ tutaj",
-		"volumeMode": "Dostosuj głośność na osi czasu: przeciągnij linię, aby zmienić poziom, kliknij obok, aby dodać punkt",
-		"volumePointAdd": "Dodaj tutaj punkt głośności",
-		"volumePointDelete": "Usuń ten punkt głośności",
-		"volumePointsClear": "Usuń wszystkie punkty głośności"
+		"addCameraFullscreen": "Zmień układ tutaj"
+	},
+	"volume": {
+		"title": "Głośność, {{name}}",
+		"selectStretch": "Zaznacz fragment do wyciszenia",
+		"addPoint": "Dodaj tutaj punkt głośności",
+		"deletePoint": "Usuń ten punkt głośności",
+		"clearPoints": "Usuń wszystkie punkty głośności",
+		"mute": "Wycisz",
+		"lower": "Ścisz",
+		"restore": "Przywróć",
+		"help": {
+			"line": "{{name}}: przeciągnij, aby zmienić poziom",
+			"stretch": "Przeciągnij linię w zaznaczeniu, aby zmienić tylko ten fragment",
+			"point": "Przeciągnij, aby przesunąć punkt, kliknij prawym, aby go usunąć",
+			"add": "Przeciągnij, aby zaznaczyć fragment, kliknij, aby dodać punkt",
+			"release": "Puść, aby wyciszyć lub ściszyć ten fragment",
+			"side": "Przeciągnij, aby dopasować zaznaczenie",
+			"mute": "{{name}}: kliknij, aby wyciszyć",
+			"unmute": "{{name}}: kliknij, aby włączyć dźwięk",
+			"muted": "Kliknij ikonę, aby włączyć dźwięk",
+			"cancel": "Esc, aby anulować",
+			"move": "Przeciągnij, aby przenieść"
+		}
 	},
 	"hints": {
 		"pressZoom": "Naciśnij {{key}}, aby dodać powiększenie",

@@ -399,8 +399,9 @@
 		"title": "Ses",
 		"selectedClip": "Seçili klip",
 		"voice": "Ses",
-		"otherSounds": "Diğer sesler",
-		"clipSound": "Klip sesi"
+		"systemSound": "Sistem sesi",
+		"clipSound": "Klip sesi",
+		"mixHelp": "Seçili klibin ses düzeylerini ayarlayın ve sesinizi iyileştirin."
 	},
 	"language": {
 		"title": "Dil"

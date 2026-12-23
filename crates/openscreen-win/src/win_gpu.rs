@@ -5346,8 +5346,8 @@ impl ZeroCopyGpuPipeline {
                     ),
                     InspectorFacet::Audio => state.tr_bi(
                         "settings.audio.mixHelp",
-                        "Adjust output gain, mute recording audio or enhance your voice.",
-                        "Réglez le volume, coupez le son de la capture ou améliorez la voix.",
+                        "Adjust the volumes of the selected clip and enhance your voice.",
+                        "Réglez les volumes du clip sélectionné et améliorez la voix.",
                     ),
                     InspectorFacet::Cursor => state.tr(
                         "settings.cursor.help",
@@ -10900,7 +10900,7 @@ impl ZeroCopyGpuPipeline {
     }
 
     #[allow(clippy::too_many_arguments)]
-    unsafe fn draw_text_wrapped_center(
+    pub(crate) unsafe fn draw_text_wrapped_center(
         &self,
         text: &str,
         rect: RectF,

@@ -1,7 +1,7 @@
 //! What each timeline card shows of its real sound, in two curves: the voice
-//! (microphone, or the voice that replaced it) and everything else (system sound
-//! and imported tracks). Estimated speech has its own guide in `narration::preview`.
-use crate::audio_live::{audible_narration, is_narration, resolve_audio_mix};
+//! (microphone, or the voice that replaced it) and the system sound. Added sounds
+//! have theirs on their own pill. Estimated speech has its own guide in `narration::preview`.
+use crate::audio_live::audible_narration;
 use crate::document::{AxcutAsset, AxcutDocument};
 use serde::Serialize;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ pub struct ClipWave {
     pub clip_id: String,
     /// The voice, evenly spread over the card, from 0 to 1. Never empty.
     pub levels: Vec<f32>,
-    /// The other sounds, on the same scale. Empty when there are none.
+    /// The system sound, on the same scale. Empty when there are none.
     pub others: Vec<f32>,
 }
 
@@ -43,42 +43,15 @@ fn level(waves: &mut [ClipWave], of: fn(&mut ClipWave) -> &mut Vec<f32>) -> bool
 }
 
 /// `peaks` returns a file's peaks from its start, or nothing without audio.
-/// Quiet sounds stay legible: each curve has its own full scale.
+/// Quiet sounds stay legible: each curve has its own full scale. The level lines are not
+/// in it, see [`crate::level_lane::LevelLane::wave`].
 pub fn clip_waves(
-    doc: &AxcutDocument,
-    peaks: impl FnMut(&AxcutAsset) -> Sounds,
-) -> Vec<ClipWave> {
-    // Each curve is scaled as recorded, then follows its level line: lowering the only
-    // clip of a project must lower its curve too.
-    let mut recorded = doc.clone();
-    recorded.timeline.clips.iter_mut().for_each(|c| c.sound = None);
-    let mut waves = recorded_waves(&recorded, peaks);
-    for wave in &mut waves {
-        let Some(clip) = doc.timeline.clips.iter().find(|c| c.id == wave.clip_id) else { continue };
-        let Some(sound) = &clip.sound else { continue };
-        let [from, to] = crate::clip_sound::edges(clip);
-        for (curve, line) in [(&mut wave.levels, &sound.voice), (&mut wave.others, &sound.others)] {
-            let step = (to - from) / curve.len().max(1) as f64;
-            for (i, v) in curve.iter_mut().enumerate() {
-                *v = (*v * line.gain_at(from + (i as f64 + 0.5) * step)).min(1.);
-            }
-        }
-    }
-    waves
-}
-
-fn recorded_waves(
     doc: &AxcutDocument,
     mut peaks: impl FnMut(&AxcutAsset) -> Sounds,
 ) -> Vec<ClipWave> {
     let mut of = |id: &str| doc.assets.iter().find(|a| a.id == id).map(&mut peaks).unwrap_or_default();
     // Text still waiting for its voice has the dotted guide to itself.
     let guide = crate::narration::speech_preview(doc);
-    // Imported tracks, music or older voiceovers: what the preview plays, where it plays it.
-    let imported: Vec<_> = doc.audio_tracks.iter()
-        .filter(|t| !is_narration(t))
-        .map(|t| (t.id.as_str(), of(&t.asset_id).voice))
-        .collect();
     let mut waves = Vec::new();
     for clip in &doc.timeline.clips {
         let duration = clip.timeline_end_sec - clip.timeline_start_sec;
@@ -108,14 +81,7 @@ fn recorded_waves(
                     None if muted => 0.,
                     None => around(&recorded.voice, source),
                 };
-                let mut other = if muted { 0. } else { around(&recorded.system, source) };
-                if !imported.is_empty() {
-                    for track in resolve_audio_mix(doc, at, false).tracks {
-                        if let Some((_, file)) = imported.iter().find(|(id, _)| *id == track.track_id) {
-                            other = other.max(around(file, track.source_time_sec) * track.gain);
-                        }
-                    }
-                }
+                let other = if muted { 0. } else { around(&recorded.system, source) };
                 (spoken, other)
             })
             .unzip();
@@ -173,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn system_sound_and_imported_tracks_have_their_own_curve() {
+    fn only_the_system_sound_of_the_take_has_the_second_curve() {
         let doc: AxcutDocument = serde_json::from_value(serde_json::json!({
             "schemaVersion": 9,
             "project": {"id":"p","title":"t","createdAt":"","updatedAt":""},
@@ -205,9 +171,9 @@ mod tests {
         near(&voice[1..7], 0.5);
         near(&voice[9..15], 1.);
         // The generated voice replaces the whole recording, system sound included.
-        near(&others[1..7], 0.5);
+        near(&others[1..7], 1.);
         near(&others[9..15], 0.);
-        near(&others[17..23], 0.5);
-        near(&others[25..31], 1.);
+        near(&others[17..23], 1.);
+        near(&others[25..31], 0.);
     }
 }

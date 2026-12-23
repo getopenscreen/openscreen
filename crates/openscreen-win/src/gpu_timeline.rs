@@ -24,7 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use crate::lucide_data::VectorIcon;
 use crate::theme::{RgbaColor, ThemeMode};
 use crate::ui_model::{
-    clip_delete_badge_rect, clip_edit_badge_rect, format_timecode, pill_resize_edge_hit,
+    clip_delete_badge_rect, clip_edit_badge_rect, format_timecode, level_pill, pill_resize_edge_hit, TimelinePillRect,
     raw_timeline_duration_sec,
     ActiveDrag, EditorLayout, EditorPilotState, EditorWorkspaceMode, PillEdge, RectF,
     TimelinePillKind, TimelineToolKind, ZoomTrailKind,
@@ -206,7 +206,6 @@ impl ZeroCopyGpuPipeline {
                 let active = (kind == TimelineToolKind::AutoFocusAll && state.doc.auto_focus_all())
                     || (kind == TimelineToolKind::AutoEnhance && state.auto_enhance_popover_open)
                     || (kind == TimelineToolKind::AddAudio && state.add_audio_popover_open)
-                    || (kind == TimelineToolKind::VolumeMode && state.volume_mode)
                     || (kind == TimelineToolKind::ChangeLayout && state.layout_change_popover_open);
                 if voiceover_rec {
                     let rec_soft = self.make_brush(RgbaColor::from_hex(0xef4444, 0.20))?;
@@ -263,7 +262,6 @@ impl ZeroCopyGpuPipeline {
                                 VectorIcon::AudioLines
                             }
                         }
-                        TimelineToolKind::VolumeMode => VectorIcon::Spline,
                         TimelineToolKind::AddSpeed => VectorIcon::Clock,
                         TimelineToolKind::AddZoom => VectorIcon::ZoomIn,
                         TimelineToolKind::AutoFocusAll => VectorIcon::Crosshair,
@@ -664,7 +662,7 @@ impl ZeroCopyGpuPipeline {
         let reorder = crate::clip_reorder::Preview::render(state, layout, std::time::Instant::now());
         let segments = reorder.as_ref().map_or(&layout.layout_segments, |p| &p.layouts);
         let pills = reorder.as_ref().map_or(&layout.pills, |p| &p.pills);
-        let levels = level_lines::following(layout, pills);
+        let levels = level_lines::following(state, layout, pills);
 
         // ── Lane Strips & Dynamic Empty Hints (Edit Mode, `#198.1`) ─────────
         if state.mode == EditorWorkspaceMode::Edit {
@@ -917,12 +915,6 @@ impl ZeroCopyGpuPipeline {
             ThemeMode::Dark => RgbaColor::from_hex(0xf472b6, 1.0),
             ThemeMode::Light => RgbaColor::from_hex(0xec4899, 1.0),
         };
-        let clip_badge_b = self.make_brush(tokens.surface_hi)?;
-        let clip_badge_hov_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
-        let wave_area_b = self.make_brush(RgbaColor::from_hex(0x0b1220, 0.16))?;
-        let wave_line_b = self.make_brush(RgbaColor::from_hex(0x0b1220, 0.50))?;
-        let others_area_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.38))?;
-        let others_line_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.70))?;
         let handle_hot_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.94))?;
         let handle_band_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.24))?;
         let glow_alpha = if tokens.mode == ThemeMode::Dark {
@@ -942,7 +934,7 @@ impl ZeroCopyGpuPipeline {
             duration: vis_span,
             rtl: layout.rtl,
         };
-        let volume_mode = state.volume_mode && state.mode == EditorWorkspaceMode::Edit;
+        let lane_of = |pill: &TimelinePillRect| levels.iter().find(|l| level_pill(&l.target) == (&pill.id, pill.kind));
         for pill in pills {
             if layout.visible_track_rect(pill.rect).is_none() {
                 continue;
@@ -1098,186 +1090,28 @@ impl ZeroCopyGpuPipeline {
                 );
             }
 
-            if volume_mode && pill.kind == TimelinePillKind::Clip {
-                self.draw_level_waves(state, &levels, pill, radius, output_gain)?;
-                continue;
-            }
             if pill.kind == TimelinePillKind::Clip {
-                // The bottom 58% of the card: the voice stands up, the other sounds hang below it.
-                if let Some(wave) = state.clip_waves.get(&pill.id).filter(|_| pill.rect.width > 36.0) {
-                    let wave_h = pill.rect.height * 0.58;
-                    let others_h = if wave.others.is_empty() { 0.0 } else { wave_h * 0.36 };
-                    let wave_rect = RectF {
-                        x: pill.rect.x,
-                        y: pill.rect.y + pill.rect.height - wave_h,
-                        width: pill.rect.width,
-                        height: wave_h - others_h,
-                    };
-                    self.draw_catmull_rom_waveform(
-                        pill.rect,
-                        radius,
-                        RectF { y: wave_rect.y + wave_rect.height + 1.0, height: others_h - 1.0, ..wave_rect },
-                        &wave.others,
-                        output_gain,
-                        true,
-                        &others_area_b,
-                        &others_line_b,
-                    );
-                    self.draw_catmull_rom_waveform(
-                        pill.rect,
-                        radius,
-                        wave_rect,
-                        &wave.levels,
-                        output_gain,
-                        false,
-                        &wave_area_b,
-                        &wave_line_b,
-                    );
-                }
-
-                let edit_badge = clip_edit_badge_rect(pill.rect);
-                let trash_badge = clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech);
-                let room = pill.rect.width - 54. - if trash_badge.is_some() { 42. } else { 0. };
-                let label_width = (pill.rect.width >= 88.).then(|| {
-                    self.measure_text_width(&pill.label, 12., DWRITE_FONT_WEIGHT_MEDIUM, FontFamilyKind::UiTabular, &state.locale)
-                }).filter(|width| width + 2. <= room);
-                let reserve_left = edit_badge.map_or(0., |_| label_width.map_or(40., |w| 49. + w));
-                let reserve_right = if trash_badge.is_some() { 40. } else { 0. };
-                speech_axis.paint(projection.speech(), pill.rect, reserve_left, reserve_right, |x, y| {
-                    self.d2d_context.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x, y },
-                            radiusX: 1.15,
-                            radiusY: 1.15,
-                        },
-                        &speech_brush,
-                    );
+                self.draw_level_waves(state, &levels, pill, radius, output_gain)?;
+                // Speech still waiting for its voice, where that voice will be.
+                let voice = levels.iter().find(|l| {
+                    level_pill(&l.target) == (&pill.id, pill.kind) && l.sound != openscreen_core::level_lane::LevelSound::System
                 });
-
-                // 30x30 circular raised Pencil badge (`x+8, y+8`) + `0:06.0` tabular-nums duration
-                if let Some(badge_rect) = edit_badge {
-                    let badge_cx = badge_rect.x + badge_rect.width * 0.5;
-                    let badge_cy = badge_rect.y + badge_rect.height * 0.5;
-                    let badge_r = badge_rect.width * 0.5;
-                    let badge_hov = is_hov(badge_rect);
-                    self.d2d_context.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: badge_cx,
-                                y: badge_cy,
-                            },
-                            radiusX: badge_r,
-                            radiusY: badge_r,
-                        },
-                        if badge_hov {
-                            &clip_badge_hov_b
-                        } else {
-                            &clip_badge_b
-                        },
-                    );
-                    self.d2d_context.DrawEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: badge_cx,
-                                y: badge_cy,
-                            },
-                            radiusX: badge_r - 0.5,
-                            radiusY: badge_r - 0.5,
-                        },
-                        &border_b,
-                        1.0,
-                        None,
-                    );
-                    self.draw_vec_icon(
-                        VectorIcon::Pencil,
-                        badge_cx,
-                        badge_cy,
-                        13.0,
-                        if badge_hov {
-                            tokens.brand
-                        } else {
-                            tokens.fg
-                        },
-                    );
-                    if label_width.is_some() {
-                        self.draw_text(
-                            &pill.label,
-                            RectF {
-                                x: badge_rect.x + badge_rect.width + 8.0,
-                                y: badge_rect.y,
-                                width: room,
-                                height: badge_rect.height,
-                            },
-                            12.0,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            FontFamilyKind::UiTabular,
-                            TextAlignKind::Natural,
-                            if pill.is_synth_speech {
-                                RgbaColor::from_hex(0xf8fafc, 1.0)
-                            } else {
-                                dark_ink
-                            },
-                            &state.locale,
-                        )?;
-                    }
+                if let Some(r) = voice.map(|lane| lane.rect) {
+                    let lane = RectF { y: r.y as f32, height: r.height as f32, ..pill.rect };
+                    speech_axis.paint(projection.speech(), lane, |x, y| {
+                        self.d2d_context.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: 1.15, radiusY: 1.15 },
+                            &speech_brush,
+                        );
+                    });
                 }
-                // 30x30 circular raised Trash2 badge on selected clip card or atomic synth speech clip
-                if let Some(del_rect) = trash_badge {
-                    let del_cx = del_rect.x + del_rect.width * 0.5;
-                    let del_cy = del_rect.y + del_rect.height * 0.5;
-                    let del_r = del_rect.width * 0.5;
-                    let del_hov = is_hov(del_rect);
-                    let del_hov_b = self.make_brush(RgbaColor::from_hex(0xEF4444, 0.24))?;
-                    self.d2d_context.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: del_cx, y: del_cy },
-                            radiusX: del_r,
-                            radiusY: del_r,
-                        },
-                        if del_hov { &del_hov_b } else { &clip_badge_b },
-                    );
-                    self.d2d_context.DrawEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: del_cx, y: del_cy },
-                            radiusX: del_r - 0.5,
-                            radiusY: del_r - 0.5,
-                        },
-                        &border_b,
-                        1.0,
-                        None,
-                    );
-                    self.draw_vec_icon(
-                        VectorIcon::Trash2,
-                        del_cx,
-                        del_cy,
-                        13.0,
-                        if del_hov {
-                            RgbaColor::from_hex(0xF87171, 1.0)
-                        } else {
-                            tokens.fg
-                        },
-                    );
-                }
+                self.draw_clip_strip(state, pill, dark_ink, tokens.danger)?;
             } else if pill.kind == TimelinePillKind::Audio {
                 let track_opt = state.doc.audio_tracks.iter().find(|a| a.id == pill.id);
                 if let Some(track) = track_opt {
                     // Per-track Catmull-Rom waveform scaled perceptually by track gain & mute state (`AUD-4`, `DEF-4d`)
                     if let Some(peaks) = state.asset_waveform_peaks.get(&track.asset_id) {
                         if peaks.len() >= 2 && pill.rect.width > 24.0 {
-                            let tr_gain = if track.muted {
-                                0.22_f32
-                            } else {
-                                (10.0_f64.powf(track.gain_db / 20.0) as f32)
-                                    .sqrt()
-                                    .clamp(0.35, 1.45)
-                            };
-                            let wave_h = (pill.rect.height * 0.78).max(8.0);
-                            let wave_rect = RectF {
-                                x: pill.rect.x,
-                                y: pill.rect.y + pill.rect.height - wave_h,
-                                width: pill.rect.width,
-                                height: wave_h,
-                            };
                             let aud_wave_area_b = self.make_brush(dark_ink.with_alpha(0.28))?;
                             let aud_wave_line_b = self.make_brush(dark_ink.with_alpha(0.62))?;
                             let sliced_peaks = crate::pill_ops::slice_audio_waveform_peaks(
@@ -1287,16 +1121,17 @@ impl ZeroCopyGpuPipeline {
                                 track.duration_sec,
                                 track.loop_enabled,
                             );
-                            self.draw_catmull_rom_waveform(
-                                pill.rect,
-                                radius,
-                                wave_rect,
-                                &sliced_peaks,
-                                tr_gain,
-                                false,
-                                &aud_wave_area_b,
-                                &aud_wave_line_b,
-                            );
+                            if let Some(lane) = lane_of(pill) {
+                                self.draw_catmull_rom_waveform(
+                                    pill.rect,
+                                    radius,
+                                    level_lines::wave_rect(lane, pill.rect),
+                                    &lane.wave(&sliced_peaks),
+                                    output_gain,
+                                    &aud_wave_area_b,
+                                    &aud_wave_line_b,
+                                );
+                            }
                         }
                     }
 
@@ -1380,49 +1215,22 @@ impl ZeroCopyGpuPipeline {
                         )?;
                     }
                 }
-                if volume_mode {
-                    // The speaker of the level line takes the place of the note.
+                if pill.rect.width >= 34.0 {
+                    let (top, muted) = lane_of(pill).map_or((pill.rect.y, false), |l| (l.rect.y as f32, l.line.muted));
+                    // The speaker of the line takes the place of the note.
+                    if !muted && !state.levels_shown(pill) {
+                        let middle = (top + pill.rect.y + pill.rect.height) * 0.5;
+                        self.draw_vec_icon(VectorIcon::Music, pill.rect.x + 15.0, middle, 12.0, dark_ink);
+                    }
                     self.draw_text_ellipsized(
                         &pill.label,
                         RectF {
-                            x: pill.rect.x + if layout.rtl { 6.0 } else { 30.0 },
-                            y: pill.rect.y + 1.0,
+                            x: pill.rect.x + 28.0,
+                            y: top,
                             width: (pill.rect.width - 36.0).max(0.0),
-                            height: 12.0,
+                            height: 15.0,
                         },
-                        9.0,
-                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                        FontFamilyKind::Ui,
-                        TextAlignKind::Natural,
-                        dark_ink,
-                        &state.locale,
-                    )?;
-                    continue;
-                }
-                if pill.rect.width >= 34.0 {
-                    let icon = VectorIcon::Music;
-                    self.draw_vec_icon(
-                        icon,
-                        pill.rect.x + 13.0,
-                        pill.rect.y + pill.rect.height * 0.5,
-                        12.0,
-                        dark_ink,
-                    );
-                    let muted_prefix = if track_opt.is_some_and(|t| t.muted) {
-                        "🔇 "
-                    } else {
-                        ""
-                    };
-                    let lbl = format!("{muted_prefix}{}", pill.label);
-                    self.draw_text_ellipsized(
-                        &lbl,
-                        RectF {
-                            x: pill.rect.x + 24.0,
-                            y: pill.rect.y,
-                            width: (pill.rect.width - 30.0).max(12.0),
-                            height: pill.rect.height,
-                        },
-                        11.5,
+                        11.0,
                         DWRITE_FONT_WEIGHT_SEMI_BOLD,
                         FontFamilyKind::Ui,
                         TextAlignKind::Natural,
@@ -1558,6 +1366,7 @@ impl ZeroCopyGpuPipeline {
 
         self.draw_level_lines(state, layout, pills, &levels)?;
         drop(track_clip);
+        self.draw_level_overlays(state, layout, tokens.muted)?;
 
         // ── Violet Playhead (`#6c55ff`) + 16×18 Map-Pin Head Overshooting Toolbar ─
         if state.mode == EditorWorkspaceMode::Edit {
@@ -1767,7 +1576,6 @@ impl ZeroCopyGpuPipeline {
         wave_rect: RectF,
         peaks: &[f32],
         gain: f32,
-        hanging: bool,
         area_brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
         line_brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
     ) {
@@ -1776,8 +1584,7 @@ impl ZeroCopyGpuPipeline {
             return;
         }
         let mut peaks_hash: u64 = 0xcbf2_9ce4_8422_2325;
-        let step = (n / 32).max(1);
-        for &pk in peaks.iter().step_by(step) {
+        for &pk in peaks {
             peaks_hash ^= (pk.to_bits() as u64) & 0xffff_ff00;
             peaks_hash = peaks_hash.wrapping_mul(0x100_0000_01b3);
         }
@@ -1809,8 +1616,7 @@ impl ZeroCopyGpuPipeline {
                     .iter()
                     .map(|&pk| {
                         let pct = (pk * gain).clamp(0.0, 1.0);
-                        // A floor keeps a silent card readable as sound.
-                        wave_rect.y + wave_rect.height * if hanging { pct } else { 1.0 - pct.max(0.08) }
+                        wave_rect.y + wave_rect.height * (1.0 - pct)
                     })
                     .collect();
                 let x_of = |i: f32| wave_rect.x + (i / ((n - 1) as f32)) * wave_rect.width;
@@ -1828,7 +1634,7 @@ impl ZeroCopyGpuPipeline {
                         }),
                 ) {
                     if let (Ok(asink), Ok(lsink)) = (area_geom.Open(), line_geom.Open()) {
-                        let bottom_y = wave_rect.y + if hanging { 0.0 } else { wave_rect.height };
+                        let bottom_y = wave_rect.y + wave_rect.height;
                         let p0 = D2D_POINT_2F {
                             x: x_of(0.0),
                             y: ys[0],

@@ -399,8 +399,9 @@
 		"title": "音訊",
 		"selectedClip": "所選片段",
 		"voice": "人聲",
-		"otherSounds": "其他聲音",
-		"clipSound": "片段聲音"
+		"systemSound": "系統聲音",
+		"clipSound": "片段聲音",
+		"mixHelp": "調整所選片段的音量並強化人聲。"
 	},
 	"language": {
 		"title": "語言"

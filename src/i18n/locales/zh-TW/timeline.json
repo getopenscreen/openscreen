@@ -7,11 +7,30 @@
 		"addTrim": "在目前時間新增刪減區間，移除這段影片",
 		"addAnnotation": "在目前時間新增文字、箭頭、圖片或模糊效果",
 		"addSpeed": "在目前時間新增變速效果",
-		"addCameraFullscreen": "在此變更版面配置",
-		"volumeMode": "在時間軸上調整音量：拖曳線條改變音量，點擊線條旁邊新增控制點",
-		"volumePointAdd": "在此處新增音量控制點",
-		"volumePointDelete": "刪除此音量控制點",
-		"volumePointsClear": "刪除所有音量控制點"
+		"addCameraFullscreen": "在此變更版面配置"
+	},
+	"volume": {
+		"title": "音量，{{name}}",
+		"selectStretch": "選取要靜音的部分",
+		"addPoint": "在此處新增音量控制點",
+		"deletePoint": "刪除此音量控制點",
+		"clearPoints": "刪除所有音量控制點",
+		"mute": "靜音",
+		"lower": "降低",
+		"restore": "還原",
+		"help": {
+			"line": "{{name}}：拖曳以提高或降低音量",
+			"stretch": "拖曳選取範圍內的線，只變更該部分",
+			"point": "拖曳以移動控制點，按右鍵可刪除",
+			"add": "拖曳以選取要靜音的部分，按一下以新增控制點",
+			"release": "放開以靜音或降低此部分",
+			"side": "拖曳以調整選取範圍",
+			"mute": "{{name}}：按一下以靜音",
+			"unmute": "{{name}}：按一下以取消靜音",
+			"muted": "按一下圖示以取消靜音",
+			"cancel": "按 Esc 取消",
+			"move": "拖曳以移動"
+		}
 	},
 	"hints": {
 		"pressZoom": "按 {{key}} 新增縮放",

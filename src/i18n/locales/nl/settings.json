@@ -399,8 +399,9 @@
 		"title": "Audio",
 		"selectedClip": "Geselecteerde clip",
 		"voice": "Stem",
-		"otherSounds": "Andere geluiden",
-		"clipSound": "Clipgeluid"
+		"systemSound": "Systeemgeluid",
+		"clipSound": "Clipgeluid",
+		"mixHelp": "Pas de volumes van de geselecteerde clip aan en verbeter je stem."
 	},
 	"language": {
 		"title": "Taal"

@@ -7,11 +7,30 @@
 		"addTrim": "트림 추가: 현재 시점에서 영상의 한 구간을 제거합니다",
 		"addAnnotation": "현재 시점에 텍스트, 화살표, 이미지 또는 블러 추가",
 		"addSpeed": "현재 시점에 속도 변경 추가",
-		"addCameraFullscreen": "여기서 레이아웃 변경",
-		"volumeMode": "타임라인에서 볼륨 조절: 선을 드래그해 음량을 바꾸고, 선 옆을 클릭해 포인트를 추가하세요",
-		"volumePointAdd": "여기에 볼륨 포인트 추가",
-		"volumePointDelete": "이 볼륨 포인트 삭제",
-		"volumePointsClear": "모든 볼륨 포인트 삭제"
+		"addCameraFullscreen": "여기서 레이아웃 변경"
+	},
+	"volume": {
+		"title": "볼륨, {{name}}",
+		"selectStretch": "음소거할 부분 선택",
+		"addPoint": "여기에 볼륨 포인트 추가",
+		"deletePoint": "이 볼륨 포인트 삭제",
+		"clearPoints": "모든 볼륨 포인트 삭제",
+		"mute": "음소거",
+		"lower": "낮추기",
+		"restore": "복원",
+		"help": {
+			"line": "{{name}}: 드래그하여 레벨 조절",
+			"stretch": "선택 영역 안의 선을 드래그하면 그 부분만 바뀝니다",
+			"point": "드래그하여 포인트 이동, 우클릭하여 삭제",
+			"add": "드래그하여 음소거할 부분 선택, 클릭하여 포인트 추가",
+			"release": "놓으면 이 부분을 음소거하거나 낮출 수 있습니다",
+			"side": "드래그하여 선택 영역 조절",
+			"mute": "{{name}}: 클릭하여 음소거",
+			"unmute": "{{name}}: 클릭하여 음소거 해제",
+			"muted": "아이콘을 클릭하여 음소거 해제",
+			"cancel": "Esc로 취소",
+			"move": "드래그하여 이동"
+		}
 	},
 	"hints": {
 		"pressZoom": "{{key}}를 눌러 줌 추가",

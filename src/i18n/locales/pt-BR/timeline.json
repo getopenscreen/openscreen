@@ -7,11 +7,30 @@
 		"addTrim": "Adicionar um recorte: remove uma parte do vídeo no momento atual",
 		"addAnnotation": "Adicionar texto, seta, imagem ou desfoque no momento atual",
 		"addSpeed": "Adicionar uma mudança de velocidade no momento atual",
-		"addCameraFullscreen": "Alterar disposição aqui",
-		"volumeMode": "Ajustar o volume na linha do tempo: arraste a linha para mudar o nível, clique ao lado para adicionar um ponto",
-		"volumePointAdd": "Adicionar um ponto de volume aqui",
-		"volumePointDelete": "Excluir este ponto de volume",
-		"volumePointsClear": "Excluir todos os pontos de volume"
+		"addCameraFullscreen": "Alterar disposição aqui"
+	},
+	"volume": {
+		"title": "Volume, {{name}}",
+		"selectStretch": "Selecionar um trecho para silenciar",
+		"addPoint": "Adicionar um ponto de volume aqui",
+		"deletePoint": "Excluir este ponto de volume",
+		"clearPoints": "Excluir todos os pontos de volume",
+		"mute": "Silenciar",
+		"lower": "Abaixar",
+		"restore": "Restaurar",
+		"help": {
+			"line": "{{name}}: arraste para aumentar ou abaixar o nível",
+			"stretch": "Arraste a linha dentro da seleção para alterar só esse trecho",
+			"point": "Arraste para mover o ponto, clique com o botão direito para excluí-lo",
+			"add": "Arraste para selecionar um trecho e silenciar, clique para adicionar um ponto",
+			"release": "Solte para silenciar ou abaixar este trecho",
+			"side": "Arraste para ajustar a seleção",
+			"mute": "{{name}}: clique para silenciar",
+			"unmute": "{{name}}: clique para reativar o som",
+			"muted": "Clique no ícone para reativar o som",
+			"cancel": "Esc para cancelar",
+			"move": "Arraste para mover"
+		}
 	},
 	"hints": {
 		"pressZoom": "Pressione {{key}} para adicionar zoom",

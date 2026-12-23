@@ -1086,8 +1086,8 @@ mod tests {
             layout.rail
         );
         assert!(
-            (layout.lane_clip_rect.y - 796.0).abs() <= 2.0
-                && (layout.lane_clip_rect.height - 66.0).abs() <= 1.0,
+            (layout.lane_clip_rect.y - 780.0).abs() <= 2.0
+                && (layout.lane_clip_rect.height - 82.0).abs() <= 1.0,
             "lane_clip_rect={:?}",
             layout.lane_clip_rect
         );
@@ -2395,7 +2395,7 @@ mod tests {
             .find(|p| p.kind == TimelinePillKind::Clip && p.id == clip_id)
             .expect("selected clip pill");
         assert!(clip_pill.selected);
-        let del_badge = clip_delete_badge_rect(clip_pill.rect, true).expect("delete badge rect");
+        let del_badge = clip_delete_badge_rect(clip_pill.rect).expect("delete badge rect");
         assert_eq!(
             hit_test_editor_ui(
                 &state,
@@ -7288,7 +7288,7 @@ mod tests {
                 &state,
                 &layout,
                 clip_pill.rect.x + clip_pill.rect.width * 0.5,
-                clip_pill.rect.y + 20.0,
+                clip_pill.rect.y + 8.0,
             ),
             NativeCursorKind::Hand
         );

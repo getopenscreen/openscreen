@@ -566,7 +566,7 @@ fn push_clip_volumes(
     );
     for volume in volumes {
         let (id, name) = match (volume.curve, volume.apart) {
-            (Curve::Others, _) => ("others", state.tr("settings.audio.otherSounds", "Other sounds")),
+            (Curve::Others, _) => ("others", state.tr("settings.audio.systemSound", "System sound")),
             (Curve::Voice, true) => ("voice", state.tr("settings.audio.voice", "Voice")),
             (Curve::Voice, false) => ("voice", state.tr("settings.audio.clipSound", "Clip sound")),
         };
@@ -3615,92 +3615,12 @@ pub(crate) fn build_inspector_controls(
             }
         }
         InspectorFacet::Audio => {
-            // Exact v2.5.0 `13_inspector_audio.png` (x=[1070..1319], y=160/236/290) + compact T-002 below divider
+            // The volumes of the selected clip, then the enhancement of the voice.
             let ix = panel.x + 30.0;
             let iw = (panel.width - 58.0).max(160.0);
-            let db_val = state.output_gain_db();
-            let gain_label = if db_val.abs() < 0.05 {
-                "0.0 dB".to_string()
-            } else {
-                format!("{db_val:+.1} dB")
-            };
             let compact = body_rect.height < 260.0;
             y = body_rect.y + if compact { 8.0 } else { 28.0 };
             y = push_clip_volumes(state, ix, iw, y, &mut controls);
-            controls.push(PanelControl {
-                id: "aud.gain".into(),
-                rect: RectF {
-                    x: ix,
-                    y,
-                    width: iw,
-                    height: if compact { 38.0 } else { 42.0 },
-                },
-                kind: PanelControlKind::Slider,
-                label: state.tr("settings.audio.outputLevel", "Output level").to_string(),
-                value_label: gain_label,
-                active: false,
-                slider_frac: (state.output_gain_pct / 200.0).clamp(0.0, 1.0),
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::SetOutputGain(state.output_gain_pct),
-            });
-            y += if compact { 48.0 } else { 76.0 };
-            controls.push(PanelControl {
-                id: "aud.mute".into(),
-                rect: RectF {
-                    x: ix,
-                    y,
-                    width: iw,
-                    height: if compact { 28.0 } else { 34.0 },
-                },
-                kind: PanelControlKind::ToggleRow,
-                label: state.tr("settings.audio.muteRecording", "Mute recording").to_string(),
-                value_label: if state.mute_recording {
-                    state.tr("editor.rec.on", "On")
-                } else {
-                    state.tr("editor.rec.off", "Off")
-                }
-                .to_string(),
-                active: state.mute_recording,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ToggleMuteRecording,
-            });
-            y += if compact { 34.0 } else { 54.0 };
-            controls.push(PanelControl {
-                id: "aud.reset".into(),
-                rect: RectF {
-                    x: ix,
-                    y,
-                    width: 98.0,
-                    height: if compact { 28.0 } else { 34.0 },
-                },
-                kind: PanelControlKind::PillButton,
-                label: state.tr("settings.audio.resetAudio", "Reset audio").to_string(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ResetAudio,
-            });
-            y += if compact { 34.0 } else { 48.0 };
-
-            // Studio voice enhancement.
-            controls.push(PanelControl {
-                id: "aud.div".into(),
-                rect: RectF { x: ix, y, width: iw, height: 1.0 },
-                kind: PanelControlKind::SectionHeader,
-                label: String::new(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::DividerLine,
-                action: InspectorControlAction::None,
-            });
-            y += if compact { 8.0 } else { 12.0 };
             controls.push(PanelControl {
                 id: "aud.enhance".into(),
                 rect: RectF {

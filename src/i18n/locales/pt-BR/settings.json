@@ -399,8 +399,9 @@
 		"title": "Áudio",
 		"selectedClip": "Clipe selecionado",
 		"voice": "Voz",
-		"otherSounds": "Outros sons",
-		"clipSound": "Som do clipe"
+		"systemSound": "Som do sistema",
+		"clipSound": "Som do clipe",
+		"mixHelp": "Ajuste os volumes do clipe selecionado e melhore sua voz."
 	},
 	"language": {
 		"title": "Idioma"

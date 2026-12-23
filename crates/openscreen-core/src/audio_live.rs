@@ -817,7 +817,9 @@ pub fn resolve_audio_mix(
     }
     for track in doc.audio_tracks.iter().filter(|t| plays_continuously(t)) {
         if let Some(mut active) = evaluate_audio_track(doc, track, output_time_sec, &speeds) {
-            active.gain *= if active.kind == AudioSourceKind::Voiceover { voice_gain } else { others_gain };
+            if active.kind == AudioSourceKind::Voiceover {
+                active.gain *= voice_gain;
+            }
             tracks.push(active);
         }
     }

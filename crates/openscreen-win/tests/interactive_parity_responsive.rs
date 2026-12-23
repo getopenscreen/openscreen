@@ -745,8 +745,8 @@ fn layout_zero_gap_seam_clip_badges_and_transcript_floating_toolbar() {
 
     // 2. Clip edit & delete badge thresholds allow compact clips cleanly
     assert!(clip_edit_badge_rect(RectF { x: 0.0, y: 0.0, width: 42.0, height: 60.0 }).is_some());
-    assert!(clip_delete_badge_rect(RectF { x: 0.0, y: 0.0, width: 80.0, height: 60.0 }, true).is_some());
-    assert!(clip_delete_badge_rect(RectF { x: 0.0, y: 0.0, width: 80.0, height: 60.0 }, false).is_none());
+    assert!(clip_delete_badge_rect(RectF { x: 0.0, y: 0.0, width: 80.0, height: 60.0 }).is_some());
+    assert!(clip_delete_badge_rect(RectF { x: 0.0, y: 0.0, width: 70.0, height: 60.0 }).is_none());
 
     // 3. Transcript floating contextual toolbar cursor + stay-open on mode/voice/camera + blur dismiss
     let mut tr_state = demo_state("en");

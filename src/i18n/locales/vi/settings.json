@@ -399,8 +399,9 @@
 		"title": "Âm thanh",
 		"selectedClip": "Clip đã chọn",
 		"voice": "Giọng nói",
-		"otherSounds": "Âm thanh khác",
-		"clipSound": "Âm thanh clip"
+		"systemSound": "Âm thanh hệ thống",
+		"clipSound": "Âm thanh clip",
+		"mixHelp": "Điều chỉnh âm lượng của clip đã chọn và cải thiện giọng nói."
 	},
 	"language": {
 		"title": "Ngôn ngữ"

@@ -399,8 +399,9 @@
 		"title": "Zvuk",
 		"selectedClip": "Vybraný klip",
 		"voice": "Hlas",
-		"otherSounds": "Ostatní zvuky",
-		"clipSound": "Zvuk klipu"
+		"systemSound": "Zvuk systému",
+		"clipSound": "Zvuk klipu",
+		"mixHelp": "Upravte hlasitosti vybraného klipu a vylepšete svůj hlas."
 	},
 	"language": {
 		"title": "Jazyk"

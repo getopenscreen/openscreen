@@ -60,7 +60,7 @@ function deriveSha256Checks(payload) {
 
 	for (const [platform, expected] of Object.entries(expectedMap)) {
 		if (typeof expected === "string" && expected.trim()) {
-			derived[platform] = { expected: expected.trim(), actual: null, match: false };
+			derived[platform] = { expected: expected.trim(), actual: null, match: false, seen: false };
 		}
 	}
 
@@ -75,13 +75,24 @@ function deriveSha256Checks(payload) {
 				expected: expectedMap[platform] || "-",
 				actual: null,
 				match: true,
+				seen: false,
 			};
-			if (cell.binarySha256 && !existing.actual) {
+			const cellVerified = cell.sha256Verified === true;
+			if (!existing.seen) {
+				existing.match = cellVerified;
+				existing.seen = true;
+			} else {
+				existing.match = existing.match && cellVerified;
+			}
+			if (cell.binarySha256 && (!existing.actual || !cellVerified)) {
 				existing.actual = cell.binarySha256;
 			}
-			existing.match = existing.match && cell.sha256Verified === true;
 			derived[platform] = existing;
 		}
+	}
+
+	for (const row of Object.values(derived)) {
+		if (!row.seen) row.match = false;
 	}
 
 	return derived;

@@ -3263,9 +3263,25 @@ impl FloatingInspectorWidget {
                 (Curve::Voice, true) => cat.t_or("settings.audio.voice", "Voice"),
                 (Curve::Voice, false) => cat.t_or("settings.audio.clipSound", "Clip sound"),
             };
-            let (row, scale) = make_labeled_scale_unit(
-                &name, level_lane::MIN_DB, level_lane::MAX_DB, volume.gain_db, " dB",
+            let decibels = |db: f64| if db.abs() < 0.05 { "0.0 dB".to_owned() } else { format!("{db:+.1} dB") };
+            let header = |text: &str, end: &gtk4::Widget| {
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                let label = gtk4::Label::new(Some(text));
+                label.add_css_class("heading");
+                label.set_hexpand(true);
+                label.set_xalign(0.);
+                row.append(&label);
+                row.append(end);
+                row
+            };
+            let value = gtk4::Label::new(Some(&decibels(volume.gain_db)));
+            value.add_css_class("caption");
+            value.add_css_class("openscreen-muted");
+            let scale = gtk4::Scale::with_range(
+                gtk4::Orientation::Horizontal, level_lane::MIN_DB, level_lane::MAX_DB, 0.5,
             );
+            scale.set_value(volume.gain_db);
+            disable_scale_scroll(&scale);
             let edit = {
                 let (session, clip_id) = (self.session.clone(), clip_id.clone());
                 move |slider: bool, gain_db: Option<f64>, muted: Option<bool>| {
@@ -3280,29 +3296,20 @@ impl FloatingInspectorWidget {
                     }
                 }
             };
-            let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-            row.set_hexpand(true);
-            line.append(&row);
-            let mute = gtk4::ToggleButton::new();
-            mute.add_css_class("openscreen-timeline-btn");
-            mute.set_valign(gtk4::Align::End);
-            mute.set_tooltip_text(Some(&cat.t_or("settings.audioTrack.mute", "Mute")));
-            let icon = |muted: bool| if muted {
-                lucide_image(VectorIcon::VolumeX, 16, "#fca5a5", "audio-volume-muted-symbolic")
-            } else {
-                lucide_image(VectorIcon::Volume2, 16, "#8b95a3", "audio-volume-high-symbolic")
-            };
-            mute.set_child(Some(&icon(volume.muted)));
+            let mute = gtk4::Switch::new();
             mute.set_active(volume.muted);
-            line.append(&mute);
-            body.append(&line);
+            body.append(&header(&name, value.upcast_ref()));
+            body.append(&scale);
+            body.append(&header(&cat.t_or("settings.audioTrack.mute", "Mute"), mute.upcast_ref()));
             let set = edit.clone();
             scale.connect_value_changed(move |s| {
-                set(true, Some(s.value()), None);
+                let db = (s.value() * 2.).round() / 2.;
+                value.set_text(&decibels(db));
+                set(true, Some(db), None);
             });
-            mute.connect_toggled(move |button| {
-                button.set_child(Some(&icon(button.is_active())));
-                edit(false, None, Some(button.is_active()));
+            mute.connect_state_set(move |_, muted| {
+                edit(false, None, Some(muted));
+                gtk4::glib::Propagation::Proceed
             });
         }
         apply_interactive_cursors(body);

@@ -2490,7 +2490,10 @@ impl AsyncVideoWorker {
             };
             let screen_file = resolve_scene_asset_path(&asset.original_path);
             if !Path::new(&screen_file).is_file() {
-                published_slot.store(usize::MAX, Ordering::Release);
+                // A new voice waits for its still picture, which is the image on screen.
+                if clip.inserted_speech.is_none() {
+                    published_slot.store(usize::MAX, Ordering::Release);
+                }
                 continue;
             }
 

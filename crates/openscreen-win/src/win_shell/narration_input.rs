@@ -687,7 +687,6 @@ pub(super) fn tick(ctx: &mut EditorWindowCtx) {
         if let Err(e) = result {
             ctx.state.narration.notice = format!("Image figée · {e}");
         }
-        ctx.gpu.reset_compositor_session();
         ctx.state.scene_dirty = true;
         redraw(ctx);
     }

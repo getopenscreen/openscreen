@@ -278,6 +278,8 @@ pub struct V4TimelineWidget {
     pub mute_btn: gtk4::ToggleButton,
     /// Volume mode, on while pressed.
     pub volume_btn: gtk4::ToggleButton,
+    /// The level line being dragged. Emptied, the line stays as it was.
+    pub level_drag: Rc<RefCell<Option<LevelDrag>>>,
     pub auto_enhance_btn: gtk4::MenuButton,
     pub auto_zoom_item: gtk4::Button,
     pub smart_cuts_item: gtk4::Button,
@@ -1814,6 +1816,7 @@ impl V4TimelineWidget {
             play_btn,
             mute_btn,
             volume_btn,
+            level_drag,
             auto_enhance_btn,
             auto_zoom_item,
             smart_cuts_item,

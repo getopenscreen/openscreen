@@ -2374,6 +2374,8 @@ impl OpenScreenAppWindow {
             let trim_cb = Rc::clone(&do_add_trim);
             let ann_cb = Rc::clone(&do_add_annotation);
             let volume_btn = timeline.volume_btn.clone();
+            let level_drag = Rc::clone(&timeline.level_drag);
+            let timeline_area = timeline.drawing_area.clone();
             let sec_ref = Rc::clone(&timeline_sec);
             let sc_ref = Rc::clone(&shortcuts);
             let open_cb = Rc::clone(&do_open_project);
@@ -2404,6 +2406,10 @@ impl OpenScreenAppWindow {
                     } else {
                         undo_cb();
                     }
+                    return gtk4::glib::Propagation::Stop;
+                }
+                if keyval == gdk::Key::Escape && level_drag.take().is_some() {
+                    timeline_area.queue_draw();
                     return gtk4::glib::Propagation::Stop;
                 }
                 if let Some(kc) = gdk_key_to_keycode(keyval) {

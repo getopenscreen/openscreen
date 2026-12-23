@@ -126,6 +126,8 @@ struct LevelLines: View {
     @State private var drag: Any?
     @State private var dragged: LevelLane?
     @State private var pointer: CGPoint?
+    /// Escape leaves the line as it was, until the button is up.
+    @State private var cancelled = false
 
     private static let ink = Color(hex: "#0b1220")
 
@@ -155,12 +157,19 @@ struct LevelLines: View {
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .local)
                 .onChanged { value in
-                    if drag == nil { press(at: value.startLocation, in: lanes) }
+                    if drag == nil && !cancelled { press(at: value.startLocation, in: lanes) }
                     pointer = value.location
                     move(to: value.location)
                 }
                 .onEnded { _ in release() }
         )
+        .onChange(of: controller.selection) { selection in
+            if drag != nil && selection == nil {
+                cancelled = true
+                drag = nil
+                dragged = nil
+            }
+        }
     }
 
     private func curves(_ lanes: [LevelLane], aimed: CGRect?) -> some View {
@@ -253,6 +262,7 @@ struct LevelLines: View {
         }
         drag = nil
         dragged = nil
+        cancelled = false
     }
 
     // MARK: - Drawing

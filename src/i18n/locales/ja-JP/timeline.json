@@ -8,7 +8,10 @@
 		"addAnnotation": "現在の再生位置にテキスト、矢印、画像、ぼかしを追加",
 		"addSpeed": "現在の再生位置に再生速度の変更を追加",
 		"addCameraFullscreen": "ここでレイアウトを変更",
-		"volumeMode": "タイムラインで音量を調整：カーブをクリックしてレベルを設定、ドラッグしてキーフレームを追加"
+		"volumeMode": "タイムラインで音量を調整：線をドラッグして音量を変更し、線の横をクリックしてポイントを追加",
+		"volumePointAdd": "ここに音量ポイントを追加",
+		"volumePointDelete": "この音量ポイントを削除",
+		"volumePointsClear": "すべての音量ポイントを削除"
 	},
 	"hints": {
 		"pressZoom": "{{key}}キーを押してズームを追加",

@@ -14,7 +14,8 @@ use serde_json::{json, Value};
 const PAD: f64 = 4.;
 /// Pointer travel that turns a click into a drag.
 const DRAG_PX: f64 = 3.;
-const KEY_REACH_PX: f64 = 10.;
+const KEY_REACH_PX: f64 = 8.;
+const LINE_REACH_PX: f64 = 5.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
@@ -29,6 +30,51 @@ pub struct Rect {
 pub enum LevelTarget {
     Clip { clip_id: String, curve: Curve },
     Track { track_id: String },
+}
+
+/// What the pointer is on, which decides its shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LevelSpot {
+    /// Mutes the curve.
+    Speaker,
+    /// A keyframe, which goes anywhere between its neighbours.
+    Key,
+    /// A keyframe at an end of the clip, which only goes up and down.
+    End,
+    /// The line itself: the whole level goes up and down.
+    Line,
+    /// Off the line: a click adds a keyframe.
+    Add,
+}
+
+/// What to show next to the pointer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelHint {
+    pub spot: LevelSpot,
+    pub x: f64,
+    pub y: f64,
+    pub label: String,
+}
+
+/// An entry of the menu of a curve, which is never the menu of its clip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "edit", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum LevelEdit {
+    AddPoint { sec: f64, level: f64 },
+    RemovePoint { sec: f64 },
+    RemoveAllPoints,
+}
+
+/// The strip above the curves, which still moves and trims the clip.
+fn grip(card: Rect) -> f64 {
+    (card.height * 0.2).clamp(7., 14.).round()
+}
+
+fn under_grip(card: Rect) -> Rect {
+    let grip = grip(card);
+    Rect { y: card.y + grip, height: (card.height - grip).max(1.), ..card }
 }
 
 /// One level line on screen. Up is always louder.
@@ -49,6 +95,7 @@ pub struct LevelLane {
 pub fn clip_lanes(doc: &AxcutDocument, clip_id: &str, card: Rect, others: bool, rtl: bool) -> Vec<LevelLane> {
     let Some(clip) = doc.timeline.clips.iter().find(|c| c.id == clip_id) else { return Vec::new() };
     let sound = clip.sound.clone().unwrap_or_default();
+    let card = under_grip(card);
     let split = if others { (card.height * 0.58).round() } else { card.height };
     let lane = |curve, y, height| LevelLane {
         target: LevelTarget::Clip { clip_id: clip_id.to_owned(), curve },
@@ -65,14 +112,14 @@ pub fn clip_lanes(doc: &AxcutDocument, clip_id: &str, card: Rect, others: bool, 
     lanes
 }
 
-/// The line of an added sound, over its whole pill.
+/// The line of an added sound, over its pill.
 pub fn track_lane(doc: &AxcutDocument, track_id: &str, pill: Rect, rtl: bool) -> Option<LevelLane> {
     let track = doc.audio_tracks.iter().find(|t| t.id == track_id)?;
     let from = clip_sound::track_source_start(track);
     let edges = [from, from + (track.end_ms - track.start_ms).max(0.) / 1000.];
     Some(LevelLane {
         target: LevelTarget::Track { track_id: track_id.to_owned() },
-        rect: pill,
+        rect: under_grip(pill),
         rtl,
         edges,
         seen: edges,
@@ -151,8 +198,82 @@ impl LevelLane {
         self.speaker().is_some_and(|(cx, cy, r)| (x - cx).hypot(y - cy) <= r + 2.)
     }
 
-    fn on_key(&self, x: f64, y: f64) -> bool {
-        self.keys().iter().any(|(kx, ky)| (x - kx).hypot(y - ky) <= KEY_REACH_PX)
+    fn key_at(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let away = |k: &(f64, f64)| (x - k.0).hypot(y - k.1);
+        self.keys().into_iter().filter(|k| away(k) <= KEY_REACH_PX).min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
+
+    fn on_line(&self, x: f64, y: f64) -> bool {
+        let reach = LINE_REACH_PX.min(self.rect.height / 5.);
+        self.path().windows(2).any(|ends| {
+            let ((ax, ay), (bx, by)) = (ends[0], ends[1]);
+            let (dx, dy) = (bx - ax, by - ay);
+            let along = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0., 1.);
+            (x - ax - along * dx).hypot(y - ay - along * dy) <= reach
+        })
+    }
+
+    /// `None` where the pointer still works on the clip: off the curve, or on a muted one.
+    pub fn spot(&self, x: f64, y: f64) -> Option<LevelSpot> {
+        if self.on_speaker(x, y) {
+            Some(LevelSpot::Speaker)
+        } else if self.line.muted || !self.contains(x, y) {
+            None
+        } else if let Some((kx, _)) = self.key_at(x, y) {
+            let sec = self.sec_at_x(kx);
+            let end = self.edges.iter().any(|e| (e - sec).abs() < self.sec_per_px() / 2.);
+            Some(if end { LevelSpot::End } else { LevelSpot::Key })
+        } else if self.on_line(x, y) {
+            Some(LevelSpot::Line)
+        } else {
+            Some(LevelSpot::Add)
+        }
+    }
+
+    pub fn hint(&self, x: f64, y: f64) -> Option<LevelHint> {
+        let spot = self.spot(x, y).filter(|s| *s != LevelSpot::Speaker)?;
+        let (x, level) = match spot {
+            LevelSpot::Add => (x, self.level_at_y(y)),
+            _ => {
+                let x = self.key_at(x, y).map_or(x, |k| k.0);
+                (x, self.line.level_at(self.sec_at_x(x)))
+            }
+        };
+        Some(LevelHint { spot, x, y: self.y_of(level), label: Self::label(level) })
+    }
+
+    /// The entries of the right-click menu, or none where the menu of the clip opens.
+    pub fn menu(&self, x: f64, y: f64) -> Vec<LevelEdit> {
+        let Some(hint) = self.hint(x, y) else { return Vec::new() };
+        let sec = self.sec_at_x(hint.x);
+        let mut menu = match hint.spot {
+            LevelSpot::Key => vec![LevelEdit::RemovePoint { sec }],
+            LevelSpot::Line | LevelSpot::Add => vec![LevelEdit::AddPoint { sec, level: self.level_at_y(hint.y) }],
+            LevelSpot::End | LevelSpot::Speaker => Vec::new(),
+        };
+        if !self.line.keys.is_empty() {
+            menu.push(LevelEdit::RemoveAllPoints);
+        }
+        menu
+    }
+
+    pub fn edited(mut self, edit: LevelEdit) -> Self {
+        match edit {
+            LevelEdit::AddPoint { sec, level } => {
+                let key = self.line.hold(sec, 0., self.edges);
+                self.line.move_key(key, sec, level, self.edges);
+            }
+            LevelEdit::RemovePoint { sec } => {
+                if let Some(key) = self.line.key_near(sec, self.sec_per_px(), self.edges) {
+                    self.line.remove_key(key, self.edges);
+                }
+            }
+            LevelEdit::RemoveAllPoints => {
+                self.line.level = self.line.top();
+                self.line.keys.clear();
+            }
+        }
+        self
     }
 
     /// What to write next to the pointer: `-6.0 dB`, or `-∞ dB` at the bottom.
@@ -243,64 +364,91 @@ pub fn set_clip_volume(doc: &AxcutDocument, clip_id: &str, curve: Curve, gain_db
     set_clip_line(doc, clip_id, curve, line)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Held {
+    Nothing,
+    Line,
+    /// Its index, and where the pointer took it from its centre.
+    Key(usize, (f64, f64)),
+}
+
 /// From the press to the release. `lane` always holds the line to draw meanwhile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LevelDrag {
     pub lane: LevelLane,
+    pub spot: LevelSpot,
     before: LevelLine,
     from: (f64, f64),
-    /// The keyframe being moved, once the pointer has travelled.
-    held: Option<usize>,
-    click: bool,
+    held: Held,
+    /// Whether the pointer has travelled, so that a click moves nothing.
+    moving: bool,
 }
 
 impl LevelDrag {
-    /// `presses` is 2 on a double click, which removes a keyframe.
-    pub fn press(mut lane: LevelLane, x: f64, y: f64, presses: u32) -> Self {
+    /// `None` when the press is for the clip.
+    pub fn press(mut lane: LevelLane, x: f64, y: f64) -> Option<Self> {
+        let spot = lane.spot(x, y)?;
         let before = lane.line.clone();
-        let mut click = true;
-        if lane.on_speaker(x, y) {
-            lane.line.muted = !lane.line.muted;
-            click = false;
-        } else if presses >= 2 && lane.on_key(x, y) {
-            let reach = KEY_REACH_PX * lane.sec_per_px();
-            if let Some(key) = lane.line.key_near(lane.sec_at_x(x), reach, lane.edges) {
-                lane.line.remove_key(key, lane.edges);
+        let mut held = Held::Nothing;
+        match spot {
+            LevelSpot::Speaker => lane.line.muted = !lane.line.muted,
+            LevelSpot::Line => held = Held::Line,
+            LevelSpot::Key | LevelSpot::End => {
+                let (kx, ky) = lane.key_at(x, y)?;
+                let key = lane.line.hold(lane.sec_at_x(kx), lane.sec_per_px(), lane.edges);
+                held = Held::Key(key, (kx - x, ky - y));
             }
-            click = false;
+            LevelSpot::Add => {
+                let sec = lane.sec_at_x(x);
+                let key = lane.line.hold(sec, 0., lane.edges);
+                lane.line.move_key(key, sec, lane.level_at_y(y), lane.edges);
+                held = Held::Key(key, (0., 0.));
+            }
         }
-        Self { lane, before, from: (x, y), held: None, click }
+        Some(Self { lane, spot, before, from: (x, y), held, moving: false })
     }
 
     pub fn moved(&mut self, x: f64, y: f64) {
-        if !self.click {
+        let (fx, fy) = self.from;
+        self.moving |= (x - fx).hypot(y - fy) >= DRAG_PX;
+        if !self.moving {
             return;
         }
-        if self.held.is_none() {
-            let (fx, fy) = self.from;
-            if (x - fx).hypot(y - fy) < DRAG_PX {
-                return;
+        match self.held {
+            Held::Nothing => {}
+            Held::Line => {
+                let sec = self.lane.sec_at_x(fx);
+                let level = self.lane.level_at_y(self.lane.y_of(self.before.level_at(sec)) + y - fy);
+                self.lane.line = self.before.clone();
+                self.lane.line.raise_to(sec, level);
             }
-            // Away from a keyframe, however close in time, the press adds one.
-            let reach = if self.lane.on_key(fx, fy) { KEY_REACH_PX * self.lane.sec_per_px() } else { 0. };
-            let edges = self.lane.edges;
-            let at = self.lane.sec_at_x(fx);
-            self.held = Some(self.lane.line.hold(at, reach, edges));
-        }
-        if let Some(key) = self.held {
-            let (sec, level, edges) = (self.lane.sec_at_x(x), self.lane.level_at_y(y), self.lane.edges);
-            self.lane.line.move_key(key, sec, level, edges);
+            Held::Key(key, (dx, dy)) => {
+                let (sec, level) = (self.lane.sec_at_x(x + dx), self.lane.level_at_y(y + dy));
+                self.lane.line.move_key(key, sec, level, self.lane.edges);
+            }
         }
     }
 
+    pub fn hint(&self) -> Option<LevelHint> {
+        let lane = &self.lane;
+        let (x, level) = match self.held {
+            Held::Nothing => return None,
+            Held::Line => (self.from.0, lane.line.level_at(lane.sec_at_x(self.from.0))),
+            Held::Key(key, _) => {
+                let key = lane.line.keys.get(key)?;
+                (lane.x_of(key.source_sec), key.level)
+            }
+        };
+        // The new keyframe is there: the pointer holds it like any other.
+        let spot = if self.spot == LevelSpot::Add { LevelSpot::Key } else { self.spot };
+        Some(LevelHint { spot, x, y: lane.y_of(level), label: LevelLane::label(level) })
+    }
+
     /// The edit to apply, if the line changed.
-    pub fn release(mut self, doc: &AxcutDocument) -> Option<DocumentCommand> {
-        let (x, y) = self.from;
-        if self.click && self.held.is_none() && !self.lane.on_key(x, y) {
-            let (sec, level) = (self.lane.sec_at_x(x), self.lane.level_at_y(y));
-            self.lane.line.raise_to(sec, level);
-        }
-        (self.lane.line != self.before).then(|| self.lane.command(doc))
+    pub fn release(self, doc: &AxcutDocument) -> Option<DocumentCommand> {
+        let touched = self.moving || matches!(self.spot, LevelSpot::Speaker | LevelSpot::Add);
+        (touched && self.lane.line != self.before).then(|| self.lane.command(doc))
     }
 }
 
@@ -318,8 +466,13 @@ pub enum LevelAsk {
     /// The lines of a clip or of an added sound. `showing` is the part on screen.
     Lanes { id: String, rect: Rect, others: bool, showing: [f64; 2] },
     /// What to show under the pointer.
-    Point { lane: LevelLane, x: f64 },
-    Press { lane: LevelLane, x: f64, y: f64, presses: u32 },
+    Hint { lane: LevelLane, x: f64, y: f64 },
+    /// The entries of the menu of a curve, or none for the menu of the clip.
+    Menu { lane: LevelLane, x: f64, y: f64 },
+    /// Answers with the edit to apply.
+    Edit { lane: LevelLane, edit: LevelEdit },
+    /// Answers with null when the press is for the clip.
+    Press { lane: LevelLane, x: f64, y: f64 },
     Move { drag: LevelDrag, x: f64, y: f64 },
     /// Answers with the edit to apply, or null.
     Release { drag: LevelDrag },
@@ -343,19 +496,17 @@ pub fn answer(doc: &AxcutDocument, ask: LevelAsk) -> serde_json::Result<Value> {
         "edges": lane.edges,
         "seen": lane.seen,
     });
-    let dragged = |drag: LevelDrag| json!({"drawn": drawn(&drag.lane), "drag": drag});
+    let dragged = |drag: LevelDrag| json!({"drawn": drawn(&drag.lane), "hint": drag.hint(), "drag": drag});
     Ok(match ask {
         LevelAsk::Lanes { id, rect, others, showing } => {
             let mut lanes = clip_lanes(doc, &id, rect, others, false);
             lanes.extend(track_lane(doc, &id, rect, false));
             lanes.into_iter().map(|lane| drawn(&lane.showing(showing))).collect()
         }
-        LevelAsk::Point { lane, x } => {
-            let x = x.clamp(lane.rect.x, lane.rect.x + lane.rect.width);
-            let level = if lane.line.muted { 0. } else { lane.line.level_at(lane.sec_at_x(x)) };
-            json!({"x": x, "y": lane.y_of(level), "label": LevelLane::label(level)})
-        }
-        LevelAsk::Press { lane, x, y, presses } => dragged(LevelDrag::press(lane, x, y, presses)),
+        LevelAsk::Hint { lane, x, y } => serde_json::to_value(lane.hint(x, y))?,
+        LevelAsk::Menu { lane, x, y } => serde_json::to_value(lane.menu(x, y))?,
+        LevelAsk::Edit { lane, edit } => serde_json::to_value(lane.edited(edit).command(doc))?,
+        LevelAsk::Press { lane, x, y } => LevelDrag::press(lane, x, y).map_or(Value::Null, dragged),
         LevelAsk::Move { mut drag, x, y } => {
             drag.moved(x, y);
             dragged(drag)
@@ -395,8 +546,8 @@ mod tests {
         doc
     }
 
-    fn play(doc: &mut AxcutDocument, lane: impl Fn(&AxcutDocument) -> LevelLane, presses: u32, path: &[(f64, f64)]) {
-        let mut drag = LevelDrag::press(lane(doc), path[0].0, path[0].1, presses);
+    fn play(doc: &mut AxcutDocument, lane: impl Fn(&AxcutDocument) -> LevelLane, path: &[(f64, f64)]) {
+        let mut drag = LevelDrag::press(lane(doc), path[0].0, path[0].1).unwrap();
         path[1..].iter().for_each(|(x, y)| drag.moved(*x, *y));
         if let Some(command) = drag.release(doc) {
             CommandHistory::default().apply(doc, command).unwrap();
@@ -411,11 +562,16 @@ mod tests {
         let lanes = ask(&doc, json!({"ask": "lanes", "id": "c", "rect": CARD, "others": true, "showing": [0., 1.]}));
         assert_eq!((lanes.as_array().unwrap().len(), &lanes[1]["curve"]), (2, &json!("others")));
         let lane = &lanes[0]["lane"];
-        assert_eq!(ask(&doc, json!({"ask": "point", "lane": lane, "x": 300.}))["label"], "0 dB");
+        // The voice goes from y 218 at the top to 260 at the bottom, under the grip.
+        assert_eq!(ask(&doc, json!({"ask": "press", "lane": lane, "x": 600., "y": 205.})), Value::Null);
+        let hint = ask(&doc, json!({"ask": "hint", "lane": lane, "x": 300., "y": 240.}));
+        assert_eq!((&hint["label"], &hint["spot"]), (&json!("0 dB"), &json!("line")));
+        assert_eq!(ask(&doc, json!({"ask": "menu", "lane": lane, "x": 300., "y": 239.}))[0]["edit"], "addPoint");
 
-        let mut held = ask(&doc, json!({"ask": "press", "lane": lane, "x": 600., "y": 229., "presses": 1}));
+        let mut held = ask(&doc, json!({"ask": "press", "lane": lane, "x": 600., "y": 250.}));
+        assert_eq!(held["hint"]["spot"], "key");
         for x in [610., 700.] {
-            held = ask(&doc, json!({"ask": "move", "drag": held["drag"], "x": x, "y": 254.}));
+            held = ask(&doc, json!({"ask": "move", "drag": held["drag"], "x": x, "y": 262.}));
         }
         assert_eq!(held["drawn"]["keys"].as_array().unwrap().len(), 3);
         let edit = ask(&doc, json!({"ask": "release", "drag": held["drag"]}));
@@ -429,9 +585,10 @@ mod tests {
         assert_eq!(ask(&doc, json!({"ask": "files"})), json!({}));
     }
 
-    /// The same gestures on a clip and on an added sound.
+    /// The same gestures on a clip and on an added sound. Under a grip of 14 px, the line
+    /// goes from y 218 at the top to 296 at the bottom.
     #[test]
-    fn a_click_sets_the_level_a_drag_bends_it_and_a_double_click_removes_the_keyframe() {
+    fn the_line_raises_everything_a_click_beside_it_adds_a_keyframe_and_the_menu_removes_it() {
         for on_track in [false, true] {
             let mut doc = doc();
             let lane = |doc: &AxcutDocument| if on_track {
@@ -441,30 +598,58 @@ mod tests {
             };
             let at = |doc: &AxcutDocument, x: f64| lane(doc).line.level_at(lane(doc).sec_at_x(x));
             let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b} track={on_track}");
+            let edit = |doc: &mut AxcutDocument, x: f64, y: f64, entry: usize| {
+                let lane = lane(doc);
+                let edit = lane.menu(x, y)[entry];
+                let command = lane.edited(edit).command(doc);
+                CommandHistory::default().apply(doc, command).unwrap();
+            };
 
-            play(&mut doc, lane, 1, &[(600., 273.)]);
+            // The strip above the curve is for the clip. A click on the line does nothing.
+            assert!(LevelDrag::press(lane(&doc), 600., 210.).is_none());
+            assert_eq!(lane(&doc).spot(600., 259.), Some(LevelSpot::Line));
+            play(&mut doc, lane, &[(600., 259.)]);
+            assert!(lane(&doc).line.is_neutral());
+            play(&mut doc, lane, &[(600., 259.), (610., 270.), (640., 278.5)]);
             near(at(&doc, 150.), 0.25);
             assert!(lane(&doc).line.keys.is_empty());
 
-            play(&mut doc, lane, 1, &[(600., 273.), (650., 290.), (700., 296.)]);
+            // Beside the line, a click adds a keyframe where it is, and a drag places it.
+            assert_eq!(lane(&doc).spot(600., 240.), Some(LevelSpot::Add));
+            play(&mut doc, lane, &[(600., 257.)]);
+            near(at(&doc, 600.), 0.5);
             assert_eq!(lane(&doc).keys().len(), 3);
+            assert_eq!(lane(&doc).spot(603., 255.), Some(LevelSpot::Key));
+            assert_eq!(lane(&doc).spot(1098., 275.), Some(LevelSpot::End));
+            play(&mut doc, lane, &[(603., 255.)]);
+            near(at(&doc, 600.), 0.5);
+            play(&mut doc, lane, &[(603., 255.), (650., 290.), (703., 294.)]);
             near(at(&doc, 700.), 0.);
             near(at(&doc, 400.), 0.125);
-            near(at(&doc, 1100.), 0.25);
 
-            // A click on a keyframe does nothing, so a double click only removes it.
-            let before = doc.clone();
-            play(&mut doc, lane, 1, &[(701., 295.)]);
-            assert_eq!(lane(&doc).line, lane(&before).line);
-            play(&mut doc, lane, 2, &[(701., 295.)]);
+            // The line takes its keyframes along.
+            let path = [0.125, 0.375].map(|level| (400., lane(&doc).y_of(level)));
+            play(&mut doc, lane, &path);
+            near(at(&doc, 700.), 0.25);
+            near(at(&doc, 1100.), 0.5);
+
+            let (_, y) = lane(&doc).keys()[1];
+            assert_eq!(lane(&doc).menu(700., y).len(), 2);
+            edit(&mut doc, 700., y, 0);
             assert!(lane(&doc).line.keys.is_empty());
-            near(at(&doc, 700.), 0.25);
+            near(at(&doc, 700.), 0.5);
+            edit(&mut doc, 500., 257., 0);
+            assert_eq!(lane(&doc).keys().len(), 3);
+            edit(&mut doc, 300., 240., 1);
+            assert!(lane(&doc).line.keys.is_empty());
 
+            // Muted, only the speaker answers and the rest moves the clip.
             let (x, y, _) = lane(&doc).speaker().unwrap();
-            play(&mut doc, lane, 1, &[(x, y)]);
+            play(&mut doc, lane, &[(x, y)]);
             assert!(lane(&doc).line.muted && lane(&doc).path().iter().all(|p| p.1 == 296.));
-            play(&mut doc, lane, 1, &[(x, y)]);
-            near(at(&doc, 700.), 0.25);
+            assert!(lane(&doc).spot(600., 296.).is_none() && lane(&doc).menu(600., 296.).is_empty());
+            play(&mut doc, lane, &[(x, y)]);
+            near(at(&doc, 700.), 0.5);
         }
     }
 
@@ -472,19 +657,19 @@ mod tests {
     fn a_card_with_other_sounds_has_two_lines_and_each_keeps_its_own_level() {
         let mut doc = doc();
         let lanes = clip_lanes(&doc, "c", CARD, true, true);
-        assert_eq!(lanes[0].rect.height + lanes[1].rect.height, CARD.height);
+        assert_eq!(lanes[0].rect.height + lanes[1].rect.height, CARD.height - 14.);
         // Right to left, the clip starts on the right.
         assert_eq!((lanes[1].x_of(5.), lanes[1].sec_at_x(100.)), (1100., 15.));
         // Zoomed in on its second half, only the last keyframe is on screen.
         let half = lanes[0].clone().showing([0.5, 1.]);
         assert_eq!((half.sec_at_x(1100.), half.keys().len(), half.path().len()), (10., 1, 2));
-        play(&mut doc, |_| lanes[1].clone(), 1, &[(600., 299.)]);
+        play(&mut doc, |_| lanes[1].clone(), &[(600., lanes[1].y_of(0.5)), (600., 299.)]);
         let sound = doc.timeline.clips[0].sound.clone().unwrap();
         assert!(sound.voice.is_neutral() && sound.others.level == 0.);
         // The panel shows the same two volumes, and its slider keeps the shape of a line.
         let shown: Vec<_> = clip_volumes(&doc, "c").iter().map(|v| (v.curve, v.gain_db)).collect();
         assert_eq!(shown, [(Curve::Voice, 0.), (Curve::Others, MIN_DB)]);
-        play(&mut doc, |_| lanes[0].clone(), 1, &[(600., 220.), (600., 243.)]);
+        play(&mut doc, |_| lanes[0].clone(), &[(600., 225.), (600., 250.)]);
         let command = set_clip_volume(&doc, "c", Curve::Voice, Some(-12.), None);
         CommandHistory::default().apply(&mut doc, command).unwrap();
         assert!((clip_volumes(&doc, "c")[0].gain_db + 12.).abs() < 1e-4);

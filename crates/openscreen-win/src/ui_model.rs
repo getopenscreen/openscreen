@@ -1041,6 +1041,8 @@ pub enum DropdownOptionAction {
     ContextDuplicateItem(String),
     ContextSplitClipAtPlayhead(String),
     ContextEditClip(String),
+    /// An entry of the menu of a volume curve. The clip has its own menu.
+    ContextLevel(Box<openscreen_core::level_lane::LevelLane>, openscreen_core::level_lane::LevelEdit),
     ContextRevealInExplorer(String),
     ContextAddMediaToTimeline(String),
     SelectTranscriptInsertProvider(String),
@@ -12148,6 +12150,41 @@ impl EditorPilotState {
         });
     }
 
+    /// In volume mode, a curve has its own menu. False when the menu of the clip should open.
+    pub fn open_level_context_menu(&mut self, layout: &EditorLayout, px: f32, py: f32) -> bool {
+        use openscreen_core::level_lane::LevelEdit;
+        let Some(lane) = layout.level_at(px, py) else { return false };
+        let edits = lane.menu(px.into(), py.into());
+        if edits.is_empty() {
+            return false;
+        }
+        self.selected_id = Some(level_pill(&lane.target).0.to_owned());
+        let items = edits.into_iter().map(|edit| {
+            let (id, key, fallback) = match edit {
+                LevelEdit::AddPoint { .. } => ("ctx.levelAdd", "volumePointAdd", "Add a volume point here"),
+                LevelEdit::RemovePoint { .. } => ("ctx.levelDelete", "volumePointDelete", "Delete this volume point"),
+                LevelEdit::RemoveAllPoints => ("ctx.levelClear", "volumePointsClear", "Delete all volume points"),
+            };
+            DropdownOption {
+                id: id.into(),
+                label: self.tr(&format!("timeline.buttons.{key}"), fallback).to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextLevel(Box::new(lane.clone()), edit),
+            }
+        }).collect();
+        self.open_dropdown = Some(OpenDropdownState {
+            kind: DropdownKind::TimelineContext,
+            anchor: RectF { x: px, y: py, width: 1.0, height: 1.0 },
+            items,
+            scroll_y: 0.0,
+            hovered_idx: Some(0),
+            min_width: 250.0,
+        });
+        true
+    }
+
     /// Open a native right-click context menu on a Media Stage card (`D-12`).
     pub fn open_media_card_context_menu(&mut self, asset_id: String, px: f32, py: f32) {
         self.media_selected_asset_id = Some(asset_id.clone());
@@ -16598,12 +16635,14 @@ pub fn hit_test_editor_ui(
             });
         }
     }
-    if let Some(lane) = layout.level_at(px, py) {
+    // The strip above the curves, and a muted curve, belong to the clip.
+    if let Some(lane) = layout.level_at(px, py).filter(|l| l.spot(px.into(), py.into()).is_some()) {
         let (id, kind) = level_pill(&lane.target);
         return Some(UiControlHit::TimelinePill { id: id.to_owned(), kind });
     }
     for pill in layout.pills.iter().rev() {
-        if pill.kind == TimelinePillKind::Clip {
+        // Volume mode does not show the buttons of a card.
+        if pill.kind == TimelinePillKind::Clip && layout.levels.is_empty() {
             if clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
                 .is_some_and(|b| b.contains(px, py))
             {
@@ -16635,6 +16674,17 @@ pub fn level_pill(target: &openscreen_core::level_lane::LevelTarget) -> (&str, T
 impl EditorLayout {
     pub fn level_at(&self, px: f32, py: f32) -> Option<&openscreen_core::level_lane::LevelLane> {
         self.levels.iter().find(|l| self.track_viewport.contains(px, py) && l.contains(px.into(), py.into()))
+    }
+}
+
+fn level_cursor(spot: openscreen_core::level_lane::LevelSpot) -> NativeCursorKind {
+    use openscreen_core::level_lane::LevelSpot;
+    match spot {
+        LevelSpot::Speaker => NativeCursorKind::Hand,
+        LevelSpot::Line | LevelSpot::End => NativeCursorKind::ResizeNs,
+        LevelSpot::Key => NativeCursorKind::GrabMove,
+        // A small plus is drawn beside it.
+        LevelSpot::Add => NativeCursorKind::Arrow,
     }
 }
 
@@ -16671,7 +16721,8 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::DialogSlider { .. }
             | ActiveDrag::ColorPickerHue => NativeCursorKind::ResizeEw,
             ActiveDrag::PanelResize(drag) => drag.panel.cursor(),
-            ActiveDrag::ColorPickerSv | ActiveDrag::Level(_) => NativeCursorKind::Hand,
+            ActiveDrag::ColorPickerSv => NativeCursorKind::Hand,
+            ActiveDrag::Level(drag) => level_cursor(drag.hint().map_or(drag.spot, |h| h.spot)),
             ActiveDrag::TimelinePillMove { .. }
             | ActiveDrag::TimelineNav {
                 mode: TimelineNavDragMode::Pan,
@@ -16994,8 +17045,8 @@ pub fn resolve_editor_cursor(
                 return NativeCursorKind::ResizeEw;
             }
         }
-        if layout.level_at(px, py).is_some() {
-            return NativeCursorKind::Hand;
+        if let Some(spot) = layout.level_at(px, py).and_then(|l| l.spot(px.into(), py.into())) {
+            return level_cursor(spot);
         }
         for seg in &layout.layout_segments {
             if seg.rect.contains(px, py) {
@@ -18811,7 +18862,7 @@ pub fn resolve_editor_tooltip(
         if layout.track_viewport.contains(px, py) {
             // Clip card pencil/sparkles & trash badges
             for pill in layout.pills.iter().rev() {
-                if pill.kind == TimelinePillKind::Clip {
+                if pill.kind == TimelinePillKind::Clip && layout.levels.is_empty() {
                     if let Some(del_r) =
                         clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
                     {
@@ -20225,6 +20276,14 @@ mod zoom_3d_parity_tests {
                     hit_test_editor_ui(&st, &lay, x, y),
                     Some(UiControlHit::TimelinePill { id: id.to_owned(), kind })
                 );
+                // The line is pulled up and down, and the strip above it moves the clip.
+                assert_eq!(resolve_editor_cursor(&st, &lay, x, y), NativeCursorKind::Arrow);
+                let on_line = lane.y_of(0.5) as f32;
+                assert_eq!(resolve_editor_cursor(&st, &lay, x, on_line), NativeCursorKind::ResizeNs);
+                assert!(!st.open_level_context_menu(&lay, x, lane.rect.y as f32 - 3.0));
+                assert!(st.open_level_context_menu(&lay, x, on_line));
+                let menu = st.open_dropdown.take().unwrap();
+                assert!(matches!(menu.items[..], [DropdownOption { action: DropdownOptionAction::ContextLevel(..), .. }]));
             }
         }
         // The volume of the clip sits in the Audio tab, and moves the same line.

@@ -8,7 +8,10 @@
 		"addAnnotation": "현재 시점에 텍스트, 화살표, 이미지 또는 블러 추가",
 		"addSpeed": "현재 시점에 속도 변경 추가",
 		"addCameraFullscreen": "여기서 레이아웃 변경",
-		"volumeMode": "타임라인에서 볼륨 조절: 곡선을 클릭해 레벨을 정하고, 드래그해 키프레임을 추가합니다"
+		"volumeMode": "타임라인에서 볼륨 조절: 선을 드래그해 음량을 바꾸고, 선 옆을 클릭해 포인트를 추가하세요",
+		"volumePointAdd": "여기에 볼륨 포인트 추가",
+		"volumePointDelete": "이 볼륨 포인트 삭제",
+		"volumePointsClear": "모든 볼륨 포인트 삭제"
 	},
 	"hints": {
 		"pressZoom": "{{key}}를 눌러 줌 추가",

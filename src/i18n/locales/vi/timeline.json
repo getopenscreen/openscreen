@@ -8,7 +8,10 @@
 		"addAnnotation": "Thêm văn bản, mũi tên, hình ảnh hoặc làm mờ tại thời điểm hiện tại",
 		"addSpeed": "Thêm thay đổi tốc độ tại thời điểm hiện tại",
 		"addCameraFullscreen": "Đổi bố cục tại đây",
-		"volumeMode": "Chỉnh âm lượng trên dòng thời gian: nhấp vào đường cong để đặt mức, kéo để thêm khung hình chính"
+		"volumeMode": "Chỉnh âm lượng trên dòng thời gian: kéo đường để đổi mức, nhấp bên cạnh để thêm điểm",
+		"volumePointAdd": "Thêm điểm âm lượng tại đây",
+		"volumePointDelete": "Xóa điểm âm lượng này",
+		"volumePointsClear": "Xóa tất cả điểm âm lượng"
 	},
 	"hints": {
 		"pressZoom": "Nhấn {{key}} để thêm thu phóng",

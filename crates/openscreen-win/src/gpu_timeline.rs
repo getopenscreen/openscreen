@@ -263,7 +263,7 @@ impl ZeroCopyGpuPipeline {
                                 VectorIcon::AudioLines
                             }
                         }
-                        TimelineToolKind::VolumeMode => VectorIcon::Volume2,
+                        TimelineToolKind::VolumeMode => VectorIcon::Spline,
                         TimelineToolKind::AddSpeed => VectorIcon::Clock,
                         TimelineToolKind::AddZoom => VectorIcon::ZoomIn,
                         TimelineToolKind::AutoFocusAll => VectorIcon::Crosshair,
@@ -664,6 +664,7 @@ impl ZeroCopyGpuPipeline {
         let reorder = crate::clip_reorder::Preview::render(state, layout, std::time::Instant::now());
         let segments = reorder.as_ref().map_or(&layout.layout_segments, |p| &p.layouts);
         let pills = reorder.as_ref().map_or(&layout.pills, |p| &p.pills);
+        let levels = level_lines::following(layout, pills);
 
         // ── Lane Strips & Dynamic Empty Hints (Edit Mode, `#198.1`) ─────────
         if state.mode == EditorWorkspaceMode::Edit {
@@ -1098,7 +1099,7 @@ impl ZeroCopyGpuPipeline {
             }
 
             if volume_mode && pill.kind == TimelinePillKind::Clip {
-                self.draw_level_waves(state, layout, pill, radius, output_gain)?;
+                self.draw_level_waves(state, &levels, pill, radius, output_gain)?;
                 continue;
             }
             if pill.kind == TimelinePillKind::Clip {
@@ -1555,7 +1556,7 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
-        self.draw_level_lines(state, layout)?;
+        self.draw_level_lines(state, layout, pills, &levels)?;
         drop(track_clip);
 
         // ── Violet Playhead (`#6c55ff`) + 16×18 Map-Pin Head Overshooting Toolbar ─

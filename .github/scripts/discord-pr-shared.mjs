@@ -74,3 +74,10 @@ export function tagIdsFromLabels(labels) {
 	}
 	return out;
 }
+
+export function reviewStateOf(reviews) {
+	const states = new Set(reviews.map((review) => (review.state || "").toUpperCase()));
+	if (states.has("CHANGES_REQUESTED")) return "CHANGES_REQUESTED";
+	if (states.has("APPROVED")) return "APPROVED";
+	return "NONE";
+}

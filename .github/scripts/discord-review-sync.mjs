@@ -1,12 +1,13 @@
 import { pathToFileURL } from "node:url";
 import { info, setFailed, warning } from "@actions/core";
 import { context, getOctokit } from "@actions/github";
-import { postChannelMessage } from "./discord-bot-api.mjs";
+import { listChannelMessages, patchChannel, postChannelMessage } from "./discord-bot-api.mjs";
 import {
 	cleanDescription,
 	desiredStatusTag,
 	extractThreadId,
 	NO_MENTIONS,
+	reviewStateOf,
 	safePatchChannel,
 	tagIdsFromLabels,
 } from "./discord-pr-shared.mjs";
@@ -54,6 +55,12 @@ export function reviewMessage(pr, review, reviewerRoleId) {
 	};
 }
 
+/** Reviews whose link is not in the thread yet, so a window can be read twice. */
+export function notYetPosted(reviews, messages) {
+	const posted = new Set(messages.flatMap((m) => (m.embeds || []).map((embed) => embed.url)));
+	return reviews.filter((review) => !posted.has(review.html_url));
+}
+
 async function main() {
 	const botToken = (process.env.DISCORD_BOT_TOKEN || "").trim();
 	const forumChannelId = (process.env.DISCORD_PR_FORUM_CHANNEL_ID || "").trim();
@@ -79,13 +86,12 @@ async function main() {
 	});
 	const window = reviewWindow(previous.workflow_runs[0]?.created_at, run.created_at);
 
-	// Read everything before posting: a failed read then posts nothing, and the next
-	// run covers the same window without sending any review twice.
+	// Closed pull requests count too: one is often merged minutes after its approval.
 	const pending = [];
 	for await (const { data: prs } of octokit.paginate.iterator(octokit.rest.pulls.list, {
 		owner,
 		repo,
-		state: "open",
+		state: "all",
 		sort: "updated",
 		direction: "desc",
 		per_page: 100,
@@ -101,40 +107,67 @@ async function main() {
 				per_page: 100,
 			});
 			const fresh = reviewsToPost(reviews, window);
-			if (fresh.length) pending.push({ pr, threadId, reviews: fresh });
+			if (fresh.length) pending.push({ number: pr.number, threadId, all: reviews, fresh });
 		}
 		if (recent.length < prs.length) break;
 	}
 
-	for (const { pr, threadId, reviews } of pending) {
-		if (!(await validateThreadChannel(threadId, pr.number, { botToken, forumChannelId }))) continue;
-		for (const review of reviews) {
-			try {
-				await postChannelMessage({
-					botToken,
-					channelId: threadId,
-					payload: reviewMessage(pr, review, reviewerRoleId),
-				});
-				info(`Posted review ${review.id} on PR #${pr.number}.`);
-			} catch (err) {
-				warning(`Review ${review.id} on PR #${pr.number} was not posted: ${err?.message ?? err}`);
-			}
-		}
+	// A failure fails the run, so the next one starts from the same point and tries
+	// again; what did get through is recognised in the thread and not sent twice.
+	const failures = [];
+	for (const { number, threadId, all, fresh } of pending) {
+		if (!(await validateThreadChannel(threadId, number, { botToken, forumChannelId }))) continue;
+		try {
+			const messages = await listChannelMessages({ botToken, channelId: threadId });
+			const unsent = notYetPosted(fresh, messages);
+			if (!unsent.length) continue;
 
-		const verdict = reviews.findLast((r) => ["APPROVED", "CHANGES_REQUESTED"].includes(r.state));
-		if (!verdict) continue;
-		const statusTag = desiredStatusTag({
-			draft: pr.draft,
-			reviewState: verdict.state,
-			merged: false,
-			closed: false,
-		});
-		const labelTags = tagIdsFromLabels((pr.labels || []).map((label) => label.name));
-		const appliedTags = [...new Set([statusTag, ...labelTags].filter(Boolean))].slice(0, 5);
-		await safePatchChannel(
-			{ botToken, channelId: threadId, payload: { applied_tags: appliedTags } },
-			`review ${verdict.state}`,
-		);
+			// Read again: the list above can be minutes old, and the thread of a merged
+			// pull request is archived and locked, which refuses new messages.
+			const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
+			if (pr.merged) {
+				await patchChannel({ botToken, channelId: threadId, payload: { archived: false } });
+			}
+			try {
+				for (const review of unsent) {
+					await postChannelMessage({
+						botToken,
+						channelId: threadId,
+						payload: reviewMessage(pr, review, reviewerRoleId),
+					});
+					info(`Posted review ${review.id} on PR #${number}.`);
+				}
+			} finally {
+				if (pr.merged) {
+					await patchChannel({
+						botToken,
+						channelId: threadId,
+						payload: { archived: true, locked: true },
+					});
+				}
+			}
+
+			const reviewState = reviewStateOf(all);
+			if (pr.state !== "open" || reviewState === "NONE") continue;
+			const statusTag = desiredStatusTag({
+				draft: pr.draft,
+				reviewState,
+				merged: false,
+				closed: false,
+			});
+			const labelTags = tagIdsFromLabels((pr.labels || []).map((label) => label.name));
+			const appliedTags = [...new Set([statusTag, ...labelTags].filter(Boolean))].slice(0, 5);
+			await safePatchChannel(
+				{ botToken, channelId: threadId, payload: { applied_tags: appliedTags } },
+				`review ${reviewState}`,
+			);
+		} catch (err) {
+			failures.push(number);
+			warning(`Reviews of PR #${number} were not all posted: ${err?.message ?? err}`);
+		}
+	}
+	if (failures.length) {
+		throw new Error(`Reviews left to post on PR ${failures.map((n) => `#${n}`).join(", ")}.`);
 	}
 }
 

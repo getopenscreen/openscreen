@@ -1,6 +1,6 @@
 // The low SemVer tag keeps the native ZIP out of the Electron update channel.
 // Only the RC number appears on the page.
-export const NATIVE_PREVIEW_NUMBER = 4;
+export const NATIVE_PREVIEW_NUMBER = 5;
 export const NATIVE_PREVIEW_TAG = `0.0.0-native.3.0.0.rc.${NATIVE_PREVIEW_NUMBER}`;
 const WINDOWS_ZIP = "OpenScreen-3-Windows-x64.zip";
 const MACOS_DMG = "OpenScreen-macOS-native.dmg";

@@ -137,35 +137,39 @@ fn render(cmd: &mut Command, out: &Path) -> Result<()> {
 }
 
 fn fit_voice(exe: &Path, dir: &Path, voice: &Voice) -> Result<()> {
-    let natural = match settings::measure_wav_duration_sec(&fs::read(&voice.raw)?) {
-        Some(t) => t,
-        None => {
-            let tmp = temporary(dir, "wav");
-            render(
-                ffmpeg(exe).arg("-i").arg(&voice.raw).args([
-                    "-vn",
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "48000",
-                    "-c:a",
-                    "pcm_s16le",
-                ]),
-                &tmp,
-            )?;
-            settings::measure_wav_duration_sec(&fs::read(tmp)?)
-                .context("WAV de synthèse invalide.")?
-        }
-    };
+    let mut source = voice.raw.clone();
+    let mut bytes = fs::read(&source)?;
+    // The provider's MP3 is kept when its first conversion failed.
+    if settings::measure_wav_duration_sec(&bytes).is_none() {
+        source = temporary(dir, "wav");
+        render(
+            ffmpeg(exe).arg("-i").arg(&voice.raw).args([
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "48000",
+                "-c:a",
+                "pcm_s16le",
+            ]),
+            &source,
+        )?;
+        bytes = fs::read(&source)?;
+    }
+    let total = settings::measure_wav_duration_sec(&bytes).context("WAV de synthèse invalide.")?;
+    let (from, until) = speech_bounds(&bytes, total);
+    let natural = until - from;
     let duration = voice.request.end - voice.request.start;
     ensure!(
         natural.is_finite() && natural > 0. && duration.is_finite() && duration > 0.,
         "Durée de narration invalide."
     );
+    // Only the spoken part has to fit. The voice model starts with about 0.4 s
+    // of silence, which made a single replaced word play twice too fast.
     // Keep pitch stable. A short take gets a little silence, a longer one is
     // accelerated locally. atempo above 2 drops samples, so use several passes.
     let mut speed = natural / duration;
-    let mut filter = String::new();
+    let mut filter = format!("atrim={from:.6}:{until:.6},asetpts=PTS-STARTPTS,");
     while speed > 2. {
         filter.push_str("atempo=2,");
         speed /= 2.;
@@ -176,7 +180,7 @@ fn fit_voice(exe: &Path, dir: &Path, voice: &Voice) -> Result<()> {
     filter.push_str(&format!("apad,atrim=duration={duration:.6}"));
     let out = temporary(dir, "wav");
     render(
-        ffmpeg(exe).arg("-i").arg(&voice.raw).args([
+        ffmpeg(exe).arg("-i").arg(&source).args([
             "-vn",
             "-af",
             &filter,
@@ -196,16 +200,50 @@ fn fit_voice(exe: &Path, dir: &Path, voice: &Voice) -> Result<()> {
     publish(&out, &voice.fitted)
 }
 
+/// Start and end of the voice in a PCM16 WAV. The threshold follows the
+/// loudest moment of the take, and a small margin keeps soft consonants.
+fn speech_bounds(wav: &[u8], total: f64) -> (f64, f64) {
+    const WINDOW: f64 = 0.01;
+    let samples = pcm(wav).as_chunks::<2>().0;
+    let size = (samples.len() as f64 * WINDOW / total).round().max(1.) as usize;
+    let levels: Vec<f64> = samples
+        .chunks(size)
+        .map(|w| {
+            let sum: f64 = w
+                .iter()
+                .map(|s| f64::from(i16::from_le_bytes(*s)).powi(2))
+                .sum();
+            (sum / w.len() as f64).sqrt()
+        })
+        .collect();
+    // 28 dB below the peak sits between the quiet end of a word and the
+    // background of the silences measured in real takes.
+    let threshold = levels.iter().copied().fold(0., f64::max) * 0.04;
+    let voiced = |level: &f64| *level > threshold;
+    let (Some(first), Some(last)) = (
+        levels.iter().position(voiced),
+        levels.iter().rposition(voiced),
+    ) else {
+        return (0., total);
+    };
+    (
+        (first as f64 * WINDOW - 0.04).max(0.),
+        ((last + 1) as f64 * WINDOW + 0.08).min(total),
+    )
+}
+
+fn pcm(wav: &[u8]) -> &[u8] {
+    let start = wav
+        .windows(4)
+        .position(|v| v == b"data")
+        .map_or(wav.len(), |i| i + 8);
+    wav.get(start..).unwrap_or_default()
+}
+
 // All upstream calls use FFmpeg PCM16 mono. Check the actual samples too:
 // a microphone may have produced a structurally valid but silent file.
 fn audible_pcm(bytes: &[u8]) -> bool {
-    let pcm_start = bytes
-        .windows(4)
-        .position(|v| v == b"data")
-        .map_or(bytes.len(), |i| i + 8);
-    bytes
-        .get(pcm_start..)
-        .unwrap_or_default()
+    pcm(bytes)
         .as_chunks::<2>()
         .0
         .iter()
@@ -947,6 +985,59 @@ mod tests {
             shot.sound.offset = 1.2;
             assert!(prepare_sound(&exe, &dir.0, &shot).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_replaced_word_is_not_accelerated_by_the_silence_around_it() -> Result<()> {
+        let Some(exe) = settings::find_ffmpeg_binary() else {
+            eprintln!("FFmpeg is unavailable, skipping local audio integration");
+            return Ok(());
+        };
+        let dir = scratch();
+        let raw = dir.0.join("word.wav");
+        // One second of near silence, a 0.4 s word, then half a second of silence.
+        render(
+            ffmpeg(&exe).args([
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc='if(between(t,1,1.4),0.3*sin(2*PI*440*t),0.0005*sin(2*PI*90*t))':d=1.9:s=48000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+            ]),
+            &raw,
+        )?;
+        let (from, until) = speech_bounds(&fs::read(&raw)?, 1.9);
+        assert!((from - 0.96).abs() < 0.02 && (until - 1.48).abs() < 0.02);
+        let voice = Voice {
+            raw,
+            fitted: dir.0.join("fitted.wav"),
+            request: Request {
+                clip_id: "clip".into(),
+                start: 0.,
+                end: 0.6,
+                text: "Bonjour".into(),
+                voice: true,
+                camera: false,
+                has_voice: false,
+                missing_camera: false,
+                missing_voice: false,
+            },
+        };
+        fit_voice(&exe, &dir.0, &voice)?;
+        let fitted = fs::read(&voice.fitted)?;
+        let loud = |range: std::ops::Range<usize>| {
+            pcm(&fitted).as_chunks::<2>().0[range]
+                .iter()
+                .any(|s| i16::from_le_bytes(*s).unsigned_abs() > 1000)
+        };
+        // It keeps its natural 0.4 s from the start of the passage. The whole
+        // take used to be squeezed into it, leaving 0.13 s for the word.
+        assert_eq!(pcm(&fitted).len() / 2, 28_800);
+        assert!(loud(2_400..4_800) && loud(18_000..20_000) && !loud(24_000..28_800));
         Ok(())
     }
 

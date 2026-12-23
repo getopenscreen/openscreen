@@ -652,7 +652,7 @@ fn parse_pcm16_wav(bytes: &[u8]) -> Option<(u32, u16, &[u8])> {
 }
 
 /// Write a standard PCM16 RIFF WAVE file.
-fn write_pcm16_wav(path: &Path, sample_rate: u32, channels: u16, pcm_bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_pcm16_wav(path: &Path, sample_rate: u32, channels: u16, pcm_bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

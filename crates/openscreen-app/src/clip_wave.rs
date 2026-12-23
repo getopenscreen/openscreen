@@ -80,7 +80,12 @@ fn peaks(path: &str, duration: Option<f64>) -> Peaks {
     if let Some(hit) = cache.get(&key) {
         return hit.clone();
     }
-    let found = decode(path, duration.filter(|d| d.is_finite() && *d > 0.));
+    // A generated voice can be ten times quieter than the recording next to it.
+    // Playback and export level both with this gain, so the curve does too.
+    let found = decode(path, duration.filter(|d| d.is_finite() && *d > 0.)).map(|p| {
+        let gain = heard_gain(path);
+        p.iter().map(|v| (v * gain).min(1.)).collect()
+    });
     cache.insert(key, found.clone());
     found
 }
@@ -108,7 +113,56 @@ fn decode(path: &str, duration: Option<f64>) -> Peaks {
     (!out.is_empty()).then(|| out.into())
 }
 
+#[cfg(feature = "compositor-bridge")]
+fn heard_gain(path: &str) -> f32 {
+    10_f32.powf(openscreen_compositor::audio::loudness_gain_db(path) / 20.)
+}
+
+#[cfg(not(feature = "compositor-bridge"))]
+fn heard_gain(_: &str) -> f32 {
+    1.
+}
+
 #[cfg(not(feature = "compositor-bridge"))]
 fn decode(_: &str, _: Option<f64>) -> Peaks {
     None
+}
+
+#[cfg(all(test, feature = "compositor-bridge"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quiet_voice_stays_readable_next_to_a_loud_recording() {
+        let dir = std::env::temp_dir().join(format!("openscreen-clip-wave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = |name: &str, level: f32| {
+            let pcm: Vec<u8> = (0..96_000)
+                .map(|i| (i as f32 * 440. * std::f32::consts::TAU / 48_000.).sin() * level * 32_767.)
+                .flat_map(|v| (v as i16).to_le_bytes())
+                .collect();
+            let path = dir.join(name);
+            crate::avatar_store::write_pcm16_wav(&path, 48_000, 1, &pcm).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let clip = |id: &str, at: f64| {
+            serde_json::json!({"id":id,"assetId":id,"sourceStartSec":0.0,"sourceEndSec":2.0,
+                "timelineStartSec":at,"timelineEndSec":at + 2.0,"wordRefs":[],"origin":"user","reason":""})
+        };
+        let doc: AxcutDocument = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 9,
+            "project": {"id":"p","title":"t","createdAt":"","updatedAt":""},
+            "assets": [
+                {"id":"loud","kind":"audio","label":"","originalPath":tone("loud.wav", 0.8),"durationSec":2.0},
+                {"id":"voice","kind":"audio","label":"","originalPath":tone("voice.wav", 0.07),"durationSec":2.0}
+            ],
+            "transcripts": [],
+            "timeline": {"clips":[clip("loud", 0.0), clip("voice", 2.0)]}
+        }))
+        .unwrap();
+        let waves = clip_waves(&doc);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(waves.len(), 2);
+        assert!(waves[1].levels[8] > 0.5, "{:?}", waves[1].levels);
+    }
 }

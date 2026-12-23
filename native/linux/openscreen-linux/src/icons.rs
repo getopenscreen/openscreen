@@ -195,6 +195,42 @@ pub fn cursor_sprite_image(theme_id: &str, state: &str, size_px: i32) -> Option<
     Some(img)
 }
 
+/// Paints an icon centred on a point of a Cairo drawing. Nothing without SVG decoding.
+pub fn paint_lucide(cr: &gtk4::cairo::Context, icon: VectorIcon, cx: f64, cy: f64, size: f64, color_hex: &'static str) {
+    use gtk4::cairo;
+    // Sharp up to a 300 % display.
+    const DETAIL: f64 = 3.0;
+    type Key = (VectorIcon, u32, &'static str);
+    thread_local! {
+        static DRAWN: std::cell::RefCell<Vec<(Key, Option<cairo::ImageSurface>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let px = (size * DETAIL).round().max(1.0) as u32;
+    let draw = || {
+        let texture = svg_to_texture(&lucide_icon_svg(icon, px, color_hex, 2.0))?;
+        let (width, height) = (texture.width(), texture.height());
+        let stride = cairo::Format::ARgb32.stride_for_width(width as u32).ok()?;
+        let mut data = vec![0; stride as usize * height as usize];
+        texture.download(&mut data, stride as usize);
+        cairo::ImageSurface::create_for_data(data, cairo::Format::ARgb32, width, height, stride).ok()
+    };
+    DRAWN.with_borrow_mut(|drawn| {
+        let key = (icon, px, color_hex);
+        let found = drawn.iter().position(|(k, _)| *k == key).unwrap_or_else(|| {
+            drawn.push((key, draw()));
+            drawn.len() - 1
+        });
+        let Some(surface) = &drawn[found].1 else { return };
+        let scale = size / f64::from(surface.width().max(1));
+        let _ = cr.save();
+        cr.translate(cx - size / 2.0, cy - size / 2.0);
+        cr.scale(scale, scale);
+        if cr.set_source_surface(surface, 0.0, 0.0).is_ok() {
+            let _ = cr.paint();
+        }
+        let _ = cr.restore();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

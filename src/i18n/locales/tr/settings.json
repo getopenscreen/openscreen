@@ -392,6 +392,7 @@
 		}
 	},
 	"audio": {
+		"voiceEnhance": "Yapay zekâ ile ses iyileştirme",
 		"outputGain": "Çıkış seviyesi",
 		"muteRecording": "Kaydın sesini kapat",
 		"help": "Sesler otomatik olarak standart bir ses yüksekliğine getirilir. Çıkış seviyesini buradan ayarlayın; önizlemede ve dışa aktarmada aynı şekilde uygulanır.",

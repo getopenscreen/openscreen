@@ -1,8 +1,10 @@
 //! Paints the level lines, stretch selection bar, and clip top strip.
 //! Their geometry and gestures are in the core (`openscreen_core::level_lane`).
 use crate::i18n::LocaleCatalog;
+use crate::icons::paint_lucide;
 use crate::ui_state::{TimelinePill, TimelineTrackLane, V4TimelineModel};
 use gtk4::{cairo, prelude::*};
+use openscreen_app::lucide_data::VectorIcon;
 use openscreen_core::{
     clip_wave::ClipWave,
     document::AxcutDocument,
@@ -277,7 +279,7 @@ pub(super) fn menu(
     menu_target.replace(Some(lane.target.clone()));
     area.queue_draw();
 
-    let catalog = super::ACTIVE_TIMELINE_LOCALE.with(|l| LocaleCatalog::load_default(&l.borrow()));
+    let catalog = super::catalog();
     let menu = gtk4::Popover::new();
     crate::theme::set_default_cursor(&menu);
     menu.set_parent(area);
@@ -423,6 +425,8 @@ pub(super) fn waves(
             cr.rectangle(pill.x, r.y, pill.width, r.height);
             let _ = cr.fill();
             ((1., 1., 1.), 0.38, 0.60)
+        } else if lane.sound == LevelSound::Added {
+            (INK, 0.28, 0.62)
         } else {
             (INK, 0.16, 0.40)
         };
@@ -467,59 +471,18 @@ pub(super) fn draw_clip_strip(
             && pointer.is_some_and(|(x, y)| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3)
     };
 
-    // Edit (pencil) button in strip.
-    if let Some(r) = edit_rect {
-        let hot = hovered(r);
-        if hot {
+    for (icon, rect, hot) in [
+        (VectorIcon::Pencil, edit_rect, "#0b1220"),
+        (VectorIcon::Trash2, trash_rect, "#dc2626"),
+    ] {
+        let Some(r) = rect else { continue };
+        if hovered(r) {
             super::rounded_rect_path(cr, r.0, r.1, r.2, r.3, 5.);
             cr.set_source_rgba(1., 1., 1., 0.45);
             let _ = cr.fill();
         }
-        let cx = r.0 + r.2 * 0.5;
-        let cy = r.1 + r.3 * 0.5;
-        cr.set_source_rgba(INK.0, INK.1, INK.2, 0.92);
-        cr.set_line_width(1.4);
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.move_to(cx - 3.6, cy + 3.6);
-        cr.line_to(cx + 3.2, cy - 3.2);
-        let _ = cr.stroke();
-        cr.move_to(cx - 4.0, cy + 4.0);
-        cr.line_to(cx - 1.8, cy + 3.8);
-        cr.line_to(cx - 3.8, cy + 1.8);
-        cr.close_path();
-        let _ = cr.fill();
-    }
-
-    // Delete (trash) button in strip.
-    if let Some(r) = trash_rect {
-        let hot = hovered(r);
-        if hot {
-            super::rounded_rect_path(cr, r.0, r.1, r.2, r.3, 5.);
-            cr.set_source_rgba(1., 1., 1., 0.45);
-            let _ = cr.fill();
-        }
-        let cx = r.0 + r.2 * 0.5;
-        let cy = r.1 + r.3 * 0.5;
-        if hot {
-            cr.set_source_rgba(0.93, 0.27, 0.27, 1.0);
-        } else {
-            cr.set_source_rgba(INK.0, INK.1, INK.2, 0.92);
-        }
-        cr.set_line_width(1.2);
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.move_to(cx - 1.8, cy - 4.0);
-        cr.line_to(cx + 1.8, cy - 4.0);
-        cr.move_to(cx - 4.0, cy - 2.4);
-        cr.line_to(cx + 4.0, cy - 2.4);
-        cr.move_to(cx - 3.0, cy - 2.4);
-        cr.line_to(cx - 2.4, cy + 3.8);
-        cr.line_to(cx + 2.4, cy + 3.8);
-        cr.line_to(cx + 3.0, cy - 2.4);
-        cr.move_to(cx - 1.0, cy - 0.8);
-        cr.line_to(cx - 1.0, cy + 2.2);
-        cr.move_to(cx + 1.0, cy - 0.8);
-        cr.line_to(cx + 1.0, cy + 2.2);
-        let _ = cr.stroke();
+        let color = if hovered(r) { hot } else { "#0b1220" };
+        paint_lucide(cr, icon, r.0 + r.2 * 0.5, r.1 + r.3 * 0.5, 12., color);
     }
 
     // Duration label on left of strip.
@@ -611,9 +574,10 @@ pub(super) fn draw(
         if shown || lane.line.muted {
             icon(cr, lane);
         } else if pill.lane == TimelineTrackLane::AudioTrack && pill.width >= 34.0 {
-            draw_music_note(cr, pill.x + 15.0, (lane.rect.y + pill.y + pill.height) * 0.5);
+            paint_lucide(cr, VectorIcon::Music, pill.x + 15., (lane.rect.y + pill.y + pill.height) * 0.5, 12., "#0b1220");
         }
-        if let Some(LevelHint { x, label: text, .. }) = hint {
+        // While a part is selected, its bar is there instead.
+        if let Some(LevelHint { x, label: text, .. }) = hint.filter(|_| drag.is_some() || stretch.is_none()) {
             readout(cr, lane, x, &text);
         }
     }
@@ -645,7 +609,7 @@ pub(super) fn draw(
         }
         let alpha = if button.enabled { 1. } else { 0.38 };
         let icon_pad = if matches!(button.edit, LevelEdit::MuteStretch { .. }) {
-            draw_mute_glyph(cr, r.x + 15., r.y + r.height / 2., 6.5, alpha);
+            paint_lucide(cr, VectorIcon::VolumeX, r.x + 17., r.y + r.height / 2., 14., "#ffffff");
             20.
         } else {
             0.
@@ -698,101 +662,17 @@ fn line(cr: &cairo::Context, lane: &LevelLane, hovered: bool, hint: Option<&Leve
 
 fn icon(cr: &cairo::Context, lane: &LevelLane) {
     let Some((cx, cy, r)) = lane.speaker() else { return };
-    let _ = cr.save();
     cr.new_path();
-    cr.set_source_rgba(INK.0, INK.1, INK.2, 0.84);
     cr.arc(cx, cy, r, 0., TAU);
+    cr.set_source_rgba(INK.0, INK.1, INK.2, 0.84);
     let _ = cr.fill();
-    if lane.line.muted {
-        cr.set_source_rgb(0.99, 0.65, 0.65);
-    } else {
-        cr.set_source_rgb(0.92, 0.96, 0.98);
-    }
-    let u = r / 9.;
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_join(cairo::LineJoin::Round);
-    if lane.sound == LevelSound::Voice {
-        // Microphone capsule + stand (+ slash when muted).
-        let cap_w = 3.4 * u;
-        let cap_h = 5.6 * u;
-        super::rounded_rect_path(cr, cx - cap_w / 2., cy - 4.8 * u, cap_w, cap_h, cap_w / 2.);
-        cr.set_line_width(1.25);
-        let _ = cr.stroke();
-        cr.new_path();
-        cr.arc(cx, cy - 1.2 * u, 3.6 * u, 0.15, std::f64::consts::PI - 0.15);
-        let _ = cr.stroke();
-        cr.move_to(cx, cy + 2.4 * u);
-        cr.line_to(cx, cy + 4.8 * u);
-        cr.move_to(cx - 2.2 * u, cy + 4.8 * u);
-        cr.line_to(cx + 2.2 * u, cy + 4.8 * u);
-        let _ = cr.stroke();
-        if lane.line.muted {
-            cr.set_line_width(1.5);
-            cr.move_to(cx - 5. * u, cy - 5. * u);
-            cr.line_to(cx + 5. * u, cy + 5. * u);
-            let _ = cr.stroke();
-        }
-    } else {
-        // Speaker cone + waves or X.
-        cr.move_to(cx - 5. * u, cy - 1.6 * u);
-        for (dx, dy) in [(-3., -1.6), (-0.4, -4.), (-0.4, 4.), (-3., 1.6), (-5., 1.6)] {
-            cr.line_to(cx + dx * u, cy + dy * u);
-        }
-        cr.close_path();
-        let _ = cr.fill();
-        cr.set_line_width(1.3);
-        if lane.line.muted {
-            for side in [-1.7, 1.7] {
-                cr.move_to(cx + 1.6 * u, cy - side * u);
-                cr.line_to(cx + 5. * u, cy + side * u);
-            }
-        } else {
-            for wave in [2.6, 5.] {
-                cr.new_sub_path();
-                cr.arc(cx + 0.2 * u, cy, wave * u, -0.8, 0.8);
-            }
-        }
-        let _ = cr.stroke();
-    }
-    let _ = cr.restore();
-}
-
-fn draw_music_note(cr: &cairo::Context, ix: f64, cy: f64) {
-    let _ = cr.save();
-    cr.set_source_rgba(0.06, 0.08, 0.11, 0.90);
-    cr.set_line_width(1.25);
-    cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_join(cairo::LineJoin::Round);
-    cr.arc(ix - 2.0, cy + 2.4, 1.6, 0.0, TAU);
-    let _ = cr.fill();
-    cr.move_to(ix - 0.5, cy + 2.4);
-    cr.line_to(ix - 0.5, cy - 3.4);
-    cr.line_to(ix + 3.2, cy - 4.2);
-    cr.line_to(ix + 3.2, cy + 1.4);
-    let _ = cr.stroke();
-    cr.arc(ix + 1.7, cy + 1.4, 1.5, 0.0, TAU);
-    let _ = cr.fill();
-    let _ = cr.restore();
-}
-
-fn draw_mute_glyph(cr: &cairo::Context, cx: f64, cy: f64, r: f64, alpha: f64) {
-    let _ = cr.save();
-    let u = r / 6.5;
-    cr.set_source_rgba(1., 1., 1., alpha);
-    cr.move_to(cx - 4.8 * u, cy - 1.5 * u);
-    for (dx, dy) in [(-2.8, -1.5), (-0.4, -3.6), (-0.4, 3.6), (-2.8, 1.5), (-4.8, 1.5)] {
-        cr.line_to(cx + dx * u, cy + dy * u);
-    }
-    cr.close_path();
-    let _ = cr.fill();
-    cr.set_line_width(1.2);
-    cr.set_line_cap(cairo::LineCap::Round);
-    for side in [-1.5, 1.5] {
-        cr.move_to(cx + 1.4 * u, cy - side * u);
-        cr.line_to(cx + 4.4 * u, cy + side * u);
-    }
-    let _ = cr.stroke();
-    let _ = cr.restore();
+    let icon = match (lane.sound, lane.line.muted) {
+        (LevelSound::Voice, false) => VectorIcon::Mic,
+        (LevelSound::Voice, true) => VectorIcon::MicOff,
+        (_, false) => VectorIcon::Volume2,
+        (_, true) => VectorIcon::VolumeX,
+    };
+    paint_lucide(cr, icon, cx, cy, r * 1.28, if lane.line.muted { "#fca5a5" } else { "#ebf5fa" });
 }
 
 /// Above the lane, so that neither the pointer nor the line hides it.

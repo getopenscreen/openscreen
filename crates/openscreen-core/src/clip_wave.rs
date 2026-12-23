@@ -101,6 +101,31 @@ pub fn clip_waves(
     waves
 }
 
+/// The curve of each added sound over its pill, under the id of its track. Each has its own
+/// full scale, whatever part of the file is heard.
+pub fn added_waves(doc: &AxcutDocument, mut peaks: impl FnMut(&AxcutAsset) -> Sounds) -> Vec<ClipWave> {
+    doc.audio_tracks.iter().filter(|t| !crate::audio_live::is_narration(t)).filter_map(|track| {
+        let duration = (track.end_ms - track.start_ms) / 1000.;
+        let file = doc.assets.iter().find(|a| a.id == track.asset_id).map(&mut peaks)?.voice?;
+        let crest = file.iter().fold(0_f32, |a, b| a.max(*b));
+        if !duration.is_finite() || duration <= 0. || crest <= 1e-4 {
+            return None;
+        }
+        let from = crate::clip_sound::track_source_start(track);
+        let count = ((duration * 8.).round() as usize).clamp(20, 400);
+        let step = duration / count as f64;
+        let file = Some(file);
+        let levels = (0..count).map(|i| {
+            let mut sec = from + i as f64 * step;
+            if track.loop_enabled && track.duration_sec > 0.01 {
+                sec = sec.rem_euclid(track.duration_sec);
+            }
+            (peak(&file, sec, sec + step) / crest).min(1.)
+        }).collect();
+        Some(ClipWave { clip_id: track.id.clone(), levels, others: Vec::new() })
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +200,28 @@ mod tests {
         near(&others[9..15], 0.);
         near(&others[17..23], 1.);
         near(&others[25..31], 0.);
+    }
+
+    #[test]
+    fn an_added_sound_shows_the_part_that_its_pill_plays() {
+        let mut doc: AxcutDocument = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 9,
+            "project": {"id":"p","title":"t","createdAt":"","updatedAt":""},
+            "assets": [{"id":"song","kind":"audio","label":"","originalPath":"song","durationSec":2.0}],
+            "transcripts": [],
+            "timeline": {"clips":[]},
+            "audioTracks": [{"id":"m","assetId":"song","kind":"music","startMs":5000.0,"endMs":7000.0,
+                "offsetMs":1000,"durationSec":2.0}]
+        })).unwrap();
+        // Quiet, then loud.
+        let song = |_: &AxcutAsset| Sounds { voice: Some([[0.1; 50], [0.4; 50]].concat().into()), system: None };
+        let wave = &added_waves(&doc, song)[0];
+        assert_eq!(wave.clip_id, "m");
+        let half = wave.levels.len() / 2;
+        assert!(wave.levels[..half].iter().all(|v| *v == 1.), "{:?}", wave.levels);
+        assert!(wave.levels[half..].iter().all(|v| *v == 0.), "{:?}", wave.levels);
+        doc.audio_tracks[0].loop_enabled = true;
+        let wave = &added_waves(&doc, song)[0];
+        assert!(wave.levels[half + 1..].iter().all(|v| (*v - 0.25).abs() < 1e-6), "{:?}", wave.levels);
     }
 }

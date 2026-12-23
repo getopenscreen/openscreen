@@ -1,6 +1,6 @@
 //! Decoded peaks behind `openscreen_core::clip_wave`, shared by the three shells.
-use openscreen_core::clip_wave::{clip_waves as project, ClipWave, Sounds};
-use openscreen_core::document::AxcutDocument;
+use openscreen_core::clip_wave::{added_waves, clip_waves as project, ClipWave, Sounds};
+use openscreen_core::document::{AxcutAsset, AxcutDocument};
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -16,15 +16,21 @@ pub struct ClipWaves {
     of: Option<AxcutDocument>,
     checked: Option<Instant>,
     running: Option<mpsc::Receiver<Vec<ClipWave>>>,
+    read: fn(&AxcutDocument) -> Vec<ClipWave>,
 }
 
 impl Default for ClipWaves {
     fn default() -> Self {
-        Self { shown: Vec::new().into(), of: None, checked: None, running: None }
+        Self { shown: Vec::new().into(), of: None, checked: None, running: None, read: clip_waves }
     }
 }
 
 impl ClipWaves {
+    /// The added sounds too, under the ids of their tracks.
+    pub fn with_added_sounds() -> Self {
+        Self { read: all_waves, ..Self::default() }
+    }
+
     pub fn shown(&self) -> Arc<[ClipWave]> {
         self.shown.clone()
     }
@@ -55,8 +61,8 @@ impl ClipWaves {
         if self.of.as_ref() != Some(doc) {
             self.of = Some(doc.clone());
             let (tx, rx) = mpsc::channel();
-            let doc = doc.clone();
-            std::thread::spawn(move || tx.send(clip_waves(&doc)));
+            let (doc, read) = (doc.clone(), self.read);
+            std::thread::spawn(move || tx.send(read(&doc)));
             self.running = Some(rx);
         }
         false
@@ -65,17 +71,26 @@ impl ClipWaves {
 
 /// Decodes missing files, so call it away from the UI thread.
 pub fn clip_waves(doc: &AxcutDocument) -> Vec<ClipWave> {
-    project(doc, |asset| {
-        let path = crate::settings_store::resolve_bundled_asset_path(asset.effective_audio_source_path());
-        let of = |file: &std::path::Path| peaks(&file.to_string_lossy(), asset.duration_sec, &path);
-        match crate::take_sounds::apart(path.as_ref()) {
-            Some([voice, system]) => Sounds {
-                voice: voice.as_deref().and_then(of),
-                system: system.as_deref().and_then(of),
-            },
-            None => Sounds { voice: of(path.as_ref()), system: None },
-        }
-    })
+    project(doc, sounds)
+}
+
+/// [`clip_waves`], then those of the added sounds.
+pub fn all_waves(doc: &AxcutDocument) -> Vec<ClipWave> {
+    let mut waves = clip_waves(doc);
+    waves.extend(added_waves(doc, sounds));
+    waves
+}
+
+fn sounds(asset: &AxcutAsset) -> Sounds {
+    let path = crate::settings_store::resolve_bundled_asset_path(asset.effective_audio_source_path());
+    let of = |file: &std::path::Path| peaks(&file.to_string_lossy(), asset.duration_sec, &path);
+    match crate::take_sounds::apart(path.as_ref()) {
+        Some([voice, system]) => Sounds {
+            voice: voice.as_deref().and_then(of),
+            system: system.as_deref().and_then(of),
+        },
+        None => Sounds { voice: of(path.as_ref()), system: None },
+    }
 }
 
 /// `heard_as` is the file playback levels: both sounds of a take follow its mix.

@@ -379,6 +379,9 @@ public final class AppDocumentController: ObservableObject {
     @Published public var levelCancelNonce: Int = 0
     /// True while a timeline level drag is active so Escape cancels it first.
     public var isLevelDragging: Bool = false
+    /// True while the pointer is on a level line or on the bar of its selected part. A press
+    /// anywhere else drops the selection.
+    var pointerOnLevels: Bool = false
     @Published public var chatOpen: Bool = false
     @Published public var selection: TimelineSelection?
     @Published public var livePillPreview: LiveTimelineSpanPreview?

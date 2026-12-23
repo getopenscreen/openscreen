@@ -64,8 +64,8 @@ use crate::icons::{cursor_sprite_image, lucide_image, zoom_camera_preset_widget}
 use crate::secrets_linux::LinuxSecretServiceStore;
 use crate::theme::{apply_interactive_cursors, build_help_popover_button, mark_custom_cursor};
 use crate::ui_state::{
-    display_crop, extract_transcript_words, remove_legacy_editor_field,
-    set_clip_crop_region, set_legacy_editor_field, InspectorFacet, TimelineSelection, FULL_FRAME,
+    display_crop, extract_transcript_words, is_recording_muted, remove_legacy_editor_field,
+    set_clip_crop_region, set_legacy_editor_field, toggle_mute_recording, InspectorFacet, TimelineSelection, FULL_FRAME,
 };
 use crate::video_player::DecodedFrame;
 use crate::widgets::timeline::{Tool, ToolCallback};
@@ -455,6 +455,8 @@ struct LayoutControls {
 struct AudioControls {
     /// The volumes of the selected clip, empty without one.
     clip_box: gtk4::Box,
+    /// Settings of an older project, empty without one.
+    old_box: gtk4::Box,
     voice_enhance_sw: gtk4::Switch,
 }
 
@@ -3221,6 +3223,7 @@ impl FloatingInspectorWidget {
         while let Some(child) = body.first_child() {
             body.remove(&child);
         }
+        self.show_old_mute();
         let selection = self.active_selection.borrow().clone();
         let Some(TimelineSelection::Clip(clip_id)) = selection else { return };
         let volumes = level_lane::clip_volumes(&self.session.doc.borrow(), &clip_id);
@@ -3291,6 +3294,40 @@ impl FloatingInspectorWidget {
         }
         apply_interactive_cursors(body);
         body.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    }
+
+    /// An older project can still mute its whole recording. The switch only shows there, to be
+    /// turned off, and then it is gone.
+    fn show_old_mute(&self) {
+        let body = &self.audio_controls.old_box;
+        while let Some(child) = body.first_child() {
+            body.remove(&child);
+        }
+        if !is_recording_muted(&self.session.doc.borrow()) {
+            return;
+        }
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let label = gtk4::Label::new(Some(
+            &self.locale.borrow().t_or("settings.audio.muteRecording", "Mute recording"),
+        ));
+        label.add_css_class("heading");
+        label.set_hexpand(true);
+        label.set_xalign(0.);
+        label.set_wrap(true);
+        let switch = gtk4::Switch::new();
+        switch.set_valign(gtk4::Align::Center);
+        switch.set_active(true);
+        row.append(&label);
+        row.append(&switch);
+        body.append(&row);
+        let session = self.session.clone();
+        switch.connect_state_set(move |_, on| {
+            if !on && session.commit("Unmute recording", |doc| toggle_mute_recording(doc).is_ok()) {
+                row.set_visible(false);
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        apply_interactive_cursors(body);
     }
 
     fn populate_audio_track_controls(&self, cat: &LocaleCatalog, track_id: &str) {
@@ -7437,11 +7474,14 @@ fn build_audio_page(
     ve_row.append(&ve_lbl);
     ve_row.append(&voice_enhance_sw);
     page.append(&ve_row);
+    let old_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    page.append(&old_box);
 
     (
         page,
         AudioControls {
             clip_box,
+            old_box,
             voice_enhance_sw,
         },
     )

@@ -136,7 +136,7 @@ pub fn compute_responsive_editor_layout(
     let horizontal_split_pos = (workspace_w - inspector_total_w).max(MIN_PREVIEW_W);
 
     let body_h = (h - HEADER_H).max(MIN_PREVIEW_H + MIN_TIMELINE_H);
-    let default_tl_h = if h <= 720 { 212 } else { 227 };
+    let default_tl_h = if h <= 720 { 240 } else { 267 };
     let min_top = MIN_PREVIEW_H + 24;
     let max_top = (body_h - MIN_TIMELINE_H).max(min_top);
     let target_top = current_vertical_split
@@ -2362,6 +2362,23 @@ impl OpenScreenAppWindow {
 
         // Keyboard shortcuts dispatcher (`ShortcutMap` + Fixed Ctrl+Z/Ctrl+Shift+Z/Ctrl+S)
         // Guarded so typing inside inline title rename, search, or text entries is NEVER hijacked!
+        // A click anywhere but on the timeline drops the selected part of a level line. The
+        // timeline handles its own clicks.
+        {
+            let press = gtk4::GestureClick::new();
+            press.set_button(0);
+            press.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let stretch = Rc::clone(&timeline.level_stretch);
+            let area = timeline.drawing_area.clone();
+            press.connect_pressed(move |gesture, _, x, y| {
+                let on_area = gesture.widget().and_then(|w| w.pick(x, y, gtk4::PickFlags::DEFAULT))
+                    .is_some_and(|w| w == *area.upcast_ref::<gtk4::Widget>());
+                if !on_area && stretch.take().is_some() {
+                    area.queue_draw();
+                }
+            });
+            window.add_controller(press);
+        }
         let key_ctrl = gtk4::EventControllerKey::new();
         {
             let win_ref = window.clone();

@@ -392,6 +392,7 @@
 		}
 	},
 	"audio": {
+		"voiceEnhance": "KI-Stimmverbesserung",
 		"outputGain": "Ausgangspegel",
 		"muteRecording": "Aufnahme stummschalten",
 		"help": "Stimmen werden automatisch auf eine Standardlautheit gebracht. Passe den Ausgangspegel davon ausgehend an; er gilt in der Vorschau und im Export identisch.",

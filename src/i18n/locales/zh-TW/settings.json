@@ -392,6 +392,7 @@
 		}
 	},
 	"audio": {
+		"voiceEnhance": "AI 人聲增強",
 		"outputGain": "輸出音量",
 		"muteRecording": "將錄影靜音",
 		"help": "人聲會自動統一到標準響度。在此基礎上調整輸出音量；它在預覽與匯出中的效果完全一致。",

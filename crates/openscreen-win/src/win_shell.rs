@@ -7925,11 +7925,12 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
     let (x, y) = logical_coords(hwnd, lparam);
     ctx.layout_dirty = true;
     let layout = current_layout(ctx, hwnd);
-    if !layout.track_viewport.contains(x, y) && !ctx.state.level_stretch_bar(&layout).iter().any(|b| b.rect.contains(x, y)) {
-        if ctx.state.level_stretch.take().is_some() {
-            ctx.needs_render = true;
-            ctx.uia_deferred = true;
-        }
+    if !layout.track_viewport.contains(x, y)
+        && !ctx.state.level_stretch_bar(&layout).iter().any(|b| b.rect.contains(x, y))
+        && ctx.state.level_stretch.take().is_some()
+    {
+        ctx.needs_render = true;
+        ctx.uia_deferred = true;
     }
 
     if let Some(panel) = ctx.state.divider_at(&layout, x, y) {

@@ -314,11 +314,16 @@ pub fn insert_hold(
     Ok(id)
 }
 
-/// Only newly typed content extends a hold. Ordinary deletion leaves all the
-/// existing time in place. A trim remains a reversible timeline operation.
+/// Extend a hold without shortening it.
 pub fn grow_hold(doc: &mut AxcutDocument, clip_id: &str, duration: f64) -> Result<()> {
+    let host = &doc.timeline.clips[index(doc, clip_id)?];
+    resize_hold(doc, clip_id, duration.max(host.timeline_end_sec - host.timeline_start_sec))
+}
+
+/// Resize a draft still and ripple later clips in either direction.
+pub fn resize_hold(doc: &mut AxcutDocument, clip_id: &str, duration: f64) -> Result<()> {
     ensure!(
-        duration.is_finite() && duration >= 0.,
+        duration.is_finite() && duration > 0.,
         "invalid hold duration"
     );
     let idx = index(doc, clip_id)?;
@@ -333,7 +338,7 @@ pub fn grow_hold(doc: &mut AxcutDocument, clip_id: &str, duration: f64) -> Resul
     );
     let at = host.timeline_end_sec;
     let delta = duration - (at - host.timeline_start_sec);
-    if delta <= EPS {
+    if delta.abs() <= EPS {
         return Ok(());
     }
     crate::timeline::pills::prepare_clip_edit(doc);

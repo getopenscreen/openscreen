@@ -831,7 +831,6 @@ struct CompletedCaptureStop {
 type DeviceRefreshPayload = (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>);
 
 mod avatar_video;
-mod narration_mic;
 mod narration_generate;
 mod narration_input;
 mod notes_window;
@@ -953,7 +952,6 @@ pub(crate) fn is_wallpaper_motion_active(state: &EditorPilotState) -> bool {
 pub(crate) fn should_spin_editor_event_loop(
     editor_vis: bool,
     needs_render: bool,
-    narration_recording: bool,
     playing: bool,
     clip_reorder_animating: bool,
     scene_dirty: bool,
@@ -968,7 +966,6 @@ pub(crate) fn should_spin_editor_event_loop(
         return needs_render || scene_dirty;
     }
     needs_render
-        || narration_recording
         || playing
         || clip_reorder_animating
         || scene_dirty
@@ -977,7 +974,6 @@ pub(crate) fn should_spin_editor_event_loop(
 }
 
 struct EditorWindowCtx {
-    narration_mic: Option<narration_mic::Mic>,
     narration_generation: Option<narration_generate::Generation>,
     narration_input: narration_input::Input,
     voiceover_rec: Option<VoiceoverTake>,
@@ -2300,7 +2296,6 @@ impl Win32PilotSession {
         let restore_instance_msg = single_instance_restore_msg();
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let mut ctx = Box::new(EditorWindowCtx {
-            narration_mic: None,
             narration_generation: None,
             narration_input: Default::default(),
             voiceover_rec: None,
@@ -3455,8 +3450,7 @@ impl Win32PilotSession {
             }
         } else {
             self.ctx.mic_ctrl.set_desired(None);
-            if !self.ctx.state.narration.recording
-                && !self.ctx.state.voiceover_recording
+            if !self.ctx.state.voiceover_recording
                 && self.ctx.state.rec_mic_level > 0.0 {
                 self.ctx.state.rec_mic_level = 0.0;
                 self.ctx.hud.mic_level = 0.0;
@@ -3654,14 +3648,11 @@ impl Win32PilotSession {
             .clamp(0.0, 0.1);
         self.ctx.last_tick = now;
 
-        // Grab primary & per-asset waveform peaks non-blockingly when newly decoded (`AUD-4`).
+        if self.ctx.state.clip_waves.poll(&self.ctx.state.doc) {
+            self.ctx.needs_render = true;
+        }
+        // Grab per-asset waveform peaks non-blockingly when newly decoded (`AUD-4`).
         if let Ok(guard) = self.ctx.audio.try_lock() {
-            if self.ctx.state.waveform_peaks.is_empty() {
-                if let Some(ref peaks) = guard.waveform_peaks {
-                    self.ctx.state.waveform_peaks = peaks.clone();
-                    self.ctx.needs_render = true;
-                }
-            }
             for (aid, peaks) in &guard.asset_waveform_peaks {
                 let needs_update = match self.ctx.state.asset_waveform_peaks.get(aid) {
                     Some(existing) => existing.len() != peaks.len(),
@@ -4004,7 +3995,6 @@ impl Win32PilotSession {
             let active_editor = should_spin_editor_event_loop(
                 editor_vis,
                 self.ctx.needs_render,
-                self.ctx.state.narration.recording,
                 self.ctx.state.playing,
                 clip_reorder_animating,
                 self.ctx.state.scene_dirty,
@@ -4612,7 +4602,6 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_CLOSE => {
-                narration_mic::cancel(ctx);
                 cancel_timeline_voiceover(ctx);
                 // CHK-1: Never silently drop unsaved changes or an active export on window close!
                 guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Close);
@@ -6605,7 +6594,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.state.edit_clip_playing = false;
                         ctx.state.avatar_studio_playing = false;
                         ctx.state.focused_input = None;
-                        ctx.state.dialog = ActiveDialog::None;
+                        ctx.state.dialog = ctx.state.transcript_review.after(ctx.state.dialog);
                         ctx.state.dialog_scroll_y = 0.0;
                         ctx.state.settings_provider_detail_open = false;
                         ctx.state.capturing_shortcut = None;
@@ -7429,6 +7418,9 @@ unsafe extern "system" fn editor_wnd_proc(
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.state.hover_point = Some((x, y));
                 if std::mem::take(&mut ctx.state.narration.dragging) {
+                    if ctx.state.dialog == ActiveDialog::TranscriptReview {
+                        ctx.state.transcript_review.release();
+                    }
                     ctx.state.narration.follow = true;
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
@@ -7450,6 +7442,9 @@ unsafe extern "system" fn editor_wnd_proc(
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.layout_dirty = true;
                 let layout = current_layout(ctx, hwnd);
+                if narration_input::context_menu(ctx, &layout, x, y) {
+                    return LRESULT(0);
+                }
                 if ctx.state.dialog == ActiveDialog::None {
                     ctx.state.app_menu_open = false;
                     ctx.state.app_menu_lang_open = false;
@@ -7710,7 +7705,6 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_DESTROY => {
-                narration_mic::cancel(ctx);
                 cancel_timeline_voiceover(ctx);
                 narration_generate::cancel(ctx);
                 // F3-1: Gracefully stop/cancel any live WGC recording + cursor sampler so wgc-capture never orphans.
@@ -7863,9 +7857,8 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
     }
 
     // An edge gesture must not dismiss an open Transcript range or generation
-    // chooser. Only an active recording owns the pointer outside the panel.
+    // chooser.
     let resizing_pill = layout.track_viewport.contains(x, y)
-        && ctx.narration_mic.is_none()
         && layout.pills.iter().any(|p| pill_resize_edge_hit(p.rect, p.kind, x, y).is_some());
     if !resizing_pill && narration_input::click(ctx,&layout,x,y,false) { return LRESULT(0); }
 
@@ -9066,7 +9059,11 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     spawn_async_device_refresh(ctx);
                 }
             }
-            ctx.state.dialog = dlg;
+            ctx.state.dialog = if dlg == ActiveDialog::None {
+                ctx.state.transcript_review.after(ctx.state.dialog)
+            } else {
+                dlg
+            };
             ctx.state.dialog_scroll_y = 0.0;
             ctx.state.settings_provider_detail_open = false;
             ctx.state.clip_picker_open = false;
@@ -9109,6 +9106,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.state.help_popover_open = false;
         }
         UiControlHit::PanelControl(act) => {
+            if let InspectorControlAction::TranscriptReview(cmd) = act {
+                narration_input::review_command(ctx, cmd);
+                return;
+            }
             if let InspectorControlAction::Narration(a) = act {
                 narration_input::action(ctx,a);
                 return;
@@ -10438,7 +10439,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         g.asset_pcm.clear();
                         g.asset_loudness_gain.clear();
                         g.decoded_pcm = None;
-                        g.waveform_peaks = None;
                         g.clock.mute_recording = false;
                         g.output_gain_linear = 1.0;
                         g.clock.seek(0.0, &ctx.state.doc);
@@ -13445,7 +13445,6 @@ fn complete_wgc_recording_stop(
                 ctx.state.selected_id = Some(clip_id);
                 ctx.state.timeline_sec = 0.0;
                 ctx.state.playing = false;
-                ctx.state.waveform_peaks.clear();
                 ctx.state.dirty = false;
             } else {
                 let prev = ctx.state.doc.clone();
@@ -14644,7 +14643,7 @@ fn start_timeline_voiceover(ctx: &mut EditorWindowCtx) {
         return;
     }
     let fr = ctx.state.locale.starts_with("fr");
-    if ctx.capture.is_some() || ctx.avatar_rec.is_some() || ctx.narration_mic.is_some() {
+    if ctx.capture.is_some() || ctx.avatar_rec.is_some() {
         ctx.state.status_banner = Some(if fr {
             "Arrêtez l'enregistrement en cours avant d'enregistrer une voix off.".into()
         } else {
@@ -15458,22 +15457,22 @@ mod perf_regression_tests {
     fn win_p1_1_stationary_drag_and_export_idle_do_not_busy_spin_event_loop() {
         // Stationary drag (`needs_render=false`, `!playing`, `!clip_reorder_animating`) -> MUST sleep!
         assert!(
-            !should_spin_editor_event_loop(true, false, false, false, false, false, false, false, false),
+            !should_spin_editor_event_loop(true, false, false, false, false, false, false, false),
             "stationary drag when !needs_render must wait cleanly in MsgWaitForMultipleObjectsEx"
         );
         // Active render or playback or ClipReorder spring animation -> spin paced by VSync.
-        assert!(should_spin_editor_event_loop(true, true, false, false, false, false, false, false, false));
-        assert!(should_spin_editor_event_loop(true, false, false, true, false, false, false, false, false));
-        assert!(should_spin_editor_event_loop(true, false, false, false, true, false, false, false, false));
+        assert!(should_spin_editor_event_loop(true, true, false, false, false, false, false, false));
+        assert!(should_spin_editor_event_loop(true, false, true, false, false, false, false, false));
+        assert!(should_spin_editor_event_loop(true, false, false, true, false, false, false, false));
 
         // During export (`export_running=true`), animated wallpaper & background video frames
         // must NOT keep the editor spinning when `!needs_render` (`EXP-P0-1`).
         assert!(
-            !should_spin_editor_event_loop(true, false, false, false, false, false, true, true, true),
+            !should_spin_editor_event_loop(true, false, false, false, false, true, true, true),
             "active export must suppress idle wallpaper/video spin while !needs_render"
         );
         // Only repaint on the 10 Hz progress tick (`needs_render=true`).
-        assert!(should_spin_editor_event_loop(true, true, false, false, false, false, false, false, true));
+        assert!(should_spin_editor_event_loop(true, true, false, false, false, false, false, true));
     }
 
     #[test]
@@ -15562,7 +15561,6 @@ mod perf_regression_tests {
             false,
             false,
             false,
-            false,
             is_wallpaper_motion_active(&st),
             false,
         ));
@@ -15572,7 +15570,6 @@ mod perf_regression_tests {
         assert!(is_wallpaper_motion_active(&st));
         assert!(should_spin_editor_event_loop(
             true,
-            false,
             false,
             false,
             false,
@@ -15592,7 +15589,6 @@ mod perf_regression_tests {
         assert!(!is_wallpaper_motion_active(&st));
         assert!(!should_spin_editor_event_loop(
             true,
-            false,
             false,
             false,
             false,

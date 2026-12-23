@@ -47,6 +47,10 @@ pub struct AxcutDocument {
     pub layout_regions: Option<Vec<LayoutRegion>>,
     #[serde(default)]
     pub legacy_editor: Option<Value>,
+    /// The project before its first transcript edit, as JSON. Kept as text so
+    /// that copying or loading a project never has to read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_narration: Option<std::sync::Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +209,9 @@ pub struct AxcutCameraTrack {
     /// Independent replacements on the source clock. Use camera_at for playback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub narration_camera: Option<crate::camera::NarrationCamera>,
+    /// Non-destructive transcript exclusions on the source clock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_camera: Vec<std::ops::Range<f64>>,
 }
 
 impl Default for AxcutCameraTrack {
@@ -224,6 +231,7 @@ impl Default for AxcutCameraTrack {
             avatar_transcript: None,
             avatar_cues: Vec::new(),
             narration_camera: None,
+            excluded_camera: Vec::new(),
         }
     }
 }
@@ -358,6 +366,8 @@ pub enum WordSource {
     /// Explicit opt-in for the next render. Old Synth words can already have
     /// embedded audio and must never implicitly request another paid render.
     Retake,
+    /// Typed text that no playing take pronounces yet.
+    Script,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1235,6 +1245,7 @@ pub fn create_empty_document(
         audio_tracks: Vec::new(),
         layout_regions: None,
         legacy_editor: None,
+        original_narration: None,
     }
 }
 

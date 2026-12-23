@@ -15,6 +15,7 @@ enum Event {
 
 pub(super) struct Generation {
     before: AxcutDocument,
+    prepared: Option<AxcutDocument>,
     cancel: Arc<AtomicBool>,
     events: Receiver<Event>,
 }
@@ -37,10 +38,6 @@ fn status(ctx: &mut EditorWindowCtx, message: impl Into<String>) {
 pub(super) fn start(ctx: &mut EditorWindowCtx) {
     let state = &ctx.state;
     if ctx.narration_generation.is_some()
-        || !state.narration.generation_open
-        || state.narration.recording
-        || state.narration.transcribing
-        || state.dialog == ActiveDialog::NarrationVoice
         || state.narration.generating()
     {
         return;
@@ -50,12 +47,14 @@ pub(super) fn start(ctx: &mut EditorWindowCtx) {
     let state = &ctx.state;
     let plan = match media::review(state) {
         Err(e) if e.is::<media::Setup>() => {
-            ctx.state
-                .narration_action(crate::narration::Action::Configure);
-            refresh_voice_settings(ctx);
+            return narration_input::review_command(ctx, crate::transcript_review::Command::Settings);
+        }
+        Ok(p) if p.empty() => {
+            if let Some(plan) = ctx.state.transcript_review.plan.take() {
+                ctx.state.commit_transcript_review(plan.into_document(), "Apply transcript changes");
+            }
             return;
         }
-        Ok(p) if p.empty() => return status(ctx, "Rien à générer."),
         Err(e) => return status(ctx, e.to_string()),
         Ok(p) => p,
     };
@@ -91,11 +90,12 @@ pub(super) fn start(ctx: &mut EditorWindowCtx) {
     }
     ctx.narration_generation = Some(Generation {
         before: ctx.state.doc.clone(),
+        prepared: ctx.state.transcript_review.plan.as_ref().map(|p| p.document().clone()),
         cancel,
         events,
     });
+    ctx.state.dialog = ActiveDialog::None;
     ctx.state.narration.blur();
-    ctx.state.narration.generation_open = false;
     ctx.state.narration.generation = Some(progress);
     ctx.state.narration.media_status.clear();
     ctx.layout_dirty = true;
@@ -154,11 +154,8 @@ pub(super) fn tick(ctx: &mut EditorWindowCtx) {
     let Event::Done(done) = event else {
         unreachable!()
     };
-    let job = ctx.narration_generation.take().unwrap();
+    let mut job = ctx.narration_generation.take().unwrap();
     ctx.state.narration.generation = None;
-    // A partial success can make the next review cheaper. Always recompute
-    // the bill before accepting another confirmation, including after errors.
-    ctx.state.narration.generation_open = false;
     if job.cancel.load(Ordering::Relaxed) {
         return status(
             ctx,
@@ -166,7 +163,15 @@ pub(super) fn tick(ctx: &mut EditorWindowCtx) {
         );
     }
     let fr = ctx.state.locale.starts_with("fr");
-    match done.and_then(|plan| media::commit_render(&mut ctx.state, &job.before, *plan)) {
+    match done.and_then(|plan| {
+        if let Some(prepared) = job.prepared.take() {
+            anyhow::ensure!(ctx.state.doc == job.before, "Project changed during generation; results kept in cache.");
+            let next = openscreen_app::narration_media::apply(prepared, &plan)?;
+            ctx.state.commit_transcript_review(next, "Generate narration media");
+            return Ok(media::RenderOutcome { applied: true, skipped: false });
+        }
+        media::commit_render(&mut ctx.state, &job.before, *plan)
+    }) {
         Ok(outcome) => {
             ctx.state.avatar_profile = avatar_store::load_avatar_profile(&ctx.state.settings_dir);
             if outcome.applied {

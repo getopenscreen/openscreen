@@ -9,12 +9,12 @@ commit, artifact hash, OS, display scale, available devices and evidence for eac
 A build, a scripted model test or a screenshot of an unopened panel leaves the relevant case untested.
 
 Use **2.5.0** on a separate copy to compare existing capture, clip manipulation, playback, caption
-layout and export. Use the [new editing rules](../architecture/transcript-v3.md) for narration.
-Windows is the reference implementation for the continuous editor. On macOS and Linux first check
-which controls the package actually exposes. If it only offers the earlier word view, exercise its
-available operations, record the missing editor in TR3-01 and list the blocked IDs and reason.
-Never infer one platform's result from another. Use the displayed platform shortcuts for equivalent
-actions. Key names below follow the Windows UI.
+layout and export. The [specification](../engineering/transcript-v3.md) decides what the panel does.
+The three systems expose the same controls and the same results. Record any difference as a defect.
+Never infer one platform's result from another. Key names below follow Windows and Linux.
+
+The `TS` cases replace `TR3-01` to `TR3-32`, which described the earlier panel. Older logs keep
+the `TR3` names.
 
 ## Prepare a disposable project
 
@@ -29,19 +29,11 @@ actions. Key names below follow the Windows UI.
    take longer than the passage to animate.
 3. Transcribe the spoken clips, check the actual words and save an untouched copy. Record clip
    order, source durations, total playback duration and a few anchor frames before editing. Start
-   independent cases from this copy. Create **H**, a typed insertion, in TR3-07 and keep a copy
-   for later cases. Also keep a separate 2.5.0 project with captions, a cut and imported audio.
-4. **[Mic]** and **[Camera]** require working devices for the success path. Imported fixtures can
-   cover editing when hardware is absent. Record missing live capture separately. **[Rendered]**
-   accepts a disposable local project with completed voice and lip-sync assets or previously
-   approved cached test renders. Keep the matching media and cache together. A local WAV can
-   exercise microphone playback or supply a voice reference. It cannot prove remote synthesis.
-5. Typing, cuts, local dictation, rendering captions and inspecting a generation plan need no
-   provider credits. For a cache-only pass check the review for cached work and the absence
-   of **Paid fal.ai** before confirming. Run **[Live]** steps only with media cleared for
-   upload, a configured provider and approved spend. Otherwise stop at review, record exactly
-   which steps ran and mark the paid remainder skipped. Keep API keys, personal footage and
-   unrelated desktop content out of evidence.
+   independent cases from this copy. Also keep a separate 2.5.0 project with captions, a cut and imported audio.
+4. Writing, cuts, insertions and every review page need no provider credits. **[Live]** steps
+   need media cleared for upload, a configured provider and approved spend. Otherwise stop at the
+   summary and mark the paid remainder skipped. Keep API keys, personal footage and unrelated
+   desktop content out of evidence.
 
 ### Check missing audio metadata on Windows
 
@@ -70,254 +62,107 @@ speech. A silent audio track is a different case. Confirm the stream layout with
   card and Import. Return to Edit and drag the padding and radius sliders in both
   directions. Undo once per drag. Verify both numeric values and picture.
 
-## Open, navigate and select
+## Write
 
-- [ ] **TR3-01** Open **Edit → Transcript** with A–E on the timeline. Check one editable
-  document in clip order beside the preview and above the ordinary timeline. Select A, D and
-  later H in turn. Each keeps the same editor. Clicking back into the text must not swap views.
-- [ ] **TR3-02** Compare the clip numbers, time labels and dotted pauses with the saved anchors.
-  Seek from a word, the middle of C and the last visible pause. Play across a clip boundary
-  and back. The picture, playhead and transcript follow the same passage. Introduce a cut and
-  a speed change upstream. Check the displayed playback time again, allowing for rounding.
-  For a timed cross-check use 12, 6, 10, 12 and 5 second clips. Double the
-  speed of A, cut B from 3 to 5 s and place the caret 3 s into silent C.
-  Use Ctrl+Delete twice. Check for one margin marker for the two adjacent cuts
-  on C, two individual source ranges, and a 35 s transport. Restore C from
-  its marker. Playback should return to 37 s and B should keep its own cut.
-  Repeat with captions and compare the five cue boundaries against the
-  [measured MP4 and sidecars](rc3-mcp.md#speed-cuts-and-subtitle-timing).
-- [ ] **TR3-03** Move inside a word with arrows, drag a range over a line wrap, extend with
-  `Shift`, copy and paste accented text, then undo and redo. Use `Ctrl+Home` and `Ctrl+End`
-  and toggle playback with `Ctrl+Space`. The caret, selected characters and focus stay visible.
-  Spaces typed in the editor belong to the text. In a saved project with linked A
-  and D, start at a leading pause and press the playback shortcut twice. Repeat
-  while selecting one letter. Save after each pass. Compare the word counts,
-  asset IDs, transcript text, queued media and timeline with the saved baseline.
-  No empty speech or extra request should appear. Then type two words separated
-  by a plain space and verify both words and their separator survive reopening.
-- [ ] **TR3-04** Compare the floating controls at a word, a selection and a dotted pause.
-  Opening them leaves the lines in place. Check the two deletion tooltips and shortcuts, the
-  Insert/Overtype switch and the absence of a start/end stepper on a pause. Dismiss the menu.
-  A line should never become selected solely because it contains the caret.
-- [ ] **TR3-05** Switch between English and French. Resize the inspector and timeline, use a
-  narrow window and a scaled display, and scroll to the final words. Check compact tenths,
-  legible clip numbers, reachable markers, microphone and **Generate**. Reflow leaves times,
-  words and clip ownership intact. Opening Transcript keeps the chosen timeline height.
+- [ ] **TS-01 Panel.** Open **Edit → Transcript** with A–E on the timeline. Expect one continuous
+  text using the full width, a paragraph break between filmed clips, and a footer with **⋯** and
+  **Generate…**. No timestamps, clip numbers, dots, margin markers, mode switch or microphone.
+  Repeat in French and English, at the smallest window size and at a scaled display.
+- [ ] **TS-02 Correct a caption.** Select the middle letter “w” of “two” in A and type “o”. Expect
+  “too”, the caret after the new letter, captions updated during typing, the recorded voice
+  unchanged and the word in D still “two”.
+- [ ] **TS-03 Overtype in time.** Type a word shorter than the pause in A. The next word stays.
+  Continue past the pause. Only the overflow replaces the following speech and the rest keeps
+  its timing. Continue across the join with B. No clip changes duration.
+- [ ] **TS-04 Delete.** Use `Backspace` and `Delete` for one character, then `Ctrl+Backspace` and
+  `Ctrl+Delete` (`Option` on Mac) for one word. The place stays blank and selectable, the voice
+  still plays and no cut appears. Hold `Backspace` past the last letter. It must never cut footage.
+- [ ] **TS-05 Playhead and caret.** Click a word. The playhead follows. Then scrub over words,
+  blanks and an insertion while a range is selected. A thin line follows the time. The
+  selection, the focus and the next typed character stay where they were.
+- [ ] **TS-06 Undo.** After TS-02 to TS-04 press `Ctrl+Z` (`⌘Z`) until the project is back to
+  its first state, then redo. Each step reverts what one gesture did, on the timeline and in
+  the captions too.
 
-## Edit across the footage
+## Insert and cut
 
-- [ ] **TR3-06** Enable captions. Select a mistranscribed word in A and correct its spelling.
-  Leave **Voice** off. Listen and compare captions, duration, camera and the same word in D.
-  Only A's text and captions change. Enable then disable **Voice** for that word. Review
-  reflects the choice without submitting a job or requiring a second pronunciation field.
-  In **Overtype**, select only the middle letter “w” of “two” in “One two three.”
-  Replace it with “o”. Expect exactly “One too three.” with no extra space and with
-  the caret between the two “o” characters. Compare the word’s start and end times,
-  caption text and neighbouring words. Reopen and verify D still contains “two”.
-- [ ] **TR3-07** Place the caret between two characters inside A, choose **Insert** and type
-  a short phrase. Check H on the timeline, a held frame at the insertion point, the original
-  footage resuming there and later clips moving by H's duration. Continue typing. The same
-  insertion grows. Repeat at project start, at a word boundary and at project end.
-  End on a silent clip. Click its last dotted interval to verify Overtype, then press
-  Ctrl+End. Verify Insert at the full project duration and type one word. The original
-  silence must survive in full before H. Repeat with the microphone when available.
-- [ ] **TR3-08** Click five seconds into C. Check **Overtype** and add two words. Verify their
-  start against the clock and the remaining dots on each side. The picture advances and the
-  duration stays fixed. Switch to **Insert** midway through this text before typing. Existing
-  text and duration stay put until the next edit. Repeat an insertion in ample silence.
-- [ ] **TR3-09** Put the caret in existing speech, override to **Overtype** and replace a few
-  characters. Check the rest of the passage and its source timing. Toggle with `Insert`,
-  move between a word and a pause, then select text. Check the suggested mode at each new
-  position and that the previous edit retains its timing.
-- [ ] **TR3-10** Type a long spoken draft into a short available gap in Overtype. While the
-  draft is active check the shortage indication and the blocked generation action. Choose
-  **Extend**. Only the overflow adds a frame hold. Verify the following words and footage
-  survive. Undo the extension and inspect the original gap.
-- [ ] **TR3-11** Select the end of one clip and the start of the next. Replace the range in
-  Overtype. Confirm both occurrences keep their source boundaries, the replacement appears
-  once across the span, and D stays independent. Undo and redo, then compare the captions
-  across the join. Check that typing without a selection stops at a cut or clip boundary.
+- [ ] **TS-07 Insert a clip.** Right-click inside A and choose **Insert clip**, then type a
+  sentence. A held picture appears at that point with its own colour, the text gets a discreet
+  continuous background, and later clips move by its duration. Click elsewhere, come back to the
+  end of the insertion and add words, then delete one. The same clip grows and shrinks. Repeat
+  at the start and at the end of the project.
+- [ ] **TS-08 Remove an insertion.** Right-click filmed text. Only **Insert clip** is offered.
+  Right-click the insertion and choose **Delete inserted clip**. Undo brings back text and clip.
+  Right-click again after the undo, press `Escape`, and check that the application is still open.
+- [ ] **TS-09 Cut.** Select from the end of A to the start of B and use the cut command. The text
+  stays, struck through, with one trash icon, and the timeline shows one red pill. Clicking the
+  struck text restores nothing. Move the caret and use `Backspace` across the cut. It stays.
+- [ ] **TS-10 Undo a cut.** Click its trash icon. The text, the picture and the sound return and
+  the pill disappears. Repeat with `Ctrl+Z`. Cut the whole project, then restore it.
+- [ ] **TS-11 Copies stay independent.** Edit, cut and insert in D, then reorder it. A keeps its
+  own words, cuts and sound.
+- [ ] **TS-12 Audio curve.** A, B and a passage with a generated voice show their real waveform.
+  Type in the silence of C. Dots replace the curve under the new words only, never under a
+  blank. Undo. The real curve is back. Dots are absent from the exported video.
 
-## Erase, cut and recover
+## Prepare and review
 
-- [ ] **TR3-12** Inside a word press `Backspace`, then separately `Delete`. Each removes a
-  character. Use **Erase voice** at a word and on a selection. Listen for silence over the
-  removed speech while the picture continues. No cut appears. Repeat on H, including removing
-  all its words. Hold `Backspace` while the last letters disappear. Key repeat must stop
-  before cutting the newly exposed pause. The held clip and its duration remain. Mixed words
-  and dots also keep time.
-- [ ] **TR3-13** Erase recorded speech, type different words over it, resize to force a new
-  wrap, and hover the speaker marker in the time margin. Restore. Check the original words
-  **and** original sound, the neighbouring edits and D. Repeat after saving and reopening.
-  A never-voiced typed insertion must not offer an invented original recording.
-- [ ] **TR3-14** Press `Ctrl+Backspace` successively at words, then cut a selected range with
-  the scissors. Verify shortened playback, collapsed text and corresponding timeline trims.
-  Check the margin marker's tooltip, restore it, then undo and redo. Compare the reopened
-  space with the original duration. Repeat with `Ctrl+Delete` and across a clip boundary.
-- [ ] **TR3-15** Select dots alone and use plain `Backspace`. Repeat at the end of a silent
-  interval. Only that silence collapses. Confirm its marker remains reachable even with
-  several rows gone. Restore it. Test a fully cut passage and a nearby voice erasure.
-  Restoring either leaves the other intact. Cut the last two seconds, then the entire final
-  occurrence. At playback end compare both numbers on the transport clock with the decoded
-  export duration. Restore from the time margin and compare again. The clip’s raw duration
-  stays available for restoration. For example, on a 45.4 s copy cut the final
-  1.4 s and move to the end. Both elapsed and total should show 44.0 s. Restore
-  the cut and confirm the clock returns to 45.4 s at the new end.
-- [ ] **TR3-16** Cut inside H, resize that cut from both timeline edges and observe the text
-  and time margin after each drag. The handles keep the transcript open. Restore from the
-  margin, then remove H from the timeline. Check that only this last action removes the
-  entire clip. Undo and confirm the held frame returns.
-- [ ] **TR3-17** Drag a trim across adjacent clips, then reorder one, duplicate it and trim
-  only the duplicate. Use the moving preview to verify the drop target. Each affected
-  source interval follows its occurrence. Check the visible groups and restoration after
-  separation and rejoining. Cut the two middle characters of “This” on H, save, reopen and
-  restore. Check the word list, segment text and inserted script all read “This”. Repeat
-  by inserting H between the letters of a word in A then deleting H via the timeline.
-  Transcribe one of two untranscribed occurrences from the Transcript panel. Save while
-  the other is selected and check only the target received word references.
-  Repeat with a voice change in D and a duplicate of H. Editing
-  or restoring one copy leaves the other's words, cuts and audio unchanged.
-  On a clean copy, start with A and D pointing at the same six transcribed words.
-  Drag A’s media card back onto the montage strip. The new occurrence must include
-  the complete source and all six words. Save, reopen and inspect `wordRefs` in
-  the saved project. A, D and the new clip must each have six references, with
-  the correct IDs and source order. Repeat with a tail cut on A. The cut stays
-  with A. Check that editing the added clip leaves both earlier copies intact.
+Everything in this section is free until the green button of the summary is pressed. Read
+**Paid fal.ai** in the summary as a stop sign.
 
-## Record inside the transcript
+- [ ] **TS-13 Simple mode.** After typing, open **Generate…**. Both switches are on and the
+  summary counts the passages and their duration. Turn **Generate voices** off. The camera
+  switch turns off and locks. **Cancel** leaves the project unchanged.
+- [ ] **TS-14 Advanced control.** Open it from the summary. The text is read-only, underlined in
+  orange for the voice, violet for the camera and blue when prepared. A cut has no trash icon.
+  The window height follows a short text. With 150 words or more the text scrolls and the three
+  buttons and **Back to summary** stay reachable.
+- [ ] **TS-15 Passage menu.** Click a word, then drag over a few. The selection takes whole words.
+  The menu opens next to it, never over it, and the text underneath does not show through.
+  Repeat on the first and last lines, at the smallest window size and after scrolling. `Escape`
+  closes the menu first, then the page.
+- [ ] **TS-16 Passage choices.** Choose **Remove voice**. The camera switches to **Remove** and
+  locks. Undo with `Ctrl+Z`. Select a prepared and an untouched passage together. No choice is
+  preselected and only the row you set changes. The camera row alone keeps the voice.
+- [ ] **TS-17 Three strategies.** Each global button updates the underlines at once. Compare
+  its summary with the matching pair of switches. Passage counts and durations are equal.
+- [ ] **TS-18 Back to the summary.** The switches are replaced by **Edit advanced choices** and
+  **Return to simple mode…**. Cancel, correct one word, reopen. Only that passage loses its
+  choice. Returning to simple mode asks for confirmation and brings back both switches.
+- [ ] **TS-19 Remove without generating.** With both switches off, apply. No provider call is
+  made, mismatched voices and cameras leave playback, and one undo restores them.
+- [ ] **TS-20 Missing setup.** With an isolated profile and no provider key, the summary explains
+  what is missing and its button opens the settings. Closing them returns to the summary.
 
-- [ ] **TR3-18** **[Mic]** Set Overtype in C, click the microphone or press `Ctrl+M`, speak
-  and stop. Check immediate capture in the chosen mode, a responsive level meter, advancing
-  muted playback and a stop at the available boundary. After local recognition, the words
-  appear in the document before the voice decision. Audition in the visible review dialog.
-  Choose **Keep recording**. Play the take in place and verify there is no new draggable
-  voice-over pill. Undo the whole take.
-  - Repeat with a kept multiword recording over silence and duplicate the clip.
-    Export a reference. Erase every word on the first occurrence, leaving
-    the duration intact, and check that only its audio and cues disappear.
-    Restore all markers for that occurrence in forward order. Repeat the test
-    in reverse order and with only the middle word erased. Reopen, export
-    and compare the actual decoded samples and cues with the reference.
-    Use [the fractional word boundaries](rc3-mcp.md#restoring-a-duplicated-take)
-    for the file-based reproduction. Check that the take rejoins where
-    continuous and preserves any separate mix change on a neighbouring part.
-- [ ] **TR3-19** **[Mic]** Choose Insert in the middle of A. Start recording with the same
-  control and confirm a frozen frame. Stop and choose **Text only**. Check inserted text and
-  the new hold, no attached microphone take, and the original audio resuming afterwards.
-  Repeat with **Keep recording**. Compare duration and lip-sync eligibility.
-- [ ] **TR3-20** **[Mic]** Cancel once during capture and once during local recognition
-  using a long enough recording. Confirm a responsive editor, released microphone and no
-  partial draft, leftover hold or late attachment. Make a fresh take immediately. On a
-  longer recording check chunk order and that the final words appear only once.
-- [ ] **TR3-21** Try an unavailable microphone and a too-short take. Verify visible errors
-  and successful retry with a working device. Test silence or an unavailable recognizer.
-  Verify the offered audio-only recovery or cancellation when there are no recognized words.
-  With the model already present, test dictation offline. Record whether text arrives during
-  capture or after stop. The current Windows recognizer starts after stop.
+## Generate and restore
 
-## Plan media without spending credits
-
-On a disposable copy with no pending work, insert just a space at the end.
-The hold remains editable and has a duration. The generation count must stay
-at zero, even after filling missing media. Type “Hello” in that same draft.
-One pending passage should appear. Compare this with MCP-14.
-
-- [ ] **TR3-22** Compare a corrected word, a new insertion and text over silence. Inspect
-  **Voice** and **Camera** at the caret and on a selection. Check that unsounded new words
-  request voice, a spelling correction can keep its sound and a filmed passage can opt out
-  of camera. Confirm consistent violet speech text, a separate camera indication and no
-  conflicting insertion colour. Toggle captions independently.
-- [ ] **TR3-23** On mixed A–E and H click **Voice**, then **Camera** in the footer.
-  Windows labels this group **Fill in** where space permits. Mac and Linux use a plus
-  sign on each button. Check the counts where shown and affected words after each
-  action. Existing media and empty pauses stay intact. Exclude one passage while
-  another still needs that layer. Repeat fill. Only the eligible passage should change.
-  Repeat on a text-only project, then exclude every eligible word on both tracks.
-  Check the following behaviours in English and French.
-  - On Windows, inspect the new circular arrow and tooltip for including previously
-    skipped passages. Click it intentionally. Only that layer should be queued again.
-    Undo and check the other layer separately.
-  - On Mac and Linux the plus controls still fill missing media. Repeat each action.
-    Check the message explains that excluded words remain excluded. No new work
-    should be queued. On Mac repeat the same click. The localized message should
-    appear again without moving the text or blocking input. Check it clears after
-    about four seconds. The project and edit history should be unchanged.
-  - Compare a blank project with a project where all media are already present.
-- [ ] **TR3-24** **[Camera] [Mic]** Start from an isolated profile without a provider key,
-  voice reference or filmed clip. Open **Generate** and follow the missing requirement to
-  **AI Settings → Voice & Lip-Sync**. Test device selection, denied access, retry, the
-  localized reading prompt and a ten-second video reference. Check retake and reuse in a
-  second test project. Return to the plan without submitting. Verify the setup has no
-  global enable-on-insert switch and the Camera panel has no filmed/avatar source switch.
-- [ ] **TR3-25** Request **Camera** alone for unchanged audible B. With an eligible reference,
-  review includes a camera job and a path to confirmation. Check the indicated source for A,
-  H, a saved video reference and a borrowed filmed clip. Test insufficient footage and no
-  reference. Check the remedy. Select only camera for silent words with no sound and verify
-  the skipped reason. Add voice and check the revised plan. Exit with **Back**.
-
-## Generate, cancel and restore
-
-Run the following offline rehearsal even when a live account is unavailable.
-Keep the live boxes unchecked until those tests have actually run.
-
-- [ ] **Offline rehearsal for TR3-26–28.** Use a fresh profile without provider
-  credentials and the [synthetic 240-passage fixture](rc3-windows.md#offline-background-job-on-the-frozen-windows-zip).
-  Seed raw speech only. Confirm that review shows 240 cache hits and no paid work.
-  While the app fits speech to the edit, navigate to Media and back, seek, cancel,
-  check for zero applied tracks and compare cache timestamps on retry. Reorder one
-  clip before the retry completes. Check playback and export, then undo and redo only
-  the media application. In fresh profiles delete one clip during fitting and expect
-  228 applied passages on 19 clips. Switch projects during another run and check both
-  saved projects for late writes. Keep the two original files for comparison.
-
-- [ ] **TR3-26** **[Live]** Review a two-passage voice and camera job. Compare request counts,
-  durations and paid work with the selection. Confirm once. Observe stage, passage counter,
-  spinner and elapsed time through speech, lip-sync and assembly. While waiting, seek, play,
-  change panel, drag a slider and make an unrelated edit. Transcript edits stay locked.
-  Return to Transcript and check that success preserves the unrelated change and plays
-  exactly one voice and one camera overlay per requested passage. Correct a caption without
-  requesting a voice again. The existing take must stay in place without a new paid request.
-- [ ] **TR3-27** **[Live]** Cancel in progress. Verify visible cancellation, no partial
-  application and restored editing. Test a provider error with the test account or an
-  interrupted connection. Check a useful error and retry. A late response must leave a
-  cancelled project untouched. Check paid work again before retrying.
-  When the provider returns a cancellation URL, check that Cancel also sends
-  one cancellation request for that job. Compare the provider's final status
-  with the local project. An accepted stop request can still leave a running
-  model working. Never infer the bill from the editor status.
-  Before using an account run the local queue tests from `crates/` with
-  `cargo test --locked -p openscreen-app --lib fal_`. These use a loopback
-  server for the queued and in-progress states and for a late cancellation.
-- [ ] **TR3-28** **[Live]** In separate runs reorder an unchanged target, then delete or
-  alter a target before completion. Check that a valid result follows its occurrence, that
-  stale work cannot overwrite the changed clip or its duplicate, and that switching projects
-  never applies a result to the newly opened project. Verify one undo of applied media
-  preserves other edits made during the job.
-- [ ] **TR3-29** **[Rendered]** Restore and request exactly the same passages again. Inspect
-  reuse before confirming. Change only caption style, then one phrase, then only its duration,
-  then the lip-sync model or reference. Compare the plan after each change. Unchanged
-  neighbours stay cached, duration changes can reuse raw speech, and a camera change keeps
-  matching speech. Confirm the all-cached case without a provider key. Record any new paid
-  requests separately as **[Live]**.
-- [ ] **TR3-30** **[Rendered]** Use the separate voice and camera markers on a generated
-  passage with original voice and webcam, on B with no webcam, and on H with no original
-  audio. Remove one layer at a time. Compare original voice, a kept take or silence, original
-  webcam or no overlay, retained typed text and unaffected neighbours. Repeat with camera-only
-  output over unchanged text. Play a passage longer than its reference and check the selected
-  loop behaviour, transition and audio continuity.
+- [ ] **TS-21 Offline rehearsal.** Use a fresh profile without provider credentials and the
+  [synthetic 240-passage fixture](rc3-windows.md#offline-background-job-on-the-frozen-windows-zip).
+  The review must show cached work only. During the job navigate, seek, cancel and retry.
+  Reorder one clip and delete another. Late results never reach a deleted clip or another
+  project, and one undo removes the applied media only.
+- [ ] **TS-22 [Live] Generate.** On two short passages compare the summary with the requests.
+  Confirm once. Progress stays visible, the text is locked and the rest of the editor remains
+  usable. Afterwards the voice says the text, the lips follow, the curve is real and the passage
+  has no underline. A second **Generate…** has nothing left for them.
+- [ ] **TS-23 [Live] Cancel and fail.** Cancel one job and break the connection during another.
+  Expect a readable message, an untouched project and a working retry. Check the bill with
+  the provider, never from the editor. Before using an account run
+  `cargo test --locked -p openscreen-app --lib fal_` from `crates/`.
+- [ ] **TS-24 Restore originals.** The command sits in **⋯**, never in the right-click menu.
+  Cancel leaves everything intact. Confirm, and check the first words, sound, camera and
+  durations. Imported music and other settings remain. One undo brings the edited script back.
+  Repeat after saving and reopening.
 
 ## Reopen and export
 
-- [ ] **TR3-31** Save a project containing a corrected word, a kept take, D, a trimmed H,
-  a collapsed pause and, when available, rendered media. Quit fully and reopen. Check words,
-  duration, markers, preview, timeline and independent layer restoration. Compare with
-  opening the disposable 2.5.0 project. Verify existing cuts, captions, imported music or
-  effects and original recordings, then save to a new file.
-- [ ] **TR3-32** Export an MP4 with captions. Compare actual file duration, sound, held
-  frames, camera visibility and caption timing at both sides of each edited boundary against
-  playback. Compare A and D. Restore one cut, remove only one camera replacement, switch
-  captions off and export again. Check the expected duration delta, underlying picture,
-  unchanged neighbouring media and absence of captions in the decoded file.
+- [ ] **TS-25** Save a project containing a corrected word, a cut across two clips, an insertion
+  and, when available, generated media. Quit fully and reopen. Compare the words, the
+  struck text, the inserted background, the curves, the duration and the preview. Open the
+  disposable 2.5.0 project and check its cuts, captions and imported audio.
+- [ ] **TS-26** Export that project to MP4 with captions. Compare the decoded duration, sound,
+  held frames, camera and caption timing on both sides of each edit with playback. The cut
+  passage is absent. Undo the cut, turn captions off, export again and check both differences.
   Run the [16× fixture](#additional-checks-outside-the-automated-cases) through
   the desktop exporter at 24 fps. Check that the progress indicator uses 72 output
   frames. Compare the total with the decoded output, then repeat with a trim.
@@ -465,7 +310,7 @@ in a duration check. See the [decoded comparison](rc3-mcp.md#sdk-client-and-inde
 locate the first and last text offsets on the duplicate, including pauses. Cut the
 entire range with `editNarration`. Read the marker back and export at 24 fps. Restore
 using its `clipId` and `sourceSec` and export to a second path. Check for 240 and 480
-decoded frames respectively and compare the last timestamp with the transport in TR3-15.
+decoded frames respectively and compare the last timestamp with the transport clock.
 
 **Windows decoder checks.** From `crates/` on a machine with D3D11 hardware and
 the FFmpeg SDK, run the following command separately from the MCP suite.

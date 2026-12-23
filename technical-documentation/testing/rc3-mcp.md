@@ -846,7 +846,7 @@ unchanged revision.
 ## Restoring a duplicated take
 
 This additional test uses [MCP-02](transcript-v3.md#run-the-headless-checks)
-and the [TR3-18 recording workflow](transcript-v3.md#record-inside-the-transcript).
+and the TR3-18 recording workflow of that build.
 Use an isolated directory and the SDK with edits enabled. Keep the synthetic
 recording, project and camera samples local.
 
@@ -927,7 +927,7 @@ stage. All 53 default application tests and the opt-in FFmpeg hold
 test passed. Clippy passed for all targets in the six native crates.
 This exercises the provider adapter used by the desktop worker. It
 does not add an MCP stop tool or establish that a live provider stopped
-a model. See [TR3-27](transcript-v3.md#generate-cancel-and-restore).
+a model. See [the generation checks](transcript-v3.md#generate-and-restore).
 
 ## Speed, cuts and subtitle timing
 

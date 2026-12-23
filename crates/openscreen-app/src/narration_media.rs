@@ -970,6 +970,21 @@ pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
             *cam = AxcutCameraTrack::default();
         }
         let offset = c.offset_ms as f64 / 1000.;
+        let voice_at = |at: f64| {
+            let take = doc.audio_tracks.iter().find(|t| {
+                openscreen_core::audio_live::is_narration(t)
+                    && !t.muted
+                    && t.clip_id.as_deref() == Some(&c.clip_id)
+                    && t.source_start_sec.is_some_and(|a| a <= at)
+                    && t.source_end_sec.is_some_and(|b| b > at)
+            });
+            Some(take.map_or(String::new(), |t| t.asset_id.clone()))
+        };
+        let voices: Vec<_> = c
+            .frames
+            .iter()
+            .map(|f| voice_at(offset + f.at + f.duration * 0.5))
+            .collect();
         let replacements = c
             .frames
             .iter()
@@ -994,6 +1009,7 @@ pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
                     span,
                     path: path.clone(),
                     offset_ms: c.offset_ms,
+                    voice: voices[i].clone(),
                 }
             })
             .collect();

@@ -28,6 +28,7 @@ pub struct TranscriptWordItem {
     pub camera_requested: Option<bool>,
     #[serde(default)]
     pub from_recording: bool,
+    pub script: bool,
     #[serde(default)]
     pub keep_voice: bool,
 }
@@ -128,7 +129,11 @@ fn append_transcript_words(
                 retake_requested: w.source == Some(WordSource::Retake),
                 camera_requested: w.camera_requested,
                 keep_voice: w.keep_voice,
-                from_recording: w.source == Some(WordSource::Asr),
+                // Typing the recorded word again also returns to the recording.
+                from_recording: w.source == Some(WordSource::Asr)
+                    || (w.source == Some(WordSource::Script)
+                        && w.original_text.as_deref() == Some(w.text.as_str())),
+                script: w.source == Some(WordSource::Script),
                 trimmed: word_overlaps_trim(&trims, w.start_sec, w.end_sec),
                 edited,
                 text: w.text.clone(),
@@ -166,6 +171,7 @@ fn append_transcript_words(
                     camera_requested: None,
                     keep_voice: false,
                     from_recording: true,
+                    script: false,
                     trimmed: word_overlaps_trim(&trims, s0, s1),
                     edited: false,
                     text: part.to_owned(),

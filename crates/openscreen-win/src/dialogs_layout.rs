@@ -1164,7 +1164,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         value_label: if tts_connected {
                             tr("Connected ✓", "Connecté ✓").into()
                         } else {
-                            if state.narration.generation_open {
+                            if state.transcript_review.resume {
                                 tr("Key required", "Clé requise").into()
                             } else {
                                 tr("Not set", "Non configuré").into()
@@ -3749,9 +3749,14 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             });
             DialogLayoutResult::simple(Some(panel), ctrls)
         }
-        ActiveDialog::NarrationVoice => {
-            let (panel, controls) = crate::narration_view::voice_dialog(state, w, h);
-            DialogLayoutResult::simple(Some(panel), controls)
+        ActiveDialog::TranscriptReview => {
+            let (panel, body, controls) = crate::transcript_review::dialog(state, w, h);
+            match body {
+                Some((frame, content)) => {
+                    DialogLayoutResult::scrollable(panel, frame, content, controls)
+                }
+                None => DialogLayoutResult::simple(Some(panel), controls),
+            }
         }
         ActiveDialog::UnsavedChanges => {
             // CHK-1 & F5-1: Unsaved/busy confirmation modal

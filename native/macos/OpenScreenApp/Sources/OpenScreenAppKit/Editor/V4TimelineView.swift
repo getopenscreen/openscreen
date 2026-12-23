@@ -365,9 +365,11 @@ public struct V4TimelineView: View {
         }
         .background(p.surface)
         .onAppear {
+            controller.narration.reload(controller)
             syncPlayheadBoundaryFlags(at: controller.timelineSec)
         }
         .onChange(of: controller.document) { _ in
+            controller.narration.reload(controller)
             syncPlayheadBoundaryFlags(at: controller.timelineSec)
         }
         .onReceive(controller.clockStore.$timelineSec) { newSec in
@@ -1919,7 +1921,22 @@ public struct V4TimelineView: View {
                         Spacer(minLength: 0)
                     }
                     .frame(width: w, height: height, alignment: .leading)
+                    .background(alignment: .bottom) {
+                        ClipWaveform(narration: controller.narration, clipID: clip.id)
+                            .frame(height: height * 0.58)
+                            .accessibilityHidden(true)
+                    }
                     .background(LinearGradient(colors: [color, base], startPoint: .top, endPoint: .bottom))
+                    .overlay(alignment: .bottomLeading) {
+                        ClipSpeechGuide(
+                            narration: controller.narration, start: clip.timelineStartSec,
+                            end: clip.timelineEndSec, pixelsPerSecond: pixelsPerSecond
+                        )
+                        .frame(height: max(8, height / 2 - 16))
+                        .padding(.bottom, 4)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius)

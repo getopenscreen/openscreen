@@ -22,7 +22,12 @@ pub(crate) fn saved_video(state: &EditorPilotState) -> Option<&str> {
 }
 
 pub(crate) fn review(state: &EditorPilotState) -> Result<Plan> {
-    let plan = media::plan(&inputs(state))?;
+    let mut input = inputs(state);
+    if let Some(plan) = state.transcript_review.plan.as_ref() {
+        anyhow::ensure!(plan.source() == &state.doc, "Transcript changed. Reopen review.");
+        input.doc = plan.document();
+    }
+    let plan = media::plan(&input)?;
     media::check_setup(&plan, state.settings_tts_key_status.is_ok())?;
     Ok(plan)
 }
@@ -35,8 +40,9 @@ pub(crate) fn summary(state: &EditorPilotState, plan: &Plan) -> String {
     media::summary(state.locale.starts_with("fr"), plan)
 }
 
+/// What the settings must explain when they were opened from the review.
 pub(crate) fn setup_needed(state: &EditorPilotState) -> Option<Setup> {
-    if !state.narration.generation_open || state.narration.generating() {
+    if !state.transcript_review.resume {
         return None;
     }
     review(state).err()?.downcast::<Setup>().ok()
@@ -45,7 +51,7 @@ pub(crate) fn setup_needed(state: &EditorPilotState) -> Option<Setup> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RenderOutcome {
     pub applied: bool,
-    skipped: bool,
+    pub(crate) skipped: bool,
 }
 
 impl RenderOutcome {
@@ -387,7 +393,7 @@ mod tests {
         assert_eq!(both.pending_camera_count(), 1);
         assert_eq!(settings, s.to_persisted_settings().tts_audio_config);
         assert_eq!(s.doc, original);
-        s.narration_action(Action::Cancel);
+        s.transcript_review = Default::default();
         let sheet = crate::narration::Sheet::new(&s.doc);
         s.narration_place(&sheet, sheet.at_time(2.6), false);
         s.narration_action(Action::RetakeCamera);
@@ -461,6 +467,12 @@ mod tests {
         assert_ne!(voice, mic);
         focus(s);
         s.narration_action(Action::Erase);
+        assert_eq!(resolve_audio_mix(&s.doc, 1.7, false).tracks[0].asset_id, voice);
+        s.open_transcript_review().unwrap();
+        // Confirm only removal, without preparing any new voice or camera.
+        s.apply_review_command(crate::transcript_review::Command::Voice).unwrap();
+        let next = s.transcript_review.plan.take().unwrap().into_document();
+        s.commit_transcript_review(next, "Confirm removal");
         assert!(resolve_audio_mix(&s.doc, 1.7, false).tracks.is_empty());
         s.doc = serde_json::from_slice(&serde_json::to_vec(&s.doc).unwrap()).unwrap();
         focus(s);
@@ -704,8 +716,8 @@ mod tests {
     }
 
     #[test]
-    fn voice_lipsync_routes_missing_requirements_and_keeps_free_voice_cache() {
-        use crate::narration::Action;
+    fn review_routes_missing_requirements_and_keeps_free_voice_cache() {
+        use crate::transcript_review::Command;
         use crate::ui_model::{ActiveDialog, InspectorControlAction, SettingsTab};
         let s = &mut Fixture::new().0;
         s.doc.timeline.trim_ranges.clear();
@@ -713,35 +725,25 @@ mod tests {
         s.narration_accept_take(2.4, true, 3., "Un passage", None)
             .unwrap();
         let original = s.doc.clone();
-        s.narration_action(Action::Generate);
-        assert_eq!(s.dialog, ActiveDialog::Settings);
+        s.open_transcript_review().unwrap();
+        assert_eq!(s.dialog, ActiveDialog::TranscriptReview);
+        assert_eq!(setup_needed(s), None, "only a detour explains itself");
+        s.apply_panel_action(InspectorControlAction::OpenVoiceSettings);
+        s.transcript_review.resume = true;
         assert_eq!(s.settings_tab, SettingsTab::VoiceLipSync);
-        assert_eq!(setup_needed(s), Some(Setup::Key));
-        assert!(s.narration_requests().iter().any(|r| r.voice && !r.camera));
-        assert!(!s.narration.generating());
+        assert_eq!(setup_needed(s), Some(Setup::Video));
         s.apply_panel_action(InspectorControlAction::DialogCancel);
-        assert!(s.narration.generation_open);
+        assert_eq!(s.dialog, ActiveDialog::TranscriptReview);
+        s.apply_review_command(Command::Camera).unwrap();
+        s.transcript_review.resume = true;
+        assert_eq!(setup_needed(s), Some(Setup::Key));
         s.settings_tts_key_status = Ok("Vault".into());
         let plan = review(s).unwrap();
-        assert!(plan.needs_key());
-        s.narration_action(Action::Cancel);
-        s.narration_action(Action::CompleteCamera);
-        s.narration_action(Action::Generate);
-        assert_eq!(setup_needed(s), Some(Setup::Video));
-        s.narration_action(Action::Configure);
-        assert_eq!(s.dialog, ActiveDialog::Settings);
-        s.apply_panel_action(InspectorControlAction::DialogCancel);
-        assert!(s.narration_requests().iter().any(|r| r.voice && r.camera));
-        s.narration_action(Action::Cancel);
-        assert!(s.undo().is_some());
+        assert!(plan.needs_key() && plan.cameras.is_empty());
         for v in plan.voices {
             cached(&v.fitted);
         }
         s.settings_tts_key_status = Err("Not set".into());
-        s.narration_action(Action::Cancel);
-        s.narration_action(Action::Generate);
-        assert_eq!(s.dialog, ActiveDialog::None);
-        assert!(s.narration.generation_open && !s.narration.generating());
         assert!(!review(s).unwrap().needs_key());
         assert_eq!(s.doc, original);
     }
@@ -749,7 +751,6 @@ mod tests {
     #[test]
     fn voice_lipsync_existing_voice_needs_only_a_video_or_camera_source() {
         use crate::narration::Action;
-        use crate::ui_model::ActiveDialog;
         let s = &mut Fixture::new().0;
         s.doc.timeline.trim_ranges.clear();
         s.doc.assets[0].camera_track = Some(AxcutCameraTrack {
@@ -760,8 +761,7 @@ mod tests {
         let sheet = crate::narration::Sheet::new(&s.doc);
         s.narration_place(&sheet, sheet.at_time(0.5), false);
         s.narration_action(Action::RetakeCamera);
-        s.narration_action(Action::Generate);
-        assert_eq!(s.dialog, ActiveDialog::Settings);
+        s.transcript_review.resume = true;
         assert!(s.narration_requests().iter().any(|r| r.camera && !r.voice));
         assert_eq!(setup_needed(s), Some(Setup::Video));
         let sample = s.settings_dir.join("user.mp4");

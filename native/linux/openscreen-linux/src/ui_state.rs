@@ -124,6 +124,8 @@ pub enum TimelineTrackLane {
 pub struct TimelinePill {
     pub id: String,
     pub lane: TimelineTrackLane,
+    /// A clip inserted from the transcript.
+    pub inserted: bool,
     pub label: String,
     pub start_sec: f64,
     pub end_sec: f64,
@@ -141,6 +143,9 @@ pub struct V4TimelineModel {
     pub scroll_sec: f64,
     pub rtl: bool,
     pub pills: Vec<TimelinePill>,
+    /// Computed with the static timeline, never during playhead motion.
+    pub speech: std::sync::Arc<[openscreen_core::narration::SpeechSpan]>,
+    pub waves: std::sync::Arc<[openscreen_core::clip_wave::ClipWave]>,
 }
 
 /// Raw un-trimmed clip span of the timeline (e.g. 12.0s for two 6s clips, matching v2.5.0 ruler).
@@ -205,6 +210,7 @@ impl V4TimelineModel {
             let e = pill.end;
             let (x, w) = make_span_x(s, e);
             pills.push(TimelinePill {
+                inserted: false,
                 id: ann.id.clone(),
                 lane: TimelineTrackLane::Annotation,
                 label: ann
@@ -226,6 +232,7 @@ impl V4TimelineModel {
             let multiplier = pill.identity.parse::<f64>().unwrap_or(1.).max(0.25);
             let effective = (pill.end - pill.start) / multiplier;
             pills.push(TimelinePill {
+                inserted: false,
                 id: pill.ids[0].clone(),
                 lane: TimelineTrackLane::Speed,
                 label: format!("{multiplier:.1}× · {}", fmt_pill_time(effective)),
@@ -242,6 +249,7 @@ impl V4TimelineModel {
         for tr in timeline_pills::trim_pills(doc) {
             let (x, w) = make_span_x(tr.start, tr.end);
             pills.push(TimelinePill {
+                inserted: false,
                 id: tr
                     .ids
                     .first()
@@ -266,6 +274,7 @@ impl V4TimelineModel {
             let (x, w) = make_span_x(s, e);
             let factor = openscreen_core::scene::effective_zoom_scale(z.depth, z.custom_scale);
             pills.push(TimelinePill {
+                inserted: false,
                 id: z.id.clone(),
                 lane: TimelineTrackLane::Zoom,
                 label: format!("{factor:.2}×"),
@@ -290,6 +299,7 @@ impl V4TimelineModel {
             let e = tr.end_ms / 1000.0;
             let (x, w) = make_span_x(s, e);
             pills.push(TimelinePill {
+                inserted: false,
                 id: tr.id.clone(),
                 lane: TimelineTrackLane::AudioTrack,
                 label: tr.label.clone(),
@@ -319,6 +329,7 @@ impl V4TimelineModel {
                 }
                 .to_string();
                 pills.push(TimelinePill {
+                    inserted: false,
                     id: lr.id.clone(),
                     lane: TimelineTrackLane::Layout,
                     label,
@@ -345,6 +356,7 @@ impl V4TimelineModel {
                     .map(|d| d.name.clone())
                     .unwrap_or_else(|| range.effect_id.clone());
                 pills.push(TimelinePill {
+                    inserted: false,
                     id: range.id.clone(),
                     lane: TimelineTrackLane::ShaderEffect,
                     label,
@@ -370,6 +382,7 @@ impl V4TimelineModel {
             let w = (raw_w - inset * 2.0).max(16.0);
             let dur = (c.timeline_end_sec - c.timeline_start_sec).max(0.0);
             pills.push(TimelinePill {
+                inserted: c.is_synth_speech(),
                 id: c.id.clone(),
                 lane: TimelineTrackLane::Clip,
                 label: fmt_pill_time(dur),
@@ -389,6 +402,8 @@ impl V4TimelineModel {
             scroll_sec: 0.0,
             rtl,
             pills,
+            speech: openscreen_core::narration::speech_preview(doc).into(),
+            waves: Vec::new().into(),
         }
     }
 

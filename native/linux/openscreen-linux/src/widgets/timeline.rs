@@ -25,6 +25,7 @@ use crate::ui_state::{
 };
 
 mod edit;
+mod speech;
 mod tools;
 pub use edit::TimelineEdit;
 pub(super) use tools::attach_audio;
@@ -160,6 +161,7 @@ fn doc_structural_sig(doc: &AxcutDocument) -> u64 {
 pub struct TimelineModelCache {
     key: Option<TimelineModelCacheKey>,
     model: Option<V4TimelineModel>,
+    waves: openscreen_app::clip_wave::ClipWaves,
     hits: u64,
     misses: u64,
 }
@@ -192,6 +194,7 @@ impl TimelineModelCache {
             hit = false;
             let mut built = V4TimelineModel::build(doc, timeline_sec, width, rtl, zoom);
             fit_lanes(&mut built, height);
+            built.waves = self.waves.shown();
             built
         });
         if hit {
@@ -896,6 +899,28 @@ impl V4TimelineWidget {
                 set_cur(timeline_hover_cursor_name(model, width, hx, hy));
             })
         };
+
+        {
+            let (doc, cache, backdrop) = (
+                Rc::clone(&doc),
+                Rc::clone(&model_cache),
+                Rc::clone(&backdrop_cache),
+            );
+            let area = drawing_area.downgrade();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                let Some(area) = area.upgrade() else {
+                    return gtk4::glib::ControlFlow::Break;
+                };
+                if let (Ok(doc), Ok(mut cache)) = (doc.try_borrow(), cache.try_borrow_mut()) {
+                    if cache.waves.poll(&doc) {
+                        cache.invalidate();
+                        backdrop.replace(None);
+                        area.queue_draw();
+                    }
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
 
         {
             let doc_ref = Rc::clone(&doc);
@@ -2286,13 +2311,21 @@ fn draw_timeline_static_lanes_fitted(
 
         if pill.lane == TimelineTrackLane::Clip {
             let g = gtk4::cairo::LinearGradient::new(pill.x, pill.y, pill.x, pill.y + pill.height);
-            g.add_color_stop_rgb(0.0, 0.36, 0.84, 0.60);
-            g.add_color_stop_rgb(1.0, 0.16, 0.69, 0.48);
+            let (top, bottom, edge) = if pill.inserted {
+                ((0.75, 0.52, 0.99), (0.49, 0.23, 0.93), (0.85, 0.71, 1.0))
+            } else {
+                ((0.36, 0.84, 0.60), (0.16, 0.69, 0.48), (0.45, 0.94, 0.70))
+            };
+            g.add_color_stop_rgb(0.0, top.0, top.1, top.2);
+            g.add_color_stop_rgb(1.0, bottom.0, bottom.1, bottom.2);
             let _ = cr.set_source(&g);
             let _ = cr.fill_preserve();
-            cr.set_source_rgba(0.45, 0.94, 0.70, 0.55);
+            cr.set_source_rgba(edge.0, edge.1, edge.2, 0.55);
             cr.set_line_width(1.0);
             let _ = cr.stroke();
+            if let Some(wave) = model.waves.iter().find(|w| w.clip_id == pill.id) {
+                speech::wave(cr, pill, &wave.levels, model.rtl);
+            }
 
             // Circular dark Edit (pencil) badge + duration label + right Trash (delete) badge
             let badge_cx = pill.x + 22.0;
@@ -2363,6 +2396,7 @@ fn draw_timeline_static_lanes_fitted(
                 .map(|(tcx, _, tr)| tcx - tr - 6.0)
                 .unwrap_or(pill.x + pill.width - 6.0);
             let label_left = pill.x + 44.0;
+            let mut label_end = pill.x;
             if label_right - label_left > 24.0 {
                 let _ = cr.save();
                 cr.rectangle(label_left, pill.y, label_right - label_left, pill.height);
@@ -2374,10 +2408,14 @@ fn draw_timeline_static_lanes_fitted(
                     gtk4::cairo::FontWeight::Normal,
                 );
                 cr.set_font_size(12.0);
+                if let Ok(extents) = cr.text_extents(&pill.label) {
+                    label_end = label_left + extents.x_advance() + 6.;
+                }
                 cr.move_to(label_left, badge_cy + 4.0);
                 let _ = cr.show_text(&pill.label);
                 let _ = cr.restore();
             }
+            speech::paint(cr, pill, &model.speech, model.rtl, label_end, label_right);
             continue;
         }
 

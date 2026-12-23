@@ -522,6 +522,7 @@ fn camera_marker_restores_a_whole_passage_only_on_the_selected_duplicate() -> Re
             span: 0.25..3.25,
             path: "replacement.mp4".into(),
             offset_ms: 0,
+            voice: None,
         }],
         320,
         240,

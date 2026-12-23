@@ -38,7 +38,7 @@ openscreen-mcp = { path = "openscreen-mcp" }
 openscreen-app = { path = "openscreen-app" }
 openscreen-eval = { path = "openscreen-eval" }
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 # Décodage des wallpapers image (jpg/png) pour le fond natif. default-features off →
 # on ne tire que les décodeurs nécessaires (build plus léger).

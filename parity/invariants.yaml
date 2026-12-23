@@ -14,3 +14,47 @@ invariants:
     checks:
       - { kind: contract, id: audio-picker }
       - { kind: contract, id: audio-control-spec }
+  - id: transcript-review
+    domain: transcript
+    description: Every native review delegates to the same core on a scratch document.
+    states: [TRReview]
+    files:
+      - crates/openscreen-win/src/transcript_review.rs
+      - native/linux/openscreen-linux/src/widgets/transcript/review.rs
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationCanvas.swift
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift
+      - crates/openscreen-core/src/narration/review.rs
+      - crates/openscreen-win/src/mac_bridge.rs
+    checks:
+      - { kind: contract, id: transcript-prepare }
+      - { kind: contract, id: transcript-remove }
+      - { kind: contract, id: transcript-restore }
+
+  - id: transcript-playhead
+    domain: transcript
+    description: Scrubbing reads the transcript position independently of editing.
+    states: [TRWriting]
+    files:
+      - crates/openscreen-core/src/narration.rs
+      - crates/openscreen-win/src/narration_view.rs
+      - native/linux/openscreen-linux/src/widgets/transcript/writing.rs
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift
+    checks:
+      - { kind: contract, id: transcript-playhead }
+
+  - id: transcript-script
+    domain: transcript
+    description: Continuous writing uses the shared reducer and visual speech guide.
+    states: [TRWriting]
+    files:
+      - crates/openscreen-core/src/narration/script.rs
+      - crates/openscreen-core/src/narration/preview.rs
+      - crates/openscreen-win/src/mac_bridge.rs
+      - crates/openscreen-win/src/narration/projection.rs
+      - crates/openscreen-win/src/win_shell/narration_input.rs
+      - native/linux/openscreen-linux/src/ui_state.rs
+      - native/linux/openscreen-linux/src/widgets/transcript.rs
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ClipSpeechGuide.swift
+    checks:
+      - { kind: contract, id: transcript-script }
+      - { kind: contract, id: transcript-guide }

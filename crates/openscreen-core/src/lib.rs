@@ -12,6 +12,7 @@ pub mod audio_dsp;
 pub mod audio_live;
 pub mod camera;
 pub mod captions;
+pub mod clip_wave;
 pub mod commands;
 pub mod document;
 pub mod export;

@@ -16,18 +16,20 @@ pub fn inspect(doc: &AxcutDocument) -> Result<Value> {
                "clipId":c.id, "wordId":p.word, "start":p.range.start,"end":p.range.end,
                "startSec":p.time.start,"endSec":p.time.end,
                "sourceStartSec":source(c,p.time.start),"sourceEndSec":source(c,p.time.end),
-               "silence":p.gap(),"edited":p.edited,"erased":p.erased.is_some(),
+               "inserted":c.inserted_speech.is_some(),"status":super::review::status(p, Default::default()),"silence":p.gap(),"edited":p.edited,"erased":p.erased.is_some(),
                "voiceRequested":p.synth,"cameraRequested":p.camera,"generatedVoice":p.generated,
                "hasVoice":p.has_voice,"hasCamera":p.has_camera
             })
         })
         .collect();
-    let cuts:Vec<_>=sheet.cuts.iter().filter_map(|t| {
+    let cuts:Vec<_>=sheet.cuts.iter().enumerate().filter_map(|(index,t)| {
         let c=doc.timeline.clips.iter().find(|c|c.timeline_start_sec<=t.start+EPS && c.timeline_end_sec>t.start+EPS)?;
-        Some(json!({"clipId":c.id,"sourceSec":source(c,t.start),"startSec":t.start,"endSec":t.end}))
+        Some(json!({"text":sheet.cut_text(index),"clipId":c.id,"sourceSec":source(c,t.start),"startSec":t.start,"endSec":t.end}))
     }).collect();
     Ok(json!({
         "text":sheet.text.iter().collect::<String>(), "pieces":pieces, "cuts":cuts,
+        "writingText": sheet.writing_text(),
+        "speechPreview": sheet.speech_preview(),
         "cameraPassages": crate::narration_dsl::camera_passages(doc),
         "requests": requests_for_sheet(doc,&sheet)
     }))
@@ -268,6 +270,9 @@ mod tests {
             end: words[1].range.end,
         };
         edit(&mut doc, NarrationEdit::Erase { target })?;
+        assert_eq!(doc.audio_tracks, initial.audio_tracks);
+        assert_eq!(doc.timeline.mute_ranges, initial.timeline.mute_ranges);
+        doc = crate::narration::review::Plan::with_strategy(&doc, false, false)?.into_document();
         let tail = doc
             .audio_tracks
             .iter_mut()

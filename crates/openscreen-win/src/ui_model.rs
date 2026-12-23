@@ -897,7 +897,7 @@ pub enum ActiveDialog {
     RecordSourcePicker,
     ChatHistory,
     UnsavedChanges,
-    NarrationVoice,
+    TranscriptReview,
     OpenProject,
     NewProject,
     ElevenLabsSetupGuide,
@@ -1283,6 +1283,7 @@ pub enum ControlVisual {
 pub enum InspectorControlAction {
     None,
     Narration(crate::narration::Action),
+    TranscriptReview(crate::transcript_review::Command),
     SetBgTab(BgTabKind),
     UploadCustomWallpaper,
     SelectWallpaperNum(u8),
@@ -4058,6 +4059,8 @@ pub enum InputFocusTarget {
 pub struct EditorPilotState {
     pub doc: AxcutDocument,
     pub narration: crate::narration::Editor,
+    pub transcript_review: crate::transcript_review::Review,
+    pub(crate) transcript_projection: crate::narration::projection::Cache,
     pub history: CommandHistory,
     pub theme: ThemeMode,
     pub locale: String,
@@ -4112,7 +4115,7 @@ pub struct EditorPilotState {
     pub timeline_zoom: f32,
     pub timeline_scroll_x: f32,
     pub timeline_scroll_y: f32,
-    pub waveform_peaks: Vec<f32>,
+    pub clip_waves: openscreen_app::clip_wave::ClipWaves,
     pub cam_pip_enabled: bool,
     pub cam_corner: CamCornerKind,
     pub cam_size_pct: f32,
@@ -4829,6 +4832,8 @@ impl EditorPilotState {
             captions_customize_open: false,
             transcript_prose_selected_ids: Vec::new(),
             narration: Default::default(),
+            transcript_review: Default::default(),
+            transcript_projection: Default::default(),
             transcript_selection_anchor_id: None,
             transcript_caret_on_left: false,
             transcript_hovered_word_id: None,
@@ -4836,7 +4841,7 @@ impl EditorPilotState {
             timeline_zoom: 1.0,
             timeline_scroll_x: 0.0,
             timeline_scroll_y: 0.0,
-            waveform_peaks: Vec::new(),
+            clip_waves: Default::default(),
             cam_pip_enabled,
             cam_corner,
             cam_size_pct,
@@ -8665,6 +8670,11 @@ impl EditorPilotState {
             panel_action_undo_label(&action, self.active_drag.is_some()).map(|lbl| (lbl, self.doc.clone()));
         match action {
             InspectorControlAction::None => {}
+            InspectorControlAction::TranscriptReview(cmd) => {
+                if let Err(err) = self.apply_review_command(cmd) {
+                    self.status_banner = Some(err.to_string());
+                }
+            }
             InspectorControlAction::Narration(a) => self.narration_action(a),
             InspectorControlAction::SetBgTab(tab) => {
                 self.bg_tab = tab;
@@ -10218,7 +10228,7 @@ impl EditorPilotState {
                 }
                 self.edit_clip_playing = false;
                 self.avatar_studio_playing = false;
-                self.dialog = ActiveDialog::None;
+                self.dialog = self.transcript_review.after(self.dialog);
                 self.dialog_scroll_y = 0.0;
                 self.settings_provider_detail_open = false;
                 self.settings_sync_help_open = false;
@@ -11256,6 +11266,7 @@ impl EditorPilotState {
             crate::capture::utc_iso_now(),
         );
         self.doc = fresh_doc;
+        self.transcript_review = Default::default();
         self.history = CommandHistory::default();
         self.project_path = None;
         self.selected_id = None;
@@ -11271,7 +11282,6 @@ impl EditorPilotState {
         self.media_detail_transcript_scroll_y = 0.0;
         self.timeline_sec = 0.0;
         self.playing = false;
-        self.waveform_peaks.clear();
         self.selected_transcript_word_id = None;
         self.caption_settings = openscreen_core::captions::CaptionSettings::default();
         self.captions_enabled = false;
@@ -16039,6 +16049,7 @@ pub(crate) fn hit_test_preview_annotation_in_doc(
 /// (used by both hit-testing/cursor clipping and GPU clipped-body painting).
 pub fn is_dialog_fixed_control(ctrl_id: &str) -> bool {
     ctrl_id == "dlg.closeX"
+        || ctrl_id.starts_with("tr.review.")
         || ctrl_id == "dlg.set.back"
         || ctrl_id.starts_with("dlg.set.tab.")
         || ctrl_id == "dlg.sc.reset"
@@ -16177,7 +16188,7 @@ pub fn hit_test_editor_ui(
         if !dialog_rect.contains(px, py) {
             if (state.dialog == ActiveDialog::Export && state.export_is_busy())
                 || (state.dialog == ActiveDialog::EditClip && state.edit_clip_is_dirty())
-                || matches!(state.dialog, ActiveDialog::UnsavedChanges | ActiveDialog::NarrationVoice)
+                || matches!(state.dialog, ActiveDialog::UnsavedChanges)
             {
                 return None;
             }
@@ -16859,7 +16870,7 @@ pub fn resolve_editor_cursor(
                     return NativeCursorKind::Arrow;
                 }
                 if layout.inspector_controls.iter().any(|c|c.rect.contains(px,py)
-                    && matches!(c.action, InspectorControlAction::Narration(crate::narration::Action::RestoreRow { .. } | crate::narration::Action::RestoreCamera { .. } | crate::narration::Action::RestoreCut { .. }))) {
+                    && matches!(c.action, InspectorControlAction::Narration(crate::narration::Action::RestoreCut { .. }))) {
                     return NativeCursorKind::Hand;
                 }
                 if layout.inspector_controls.iter().any(|c|c.rect.contains(px,py)
@@ -17891,7 +17902,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 }
                 ActiveDialog::ChatHistory => "Chat history".into(),
                 ActiveDialog::UnsavedChanges => "Unsaved changes".into(),
-                ActiveDialog::NarrationVoice => crate::narration_view::voice_title(state).into(),
+                ActiveDialog::TranscriptReview => crate::transcript_review::title(state).into(),
                 ActiveDialog::OpenProject => "Open project".into(),
                 ActiveDialog::NewProject => "New project".into(),
                 ActiveDialog::ElevenLabsSetupGuide => "ElevenLabs API Key Setup".into(),
@@ -19067,49 +19078,15 @@ pub fn resolve_editor_tooltip(
                     if !ctrl.rect.contains(px, py) {
                         continue;
                     }
-                    if matches!(ctrl.action, InspectorControlAction::Narration(crate::narration::Action::Mic)) {
-                        return Some(tip(&ctrl.id, ctrl.label.clone(), Some(ctrl.value_label.clone()), ctrl.rect, TooltipSide::Top));
-                    }
-                    if matches!(ctrl.visual, ControlVisual::Narration(crate::narration_view::Decoration::Shortcut)) {
-                        return Some(tip(&ctrl.id, ctrl.value_label.clone(), Some(ctrl.label.clone()), ctrl.rect, TooltipSide::Top));
+                    if matches!(ctrl.action, InspectorControlAction::TranscriptReview(crate::transcript_review::Command::Options)) {
+                        return Some(tip(&ctrl.id, ctrl.value_label.clone(), None, ctrl.rect, TooltipSide::Top));
                     }
                     if let InspectorControlAction::Narration(action) = &ctrl.action {
-                        use crate::narration::{Action, Mode};
+                        use crate::narration::Action;
                         let fr = state.locale.starts_with("fr");
                         match action {
-                            Action::RestoreRow { .. } | Action::RestoreCamera { .. } | Action::RestoreCut { .. } => return Some(tip(&ctrl.id, ctrl.label.clone(), None, ctrl.rect, TooltipSide::Top)),
-                            Action::Generate => return Some(tip(&ctrl.id, match (fr, state.settings_tts_key_status.is_ok()) {
-                                (true, false) => "Configurer fal.ai pour les nouveaux médias. Le cache reste disponible.",
-                                (false, false) => "Set up fal.ai for new media. Cached media stays available.",
-                                (true, true) => "Choisir les médias à générer",
-                                (false, true) => "Choose media to generate",
-                            }.into(), Some("Ctrl + Enter".into()), ctrl.rect, TooltipSide::Top)),
-                            Action::CompleteVoice | Action::CompleteCamera | Action::ReincludeVoice | Action::ReincludeCamera | Action::RetakeCamera => {
-                                return Some(tip(&ctrl.id, ctrl.value_label.clone(), None, ctrl.rect, TooltipSide::Top));
-                            }
-                            Action::Retake => {
-                                let text = match (ctrl.active, fr) {
-                                    (true, true) => "Garder la voix d’origine",
-                                    (true, false) => "Keep original voice",
-                                    (false, true) => "Refaire la voix lors de la génération",
-                                    (false, false) => "Redo voice when generating media",
-                                };
-                                return Some(tip(&ctrl.id, text.into(), None, ctrl.rect, TooltipSide::Top));
-                            }
-                            Action::Mode(mode) => {
-                                let text = match (mode, fr) {
-                                    (Mode::Insert, true) => "Insérer du texte ou une prise sur une image fixe",
-                                    (Mode::Insert, false) => "Insert text or a recording on a still frame",
-                                    (Mode::Overtype, true) => "Écrire ou enregistrer sur la vidéo existante",
-                                    (Mode::Overtype, false) => "Type or record over the existing video",
-                                };
-                                let shortcut = if *mode == Mode::Insert {
-                                    Some(if fr { "Inser" } else { "Insert" }.into())
-                                } else {
-                                    None
-                                };
-                                return Some(tip(&ctrl.id, text.into(), shortcut, ctrl.rect, TooltipSide::Bottom));
-                            }
+                            Action::RestoreCut { .. } => return Some(tip(&ctrl.id, ctrl.label.clone(), None, ctrl.rect, TooltipSide::Top)),
+                            Action::Generate => return Some(tip(&ctrl.id, if fr { "Finaliser les voix et les caméras" } else { "Finalize voices and cameras" }.into(), Some("Ctrl + Enter".into()), ctrl.rect, TooltipSide::Top)),
                             _ => {}
                         }
                     }

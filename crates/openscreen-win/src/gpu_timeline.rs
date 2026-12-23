@@ -108,6 +108,8 @@ fn desaturate(c: RgbaColor, sat: f32) -> RgbaColor {
     }
 }
 
+mod speech_dots;
+
 impl ZeroCopyGpuPipeline {
     pub(crate) unsafe fn draw_timeline_dock(
         &self,
@@ -923,8 +925,17 @@ impl ZeroCopyGpuPipeline {
             0.12
         };
         let output_gain = state.output_gain_linear().clamp(0.0, 4.0);
-        let total_doc_dur = raw_timeline_duration_sec(&state.doc).max(0.001);
 
+        // The script overlay follows the same raw-time projection as the playhead.
+        // Its samples are visual guides only, independent of recorded PCM.
+        let projection = state.transcript_projection.get(&state.doc, state.scene_dirty);
+        let speech_brush = self.make_brush(RgbaColor::from_hex(0xffffff, 0.94))?;
+        let speech_axis = speech_dots::Axis {
+            viewport: layout.scrub_track,
+            start: scroll_s,
+            duration: vis_span,
+            rtl: layout.rtl,
+        };
         for pill in pills {
             if layout.visible_track_rect(pill.rect).is_none() {
                 continue;
@@ -1082,47 +1093,46 @@ impl ZeroCopyGpuPipeline {
 
             if pill.kind == TimelinePillKind::Clip {
                 // Smooth Catmull-Rom Audio Waveform standing on bottom 58% of clip card
-                if !state.waveform_peaks.is_empty() && pill.rect.width > 36.0 {
-                    let clip_slice = state
-                        .doc
-                        .timeline
-                        .clips
-                        .iter()
-                        .find(|c| c.id == pill.id)
-                        .map(|c| {
-                            (
-                                (c.timeline_start_sec / total_doc_dur).clamp(0.0, 1.0),
-                                (c.timeline_end_sec / total_doc_dur).clamp(0.0, 1.0),
-                            )
-                        })
-                        .unwrap_or((0.0, 1.0));
-                    let n_all = state.waveform_peaks.len();
-                    let i0 = ((clip_slice.0 * n_all as f64).floor() as usize).min(n_all.saturating_sub(1));
-                    let i1 = ((clip_slice.1 * n_all as f64).ceil() as usize)
-                        .clamp((i0 + 1).min(n_all), n_all);
-                    let slice = &state.waveform_peaks[i0..i1];
-                    if slice.len() >= 2 {
-                        let wave_h = pill.rect.height * 0.58;
-                        let wave_rect = RectF {
-                            x: pill.rect.x,
-                            y: pill.rect.y + pill.rect.height - wave_h,
-                            width: pill.rect.width,
-                            height: wave_h,
-                        };
-                        self.draw_catmull_rom_waveform(
-                            pill.rect,
-                            radius,
-                            wave_rect,
-                            slice,
-                            output_gain,
-                            &wave_area_b,
-                            &wave_line_b,
-                        );
-                    }
+                if let Some(levels) = state.clip_waves.get(&pill.id).filter(|_| pill.rect.width > 36.0) {
+                    let wave_h = pill.rect.height * 0.58;
+                    let wave_rect = RectF {
+                        x: pill.rect.x,
+                        y: pill.rect.y + pill.rect.height - wave_h,
+                        width: pill.rect.width,
+                        height: wave_h,
+                    };
+                    self.draw_catmull_rom_waveform(
+                        pill.rect,
+                        radius,
+                        wave_rect,
+                        levels,
+                        output_gain,
+                        &wave_area_b,
+                        &wave_line_b,
+                    );
                 }
 
+                let edit_badge = clip_edit_badge_rect(pill.rect);
+                let trash_badge = clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech);
+                let room = pill.rect.width - 54. - if trash_badge.is_some() { 42. } else { 0. };
+                let label_width = (pill.rect.width >= 88.).then(|| {
+                    self.measure_text_width(&pill.label, 12., DWRITE_FONT_WEIGHT_MEDIUM, FontFamilyKind::UiTabular, &state.locale)
+                }).filter(|width| width + 2. <= room);
+                let reserve_left = edit_badge.map_or(0., |_| label_width.map_or(40., |w| 49. + w));
+                let reserve_right = if trash_badge.is_some() { 40. } else { 0. };
+                speech_axis.paint(projection.speech(), pill.rect, reserve_left, reserve_right, |x, y| {
+                    self.d2d_context.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x, y },
+                            radiusX: 1.15,
+                            radiusY: 1.15,
+                        },
+                        &speech_brush,
+                    );
+                });
+
                 // 30x30 circular raised Pencil badge (`x+8, y+8`) + `0:06.0` tabular-nums duration
-                if let Some(badge_rect) = clip_edit_badge_rect(pill.rect) {
+                if let Some(badge_rect) = edit_badge {
                     let badge_cx = badge_rect.x + badge_rect.width * 0.5;
                     let badge_cy = badge_rect.y + badge_rect.height * 0.5;
                     let badge_r = badge_rect.width * 0.5;
@@ -1166,44 +1176,30 @@ impl ZeroCopyGpuPipeline {
                             tokens.fg
                         },
                     );
-                    if pill.rect.width >= 88.0 {
-                        let del_reserve =
-                            if clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
-                                .is_some()
-                            {
-                                42.0
+                    if label_width.is_some() {
+                        self.draw_text(
+                            &pill.label,
+                            RectF {
+                                x: badge_rect.x + badge_rect.width + 8.0,
+                                y: badge_rect.y,
+                                width: room,
+                                height: badge_rect.height,
+                            },
+                            12.0,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::UiTabular,
+                            TextAlignKind::Natural,
+                            if pill.is_synth_speech {
+                                RgbaColor::from_hex(0xf8fafc, 1.0)
                             } else {
-                                0.0
-                            };
-                        // A partial timecode changes the apparent duration.
-                        let room = pill.rect.width - 54.0 - del_reserve;
-                        if self.measure_text_width(&pill.label, 12., DWRITE_FONT_WEIGHT_MEDIUM, FontFamilyKind::UiTabular, &state.locale) + 2. <= room {
-                            self.draw_text(
-                                &pill.label,
-                                RectF {
-                                    x: badge_rect.x + badge_rect.width + 8.0,
-                                    y: badge_rect.y,
-                                    width: room,
-                                    height: badge_rect.height,
-                                },
-                                12.0,
-                                DWRITE_FONT_WEIGHT_MEDIUM,
-                                FontFamilyKind::UiTabular,
-                                TextAlignKind::Natural,
-                                if pill.is_synth_speech {
-                                    RgbaColor::from_hex(0xf8fafc, 1.0)
-                                } else {
-                                    dark_ink
-                                },
-                                &state.locale,
-                            )?;
-                        }
+                                dark_ink
+                            },
+                            &state.locale,
+                        )?;
                     }
                 }
                 // 30x30 circular raised Trash2 badge on selected clip card or atomic synth speech clip
-                if let Some(del_rect) =
-                    clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
-                {
+                if let Some(del_rect) = trash_badge {
                     let del_cx = del_rect.x + del_rect.width * 0.5;
                     let del_cy = del_rect.y + del_rect.height * 0.5;
                     let del_r = del_rect.width * 0.5;

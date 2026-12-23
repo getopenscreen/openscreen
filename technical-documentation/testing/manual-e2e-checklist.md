@@ -34,7 +34,7 @@ then caught a six-second delay in external subtitles on the 35 s test project.
 Repeat this check on every package alongside the embedded captions.
 
 Run the full applicable desktop pass on the **Windows VM, Mac and Vivo Linux desktop**, including
-the [32 Transcript V3 checks](transcript-v3.md). Use **2.5.0** as the comparison build for retained
+the [26 Transcript V3 checks](transcript-v3.md). Use **2.5.0** as the comparison build for retained
 behaviour. For intentional changes follow [Transcript V3](../architecture/transcript-v3.md).
 The V3 checks supersede the archived insertion, voice-over capture and Avatar Studio interactions
 below. Continue checking real capture, imported audio, timeline, preview, export, settings,
@@ -488,7 +488,6 @@ the fades. Export and probe.
 - [ ] Focus an audio pill and press `Space`: confirm it selects the pill **without** also toggling playback.
 - [ ] **2.5.0 only** Record a voice-over against the timeline and confirm the timeline's own audio is silenced for the take, then audible again afterwards.
 - [ ] **2.5.0 only** Confirm the recorded take lands on the voiceover lane at the playhead and plays back.
-- [ ] **V3** Record in [Transcript, TR3-18 through TR3-21](transcript-v3.md#record-inside-the-transcript). Verify the take follows the passage. Imported music and effects retain their independent timeline controls.
 - [ ] **Restart the app, reopen the project, and confirm the imported audio still loads.** Approval to read a file outside the recordings directory is granted by the picker for the session and by the project on load; if that second grant regressed, the waveform is empty and the track is silent only after a restart, which is why this check has to follow one.
 - [ ] Ask the assistant to add a music bed and confirm it places one on the correct lane; ask it to remove it and confirm the pill and its asset both go.
 
@@ -506,13 +505,11 @@ the fades. Export and probe.
 Run every case in [Transcript V3 — Computer Use release checks](transcript-v3.md).
 Log IDs per platform. The checkboxes here group the cases for navigation.
 
-- [ ] [TR3-01–05](transcript-v3.md#open-navigate-and-select) — continuous editor, time rail, input, menus and resizing.
-- [ ] [TR3-06–11](transcript-v3.md#edit-across-the-footage) — caption corrections, Insert, Overtype, holds, overflow and clip boundaries.
-- [ ] [TR3-12–17](transcript-v3.md#erase-cut-and-recover) — voice erasure, cuts, restoration, duplicates and clip order.
-- [ ] [TR3-18–21](transcript-v3.md#record-inside-the-transcript) — microphone, local recognition, review, recovery and cancellation.
-- [ ] [TR3-22–25](transcript-v3.md#plan-media-without-spending-credits) — Voice, Camera, fill actions, lip-sync setup and camera-only plans.
-- [ ] [TR3-26–30](transcript-v3.md#generate-cancel-and-restore) — progress, concurrency, cache and independent restoration.
-- [ ] [TR3-31–32](transcript-v3.md#reopen-and-export) — saved projects, compatibility and decoded export.
+- [ ] [TS-01–06](transcript-v3.md#write) — panel, corrections, overtyping, deletion, playhead and undo.
+- [ ] [TS-07–12](transcript-v3.md#insert-and-cut) — inserted clips, cuts, copies and the audio curve.
+- [ ] [TS-13–20](transcript-v3.md#prepare-and-review) — summary, advanced control, passage menu and missing setup.
+- [ ] [TS-21–24](transcript-v3.md#generate-and-restore) — generation, cancellation and originals.
+- [ ] [TS-25–26](transcript-v3.md#reopen-and-export) — saved projects and decoded export.
 
 ### Electron 2.5.0 word view
 
@@ -536,7 +533,7 @@ Log IDs per platform. The checkboxes here group the cases for navigation.
 
 For V3 use the packaged native transcription service. The helper log and outside-Electron
 checks apply to the Electron implementation. In the new editor compare silent spans with
-[TR3-15](transcript-v3.md#erase-cut-and-recover).
+[TS-07 through TS-12](transcript-v3.md#insert-and-cut).
 
 - [ ] Confirm the transcript pane states that transcription runs locally and that no upload occurs when it is started.
 - [ ] With the Whisper helper binary absent, activate the transcribe action and confirm the UI reports why nothing happened, and that the main-process log carries exactly one matching `[stt]` line. The failure now reaches a toast (`transcriptionStore.ts`) and the log (`whisperServer.ts`), but the sentence shown is one the app writes for itself — `whisper-stt-server binary not found; build it via scripts/build-whisper-stt.sh`, produced before any helper process starts — so it points a packaged-build user at a script they do not have. Helper stderr is a separate source, and only ever for a helper that did start. Verify against a build whose helper was deliberately not packaged, not only against a working one.
@@ -571,7 +568,7 @@ Captions are placed by an **anchor and a margin**, not by an invisible band: `an
 
 ### Transcript word editing and insertion — post-1.10.0
 
-For V3 test **packaged** insertion and continuous typing in [TR3-06 through TR3-17](transcript-v3.md#edit-across-the-footage).
+For V3 test **packaged** insertion and continuous typing in [TS-01 through TS-12](transcript-v3.md#write).
 
 <details>
 <summary>Archived Electron checks for the earlier development-only insertion feature</summary>
@@ -610,7 +607,7 @@ must be visible, and at the insertion point rather than at the end of the clip.
 
 ### Earlier Avatar Studio prototype
 
-For the 3.0.0 RC use [TR3-22 through TR3-30](transcript-v3.md#plan-media-without-spending-credits).
+For the 3.0.0 RC use [TS-13 through TS-24](transcript-v3.md#prepare-and-review).
 The separate Avatars tab, source switch, script dialog and photo-based creation flow below
 describe an earlier prototype. Exclude these archived steps from the current run.
 
@@ -1518,3 +1515,8 @@ These checks are the human slice: an agent cannot click Apple's picker (see abov
 | 2026-12-18 | Integration `e25d7b5b7af320a96bd79e5c2b63e332538f99af` (P3 CI: Win `50311356541`, Mac `50311356586`, Linux `50311356569`) | Win11 RTX 4070 Ti + StreamCam + PRO X (`6d94326eba09`), Mac M1 (`cc0ed74d9e22`), Vivo AMD 610M + `/dev/video0` (`d16478a7a3a3`) | **Partial — 6/6 P3 visual checks & real Win/Linux/M1 hardware probes passed** | Closed and visually re-verified all 6 P3 polish items across all 3 packaged CI builds (`0` open P0/P1/P2/P3 UI defects). Real physical hardware passes passed cleanly (all personal takes deleted immediately after probing): [Windows](rc3-windows.md#integration-package-at-e25d7b5b7-p3-polish--real-windows-hardware-pass) RTX 4070 Ti DXGI zero-copy WGC + Logitech StreamCam 1080p30 (`0.01 s` sync) + PRO X & StreamCam mics (`-64.4 LUFS`) + `232.66 fps` zero-copy `h264_nvenc` 1080p60 export (`-15.8 LUFS`) + `3.94× RT` local Whisper STT; [Linux Vivobook](rc3-linux.md#integration-package-at-e25d7b5b7-p3-polish--real-vivobook-hardware-pass) `/dev/video0` V4L2 + `openscreen-pipewire-helper` hardware `vaapi` + physical PipeWire mic (`-60.5 LUFS`) + `162.01 fps` RADV Vulkan/dmabuf `h264_vaapi` export (`-15.8 LUFS`) + `1.41× RT` local Whisper STT; [macOS M1](rc3-macos.md#integration-package-at-e25d7b5b7-p3-polish--m1-videotoolbox--metal-whisper-pass) `codesign --strict` + `74.73 fps` zero-copy `h264_videotoolbox` 1080p60 export (`-15.8 LUFS`) + local Whisper STT. **Skipped (`Hold RC`):** macOS human TCC grant for live ScreenCaptureKit/mic capture, Linux Wayland `tty2` interactive portal click, installer/notarized DMG/AppImage + in-place updaters, and paid cloud generation (`allowPaid=false`). |
 | 2026-12-18 | Integration `3770e8317` / `c4a30b6e6` / `c593bc0c1` (CI: Win `50394296865`, Linux `50394072125`, Mac `50397366764`) + Wayland & live `fal.ai` (`b9b2fe305`) | Win11 RTX 4070 Ti (`f05dbbd16d98`), Mac M1 (`af911d975855`), Vivo Wayland `tty2` (`ca8b82c95dc7`) | **Partial — 3-OS installers, self-updaters, Wayland `tty2`, live `fal.ai` TR3-26..28 & `ui-spec` SSOT passed** | Verified real Vivobook Wayland `tty2` full-screen (`59.26 fps`) & window+audio (`59.41 fps`) captures (personal takes deleted); controlled live paid `fal.ai` `TR3-26..28` (`allowPaid=true`, synthetic SAPI speech, `h264_nvenc` `253.3 fps`, `-16.0 LUFS`); native 3-OS installers & loopback `latest-v3.json` SHA-256 self-updaters with `NO_INSTALL_ON_QUIT` confirmed on Windows NSIS (`Openscreen.Setup.3.0.0-rc.1-x64.exe` silent install/HKCU/uninstall + standalone `openscreen-mcp` update notice), Linux (`.deb` + `.AppImage`), and macOS (`.dmg` + `.zip` + live ONNX Metal preview + Permissions/OBS/Record fixes); unified 3-OS `latest-v3.json` manifest; and canonical `ui-spec` SSOT (`8 surfaces, 143 controls`, interactive HTML guide & 3-OS CI parity ratchets). **Still open (`Hold RC`):** dispatch Developer ID signed/notarized `release-native.yml`, macOS human live capture take, and close tracked `ui-spec` P0/P1 parity gaps (`2` Win / `16` Mac / `22` Linux P0). |
 | 2026-12-19 | Integration `15c9c8b59` → converged `e4135485d` (Post-fix CI: Win `50473197456`, Mac `50470545481` `0e2486842`, Linux `50472452078` `6de8f6497`) | Windows 11 VM (`569d3321ec96`), Mac M1 (`1ea8f59f76e0`), Vivo X11 `1280×720` (`0c432049769e`) | **Partial — 3-OS 100% UI ISO Live Visual Audit PASS (13/13 live defects fixed & visually re-verified; 0 remaining actionable UI defects)** | Following 100% `ui-spec` SSOT convergence (`15c9c8b59`, 85/85 tracked gaps closed), real OS Computer-Use visual audits across all 8 canonical surfaces vs v2.5.0 caught 13 live defects (Windows: P0 Export→GIF `<1280px` crash, Add Audio icon overlap, Edit Clip switcher clip, unreachable Avatar Script Studio, HUD Notes close sync, Open Project/FR/1024p polish; macOS: Webcam crop `Reset` hit-test occlusion, Edit Clip Clip 2 `0:14.0` duration, Notes `Telepromp...` clip, Permissions wrapping; Linux: 720p HUD Device Settings unmapped, AI Chat composer clip, Avatar Studio footer clip, Media 720p/dot/live FR). All 13/13 were fixed, built green on CI, and visually re-verified PASS on [Windows (6/6)](rc3-windows.md#integration-packages-at-15c9c8b59--e4135485d-100-ui-iso-live-computer-use-visual-audit--re-verification), [macOS (4/4)](rc3-macos.md#integration-packages-at-15c9c8b59--0e2486842-100-ui-iso-live-computer-use-visual-audit--re-verification), and [Linux (4/4)](rc3-linux.md#integration-packages-at-15c9c8b59--6de8f6497-100-ui-iso-live-computer-use-visual-audit--re-verification); all 3 hosts cleaned & released `FREE`. **Skipped / Env (`Hold RC`):** Windows VM webcam hardware, Linux isolated X11 PipeWire hardware, macOS `/tmp` bundle Camera & Mic TCC human consent (OBS Cam & BlackHole 2ch detected/selectable), Developer ID signed/notarized `release-native.yml` dispatch, human M1 live capture pass, and paid cloud generation (`allowPaid=false`). |
+
+| 2026-12-23 | Local development 64931a9fe + transcript work in progress, successive builds | Windows QA VM, macOS M1, Linux Vivo | Partial | Refract desktop observations in transcript-review-v3/transcript/after. Windows W9-W29 (D08C725F), macOS review/no-ai/advanced/back and M20-M22, Linux TR-Vivo-fix and TR-Vivo-mire (8193c121 for mire). Writing, review and insertion sampled. Demo media missing on Windows and macOS. No live synthesis, export, persistence or full promotion pass. All other checks skipped during ongoing UI migration. |
+| 2026-12-23 | 64931a9fe + continuous script worktree | Windows VM D9773871, Mac M1 a6b54fad / 0c009129, Linux Vivo 33d40eb1 / a5102390 | Partial | Refract W49-56, M35-49 and M52-53, TR-Vivo-script-* in transcript-review-v3. Re-entering inserted text grows the same clip, word deletion does not cut footage, read-only playhead in silence. W49-52 pixel comparison verifies guide update and undo. M36/M46 retried M38/M47. Long-project performance, provider generation, persistence across reload, export and other promotion cases skipped pending integration. |
+| 2026-12-23 | Local development 64931a9fe + native script corrections | Windows C8F97D98, M1 0c009129, Vivo eeb6c50c | Partial | Refract W57, W59-68, M52-53, TR-Vivo-script-setvoice-01 to 05. Windows desktop unexpectedly visible after Undo and right click W62. Menu visible after relaunch W64 and retry W68. M1 scrub, Vivo word deletion and insertion growth. No long-session benchmark, generation, export, persistence or full promotion run. |
+| 2026-12-23 | Local development `64931a9fe` + finished Transcript panel, development builds | Windows 11 host (exe `c5f6e89c`), Mac M1 (in-process driver), Linux Vivo (private Xvfb, X11) | **Partial** | [Transcript V3](transcript-v3.md) sampled on the three systems, not every step of each case: TS-01 to TS-10, TS-12 to TS-16 and TS-18. Full on each system: TS-24 including save, reopen, restore and undo. TS-25 without generated media. TS-26 MP4 decoded, with the expected duration and silences (Windows 56.7 s, Linux and Mac 12.3 s), without the caption, 16× and trim variants. Not covered: TS-11, TS-17, TS-19 to TS-23, live generation, Wayland, scaled displays, packaged builds and every other section. |

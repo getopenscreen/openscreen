@@ -390,7 +390,6 @@ public struct ShortcutsModalView: View {
         }
         switch (binding.ctrl, binding.shift, binding.alt, binding.vk) {
         case (true, false, false, 0x5A): return "Undo (Cmd + Z)"
-        case (true, false, false, 0x4D): return "Transcript microphone (Cmd + M)"
         case (true, true, false, 0x5A), (true, false, false, 0x59): return "Redo (Cmd + Shift + Z / Cmd + Y)"
         case (true, false, false, 0x53): return "Save Project (Cmd + S)"
         case (true, true, false, 0x53): return "Save Project As (Cmd + Shift + S)"

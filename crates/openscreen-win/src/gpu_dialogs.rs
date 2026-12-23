@@ -126,8 +126,8 @@ impl ZeroCopyGpuPipeline {
                         None,
                     ),
                     ActiveDialog::ChatHistory => ("Chat history", None, Some(VectorIcon::Clock)),
-                    ActiveDialog::NarrationVoice => (
-                        crate::narration_view::voice_title(state), None, Some(VectorIcon::Mic),
+                    ActiveDialog::TranscriptReview => (
+                        crate::transcript_review::title(state), None, None,
                     ),
                     ActiveDialog::UnsavedChanges => ("Unsaved changes", None, None),
                     ActiveDialog::OpenProject => ("Open project", None, Some(VectorIcon::FolderOpen)),
@@ -295,7 +295,6 @@ impl ZeroCopyGpuPipeline {
                         body_ctrls.push(ctrl.clone());
                     }
                 }
-                self.draw_panel_controls(state, &fixed_ctrls)?;
                 self.d2d_context.PushAxisAlignedClip(
                     &d2d_rect(body_r),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -333,6 +332,8 @@ impl ZeroCopyGpuPipeline {
                         &thumb_b,
                     );
                 }
+                // Last, so a menu floating over the body covers its text.
+                self.draw_panel_controls(state, &fixed_ctrls)?;
             } else {
                 self.draw_panel_controls(state, &layout.dialog_controls)?;
             }

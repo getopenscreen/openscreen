@@ -15,12 +15,12 @@ pub(super) struct Run {
     touched: Instant,
 }
 
-fn estimate(text: &str) -> f64 {
+pub(super) fn estimate(text: &str) -> f64 {
     let count = text.split_whitespace().count().max(1);
     0.4 * count as f64 + text.matches(['.', ',', '?', '!', '…']).count() as f64 * 0.2
 }
 
-fn transcript<'a>(doc: &'a mut AxcutDocument, id: &str) -> Result<&'a mut AxcutTranscript> {
+pub(super) fn transcript<'a>(doc: &'a mut AxcutDocument, id: &str) -> Result<&'a mut AxcutTranscript> {
     let aid = isolate_clip(doc, id)?;
     if !doc.transcripts.iter().any(|t| t.asset_id == aid) {
         let seed = doc
@@ -83,7 +83,7 @@ fn clip(doc: &AxcutDocument, id: &str) -> Result<AxcutClip> {
         .ok_or_else(|| anyhow::anyhow!("Clip introuvable"))
 }
 
-fn sync(doc: &mut AxcutDocument, id: &str) -> Result<()> {
+pub(super) fn sync(doc: &mut AxcutDocument, id: &str) -> Result<()> {
     let c = clip(doc, id)?;
     let stale_seg_ids: Vec<String>;
     let updated_tr: AxcutTranscript;
@@ -354,7 +354,7 @@ fn split_at(tr: &mut AxcutTranscript, at: f64, preserve_token: bool) {
 
 // Snapshot only the source of a new edit. Extending an in-progress draft
 // must never make the first character into a new source transcript.
-fn remember_span(doc: &mut AxcutDocument, host: &AxcutClip, span: Range<f64>) -> Result<()> {
+pub(super) fn remember_span(doc: &mut AxcutDocument, host: &AxcutClip, span: Range<f64>) -> Result<()> {
     let words: Vec<_> = transcript(doc, &host.id)?
         .words
         .iter()
@@ -372,7 +372,7 @@ fn remember_span(doc: &mut AxcutDocument, host: &AxcutClip, span: Range<f64>) ->
 
 // Replace one local interval. The screen duration is never inferred from
 // the number of characters left in the transcript.
-fn write(
+pub(super) fn write(
     doc: &mut AxcutDocument,
     id: &str,
     span: Range<f64>,
@@ -437,7 +437,7 @@ fn write(
     Ok(segment)
 }
 
-fn insert(doc: &mut AxcutDocument, host: &AxcutClip, at: f64, seconds: f64) -> Result<String> {
+pub(super) fn insert(doc: &mut AxcutDocument, host: &AxcutClip, at: f64, seconds: f64) -> Result<String> {
     let t = source(host, at);
     if t > host.source_start_sec + EPS && t < host.resolved_source_end_sec() - EPS {
         let tr = transcript(doc, &host.id)?;
@@ -478,7 +478,7 @@ impl<'a, G> Session<'a, G> {
         self.placed = true;
     }
 }
-fn set_caret<G>(state: &mut Session<'_, G>, at: usize) {
+pub(super) fn set_caret<G>(state: &mut Session<'_, G>, at: usize) {
     let s = Sheet::new(state.doc);
     let n = &mut state.narration;
     n.anchor = at.min(s.text.len());
@@ -537,7 +537,8 @@ fn attach_recorded_voice(doc: &mut AxcutDocument, at: f64, dt: f64, path: &Path)
 }
 
 impl<G> Session<'_, G> {
-    fn commit_narration(&mut self, doc: AxcutDocument, label: &str, group: bool) {
+    pub(super) fn commit_narration(&mut self, mut doc: AxcutDocument, label: &str, group: bool) {
+        review::keep_original(&mut doc, self.doc);
         let prev = std::mem::replace(self.doc, doc);
         if !group {
             if let Some(history) = &mut self.history {
@@ -546,7 +547,6 @@ impl<G> Session<'_, G> {
         }
         self.changed = true;
         self.narration.notice.clear();
-        self.narration.mic_status.clear();
         self.narration.media_status.clear();
         self.narration.typing = None;
     }
@@ -636,14 +636,6 @@ impl<G> Session<'_, G> {
         self.commit_narration(doc, "Narration", false);
         let sheet = Sheet::new(self.doc);
         self.narration_place(&sheet, sheet.at_time(at), false);
-        Ok(())
-    }
-
-    /// The transcript and any hold are already one undo step. Only attach the audio.
-    pub fn keep_recorded_voice(&mut self, at: f64, dt: f64, wav: &Path) -> Result<()> {
-        let mut doc = self.doc.clone();
-        attach_recorded_voice(&mut doc, at, dt, wav)?;
-        self.commit_narration(doc, "Narration", true);
         Ok(())
     }
 
@@ -815,25 +807,7 @@ impl<G> Session<'_, G> {
         } else if !r.is_empty() || p.gap() {
             let (at, room, _) = self.narration.target(&s, self.timeline_sec);
             if r.is_empty() && p.gap() && room <= EPS {
-                let dt = estimate(value);
-                let hold_id = insert(&mut doc, c, at, dt)?;
-                let seg = write(&mut doc, &hold_id, 0.0..dt, value, WordSource::Synth, None)?;
-                self.narration.mode = Mode::Insert;
-                let next = Sheet::new(&doc);
-                let first = next
-                    .pieces
-                    .iter()
-                    .find(|q| doc.timeline.clips[q.clip].id == hold_id)
-                    .ok_or_else(|| anyhow::anyhow!("Insertion introuvable"))?;
-                caret = first.range.start + value.chars().count();
-                run = Some(Run {
-                    clip: hold_id,
-                    segment: seg,
-                    hold: true,
-                    multi: None,
-                    room: dt,
-                    touched: Instant::now(),
-                });
+                return Ok(());
             } else {
                 ensure!(room > EPS, "Plage déjà coupée ou sans durée");
                 let duration = if !r.is_empty() {
@@ -1015,11 +989,7 @@ impl<G> Session<'_, G> {
                 )?;
                 caret = p.range.start + lo + step;
             } else {
-                // Reached the end of words in this clip (before clip end or cut).
-                // Allow expanding into trailing silence in the clip while the
-                // estimated duration still fits; once the clip is full,
-                // auto-switch to Mode::Insert and create a growing hold clip at
-                // the clip/cut boundary.
+                // Fixed footage can absorb trailing silence but never grows implicitly.
                 let mut cand = combined.clone();
                 let hi = (lo + step).min(cand.len());
                 cand.splice(lo..hi, value.chars());
@@ -1067,28 +1037,18 @@ impl<G> Session<'_, G> {
                         }
                     }
 
-                    // Re-fetch host clip because `write()` above may have isolated its asset.
-                    let host = clip(&doc, &c.id)?;
-                    let dt = estimate(overflow);
-                    let hold_id = insert(&mut doc, &host, clip_limit_raw, dt)?;
-                    let seg =
-                        write(&mut doc, &hold_id, 0.0..dt, overflow, WordSource::Synth, None)?;
-                    self.narration.mode = Mode::Insert;
-                    let next_sheet = Sheet::new(&doc);
-                    let first = next_sheet
-                        .pieces
-                        .iter()
-                        .find(|q| doc.timeline.clips[q.clip].id == hold_id)
-                        .ok_or_else(|| anyhow::anyhow!("Insertion introuvable"))?;
-                    caret = first.range.start + overflow.chars().count();
-                    run = Some(Run {
-                        clip: hold_id,
-                        segment: seg,
-                        hold: true,
-                        multi: None,
-                        room: dt,
-                        touched: Instant::now(),
-                    });
+                    let next = Sheet::new(&doc);
+                    if let Some(q) = next.pieces.iter().find(|q| q.time.start >= clip_limit_raw - EPS) {
+                        let mut cursor = Editor::<Option<()>>::default();
+                        cursor.place(&next, q.range.start, false);
+                        Session::new(&mut doc, &mut cursor, self.locale).narration_type(overflow)?;
+                        caret = cursor.caret;
+                        run = cursor.typing;
+                    } else if in_clip.is_empty() {
+                        return Ok(());
+                    } else {
+                        caret = next.text.len();
+                    }
                 }
             }
         }
@@ -1107,7 +1067,6 @@ impl<G> Session<'_, G> {
         }
         let mut r = self.narration.selection();
         let single = r.is_empty();
-        let cut = cut || (back && s.backspace_on_silence(r.clone()));
         // Keep typing in the same take after fixing a typo. In particular,
         // backspacing inside a new hold may not create a second hold.
         let editing = if single && back && !cut {
@@ -1150,7 +1109,7 @@ impl<G> Session<'_, G> {
             }
         }
         let mut doc = self.doc.clone();
-        let mut ranges: Vec<(usize, Range<f64>)> = Vec::new();
+        let mut cut_ranges: Vec<(usize, Range<f64>)> = Vec::new();
         let mut touched = std::collections::BTreeSet::new();
         let mut caret_time = s.at(r.start);
         let group = uid("erase");
@@ -1172,10 +1131,10 @@ impl<G> Session<'_, G> {
                 if b - a <= EPS {
                     continue;
                 }
-                if let Some((_, span)) = ranges.last_mut().filter(|(ci, _)| *ci == p.clip) {
+                if let Some((_, span)) = cut_ranges.last_mut().filter(|(ci, _)| *ci == p.clip) {
                     span.end = b;
                 } else {
-                    ranges.push((p.clip, a..b));
+                    cut_ranges.push((p.clip, a..b));
                 }
             } else if !p.gap() {
                 let id = p.word.as_deref().unwrap();
@@ -1188,8 +1147,7 @@ impl<G> Session<'_, G> {
                 let before = tr.words[idx].clone();
                 if txt.iter().all(|ch| ch.is_whitespace()) {
                     tr.words.remove(idx);
-                    let a = before.start_sec.max(c.source_start_sec);
-                    // Erasing adjacent whole words must also silence the
+                    // Remember the interval across adjacent words, including the
                     // sound between them. Never bridge a cut, an explicit
                     // gap, a partial next word or an occurrence boundary.
                     let b = s.pieces.get(i + 1)
@@ -1202,15 +1160,6 @@ impl<G> Session<'_, G> {
                         .map_or(before.end_sec, |next| source(c, next.time.start).max(before.end_sec))
                         .min(c.resolved_source_end_sec());
                     media::remember_audio_span(&mut doc, c, &group, before, b);
-                    // Snapshot every original word before splitting its take.
-                    // A long erasure must not round the WAV offset at every word.
-                    if let Some((_, span)) = ranges.last_mut().filter(|(ci, span)| {
-                        *ci == p.clip && (span.end - a).abs() <= EPS
-                    }) {
-                        span.end = b;
-                    } else {
-                        ranges.push((p.clip, a..b));
-                    }
                     caret_time = caret_time.min(p.time.start);
                 } else {
                     let w = &mut tr.words[idx];
@@ -1226,12 +1175,8 @@ impl<G> Session<'_, G> {
         for id in touched {
             sync(&mut doc, &id)?;
         }
-        for (i, span) in ranges {
+        for (i, span) in cut_ranges {
             let c = &self.doc.timeline.clips[i];
-            if !cut {
-                silence(&mut doc, &c.id, span.start, span.end);
-                continue;
-            }
             // Partition a word at the exact selection before marking it. The
             // middle and both surviving sides then share native caption timing.
             for x in [span.start, span.end] {
@@ -1534,7 +1479,10 @@ impl<G> Session<'_, G> {
             if !enabled && (p.synth || p.generated) {
                 continue;
             }
-            if enabled && !p.synth && !p.generated {
+            // An explicit Keep on a new script word means keep its silence.
+            // Preserve the provenance of untouched recorded words.
+            let keep_silence = requested == Some(false) && !p.has_voice && !p.keep_voice;
+            if enabled && !p.synth && !p.generated && !keep_silence {
                 continue;
             }
             let tr = transcript(&mut doc, &c.id)?;
@@ -1758,6 +1706,122 @@ pub fn shortage<G>(doc: &AxcutDocument, editor: &Editor<Option<G>>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::narration::review::{self, status, Choice, Plan};
+
+    fn filmed(words: &[WordSpec<'_>]) -> AxcutDocument {
+        let mut doc = make_narrated_doc(&[("host", words.last().unwrap().2, words)]);
+        doc.assets[0].camera_track = Some(AxcutCameraTrack {
+            visible: true,
+            source_path: "camera.mp4".into(),
+            ..Default::default()
+        });
+        doc
+    }
+    fn retype(doc: &mut AxcutDocument, index: usize, text: &str) {
+        let mut editor = Editor::<Option<()>>::default();
+        let sheet = Sheet::new(doc);
+        let range = sheet.pieces[index].range.clone();
+        editor.place(&sheet, range.start, false);
+        editor.caret = range.end;
+        let mut session = Session::new(doc, &mut editor, "fr");
+        if text.is_empty() {
+            session.erase_script(true).unwrap();
+        } else {
+            session.write_script(text).unwrap();
+        }
+    }
+    fn states(doc: &AxcutDocument) -> Vec<&'static str> {
+        Sheet::new(doc).pieces.iter().map(|p| status(p, Default::default())).collect()
+    }
+    /// What the provider returns, without calling it.
+    fn render(doc: &AxcutDocument) -> AxcutDocument {
+        let mut next = doc.clone();
+        for r in requests(doc).iter().filter(|r| r.voice) {
+            let path = format!("{}.wav", r.text);
+            super::super::attach(&mut next, &r.clip_id, r.start..r.end, path.as_ref(), 0, crate::audio_live::GENERATED_NARRATION).unwrap();
+            for w in &mut transcript(&mut next, &r.clip_id).unwrap().words {
+                if w.source == Some(WordSource::Retake) { w.source = Some(WordSource::User); }
+            }
+        }
+        next
+    }
+
+    #[test]
+    fn typing_prepares_nothing_and_a_correction_reopens_the_gap() {
+        let mut doc = filmed(&[("alpha", 0., 1.), ("beta", 1., 2.)]);
+        assert_eq!(states(&doc), ["synced", "synced"]);
+        retype(&mut doc, 1, "gamma");
+        assert_eq!(states(&doc), ["synced", "voiceGap"]);
+        assert!(requests(&doc).iter().all(|r| !r.voice && !r.camera));
+        // Voice only stays purple before and after it is rendered (P01).
+        let plan = Plan::with_strategy(&doc, true, false).unwrap();
+        assert_eq!(plan.choices()[1], (Choice::Generate, Choice::Remove));
+        let mut keep = Plan::new(&doc, None).unwrap();
+        keep.choose(plan_range(&doc, 1), Some(Choice::Generate), None).unwrap();
+        assert_eq!(keep.marks()[0].1, "cameraGap");
+        let mut done = render(keep.document());
+        assert_eq!(states(&done), ["synced", "cameraGap"]);
+        // The words now match the take, until they are corrected again (P03).
+        retype(&mut done, 1, "delta");
+        assert_eq!(states(&done), ["synced", "voiceGap"]);
+        // Typing the recorded word again is no gap at all.
+        retype(&mut doc, 1, "beta");
+        assert_eq!(states(&doc), ["synced", "synced"]);
+    }
+    fn plan_range(doc: &AxcutDocument, index: usize) -> Range<usize> {
+        Sheet::new(doc).pieces[index].range.clone()
+    }
+
+    #[test]
+    fn a_blank_keeps_its_media_until_the_batch_is_applied() {
+        let mut doc = filmed(&[("alpha", 0., 1.), ("beta", 1., 2.)]);
+        retype(&mut doc, 1, "");
+        assert_eq!(states(&doc), ["synced", "voiceGap"]);
+        for on in [true, false] {
+            let next = Plan::with_strategy(&doc, on, on).unwrap().into_document();
+            assert_eq!(states(&next), ["synced", "synced"]);
+            assert!(!next.timeline.mute_ranges.is_empty());
+            assert!(requests(&next).iter().all(|r| !r.voice && !r.camera));
+        }
+        let silent = {
+            let mut plan = Plan::new(&doc, None).unwrap();
+            plan.choose(plan_range(&doc, 1), Some(Choice::Generate), None).unwrap();
+            plan.into_document()
+        };
+        assert_eq!(states(&silent), ["synced", "cameraGap"]);
+    }
+
+    #[test]
+    fn local_choices_lock_the_camera_and_survive_until_their_text_changes() {
+        let mut doc = filmed(&[("alpha", 0., 1.), ("beta", 1., 2.), ("gamma", 2., 3.)]);
+        retype(&mut doc, 1, "delta");
+        let mut plan = Plan::with_strategy(&doc, true, true).unwrap();
+        let (first, second) = (plan_range(&doc, 0), plan_range(&doc, 1));
+        // A deliberate camera retake on a synced passage survives a strategy (P07).
+        plan.choose(first.clone(), None, Some(Choice::Generate)).unwrap();
+        plan.strategy(false, false).unwrap();
+        assert_eq!(plan.choices(), [(Choice::Keep, Choice::Generate), (Choice::Remove, Choice::Remove), (Choice::Keep, Choice::Keep)]);
+        assert_eq!(plan.chosen(first.start..second.end), (None, None));
+        // Choosing one layer of a mixed selection leaves the other one open.
+        plan.choose(first.start..second.end, Some(Choice::Generate), None).unwrap();
+        assert_eq!(plan.chosen(first.start..second.end), (Some(Choice::Generate), None));
+        plan.undo().unwrap();
+        // Removing the voice always removes the camera (P16).
+        plan.choose(second.clone(), None, Some(Choice::Generate)).unwrap();
+        assert_eq!(plan.choices()[1], (Choice::Remove, Choice::Remove));
+        plan.choose(second.clone(), Some(Choice::Keep), Some(Choice::Keep)).unwrap();
+        assert_eq!(plan.choices()[1], (Choice::Keep, Choice::Keep));
+        assert!(plan.undo().unwrap());
+        assert_eq!(plan.choices()[1].0, Choice::Remove);
+        // Only the passage that changed loses its choice (T10).
+        retype(&mut doc, 1, "omega");
+        plan.rebase(&doc).unwrap();
+        assert_eq!(plan.choices()[0], (Choice::Keep, Choice::Generate));
+        assert_eq!(plan.choices()[1], (Choice::Keep, Choice::Keep));
+        // Nothing to do on a synced script (P12).
+        let clean = filmed(&[("alpha", 0., 1.)]);
+        assert!(Plan::with_strategy(&clean, true, true).unwrap().is_empty());
+    }
 
     #[test]
     fn complete_voice_picks_up_typed_and_edited_words_on_recorded_clips() {
@@ -1803,6 +1867,43 @@ mod tests {
     }
 
     #[test]
+    fn recorded_camera_does_not_hide_excluded_voice_retakes_from_reinclude() {
+        let mut doc = make_narrated_doc(&[(
+            "clip", 6.0,
+            &[("bonjour", 0.0, 0.5), ("original", 1.0, 1.5), ("madame", 2.0, 2.5),
+              ("correction", 3.0, 3.5), ("encore", 4.0, 4.5)],
+        )]);
+        doc.assets[0].camera_track = Some(AxcutCameraTrack {
+            source_path: "webcam.mp4".into(),
+            visible: true,
+            ..Default::default()
+        });
+        let words = &mut doc.transcripts[0].words;
+        for i in [0, 2, 4] {
+            words[i].source = Some(WordSource::Retake);
+            words[i].camera_requested = Some(false);
+        }
+        words[2].original_text = Some("monsieur".into());
+        words[3].source = Some(WordSource::User);
+        words[3].keep_voice = true;
+        words[3].camera_requested = Some(false);
+        let sheet = Sheet::new(&doc);
+        assert_eq!(sheet.pieces.iter().filter(|p| p.skipped_camera()).count(), 3);
+        assert!(!sheet.pieces.iter().any(|p| p.needs_camera()));
+        let mut editor = Editor::default();
+        let mut session = Session::<()>::new(&mut doc, &mut editor, "fr");
+        session.apply(&sheet, Action::CompleteCamera).unwrap();
+        assert!(!session.changed, "ordinary fill must respect explicit exclusions");
+        session.apply(&sheet, Action::ReincludeCamera).unwrap();
+        assert!(session.changed);
+        let plan = requests(&doc);
+        assert_eq!(plan.iter().filter(|r| r.voice && r.camera).count(), 3);
+        assert!(plan.iter().all(|r| r.voice == r.camera));
+        assert_eq!(doc.transcripts[0].words[1].camera_requested, None);
+        assert_eq!(doc.transcripts[0].words[3].camera_requested, Some(false));
+    }
+
+    #[test]
     fn repeat_fill_names_the_exclusions_without_editing_them() {
         let sheet = Sheet {
             text: vec!['a'],
@@ -1817,7 +1918,7 @@ mod tests {
                 synth: false,
                 take: None,
                 generated: false,
-                has_voice: false,
+                has_voice: false, audible: false, camera_follows: true,
                 keep_voice: true,
                 has_camera: false,
                 camera: false,
@@ -1838,6 +1939,50 @@ mod tests {
     }
 
     type WordSpec<'a> = (&'a str, f64, f64);
+    #[test]
+    fn review_preserves_neighbours_and_restores_original_tracks() {
+        let mut doc = make_narrated_doc(&[("host", 4., &[("alpha",0.,1.),("beta",1.,2.),("gamma",2.,3.)])]);
+        doc.assets[0].camera_track=Some(AxcutCameraTrack {visible:true,source_path:"camera.mp4".into(),..Default::default()});
+        let original=doc.clone();
+        let selection=Sheet::new(&doc).pieces.iter().find(|p|p.time.start==1.).unwrap().range.clone();
+        let mut plan=Plan::new(&doc,None).unwrap();
+        plan.choose(selection,Some(Choice::Remove),None).unwrap();
+        doc=plan.into_document();
+        let track=doc.assets[0].camera_track.as_ref().unwrap();
+        assert!(track.camera_at(0.99).is_some());
+        assert!(track.camera_at(1.).is_none());
+        assert!(track.camera_at(2.).is_some());
+        assert_eq!(doc.timeline.mute_ranges.len(),1);
+        assert!(requests(&doc).iter().all(|r|!r.voice&&!r.camera));
+        // The originals are part of the project, so they survive a reopening.
+        doc=serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+        review::restore(&mut doc).unwrap();
+        let mut moved=doc.clone();
+        moved.assets[0].original_path=format!("D:\\moved\\{}",moved.assets[0].original_path);
+        moved.assets[0].camera_track.as_mut().unwrap().source_path="/moved/camera.mp4".into();
+        review::restore(&mut moved).unwrap();
+        assert_eq!(moved.assets[0].camera_track.as_ref().unwrap().source_path,"/moved/camera.mp4");
+        assert!(doc.original_narration.take().is_some());
+        assert_eq!(doc,original);
+    }
+
+    #[test]
+    fn review_three_strategies_share_one_voice_camera_dependency() {
+        let mut original=make_narrated_doc(&[("host",4.,&[("hello",0.,1.),("edited",1.,2.)])]);
+        original.assets[0].camera_track=Some(AxcutCameraTrack {visible:true,source_path:"camera.mp4".into(),..Default::default()});
+        original.transcripts[0].words[1].original_text=Some("old".into());
+        for (voice,camera) in [(false,false),(false,true),(true,false),(true,true)] {
+            let doc=Plan::with_strategy(&original,voice,camera).unwrap().into_document();
+            let requests=requests(&doc);
+            let r=requests.iter().find(|r|r.text.contains("edited")).unwrap();
+            assert_eq!((r.voice,r.camera),(voice,voice&&camera));
+            let track=doc.assets[0].camera_track.as_ref().unwrap();
+            assert!(track.camera_at(0.5).is_some());
+            assert_eq!(track.camera_at(1.5).is_some(),voice&&camera);
+            assert_eq!(doc.timeline.mute_ranges.is_empty(),voice);
+        }
+    }
+
     type ClipSpec<'a> = (&'a str, f64, &'a [WordSpec<'a>]);
 
     fn make_narrated_doc(clips_spec: &[ClipSpec<'_>]) -> AxcutDocument {
@@ -1982,80 +2127,136 @@ mod tests {
     }
 
     #[test]
-    fn overtype_past_clip_end_auto_switches_to_insert_with_growing_hold_clip() {
-        // Case 1: Single-clip timeline — overtyping past the end appends a growing hold clip.
-        let mut single_doc = make_narrated_doc(&[(
-            "clip_1",
-            2.0,
-            &[("Hello", 0.0, 1.0), ("world", 1.0, 2.0)],
-        )]);
-        let mut single_editor = Editor::<Option<()>>::default();
-        let s0 = Sheet::new(&single_doc);
-        single_editor.place(&s0, 0, false);
-        single_editor.switch(Mode::Overtype);
+    fn script_keeps_silence_when_explicitly_requested_before_first_generation() {
+        let mut doc = make_narrated_doc(&[("host", 2., &[("alpha",0.,1.)])]);
+        let mut editor = Editor::<Option<()>>::default();
+        editor.place(&Sheet::new(&doc),0,false);
+        editor.switch(Mode::Insert);
+        Session::new(&mut doc,&mut editor,"fr").write_script("Test").unwrap();
+        let sheet=Sheet::new(&doc);
+        let target = sheet.pieces.iter().find(|p| sheet.slice(p.range.clone())=="Test").unwrap();
+        assert!(!target.synth);
+        editor.place(&sheet,target.range.start,false);
+        editor.caret=target.range.end;
+        Session::new(&mut doc,&mut editor,"fr").set_media(&sheet,Some(false),Some(false)).unwrap();
+        let sheet=Sheet::new(&doc);
+        let first = sheet.pieces.iter().find(|p| sheet.slice(p.range.clone())=="Test").unwrap();
+        assert!(first.skipped_voice() && first.skipped_camera());
+    }
 
-        for ch in "First line! Extra words here".chars() {
-            let mut session = Session::new(&mut single_doc, &mut single_editor, "en");
-            session.narration_type(&ch.to_string()).unwrap();
+    #[test]
+    fn a_clip_inserted_beside_a_word_never_joins_it() {
+        let mut doc = make_narrated_doc(&[("host", 3., &[("alpha",0.,1.),("bravo",1.,2.)])]);
+        let mut editor = Editor::<Option<()>>::default();
+        editor.place(&Sheet::new(&doc),0,false);
+        editor.caret=5;
+        editor.anchor=5;
+        for word in ["Salut", "encore"] {
+            editor.switch(Mode::Insert);
+            Session::new(&mut doc,&mut editor,"fr").write_script(word).unwrap();
         }
+        assert!(Sheet::new(&doc).writing_text().starts_with("alpha Salut encore bravo"), "{}", Sheet::new(&doc).writing_text());
+    }
 
-        assert_eq!(single_editor.mode, Mode::Insert);
-        assert_eq!(single_doc.timeline.clips.len(), 2);
-        assert_eq!(single_doc.timeline.clips[0].id, "clip_1");
-        assert!((single_doc.timeline.clips[0].timeline_end_sec - 2.0).abs() < 1e-6);
-        let hold = &single_doc.timeline.clips[1];
-        assert!(hold.is_synth_speech());
-        assert!((hold.timeline_start_sec - 2.0).abs() < 1e-6);
-        let hold_dur_before = hold.timeline_end_sec - hold.timeline_start_sec;
-        assert!(hold_dur_before >= 1.2 - 1e-6);
+    #[test]
+    fn one_cut_keeps_all_words_across_occurrences_without_editable_offsets() {
+        let mut doc=make_narrated_doc(&[("a",1.,&[("bonjour",0.,1.)]),("b",1.,&[("monde",0.,1.)])]);
+        let mut editor=Editor::<Option<()>>::default();
+        let sheet=Sheet::new(&doc);
+        editor.place(&sheet,0,false);
+        editor.caret=sheet.text.len();
+        Session::new(&mut doc,&mut editor,"fr").narration_erase(true,true).unwrap();
+        let sheet=Sheet::new(&doc);
+        assert!(sheet.pieces.is_empty());
+        assert_eq!(sheet.cuts.len(),1);
+        assert_eq!(sheet.cut_text(0),"bonjour monde");
+    }
 
-        // Further keystrokes continue growing the SAME inserted hold clip without creating a 3rd clip.
-        for ch in " and even more narration".chars() {
-            let mut session = Session::new(&mut single_doc, &mut single_editor, "en");
-            session.narration_type(&ch.to_string()).unwrap();
+    #[test]
+    fn script_crosses_a_cut_without_editing_neighbours() {
+        let mut doc = make_narrated_doc(&[("host", 3., &[("alpha",0.,1.),("beta",1.,2.),("gamma",2.,3.)])]);
+        let mut editor = Editor::<Option<()>>::default();
+        let s = Sheet::new(&doc);
+        editor.place(&s, s.pieces[1].range.start,false);
+        editor.caret = s.pieces[1].range.end;
+        Session::new(&mut doc,&mut editor,"fr").narration_erase(true,true).unwrap();
+        let original = doc.clone();
+        let s = Sheet::new(&doc);
+        assert_eq!(s.cut_text(0),"beta");
+        editor.place(&s,s.pieces[1].range.start,false);
+        Session::new(&mut doc,&mut editor,"fr").erase_script(true).unwrap();
+        assert_eq!(doc,original);
+        assert_eq!(editor.caret,s.pieces[0].range.end);
+    }
+
+    #[test]
+    fn script_writes_across_clips_and_word_deletion_never_cuts() {
+        let mut doc = make_narrated_doc(&[("one",1., &[("hello",0.,1.)]), ("two",2., &[("world",0.,1.),("end",1.,2.)])]);
+        let mut editor = Editor::<Option<()>>::default();
+        editor.place(&Sheet::new(&doc),0,false);
+        for ch in "Voilà bonjour".chars() {
+            Session::new(&mut doc,&mut editor,"fr").write_script(&ch.to_string()).unwrap();
         }
-        assert_eq!(single_doc.timeline.clips.len(), 2);
-        let hold_dur_after = single_doc.timeline.clips[1].timeline_end_sec
-            - single_doc.timeline.clips[1].timeline_start_sec;
-        assert!(hold_dur_after > hold_dur_before + 0.5);
+        let s = Sheet::new(&doc);
+        assert_eq!(s.writing_text(),"Voilà\nbonjour end");
+        let word = s.word_deletion(editor.caret,true);
+        editor.anchor=word.start;
+        editor.caret=word.end;
+        Session::new(&mut doc,&mut editor,"fr").erase_script(true).unwrap();
+        assert!(doc.timeline.trim_ranges.is_empty());
+        assert!(doc.timeline.mute_ranges.is_empty());
+        let next=Sheet::new(&doc);
+        assert!(next.writing_text().ends_with(" end"));
+        assert!(next.pieces.iter().any(|p| p.gap() && p.clip==1));
+    }
 
-        // Case 2: 2-clip timeline — overtyping past clip 1 inserts hold clip BETWEEN clip 1 and clip 2.
-        let mut two_doc = make_narrated_doc(&[
-            ("clip_1", 2.0, &[("Alpha", 0.0, 1.0), ("beta!", 1.0, 2.0)]),
-            ("clip_2", 2.0, &[("Second", 0.0, 1.0), ("clip", 1.0, 2.0)]),
+    #[test]
+    fn script_reenter_hold_grows_and_shrinks_without_touching_following_words() {
+        let mut doc = make_narrated_doc(&[("host", 2., &[("alpha",0.,1.),("bravo",1.,2.)])]);
+        let mut editor = Editor::<Option<()>>::default();
+        let s = Sheet::new(&doc);
+        editor.place(&s, s.pieces[1].range.start,false);
+        editor.switch(Mode::Insert);
+        Session::new(&mut doc,&mut editor,"fr").write_script("Salut").unwrap();
+        let s = Sheet::new(&doc);
+        let hold = s.pieces.iter().find(|p|p.clip==1).unwrap();
+        editor.place(&s,0,false);
+        editor.place(&s,hold.range.end,false);
+        for ch in " tout va bien".chars() {
+            Session::new(&mut doc,&mut editor,"fr").write_script(&ch.to_string()).unwrap();
+        }
+        let s = Sheet::new(&doc);
+        assert_eq!(s.writing_text(),"alpha Salut tout va bien bravo");
+        assert!(requests(&doc).iter().all(|r| !r.voice && !r.camera));
+        let planned = Plan::with_strategy(&doc,true,true).unwrap().into_document();
+        assert!(requests(&planned).iter().any(|r| r.voice && r.camera && r.text.contains("Salut")));
+        assert_eq!(doc.timeline.clips.len(),3);
+        assert!((doc.timeline.clips[2].timeline_start_sec - 2.6).abs()<EPS);
+        let word = s.word_deletion(editor.caret,true);
+        editor.anchor=word.start;
+        editor.caret=word.end;
+        Session::new(&mut doc,&mut editor,"fr").erase_script(true).unwrap();
+        assert!((doc.timeline.clips[2].timeline_start_sec - 2.2).abs()<EPS);
+        assert!(doc.timeline.trim_ranges.is_empty());
+        assert!(Sheet::new(&doc).writing_text().ends_with("bravo"));
+    }
+
+    #[test]
+    fn fixed_footage_continues_into_next_clip_without_creating_a_hold() {
+        let mut doc = make_narrated_doc(&[
+            ("first", 1., &[("alpha", 0., 1.)]),
+            ("second", 1., &[("bravo", 0., 1.)]),
         ]);
-        let mut two_editor = Editor::<Option<()>>::default();
-        let s2 = Sheet::new(&two_doc);
-        two_editor.place(&s2, 0, false);
-        two_editor.switch(Mode::Overtype);
-
-        for ch in "Alpha beta! Overflow text now".chars() {
-            let mut session = Session::new(&mut two_doc, &mut two_editor, "en");
-            session.narration_type(&ch.to_string()).unwrap();
-        }
-
-        assert_eq!(two_editor.mode, Mode::Insert);
-        assert_eq!(two_doc.timeline.clips.len(), 3);
-        assert_eq!(two_doc.timeline.clips[0].id, "clip_1");
-        assert!(two_doc.timeline.clips[1].is_synth_speech());
-        assert_eq!(two_doc.timeline.clips[2].id, "clip_2");
-        assert!((two_doc.timeline.clips[1].timeline_start_sec - 2.0).abs() < 1e-6);
-        assert!(
-            (two_doc.timeline.clips[2].timeline_start_sec
-                - two_doc.timeline.clips[1].timeline_end_sec)
-                .abs()
-                < 1e-6
-        );
-        // Clip 2's transcript remains completely untouched.
-        let clip2_asset = &two_doc.timeline.clips[2].asset_id;
-        let clip2_tr = two_doc
-            .transcripts
-            .iter()
-            .find(|t| t.asset_id == *clip2_asset)
-            .unwrap();
-        let clip2_words: Vec<&str> = clip2_tr.words.iter().map(|w| w.text.as_str()).collect();
-        assert_eq!(clip2_words, vec!["Second", "clip"]);
-        assert!(crate::document::validate_document(&two_doc).is_ok());
+        let mut editor = Editor::<Option<()>>::default();
+        editor.place(&Sheet::new(&doc), 0, false);
+        Session::new(&mut doc, &mut editor, "en").narration_type("1234567890extra").unwrap();
+        let sheet = Sheet::new(&doc);
+        assert_eq!(sheet.slice(0..sheet.text.len()), "12345\n67890");
+        assert_eq!(doc.timeline.clips.len(), 2);
+        assert_eq!(editor.mode, Mode::Overtype);
+        assert_eq!(sheet.playhead(1.), Some((1, 0.)));
+        assert_eq!(sheet.playhead(0.5), Some((0, 0.5)));
+        assert_eq!(sheet.playhead(3.), Some((1, 1.)));
     }
 
     #[test]

@@ -26,7 +26,7 @@ who reads and writes the project document.
 | [recording.md](architecture/recording.md) | Capture on Windows, macOS and Linux: the HUD, the native helpers, what lands on disk |
 | [cursor.md](architecture/cursor.md) | Cursor capture, telemetry, rendering and auto-follow |
 | [transcription-and-captions.md](architecture/transcription-and-captions.md) | On-device speech to text and captions in the Electron reference implementation |
-| [transcript-v3.md](architecture/transcript-v3.md) | Native Transcript, timeline and occurrence mapping, editing, local dictation, voice and lip-sync |
+| [transcript-v3.md](architecture/transcript-v3.md) | Native Transcript, timeline and occurrence mapping, editing, voice and lip-sync |
 | [ai-agent.md](architecture/ai-agent.md) | The optional agent: tool loop, checkpoints, context management |
 | [llm-providers.md](architecture/llm-providers.md) | Provider registry, auth modes, credential storage |
 | [mcp-server.md](architecture/mcp-server.md) | The local MCP server that offers the agent's tools to Claude Code, Codex and other MCP clients |
@@ -51,7 +51,7 @@ who reads and writes the project document.
 |---|---|
 | [writing-tests.md](testing/writing-tests.md) | Unit, browser and end-to-end tests: which to write, where, how to run them |
 | [manual-e2e-checklist.md](testing/manual-e2e-checklist.md) | What automated tests cannot reach — real capture, a real webcam, the tray, export |
-| [Transcript V3 desktop checks](testing/transcript-v3.md) | TR3-01 through TR3-32, part of the Computer Use release pass on Windows, macOS and Linux |
+| [Transcript V3 desktop checks](testing/transcript-v3.md) | TS-01 through TS-26, part of the Computer Use release pass on Windows, macOS and Linux |
 | [3.0.0-rc.1 qualification](testing/manual-e2e-checklist.md#native-300-release-candidates) | [Windows](testing/rc3-windows.md), [Mac](testing/rc3-macos.md), [Vivo Linux](testing/rc3-linux.md) and [CLI and MCP](testing/rc3-mcp.md) results, limitations and retests |
 | [native-cursor-diagnostics.md](testing/native-cursor-diagnostics.md) | Windows and macOS cursor sampler tools and how to read their reports |
 | [performance-ab.md](testing/performance-ab.md) | Comparing the smoothness and speed of two packaged builds, and the results log |

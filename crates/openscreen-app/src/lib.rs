@@ -19,6 +19,7 @@ pub mod auto_zoom;
 pub mod avatar_store;
 pub mod catalogs;
 pub mod chat_store;
+pub mod clip_wave;
 pub mod ffi;
 pub mod local_stt;
 pub mod lucide_data;

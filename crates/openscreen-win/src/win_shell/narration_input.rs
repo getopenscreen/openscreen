@@ -73,6 +73,36 @@ pub(super) fn select_clip(ctx: &mut EditorWindowCtx, id: &str, edit: bool) {
     redraw(ctx);
 }
 
+pub(super) fn review_command(ctx: &mut EditorWindowCtx, cmd: crate::transcript_review::Command) {
+    use crate::transcript_review::Command;
+    match cmd {
+        Command::Options => {
+            let fr = ctx.state.locale.starts_with("fr");
+            let title = if fr { w!("Restaurer les originaux…") } else { w!("Restore originals…") };
+            if popup(ctx, &[title]) == 1 {
+                review_command(ctx, Command::Restore);
+            }
+            return;
+        }
+        Command::Apply => {
+            narration_generate::start(ctx);
+        }
+        Command::Settings => {
+            ctx.state.apply_panel_action(InspectorControlAction::OpenVoiceSettings);
+            ctx.state.transcript_review.resume = true;
+            refresh_voice_settings(ctx);
+        }
+        _ => {
+            if let Err(err) = ctx.state.apply_review_command(cmd) {
+                ctx.state.status_banner = Some(err.to_string());
+            }
+        }
+    }
+    let changed = matches!(cmd, Command::Apply | Command::ConfirmRestore);
+    if changed {ctx.gpu.reset_compositor_session();}
+    sync(ctx,changed);
+}
+
 fn available(ctx: &EditorWindowCtx) -> bool {
     ctx.state.narration_panel()
         && ctx.state.dialog == ActiveDialog::None
@@ -81,8 +111,7 @@ fn available(ctx: &EditorWindowCtx) -> bool {
         && !ctx.state.presets_menu_open
 }
 
-fn sheet_hit(layout: &EditorLayout, x: f32, y: f32) -> Option<usize> {
-    let controls = &layout.inspector_controls;
+fn sheet_hit(controls: &[crate::ui_model::PanelControl], x: f32, y: f32) -> Option<usize> {
     let row = controls.iter().find(|c| {
         matches!(c.visual, ControlVisual::Narration(Decoration::Row { .. }))
             && c.rect.contains(x, y)
@@ -102,6 +131,9 @@ fn sheet_hit(layout: &EditorLayout, x: f32, y: f32) -> Option<usize> {
             return Some(if x < c.rect.x - 2. { at } else { offset });
         }
         if x <= c.rect.x + c.rect.width {
+            if matches!(c.visual, ControlVisual::Narration(Decoration::InlineGap(_))) {
+                return Some(offset + usize::from(x >= c.rect.x + c.rect.width * 0.5));
+            }
             return Some(crate::ui_model::hit_test_inline_char_in_segment(
                 &c.label, c.rect, offset, x,
             ));
@@ -111,6 +143,55 @@ fn sheet_hit(layout: &EditorLayout, x: f32, y: f32) -> Option<usize> {
     Some(at)
 }
 
+/// One-based index of the chosen entry, zero when dismissed.
+fn popup(ctx: &EditorWindowCtx, entries: &[PCWSTR]) -> i32 {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return 0; };
+        for (i, title) in entries.iter().enumerate() {
+            let _ = AppendMenuW(menu, MF_STRING, i + 1, *title);
+        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x,pt.y,0,ctx.editor_hwnd,None).0;
+        let _ = DestroyMenu(menu);
+        cmd
+    }
+}
+
+pub(super) fn context_menu(ctx: &mut EditorWindowCtx, layout: &EditorLayout, x:f32, y:f32) -> bool {
+    if !available(ctx) || !ctx.state.narration_tools_available()
+        || !layout.inspector_body_rect.contains(x,y)
+        || view::footer_y(&layout.inspector_controls).is_some_and(|top| y >= top) {
+        return false;
+    }
+    let sheet = Sheet::new(&ctx.state.doc);
+    let hit = sheet_hit(&layout.inspector_controls,x,y);
+    let inserted = hit
+        .and_then(|at| sheet.piece(at))
+        .map(|p| &ctx.state.doc.timeline.clips[p.clip])
+        .filter(|c| c.is_synth_speech())
+        .map(|c| c.id.clone());
+    let offset = hit.unwrap_or(sheet.text.len());
+    let fr = ctx.state.locale.starts_with("fr");
+    let mut entries = vec![if fr { w!("Insérer un clip") } else { w!("Insert clip") }];
+    if inserted.is_some() {
+        entries.push(if fr { w!("Supprimer le clip inséré") } else { w!("Delete inserted clip") });
+    }
+    match (popup(ctx, &entries), inserted) {
+        (1, _) => {
+            stop_playback(ctx);
+            ctx.state.narration_place(&sheet,offset,false);
+            action(ctx,Action::Mode(Mode::Insert));
+        }
+        (2, Some(id)) => {
+            stop_playback(ctx);
+            handle_ui_hit(ctx.editor_hwnd, ctx, UiControlHit::DeleteClip(id));
+        }
+        _ => {}
+    }
+    true
+}
+
 pub(super) fn click(
     ctx: &mut EditorWindowCtx,
     layout: &EditorLayout,
@@ -118,6 +199,22 @@ pub(super) fn click(
     y: f32,
     double: bool,
 ) -> bool {
+    if ctx.state.dialog == ActiveDialog::TranscriptReview {
+        let hit = layout.dialog_body_rect.filter(|body| {
+            body.contains(x, y) && !crate::transcript_review::over_menu(&layout.dialog_controls, x, y)
+        });
+        let Some(at) = hit.and_then(|_| sheet_hit(&layout.dialog_controls, x, y)) else {
+            return false;
+        };
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        ctx.state.transcript_review.select(at, shift);
+        ctx.state.narration.dragging = true;
+        unsafe {
+            let _ = SetCapture(ctx.editor_hwnd);
+        }
+        redraw(ctx);
+        return true;
+    }
     if !available(ctx) {
         return false;
     }
@@ -126,6 +223,12 @@ pub(super) fn click(
     let in_footer = inside && view::footer_y(controls).is_some_and(|top| y >= top);
     let menu = view::menu(controls);
     if in_footer || (inside && menu.is_some_and(|c| c.rect.contains(x, y))) {
+        if let Some(InspectorControlAction::TranscriptReview(cmd)) = controls
+            .iter().rev().find(|c| c.rect.contains(x,y)).map(|c| &c.action)
+        {
+            review_command(ctx, *cmd);
+            return true;
+        }
         if let Some(InspectorControlAction::Narration(a)) = controls
             .iter()
             .rev()
@@ -136,25 +239,21 @@ pub(super) fn click(
         }
         return true;
     }
-    if ctx.narration_mic.is_some() {
-        return true;
-    }
     // The progress card (including Cancel) was handled above. A render
     // owns only the transcript body, never the rail, preview or timeline.
     if ctx.state.narration.generating() {
         return inside;
     }
     if !inside {
-        let was_active = ctx.state.narration.focused || ctx.state.narration.generation_open;
+        let was_active = ctx.state.narration.focused;
         ctx.state.narration.blur();
-        ctx.state.narration.generation_open = false;
         if was_active {
             redraw(ctx);
         }
         return false;
     }
     if let Some(InspectorControlAction::Narration(
-        a @ (Action::RestoreRow { .. } | Action::RestoreCamera { .. } | Action::RestoreCut { .. }),
+        a @ Action::RestoreCut { .. },
     )) = controls
         .iter()
         .rev()
@@ -166,7 +265,7 @@ pub(super) fn click(
         }
         return true;
     }
-    if let Some(i) = sheet_hit(layout, x, y) {
+    if let Some(i) = sheet_hit(controls, x, y) {
         stop_playback(ctx);
         let s = Sheet::new(&ctx.state.doc);
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -182,7 +281,6 @@ pub(super) fn click(
                 let _ = SetCapture(ctx.editor_hwnd);
             }
         }
-        ctx.state.narration.generation_open = false;
         sync(ctx, false);
         return true;
     }
@@ -190,6 +288,17 @@ pub(super) fn click(
 }
 
 pub(super) fn drag(ctx: &mut EditorWindowCtx, layout: &EditorLayout, x: f32, y: f32) {
+    if ctx.state.dialog == ActiveDialog::TranscriptReview {
+        let Some(body) = layout.dialog_body_rect else { return };
+        let to = y.clamp(body.y + 2., body.y + body.height - 2.);
+        ctx.state.dialog_scroll_y = (ctx.state.dialog_scroll_y + (y - to).clamp(-25., 25.))
+            .clamp(0., (layout.dialog_content_height - body.height).max(0.));
+        let x = x.clamp(body.x + 8., body.x + body.width - 16.);
+        if let Some(at) = sheet_hit(&layout.dialog_controls, x, to) {
+            ctx.state.transcript_review.select(at, true);
+        }
+        return redraw(ctx);
+    }
     let frame = layout.inspector_body_rect;
     let bottom = view::footer_y(&layout.inspector_controls).unwrap_or(frame.y + frame.height);
     let to = y.clamp(frame.y + 2., bottom.max(frame.y + 5.) - 2.);
@@ -199,7 +308,7 @@ pub(super) fn drag(ctx: &mut EditorWindowCtx, layout: &EditorLayout, x: f32, y: 
         redraw(ctx);
     }
     if let Some(i) = sheet_hit(
-        layout,
+        &layout.inspector_controls,
         x.clamp(frame.x + 13., frame.x + frame.width - 15.),
         to,
     ) {
@@ -212,15 +321,6 @@ pub(super) fn drag(ctx: &mut EditorWindowCtx, layout: &EditorLayout, x: f32, y: 
 }
 
 pub(super) fn action(ctx: &mut EditorWindowCtx, a: Action) {
-    if ctx.state.dialog == ActiveDialog::NarrationVoice {
-        match a {
-            Action::Listen => narration_mic::listen(ctx),
-            Action::Keep(keep) => narration_mic::accept(ctx, keep),
-            Action::Cancel => narration_mic::cancel(ctx),
-            _ => {}
-        }
-        return;
-    }
     if !available(ctx) {
         return;
     }
@@ -228,49 +328,20 @@ pub(super) fn action(ctx: &mut EditorWindowCtx, a: Action) {
         return;
     }
     match a {
-        Action::Mic => {
-            if ctx.state.narration_shortage() > 0.0001 {
-                ctx.state.narration.notice = "Vérifie la durée avant d’enregistrer.".to_owned();
-            } else {
-                let s = Sheet::new(&ctx.state.doc);
-                let (at, room, insert) = ctx.state.narration_target(&s);
-                narration_mic::start(ctx, at, room, insert);
-            }
-        }
-        Action::Stop => narration_mic::stop(ctx),
-        Action::Cancel if ctx.narration_mic.is_some() => narration_mic::cancel(ctx),
         Action::Cancel if ctx.narration_generation.is_some() => narration_generate::cancel(ctx),
-        Action::Confirm => narration_generate::start(ctx),
+        Action::Generate => {
+            stop_playback(ctx);
+            ctx.state.refresh_credential_statuses(open_native_vault().as_ref());
+            if let Err(err) = ctx.state.open_transcript_review() {
+                ctx.state.status_banner = Some(err.to_string());
+            }
+            redraw(ctx);
+        }
         _ => {
             stop_playback(ctx);
-            let changed = matches!(
-                a,
-                Action::Retake
-                    | Action::RetakeCamera
-                    | Action::CompleteVoice
-                    | Action::CompleteCamera
-                    | Action::ReincludeVoice
-                    | Action::ReincludeCamera
-                    | Action::Extend
-                    | Action::RestoreCut { .. }
-                    | Action::RestoreCamera { .. }
-                    | Action::Erase
-                    | Action::Cut
-                    | Action::RestoreRow { .. }
-            );
+            let changed = matches!(a, Action::RestoreCut { .. } | Action::Erase | Action::Cut);
             ctx.state.narration.media_status.clear();
-            if matches!(a, Action::Generate | Action::Configure) {
-                ctx.state
-                    .refresh_credential_statuses(open_native_vault().as_ref());
-            }
-            if matches!(a, Action::RestoreCamera { .. }) {
-                ctx.gpu.reset_compositor_session();
-                ctx.cam_sidebar_path = None;
-            }
             ctx.state.narration_action(a);
-            if ctx.state.dialog == ActiveDialog::Settings {
-                refresh_voice_settings(ctx);
-            }
             sync(ctx, changed);
         }
     }
@@ -279,7 +350,7 @@ pub(super) fn action(ctx: &mut EditorWindowCtx, a: Action) {
 
 fn put(ctx: &mut EditorWindowCtx, value: &str) {
     stop_playback(ctx);
-    if let Err(e) = ctx.state.narration_type(value) {
+    if let Err(e) = ctx.state.write_script(value) {
         ctx.state.narration.notice = e.to_string();
     }
     sync(ctx, true);
@@ -302,18 +373,12 @@ pub(super) fn consumes_playback_key(ctx: &EditorWindowCtx, vk: u16) -> bool {
 }
 
 pub(super) fn character(ctx: &mut EditorWindowCtx, unit: u16) -> bool {
-    if ctx.state.dialog == ActiveDialog::NarrationVoice {
-        return true;
-    }
     if !available(ctx) || ctx.state.focused_input.is_some() {
         return false;
     }
     let n = &ctx.state.narration;
     if n.generating() {
         return false;
-    }
-    if n.recording || n.transcribing || n.generation_open {
-        return true;
     }
     if !n.focused {
         return false;
@@ -341,41 +406,28 @@ pub(super) fn key(
     alt: bool,
     repeat: bool,
 ) -> bool {
-    if ctx.state.dialog == ActiveDialog::NarrationVoice {
-        if vk == VK_ESCAPE.0 {
-            action(ctx, Action::Cancel);
-        } else if vk == VK_SPACE.0 {
-            action(ctx, Action::Listen);
-        } else if vk == VK_RETURN.0 {
-            action(ctx, Action::Keep(true));
-        }
+    if ctx.state.dialog == ActiveDialog::TranscriptReview {
+        use crate::transcript_review::Command;
+        let reading = ctx.state.transcript_review.reading();
+        let cmd = match vk {
+            _ if vk == VK_ESCAPE.0 => Command::Back,
+            0x5a if ctrl && !shift && reading => Command::Undo,
+            0x41 if ctrl && reading => Command::SelectAll,
+            // Leave Tab, Enter and Save to the shared dialog handling, but
+            // never undo the project underneath an open review.
+            _ => return ctrl && (vk == 0x5a || vk == 0x59),
+        };
+        review_command(ctx, cmd);
         return true;
     }
     if !available(ctx) || ctx.state.focused_input.is_some() {
         return false;
     }
     let n = &ctx.state.narration;
-    if ctrl && !shift && !alt && vk == crate::narration::Editor::MIC_KEY {
-        if let Some(command) = n.mic_action(repeat) {
-            action(ctx, command);
-        }
-        return true;
-    }
     if n.generating() {
         // Keep playback, undo, save, timeline shortcuts and Escape available
         // to the editor. Cancellation is explicit in the progress card.
         return ctrl && vk == b'I' as u16;
-    }
-    if vk == VK_ESCAPE.0 && (ctx.narration_mic.is_some() || n.generation_open) {
-        action(ctx, Action::Cancel);
-        return true;
-    }
-    if n.recording && (vk == VK_RETURN.0 || vk == VK_SPACE.0) {
-        action(ctx, Action::Stop);
-        return true;
-    }
-    if n.recording || n.transcribing || n.generation_open {
-        return true;
     }
     if ctrl && vk == 0x49 {
         action(ctx, Action::Mode(Mode::Insert));
@@ -450,20 +502,24 @@ pub(super) fn key(
         if !r.is_empty() {
             if let Ok(mut cb) = arboard::Clipboard::new() {
                 if cb.set_text(s.slice(r)).is_ok() && vk == 0x58 {
-                    if let Err(e) = ctx.state.narration_erase(true, false) {
+                    if let Err(e) = ctx.state.erase_script(true) {
                         ctx.state.narration.notice = e.to_string();
                     }
                 }
             }
         }
     } else if vk == VK_BACK.0 || vk == VK_DELETE.0 {
-        // Holding Backspace to erase letters must not cut the footage
-        // as soon as the last letter turns into a dotted interval.
-        if repeat && !ctrl && vk == VK_BACK.0 && s.backspace_on_silence(r) {
-            return true;
-        }
         stop_playback(ctx);
-        if let Err(e) = ctx.state.narration_erase(vk == VK_BACK.0, ctrl) {
+        let back = vk == VK_BACK.0;
+        if ctrl && r.is_empty() {
+            let target = s.word_deletion(pos, back);
+            if target.is_empty() {
+                return true;
+            }
+            ctx.state.narration.anchor = target.start;
+            ctx.state.narration.caret = target.end;
+        }
+        if let Err(e) = ctx.state.erase_script(back) {
             ctx.state.narration.notice = e.to_string();
         }
     } else if vk == VK_RETURN.0 {
@@ -537,10 +593,10 @@ pub(super) fn key(
 }
 
 pub(super) fn tick(ctx: &mut EditorWindowCtx) {
-    narration_mic::tick(ctx);
     narration_generate::tick(ctx);
     if ctx.narration_input.project_id != ctx.state.doc.project.id {
         ctx.state.narration = Default::default();
+        ctx.state.transcript_review = Default::default();
         ctx.narration_input = Input {
             project_id: ctx.state.doc.project.id.clone(),
             ..Default::default()
@@ -548,7 +604,7 @@ pub(super) fn tick(ctx: &mut EditorWindowCtx) {
     }
     if ctx.state.narration_panel() {
         let moving =
-            ctx.state.playing || ctx.state.narration.recording || !ctx.state.narration.focused;
+            ctx.state.playing || !ctx.state.narration.focused;
         if ctx.state.narration.follow
             || (moving
                 && ctx.needs_render

@@ -13,6 +13,10 @@ pub struct CameraPassage {
     pub span: Range<f64>,
     pub path: String,
     pub offset_ms: i64,
+    /// Asset of the take these lips follow, empty for the recording's own sound.
+    /// Older projects never saved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,8 +40,19 @@ pub struct CameraView<'a> {
 }
 
 impl AxcutCameraTrack {
+    pub fn exclude_camera(&mut self, mut span: Range<f64>) {
+        self.excluded_camera.retain(|r| {
+            if r.end < span.start || span.end < r.start { return true; }
+            span.start = span.start.min(r.start);
+            span.end = span.end.max(r.end);
+            false
+        });
+        self.excluded_camera.push(span);
+        self.excluded_camera.sort_by(|a,b| a.start.total_cmp(&b.start));
+    }
+
     pub fn camera_at(&self, source_sec: f64) -> Option<CameraView<'_>> {
-        if !self.visible {
+        if !self.visible || self.excluded_camera.iter().any(|r| r.contains(&source_sec)) {
             return None;
         }
         let current = CameraView {
@@ -105,9 +120,24 @@ impl AxcutCameraTrack {
                     span,
                     path: self.source_path.clone(),
                     offset_ms: self.offset_ms,
+                    voice: None,
                 })
                 .collect(),
         }
+    }
+
+    /// Whether the visible face was filmed or synced with this playing take.
+    /// None is the sound of the recording itself.
+    pub fn follows(&self, source_sec: f64, take: Option<&str>) -> bool {
+        if self.active_source == CameraTrackSource::Avatar {
+            let Some(layer) = &self.narration_camera else {
+                return true;
+            };
+            if let Some(p) = layer.passages.iter().find(|p| p.span.contains(&source_sec)) {
+                return p.voice.is_none() || p.voice.as_deref() == Some(take.unwrap_or_default());
+            }
+        }
+        take.is_none()
     }
 
     pub fn apply_camera_passages(
@@ -125,6 +155,9 @@ impl AxcutCameraTrack {
         self.set_avatar_source(last.path.clone(), audio, Some(width), Some(height));
         self.offset_ms = last.offset_ms;
         for p in replacements {
+            self.excluded_camera = self.excluded_camera.iter().flat_map(|r| {
+                [r.start..r.end.min(p.span.start), r.start.max(p.span.end)..r.end]
+            }).filter(|r| r.start < r.end).collect();
             layer.remove(&p.span);
             layer.passages.push(p);
         }

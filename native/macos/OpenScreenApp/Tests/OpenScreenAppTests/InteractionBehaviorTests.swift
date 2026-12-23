@@ -19,7 +19,6 @@ final class InteractionBehaviorTests: XCTestCase {
         let palette: ResolvedThemePalette
 
         func tearDown() {
-            textView.dismissToolbar()
             editor.operation = nil
             window.makeFirstResponder(nil)
             window.orderOut(nil)
@@ -30,13 +29,21 @@ final class InteractionBehaviorTests: XCTestCase {
         document: AxcutDocumentModel? = nil,
         width: CGFloat = 460,
         height: CGFloat = 320,
-        locale: String = "en"
+        locale: String = "en",
+        advanced: Bool = false,
+        withCut: Bool = false
     ) -> NarrationHarness {
         _ = NSApplication.shared
         let resolvedDocument = document ?? AppDocumentController.makeSampleDemoDocument()
         let controller = AppDocumentController(document: resolvedDocument)
-        let editor = controller.narration
-        editor.reload(controller)
+        if withCut { controller.addTrimRange(startSec: 0.4, endSec: 0.9) }
+        let owner = controller.narration
+        owner.reload(controller)
+        if advanced {
+            XCTAssertTrue(owner.openReview(store: InMemorySecretStore()), owner.notice ?? "")
+            owner.beginAdvanced()
+        }
+        let editor = owner
         let palette = ResolvedThemePalette.loadFromRust(darkMode: true)
 
         let scrollView = NSTextView.scrollableTextView()
@@ -45,6 +52,7 @@ final class InteractionBehaviorTests: XCTestCase {
         scrollView.hasHorizontalScroller = false
 
         let textView = NarrationTextView(frame: scrollView.contentView.bounds)
+        textView.reading = advanced
         textView.model = editor
         textView.localeCode = locale
         textView.isRichText = false
@@ -56,10 +64,10 @@ final class InteractionBehaviorTests: XCTestCase {
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.autoresizingMask = .width
         textView.textContainerInset = NSSize(
-            width: NarrationTextView.GutterLayout.textContainerInsetX,
-            height: NarrationTextView.GutterLayout.textContainerInsetY
+            width: NarrationTextView.TextLayout.textContainerInsetX,
+            height: NarrationTextView.TextLayout.textContainerInsetY
         )
-        textView.textContainer?.lineFragmentPadding = NarrationTextView.GutterLayout.defaultLineFragmentPadding
+        textView.textContainer?.lineFragmentPadding = NarrationTextView.TextLayout.defaultLineFragmentPadding
         textView.textContainer?.widthTracksTextView = true
         textView.delegate = textView
         scrollView.documentView = textView
@@ -113,22 +121,6 @@ final class InteractionBehaviorTests: XCTestCase {
         view.cacheDisplay(in: bounds, to: rep)
     }
 
-    private func toolbarStack(in textView: NarrationTextView) -> NSStackView? {
-        textView.subviews.compactMap { $0 as? NSStackView }.first
-    }
-
-    private func toolbarButtons(in textView: NarrationTextView) -> [NSButton] {
-        guard let root = toolbarStack(in: textView) else { return [] }
-        func collect(from view: NSView) -> [NSButton] {
-            if let button = view as? NSButton { return [button] }
-            if let stack = view as? NSStackView {
-                return stack.arrangedSubviews.flatMap(collect)
-            }
-            return view.subviews.flatMap(collect)
-        }
-        return collect(from: root)
-    }
-
     private func makeKeyEvent(
         keyCode: UInt16,
         modifierFlags: NSEvent.ModifierFlags = [],
@@ -172,69 +164,6 @@ final class InteractionBehaviorTests: XCTestCase {
         )
     }
 
-    private func makeThreeMarkerSheet() -> NarrationSheet {
-        NarrationSheet(
-            text: "Welcome to OpenScreen\nSecond line of narration",
-            pieces: [
-                NarrationSheet.Piece(
-                    start: 0,
-                    end: 7,
-                    clipId: "clip_1",
-                    startSec: 0.4,
-                    endSec: 0.9,
-                    sourceStartSec: 0.4,
-                    silence: false,
-                    erased: false,
-                    edited: true,
-                    voiceRequested: true,
-                    generatedVoice: false,
-                    cameraRequested: true,
-                    hasCamera: true
-                ),
-                NarrationSheet.Piece(
-                    start: 8,
-                    end: 21,
-                    clipId: "clip_1",
-                    startSec: 0.95,
-                    endSec: 2.0,
-                    sourceStartSec: 0.95,
-                    silence: false,
-                    erased: false,
-                    edited: false,
-                    voiceRequested: false,
-                    generatedVoice: false,
-                    cameraRequested: false,
-                    hasCamera: true
-                ),
-                NarrationSheet.Piece(
-                    start: 22,
-                    end: 46,
-                    clipId: "clip_1",
-                    startSec: 12.4,
-                    endSec: 15.0,
-                    sourceStartSec: 12.4,
-                    silence: false,
-                    erased: true,
-                    edited: false,
-                    voiceRequested: false,
-                    generatedVoice: false,
-                    cameraRequested: false,
-                    hasCamera: false
-                ),
-            ],
-            cuts: [
-                NarrationSheet.Cut(clipId: "clip_1", sourceSec: 0.35, startSec: 0.35),
-            ],
-            cameraPassages: [
-                NarrationSheet.Cut(clipId: "clip_1", sourceSec: 0.5, startSec: 0.5),
-            ],
-            shortageSec: nil,
-            caret: 0,
-            positionSec: nil,
-            mediaStatus: nil
-        )
-    }
-
     private func makeThreeClipDocument() -> AxcutDocumentModel {
         var doc = AppDocumentController.makeSampleDemoDocument()
         let base = doc.timeline.clips[0]
@@ -268,308 +197,302 @@ final class InteractionBehaviorTests: XCTestCase {
         return doc
     }
 
-    // MARK: - 1. Transcript Floating Toolbar & Gutter Behavior (`NarrationTextView`)
+    // MARK: - Transcript projection and media selection
 
-    func testNarrationTextViewDesiredCursorAcrossToolbarMarkersTextAndGutter() throws {
-        let harness = makeNarrationHarness()
+    func testNarrationAdvancedSelectionCannotEditOrCutScript() throws {
+        let harness = makeNarrationHarness(advanced: true)
         defer { harness.tearDown() }
-
-        // Add a real cut and erase a spoken word so both cut and voice restore markers render.
-        harness.controller.addTrimRange(startSec: 0.4, endSec: 0.9)
-        harness.editor.reload(harness.controller)
-        let afterCutSheet = try XCTUnwrap(harness.editor.sheet)
-        let wordToErase = try XCTUnwrap(afterCutSheet.pieces.first { !$0.silence })
-        _ = harness.editor.perform([
-            "edit": [
-                "op": "erase",
-                "target": ["start": wordToErase.start, "end": wordToErase.end],
-            ] as [String: Any],
-        ])
-
+        let view = harness.textView
         let sheet = try XCTUnwrap(harness.editor.sheet)
-        harness.textView.render(sheet, palette: harness.palette, force: true)
-
-        // Open the floating contextual toolbar via Insert toggle (keyCode 114).
-        let spoken = try XCTUnwrap(sheet.pieces.first { !$0.silence && !$0.erased })
-        harness.textView.setSelectedRange(NarrationIndices(sheet.text).range(spoken))
-        harness.textView.keyDown(with: try makeKeyEvent(keyCode: 114))
-        forceDraw(harness.textView)
-
-        XCTAssertTrue(harness.textView.isToolbarVisible)
-        let toolbar = try XCTUnwrap(toolbarStack(in: harness.textView))
-        let buttons = toolbarButtons(in: harness.textView)
-        XCTAssertFalse(buttons.isEmpty)
-        XCTAssertGreaterThanOrEqual(harness.textView.markers.count, 2)
-
-        // 1) Floating toolbar container and every toolbar button -> pointingHand.
-        let toolbarCenterInWindow = toolbar.convert(NSPoint(x: toolbar.bounds.midX, y: toolbar.bounds.midY), to: nil)
-        XCTAssertEqual(harness.textView.desiredCursor(atWindowPoint: toolbarCenterInWindow), .pointingHand)
-        for button in buttons {
-            let btnCenterInWindow = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-            XCTAssertEqual(
-                harness.textView.desiredCursor(atWindowPoint: btnCenterInWindow),
-                .pointingHand,
-                "Expected pointingHand over floating toolbar button tag=\(button.tag)"
-            )
+        let word = try XCTUnwrap(sheet.pieces.first { !$0.silence })
+        let range = NarrationIndices(sheet.text).range(word)
+        view.setSelectedRange(range)
+        XCTAssertFalse(view.isEditable)
+        XCTAssertTrue(view.isSelectable)
+        XCTAssertFalse(view.textView(view, shouldChangeTextIn: range, replacementString: "forbidden"))
+        for code: UInt16 in [51, 117, 114, 46] {
+            view.keyDown(with: try makeKeyEvent(keyCode: code, modifierFlags: .control))
         }
-
-        // 2) Every clickable left-gutter restore marker -> pointingHand.
-        for (markerRect, command) in harness.textView.markers {
-            let markerCenterInWindow = harness.textView.convert(
-                NSPoint(x: markerRect.midX, y: markerRect.midY),
-                to: nil
-            )
-            XCTAssertEqual(
-                harness.textView.desiredCursor(atWindowPoint: markerCenterInWindow),
-                .pointingHand,
-                "Expected pointingHand over gutter marker layer=\(command["layer"] as? String ?? "unknown")"
-            )
-        }
-
-        // Pick a row Y inside visibleRect that does not overlap the floating toolbar.
-        let probeY: CGFloat = toolbar.frame.minY > 36 ? 20 : toolbar.frame.maxY + 24
-
-        // 3) Editable text column outside toolbar -> iBeam.
-        let textLocal = NSPoint(x: NarrationTextView.GutterLayout.textStartX + 24, y: probeY)
-        XCTAssertFalse(toolbar.frame.contains(textLocal))
-        let textInWindow = harness.textView.convert(textLocal, to: nil)
-        XCTAssertEqual(harness.textView.desiredCursor(atWindowPoint: textInWindow), .iBeam)
-
-        // 4) Empty gutter (timestamp zone & left margin) -> arrow.
-        let timestampGutterInWindow = harness.textView.convert(
-            NSPoint(x: NarrationTextView.GutterLayout.timestampRightX - 8, y: probeY),
-            to: nil
-        )
-        XCTAssertEqual(harness.textView.desiredCursor(atWindowPoint: timestampGutterInWindow), .arrow)
-
-        let farLeftMarginInWindow = harness.textView.convert(NSPoint(x: 4, y: probeY), to: nil)
-        XCTAssertEqual(harness.textView.desiredCursor(atWindowPoint: farLeftMarginInWindow), .arrow)
-
-        // 5) Non-editable / busy state falls back to arrow (never iBeam or pointingHand).
-        harness.textView.dismissToolbar()
-        harness.textView.isEditable = false
-        harness.textView.isSelectable = false
-        XCTAssertEqual(harness.textView.desiredCursor(atWindowPoint: textInWindow), .arrow)
-
-        harness.editor.operation = "Generating media…"
-        if let firstMarker = harness.textView.markers.first {
-            let markerInWindow = harness.textView.convert(
-                NSPoint(x: firstMarker.0.midX, y: firstMarker.0.midY),
-                to: nil
-            )
-            XCTAssertEqual(harness.textView.desiredCursor(atWindowPoint: markerInWindow), .arrow)
-        }
+        view.startInsertedClip()
+        view.cutVideo()
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        clipboard.setString("forbidden", forType: .string)
+        XCTAssertFalse(view.handleTextCommand("v", clipboard: clipboard))
+        XCTAssertFalse(view.handleTextCommand("x", clipboard: clipboard))
+        XCTAssertFalse(view.insertMode)
+        XCTAssertEqual(harness.editor.sheet, sheet)
+        XCTAssertEqual(view.selectedRange(), range)
+        XCTAssertNil(view.menu(for: try makeMouseEvent(type: .rightMouseDown, location: .zero, windowNumber: harness.window.windowNumber)))
+        XCTAssertNil(view.cutButton)
     }
 
-    func testNarrationToolbarClicksRefuseFirstResponderStayOpenPreserveSelectionAndDismissOnEscapeOrBlur() throws {
+    func testNarrationSelectionOffersOnlyToCutTheVideo() throws {
         let harness = makeNarrationHarness()
         defer { harness.tearDown() }
-
-        let initialSheet = try XCTUnwrap(harness.editor.sheet)
-        let word = try XCTUnwrap(initialSheet.pieces.first { !$0.silence })
-        let wordRange = NarrationIndices(initialSheet.text).range(word)
-        harness.textView.setSelectedRange(wordRange)
-
-        // Open toolbar cleanly via Insert key (keyCode 114).
-        harness.textView.keyDown(with: try makeKeyEvent(keyCode: 114))
-        XCTAssertTrue(harness.textView.isToolbarVisible)
-        XCTAssertTrue(harness.window.firstResponder === harness.textView)
-
-        let toolbar = try XCTUnwrap(toolbarStack(in: harness.textView))
-        let buttons = toolbarButtons(in: harness.textView)
-        XCTAssertFalse(toolbar.acceptsFirstResponder)
-        XCTAssertEqual(Set(buttons.map(\.tag)), Set([0, 1, 2, 3, 4, 5]))
-        for button in buttons {
-            XCTAssertFalse(button.acceptsFirstResponder, "Toolbar button tag=\(button.tag) must not accept firstResponder")
-            XCTAssertTrue(button.refusesFirstResponder, "Toolbar button tag=\(button.tag) must refuse firstResponder")
-            XCTAssertFalse((button.toolTip ?? "").isEmpty, "Toolbar button tag=\(button.tag) must provide a tooltip")
-        }
-
-        // Toggle Overtype (tag 1) -> stays open, updates insertMode, preserves selection & focus.
-        let overtypeButton = try XCTUnwrap(toolbarButtons(in: harness.textView).first { $0.tag == 1 })
-        overtypeButton.performClick(nil)
+        let sheet = try XCTUnwrap(harness.editor.sheet)
+        let word = try XCTUnwrap(sheet.pieces.first { !$0.silence })
+        harness.textView.setSelectedRange(NarrationIndices(sheet.text).range(word))
+        harness.textView.choosePosition()
         XCTAssertFalse(harness.textView.insertMode)
-        XCTAssertTrue(harness.textView.isToolbarVisible)
-        XCTAssertEqual(harness.textView.selectedRange(), wordRange)
-        XCTAssertTrue(harness.window.firstResponder === harness.textView)
-
-        // Toggle Insert (tag 0) -> stays open, updates insertMode, preserves selection & focus.
-        let insertButton = try XCTUnwrap(toolbarButtons(in: harness.textView).first { $0.tag == 0 })
-        insertButton.performClick(nil)
-        XCTAssertTrue(harness.textView.insertMode)
-        XCTAssertTrue(harness.textView.isToolbarVisible)
-        XCTAssertEqual(harness.textView.selectedRange(), wordRange)
-        XCTAssertTrue(harness.window.firstResponder === harness.textView)
-
-        // Toggle Voice (tag 2) while in Insert mode with a non-empty word selection:
-        // toolbar must remain mounted, selection & insertMode preserved, and voiceRequested flipped.
-        let voiceBefore = try XCTUnwrap(harness.editor.sheet?.pieces.first { $0.start == word.start })
-        let voiceWasActive = voiceBefore.voiceRequested || voiceBefore.generatedVoice
-        let voiceButton = try XCTUnwrap(toolbarButtons(in: harness.textView).first { $0.tag == 2 })
-        voiceButton.performClick(nil)
-
-        XCTAssertTrue(harness.textView.isToolbarVisible, "Voice toggle must keep floating toolbar visible")
-        XCTAssertEqual(harness.textView.selectedRange(), wordRange, "Voice toggle must preserve text selection")
-        XCTAssertTrue(harness.textView.insertMode, "Voice toggle must preserve insertMode")
-        XCTAssertTrue(harness.window.firstResponder === harness.textView)
-        let voiceAfter = try XCTUnwrap(harness.editor.sheet?.pieces.first { $0.start == word.start })
-        XCTAssertEqual(voiceAfter.voiceRequested || voiceAfter.generatedVoice, !voiceWasActive)
-
-        // Subsequent SwiftUI `updateNSView`-style render must keep both toolbar and selection intact.
-        harness.textView.render(harness.editor.sheet, palette: harness.palette)
-        XCTAssertTrue(harness.textView.isToolbarVisible)
-        XCTAssertEqual(harness.textView.selectedRange(), wordRange)
-
-        // Switch to Overtype (tag 1), then toggle Camera (tag 3): must keep toolbar, selection, and Overtype mode.
-        try XCTUnwrap(toolbarButtons(in: harness.textView).first { $0.tag == 1 }).performClick(nil)
-        XCTAssertFalse(harness.textView.insertMode)
-        let cameraBefore = try XCTUnwrap(harness.editor.sheet?.pieces.first { $0.start == word.start }).cameraRequested
-        let cameraButton = try XCTUnwrap(toolbarButtons(in: harness.textView).first { $0.tag == 3 })
-        cameraButton.performClick(nil)
-
-        XCTAssertTrue(harness.textView.isToolbarVisible, "Camera toggle must keep floating toolbar visible")
-        XCTAssertEqual(harness.textView.selectedRange(), wordRange, "Camera toggle must preserve text selection")
-        XCTAssertFalse(harness.textView.insertMode, "Camera toggle must preserve Overtype mode")
-        XCTAssertTrue(harness.window.firstResponder === harness.textView)
-        let cameraAfter = try XCTUnwrap(harness.editor.sheet?.pieces.first { $0.start == word.start }).cameraRequested
-        XCTAssertEqual(cameraAfter, !cameraBefore)
-
-        // Forced theme/sheet re-render while toolbar is open must also keep the toolbar mounted.
-        harness.textView.render(harness.editor.sheet, palette: .loadFromRust(darkMode: false), force: true)
-        XCTAssertTrue(harness.textView.isToolbarVisible)
-
-        // Escape (keyCode 53) cleanly dismisses the toolbar.
-        harness.textView.keyDown(with: try makeKeyEvent(keyCode: 53))
-        XCTAssertFalse(harness.textView.isToolbarVisible)
-        XCTAssertNil(toolbarStack(in: harness.textView))
-
-        // Re-open, then lose firstResponder -> cleanly dismisses the toolbar.
-        harness.textView.keyDown(with: try makeKeyEvent(keyCode: 114))
-        XCTAssertTrue(harness.textView.isToolbarVisible)
-        XCTAssertTrue(harness.window.makeFirstResponder(nil))
-        XCTAssertFalse(harness.textView.isToolbarVisible)
-
-        // Re-focus, re-open, then resign key window -> cleanly dismisses the toolbar.
-        XCTAssertTrue(harness.window.makeFirstResponder(harness.textView))
-        harness.textView.keyDown(with: try makeKeyEvent(keyCode: 114))
-        XCTAssertTrue(harness.textView.isToolbarVisible)
-        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: harness.window)
-        XCTAssertFalse(harness.textView.isToolbarVisible)
+        XCTAssertEqual(harness.textView.string, try XCTUnwrap(sheet.writingText))
+        XCTAssertFalse(harness.textView.string.contains("\n"))
+        let button = try XCTUnwrap(harness.textView.cutButton)
+        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(harness.textView.visibleRect.contains(button.frame))
+        harness.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(button.isHidden)
+        forceDraw(harness.textView)
+        XCTAssertTrue(harness.textView.markers.isEmpty)
     }
 
-    func testNarrationLeftGutterMarkerGeometryNeverClipsOrOverlapsTimestampAndText() throws {
+    func testNarrationPlayheadMatchesCoreAtBoundariesAndInSilence() throws {
+        func piece(_ i: Int, _ start: Double, _ end: Double, silence: Bool) -> NarrationSheet.Piece {
+            .init(start: i, end: i + 1, clipId: "A", startSec: start, endSec: end,
+                  sourceStartSec: start, silence: silence, erased: false)
+        }
+        func sheet(_ pieces: [NarrationSheet.Piece]) -> NarrationSheet {
+            .init(text: "A B", pieces: pieces, cuts: [])
+        }
+        XCTAssertNil(sheet([]).playhead(at: 0))
+        let view = sheet([piece(0, 0, 1, silence: false), piece(1, 1, 3, silence: true),
+                          piece(2, 3, 5, silence: false)])
+        for nonfinite in [Double.nan, .infinity, -.infinity] {
+            XCTAssertNil(view.playhead(at: nonfinite))
+        }
+        let cases: [(Double, Int, Double)] = [
+            (-1, 0, 0), (0, 0, 0), (0.25, 0, 0.25), (1, 1, 0), (2, 1, 0.5),
+            (3, 2, 0), (4.5, 2, 0.75), (5, 2, 1), (12, 2, 1)
+        ]
+        for (time, index, fraction) in cases {
+            let hit = try XCTUnwrap(view.playhead(at: time))
+            XCTAssertEqual(hit.piece, view.pieces[index])
+            XCTAssertEqual(hit.fraction, fraction, accuracy: 1e-9)
+        }
+        let tiny = sheet([piece(0, 0, 1e-7, silence: true)])
+        XCTAssertEqual(try XCTUnwrap(tiny.playhead(at: 1e-7)).fraction, 0.1, accuracy: 1e-9)
+    }
+
+    func testNarrationPlayheadMovesAcrossSilenceWithoutChangingSelection() throws {
         let harness = makeNarrationHarness()
         defer { harness.tearDown() }
+        let view = harness.textView
+        let sheet = try XCTUnwrap(harness.editor.sheet)
+        let word = try XCTUnwrap(sheet.pieces.first { !$0.silence })
+        view.setSelectedRange(NarrationIndices(sheet.text).range(word))
+        view.keyDown(with: try makeKeyEvent(keyCode: 51))
+        let pause = try XCTUnwrap(harness.editor.sheet?.pieces.first { $0.silence })
+        let range = NSRange(location: 0, length: 1)
+        view.setSelectedRange(range)
+        let original = harness.controller.document
+        let duration = pause.endSec - pause.startSec
+        view.followPlayback(pause.startSec + duration * 0.25)
+        let left = try XCTUnwrap(view.playheadRect)
+        view.followPlayback(pause.startSec + duration * 0.75)
+        let right = try XCTUnwrap(view.playheadRect)
+        XCTAssertGreaterThan(right.minX, left.minX)
+        XCTAssertEqual(left.minY, right.minY)
+        XCTAssertEqual(view.selectedRange(), range)
+        XCTAssertEqual(harness.controller.document, original)
+        view.followPlayback(nil)
+        XCTAssertNil(view.playheadRect)
+    }
 
-        let sheet = makeThreeMarkerSheet()
-        harness.textView.render(sheet, palette: harness.palette, force: true)
-        forceDraw(harness.textView)
-
-        let markers = harness.textView.markers
-        XCTAssertEqual(markers.count, 4, "Expected 3 packed markers on row 0 (cut, voice, camera) + 1 on row 1 (voice)")
-
-        let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        let worstCaseTimestampWidth = ("99.9s" as NSString).size(withAttributes: [.font: labelFont]).width
-        let timestampMinX = NarrationTextView.GutterLayout.timestampRightX - worstCaseTimestampWidth
-
-        XCTAssertGreaterThanOrEqual(NarrationTextView.GutterLayout.leftMargin, 10.0)
-        XCTAssertLessThan(NarrationTextView.GutterLayout.timestampRightX, NarrationTextView.GutterLayout.textStartX)
-
-        for (rect, command) in markers {
-            let layer = command["layer"] as? String ?? "unknown"
-            XCTAssertGreaterThanOrEqual(rect.minX, 10.0, "Gutter marker \(layer) must never clip at left edge")
-            XCTAssertEqual(rect.width, NarrationTextView.GutterLayout.markerSize, accuracy: 0.01)
-            XCTAssertEqual(rect.height, NarrationTextView.GutterLayout.markerSize, accuracy: 0.01)
-            XCTAssertLessThan(rect.maxX, timestampMinX, "Gutter marker \(layer) must not overlap timestamp column")
-            XCTAssertLessThan(rect.maxX, NarrationTextView.GutterLayout.textStartX, "Gutter marker \(layer) must not overlap text column")
-        }
-
-        // Verify zero overlap between any two rendered marker rects.
-        for i in 0..<markers.count {
-            for j in (i + 1)..<markers.count {
-                XCTAssertFalse(
-                    markers[i].0.intersects(markers[j].0),
-                    "Gutter markers at indices \(i) and \(j) must not overlap"
-                )
+    func testNarrationWordDeleteNeverCutsVideo() throws {
+        for modifier: NSEvent.ModifierFlags in [.option, .control] {
+            for code: UInt16 in [51, 117] {
+                let harness = makeNarrationHarness()
+                defer { harness.tearDown() }
+                let view = harness.textView
+                let sheet = try XCTUnwrap(harness.editor.sheet)
+                let word = try XCTUnwrap(sheet.pieces.first { !$0.silence })
+                let range = NarrationIndices(sheet.text).range(word)
+                let position = code == 51 ? NSMaxRange(range) : range.location
+                view.setSelectedRange(NSRange(location: position, length: 0))
+                view.keyDown(with: try makeKeyEvent(keyCode: code, modifierFlags: modifier))
+                XCTAssertFalse(view.string.contains("Welcome"))
+                XCTAssertTrue(harness.controller.projectedTrims().isEmpty)
+                harness.editor.history(redo: false)
+                view.render(harness.editor.sheet, palette: harness.palette, force: true)
+                view.setSelectedRange(range)
+                view.cutVideo()
+                XCTAssertFalse(harness.controller.projectedTrims().isEmpty)
             }
         }
-
-        // Verify deterministic left-to-right packing order on row 0: cut < voice < camera.
-        let row0Y = try XCTUnwrap(markers.map { $0.0.minY }.min())
-        let row0 = markers.filter { abs($0.0.minY - row0Y) < 1.0 }
-        let row0OrderedLayers = row0.sorted { $0.0.minX < $1.0.minX }.compactMap { $0.1["layer"] as? String }
-        XCTAssertEqual(row0OrderedLayers, ["cut", "voice", "camera"])
     }
 
-    func testNarrationMarkerTooltipsRemainStableAcrossRepeatedRedrawsAndClickRestoresCut() throws {
+    func testNarrationSpeechGuideTracksLiveTextAndUndo() throws {
         let harness = makeNarrationHarness()
         defer { harness.tearDown() }
+        let view = harness.textView
+        let sheet = try XCTUnwrap(harness.editor.sheet)
+        let spans = try XCTUnwrap(sheet.speechPreview)
+        XCTAssertTrue(spans.isEmpty, "Recorded speech shows its real waveform")
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.startInsertedClip()
+        _ = view.textView(view, shouldChangeTextIn: view.selectedRange(), replacementString: "bonjour")
+        XCTAssertNotEqual(harness.editor.sheet?.speechPreview, spans)
+        harness.editor.history(redo: false)
+        XCTAssertEqual(harness.editor.sheet?.speechPreview, spans)
+    }
 
-        let sheet = makeThreeMarkerSheet()
-        harness.textView.render(sheet, palette: harness.palette, force: true)
-        forceDraw(harness.textView)
-
-        XCTAssertEqual(harness.textView.registeredMarkerTooltips.count, 4)
-        let initialTags = harness.textView.markerTooltipByTag
-        XCTAssertEqual(initialTags.count, 4)
-        XCTAssertEqual(
-            Set(initialTags.values),
-            Set(["Restore cut", "Restore voice", "Restore camera"])
-        )
-
-        // Repeated caret-blink / layout redraws with unchanged markers MUST NOT wipe tooltip tags.
-        for _ in 0..<5 {
-            forceDraw(harness.textView)
-            XCTAssertEqual(
-                harness.textView.markerTooltipByTag,
-                initialTags,
-                "Repeated draw() with identical markers must preserve registered AppKit ToolTipTags"
-            )
+    func testNarrationClipInsertionIsExplicitAndContinuous() throws {
+        let harness = makeNarrationHarness()
+        defer { harness.tearDown() }
+        let view = harness.textView
+        let count = harness.controller.document.timeline.clips.count
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.startInsertedClip()
+        view.keyDown(with: try makeKeyEvent(keyCode: 53))
+        XCTAssertFalse(view.insertMode)
+        XCTAssertEqual(harness.controller.document.timeline.clips.count, count)
+        view.startInsertedClip()
+        for letter in "Bonjour" {
+            _ = view.textView(view, shouldChangeTextIn: view.selectedRange(), replacementString: String(letter))
+            XCTAssertFalse(view.insertMode)
         }
-        for (tag, expectedTitle) in initialTags {
-            XCTAssertEqual(
-                harness.textView.view(harness.textView, stringForToolTip: tag, point: .zero, userData: nil),
-                expectedTitle
-            )
-        }
+        XCTAssertEqual(harness.controller.document.timeline.clips.count, count + 1)
+        XCTAssertTrue(view.string.contains("Bonjour"))
+        view.keyDown(with: try makeKeyEvent(keyCode: 53))
+        XCTAssertFalse(view.insertMode)
+    }
 
-        // Switching locale changes tooltip titles -> tooltips must refresh with French labels.
-        harness.textView.localeCode = "fr"
-        forceDraw(harness.textView)
-        let frenchTags = harness.textView.markerTooltipByTag
-        XCTAssertEqual(frenchTags.count, 4)
-        XCTAssertEqual(
-            Set(frenchTags.values),
-            Set(["Rétablir la coupe", "Rétablir la voix", "Rétablir la caméra"])
-        )
-        for (tag, expectedTitle) in frenchTags {
-            XCTAssertEqual(
-                harness.textView.view(harness.textView, stringForToolTip: tag, point: .zero, userData: nil),
-                expectedTitle
-            )
+    func testNarrationStandardUndoAndRestoreAreDocumentEdits() throws {
+        let harness = makeNarrationHarness()
+        defer { harness.tearDown() }
+        let original = harness.controller.document
+        let view = harness.textView
+        let sheet = try XCTUnwrap(harness.editor.sheet)
+        let word = try XCTUnwrap(sheet.pieces.first { !$0.silence })
+        let range = NarrationIndices(sheet.text).range(word)
+        for shortcut: NSEvent.ModifierFlags in [.control, .command] {
+            view.setSelectedRange(range)
+            _ = view.textView(view, shouldChangeTextIn: range, replacementString: "Oui")
+            XCTAssertNotEqual(harness.controller.document, original)
+            XCTAssertEqual(harness.controller.document.timeline.clips.count, original.timeline.clips.count)
+            view.keyDown(with: try makeKeyEvent(keyCode: 6, modifierFlags: shortcut, characters: "z"))
+            XCTAssertEqual(harness.controller.document, original)
+            view.render(harness.editor.sheet, palette: harness.palette, force: true)
         }
+        view.setSelectedRange(range)
+        _ = view.textView(view, shouldChangeTextIn: range, replacementString: "Oui")
+        let updated = harness.controller.document
+        XCTAssertTrue(harness.editor.canRestore)
+        harness.editor.restoreOriginals()
+        XCTAssertEqual(harness.editor.sheet?.text, sheet.text)
+        harness.editor.history(redo: false)
+        XCTAssertEqual(harness.controller.document, updated)
+    }
 
-        // Real click on a rendered gutter cut marker restores the cut through Rust narration core.
-        harness.controller.addTrimRange(startSec: 0.4, endSec: 0.9)
+    func testNarrationReviewNeverPublishesUntilApplied() throws {
+        let harness = makeNarrationHarness()
+        defer { harness.tearDown() }
+        let (owner, controller, store) = (harness.editor, harness.controller, InMemorySecretStore())
+        let word = try XCTUnwrap(owner.sheet?.pieces.first { !$0.silence })
+        let range: [String: Any] = ["start": word.start, "end": word.end]
+        XCTAssertNotNil(owner.perform(["edit": ["op": "write", "mode": "overtype", "text": "Oui", "target": range] as [String: Any]]))
+        let edited = controller.document
+        XCTAssertTrue(owner.openReview(store: store), owner.notice ?? "")
+        XCTAssertEqual(owner.step, .settings, "Generating needs a key")
+        XCTAssertNotNil(owner.jobs?.setup)
+        owner.apply(store: store)
+        XCTAssertEqual(controller.document, edited)
+
+        owner.setSwitches(voice: false, camera: true, store: store)
+        XCTAssertFalse(owner.cameraEnabled, "No camera without a voice")
+        XCTAssertEqual(controller.document, edited)
+        XCTAssertEqual(owner.step, .apply)
+        owner.apply(store: store)
+        XCTAssertNotEqual(controller.document, edited)
+        XCTAssertNil(owner.plan)
+        controller.undo()
+        XCTAssertEqual(controller.document, edited)
+    }
+
+    func testNarrationAdvancedChoicesFollowTheTextUntilReset() throws {
+        let harness = makeNarrationHarness(advanced: true)
+        defer { harness.tearDown() }
+        let (owner, view, store) = (harness.editor, harness.textView, InMemorySecretStore())
+        let original = harness.controller.document
+        let word = try XCTUnwrap(owner.sheet?.pieces.first { $0.silence != true })
+        view.setSelectedRange(NSRange(location: word.start + 1, length: 1))
+        view.choosePosition()
+        let picked = try XCTUnwrap(owner.plan?.selection)
+        XCTAssertLessThan(picked.start, picked.end, "A drag inside a word picks the whole word")
+        XCTAssertLessThanOrEqual(picked.start, word.start)
+        XCTAssertGreaterThanOrEqual(picked.end, word.end)
+        view.render(owner.sheet, palette: harness.palette, plan: owner.plan)
+        XCTAssertEqual(view.selection, picked.start..<picked.end)
+
+        owner.choose(voice: "generate")
+        XCTAssertEqual(owner.plan?.selection?.voice, "generate")
+        owner.choose(voice: "remove")
+        XCTAssertEqual(owner.plan?.selection?.camera, "remove", "The camera cannot outlive its voice")
+        view.keyDown(with: try makeKeyEvent(keyCode: 6, modifierFlags: .command, characters: "z"))
+        _ = view.performKeyEquivalent(with: try makeKeyEvent(keyCode: 6, modifierFlags: .command, characters: "z"))
+        XCTAssertEqual(owner.plan?.selection?.voice, "generate")
+        XCTAssertEqual(harness.controller.document, original)
+
+        let choices = owner.plan?.choices
+        owner.quote(store: store)
+        owner.setSwitches(voice: false, camera: false, store: store)
+        XCTAssertTrue(owner.openReview(store: store))
+        XCTAssertEqual(owner.plan?.choices, choices, "Switches never replace advanced choices")
+        owner.returnToSimple(store: store)
+        XCTAssertFalse(owner.advanced)
+        XCTAssertTrue(owner.voiceEnabled && owner.cameraEnabled)
+    }
+
+    func testNarrationFoldedCutUsesOneTrashButtonAndSkipsArchivedText() throws {
+        let harness = makeNarrationHarness(withCut: true)
+        defer { harness.tearDown() }
+        let view = harness.textView
+        let sheet = try XCTUnwrap(harness.editor.sheet)
+        let word = (view.string as NSString).range(of: "Welcome")
+        XCTAssertNotEqual(word.location, NSNotFound)
+        guard word.location != NSNotFound else { return }
+        XCTAssertNotNil(view.textStorage?.attribute(.strikethroughStyle, at: word.location, effectiveRange: nil))
+        XCTAssertEqual(view.markers.count, 1)
+        XCTAssertEqual(view.registeredMarkerTooltips.first?.title, "Restore cut")
+        let tags = view.markerTooltipByTag
+        forceDraw(view)
+        XCTAssertEqual(tags, view.markerTooltipByTag)
+        let live = try XCTUnwrap(sheet.writingText)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        view.selectAll(nil)
+        XCTAssertTrue(view.handleTextCommand("c", clipboard: board))
+        XCTAssertEqual(board.string(forType: .string), live)
+        let projection = TranscriptWritingText.render(sheet, palette: harness.palette, marks: nil)
+        let archive = try XCTUnwrap(projection.folds.first?.range)
+        view.setSelectedRange(NSRange(location: NSMaxRange(archive), length: 0))
+        view.keyDown(with: try makeKeyEvent(keyCode: 51))
+        XCTAssertEqual(view.selectedRange().location, word.location)
+        XCTAssertEqual(harness.editor.sheet, sheet)
+        let button = try XCTUnwrap(view.markers.first?.0)
+        let point = view.convert(NSPoint(x: button.midX, y: button.midY), to: nil)
+        XCTAssertEqual(view.desiredCursor(atWindowPoint: point), .pointingHand)
+        view.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, location: point,
+                                                windowNumber: harness.window.windowNumber))
+        XCTAssertTrue(harness.controller.projectedTrims().isEmpty)
+        XCTAssertTrue(harness.editor.sheet?.cuts.isEmpty == true)
+    }
+
+    func testNarrationSingleFoldForEntireMultiClipTimeline() throws {
+        let harness = makeNarrationHarness(document: makeThreeClipDocument())
+        defer { harness.tearDown() }
+        harness.controller.addTrimRange(startSec: 0, endSec: 24)
         harness.editor.reload(harness.controller)
-        XCTAssertFalse(harness.controller.projectedTrims().isEmpty)
-        harness.textView.localeCode = "en"
-        harness.textView.render(harness.editor.sheet, palette: harness.palette, force: true)
-        forceDraw(harness.textView)
-
-        let cutMarker = try XCTUnwrap(harness.textView.markers.first { ($0.1["layer"] as? String) == "cut" })
-        let markerPointInWindow = harness.textView.convert(
-            NSPoint(x: cutMarker.0.midX, y: cutMarker.0.midY),
-            to: nil
-        )
-        XCTAssertTrue(cutMarker.0.contains(harness.textView.convert(markerPointInWindow, from: nil)))
-        let clickEvent = try makeMouseEvent(
-            type: .leftMouseDown,
-            location: markerPointInWindow,
-            windowNumber: harness.window.windowNumber
-        )
-        harness.textView.mouseDown(with: clickEvent)
-        XCTAssertTrue(harness.controller.projectedTrims().isEmpty, "Clicking the gutter cut marker must restore the cut")
+        let view = harness.textView
+        view.render(harness.editor.sheet, palette: harness.palette, force: true)
+        forceDraw(view)
+        XCTAssertEqual(view.markers.count, 1)
+        XCTAssertTrue(view.string.contains("Welcome"))
+        let rect = try XCTUnwrap(view.markers.first?.0)
+        let point = view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        view.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, location: point,
+                                                windowNumber: harness.window.windowNumber))
+        XCTAssertTrue(harness.controller.projectedTrims().isEmpty)
     }
 
     // MARK: - 2. HUD Tight Panel, Drag Reach, In-Place Pivot, Popover Auto-Flip & Inactive Tooltips

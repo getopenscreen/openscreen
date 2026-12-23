@@ -1164,6 +1164,13 @@ window.osd.openscreen-camera-bubble,
     background-color: {surface_2};
     color: {fg_emph};
 }}
+#transcript-writing,
+#transcript-writing text,
+#transcript-selection,
+#transcript-selection text {{
+    background: transparent;
+}}
+
 .openscreen-transcript-menu {{
     background-color: {surface_1};
     border: {panel_border_w} solid {panel_border_color};

@@ -191,7 +191,7 @@ fn responsive_all_modals_fit_viewport_and_export_scrolls_cleanly() {
         ActiveDialog::UnsavedChanges,
         ActiveDialog::NewProject,
         ActiveDialog::ElevenLabsSetupGuide,
-        ActiveDialog::NarrationVoice,
+        ActiveDialog::TranscriptReview,
     ];
 
     for &(w, h) in &sizes {

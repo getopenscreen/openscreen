@@ -678,6 +678,7 @@ impl OpenScreenAppWindow {
         };
 
         let on_seek: Rc<dyn Fn(f64)> = {
+            let inspector = Rc::clone(&inspector_slot);
             let sec_ref = Rc::clone(&timeline_sec);
             let scrub_ref = Rc::clone(&scrubbing);
             let scrub_ts = Rc::clone(&last_scrub_input);
@@ -698,6 +699,9 @@ impl OpenScreenAppWindow {
                 // Update the playhead needle immediately before audio/compositor handoff.
                 if let Some(t) = tl_slot.borrow().as_ref() {
                     t.refresh_playhead_fast(sec);
+                }
+                if let Some(panel) = inspector.borrow().as_ref() {
+                    panel.transcript_pane.follow_playback(sec);
                 }
                 aud_ref.request_seek(sec);
                 if is_scrub {

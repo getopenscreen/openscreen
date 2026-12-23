@@ -56,8 +56,7 @@ use openscreen_linux::widgets::timeline::{
     TimelinePressTarget,
 };
 use openscreen_linux::widgets::transcript::{
-    should_dismiss_menu_on_click, transcript_hover_cursor_name, GUTTER, GUTTER_CAMERA_X,
-    GUTTER_CLIP_X, GUTTER_CUT_X, GUTTER_SLOT_RADIUS, GUTTER_TIME_RIGHT_X, GUTTER_VOICE_X,
+    should_dismiss_menu_on_click, transcript_hover_cursor_name,
 };
 
 fn init_gtk_app() -> Option<adw::Application> {
@@ -408,7 +407,7 @@ fn gtk4_interactive_behaviors_under_xvfb() {
     };
     check_cursor_consistency_across_app_window_hud_and_dialogs(&app);
     check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(&app);
-    check_transcript_floating_popup_stay_open_cursors_and_gutter_layout(&app);
+    check_transcript_selection_and_writing_surface(&app);
     check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(&app);
     check_responsive_window_resize_and_dialogs_across_resolutions(&app);
 }
@@ -549,7 +548,7 @@ fn check_cursor_consistency_across_app_window_hud_and_dialogs(app: &adw::Applica
     }
     // Camera quality row is hidden & dropdown insensitive when no camera exists (LIN-11).
     assert_eq!(
-        hud.cam_quality_row.is_visible(),
+        hud.cam_quality_row.get_visible(),
         hud.cam_quality_dropdown.is_sensitive()
     );
     assert_eq!(
@@ -947,33 +946,55 @@ fn timeline_empty_scrub_pill_edit_and_clip_pencil_trash_dispatch() {
     );
 }
 
-fn check_transcript_floating_popup_stay_open_cursors_and_gutter_layout(app: &adw::Application) {
-    // 1. Left-gutter layout geometry: unclipped (>= 8px left margin), strictly ordered, zero overlap.
-    const {
-        assert!(GUTTER_VOICE_X - GUTTER_SLOT_RADIUS >= 8.0);
-        assert!(GUTTER_CAMERA_X - GUTTER_VOICE_X > GUTTER_SLOT_RADIUS * 2.0);
-        assert!(GUTTER_CUT_X - GUTTER_CAMERA_X > GUTTER_SLOT_RADIUS * 2.0);
-        assert!(GUTTER_CLIP_X > GUTTER_CUT_X + GUTTER_SLOT_RADIUS + 4.0);
-        assert!(GUTTER_TIME_RIGHT_X > GUTTER_CLIP_X + 30.0);
-    }
-    assert!(f64::from(GUTTER) >= GUTTER_TIME_RIGHT_X + 8.0);
+#[test]
+fn scrubbing_reuses_the_speech_projection_until_the_document_changes() {
+    use openscreen_core::narration::{Editor, Mode, Session, Sheet};
+    use openscreen_linux::widgets::timeline::TimelineModelCache;
+    use std::sync::Arc;
 
-    // 2. Transcript TextView hover cursor resolution.
-    assert_eq!(transcript_hover_cursor_name(false, true, GUTTER_VOICE_X), "pointer");
-    assert_eq!(transcript_hover_cursor_name(false, false, 40.0), "default");
-    assert_eq!(
-        transcript_hover_cursor_name(false, false, f64::from(GUTTER) + 24.0),
-        "text"
-    );
-    assert_eq!(
-        transcript_hover_cursor_name(true, false, f64::from(GUTTER) + 24.0),
-        "default"
-    );
+    let mut doc = make_two_clip_transcribed_doc();
+    let mut cache = TimelineModelCache::default();
+    let size = (1280., 220.);
+    let (_, initial) = cache.get_or_build(&doc, 1, 0., size, false, 1.);
+    let spans = initial.speech.clone();
+    assert!(spans.is_empty(), "recorded speech shows its real waveform");
+    for step in 0..600 {
+        let t = f64::from(step) / 60.;
+        let (_, model) = cache.get_or_build(&doc, 1, t, size, false, 1.);
+        assert!(Arc::ptr_eq(&spans, &model.speech));
+    }
+    assert_eq!(cache.stats(), (600, 1));
+
+    // Typing without a voice is the only thing the dotted guide stands for.
+    let mut editor = Editor::<Option<()>>::default();
+    editor.place(&Sheet::new(&doc), 0, false);
+    editor.switch(Mode::Insert);
+    Session::new(&mut doc, &mut editor, "en")
+        .write_script("Hi")
+        .unwrap();
+    let (_, edited) = cache.get_or_build(&doc, 2, 0., size, false, 1.);
+    assert_ne!(spans, edited.speech);
+    assert_eq!(cache.stats(), (600, 2));
+}
+
+fn check_transcript_selection_and_writing_surface(app: &adw::Application) {
+    assert_eq!(transcript_hover_cursor_name(false, true, 12., 12), "pointer");
+    assert_eq!(transcript_hover_cursor_name(false, false, 13., 12), "text");
+    assert_eq!(transcript_hover_cursor_name(true, false, 13., 12), "default");
 
     let root = std::env::temp_dir().join(format!("os_gtk_tr_{}", next_unique_id("tr")));
     let doc = make_two_clip_transcribed_doc();
     let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
     let tp = &win.inspector.transcript_pane;
+
+    let surface = tp.view();
+    assert_eq!(surface.widget_name(), "transcript-writing");
+    assert_eq!(surface.left_margin(), 12);
+    let b = surface.buffer();
+    let visible = b.text(&b.start_iter(), &b.end_iter(), false);
+    assert!(!visible.contains("0.0s"));
+    assert!(visible.matches('\n').count() <= 1);
+    check_review_controls(&tp.root);
 
     // 3. Floating contextual toolbar container has "default" (NOT "text" I-Beam!),
     //    its gap-absorbing GestureClick runs strictly in Target phase (LIN-12, never Bubble),
@@ -999,10 +1020,6 @@ fn check_transcript_floating_popup_stay_open_cursors_and_gutter_layout(app: &adw
     );
     for btn in [
         tp.insert_button().upcast_ref::<gtk4::Widget>(),
-        tp.overtype_button().upcast_ref::<gtk4::Widget>(),
-        tp.voice_button().upcast_ref::<gtk4::Widget>(),
-        tp.camera_button().upcast_ref::<gtk4::Widget>(),
-        tp.erase_button().upcast_ref::<gtk4::Widget>(),
         tp.cut_button().upcast_ref::<gtk4::Widget>(),
     ] {
         assert_eq!(cursor_name(btn).as_deref(), Some("pointer"));
@@ -1013,48 +1030,10 @@ fn check_transcript_floating_popup_stay_open_cursors_and_gutter_layout(app: &adw
         );
     }
 
-    // 4. Focusing & placing caret activates floating toolbar; clicking Overtype / Insert /
-    //    Voice / Camera MUST keep the popup active (NOT dismiss it)!
+    // Typing never offers media controls or a persistent mode selector.
     tp.simulate_focus_and_place(0);
-    assert!(tp.is_menu_active());
-
-    tp.overtype_button().emit_clicked();
-    assert!(
-        tp.is_menu_active(),
-        "clicking Overtype must keep Transcript floating menu open"
-    );
-    assert!(tp.overtype_button().is_active());
-
-    tp.insert_button().emit_clicked();
-    assert!(
-        tp.is_menu_active(),
-        "clicking Insert must keep Transcript floating menu open"
-    );
-    assert!(tp.insert_button().is_active());
-
-    tp.voice_button().emit_clicked();
-    assert!(
-        tp.is_menu_active(),
-        "clicking Voice toggle must keep Transcript floating menu open"
-    );
-    assert!(
-        tp.voice_button()
-            .label()
-            .is_some_and(|l| l.contains('✓')),
-        "clicking Voice on speech word should toggle voice retake state"
-    );
-
-    tp.camera_button().emit_clicked();
-    assert!(
-        tp.is_menu_active(),
-        "clicking Camera toggle must keep Transcript floating menu open"
-    );
-    assert!(
-        tp.camera_button()
-            .label()
-            .is_some_and(|l| l.contains('✓')),
-        "clicking Camera on speech word should toggle camera retake state"
-    );
+    assert!(!tp.floating_menu().is_visible());
+    assert_eq!(tp.insert_button().label().as_deref(), Some("Insert clip"));
 
     // 5. Escape, focus-leave, and outside-click (even on non-focusable canvas) dismiss the popup.
     assert!(!should_dismiss_menu_on_click(true, false));
@@ -1108,7 +1087,7 @@ fn check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(app: &
     // 1a. HUD Device Settings hides the 16:9 camera preview area when no camera is attached (LIN-A4),
     //     and all 7 Record-tab switches are native gtk4::Switch widgets with proper cursors (LIN-A5).
     assert_eq!(
-        hud.popover_cam_area.is_visible(),
+        hud.popover_cam_area.get_visible(),
         hud.cam_quality_dropdown.is_sensitive(),
         "HUD Device Settings camera preview must be hidden when no camera is detected (LIN-A4)"
     );
@@ -1605,4 +1584,71 @@ fn check_responsive_window_resize_and_dialogs_across_resolutions(app: &adw::Appl
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn check_review_controls(root: &gtk4::Box) {
+    fn window(name: &str) -> gtk4::Window {
+        gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+            .find(|w| w.widget_name() == name && w.is_visible())
+            .expect("visible transcript dialog")
+    }
+    fn named(root: &impl IsA<gtk4::Widget>, name: &str) -> gtk4::Widget {
+        let mut widgets = vec![];
+        collect_widgets(root, &mut widgets);
+        widgets
+            .into_iter()
+            .find(|w| w.widget_name() == name)
+            .expect("transcript control")
+    }
+    let generate = named(root, "transcript-generate")
+        .downcast::<gtk4::Button>()
+        .unwrap();
+    generate.emit_clicked();
+    let review = window("transcript-review");
+    let voice = named(&review, "transcript-review-voice")
+        .downcast::<gtk4::Switch>()
+        .unwrap();
+    let camera = named(&review, "transcript-review-camera")
+        .downcast::<gtk4::Switch>()
+        .unwrap();
+    assert!(voice.is_active() && camera.is_active());
+    voice.set_active(false);
+    assert!(!camera.is_active() && !camera.is_sensitive());
+    voice.set_active(true);
+    assert!(camera.is_sensitive());
+    camera.set_active(true);
+    named(&review, "transcript-advanced")
+        .downcast::<gtk4::Button>()
+        .unwrap()
+        .emit_clicked();
+    let editor = window("transcript-editor");
+    let selection_view = named(&editor, "transcript-selection").downcast::<gtk4::TextView>().unwrap();
+    assert!(!selection_view.is_editable());
+    assert!(!selection_view.is_cursor_visible());
+    let buffer = selection_view.buffer();
+    buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
+    let choice = |name: &str| {
+        named(&editor, name)
+            .downcast::<gtk4::ToggleButton>()
+            .unwrap()
+    };
+    choice("transcript-voice-1").emit_clicked();
+    assert!(choice("transcript-voice-1").is_active());
+    assert!(choice("transcript-camera-1").is_sensitive());
+    named(&editor, "transcript-return")
+        .downcast::<gtk4::Button>()
+        .unwrap()
+        .emit_clicked();
+    let summary = window("transcript-review");
+    // Per-passage choices replace the switches until an explicit reset.
+    let mut shown = vec![];
+    collect_widgets(&summary, &mut shown);
+    assert!(shown.iter().all(|w| w.widget_name() != "transcript-review-voice"));
+    assert!(named(&summary, "transcript-reset").is_visible());
+    named(&summary, "transcript-cancel")
+        .downcast::<gtk4::Button>()
+        .unwrap()
+        .emit_clicked();
 }

@@ -1,9 +1,10 @@
 # Transcript V3 — editing narration on the timeline
 
-Open **Edit → Transcript** with clips on the timeline. The panel combines text correction,
-narration, recording and media requests beside the existing preview. The main timeline remains
-the place to move, resize, duplicate or delete clips. **Captions** changes how the words appear
-in the picture. **Generate** reviews pending voice and camera work.
+Open **Edit → Transcript** with clips on the timeline. The panel is one continuous text that
+follows the whole project. The main timeline remains the place to move, resize, duplicate or
+delete clips. **Captions** changes how the words appear in the picture. **Generate…** prepares
+the voice and the camera. [The specification](../engineering/transcript-v3.md) holds the
+behaviour contract. This page explains how the code carries it.
 
 For an agent, follow the [native MCP workflow](mcp-server.md#native-v3-transcript-and-media).
 [Run the desktop checks](../testing/transcript-v3.md) for a release. Use **2.5.0** as the
@@ -15,9 +16,13 @@ workflow](transcription-and-captions.md).
 
 | Native shell | Controls to look for |
 | --- | --- |
-| [Windows](../../crates/openscreen-win/src/narration.rs) | The continuous sheet is active in Edit with the Transcript inspector open on its text subtab and a nonempty timeline. Selecting an ordinary, inserted or duplicated clip keeps this view. The captions subtab and other inspectors have their own content. |
-| [macOS](../../native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/) | The SwiftUI editor uses [NarrationCanvas](../../native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationCanvas.swift) and the [Rust bridge](../../crates/openscreen-win/src/mac_bridge.rs) for the sheet, cursor commands, restoration and review. Check screen, camera and microphone access on the packaged app. |
-| [Linux](../../native/linux/openscreen-linux/src/widgets/transcript.rs) | The GTK text view maps changes and selections onto the same sheet. Check the cursor mode, margin markers, recording and generation controls on both the X11 and Wayland sessions used for release testing. |
+| [Windows](../../crates/openscreen-win/src/narration_view/writing.rs) | The text is drawn with the rest of the editor. [transcript_review.rs](../../crates/openscreen-win/src/transcript_review.rs) holds the summary and the advanced control. |
+| [macOS](../../native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/) | An AppKit text view, [NarrationCanvas](../../native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationCanvas.swift), and a [Rust bridge](../../crates/openscreen-win/src/mac_bridge.rs) for the sheet, edits, review and restoration. |
+| [Linux](../../native/linux/openscreen-linux/src/widgets/transcript.rs) | A GTK text view on the same sheet. Check the X11 and Wayland sessions used for release testing. |
+
+Every rule lives in the shared core: [edits](../../crates/openscreen-core/src/narration/edits.rs)
+for the text and [review](../../crates/openscreen-core/src/narration/review.rs) for the summary,
+the advanced control and the originals. The shells draw and pass gestures.
 
 A shared project format does not establish feature parity. Record missing native controls by
 platform. A project that opens correctly still needs playback, edit and export checks.
@@ -26,8 +31,7 @@ platform. A project that opens correctly still needs playback, edit and export c
 
 The [project document](../../crates/openscreen-core/src/document.rs) owns the edits.
 The [sheet](../../crates/openscreen-core/src/narration.rs) projects that state into text.
-The caret, selection, menu, active typing run and job status belong to the editor. Saving
-preserves the edits independently of the current wrap width or open panel.
+The caret, selection, prepared choices and job status belong to the editor.
 
 | Field in `AxcutDocument` | Role in Transcript |
 | --- | --- |
@@ -36,6 +40,7 @@ preserves the edits independently of the current wrap width or open panel.
 | `timeline.mute_ranges`, `timeline.erased_narration` | Suppression of sound and recoverable original words, previous mutes and takes. |
 | `audio_tracks` | The take or generated speech attached to a passage, alongside independent imported audio. |
 | Asset `camera_track` | Filmed material and the camera replacement for the affected passage. |
+| `original_narration` | The project before its first transcript edit, as JSON text. **Restore originals…** reads it, so it works after a reopening. |
 
 1. **Source time** identifies a recorded interval. [Transcript operations](../../crates/openscreen-core/src/transcript_ops.rs)
    project a source word into each timeline occurrence whose source bounds cover it. The raw
@@ -43,13 +48,9 @@ preserves the edits independently of the current wrap width or open panel.
 2. **Raw timeline time** identifies the interval before playback cuts and speed changes. Each
    sheet piece maps a character range to an occurrence and time range. Caret positions within
    a word use interpolation. A character boundary estimates a position inside a word.
-   The sheet omits cut material. Its margin keeps restore targets at the joins.
+   Cut words stay in the text, struck through, with one trash icon that undoes the cut.
 3. **Playback time** is the duration of retained spans up to the position, including the
-   speed applied to each span. The [view](../../crates/openscreen-win/src/narration_view.rs)
-   displays compact labels rounded to tenths. Rounding affects presentation only.
-   Clip numbers mark changes of occurrence. Longer pauses appear as dotted intervals in
-   steps of up to a second. Tiny pauses within a phrase can stay implicit. Erasure markers
-   preserve recoverable history even across a short gap.
+   speed applied to each span.
 
 [Clip operations](../../crates/openscreen-core/src/narration_clips.rs) isolate a shared
 occurrence on mutation, preserving its physical media while separating editable metadata and
@@ -69,116 +70,33 @@ Transcribing from the Windows Transcript panel attaches the result to the occurr
 when recognition started. A worker cannot replace a different clip after a selection change.
 The Media library and automatic import still target the recording itself.
 
-## Typing, recording and duration
+## Typing and duration
 
-The footage sets the initial duration. A mode belongs to the **next input at the caret**,
-including microphone input. Placing the caret in speech suggests **Insert**. A selection or
-a dotted pause suggests **Overtype**. The floating menu overrides the suggestion. Changing
-mode alone leaves completed edits untouched. At the end of a trailing pause, Ctrl+End
-selects the end of the project and suggests **Insert**. Clicking the pause itself still
-suggests **Overtype**. A final space distinguishes those two cursor offsets in the
-[headless projection](../../crates/openscreen-core/src/narration/dispatch.rs). Agents
-must keep the whitespace and use the returned character offsets on the current revision.
+Typing writes over the footage at the caret and never changes the length of a filmed clip.
+Erasing text leaves timed silence. Only a cut shortens playback. An inserted clip is elastic:
+it holds a screen frame and grows with its text. Typing never starts a generation.
 
-| Intent | Action | Result |
-| --- | --- | --- |
-| Fix a caption | Select the mistranscribed word, type the correction and keep Voice off. | The words and captions change. The recorded sound and picture keep their timing. |
-| Change what is said | Edit the selected passage and request Voice. | The passage is marked for speech. The previous recording remains recoverable. |
-| Add an explanation | Insert at a character boundary, including the start or end of the document. | A separate `inserted_speech` clip holds a screen frame at the split. Later footage moves by the inserted duration. |
-| Narrate moving footage | Place the caret in a pause and use Overtype. | The draft occupies available time at that point. Existing speech, cuts and the clip boundary constrain available room. |
-| Replace a range | Select text, potentially across clips, and type in Overtype. | The edit uses the selected time. A cross-clip replacement distributes the text across the affected occurrences. |
-| Extend a draft | For an active overlong spoken draft, choose **Extend**. | A hold accommodates the overflow. The editor indicates the shortage before generation. |
+Draft timing uses about 0.4 seconds per word, plus 0.2 seconds for each `. , ? ! …`.
+A generated voice has its own measured duration.
 
-Draft timing uses about 0.4 seconds per whitespace-delimited word, with a one-word minimum,
-plus 0.2 seconds for each `. , ? ! …`. A new draft in a gap initially takes at least two
-seconds **when available**. Continuing the same insertion can grow its hold. Shortening the
-text leaves the hold's duration alone. The estimate determines space while editing.
-A microphone take has its own measured duration.
-
-### Keyboard and pointer
-
-| Control in the Windows editor | Effect |
-| --- | --- |
-| Click, drag, arrows with `Shift`, `Home` / `End` | Position or extend the selection. `Ctrl+Home` / `Ctrl+End` reach the document ends. |
-| `Insert`, `Ctrl+I` | Toggle the mode or explicitly choose Insert. |
-| `Backspace` / `Delete` within text | Edit individual characters or erase the selection while keeping the picture duration. Erasing spoken material leaves silence. |
-| **Erase voice** at the caret | Target the word, or the selected passage when one exists. |
-| `Ctrl+Backspace` / `Ctrl+Delete` or scissors | Cut the targeted interval from playback. Successive cuts are possible. |
-| `Backspace` on dots alone or at the end of silence | Cut the silent span. A mixed text-and-dots erasure keeps its duration. |
-| `Ctrl+Space`, `Ctrl+M`, `Ctrl+Enter` | Toggle playback, start or stop recording, or review pending generation. |
-| `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | Undo or redo a project edit. |
-
-The [input handler](../../crates/openscreen-win/src/win_shell/narration_input.rs) stops key
-repeat from cutting a newly exposed pause when the last character disappears. A fresh press
-can cut the pause. The floating controls adapt to the selection, word or pause. Rewrapping
-a line changes neither its source intervals nor the affected selection. For a whole clip removal
-use the main timeline. Erasing the words of a held clip leaves that clip available for new text,
-a take, a trim or a later deletion.
-
-## Recovery and media precedence
-
-Use the time margin to inspect a marker's tooltip and recover one layer at a time. A cut
-shortens playback and collapses the interval. A voice erasure keeps the interval and replaces
-its speech with silence. These operations apply to held clips as well as filmed ones.
-
-| Marker | What changes on activation |
-| --- | --- |
-| Scissors | Reopen the grouped cut and its timeline time, including a cut in a pause. |
-| Restore original text and voice | Recover the words saved before erasure and their underlying sound. Text typed over the erasure does not become the original. |
-| Remove generated voice | Preserve the authored text and reveal the earlier take, source sound or silence. An unvoiced typed insertion has no original transcript to restore. |
-| Camera | Remove the replacement over that passage. The filmed webcam reappears if present. With no underlying camera the overlay disappears. |
-
-The historical audio and camera are independent. For example, an unchanged spoken sentence can
-have a camera replacement only. Removing that overlay keeps the voice intact. Removing a
-generated voice preserves unrelated mutes. A kept microphone take belongs to its passage.
-Imported music and effects still have their own timeline controls.
-
-The [renderer](../../crates/openscreen-win/src/win_gpu/narration.rs) uses violet for speech
-requested or generated, the accent colour for text corrections and a blue underline for a
-camera request. A held clip has its own clip number. Use the tooltip and review for the
-precise state, especially to distinguish a pending request from an available render.
-
-## Local microphone workflow
-
-[Recording](../../crates/openscreen-win/src/win_shell/narration_mic.rs) uses the current mode
-directly. Overtype advances muted playback with the samples recorded, bounded by the available
-interval. Insert holds the anchor frame, with a five-minute capture limit. Watch the meter
-and stop through the control, `Space` or `Enter`. `Esc` can cancel capture or recognition.
-
-The Windows implementation stops to a WAV first. It feeds local Whisper mono audio in
-90-second chunks **after stop**. It then places the words in the sheet before asking
-**Keep your recording?**. Audition the take and select **Keep recording** or **Text only**.
-If recognition yields no text, the dialog can offer the recording alone or cancellation.
-Undo a kept take as a single edit. Local dictation does not submit a voice-generation job.
+The timeline draws the real sound curve wherever a clip has sound, including a generated voice.
+Dots mark text that still has no voice.
 
 ## Voice and lip-sync
 
-1. **Choose passages.** Voice and Camera apply independently. A selection bounds the action.
-   At a caret the camera target may include adjacent words of a matching phrase in the same
-   occurrence, without a cut and with gaps under 300 ms. New text in silence and typed
-   insertions request speech by default. Camera can accompany requested speech when a camera
-   exists on the clip or its insertion parent. Check the actual request in the menu.
-2. **Fill gaps.** The footer's **Fill in** actions cover words missing voice or camera.
-   Empty silence is excluded. Individual exclusions survive the bulk action. The explicit
-   reinclude action can revisit excluded passages.
-3. **Review.** **Generate** summarizes the pending plan, including skipped passages, reuse
-   and paid work. **Paid fal.ai** identifies a request that needs credits. Captions need
-   no generation. A camera-only passage needs audible existing audio. Without that audio,
-   add a take or request Voice as well.
-4. **Resolve missing inputs.** [Voice & Lip-Sync](../../crates/openscreen-win/src/dialogs_layout/voice_reference.rs)
-   brings together the provider key, voice and video references and model settings.
-   Select a microphone and camera and read the localized prompt for ten seconds. The saved
-   reference is reusable across projects. A voice sample alone cannot provide video. Closing
-   settings lets the user review the plan before submitting.
-5. **Choose suitable footage.** The planner considers the passage's filmed source or insertion
-   parent, a saved video reference or loop, and eligible contiguous filmed material elsewhere
-   on the timeline. Review identifies borrowed footage. Lip-sync animates existing frames.
-   When the passage exceeds the reference, the configured playback mode affects repetitions.
-   A repeated movement can remain visible even with accurate lip-sync.
-6. **Confirm generation.** Missing provider work can send selected text, sound and reference
-   material to fal.ai and consume credits. Inspect the summary before confirmation. Fully
-   cached work can proceed locally. There is no separate Avatar Studio or global camera
-   source switch in this flow.
+**Generate…** opens a summary with two linked switches. Without a voice there is no camera to
+follow it. **Advanced control** shows the same text read-only and lets each passage keep,
+generate or remove its voice and its camera. A `Plan` holds these choices beside the document.
+Nothing changes in the project until the summary is confirmed.
+
+1. **Missing inputs.** [Voice & Lip-Sync](../../crates/openscreen-win/src/dialogs_layout/voice_reference.rs)
+   brings together the provider key, voice and video references and model settings. Closing the
+   settings returns to the summary.
+2. **Footage.** The planner considers the passage's filmed source or insertion parent, a saved
+   video reference or loop, and eligible filmed material elsewhere on the timeline.
+3. **Cost.** Missing provider work can send selected text, sound and reference material to
+   fal.ai and consume credits. The summary says so before the confirmation. Fully cached work
+   proceeds locally.
 
 ### Reuse and applying completed work
 

@@ -8,23 +8,6 @@ import XCTest
 @testable import OpenScreenAppKit
 
 final class OpenScreenAppTests: XCTestCase {
-    func testTranscriptFillIconsTrackMissingLayersAcrossAllPassages() throws {
-        let json = """
-        {"text":"Hello","pieces":[],"cuts":[],"requests":[
-          {"missingVoice":false,"missingCamera":false},
-          {"missingVoice":false,"missingCamera":true}
-        ]}
-        """
-        var sheet = try JSONDecoder().decode(NarrationSheet.self, from: Data(json.utf8))
-        XCTAssertEqual(sheet.fillIcon(voice: true), "checkmark")
-        XCTAssertEqual(sheet.fillIcon(voice: false), "plus")
-        sheet.requests = [.init(missingVoice: true, missingCamera: false)]
-        XCTAssertEqual(sheet.fillIcon(voice: true), "plus")
-        XCTAssertEqual(sheet.fillIcon(voice: false), "checkmark")
-        sheet.requests = []
-        XCTAssertEqual(sheet.fillIcon(voice: false), "plus")
-    }
-
     func testCameraPassageKeepsBothDecodersInsideItsLastFrame() throws {
         let json = """
         {"startSec":2,"endSec":7,"sourceSec":5,"offset":0.5,"cameraLastFrameSec":9.95}
@@ -59,17 +42,12 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(EditorPanelLayout.height(392, shellHeight: 898), 392)
     }
 
-    func testInsertOnlyAtTheFarEdgeOfTheFinalSilentInterval() {
+    func testEndOfFinalSilentIntervalMapsToClipEnd() {
         let silence = NarrationSheet.Piece(
             start: 0, end: 1, clipId: "A", startSec: 2, endSec: 3, sourceStartSec: 2,
-            silence: true, erased: false, edited: false, voiceRequested: false,
-            generatedVoice: false, cameraRequested: false, hasCamera: false
+            silence: true, erased: false
         )
-        let sheet = NarrationSheet(text: " ", pieces: [silence], cuts: [], cameraPassages: nil,
-                                   shortageSec: nil, caret: nil, positionSec: nil)
-        XCTAssertFalse(sheet.suggestsInsert(at: 0..<0))
-        XCTAssertFalse(sheet.suggestsInsert(at: 0..<1))
-        XCTAssertTrue(sheet.suggestsInsert(at: 1..<1))
+        let sheet = NarrationSheet(text: " ", pieces: [silence], cuts: [])
         XCTAssertEqual(sheet.position(1), 3)
     }
 
@@ -97,7 +75,7 @@ final class OpenScreenAppTests: XCTestCase {
         view.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertTrue(view.handleTextCommand("v", clipboard: clipboard))
         XCTAssertTrue(view.string.contains("déjà"))
-        XCTAssertEqual(editor.sheet?.text, view.string)
+        XCTAssertEqual(editor.sheet?.writingText, view.string)
         XCTAssertTrue(controller.document.transcripts.contains { transcript in
             transcript.words.contains { $0.text == "déjà" }
         })
@@ -112,7 +90,7 @@ final class OpenScreenAppTests: XCTestCase {
         controller.undo()
         controller.undo()
         editor.reload(controller)
-        XCTAssertEqual(editor.sheet?.text, original)
+        XCTAssertEqual(editor.sheet?.writingText, original)
     }
 
     @MainActor
@@ -133,10 +111,10 @@ final class OpenScreenAppTests: XCTestCase {
         let view = NarrationTextView(frame: NSRect(x: 0, y: 0, width: 420, height: 300))
         view.model = editor
         view.render(editor.sheet, palette: .loadFromRust(darkMode: true))
-        let initialMode = view.insertMode
+        XCTAssertFalse(view.insertMode)
         view.keyDown(with: try key(114))
-        XCTAssertEqual(view.insertMode, !initialMode)
-        if !view.insertMode { view.keyDown(with: try key(114)) }
+        XCTAssertFalse(view.insertMode)
+        view.startInsertedClip()
 
         let clipboard = NSPasteboard.withUniqueName()
         defer { clipboard.releaseGlobally() }
@@ -160,75 +138,7 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(controller.totalDurationSec, duration, accuracy: 0.001)
         view.setSelectedRange(NSRange(location: start, length: 0))
         view.keyDown(with: try key(117, control: true))
-        XCTAssertFalse(controller.projectedTrims().isEmpty)
-    }
-
-    @MainActor
-    func testMicrophoneUsesCoreBoundsWithoutStartingTheAudioTransport() throws {
-        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
-        controller.loopEnabled = true
-        controller.outputGain = 0.6
-        let editor = controller.narration
-        editor.reload(controller)
-        let sheet = try XCTUnwrap(editor.sheet)
-        let first = try XCTUnwrap(sheet.pieces.first { !$0.silence })
-        let selected = first.start..<(first.start + 3)
-        let over = try NarrationTakeBounds.resolve(controller, selection: selected, insert: false)
-        XCTAssertEqual(over.start, first.startSec, accuracy: 0.001)
-        XCTAssertEqual(over.limit, sheet.position(selected.upperBound) - first.startSec, accuracy: 0.001)
-        editor.beginTakePreview(over)
-        controller.togglePlay()
-        editor.advanceTakePreview(over.limit / 2)
-        XCTAssertEqual(controller.timelineSec, over.start + over.limit / 2, accuracy: 0.001)
-        XCTAssertFalse(controller.playing)
-        editor.advanceTakePreview(over.limit + 0.5)
-        XCTAssertEqual(controller.timelineSec, over.start + over.limit, accuracy: 0.001)
-        editor.cancel()
-        XCTAssertFalse(editor.recording)
-        XCTAssertFalse(controller.playing)
-        XCTAssertEqual(controller.outputGain, 0.6)
-        XCTAssertFalse(controller.muteRecording)
-        let inserted = try NarrationTakeBounds.resolve(controller, selection: selected, insert: true)
-        XCTAssertTrue(inserted.insert)
-        editor.beginTakePreview(inserted)
-        editor.advanceTakePreview(1.5)
-        XCTAssertEqual(controller.timelineSec, inserted.start, accuracy: 0.001)
-        editor.cancel()
-        controller.addTrimRange(startSec: 8, endSec: 9)
-        editor.reload(controller)
-        let cutSheet = try XCTUnwrap(editor.sheet)
-        let silence = try XCTUnwrap(cutSheet.pieces.first { $0.silence && $0.startSec >= 4 })
-        let caret = silence.start..<silence.start
-        let gap = try NarrationTakeBounds.resolve(controller, selection: caret, insert: false)
-        XCTAssertEqual(gap.start + gap.limit, 8, accuracy: 0.001)
-    }
-
-    @MainActor
-    func testRepeatedFillReportsExclusionsInTheActiveLocaleWithoutChangingTheProject() throws {
-        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
-        let editor = controller.narration
-        editor.reload(controller)
-        let write: [String: Any] = ["op": "write", "mode": "insert", "text": "Test",
-                                    "target": ["start": 0, "end": 0]]
-        let added = try XCTUnwrap(editor.perform(["edit": write]))
-        let word = try XCTUnwrap(added.pieces.first { !$0.silence })
-        let edit: [String: Any] = ["op": "setMedia", "voice": false, "camera": false,
-                                   "target": ["start": word.start, "end": word.end]]
-        _ = try XCTUnwrap(editor.perform(["edit": edit]))
-        // Cover remaining words in the sample before repeating each global action.
-        editor.fill(voice: true, locale: "en")
-        editor.fill(voice: false, locale: "en")
-        let before = controller.document
-        for (locale, term) in [("en", "Excluded"), ("fr", "exclus")] {
-            for voice in [true, false] {
-                editor.fill(voice: voice, locale: locale)
-                let sheet = try XCTUnwrap(editor.sheet)
-                XCTAssertTrue(try XCTUnwrap(sheet.mediaStatus).contains(term))
-                XCTAssertNil(editor.notice)
-                XCTAssertEqual(controller.document, before)
-            }
-        }
-        XCTAssertNil(editor.perform([:])?.mediaStatus)
+        XCTAssertTrue(controller.projectedTrims().isEmpty)
     }
 
     @MainActor

@@ -19,6 +19,64 @@
 			"visibilityRules": [],
 			"platformExceptions": [],
 			"rubric": ["picker", "direct-import"]
+		},
+		{
+			"id": "TRReview",
+			"group": "Transcript",
+			"surface": "Review",
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "transcript.prepare",
+					"cardinality": 1,
+					"labels": {
+						"en": "Prepare transcript"
+					}
+				},
+				{
+					"id": "transcript.remove",
+					"cardinality": 1,
+					"labels": {
+						"en": "Remove voice and camera"
+					}
+				},
+				{
+					"id": "transcript.restore",
+					"cardinality": 1,
+					"labels": {
+						"en": "Restore originals"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": [
+				"transcript-linked"
+			]
+		},
+		{
+			"id": "TRWriting",
+			"group": "Transcript",
+			"surface": "Writing",
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "transcript.playhead",
+					"cardinality": 1,
+					"labels": {
+						"en": "Playback position"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": [
+				"transcript-playhead"
+			]
 		}
 	]
 }

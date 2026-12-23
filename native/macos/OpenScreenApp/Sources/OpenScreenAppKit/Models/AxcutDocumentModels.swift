@@ -137,6 +137,8 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
     public var audioTracks: [AxcutAudioTrackModel]
     public var layoutRegions: [LayoutRegionModel]?
     public var legacyEditor: [String: AnyCodableValue]?
+    // Written and read by Rust. Text keeps it free to carry around.
+    public var originalNarration: String?
 
     public init(
         schemaVersion: UInt32 = 9,
@@ -179,6 +181,7 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         self.audioTracks = try c.decodeIfPresent([AxcutAudioTrackModel].self, forKey: .audioTracks) ?? []
         self.layoutRegions = try c.decodeIfPresent([LayoutRegionModel].self, forKey: .layoutRegions)
         self.legacyEditor = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .legacyEditor)
+        self.originalNarration = try c.decodeIfPresent(String.self, forKey: .originalNarration)
     }
 }
 
@@ -246,6 +249,7 @@ public enum WordSourceModel: String, Codable, Sendable {
     case user
     case synth
     case retake
+    case script
 }
 
 public struct AxcutWordModel: Codable, Equatable, Identifiable, Sendable {

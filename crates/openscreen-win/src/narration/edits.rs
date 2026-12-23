@@ -11,7 +11,8 @@ impl EditorPilotState {
         session.history = Some(&mut self.history);
         session.timeline_sec = self.timeline_sec;
         let result = f(&mut session);
-        if session.changed {
+        let changed = session.changed;
+        if changed {
             self.dirty = true;
             self.scene_dirty = true;
             self.playing = false;
@@ -21,6 +22,12 @@ impl EditorPilotState {
             self.clear_narration_selection();
         }
         result
+    }
+    pub fn write_script(&mut self, value: &str) -> Result<()> {
+        self.edit_narration(|session| session.write_script(value))
+    }
+    pub fn erase_script(&mut self, back: bool) -> Result<()> {
+        self.edit_narration(|session| session.erase_script(back))
     }
     pub fn narration_type(&mut self, value: &str) -> Result<()> {
         self.edit_narration(|session| session.narration_type(value))
@@ -39,9 +46,6 @@ impl EditorPilotState {
         self.edit_narration(|session| {
             session.narration_accept_take(at, insert_mode, dt, text, path)
         })
-    }
-    pub(crate) fn keep_recorded_voice(&mut self, at: f64, dt: f64, path: &Path) -> Result<()> {
-        self.edit_narration(|session| session.keep_recorded_voice(at, dt, path))
     }
     pub fn narration_requests(&self) -> Vec<Request> {
         narration::requests(&self.doc)
@@ -69,28 +73,7 @@ impl EditorPilotState {
                 self.narration.switch(m);
                 Ok(())
             }
-            Action::Generate => {
-                if self.narration_shortage() > EPS {
-                    self.narration.notice = "Vérifie la durée avant de générer.".into();
-                    return;
-                }
-                self.narration.generation_open = true;
-                self.narration.media_status.clear();
-                if crate::narration_media::setup_needed(self).is_some() {
-                    self.apply_panel_action(
-                        crate::ui_model::InspectorControlAction::OpenVoiceSettings,
-                    );
-                }
-                Ok(())
-            }
-            Action::Configure => {
-                self.apply_panel_action(crate::ui_model::InspectorControlAction::OpenVoiceSettings);
-                Ok(())
-            }
-            Action::Cancel => {
-                self.narration.generation_open = false;
-                Ok(())
-            }
+            Action::Generate => self.open_transcript_review(),
             Action::Erase | Action::Cut => {
                 if self.narration.selection().is_empty() {
                     let Some(word) = s

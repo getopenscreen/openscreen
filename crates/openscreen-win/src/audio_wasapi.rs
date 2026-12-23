@@ -215,7 +215,6 @@ pub fn spawn_decode_audio_for_doc(
             needed_ids.push(track.asset_id.clone());
         }
     }
-    let primary_asset_id = doc.timeline.clips.first().map(|c| c.asset_id.clone());
 
     let mut missing_jobs: Vec<(String, String, f64, bool)> = Vec::new();
     if let Ok(mut g) = audio.lock() {
@@ -246,21 +245,9 @@ pub fn spawn_decode_audio_for_doc(
         }
         if reset_clock {
             g.decoded_pcm = None;
-            g.waveform_peaks = None;
             g.clock.seek(0.0, doc);
             g.atomic_clock.set_playing(false, 0.0);
             g.atomic_clock.request_seek(0.0);
-        } else {
-            // Recompute primary peaks immediately if already cached for the new first clip.
-            if let Some(ref pid) = primary_asset_id {
-                if let Some(pcm) = g.asset_pcm.get(pid) {
-                    g.waveform_peaks = Some(compute_waveform_peaks(&pcm.left, 120));
-                } else {
-                    g.waveform_peaks = None;
-                }
-            } else {
-                g.waveform_peaks = None;
-            }
         }
         for aid in &needed_ids {
             if g.asset_pcm.contains_key(aid) {
@@ -322,15 +309,11 @@ pub fn spawn_decode_audio_for_doc(
             };
 
             if let Some(pcm) = decoded_opt {
-                let is_primary = primary_asset_id.as_deref() == Some(asset_id.as_str());
                 let peaks = compute_waveform_peaks(&pcm.left, 120);
                 // Measure `-16 LUFS` voice loudness normalization gain on this background thread
                 // via `compositor::audio::loudness_gain_db` (shares process cache with Export!).
                 let loudness_lin = measure_voice_loudness_linear(&resolved, is_voice);
                 if let Ok(mut guard) = audio_clone.lock() {
-                    if is_primary {
-                        guard.waveform_peaks = Some(peaks.clone());
-                    }
                     if !peaks.is_empty() {
                         guard.asset_waveform_peaks.insert(asset_id.clone(), peaks);
                     }
@@ -791,7 +774,6 @@ pub struct SharedAudioMixerState {
     pub asset_loudness_gain: HashMap<String, f32>,
     /// Legacy single-clip fallback (used only by unit tests when `asset_pcm` is empty).
     pub decoded_pcm: Option<(Vec<f32>, Vec<f32>)>,
-    pub waveform_peaks: Option<Vec<f32>>,
     pub synthesize_test_tone: bool,
     pub last_padding_sec: f64,
     pub last_write_instant: Instant,
@@ -858,7 +840,6 @@ impl SharedAudioMixerState {
             asset_waveform_peaks: HashMap::new(),
             asset_loudness_gain: HashMap::new(),
             decoded_pcm: None,
-            waveform_peaks: None,
             synthesize_test_tone: false,
             last_padding_sec: 0.0,
             last_write_instant: Instant::now(),

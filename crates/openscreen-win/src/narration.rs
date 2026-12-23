@@ -5,6 +5,7 @@ pub use openscreen_core::narration::{
 };
 pub type Editor = openscreen_core::narration::Editor<Option<progress::Progress>>;
 mod edits;
+pub(crate) mod projection;
 pub(crate) mod progress;
 #[cfg(test)]
 mod tests;
@@ -25,8 +26,7 @@ impl EditorPilotState {
     }
 
     pub fn narration_tools_available(&self) -> bool {
-        let n = &self.narration;
-        !n.recording && !n.transcribing && !n.generation_open && !n.generating()
+        !self.narration.generating()
     }
 
     pub fn narration_panel(&self) -> bool {

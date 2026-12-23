@@ -1655,7 +1655,6 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func togglePlay() {
-        guard !narration.recording else { return }
         let spans = keptRawSpans
         let firstKept = spans.first?.start ?? 0
         let lastKept = spans.last?.end ?? totalDurationSec
@@ -2073,9 +2072,8 @@ public final class AppDocumentController: ObservableObject {
         let langRaw = (languageOverride ?? services.settings.ttsAudioConfig.sttLanguage)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let language = langRaw.isEmpty ? "auto" : langRaw
-        let dur = max(0.1, asset.durationSec ?? (clip.timelineEndSec - clip.timelineStartSec))
         narration.controller = self
-        narration.transcribe(path: asset.originalPath, duration: dur, language: language, clipID: clipId)
+        narration.transcribe(clipID: clipId, language: language)
     }
 
     /// Creates & persists a real `.openscreen` project from a finished `CapturedSessionResult`,

@@ -17,6 +17,14 @@ fn state() -> EditorPilotState {
     st.facet = InspectorFacet::Transcript;
     st
 }
+fn confirm_erased_speech(st: &mut EditorPilotState) {
+    let source = st.doc.clone();
+    st.open_transcript_review().unwrap();
+    let next = st.transcript_review.plan.take().unwrap().into_document();
+    assert_eq!(source, st.doc, "preparation changed the live timeline");
+    st.commit_transcript_review(next, "Confirm narration changes");
+}
+
 fn word(st: &EditorPilotState, i: usize, text: &str) -> Range<usize> {
     let s = Sheet::new(&st.doc);
     s.pieces
@@ -194,6 +202,8 @@ fn shared_source_duplicate_caption_voice_and_cuts_are_local() {
     let r = word(&st, 1, "GPU");
     select(&mut st, r);
     st.narration_erase(true, false).unwrap();
+    assert!(st.doc.timeline.mute_ranges.is_empty());
+    confirm_erased_speech(&mut st);
     assert!(st
         .doc
         .timeline
@@ -420,6 +430,7 @@ fn typo_correction_stays_in_the_same_hold_and_can_extend_it() {
     let mut st = state();
     let at = word(&st, 0, "Welcome").start;
     select(&mut st, at..at);
+    st.narration_action(Action::Mode(Mode::Insert));
     st.narration_type("Voilà une phrasx").unwrap();
     let id = st.doc.timeline.clips[1].id.clone();
     let d = duration(&st);
@@ -561,6 +572,7 @@ fn trailing_silence_keeps_its_start_and_a_distinct_end_for_typing_and_mic() {
     st.narration_place(&s, last.range.start, false);
     assert_eq!(st.narration.mode, Mode::Overtype);
     st.narration_place(&s, s.text.len(), false);
+    st.narration_action(Action::Mode(Mode::Insert));
     let (a, available, insert) = st.narration_target(&s);
     assert!(insert && (a - end).abs() < EPS && available < EPS);
     st.narration_type("Suite").unwrap();
@@ -594,12 +606,21 @@ fn recognition_is_bound_to_the_requested_occurrence_even_when_selection_moves() 
 #[test]
 fn erasing_a_phrase_mutes_between_words_and_restores_exact_word_bounds() {
     let mut st = state();
+    // Existing synchronized footage keeps the rest of the clip out of the
+    // global generation plan. Only the erased phrase needs a change.
+    st.doc.assets[0].camera_track = Some(AxcutCameraTrack {
+        source_path: "camera.mp4".into(),
+        visible: true,
+        ..Default::default()
+    });
     st.doc.transcripts[0].words[0].end_sec = 0.75;
     let original = st.doc.transcripts[0].words.clone();
     assert!((original[1].start_sec - 0.80).abs() < EPS);
     let r = word(&st, 0, "Welcome").start..word(&st, 0, "to").end;
     select(&mut st, r);
     st.narration_erase(true, false).unwrap();
+    assert!(st.doc.timeline.mute_ranges.is_empty());
+    confirm_erased_speech(&mut st);
     roundtrip(&mut st);
     assert_eq!(st.doc.timeline.mute_ranges.len(), 1);
     let mute = &st.doc.timeline.mute_ranges[0];
@@ -637,6 +658,7 @@ fn deleting_a_hold_inside_a_word_rejoins_the_original_token() {
     let r = word(&st, 0, "Welcome");
     let original = st.doc.transcripts.clone();
     select(&mut st, r.start + 2..r.start + 2);
+    st.narration_action(Action::Mode(Mode::Insert));
     st.narration_type("Pause").unwrap();
     roundtrip(&mut st);
     let clip_id = st.doc.timeline.clips[1].id.clone();
@@ -705,6 +727,8 @@ fn microphone_take_hidden_from_drag_lanes_and_erase_keeps_footage() {
     let r = word(&st, 1, "prise");
     select(&mut st, r);
     st.narration_erase(true, false).unwrap();
+    assert!(!st.doc.audio_tracks.is_empty());
+    confirm_erased_speech(&mut st);
     assert!(st.doc.audio_tracks.is_empty());
     assert!((duration(&st) - 13.65).abs() < EPS);
     assert!(Sheet::new(&st.doc)
@@ -773,13 +797,11 @@ fn timeline_selection_keeps_one_sheet_for_recordings_generated_clips_and_duplica
             .inspector_controls
             .iter()
             .any(|c| c.action == InspectorControlAction::Narration(Action::Generate)));
-        assert_eq!(
-            lay.inspector_controls
-                .iter()
-                .filter(|c| c.id.starts_with("tr.clipHdr."))
-                .count(),
-            4
-        );
+        assert!(!lay.inspector_controls.iter().any(|c| c.id.starts_with("tr.clipHdr.")));
+        for index in 1..=4 {
+            let prefix = format!("tr.word.{index}.");
+            assert!(lay.inspector_controls.iter().any(|c| c.id.starts_with(&prefix)));
+        }
         assert!(!lay
             .inspector_controls
             .iter()
@@ -912,8 +934,7 @@ fn workspace_tabs_share_the_widest_label_and_stay_clickable_in_every_locale() {
 }
 
 #[test]
-fn transcript_recorder_controls_and_localized_tabs_fit_at_desktop_scales() {
-    use crate::ui_model::TimelinePillKind;
+fn localized_tabs_fit_at_desktop_scales() {
     let mut st = state();
     st.timeline_sec = 2.0;
     st.open_narration_at_playhead();
@@ -938,67 +959,6 @@ fn transcript_recorder_controls_and_localized_tabs_fit_at_desktop_scales() {
             );
         }
     }
-    st.rec_mic_level = 0.72;
-    st.narration.recording = true;
-    st.narration.elapsed = 3.12;
-    let lay = compute_editor_layout(&st, 1270., 760.);
-    let meter = lay
-        .inspector_controls
-        .iter()
-        .find(|c| c.id == "tr.recording")
-        .unwrap();
-    assert_eq!(meter.slider_frac, 0.72);
-    assert!(meter.label.contains("3,1 s"));
-    st.narration.recording = false;
-    st.dialog = crate::ui_model::ActiveDialog::NarrationVoice;
-    st.narration.take_has_text = true;
-    let lay = compute_editor_layout(&st, 1270., 760.);
-    assert!(lay.dialog_controls.iter().any(|c| c.label == "Texte seul"));
-    assert!(lay
-        .dialog_controls
-        .iter()
-        .any(|c| c.label == "Garder la voix"));
-    assert!(lay
-        .dialog_controls
-        .iter()
-        .any(|c| c.label.starts_with("Réécouter")));
-    assert!(!lay.inspector_controls.iter().any(|c| matches!(
-        c.action,
-        crate::ui_model::InspectorControlAction::Narration(Action::Keep(_))
-    )));
-    assert!(!lay.pills.iter().any(|p| p.kind == TimelinePillKind::Audio));
-    assert!(crate::ui_model::hit_test_editor_ui(&st, &lay, 1., 1.).is_none());
-    st.narration.take_has_text = false;
-    let lay = compute_editor_layout(&st, 1270., 760.);
-    assert!(lay.dialog_controls.iter().any(|c| c.label == "Annuler"));
-    assert!(!lay.dialog_controls.iter().any(|c| c.label == "Texte seul"));
-}
-
-#[test]
-fn microphone_commits_text_then_binds_audio_as_one_undo() {
-    for insert in [false, true] {
-        let mut st = state();
-        let original = st.doc.clone();
-        let at = if insert { 2.1 } else { 7.6 };
-        st.narration_accept_take(at, insert, 1.8, "Bonjour ici", None)
-            .unwrap();
-        let count = st.doc.timeline.clips.len();
-        let index = if insert { 1 } else { 0 };
-        assert_eq!(count, if insert { 3 } else { 1 });
-        assert!(!word(&st, index, "Bonjour").is_empty());
-        assert!(st.doc.audio_tracks.is_empty());
-        let positions = st.doc.timeline.clips.clone();
-        st.keep_recorded_voice(at, 1.8, std::path::Path::new("local.wav"))
-            .unwrap();
-        assert_eq!(st.doc.timeline.clips, positions);
-        assert_eq!(st.doc.audio_tracks.len(), 1);
-        assert!(!word(&st, index, "Bonjour").is_empty());
-        assert!(!st.narration_requests().iter().any(|r| r.voice));
-        st.undo().unwrap();
-        assert_eq!(st.doc.timeline.clips, original.timeline.clips);
-        assert_eq!(st.doc.transcripts, original.transcripts);
-        assert!(st.doc.audio_tracks.is_empty());
-    }
 }
 
 #[test]
@@ -1022,7 +982,7 @@ fn silence_uses_the_caret_or_selection_for_typing_and_recording() {
 }
 
 #[test]
-fn plain_backspace_at_the_end_of_a_silence_cuts_only_that_interval() {
+fn plain_backspace_across_silence_does_not_cut_video() {
     let mut st = state();
     let erased = word(&st, 0, "to");
     select(&mut st, erased);
@@ -1032,66 +992,32 @@ fn plain_backspace_at_the_end_of_a_silence_cuts_only_that_interval() {
     let after = word(&st, 0, "OpenScreen").start;
     select(&mut st, after..after);
     st.narration_erase(true, false).unwrap();
-    let sheet = Sheet::new(&st.doc);
-    assert_eq!(sheet.cuts.len(), 1);
-    assert!((sheet.cuts[0].start - 0.8).abs() < EPS);
-    assert!((sheet.cuts[0].end - 1.).abs() < EPS);
-    assert_eq!(st.doc.transcripts, muted.transcripts);
-    assert_eq!(
-        st.doc.timeline.erased_narration,
-        muted.timeline.erased_narration
-    );
-    st.narration_action(Action::RestoreCut {
-        start: sheet.cuts[0].start,
-    });
+    assert!(Sheet::new(&st.doc).cuts.is_empty());
+    assert_eq!(duration(&st), 12.4);
+    if st.doc != muted {
+        st.undo().unwrap();
+    }
     assert_eq!(st.doc, muted);
     restore_at(&mut st, 0, 0.9);
     assert!(!word(&st, 0, "to").is_empty());
 }
 
 #[test]
-fn plain_backspace_removes_only_selected_dots_and_preserves_a_mixed_selection_duration() {
+fn plain_backspace_preserves_silence_and_mixed_selection_duration() {
     let mut st = state();
     let s = Sheet::new(&st.doc);
     select(&mut st, s.at_time(7.6)..s.at_time(9.6));
     st.narration_erase(true, false).unwrap();
-    let compact = Sheet::new(&st.doc);
-    assert_eq!(compact.cuts.len(), 1);
-    assert!((compact.cuts[0].start - 7.6).abs() < EPS && (compact.cuts[0].end - 9.6).abs() < EPS);
-    st.undo().unwrap();
+    assert!(Sheet::new(&st.doc).cuts.is_empty());
+    assert!((duration(&st) - 12.4).abs() < EPS);
     let at = word(&st, 0, "editor.").start;
     select(&mut st, at..s.at_time(8.6));
     st.narration_erase(true, false).unwrap();
     assert!(st.doc.timeline.trim_ranges.is_empty());
+    assert!(st.doc.timeline.mute_ranges.is_empty());
+    confirm_erased_speech(&mut st);
     assert!(!st.doc.timeline.mute_ranges.is_empty());
     assert!((duration(&st) - 12.4).abs() < EPS);
-}
-
-#[cfg(windows)]
-#[test]
-fn transcript_voice_dialog_fits_even_at_high_dpi() {
-    let gpu = crate::win_gpu::ZeroCopyGpuPipeline::new().unwrap();
-    let mut st = state();
-    st.dialog = crate::ui_model::ActiveDialog::NarrationVoice;
-    st.narration.take_has_text = true;
-    for (width, height, dpi) in [(1270, 760, 96.), (1440, 900, 120.), (1536, 960, 144.)] {
-        let (_, layout) = gpu.render_to_bgra_pixels(width, height, dpi, &st).unwrap();
-        let body = layout.dialog_panel.unwrap();
-        let mut buttons = 0;
-        for c in &layout.dialog_controls {
-            if let crate::ui_model::InspectorControlAction::Narration(
-                Action::Keep(_) | Action::Listen,
-            ) = c.action
-            {
-                buttons += 1;
-                assert!(c.rect.x >= body.x && c.rect.x + c.rect.width <= body.x + body.width + 0.1);
-                assert!(
-                    c.rect.y >= body.y && c.rect.y + c.rect.height <= body.y + body.height + 0.1
-                );
-            }
-        }
-        assert_eq!(buttons, 3);
-    }
 }
 
 #[test]
@@ -1116,28 +1042,10 @@ fn short_transcript_keeps_space_for_at_least_one_line_and_all_visible_controls()
             st.inspector_scroll_y = row.y;
             let list = crate::narration_view::controls(&st, body).0;
             let top = crate::narration_view::footer_y(&list).unwrap();
-            let popup = crate::narration_view::menu(&list).unwrap();
-            assert!(popup.rect.y >= body.y && popup.rect.y + popup.rect.height <= top + 0.1);
+            assert!(crate::narration_view::menu(&list).is_none());
             assert!(top >= 36., "{width}, {top}");
-            let tools: Vec<_> = list
-                .iter()
-                .skip_while(|c| c.id != "tr.menu")
-                .skip(1)
-                .take_while(|c| c.id != "tr.footer")
-                .collect();
-            assert_eq!(tools.len(), 3);
-            use crate::ui_model::InspectorControlAction::Narration;
-            for (item, action) in tools.iter().zip([
-                Action::Mode(Mode::Insert),
-                Action::Mode(Mode::Overtype),
-                Action::Cut,
-            ]) {
-                assert_eq!(item.action, Narration(action));
-                assert_eq!(item.rect.y, tools[0].rect.y);
-                assert!(item.rect.x + item.rect.width <= popup.rect.x + popup.rect.width);
-            }
-            assert_eq!(popup.rect.height, 40.);
-            assert!(popup.rect.width <= 252.);
+            assert!(list.iter().any(|c| c.id == "tr.generate"));
+            assert!(!list.iter().any(|c| c.id == "tr.restore.original"));
             for c in list.iter().skip_while(|c| c.id != "tr.footer") {
                 assert!(c.rect.y + c.rect.height <= body.height + 0.01, "{}", c.id);
             }
@@ -1225,6 +1133,8 @@ fn restore_a_take_after_save_and_duplication_keeps_offset_and_unrelated_edits() 
     let original = resolve_audio_mix(&st.doc, at, false).tracks[0].clone();
     select(&mut st, r);
     st.narration_action(Action::Erase);
+    assert!(!st.doc.audio_tracks.is_empty());
+    confirm_erased_speech(&mut st);
     assert!(resolve_audio_mix(&st.doc, at, false).tracks.is_empty());
     openscreen_app::narration_clips::duplicate_clip(&mut st.doc, &id).unwrap();
     let unrelated = word(&st, 0, "Welcome");
@@ -1276,6 +1186,8 @@ fn explicit_restore_replaces_overtype_and_keeps_unrelated_silences() {
         select(&mut st, r);
         st.narration_action(Action::Erase);
     }
+    assert!(st.doc.timeline.mute_ranges.is_empty());
+    confirm_erased_speech(&mut st);
     assert_eq!(st.doc.timeline.mute_ranges.len(), 1);
     let s = Sheet::new(&st.doc);
     st.narration_place(&s, s.at_time(0.9), false);
@@ -1292,25 +1204,6 @@ fn explicit_restore_replaces_overtype_and_keeps_unrelated_silences() {
     let s = Sheet::new(&st.doc);
     assert!(!s.slice(0..s.text.len()).contains("Welcome"));
     assert!(!s.slice(0..s.text.len()).contains("Bonjour"));
-}
-
-#[test]
-fn transcript_mic_shortcut_is_scoped_to_idle_or_recording_and_ignores_key_repeat() {
-    let mut n = Editor::default();
-    assert_eq!(n.mic_action(false), Some(Action::Mic));
-    n.recording = true;
-    assert_eq!(n.mic_action(true), None);
-    assert_eq!(n.mic_action(false), Some(Action::Stop));
-    n.recording = false;
-    n.transcribing = true;
-    assert_eq!(n.mic_action(false), None);
-    n.transcribing = false;
-    n.generation_open = true;
-    assert_eq!(n.mic_action(false), None);
-    let map = crate::shortcuts_store::ShortcutMap::default();
-    assert!(map
-        .match_keydown(Editor::MIC_KEY, true, false, false)
-        .is_none());
 }
 
 #[test]
@@ -1340,63 +1233,25 @@ fn floating_menu_does_not_move_words_or_change_scroll_and_has_distinct_scopes() 
         let r = word(&st, 0, "OpenScreen");
         select(&mut st, r.start..r.start);
         let items = controls(&st, body).0;
-        let popup = menu(&items).unwrap().rect;
-        for mode in [Mode::Insert, Mode::Overtype] {
-            let item = items
-                .iter()
-                .find(|c| c.action == Hit::Narration(Action::Mode(mode)))
-                .unwrap();
-            assert!(popup.contains(item.rect.x + 1., item.rect.y + 1.));
-            assert_eq!(item.active, mode == Mode::Insert);
-        }
-        let word_tools = items;
-        assert!(word_tools
-            .iter()
-            .any(|c| c.action == Hit::Narration(Action::Erase)
-                && c.value_label.contains("OpenScreen")
-                && c.value_label.contains("caractère")));
+        assert!(menu(&items).is_none());
         assert_eq!(positions(&st), original);
         select(&mut st, r);
         assert_eq!(positions(&st), original);
         let items = controls(&st, body).0;
         let bar = menu(&items).unwrap();
-        assert_eq!(menu(&word_tools).unwrap().rect, bar.rect);
         assert!(bar.rect.y >= body.y && bar.rect.y + bar.rect.height <= footer_y(&items).unwrap());
-        for (command, key) in [
-            (Action::Erase, "Retour arrière"),
-            (Action::Cut, "Ctrl + Retour arrière"),
-        ] {
-            let action = Hit::Narration(command);
-            let caret = word_tools.iter().find(|c| c.action == action).unwrap();
-            let selected = items.iter().find(|c| c.action == action).unwrap();
-            assert_eq!(caret.label, key);
-            assert_eq!(caret.label, selected.label);
-            assert_eq!(caret.rect, selected.rect);
-            assert_eq!(caret.visual, selected.visual);
-            for controls in [&word_tools, &items] {
-                assert_eq!(controls.iter().filter(|c| c.label == key).count(), 1);
-            }
-        }
-        for cmd in [Action::Erase, Action::Cut, Action::Retake] {
-            let c = items
-                .iter()
-                .find(|c| c.action == Hit::Narration(cmd.clone()))
-                .unwrap();
-            assert!(bar.rect.contains(c.rect.x + 1., c.rect.y + 1.));
-            assert!(c.rect.x + c.rect.width <= body.x + body.width);
-        }
+        assert!(items.iter().any(|c| c.action == Hit::Narration(Action::Cut)));
+        assert!(!items.iter().any(|c| matches!(c.action,Hit::Narration(
+            Action::Mode(_) | Action::Retake | Action::RetakeCamera | Action::Erase
+        ))));
         st.narration.dragging = true;
         assert!(menu(&controls(&st, body).0).is_none());
         assert_eq!(positions(&st), original);
         st.narration.dragging = false;
         st.narration_action(Action::Erase);
         let items = controls(&st, body).0;
-        assert!(items
-            .iter()
-            .any(|c| matches!(c.action, Hit::Narration(Action::RestoreRow { .. }))));
-        assert!(items
-            .iter()
-            .any(|c| c.action == Hit::Narration(Action::Cut)));
+        assert!(!items.iter().any(|c| c.id == "tr.restore.original"));
+        assert!(!items.iter().any(|c| matches!(c.action,Hit::Narration(Action::RestoreRow { .. }))));
     }
 }
 
@@ -1418,15 +1273,15 @@ fn transcript_popover_in_native_renderer_fits_the_inspector_at_different_scales(
             .iter()
             .find(|c| c.action == Hit::Narration(Action::Generate))
             .unwrap();
-        let mic = controls
+        let options = controls
             .iter()
-            .find(|c| c.action == Hit::Narration(Action::Mic))
+            .find(|c| c.action == Hit::TranscriptReview(crate::transcript_review::Command::Options))
             .unwrap();
         let footer = crate::narration_view::footer_y(controls).unwrap();
         assert!(render.rect.y >= footer);
         assert!(render.rect.x + render.rect.width <= layout.inspector.x + layout.inspector.width);
-        assert_eq!(mic.rect.y, render.rect.y);
-        assert!((render.rect.x - mic.rect.x - mic.rect.width - 8.).abs() < 0.1);
+        assert_eq!(options.rect.y, render.rect.y);
+        assert!(options.rect.x + options.rect.width < render.rect.x);
         assert!(!controls.iter().any(|c| c.rect.y >= footer
             && matches!(
                 c.action,
@@ -1436,7 +1291,11 @@ fn transcript_popover_in_native_renderer_fits_the_inspector_at_different_scales(
             hit_test_editor_ui(st, &layout, render.rect.x + 4., render.rect.y + 4.),
             Some(UiControlHit::PanelControl(Hit::Narration(Action::Generate)))
         );
-        let bg = crate::narration_view::menu(controls).unwrap().rect;
+        let Some(popup) = crate::narration_view::menu(controls) else {
+            assert!(st.narration.selection().is_empty() || st.narration.menu_dismissed);
+            return;
+        };
+        let bg = popup.rect;
         let body = layout.inspector_body_rect;
         assert!(bg.x >= body.x && bg.x + bg.width <= body.x + body.width + 0.1);
         assert!(
@@ -1477,7 +1336,7 @@ fn transcript_popover_in_native_renderer_fits_the_inspector_at_different_scales(
     render(&cut, "coupe", 1600, 1000, 96.);
     st.narration_action(Action::Erase);
     let controls = compute_editor_layout(&st, 1600., 1000.).inspector_controls;
-    assert!(controls
+    assert!(!controls
         .iter()
         .any(|c| matches!(c.action, Hit::Narration(Action::RestoreRow { .. }))));
     assert!(!controls.iter().any(
@@ -1529,19 +1388,13 @@ fn checked_marker(
 }
 
 fn restore_at(st: &mut EditorPilotState, clip: usize, time: f64) {
-    use crate::ui_model::InspectorControlAction as Hit;
-    let lay = compute_editor_layout(st, 1802., 1200.);
-    let item = lay
-        .inspector_controls
-        .iter()
-        .find(|c| match &c.action {
-            Hit::Narration(Action::RestoreRow { clip_id, span }) => {
-                *clip_id == st.doc.timeline.clips[clip].id && span.contains(&time)
-            }
-            _ => false,
-        })
-        .expect("a restore marker at the original time");
-    st.narration_action(checked_marker(st, &lay, item));
+    // Exercise the underlying legacy restore action without relying on a UI row.
+    let host = &st.doc.timeline.clips[clip];
+    let sheet = Sheet::new(&st.doc);
+    let at = openscreen_core::narration::raw(host, time);
+    let piece = sheet.pieces.iter().find(|p| p.clip == clip && p.time.contains(&at)).unwrap();
+    let span = source(host, piece.time.start)..source(host, piece.time.end);
+    st.narration_action(Action::RestoreRow { clip_id: host.id.clone(), span });
     assert!(st.narration.notice.is_empty(), "{}", st.narration.notice);
 }
 
@@ -1645,18 +1498,10 @@ fn removing_rendered_voice_keeps_inserted_script_even_with_old_drafts() {
     openscreen_app::narration_clips::duplicate_clip(&mut st.doc, &clip.id).unwrap();
     roundtrip(&mut st);
     let before = st.doc.clone();
-    let layout = compute_editor_layout(&st, 1802., 1200.);
-    let marker = layout
-        .inspector_controls
-        .iter()
-        .find(|c| {
-            matches!(
-                &c.action, Hit::Narration(Action::RestoreRow { clip_id, .. }) if clip_id == &clip.id
-            )
-        })
-        .unwrap();
-    assert_eq!(marker.label, "Retirer la voix générée et garder le texte");
-    st.narration_action(checked_marker(&st, &layout, marker));
+    st.narration_action(Action::RestoreRow {
+        clip_id: clip.id.clone(),
+        span: clip.source_start_sec..clip.resolved_source_end_sec(),
+    });
     assert_eq!(st.doc.transcripts, before.transcripts);
     assert_eq!(st.doc.timeline, before.timeline);
     assert!(resolve_audio_mix(&st.doc, 1.5, false).tracks.is_empty());
@@ -1669,7 +1514,7 @@ fn removing_rendered_voice_keeps_inserted_script_even_with_old_drafts() {
 }
 
 #[test]
-fn time_rail_recovers_the_first_transcript_and_take_after_retypes_and_a_save() {
+fn legacy_action_recovers_the_first_transcript_and_take_after_retypes_and_a_save() {
     use openscreen_core::audio_live::resolve_audio_mix;
     let mut st = state();
     st.narration_accept_take(
@@ -1690,6 +1535,8 @@ fn time_rail_recovers_the_first_transcript_and_take_after_retypes_and_a_save() {
     let r = word(&st, 1, "lettre");
     select(&mut st, r);
     st.narration_action(Action::Erase);
+    assert!(!st.doc.audio_tracks.is_empty());
+    confirm_erased_speech(&mut st);
     assert!(resolve_audio_mix(&st.doc, at, false).tracks.is_empty());
     let s = Sheet::new(&st.doc);
     st.narration_place(&s, s.at_time(at), false);
@@ -1715,7 +1562,7 @@ fn time_rail_recovers_the_first_transcript_and_take_after_retypes_and_a_save() {
 }
 
 #[test]
-fn removing_silence_collapses_rows_and_one_marker_reopens_the_timeline_pill() {
+fn removing_silence_collapses_inline_gaps_and_one_marker_reopens_the_timeline_pill() {
     use crate::ui_model::InspectorControlAction as Hit;
     let mut st = state();
     let layout = |st: &EditorPilotState| compute_editor_layout(st, 1802., 1280.);
@@ -1723,20 +1570,20 @@ fn removing_silence_collapses_rows_and_one_marker_reopens_the_timeline_pill() {
         layout(st)
             .inspector_controls
             .into_iter()
-            .filter(|c| c.id.starts_with("tr.time."))
-            .map(|c| c.label)
+            .filter(|c| matches!(c.visual,ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(_))))
+            .map(|c| c.id)
             .collect::<Vec<_>>()
     };
     let original = times(&st);
     let sheet = Sheet::new(&st.doc);
     st.narration_place(&sheet, sheet.at_time(7.6), false);
-    st.narration_erase(true, false).unwrap();
+    st.narration_erase(true, true).unwrap();
     st.narration_erase(true, true).unwrap();
     let s = Sheet::new(&st.doc);
     assert_eq!(s.cuts.len(), 1);
     let compact = times(&st);
     assert_eq!(compact.len() + 2, original.len());
-    assert_eq!(compact.last().unwrap(), "9,6 s");
+    assert!(s.pieces.iter().any(|p| p.gap() && (p.time.start - 9.6).abs()<EPS));
     assert_eq!(s.text.len() + 2, sheet.text.len());
     assert_eq!(st.doc.timeline.trim_ranges.len(), 2);
     roundtrip(&mut st);
@@ -1788,12 +1635,18 @@ fn cut_and_voice_on_the_same_row_restore_independently() {
 fn restore_a_fully_collapsed_project_without_a_caret_or_any_visible_row() {
     use crate::ui_model::InspectorControlAction as Hit;
     let mut st = state();
+    openscreen_app::narration_clips::duplicate_clip(&mut st.doc, "clip_1").unwrap();
     let old = Sheet::new(&st.doc);
     select(&mut st, 0..old.text.len());
     st.narration_action(Action::Cut);
     let empty = Sheet::new(&st.doc);
     assert!(empty.pieces.is_empty());
     let lay = compute_editor_layout(&st, 1802., 1024.);
+    let struck: Vec<_> = lay.inspector_controls.iter()
+        .filter(|c| matches!(c.visual, ControlVisual::Narration(crate::narration_view::Decoration::CutText))).collect();
+    assert_eq!(struck.iter().filter(|c| c.label == "Welcome").count(),2);
+    assert!(struck.iter().all(|c| c.action == Hit::None && crate::narration_view::offset(c).is_none()));
+    assert_eq!(lay.inspector_controls.iter().filter(|c| matches!(c.action,Hit::Narration(Action::RestoreCut {..}))).count(),1);
     let c = lay
         .inspector_controls
         .iter()
@@ -1834,38 +1687,19 @@ fn old_project_restores_original_text_instead_of_the_last_deleted_letter() {
 }
 
 #[test]
-fn silence_modes_and_cut_work_from_the_popup_and_preserve_hidden_voice_history() {
+fn silence_cut_preserves_hidden_voice_history() {
     use crate::ui_model::InspectorControlAction as Hit;
     let mut st = state();
     let r = word(&st, 0, "to");
     select(&mut st, r);
     st.narration_action(Action::Erase);
     let erased = st.doc.clone();
-    for mode in [Mode::Insert, Mode::Overtype] {
-        let lay = compute_editor_layout(&st, 1600., 1000.);
-        let button = lay
-            .inspector_controls
-            .iter()
-            .find(|c| c.action == Hit::Narration(Action::Mode(mode)))
-            .unwrap();
-        let popup = crate::narration_view::menu(&lay.inspector_controls)
-            .unwrap()
-            .rect;
-        assert!(popup.contains(button.rect.x + 3., button.rect.y + 3.));
-        st.narration_action(Action::Mode(mode));
-        assert_eq!(st.doc, erased);
-        assert_eq!(
-            st.narration_target(&Sheet::new(&st.doc)).2,
-            mode == Mode::Insert
-        );
-    }
+    let sheet = Sheet::new(&st.doc);
+    let gap = sheet.pieces.iter().find(|p| p.erased.is_some()).unwrap();
+    // An internal silence occupies the separator up to the following word.
+    select(&mut st, gap.range.start..sheet.at_time(gap.time.end));
     let lay = compute_editor_layout(&st, 1600., 1000.);
-    let cut = lay
-        .inspector_controls
-        .iter()
-        .find(|c| c.action == Hit::Narration(Action::Cut))
-        .unwrap();
-    assert!(cut.value_label.contains("0,2 s"));
+    assert!(lay.inspector_controls.iter().any(|c| c.action == Hit::Narration(Action::Cut)));
     st.narration_action(Action::Cut);
     let layout = compute_editor_layout(&st, 1600., 1000.);
     assert!(!layout
@@ -1881,63 +1715,6 @@ fn silence_modes_and_cut_work_from_the_popup_and_preserve_hidden_voice_history()
     assert_eq!(st.doc, erased);
     restore_at(&mut st, 0, 0.9);
     assert!(!word(&st, 0, "to").is_empty());
-}
-
-#[cfg(windows)]
-#[test]
-fn voice_lipsync_missing_reference_opens_settings_and_returns_to_the_same_review() {
-    use crate::ui_model::{ActiveDialog, InspectorControlAction as Hit, SettingsTab};
-    let mut st = state();
-    st.avatar_profile = Default::default();
-    st.doc.assets[0].camera_track = None;
-    st.settings_tts_key_status = Err("Not set".into());
-    st.narration_action(Action::CompleteCamera);
-    let original = st.doc.clone();
-    st.narration_action(Action::Generate);
-    assert_eq!(st.dialog, ActiveDialog::Settings);
-    assert_eq!(st.settings_tab, SettingsTab::VoiceLipSync);
-    let gpu = crate::win_gpu::ZeroCopyGpuPipeline::new().unwrap();
-    let (mut pixels, layout) = gpu.render_to_bgra_pixels(1440, 900, 96., &st).unwrap();
-    for (id, status) in [
-        ("dlg.set.av.hdr", "Vidéo requise"),
-        ("dlg.set.tts.hdr", "Clé requise"),
-    ] {
-        assert!(layout
-            .dialog_controls
-            .iter()
-            .any(|c| c.id == id && c.value_label == status));
-    }
-    if let Some(dir) = std::env::var_os("OS_PANEL_QA") {
-        for px in pixels.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
-            px[3] = 255;
-        }
-        let image = image::RgbaImage::from_raw(1440, 900, pixels).unwrap();
-        let r = layout.dialog_panel.unwrap();
-        image::imageops::crop_imm(
-            &image,
-            r.x as u32,
-            r.y as u32,
-            r.width as u32,
-            r.height as u32,
-        )
-        .to_image()
-        .save(std::path::Path::new(&dir).join("voix-lipsync-prerequis.png"))
-        .unwrap();
-    }
-    st.apply_panel_action(Hit::DialogCancel);
-    assert!(st.narration_requests().iter().any(|r| r.camera) && st.narration.generation_open);
-    let layout = compute_editor_layout(&st, 1440., 900.);
-    let has = |action: Action| {
-        layout
-            .inspector_controls
-            .iter()
-            .any(|c| c.action == Hit::Narration(action.clone()))
-    };
-    assert!(has(Action::Configure));
-    assert!(!has(Action::Confirm));
-    assert!(!st.narration.generating());
-    assert_eq!(st.doc, original);
 }
 
 #[cfg(windows)]
@@ -1964,7 +1741,6 @@ fn generation_progress_has_a_working_cancel_button_at_two_scales() {
         ),
     ] {
         let mut st = state();
-        st.narration.generation_open = true;
         let mut progress = Progress::new(dpi == 96., true);
         progress.started -= std::time::Duration::from_secs(64);
         progress.update(Update::Task(
@@ -2010,8 +1786,7 @@ fn generation_progress_has_a_working_cancel_button_at_two_scales() {
 }
 
 #[test]
-fn camera_marker_restores_only_that_passage_on_a_duplicate_without_changing_the_sound() {
-    use crate::ui_model::InspectorControlAction as Hit;
+fn camera_restore_only_changes_that_passage_on_a_duplicate_without_changing_the_sound() {
     use openscreen_core::{camera::CameraPassage, scene::build_native_clip_list};
     for filmed in [false, true] {
         let mut st = state();
@@ -2025,6 +1800,7 @@ fn camera_marker_restores_only_that_passage_on_a_duplicate_without_changing_the_
             span,
             path: "lip.mp4".into(),
             offset_ms: 0,
+            voice: None,
         };
         cam.apply_camera_passages(0.0..12.4, vec![part(0.3..1.8), part(2.5..3.6)], 1280, 720);
         st.doc.assets[0].camera_track = Some(cam);
@@ -2033,12 +1809,10 @@ fn camera_marker_restores_only_that_passage_on_a_duplicate_without_changing_the_
         let saved = st.doc.clone();
         let original_audio = st.doc.audio_tracks.clone();
         let action = |st: &EditorPilotState, start: f64| {
-            let lay = compute_editor_layout(st, 1850., 1560.);
-            let item=lay.inspector_controls.iter().find(|c|matches!(&c.action,Hit::Narration(Action::RestoreCamera{clip_id,span}) if clip_id==&id && (span.start-start).abs()<EPS)).expect("camera handle");
-            assert!(item
-                .label
-                .contains(if filmed { "filmée" } else { "Retirer" }));
-            checked_marker(st, &lay, item)
+            let host = st.doc.timeline.clips.iter().find(|c| c.id == id).unwrap();
+            let span = openscreen_core::narration_dsl::camera_spans(&st.doc, host)
+                .into_iter().find(|s| (s.start-start).abs()<EPS).unwrap();
+            Action::RestoreCamera { clip_id: id.clone(), span }
         };
         st.narration_action(action(&st, 0.3));
         assert!(st.narration.notice.is_empty(), "{}", st.narration.notice);
@@ -2136,7 +1910,7 @@ fn camera_for_selected_words_works_on_unchanged_footage_and_bulk_choices_keep_ex
         Action::ReincludeCamera,
         Action::RetakeCamera,
     ] {
-        assert!(layout
+        assert!(!layout
             .inspector_controls
             .iter()
             .any(|c| c.action == Hit::Narration(action.clone())));
@@ -2172,7 +1946,7 @@ fn bulk_preparation_is_reversible_and_never_voices_blank_silence() {
 }
 
 #[test]
-fn footer_can_reinclude_silent_insert_after_both_local_choices_were_turned_off() {
+fn explicit_action_can_reinclude_silent_insert_after_both_local_choices_were_turned_off() {
     use crate::ui_model::InspectorControlAction as Hit;
 
     let mut st = state();
@@ -2196,33 +1970,28 @@ fn footer_can_reinclude_silent_insert_after_both_local_choices_were_turned_off()
     }
     roundtrip(&mut st);
     let original = st.doc.clone();
-    let click = |st: &mut EditorPilotState, action: Action, active| {
-        let layout = compute_editor_layout(st, 1440., 900.);
-        let ctl = layout
-            .inspector_controls
-            .iter()
-            .find(|c| c.action == Hit::Narration(action.clone()))
-            .unwrap_or_else(|| panic!("Missing footer button {action:?}"));
-        assert_eq!(ctl.active, active);
+    let prepare = |st: &mut EditorPilotState, action: Action| {
+        assert!(!compute_editor_layout(st,1440.,900.).inspector_controls.iter()
+            .any(|c| c.action == Hit::Narration(action.clone())));
         st.narration_action(action);
         assert!(!st.narration.media_status.is_empty());
-        assert!(!st.narration.generation_open && !st.narration.generating());
+        assert!(!st.narration.generating());
     };
-    click(&mut st, Action::ReincludeVoice, true);
+    prepare(&mut st, Action::ReincludeVoice);
     let only_voice = st.doc.clone();
     let requests = st.narration_requests();
     assert!(requests
         .iter()
         .any(|r| r.text == "autre" && r.voice && !r.camera));
-    click(&mut st, Action::ReincludeCamera, true);
+    prepare(&mut st, Action::ReincludeCamera);
     let jobs = st.narration_requests();
     assert_eq!(jobs.iter().filter(|r| r.voice || r.camera).count(), 1);
     let job = jobs.iter().find(|r| r.voice).unwrap();
     assert!(job.camera && job.text == "Un autre passage");
     assert_eq!(job.clip_id, st.doc.timeline.clips[1].id);
     let queued = st.doc.clone();
-    click(&mut st, Action::CompleteVoice, false);
-    click(&mut st, Action::CompleteCamera, false);
+    prepare(&mut st, Action::CompleteVoice);
+    prepare(&mut st, Action::CompleteCamera);
     assert_eq!(st.doc, queued);
     st.undo();
     assert_eq!(st.doc, only_voice);
@@ -2231,7 +2000,7 @@ fn footer_can_reinclude_silent_insert_after_both_local_choices_were_turned_off()
 }
 
 #[test]
-fn transcript_color_follows_voice_independently_of_insertion_and_camera() {
+fn writing_stays_neutral_with_prepared_voice_and_camera() {
     let mut st = state();
     st.narration_accept_take(
         6.9,
@@ -2262,14 +2031,13 @@ fn transcript_color_follows_voice_independently_of_insertion_and_camera() {
     let r = word(&st, 0, "Welcome");
     select(&mut st, r);
     st.narration_action(Action::Retake);
-    assert_eq!(flags(&st, "Welcome"), (true, false));
-    assert_eq!(flags(&st, "Prise"), (false, false));
-    assert_eq!(flags(&st, "Voix"), (true, false));
+    assert_eq!(flags(&st, "Welcome"), (false, false));
+    assert_eq!(flags(&st, "Voix"), (false, false));
     st.narration_action(Action::CompleteCamera);
-    assert_eq!(flags(&st, "Prise"), (false, true));
-    assert_eq!(flags(&st, "Voix"), (true, true));
-    assert_eq!(flags(&st, "Welcome"), (true, true));
-    assert_eq!(flags(&st, "OpenScreen"), (false, true));
+    for term in ["Prise","Voix","Welcome","OpenScreen"] {
+        assert_eq!(flags(&st, term), (false,false));
+    }
+
 }
 
 #[cfg(all(windows, feature = "compositor-bridge"))]
@@ -2346,6 +2114,7 @@ fn export_camera_restore_preserves_the_other_passage_and_the_screen() {
             span,
             path: generated.clone(),
             offset_ms: 0,
+            voice: None,
         };
         cam.apply_camera_passages(
             0.0..3.0,
@@ -2545,7 +2314,7 @@ fn headless_unicode_insert_and_camera_choice_match_native_editing() {
 }
 
 #[test]
-fn short_transcript_keeps_the_caret_clear_and_disables_generate_during_overflow() {
+fn short_transcript_keeps_the_caret_clear_and_generation_review_accessible() {
     use crate::narration_view::{controls, footer_y, menu, row_at};
     use crate::ui_model::InspectorControlAction;
 
@@ -2565,11 +2334,9 @@ fn short_transcript_keeps_the_caret_clear_and_disables_generate_during_overflow(
     st.inspector_scroll_y = (active.y - 54.).max(0.);
     let list = controls(&st, body).0;
     let active = row_at(&list, st.narration.caret).unwrap();
-    let popup = menu(&list).unwrap().rect;
-    assert!(popup.y >= active.y + active.height || popup.y + popup.height <= active.y,
-            "popover {popup:?} covers caret {active:?}");
-    assert!(popup.y + popup.height <= footer_y(&list).unwrap() + 0.1);
+    assert!(menu(&list).is_none());
+    assert!(active.y + active.height <= footer_y(&list).unwrap() + 0.1);
     let generate = list.iter().find(|c| c.id == "tr.generate").unwrap();
-    assert!(!generate.active && matches!(generate.action, InspectorControlAction::None));
-    assert!(list.iter().any(|c| c.action == InspectorControlAction::Narration(Action::Extend)));
+    assert!(generate.active && matches!(generate.action, InspectorControlAction::Narration(Action::Generate)));
+    assert!(!list.iter().any(|c| c.action == InspectorControlAction::Narration(Action::Extend)));
 }

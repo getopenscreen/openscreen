@@ -6,6 +6,10 @@ use crate::{document::*, timeline::trim_applies_to_clip};
 use std::ops::Range;
 
 mod edits;
+mod script;
+mod preview;
+pub use preview::{speech_preview, SpeechSpan};
+pub mod review;
 
 mod dispatch;
 mod media;
@@ -17,8 +21,8 @@ pub const EPS: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    #[default]
     Insert,
+    #[default]
     Overtype,
 }
 
@@ -58,14 +62,8 @@ pub enum Action {
     RestoreCamera { clip_id: String, span: Range<f64> },
     Place(usize),
     Mode(Mode),
-    Mic,
-    Stop,
-    Listen,
     Cancel,
-    Keep(bool),
     Generate,
-    Configure,
-    Confirm,
     CompleteVoice,
     CompleteCamera,
     ReincludeVoice,
@@ -85,18 +83,12 @@ pub struct Editor<G = Option<()>> {
     pub caret: usize,
     pub anchor: usize,
     pub mode: Mode,
-    pub recording: bool,
-    pub elapsed: f64,
-    pub take_has_text: bool,
-    pub transcribing: bool,
-    pub listen_until: Option<std::time::Instant>,
-    pub mic_status: String,
     pub generation: G,
-    pub generation_open: bool,
     pub media_status: String,
     pub notice: String,
     pub follow: bool,
     typing: Option<edits::Run>,
+    script_caret: Option<usize>,
 }
 
 impl<G> Editor<Option<G>> {
@@ -104,24 +96,12 @@ impl<G> Editor<Option<G>> {
         self.generation.is_some()
     }
 
-    pub const MIC_KEY: u16 = b'M' as u16;
-    pub const MIC_SHORTCUT: &'static str = "Ctrl + M";
-
-    pub fn mic_action(&self, repeat: bool) -> Option<Action> {
-        if repeat || self.transcribing || self.generation_open || self.generating() {
-            None
-        } else if self.recording {
-            Some(Action::Stop)
-        } else {
-            Some(Action::Mic)
-        }
-    }
-
     pub fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
     pub fn after_history(&mut self) {
         self.typing = None;
+        self.script_caret = None;
         self.notice.clear();
         self.media_status.clear();
         self.anchor = self.caret;
@@ -132,11 +112,13 @@ impl<G> Editor<Option<G>> {
         self.dragging = false;
         self.menu_dismissed = false;
         self.typing = None;
+        self.script_caret = None;
         self.anchor = self.caret;
     }
     pub fn switch(&mut self, mode: Mode) {
         self.menu_dismissed = false;
         self.typing = None;
+        self.script_caret = None;
         self.mode = mode;
         self.focused = true;
     }
@@ -157,9 +139,14 @@ pub struct Piece {
     pub synth: bool,
     pub take: Option<usize>,
     pub generated: bool,
+    /// The playing take says these words.
     pub has_voice: bool,
+    /// Some speech plays here, even if the text no longer matches it.
+    pub audible: bool,
     pub keep_voice: bool,
     pub has_camera: bool,
+    /// The visible face was filmed or synced with the playing take.
+    pub camera_follows: bool,
     pub camera: bool,
     pub camera_opt_out: bool,
 }
@@ -172,7 +159,7 @@ impl Piece {
     }
 
     fn lacks_camera(&self) -> bool {
-        self.has_text && !self.has_camera && !self.camera
+        self.has_text && (!self.has_camera || self.synth) && !self.camera
     }
 
     pub fn needs_voice(&self) -> bool {
@@ -204,10 +191,12 @@ impl Piece {
 #[derive(Default)]
 pub struct Sheet {
     pub pieces: Vec<Piece>,
+    inserted: std::collections::BTreeSet<usize>,
     pub text: Vec<char>,
     // Raw intervals, grouped with the same rule as the horizontal timeline.
     // They never own a character offset or a navigable row.
     pub cuts: Vec<Range<f64>>,
+    cut_labels: Vec<String>,
 }
 
 pub fn raw(clip: &AxcutClip, t: f64) -> f64 {
@@ -287,8 +276,10 @@ fn fill_gap(
                 take: None,
                 generated: false,
                 has_voice: false,
+                audible: false,
                 keep_voice: false,
                 has_camera: false,
+                camera_follows: true,
                 camera: false,
                 camera_opt_out: false,
             },
@@ -327,6 +318,7 @@ impl Sheet {
             }
         }
         for (i, c) in doc.timeline.clips.iter().enumerate() {
+            if c.is_synth_speech() { out.inserted.insert(i); }
             let mut cuts = Vec::new();
             for t in doc
                 .timeline
@@ -354,7 +346,10 @@ impl Sheet {
                 .enumerate()
                 .filter(|(_, e)| is_original(c, e))
             {
-                let span = raw(c, item.word.start_sec)..raw(c, item.word.end_sec);
+                // The original word bounds remain exact for restore. The planned
+                // audio interval also includes the gap before the next erased word.
+                let end = item.audio_end_sec.unwrap_or(item.word.end_sec);
+                let span = raw(c, item.word.start_sec)..raw(c, end);
                 if let Some((prior, _)) = erased.last_mut().filter(|(prior, j)| {
                     doc.timeline.erased_narration[*j].group_id == item.group_id
                         && (prior.end - span.start).abs() < EPS
@@ -375,6 +370,7 @@ impl Sheet {
                     .as_ref()?;
                 t.camera_at(m.split_source_sec)
             });
+            let first = out.pieces.len();
             let mut last = c.timeline_start_sec;
             for w in by_clip.get(c.id.as_str()).into_iter().flatten() {
                 if w.trimmed {
@@ -430,13 +426,23 @@ impl Sheet {
                             .as_ref()
                             .is_some_and(|t| t.active_override_audio_path().is_some())
                 });
-                let has_voice = take.is_some()
-                    || (!muted
+                let has_voice = (take.is_some() && !w.script)
+                    || (take.is_none()
+                        && !muted
                         && c.inserted_speech
                             .as_ref()
                             .is_none_or(|m| m.mode != InsertedSpeechMode::SubtitleOnly)
                         && ((w.from_recording && !w.edited)
-                            || (c.is_synth_speech() && has_clip_audio)));
+                            || (c.is_synth_speech() && has_clip_audio && !w.script)));
+                // A replacement may cover an old silence. Keep its
+                // recovery target visible even if no gap remains.
+                let archived = erased
+                    .get(erased.partition_point(|(span, _)| span.end <= a + EPS))
+                    .filter(|(span, _)| span.start < b - EPS)
+                    .map(|(_, index)| *index);
+                let audible = has_voice
+                    || take.is_some()
+                    || (!muted && !c.is_synth_speech() && (w.from_recording || archived.is_some()));
                 out.push(
                     Piece {
                         clip: i,
@@ -444,19 +450,20 @@ impl Sheet {
                         time: a..b,
                         word: Some(w.word_id.clone()),
                         has_text,
-                        // A replacement may cover an old silence. Keep its
-                        // recovery target visible even if no gap remains.
-                        erased: erased
-                            .get(erased.partition_point(|(span, _)| span.end <= a + EPS))
-                            .filter(|(span, _)| span.start < b - EPS)
-                            .map(|(_, index)| *index),
+                        erased: archived,
                         // Old holds can have a whole draft in each word's
                         // original_text. A mic snapshot above is authoritative.
                         edited: w.edited && !c.is_synth_speech(),
                         synth: has_text && synth,
                         has_voice,
+                        audible,
                         keep_voice: w.keep_voice,
                         has_camera,
+                        camera_follows: media
+                            .and_then(|m| m.camera_track.as_ref())
+                            .is_none_or(|t| {
+                                t.follows(at, take.map(|j| takes[j].0.asset_id.as_str()))
+                            }),
                         camera: has_text && camera,
                         camera_opt_out: w.camera_requested == Some(false),
                         take,
@@ -475,6 +482,25 @@ impl Sheet {
                 &erased,
                 (last - c.timeline_start_sec).abs() < EPS,
             );
+            // Erasing words never touches the media, which may still be talking.
+            let wordless = out.pieces[first..].iter().all(Piece::gap);
+            for p in out.pieces[first..].iter_mut().filter(|p| p.gap()) {
+                let at = (p.time.start + p.time.end) * 0.5;
+                let take = takes.iter().any(|(t, span)| {
+                    t.clip_id.as_deref() == Some(&c.id)
+                        && span.raw.start_sec <= at
+                        && span.raw.end_sec > at
+                });
+                let muted = doc
+                    .timeline
+                    .mute_ranges
+                    .iter()
+                    .any(|m| m.start_sec <= at && m.end_sec > at);
+                p.audible = (p.erased.is_some() && (take || !muted)) || (wordless && take);
+                p.has_camera = media
+                    .and_then(|m| m.camera_track.as_ref())
+                    .is_some_and(|t| t.camera_at(source(c, at)).is_some());
+            }
         }
         // Interior gap rows have a separator after them. Give the last gap
         // a single blank so its start and the end-of-project caret have
@@ -487,7 +513,23 @@ impl Sheet {
             .into_iter()
             .map(|g| g.start..g.end)
             .collect();
+        // A cut remains visible, but never owns editable offsets. Use the same
+        // coalesced ranges as the timeline, including cuts across occurrences.
+        out.cut_labels.resize(out.cuts.len(), String::new());
+        for word in words.iter().filter(|w| w.trimmed) {
+            let at = (word.timeline_start_sec + word.timeline_end_sec) * 0.5;
+            let index = out.cuts.partition_point(|cut| cut.end <= at);
+            if out.cuts.get(index).is_some_and(|cut| cut.contains(&at)) {
+                let label = &mut out.cut_labels[index];
+                if !label.is_empty() { label.push(' '); }
+                label.push_str(&word.text);
+            }
+        }
         out
+    }
+
+    pub fn cut_text(&self, index: usize) -> &str {
+        self.cut_labels.get(index).map_or("", String::as_str)
     }
 
     pub fn cut_between(&self, start: f64, end: f64) -> Option<&Range<f64>> {
@@ -544,28 +586,44 @@ impl Sheet {
         })
     }
 
-    /// A dotted interval has no words. Backspace on that interval
-    /// (or at the start of the first word after it) removes only that gap.
-    /// A mixed selection is still an ordinary, duration-preserving text edit.
-    pub fn backspace_on_silence(&self, r: Range<usize>) -> bool {
-        if r.is_empty() {
-            let at = self.index(r.start);
-            return self.pieces.get(at).is_some_and(|p| {
-                p.gap() || (p.range.start == r.start && at > 0 && self.pieces[at - 1].gap())
-            });
-        }
-        let mut silence = false;
-        for piece in &self.pieces[self.index(r.start)..] {
-            if piece.range.start >= r.end {
-                break;
-            }
-            if piece.gap() {
-                silence = true;
-            } else if piece.range.end > r.start {
-                return false;
+    /// The writing view uses the same Unicode offsets as the temporal sheet.
+    /// Empty intervals use the separator itself as a selectable blank.
+    pub fn writing_text(&self) -> String {
+        let mut text = self.text.clone();
+        for pair in self.pieces.windows(2) {
+            let (left, right) = (&pair[0], &pair[1]);
+            if left.clip == right.clip || self.inserted.contains(&right.clip) || self.inserted.contains(&left.clip) {
+                text[left.range.end] = ' ';
             }
         }
-        silence
+        text.into_iter().collect()
+    }
+
+    /// Keyboard word deletion is a script edit. It never authorizes a video cut.
+    pub fn word_deletion(&self, caret: usize, back: bool) -> Range<usize> {
+        let at = caret.min(self.text.len());
+        if back {
+            self.pieces.iter().rev()
+                .find(|p| p.has_text && p.range.start < at)
+                .map_or(at..at, |p| p.range.start..at.min(p.range.end))
+        } else {
+            self.pieces.iter()
+                .find(|p| p.has_text && p.range.end > at)
+                .map_or(at..at, |p| at.max(p.range.start)..p.range.end)
+        }
+    }
+
+    /// A read-only position within the visible transcript, including empty spans.
+    /// At a shared edge the next piece owns the playhead.
+    pub fn playhead(&self, seconds: f64) -> Option<(usize, f64)> {
+        if !seconds.is_finite() {
+            return None;
+        }
+        let last = self.pieces.len().checked_sub(1)?;
+        let index = self.pieces.partition_point(|p| p.time.end <= seconds).min(last);
+        let span = &self.pieces[index].time;
+        let fraction = (seconds - span.start) / (span.end - span.start).max(EPS);
+        Some((index, fraction.clamp(0., 1.)))
     }
 
     /// Camera generation needs context. At a caret take the audible phrase
@@ -620,21 +678,13 @@ impl<G> Editor<Option<G>> {
         if !extend {
             n.anchor = n.caret;
         }
-        n.mode = if n.anchor != n.caret
-            || (n.caret < sheet.text.len() && sheet.piece(n.caret).is_some_and(Piece::gap))
-        {
-            Mode::Overtype
-        } else {
-            Mode::Insert
-        };
+        n.mode = Mode::Overtype;
         n.typing = None;
+        n.script_caret = None;
         n.notice.clear();
         // A completed operation must never hide the voice control for the next word.
         if !n.generating() {
             n.media_status.clear();
-        }
-        if !n.recording && !n.transcribing {
-            n.mic_status.clear();
         }
         n.follow = true;
 
@@ -670,81 +720,5 @@ impl<G> Editor<Option<G>> {
         };
         let end = s.cut_between(at, end).map_or(end, |cut| cut.start);
         (at, (end - at).max(0.), chosen)
-    }
-}
-
-/// Maximum microphone duration in seconds for the target from [Editor::target].
-/// Insert holds the picture for at most five minutes. Overtype can cross
-/// contiguous clips in a selection, stopping at the first trim. Times refer
-/// to the editor's raw clock.
-pub fn recording_limit(timeline: &AxcutTimeline, at: f64, room: f64, insert: bool) -> f64 {
-    if !at.is_finite() || at < 0.0 || timeline.clips.is_empty() {
-        return 0.0;
-    }
-    if insert {
-        return 300.0;
-    }
-    if !room.is_finite() || room <= 0.0 {
-        return 0.0;
-    }
-    let mut end = at;
-    for span in crate::timeline::kept_raw_spans(&timeline.clips, &timeline.trim_ranges) {
-        if span.start_sec > end + EPS {
-            break;
-        }
-        end = end.max(span.end_sec);
-    }
-    (end - at).min(room)
-}
-
-#[cfg(test)]
-mod recording_tests {
-    use super::*;
-
-    #[test]
-    fn overtype_stops_at_selection_or_clip_local_trim() {
-        let first = AxcutClip {
-            id: "original".into(),
-            asset_id: "same".into(),
-            source_start_sec: 1.0,
-            source_end_sec: Some(5.0),
-            timeline_start_sec: 0.0,
-            timeline_end_sec: 4.0,
-            word_refs: vec![],
-            origin: RegionOrigin::User,
-            reason: String::new(),
-            crop_region: None,
-            rotation: None,
-            inserted_speech: None,
-        };
-        let copy = AxcutClip {
-            id: "copy".into(),
-            timeline_start_sec: 4.,
-            timeline_end_sec: 8.,
-            ..first.clone()
-        };
-        let timeline = AxcutTimeline {
-            clips: vec![first, copy],
-            trim_ranges: vec![AxcutTrimRange {
-                id: "trim".into(),
-                asset_id: "same".into(),
-                clip_id: Some("copy".into()),
-                start_sec: 2.,
-                end_sec: 3.,
-                reason: String::new(),
-                origin: RegionOrigin::User,
-            }],
-            ..Default::default()
-        };
-        assert_eq!(recording_limit(&timeline, 0., 8., false), 5.);
-        assert_eq!(recording_limit(&timeline, 4., 0.75, false), 0.75);
-        assert_eq!(recording_limit(&timeline, 5., 1., false), 0.);
-        assert_eq!(recording_limit(&timeline, 8., 0., false), 0.);
-        assert_eq!(recording_limit(&timeline, 8., 0., true), 300.);
-        assert_eq!(recording_limit(&timeline, 5.5, 2., false), 0.);
-        assert_eq!(recording_limit(&timeline, 6., 10., false), 2.);
-        assert_eq!(recording_limit(&timeline, f64::NAN, 1., true), 0.);
-        assert_eq!(recording_limit(&timeline, 1., f64::INFINITY, false), 0.);
-        assert_eq!(recording_limit(&AxcutTimeline::default(), 0., 1., true), 0.);
     }
 }

@@ -11,8 +11,6 @@ public struct TranscriptEditorView: View {
     @ObservedObject var services: AppServicesStore
 
     @Binding var showCaptionsSubpane: Bool
-    @ObservedObject private var narration: NarrationModel
-    @State private var fillNoticeID: UUID?
     @State private var customizeCaptionsExpanded: Bool = true
     @State private var targetLanguageCode: String = "fr"
     @State private var didInitTargetLanguage: Bool = false
@@ -33,7 +31,6 @@ public struct TranscriptEditorView: View {
         openVoiceSettings: (() -> Void)? = nil
     ) {
         self.controller = controller
-        self.narration = controller.narration
         self.i18n = i18n
         self.services = services
         self._showCaptionsSubpane = showCaptionsSubpane
@@ -51,212 +48,15 @@ public struct TranscriptEditorView: View {
             if showCaptionsSubpane {
                 captionsSubpane(palette: p)
             } else {
-                transcriptSubpane(palette: p)
+                TranscriptWritingView(
+                    controller: controller, narration: controller.narration, i18n: i18n,
+                    services: services, openSettings: openSettings, openVoiceSettings: openVoiceSettings
+                )
             }
         }
     }
 
     private var fr: Bool { i18n.currentLocale.hasPrefix("fr") }
-
-    private var missingTranscript: (clipID: String, asset: AxcutAssetModel, number: Int)? {
-        let doc = controller.document
-        let missing = doc.timeline.clips.enumerated().compactMap { index, clip -> (String, AxcutAssetModel, Int)? in
-            guard clip.insertedSpeech == nil, clip.wordRefs.isEmpty,
-                  doc.transcript?.assetId != clip.assetId,
-                  !doc.transcripts.contains(where: { $0.assetId == clip.assetId }),
-                  let asset = doc.assets.first(where: { $0.id == clip.assetId }), asset.audio != nil else { return nil }
-            return (clip.id, asset, index + 1)
-        }
-        if case let .clip(id) = controller.selection, let selected = missing.first(where: { $0.0 == id }) {
-            return selected
-        }
-        return missing.first
-    }
-
-    private func fill(voice: Bool) {
-        narration.fill(voice: voice, locale: i18n.currentLocale)
-        fillNoticeID = UUID()
-    }
-
-    private func transcriptSubpane(palette p: ResolvedThemePalette) -> some View {
-        VStack(spacing: 7) {
-            if let target = missingTranscript, !narration.busy {
-                HStack {
-                    Text("#\(target.number) · \(target.asset.label)").lineLimit(1).font(.caption).foregroundStyle(p.muted)
-                    Spacer()
-                    Button(fr ? "Transcrire" : "Transcribe") {
-                        let langRaw = services.settings.ttsAudioConfig.sttLanguage
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        let sttLang = langRaw.isEmpty ? "auto" : langRaw
-                        narration.transcribe(
-                            path: target.asset.originalPath,
-                            duration: target.asset.durationSec ?? 0,
-                            language: sttLang,
-                            clipID: target.clipID
-                        )
-                    }
-                    .controlSize(.small)
-                    .osInteractiveCursor()
-                    .help(osNative: fr ? "Transcrire l’audio de ce clip" : "Transcribe this clip’s audio")
-                }
-                .padding(.horizontal, 12)
-            }
-            NarrationCanvas(model: narration, locale: i18n.currentLocale, palette: p)
-                .frame(minHeight: 140, maxHeight: .infinity)
-                .layoutPriority(1)
-                .overlay(alignment: .bottom) {
-                    if let id = fillNoticeID, let status = narration.sheet?.mediaStatus,
-                       narration.notice == nil, !narration.busy {
-                        Label(status, systemImage: "info.circle")
-                            .font(.caption)
-                            .foregroundStyle(p.fg)
-                            .padding(8)
-                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                            .padding(.horizontal, 10)
-                            .allowsHitTesting(false)
-                            .task(id: id) {
-                                do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
-                                fillNoticeID = nil
-                            }
-                    }
-                }
-            if let error = narration.notice {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(p.danger)
-                    .lineLimit(3)
-                    .help(osNative: error)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-            }
-            if let extra = narration.sheet?.shortageSec, extra > 0.001 {
-                HStack {
-                    Text(String(format: fr ? "Il manque %.1f s" : "%.1f s needed", extra))
-                        .font(.caption).foregroundStyle(.orange)
-                    Button(fr ? "Prolonger" : "Extend") { narration.perform(["extend": true]) }
-                        .osInteractiveCursor()
-                        .help(osNative: fr ? "Prolonger le clip sur une image figée" : "Extend clip with a held frame")
-                }
-                .padding(.horizontal, 12)
-            }
-            if let operation = narration.operation {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Button(fr ? "Annuler" : "Cancel") { narration.cancel() }
-                        .controlSize(.small)
-                        .osInteractiveCursor()
-                        .help(osNative: fr ? "Annuler l’opération en cours" : "Cancel current operation")
-                    Text(operation).lineLimit(2).font(.caption)
-                }
-                .padding(.horizontal, 12)
-            }
-            Divider()
-            HStack(spacing: 8) {
-                if narration.recording {
-                    Button(fr ? "Annuler" : "Cancel") { narration.cancel() }
-                        .controlSize(.small)
-                        .osInteractiveCursor()
-                        .help(osNative: fr ? "Annuler la prise micro" : "Cancel microphone take")
-                    Circle().fill(Color.red).frame(width: 8, height: 8)
-                    Text(String(format: "%.1fs", narration.elapsed)).monospacedDigit()
-                    ProgressView(value: Double(narration.level)).tint(p.brand)
-                } else {
-                    Button { fill(voice: true) } label: {
-                        Label(fr ? "Voix" : "Voice", systemImage: narration.sheet?.fillIcon(voice: true) ?? "plus")
-                    }
-                    .help(osNative: fr ? "Ajouter la voix aux passages muets" : "Add voice to silent passages")
-                    .osInteractiveCursor(enabled: !narration.busy)
-                    .disabled(narration.busy)
-                    Button { fill(voice: false) } label: {
-                        Label(fr ? "Caméra" : "Camera", systemImage: narration.sheet?.fillIcon(voice: false) ?? "plus")
-                    }
-                    .help(osNative: fr ? "Ajouter la caméra aux passages sans image" : "Add missing camera")
-                    .osInteractiveCursor(enabled: !narration.busy)
-                    .disabled(narration.busy)
-                    Spacer()
-                }
-                Button { narration.microphone(language: i18n.currentLocale) } label: {
-                    Image(systemName: narration.recording ? "stop.fill" : "mic.fill")
-                        .foregroundStyle(narration.recording ? Color.red : p.fg)
-                        .frame(width: 22, height: 18)
-                }
-                .keyboardShortcut("m", modifiers: .control)
-                .help(osNative: fr ? "Enregistrer · ⌃M" : "Record · ⌃M")
-                .osInteractiveCursor(enabled: narration.operation == nil)
-                .disabled(narration.operation != nil)
-                if !narration.recording {
-                    let generateDisabled = narration.busy || (narration.sheet?.shortageSec ?? 0) > 0.001
-                    Button { narration.reviewMedia(store: services.secretStore, fr: fr) } label: {
-                        Label(fr ? "Générer" : "Generate", systemImage: "sparkles")
-                    }
-                    .buttonStyle(.osBorderedProminent).tint(p.brand)
-                    .disabled(generateDisabled)
-                    .help(osNative: fr ? "Générer la voix et la caméra demandées" : "Generate requested voice and camera")
-                }
-            }
-            .font(.system(size: 12, weight: .semibold))
-            .controlSize(.regular)
-            .padding(.horizontal, 11)
-            .padding(.bottom, 10)
-        }
-        .onAppear { narration.reload(controller) }
-        .onChange(of: controller.document) { _ in narration.reload(controller) }
-        .onReceive(controller.clockStore.$timelineSec) { position in
-            if controller.playing || controller.isScrubbing { narration.editor?.followPlayback(position) }
-        }
-        .onChange(of: narration.operation) { progress in
-            if progress == nil { narration.reload(controller) }
-        }
-        .onDisappear {
-            if narration.recording { narration.finishRecording(language: i18n.currentLocale) }
-        }
-        .sheet(isPresented: $narration.reviewAudio) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(fr ? "Garder la voix enregistrée ?" : "Keep the recorded voice?").font(.headline)
-                Text(fr ? "Le texte est déjà dans la transcription." : "The words are already in your transcript.")
-                HStack {
-                    Button(fr ? "Écouter" : "Listen") { narration.audition() }
-                        .osInteractiveCursor()
-                    Spacer()
-                    Button(fr ? "Texte seul" : "Text only") { narration.keep(false) }
-                        .osInteractiveCursor()
-                    Button(fr ? "Garder la voix" : "Keep recording") { narration.keep(true) }
-                        .buttonStyle(.osBorderedProminent).tint(p.brand)
-                }
-            }.padding(24).frame(width: 430).interactiveDismissDisabled()
-        }
-        .sheet(isPresented: Binding(get: { narration.review != nil }, set: { if !$0 { narration.review = nil } })) {
-            if let review = narration.review {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(fr ? "Générer les médias" : "Generate media").font(.headline)
-                    if let summary = review.summary { Text(summary) }
-                    if let setup = review.setup { Text(setup).foregroundStyle(.orange) }
-                    if review.paid == true {
-                        Text(fr ? "Appels facturés par fal.ai" : "Paid fal.ai requests").foregroundStyle(.orange)
-                    }
-                    HStack {
-                        Button(fr ? "Retour" : "Back") { narration.review = nil }
-                            .osInteractiveCursor()
-                        Spacer()
-                        if review.ready {
-                            Button(fr ? "Générer" : "Generate") { narration.generate(store: services.secretStore, fr: fr) }
-                                .buttonStyle(.osBorderedProminent).tint(p.brand)
-                        } else if review.setup != nil {
-                            Button(fr ? "Réglages Voix & Synchro labiale" : "Open Voice & Lip-Sync Settings") {
-                                narration.review = nil
-                                if let openVoiceSettings {
-                                    openVoiceSettings()
-                                } else {
-                                    openSettings()
-                                }
-                            }
-                            .buttonStyle(.osBorderedProminent).tint(p.brand)
-                        }
-                    }
-                }.padding(24).frame(width: 430)
-            }
-        }
-    }
 
     @MainActor
     private func captionsSubpane(palette p: ResolvedThemePalette) -> some View {

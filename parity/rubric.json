@@ -9,6 +9,14 @@
 		{
 			"id": "direct-import",
 			"description": "One click must open the file picker. Record Voiceover must not appear."
+		},
+		{
+			"id": "transcript-linked",
+			"description": "Removing a voice also removes its camera. Never mutate the live project before confirmation. Preserve the advanced selection on return."
+		},
+		{
+			"id": "transcript-playhead",
+			"description": "Scrubbing moves a separate read-only marker through words and silence without moving the typing selection."
 		}
 	]
 }

@@ -236,6 +236,9 @@ fn step(
             None,
         );
     }
+    if input["waves"] == true {
+        return Ok(serde_json::to_value(openscreen_app::clip_wave::clip_waves(doc))?);
+    }
     if let Some(request) = input.get("captions") {
         use openscreen_core::captions::{
             apply_named_caption_style, read_caption_settings, write_caption_settings,
@@ -254,51 +257,6 @@ fn step(
     }
     if let Some(request) = input.get("ruler") {
         return ruler(doc, request);
-    }
-    if let Some(bounds) = input.get("takeBounds") {
-        let start = bounds["start"].as_u64().context("Missing start")? as usize;
-        let end = bounds["end"].as_u64().context("Missing end")? as usize;
-        let insert = bounds["insert"].as_bool().context("Missing input mode")?;
-        let sheet = Sheet::new(doc);
-        ensure!(
-            start <= end && end <= sheet.text.len(),
-            "Invalid recording selection"
-        );
-        // A read-only probe must not end an in-progress typing run.
-        let mut target: Editor = Editor::default();
-        target.place(&sheet, start, false);
-        target.caret = end;
-        target.switch(if insert { Mode::Insert } else { Mode::Overtype });
-        let (at, room, insert) = target.target(&sheet, 0.0);
-        let limit = narration::recording_limit(&doc.timeline, at, room, insert);
-        return Ok(json!({"start":at, "limit":limit, "insert":insert}));
-    }
-    if let Some(take) = input.get("take") {
-        let start = take["start"].as_f64().context("Missing start")?;
-        let duration = take["duration"].as_f64().context("Missing duration")?;
-        let mut s = Session::new(doc, cursor, "en");
-        if let Some(wav) = take["keep"].as_str() {
-            s.keep_recorded_voice(start, duration, std::path::Path::new(wav))?;
-        } else {
-            s.narration_accept_take(
-                start,
-                take["insert"].as_bool().unwrap_or(false),
-                duration,
-                take["text"].as_str().context("Missing transcript")?,
-                None,
-            )?;
-        }
-        let mut view = narration::inspect(s.doc)?;
-        view["caret"] = json!(s.narration.caret);
-        return Ok(view);
-    }
-    if input["extend"] == true {
-        let sheet = Sheet::new(doc);
-        let mut s = Session::new(doc, cursor, "en");
-        s.apply(&sheet, narration::Action::Extend)?;
-        let mut view = narration::inspect(s.doc)?;
-        view["caret"] = json!(s.narration.caret);
-        return Ok(view);
     }
     if input["renderHolds"] == true {
         for clip in &doc.timeline.clips {
@@ -329,29 +287,70 @@ fn step(
         cursor.blur();
         return narration::inspect(doc);
     };
+    match command["op"].as_str() {
+        Some("review") => return review(doc, command),
+        Some("restoreOriginals") => narration::review::restore(doc)?,
+        _ => return existing_narration_edit(doc, cursor, command, &input),
+    }
+    narration::inspect(doc)
+}
+
+/// The review is stateless on this side: the shell keeps the choices and the
+/// document they were made on, every rule stays in the shared plan.
+fn review(doc: &mut openscreen_core::document::AxcutDocument, command: &Value) -> Result<Value> {
+    use narration::review::{Choice, Plan};
+    #[derive(serde::Deserialize)]
+    struct Pick {
+        start: usize,
+        end: usize,
+        voice: Option<Choice>,
+        camera: Option<Choice>,
+    }
+    let read = |key: &str| Some(&command[key]).filter(|v| !v.is_null()).cloned();
+    let choices = read("choices").map(serde_json::from_value).transpose()?;
+    let mut plan = match read("previous") {
+        Some(old) => Plan::new(&serde_json::from_value(old)?, choices)?,
+        None => Plan::new(doc, choices)?,
+    };
+    if plan.source() != doc {
+        plan.rebase(doc)?;
+    }
+    if let Some(strategy) = read("strategy") {
+        let (voice, camera) = serde_json::from_value(strategy)?;
+        plan.strategy(voice, camera)?;
+    }
+    let mut pick = read("pick").map(serde_json::from_value::<Pick>).transpose()?;
+    if let Some(p) = &mut pick {
+        let picked = plan.pick(p.start..p.end);
+        (p.start, p.end) = (picked.start, picked.end);
+        if p.voice.is_some() || p.camera.is_some() {
+            plan.choose(p.start..p.end, p.voice, p.camera)?;
+        }
+    }
+    if command["apply"] == true {
+        *doc = plan.into_document();
+        return narration::inspect(doc);
+    }
+    let selection = pick.map(|p| {
+        let (voice, camera) = plan.chosen(p.start..p.end);
+        let (has_voice, has_camera) = plan.present(p.start..p.end);
+        json!({"start":p.start,"end":p.end,"voice":voice,"camera":camera,"hasVoice":has_voice,"hasCamera":has_camera})
+    });
+    let marks: Vec<_> = plan
+        .marks()
+        .into_iter()
+        .map(|(r, status)| json!({"start":r.start,"end":r.end,"status":status}))
+        .collect();
+    Ok(json!({"choices":plan.choices(),"marks":marks,"selection":selection,
+        "summary":plan.summary(command["fr"] == true),"empty":plan.is_empty(),
+        "needsGeneration":plan.needs_generation()}))
+}
+
+fn existing_narration_edit(doc: &mut openscreen_core::document::AxcutDocument, cursor: &mut Editor, command: &Value, input: &Value) -> Result<Value> {
     let command = serde_json::from_value::<NarrationEdit>(command.clone())?;
     let sheet = Sheet::new(doc);
     let mut s = Session::new(doc, cursor, "en");
     match &command {
-        // Each toolbar button requests one layer. Keep the localized status from
-        // the same action that applies the edit, including when nothing changed.
-        NarrationEdit::Fill { voice, camera } if voice != camera => {
-            s.narration.blur();
-            let action = if *voice {
-                narration::Action::CompleteVoice
-            } else {
-                narration::Action::CompleteCamera
-            };
-            let locale = input["locale"].as_str().unwrap_or("en");
-            let mut candidate = s.doc.clone();
-            let mut fill = Session::new(&mut candidate, s.narration, locale);
-            fill.apply(&sheet, action)?;
-            openscreen_core::document::validate_document(fill.doc)?;
-            let mut view = narration::inspect(fill.doc)?;
-            view["mediaStatus"] = json!(fill.narration.media_status);
-            *s.doc = candidate;
-            Ok(view)
-        }
         NarrationEdit::Write { target, .. }
         | NarrationEdit::Erase { target }
         | NarrationEdit::Cut { target } => {
@@ -381,16 +380,25 @@ fn step(
                 if s.narration.mode != next {
                     s.narration.switch(next);
                 }
-                s.narration_type(text)?;
+                s.write_script(text)?;
                 if *extend_if_needed && s.narration_shortage() > narration::EPS {
                     let current = Sheet::new(s.doc);
                     s.apply(&current, narration::Action::Extend)?;
                 }
             } else {
-                s.narration_erase(
-                    !input["forward"].as_bool().unwrap_or(false),
-                    matches!(&command, NarrationEdit::Cut { .. }),
-                )?;
+                let back = !input["forward"].as_bool().unwrap_or(false);
+                if matches!(&command, NarrationEdit::Cut { .. }) {
+                    s.narration_erase(back, true)?;
+                } else if input["word"].as_bool() == Some(true) && target.start == target.end {
+                    let span = sheet.word_deletion(target.start, back);
+                    if !span.is_empty() {
+                        s.narration.anchor = span.start;
+                        s.narration.caret = span.end;
+                        s.erase_script(back)?;
+                    }
+                } else {
+                    s.erase_script(back)?;
+                }
             }
             let mut view = narration::inspect(s.doc)?;
             view["caret"] = json!(s.narration.caret);

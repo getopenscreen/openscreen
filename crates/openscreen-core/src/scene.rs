@@ -636,13 +636,17 @@ pub fn resolve_visible_clips(doc: &AxcutDocument) -> Vec<AxcutClip> {
         };
         // Camera edits only split the renderer's projection. Never cut the
         // source clip, move narration, or change the project's duration.
-        let Some(layer) = track.narration_camera.as_ref() else {
+        if track.narration_camera.is_none() && track.excluded_camera.is_empty() {
             visible.push(segment);
             continue;
         };
         let mut start = segment.source_start_sec;
         let end = segment.resolved_source_end_sec();
-        for boundary in layer.passages.iter().flat_map(|p| [p.span.start,p.span.end]) {
+        let mut boundaries: Vec<_> = track.narration_camera.iter()
+            .flat_map(|layer| &layer.passages).map(|p| &p.span)
+            .chain(&track.excluded_camera).flat_map(|r| [r.start,r.end]).collect();
+        boundaries.sort_by(f64::total_cmp);
+        for boundary in boundaries {
             if boundary <= start + 1e-6 || boundary >= end - 1e-6
                 || track.camera_at(start) == track.camera_at(boundary)
             {
@@ -669,8 +673,8 @@ fn camera_window(segment: &AxcutClip, start: f64, end: f64) -> AxcutClip {
 /// that frame belongs to the next passage, even though the playhead is still
 /// in this one. Bound the video request only, leaving the audio clock intact.
 pub fn camera_preview_last_frame(asset: &AxcutAsset, clip: &AxcutClip, fps: f64) -> Option<f64> {
-    let layer = asset.camera_track.as_ref()?.narration_camera.as_ref()?;
-    if layer.passages.is_empty() || !(1.0..=240.0).contains(&fps) {
+    let track = asset.camera_track.as_ref()?;
+    if (track.excluded_camera.is_empty() && track.narration_camera.as_ref().is_none_or(|layer| layer.passages.is_empty())) || !(1.0..=240.0).contains(&fps) {
         return None;
     }
     // Frame timestamps are relative to the source, not to the start of the
@@ -684,6 +688,7 @@ pub fn camera_preview_last_frame(asset: &AxcutAsset, clip: &AxcutClip, fps: f64)
 /// Old insertions may store the video only in InsertedSpeechMeta.
 pub fn clip_camera<'a>(asset: &'a AxcutAsset, clip: &'a AxcutClip) -> Option<crate::camera::CameraView<'a>> {
     let track = asset.camera_track.as_ref();
+    if track.is_some_and(|t| t.excluded_camera.iter().any(|r| r.contains(&clip.source_start_sec))) { return None; }
     if track.is_none_or(|t| t.narration_camera.is_none()) {
         if let Some(path) = clip.inserted_speech.as_ref()
             .and_then(|m| m.animated_webcam_path.as_deref())
@@ -3490,7 +3495,7 @@ mod tests {
             ..Default::default()
         };
         track.apply_camera_passages(0.0..18.0, vec![CameraPassage {
-            span: 5.0..10.0, path: "replacement.mp4".into(), offset_ms: 0,
+            span: 5.0..10.0, path: "replacement.mp4".into(), offset_ms: 0, voice: None,
         }], 320, 240);
         asset.camera_track = Some(track);
         assert_eq!(camera_preview_last_frame(asset, &clip, 20.0), Some(4.95));
@@ -3515,7 +3520,7 @@ mod tests {
             offset_ms: 100,
             ..Default::default()
         };
-        let take = |span| CameraPassage { span, path: "sync.mp4".into(), offset_ms: 500 };
+        let take = |span| CameraPassage { span, path: "sync.mp4".into(), offset_ms: 500, voice: None };
         camera.apply_camera_passages(20.0..26.0, vec![take(20.0..22.0), take(22.0..25.0)], 640, 480);
         assert!(camera.restore_camera_passage(20.0..26.0, &(20.0..22.0)));
         doc.assets[0].camera_track = Some(camera);

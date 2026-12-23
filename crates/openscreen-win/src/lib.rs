@@ -21,6 +21,7 @@ pub mod inspector_layout;
 pub mod mac_bridge;
 pub mod media_grid;
 pub mod narration;
+pub mod transcript_review;
 pub mod narration_media;
 pub mod narration_view;
 pub mod notes_teleprompter;
@@ -1245,7 +1246,7 @@ mod tests {
         );
         assert!(
             layout_empty.inspector_controls.iter().any(|c|
-                matches!(c.visual,ControlVisual::SilencePill{trimmed:false}))
+                matches!(c.visual,ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(_))))
             && !layout_empty.inspector_controls.iter().any(|c|
                 matches!(c.visual,ControlVisual::ProseWord{..})),
             "A v9 project with no transcripts[] must expose the footage as editable silence"
@@ -1303,8 +1304,8 @@ mod tests {
             layout_filled
                 .inspector_controls
                 .iter()
-                .any(|c| matches!(c.visual, ControlVisual::SilencePill { .. })),
-            "0.4s gap between w1 and w2 must emit inline SilencePill"
+                .any(|c| matches!(c.visual, ControlVisual::Narration(crate::narration_view::Decoration::InlineGap(_)))),
+            "0.4s gap between w1 and w2 must remain selectable inline"
         );
 
         // Trim word w2, then restore it
@@ -4728,10 +4729,10 @@ mod tests {
         let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(!lay_tr.inspector_controls.iter().any(|c| c.id == "tr.insertSpeechBtn"));
         assert!(!lay_tr.inspector_controls.iter().any(|c| c.id.starts_with("tr.insertCard.")));
-        for mode in [crate::narration::Mode::Insert, crate::narration::Mode::Overtype] {
-            assert!(lay_tr.inspector_controls.iter().any(|c|
-                c.action == InspectorControlAction::Narration(crate::narration::Action::Mode(mode))));
-        }
+        assert_eq!(state.narration.mode, crate::narration::Mode::Overtype);
+        assert!(!lay_tr.inspector_controls.iter().any(|c| matches!(c.action,
+            InspectorControlAction::Narration(crate::narration::Action::Mode(_)))));
+        assert!(lay_tr.inspector_controls.iter().any(|c| c.id == "tr.generate"));
 
         // Verify Audio tab has 0 `aud.tts.*` controls
         state.facet = crate::ui_model::InspectorFacet::Audio;
@@ -4905,16 +4906,12 @@ mod tests {
             hello_word_hits, 1,
             "boundary word 'Hello' must appear once, never duplicated across split (DEF-R16-1)"
         );
-        assert!(
-            lay_sel.inspector_controls.iter().any(|c| {
-                matches!(
-                    c.visual,
-                    crate::ui_model::ControlVisual::ProseWord { synth: true, .. }
-                ) && c.action
-                    == InspectorControlAction::SelectInsertedSpeechClip(outcome.clip_id.clone())
-            }),
-            "inserted words must carry SelectInsertedSpeechClip action for click/double-click (DEF-R16-2)"
-        );
+        let sheet = crate::narration::Sheet::new(&state.doc);
+        assert!(lay_sel.inspector_controls.iter().any(|c| match c.action {
+            InspectorControlAction::Narration(crate::narration::Action::Place(at)) if c.label == "Inserted" =>
+                sheet.piece(at).is_some_and(|p| state.doc.timeline.clips[p.clip].id == outcome.clip_id),
+            _ => false,
+        }), "inserted words retain the host clip identity and accept a text caret");
         let synth_pill = lay_sel
             .pills
             .iter()
@@ -5449,33 +5446,23 @@ mod tests {
         )
         .unwrap();
 
-        // 3. 1-click purple word ("tous") immediately enters inline edit at exact clicked char offset (NO double-click needed!)
+        // A click in an inserted word addresses the same sheet as its neighbors.
         let lay_synth = compute_editor_layout(&state, 1440.0, 900.0);
-        let (tous_idx, tous_ctrl) = lay_synth
-            .inspector_controls
-            .iter()
-            .enumerate()
-            .find(|(_, c)| {
-                matches!(c.visual, crate::ui_model::ControlVisual::ProseWord { synth: true, .. })
-                    && c.label == "tous"
-            })
-            .expect("inserted word 'tous' must be laid out");
-        let click_mid_x = tous_ctrl.rect.x + tous_ctrl.rect.width * 0.5;
-        assert!(
-            state
-                .click_inserted_speech_word_in_layout(&lay_synth, &outcome.clip_id, tous_idx, click_mid_x)
-                .is_some()
+        let tous = lay_synth.inspector_controls.iter()
+            .find(|c| c.label == "tous").expect("inserted word 'tous' must be laid out");
+        let offset = crate::narration_view::offset(tous).unwrap();
+        assert_eq!(tous.action, InspectorControlAction::Narration(crate::narration::Action::Place(offset)));
+        let click = crate::ui_model::hit_test_inline_char_in_segment(
+            &tous.label, tous.rect, offset, tous.rect.x + tous.rect.width * 0.5,
         );
-        assert_eq!(state.focused_input, Some(InputFocusTarget::InsertedClipEditText));
-        assert_eq!(state.selected_inserted_clip_id.as_deref(), Some(outcome.clip_id.as_str()));
-        // "bonjour à tous" -> "tous" starts at char 10, mid-word is 11..=13
-        assert!(
-            (11..=13).contains(&state.inline_caret_char),
-            "clicking middle of 'tous' must place caret inside 'tous' (11..=13), got {}",
-            state.inline_caret_char
-        );
+        let sheet = crate::narration::Sheet::new(&state.doc);
+        state.narration_place(&sheet, click, false);
+        assert!(state.narration.focused && state.focused_input.is_none());
+        assert!((offset+1..=offset+3).contains(&state.narration.caret));
+        assert_eq!(state.doc.timeline.clips[sheet.piece(click).unwrap().clip].id, outcome.clip_id);
 
-        // Seamless edge exit on unmodified clip: caret at 0 + Left -> normal word 'w1' before clip
+        // The separate clip editor still supports exiting to the prior word.
+        assert!(state.begin_inline_edit_inserted_clip(&outcome.clip_id));
         state.inline_set_caret(0, false);
         assert!(state.exit_inline_edit_to_adjacent_normal_word(-1).is_some());
         assert!(state.focused_input.is_none());
@@ -6140,7 +6127,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
-    fn round26_avatar_script_studio_modal_pills_dynamic_resize_drag_and_transcript_per_clip_headers()
+    fn round26_avatar_script_studio_modal_pills_dynamic_resize_drag_and_inline_insertion()
     {
         let mut state = EditorPilotState::new(
             crate::ui_model::create_demo_project_document(),
@@ -6148,7 +6135,7 @@ mod tests {
             "en",
         );
 
-        // PART A: Pipeline A generative insertion splits Clip 1 into 3 distinct Transcript clip headers
+        // PART A: A single paragraph can span three clips including one insertion
         let first_clip = state.doc.timeline.clips[0].clone();
         let mid_word_id = state
             .doc
@@ -6181,32 +6168,18 @@ mod tests {
         assert_eq!(state.doc.timeline.clips.len(), 3);
         state.facet = crate::ui_model::InspectorFacet::Transcript;
         let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
-        let hdrs: Vec<_> = lay_tr
-            .inspector_controls
-            .iter()
-            .filter(|c| c.id.starts_with("tr.clipHdr."))
-            .collect();
-        assert_eq!(
-            hdrs.len(),
-            3,
-            "Transcript must show 1-to-1 clip headers for [Clip 1A, ✨ AI Insertion, Clip 1B], got {:?}",
-            hdrs.iter().map(|h| (&h.id, &h.label)).collect::<Vec<_>>()
-        );
-        assert!(
-            hdrs[1].active
-                && matches!(
-                    hdrs[1].action,
-                    InspectorControlAction::SelectInsertedSpeechClip(ref cid) if cid == &splice.clip_id
-                ),
-            "Middle clip header must be highlighted violet and target the inserted speech clip"
-        );
-        assert!(
-            !lay_tr
-                .inspector_controls
-                .iter()
-                .any(|c| c.id == "tr.sil.2.end"),
-            "Synthetic AI Insertion clip block must NOT emit a bogus trailing silence pill"
-        );
+        let controls = &lay_tr.inspector_controls;
+        assert!(!controls.iter().any(|c| c.id.starts_with("tr.clipHdr.")));
+        let sheet = crate::narration::Sheet::new(&state.doc);
+        for clip in 0..3 {
+            let piece = sheet.pieces.iter().find(|p| p.clip == clip && p.has_text).unwrap();
+            let word = controls.iter().find(|c| crate::narration_view::offset(c) == Some(piece.range.start)).unwrap();
+            assert_eq!(word.label, sheet.slice(piece.range.clone()));
+            let hold = controls.iter().any(|c| c.id == format!("tr.hold.{}",piece.range.start));
+            assert_eq!(hold, state.doc.timeline.clips[clip].id == splice.clip_id);
+        }
+        assert!(!sheet.pieces.iter().any(|p| p.clip == 1 && p.gap()),
+            "Inserted clip must not add trailing silence");
 
         // PART B: Fullscreen per-clip Avatar Script Timeline Studio modal
         state.selected_id = Some(state.doc.timeline.clips[0].id.clone());

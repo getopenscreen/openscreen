@@ -366,13 +366,17 @@ fn outside(path: &[(f64, f64)], rings: &[(f64, f64, f64)]) -> Vec<[(f64, f64); 2
                 let middle = ((cx - ax) * dx + (cy - ay) * dy) / len2;
                 let away2 = (ax + middle * dx - cx).powi(2) + (ay + middle * dy - cy).powi(2);
                 let half = ((r * r - away2) / len2).max(0.).sqrt();
-                (half > 0.).then_some((middle - half, middle + half))
+                let (start, end) = (middle - half, middle + half);
+                (half > 0. && end > 0. && start < 1.).then_some((start, end))
             })
             .collect();
         holes.sort_by(|a, b| a.0.total_cmp(&b.0));
         let at = |t: f64| (ax + t * dx, ay + t * dy);
         let mut from = 0.;
         for (start, end) in holes {
+            if from >= 1. {
+                break;
+            }
             if start > from {
                 out.push([at(from), at(start.min(1.))]);
             }
@@ -826,6 +830,13 @@ mod tests {
             super::outside(&[(0., 0.), (10., 0.)], &[(5., 9., 4.)]),
             [[(0., 0.), (10., 0.)]]
         );
+        let collinear = super::outside(
+            &[(0., 34.), (105., 34.), (200., 48.), (607., 36.), (970., 34.)],
+            &[(105., 34., 4.), (200., 48., 4.), (607., 36., 4.), (970., 34., 4.)],
+        );
+        assert_eq!(collinear.len(), 4, "{collinear:?}");
+        assert!(collinear.iter().all(|[a, b]| a.0 < b.0), "{collinear:?}");
+        assert_eq!(collinear[0], [(0., 34.), (101., 34.)]);
     }
 
     #[test]

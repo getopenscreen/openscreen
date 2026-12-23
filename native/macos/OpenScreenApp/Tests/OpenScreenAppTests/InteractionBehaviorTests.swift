@@ -66,6 +66,16 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(segments[1].0.x, 26, accuracy: 0.001)
         XCTAssertEqual(segments[1].1.x, 40, accuracy: 0.001)
 
+        // Distant rings collinear with an earlier segment must never draw backwards segments.
+        let collinear = LevelLane.segmentsOutsideRings(
+            [CGPoint(x: 0, y: 34), CGPoint(x: 105, y: 34), CGPoint(x: 200, y: 48), CGPoint(x: 607, y: 36), CGPoint(x: 970, y: 34)],
+            rings: [(CGPoint(x: 105, y: 34), 4), (CGPoint(x: 200, y: 48), 4), (CGPoint(x: 607, y: 36), 4), (CGPoint(x: 970, y: 34), 4)]
+        )
+        XCTAssertEqual(collinear.count, 4)
+        XCTAssertTrue(collinear.allSatisfy { $0.0.x < $0.1.x })
+        XCTAssertEqual(collinear[0].0.x, 0, accuracy: 0.001)
+        XCTAssertEqual(collinear[0].1.x, 101, accuracy: 0.001)
+
         controller.setClipGain(clipId, curve: "voice", gainDb: -6)
         XCTAssertEqual(try XCTUnwrap(controller.clipVolumes(clipId).first).gainDb, -6, accuracy: 0.001)
         controller.toggleClipMute(clipId, volume: try XCTUnwrap(controller.clipVolumes(clipId).first))

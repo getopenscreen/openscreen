@@ -201,8 +201,10 @@ struct LevelLane {
                 let py = Double(a.y) + mid * dy - cy
                 let away2 = px * px + py * py
                 let half = sqrt(max(0.0, (r * r - away2) / len2))
-                if half > 0.0 {
-                    holes.append((mid - half, mid + half))
+                let start = mid - half
+                let end = mid + half
+                if half > 0.0 && end > 0.0 && start < 1.0 {
+                    holes.append((start, end))
                 }
             }
             holes.sort { $0.0 < $1.0 }
@@ -211,6 +213,7 @@ struct LevelLane {
             }
             var from = 0.0
             for (start, end) in holes {
+                if from >= 1.0 { break }
                 if start > from {
                     out.append((pointAt(from), pointAt(min(1.0, start))))
                 }

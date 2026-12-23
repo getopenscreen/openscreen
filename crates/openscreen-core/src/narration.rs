@@ -96,6 +96,19 @@ pub struct Editor<G = Option<()>> {
     pub notice: String,
     pub follow: bool,
     typing: Option<edits::Run>,
+    edge: Edge,
+}
+
+/// How the caret came to stand right before a word.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Edge {
+    /// Placed there. Typing starts another word.
+    #[default]
+    None,
+    /// Letters were just removed from the head of the word. Typing completes it.
+    Head,
+    /// A space just left the previous word. Backspace goes back to it.
+    Space,
 }
 
 impl<G> Editor<Option<G>> {
@@ -125,6 +138,7 @@ impl<G> Editor<Option<G>> {
             let at = sheet.at_time(sec);
             if at != self.caret {
                 self.typing = None;
+                self.edge = Edge::None;
             }
             self.caret = at;
             self.anchor = at;
@@ -716,6 +730,9 @@ impl<G> Editor<Option<G>> {
         let n = self;
         n.focused = !n.generating();
         n.menu_dismissed = false;
+        if n.caret != index || extend {
+            n.edge = Edge::None;
+        }
         n.caret = index.min(sheet.text.len());
         if !extend {
             n.anchor = n.caret;

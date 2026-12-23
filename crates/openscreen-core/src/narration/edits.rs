@@ -17,8 +17,14 @@ pub(super) struct Run {
 }
 
 pub(super) fn estimate(text: &str) -> f64 {
-    let count = text.split_whitespace().count().max(1);
-    0.4 * count as f64 + text.matches(['.', ',', '?', '!', '…']).count() as f64 * 0.2
+    let count = text.split_whitespace().count();
+    // One space only separates two words. Every other one is a longer pause.
+    let blanks = text.chars().filter(|c| c.is_whitespace()).count();
+    let pause = blanks - blanks.min(count.saturating_sub(1));
+    if count == 0 {
+        return 0.1 * pause.max(4) as f64;
+    }
+    0.4 * count as f64 + 0.1 * pause.saturating_sub(1) as f64 + text.matches(['.', ',', '?', '!', '…']).count() as f64 * 0.2
 }
 
 pub(super) fn transcript<'a>(doc: &'a mut AxcutDocument, id: &str) -> Result<&'a mut AxcutTranscript> {
@@ -484,6 +490,7 @@ pub(super) fn set_caret<G>(state: &mut Session<'_, G>, at: usize) {
     let n = &mut state.narration;
     n.anchor = at.min(s.text.len());
     n.caret = n.anchor;
+    n.edge = Edge::None;
     n.follow = true;
     n.focused = true;
     state.timeline_sec = s.at(n.caret);
@@ -491,7 +498,7 @@ pub(super) fn set_caret<G>(state: &mut Session<'_, G>, at: usize) {
 
 // Each occurrence has already been isolated by write(). The recorded interval
 // now lies on the final timeline, even if inserting the take split its host.
-fn attach_recorded_voice(doc: &mut AxcutDocument, at: f64, dt: f64, path: &Path) -> Result<()> {
+fn attach_recorded_voice(doc: &mut AxcutDocument, at: f64, dt: f64, path: &Path, skip: f64) -> Result<()> {
     let stop = at + dt;
     let parts: Vec<_> = doc
         .timeline
@@ -505,7 +512,7 @@ fn attach_recorded_voice(doc: &mut AxcutDocument, at: f64, dt: f64, path: &Path)
                 c.asset_id.clone(),
                 source(c, a),
                 source(c, stop.min(c.timeline_end_sec)),
-                ((a - at) * 1000.).round() as u64,
+                ((a - at + skip) * 1000.).round() as u64,
             )
         })
         .collect();
@@ -560,11 +567,11 @@ impl<G> Session<'_, G> {
         text: &str,
         path: Option<&Path>,
     ) -> Result<()> {
-        self.accept_take(at, insert_mode, dt, text, path, &[])
+        self.accept_take(at, insert_mode, dt, text, path, &[], 0.)
     }
 
     /// `heard` times the words of `text`, one for one. Without it they are
-    /// spread over the take.
+    /// spread over the take. `skip` is what an earlier part of `path` already plays.
     pub(super) fn accept_take(
         &mut self,
         at: f64,
@@ -573,6 +580,7 @@ impl<G> Session<'_, G> {
         text: &str,
         path: Option<&Path>,
         heard: &[Heard],
+        skip: f64,
     ) -> Result<()> {
         ensure!(
             dt.is_finite() && dt > EPS && (!text.trim().is_empty() || path.is_some()),
@@ -656,7 +664,7 @@ impl<G> Session<'_, G> {
             }
         }
         if let Some(wav) = path {
-            attach_recorded_voice(&mut doc, at, dt, wav)?;
+            attach_recorded_voice(&mut doc, at, dt, wav, skip)?;
         }
         self.commit_narration(doc, "Narration", false);
         let sheet = Sheet::new(self.doc);
@@ -2015,7 +2023,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_voice_overtypes_by_default_and_inserts_only_when_requested() {
+    fn a_recorded_voice_fills_free_time_then_goes_on_in_a_clip() {
         use super::recording::{target, Heard, Place};
         let original = make_narrated_doc(&[("one", 6., &[("hello", 0., 1.)]), ("two", 4., &[("end", 3., 4.)])]);
         let heard = |text: &str, start: f64| Heard { text: text.into(), start, end: start + 0.4 };
@@ -2032,50 +2040,56 @@ mod tests {
         let mut history = crate::commands::CommandHistory::default();
         let mut editor = Editor::<Option<()>>::default();
 
-        // 1. In a silence the voice overtypes across clips up to timeline end without inserting.
+        // 1. In a silence the voice uses the free time, then continues on a still frame.
         let mut doc = original.clone();
         let t = target(&doc, &editor, 2.5).unwrap();
-        assert_eq!((t.at, t.limit, &t.place), (2.5, 7.5, &Place::Over));
-        assert_eq!(t.playhead(1.), 3.5);
+        assert_eq!((t.at, t.room, &t.place), (2.5, 3.5, &Place::Over));
+        assert_eq!((t.playhead(1.), t.playhead(9.)), (3.5, 6.));
         let mut s = Session::new(&mut doc, &mut editor, "en");
         s.history = Some(&mut history);
         s.record_voice(&t, 5., &[heard("my", 0.5), heard("voice", 3.8)], wav).unwrap();
         assert_eq!(
             words(&doc),
-            [("hello".into(), 0.), ("my".into(), 3.), ("voice".into(), 6.3), ("end".into(), 9.)]
+            [("hello".into(), 0.), ("my".into(), 3.), ("voice".into(), 6.3), ("end".into(), 10.5)]
         );
-        assert_eq!(doc.timeline.clips.len(), 2);
-        assert_eq!(doc.audio_tracks.len(), 2);
+        assert_eq!(doc.timeline.clips.len(), 3);
+        let offsets: Vec<_> = doc.audio_tracks.iter().map(|t| (t.start_ms.round(), t.offset_ms)).collect();
+        assert!(offsets.contains(&(2500., 0)) && offsets.contains(&(6000., 3500)), "{offsets:?}");
+        crate::document::validate_document(&doc).unwrap();
         assert!(requests(&doc).iter().all(|r| !r.voice));
         history.undo(&mut doc).unwrap();
         assert_eq!(doc, original);
 
-        // 2. On a spoken word in default Overtype mode, recording overwrites in place (no clip inserted).
+        // 2. In front of a word there is no free time: the voice gets its own clip.
         editor.blur();
         let s0 = Sheet::new(&doc);
         let end_piece = s0.pieces.iter().find(|p| s0.slice(p.range.clone()) == "end").unwrap();
         editor.place(&s0, end_piece.range.start, false);
-        let t = target(&doc, &editor, 9.5).unwrap();
-        assert_eq!((t.at, t.limit, &t.place), (9., 1., &Place::Over));
+        let t = target(&doc, &editor, 9.).unwrap();
+        assert_eq!((t.at, &t.place), (9., &Place::Insert));
         Session::new(&mut doc, &mut editor, "en")
             .record_voice(&t, 1., &[heard("done", 0.1)], wav)
             .unwrap();
-        assert_eq!(doc.timeline.clips.len(), 2);
-        assert_eq!(words(&doc), [("hello".into(), 0.), ("done".into(), 9.1)]);
+        assert_eq!(words(&doc), [("hello".into(), 0.), ("done".into(), 9.1), ("end".into(), 10.)]);
         doc = original.clone();
 
-        // 3. Selection restricts Overtype recording strictly to the selected span.
+        // 3. A selection is replaced, however short the voice.
         let s0 = Sheet::new(&doc);
         editor.place(&s0, s0.pieces[0].range.start, false);
         editor.caret = s0.pieces[0].range.end;
-        let t = target(&doc, &editor, 5.0).unwrap();
-        assert_eq!((t.at, t.limit, &t.place), (0., 1., &Place::Over));
+        let t = target(&doc, &editor, 0.).unwrap();
+        assert_eq!((t.at, t.replaces, t.room, &t.place), (0., 1., 6., &Place::Over));
+        Session::new(&mut doc, &mut editor, "en")
+            .record_voice(&t, 0.6, &[heard("hi", 0.1)], wav)
+            .unwrap();
+        assert_eq!(words(&doc), [("hi".into(), 0.1), ("end".into(), 9.)]);
+        doc = original.clone();
 
-        // 4. At the very end of the timeline in Overtype mode, there is no room (never auto-inserts).
+        // 4. At the very end of the timeline the voice gets a clip after it.
         editor.blur();
-        assert_eq!(target(&doc, &editor, 10.0), None);
+        assert_eq!(target(&doc, &editor, 10.0).unwrap().place, Place::Insert);
 
-        // 5. Only explicit Insert mode (Right-click -> Insert clip) creates a still-frame clip,
+        // 5. Insert mode (Right-click -> Insert clip) skips the free time,
         //    shifts later music, and a second take inside that hold replaces and resizes it.
         doc.audio_tracks = serde_json::from_value(serde_json::json!([
             {"id": "m", "assetId": "a", "kind": "music", "startMs": 9500.0, "endMs": 9900.0,
@@ -2314,30 +2328,156 @@ mod tests {
         assert_eq!(editor.caret,s.pieces[0].range.end);
     }
 
+    /// Type or erase one key at a time, as a person does. `<` is Backspace.
+    fn keys(doc: &mut AxcutDocument, editor: &mut Editor<Option<()>>, sec: &mut f64, keys: &str) {
+        for ch in keys.chars() {
+            let mut s = Session::new(doc, editor, "fr");
+            s.timeline_sec = *sec;
+            if ch == '<' {
+                s.erase_script(true).unwrap();
+            } else {
+                s.write_script(&ch.to_string()).unwrap();
+            }
+            *sec = s.timeline_sec;
+            crate::document::validate_document(doc).unwrap();
+        }
+    }
+
+    fn said(doc: &AxcutDocument) -> Vec<(usize, String, i64, i64)> {
+        let s = Sheet::new(doc);
+        s.pieces
+            .iter()
+            .filter(|p| !p.gap())
+            .map(|p| {
+                let ms = |t: f64| (t * 1000.).round() as i64;
+                (p.clip, s.slice(p.range.clone()), ms(p.time.start), ms(p.time.end))
+            })
+            .collect()
+    }
+
+    fn typed(words: &[WordSpec<'_>], length: f64, after: &str, input: &str) -> (AxcutDocument, usize) {
+        let mut doc = make_narrated_doc(&[("host", length, words)]);
+        let mut editor = Editor::<Option<()>>::default();
+        let s = Sheet::new(&doc);
+        let at = s.writing_text().find(after).unwrap() + after.chars().count();
+        let mut sec = editor.place(&s, at, false);
+        keys(&mut doc, &mut editor, &mut sec, input);
+        (doc, editor.caret)
+    }
+
     #[test]
-    fn script_writes_across_clips_and_word_deletion_never_cuts() {
+    fn a_deleted_letter_leaves_its_time_and_typing_it_again_changes_nothing() {
+        let words: &[WordSpec<'_>] = &[("chocolat,", 0., 0.8), ("tout", 0.8, 1.2)];
+        let (doc, _) = typed(words, 1.2, "chocolat", "<");
+        assert_eq!(said(&doc), [(0, "chocola,".into(), 0, 700), (0, "tout".into(), 800, 1200)]);
+        let s = Sheet::new(&doc);
+        assert!(s.pieces.iter().any(|p| p.gap() && (p.time.start - 0.7).abs() < 1e-6), "the void is visible");
+        let (doc, caret) = typed(words, 1.2, "chocolat", "<t");
+        assert_eq!(said(&doc), [(0, "chocolat,".into(), 0, 800), (0, "tout".into(), 800, 1200)]);
+        assert_eq!((caret, doc.timeline.clips.len()), (8, 1));
+        // The head of a word too, without splitting it in two.
+        let (doc, _) = typed(&[("bonjour", 0., 0.7), ("tout", 0.7, 1.1)], 1.1, "b", "<B");
+        assert_eq!(said(&doc), [(0, "Bonjour".into(), 0, 700), (0, "tout".into(), 700, 1100)]);
+    }
+
+    #[test]
+    fn typing_never_removes_the_next_text_and_opens_a_clip_without_free_time() {
+        // A spelling correction fits in the time of its word.
+        let words: &[WordSpec<'_>] = &[("chocolat", 0., 0.8), ("tout", 0.8, 1.2)];
+        let (doc, _) = typed(words, 1.2, "chocolat", "ine");
+        assert_eq!(said(&doc), [(0, "chocolatine".into(), 0, 800), (0, "tout".into(), 800, 1200)]);
+        // A new word between two touching words has no time of its own.
+        let (doc, caret) = typed(words, 1.2, "chocolat", " noir et");
+        assert_eq!(Sheet::new(&doc).writing_text(), "chocolat noir et tout");
+        assert_eq!((doc.timeline.clips.len(), caret), (3, 16));
+        assert_eq!(said(&doc)[0], (0, "chocolat".into(), 0, 800));
+        assert_eq!(said(&doc).last().unwrap(), &(2, "tout".into(), 1600, 2000));
+        // Emptying that clip removes it, and the recording is whole again.
+        let (doc, _) = typed(words, 1.2, "chocolat", " noir<<<<");
+        assert_eq!((doc.timeline.clips.len(), Sheet::new(&doc).writing_text()), (1, "chocolat tout".into()));
+        // At the end of the last clip, the text goes on in a clip after it.
+        let (doc, _) = typed(words, 1.2, "tout", " va");
+        assert_eq!(Sheet::new(&doc).writing_text().trim_end(), "chocolat tout  va");
+        assert_eq!(doc.timeline.clips.len(), 2);
+    }
+
+    #[test]
+    fn typing_fills_a_deleted_word_then_a_clip() {
+        let words: &[WordSpec<'_>] = &[("un", 0., 0.2), ("bon", 0.2, 0.6), ("tout", 0.6, 1.)];
+        let (doc, _) = typed(words, 1., "bon", "<<<beau");
+        assert_eq!(said(&doc)[1..], [(0, "beau".into(), 200, 600), (0, "tout".into(), 600, 1000)]);
+        assert_eq!(doc.timeline.clips.len(), 1);
+        // The same word again is the recording again, whatever its pace.
+        let (again, _) = typed(words, 1., "bon", "<<<bon");
+        assert_eq!(said(&again), said(&make_narrated_doc(&[("host", 1., words)])));
+        let (doc, _) = typed(words, 1., "bon", "<<<beau chocolat");
+        assert_eq!(said(&doc)[..2], [(0, "un".into(), 0, 200), (0, "beau".into(), 200, 520)]);
+        assert_eq!(said(&doc)[2].1, "chocolat");
+        assert_eq!(said(&doc)[3].1, "tout");
+        assert!(said(&doc)[2].0 > 0);
+        // Selecting then typing is the same thing.
+        let mut doc = make_narrated_doc(&[("host", 1., words)]);
+        let mut editor = Editor::<Option<()>>::default();
+        let mut sec = 0.2;
+        editor.place(&Sheet::new(&doc), 3, false);
+        editor.caret = 6;
+        keys(&mut doc, &mut editor, &mut sec, "beau");
+        assert_eq!(said(&doc)[1..], [(0, "beau".into(), 200, 600), (0, "tout".into(), 600, 1000)]);
+    }
+
+    #[test]
+    fn a_space_overwrites_silence_and_makes_a_pause_in_front_of_text() {
+        let words: &[WordSpec<'_>] = &[("un", 0., 0.4), ("tout", 1.4, 1.8)];
+        // Four letters of silence, then the word starts there. Backspace walks back.
+        let (doc, _) = typed(words, 1.8, "un", "    mot");
+        assert_eq!(said(&doc)[1], (0, "mot".into(), 640, 880));
+        assert_eq!(said(&doc)[2], (0, "tout".into(), 1400, 1800));
+        let (doc, _) = typed(words, 1.8, "un", "    <<mot");
+        assert_eq!(said(&doc)[1].2, 480);
+        // The first space only leaves the word, each other one lengthens the pause.
+        let touching: &[WordSpec<'_>] = &[("un", 0., 0.4), ("tout", 0.4, 0.8)];
+        let (doc, _) = typed(touching, 0.8, "un", " ");
+        assert_eq!(doc.timeline.clips.len(), 1);
+        for (words, length) in [(touching, 0.8), (words, 1.8)] {
+            let (doc, caret) = typed(words, length, "un", " <");
+            assert_eq!((said(&doc)[0].1.as_str(), caret), ("un", 2), "Backspace takes the space back");
+            let (doc, _) = typed(words, length, "un", " <e");
+            assert_eq!(said(&doc)[0].1, "une");
+            assert_eq!(said(&doc)[1].1, "tout");
+        }
+        let pause = |n: usize| {
+            let (doc, _) = typed(touching, 0.8, "un", &" ".repeat(n));
+            assert_eq!(said(&doc).last().unwrap().1, "tout");
+            said(&doc).last().unwrap().2
+        };
+        assert!(pause(2) > 400);
+        assert!(pause(9) > pause(7), "{} {}", pause(9), pause(7));
+        // Inside a word it makes two words that share its time.
+        let (doc, _) = typed(&[("alors", 0., 0.5)], 0.5, "a", " ");
+        assert_eq!(said(&doc), [(0, "a".into(), 0, 100), (0, "lors".into(), 100, 500)]);
+    }
+
+    #[test]
+    fn typing_stays_in_its_clip_and_word_deletion_never_cuts() {
         let mut doc = make_narrated_doc(&[("one",1., &[("hello",0.,1.)]), ("two",2., &[("world",0.,1.),("end",1.,2.)])]);
         let mut editor = Editor::<Option<()>>::default();
-        editor.place(&Sheet::new(&doc),0,false);
-        for ch in "Voilà bonjour".chars() {
-            Session::new(&mut doc,&mut editor,"fr").write_script(&ch.to_string()).unwrap();
-        }
+        let mut sec = editor.place(&Sheet::new(&doc), 5, false);
+        keys(&mut doc, &mut editor, &mut sec, "<<<<<Voilà bonjour");
+        assert_eq!(said(&doc)[0].1, "Voilà");
+        assert_eq!(said(&doc)[2].1, "world");
         let s = Sheet::new(&doc);
-        assert_eq!(s.writing_text(),"Voilà\nbonjour end");
-        let word = s.word_deletion(editor.caret,true);
+        let word = s.word_deletion(s.text.len(), true);
         editor.anchor=word.start;
         editor.caret=word.end;
         Session::new(&mut doc,&mut editor,"fr").erase_script(true).unwrap();
         assert!(doc.timeline.trim_ranges.is_empty());
         assert!(doc.timeline.mute_ranges.is_empty());
-        let next=Sheet::new(&doc);
-        assert!(next.writing_text().ends_with(" end"));
-        assert!(next.pieces.iter().any(|p| p.gap() && p.clip==1));
+        assert!(!Sheet::new(&doc).writing_text().contains("end"));
     }
 
     #[test]
-    fn script_overtypes_char_by_char_uses_space_as_silence_and_joins_split_words() {
-        // 1. Backspace at "B |onjour" and Delete at "B| onjour" join the split word
+    fn erasing_a_space_joins_two_words_but_never_a_real_silence() {
+        // Backspace at "B |onjour" and Delete at "B| onjour" join the split word
         //    without deleting 'B' or 'o', and selecting the space + Backspace does too.
         let split_doc = make_narrated_doc(&[(
             "host",
@@ -2367,67 +2507,6 @@ mod tests {
         Session::new(&mut doc, &mut editor, "fr").erase_script(true).unwrap();
         assert_eq!(Sheet::new(&doc).writing_text(), "Bonjour tout");
         assert_eq!(editor.caret, 1);
-
-        // 2. Character-by-character overtype never wipes the whole word on the first keystroke.
-        let mut doc = make_narrated_doc(&[(
-            "host",
-            1.4,
-            &[("Bonjour", 0.0, 0.7), ("tout", 0.7, 1.4)],
-        )]);
-        let s = Sheet::new(&doc);
-        editor.place(&s, 0, false);
-        Session::new(&mut doc, &mut editor, "fr").write_script("S").unwrap();
-        assert_eq!(Sheet::new(&doc).writing_text(), "Sonjour tout");
-        assert_eq!(editor.caret, 1);
-        for ch in "alut".chars() {
-            Session::new(&mut doc, &mut editor, "fr").write_script(&ch.to_string()).unwrap();
-        }
-        assert_eq!(Sheet::new(&doc).writing_text(), "Salutur tout");
-        assert_eq!(editor.caret, 5);
-
-        // 3. Space before a word overtypes 1 char with silence (never jumps past the word).
-        let mut doc = make_narrated_doc(&[(
-            "host",
-            1.4,
-            &[("Bonjour", 0.0, 0.7), ("tout", 0.7, 1.4)],
-        )]);
-        let s = Sheet::new(&doc);
-        editor.place(&s, 0, false);
-        Session::new(&mut doc, &mut editor, "fr").write_script(" ").unwrap();
-        let s = Sheet::new(&doc);
-        assert_eq!(s.writing_text(), " onjour tout");
-        assert_eq!(editor.caret, 1);
-        assert!((s.at(editor.caret) - 0.1).abs() < 1e-4);
-        // A second space consumes 'o' as silence too.
-        Session::new(&mut doc, &mut editor, "fr").write_script(" ").unwrap();
-        let s = Sheet::new(&doc);
-        assert_eq!(s.writing_text(), " njour tout");
-        assert_eq!(editor.caret, 1);
-        assert!((s.at(editor.caret) - 0.2).abs() < 1e-4);
-
-        // 4. Space inside a word replaces that character with silence, and Backspace closes it
-        //    without deleting the character before the space.
-        let mut doc = make_narrated_doc(&[("host", 0.7, &[("Bonjour", 0.0, 0.7)])]);
-        let s = Sheet::new(&doc);
-        editor.place(&s, 1, false); // "B|onjour"
-        Session::new(&mut doc, &mut editor, "fr").write_script(" ").unwrap();
-        let s = Sheet::new(&doc);
-        assert_eq!(s.slice(s.pieces[0].range.clone()), "B");
-        assert!(s.pieces[1].gap());
-        assert_eq!(s.slice(s.pieces[2].range.clone()), "njour");
-        assert_eq!(editor.caret, s.pieces[2].range.start);
-        Session::new(&mut doc, &mut editor, "fr").erase_script(true).unwrap();
-        assert_eq!(Sheet::new(&doc).writing_text(), "Bnjour");
-        assert_eq!(editor.caret, 1);
-
-        // 5. Replacing a single selected character still inserts cleanly ("two" -> "too").
-        let mut doc = make_narrated_doc(&[("host", 1.0, &[("two", 0.0, 1.0)])]);
-        let s = Sheet::new(&doc);
-        editor.place(&s, 1, false);
-        editor.caret = 2;
-        Session::new(&mut doc, &mut editor, "fr").write_script("o").unwrap();
-        assert_eq!(Sheet::new(&doc).writing_text(), "too");
-        assert_eq!(editor.caret, 2);
 
         // 6. Real silence (>= 0.30s) between two words is NOT merged by Backspace.
         let mut doc = make_narrated_doc(&[(

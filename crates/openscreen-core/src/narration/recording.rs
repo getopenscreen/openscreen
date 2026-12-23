@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_HOLD: f64 = 300.0;
+const SHORTEST: f64 = 0.06;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Place {
-    /// Over the running video, following the same temporal overtype model as typing.
+    /// Like typing: over the running video while there is free time, then on a
+    /// still frame in a clip inserted there.
     Over,
     /// On a still frame, in a new inserted clip (explicit Insert clip mode only).
     Insert,
@@ -29,13 +31,19 @@ pub struct Target {
     /// Longest take in seconds. The capture stops there by itself.
     pub limit: f64,
     pub place: Place,
+    /// Seconds of running video the voice can use before the next text.
+    #[serde(default)]
+    pub room: f64,
+    /// Seconds of selected text it replaces.
+    #[serde(default)]
+    pub replaces: f64,
 }
 
 impl Target {
     /// The picture follows the voice only when it is recorded over the video.
     pub fn playhead(&self, elapsed: f64) -> f64 {
         if self.place == Place::Over {
-            self.at + elapsed
+            self.at + elapsed.min(self.room)
         } else {
             self.at
         }
@@ -89,12 +97,10 @@ pub struct Heard {
     pub end: f64,
 }
 
-/// Where a take starts now. Recording follows the same temporal overtype model
-/// as typing: it writes over the running video from the caret (or selection, or
-/// playhead when unfocused) up to the next cut or timeline end, and only
-/// inserts a new still-frame clip when the user explicitly chose Insert clip
-/// (`Mode::Insert`). Recording inside an existing still-frame hold replaces and
-/// resizes that hold in place.
+/// Where a take starts now. Recording follows typing: it fills the free time at
+/// the caret, or at the playhead when nobody is writing, then goes on in an
+/// inserted clip, and never writes over the next text. A selection is replaced.
+/// Recording inside an existing still-frame hold replaces and resizes that hold.
 pub fn target<G>(
     doc: &AxcutDocument,
     editor: &Editor<Option<G>>,
@@ -115,6 +121,8 @@ pub fn target<G>(
             at,
             limit: MAX_HOLD,
             place: Place::Insert,
+            room: 0.,
+            replaces: 0.,
         });
     }
     let clip = &doc.timeline.clips[piece.clip];
@@ -130,33 +138,41 @@ pub fn target<G>(
             at: clip.timeline_start_sec,
             limit: MAX_HOLD,
             place: Place::Hold(clip.id.clone()),
+            room: 0.,
+            replaces: 0.,
         });
     }
-    let (at, stop) = if editor.focused && !picked.is_empty() {
+    let (at, from) = if editor.focused && !picked.is_empty() {
         let span = sheet.selection_time(picked);
         (span.start, span.end)
     } else {
-        let at = if editor.focused {
-            sheet.at(index)
+        // A voice never starts inside a word. It goes before it, or after it.
+        let at = timeline_sec.clamp(0.0, end);
+        let at = if sheet.at_time(at) == index { at } else { sheet.at(index) };
+        let at = if piece.gap() || at <= piece.time.start + EPS {
+            at
+        } else if !editor.focused || index > piece.range.start {
+            piece.time.end
         } else {
-            timeline_sec
-        }
-        .clamp(0.0, end);
-        (at, end)
+            piece.time.start
+        };
+        (at, at)
     };
+    let next = sheet
+        .pieces
+        .iter()
+        .filter(|p| !p.gap() && p.time.end > from + EPS)
+        .map(|p| p.time.start.max(from))
+        .fold(clip.timeline_end_sec.max(from), f64::min);
     // Never record over a removed part of the video.
-    let mut reach = at;
-    for span in crate::timeline::kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges) {
-        if span.start_sec > reach + EPS {
-            break;
-        }
-        reach = reach.max(span.end_sec);
-    }
-    let limit = stop.min(reach) - at;
-    (limit >= 0.06).then_some(Target {
+    let stop = sheet.cut_between(at, next).map_or(next, |cut| cut.start.max(at));
+    let room = if stop - at < SHORTEST { 0. } else { stop - at };
+    Some(Target {
         at,
-        limit,
-        place: Place::Over,
+        limit: MAX_HOLD,
+        place: if room > 0. { Place::Over } else { Place::Insert },
+        room,
+        replaces: from - at,
     })
 }
 
@@ -242,6 +258,18 @@ fn wav16(pcm: &[f32], gain: f32) -> Vec<u8> {
 }
 
 impl<G> Session<'_, G> {
+    fn clear_text(&mut self, span: Range<f64>) -> Result<()> {
+        for c in self.doc.timeline.clips.clone() {
+            let (a, b) = (span.start.max(c.timeline_start_sec), span.end.min(c.timeline_end_sec));
+            if b > a + EPS {
+                let part = super::source(&c, a)..super::source(&c, b);
+                edits::remember_span(self.doc, &c, part.clone())?;
+                edits::write(self.doc, &c.id, part, "", crate::document::WordSource::Script, None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Put a take in the text, as one step to undo. Without any recognized
     /// word the voice is still kept.
     pub fn record_voice(
@@ -271,21 +299,38 @@ impl<G> Session<'_, G> {
             resize_hold(self.doc, id, seconds)?;
             edits::transcript(self.doc, id)?.words.clear();
         }
-        // Rounding may leave the last sample just past the slot.
-        let seconds = if target.place == Place::Over { seconds.min(target.limit) } else { seconds };
         let words: Vec<_> = heard
             .iter()
             .map(|w| Heard { text: w.text.split_whitespace().collect(), ..w.clone() })
             .filter(|w| !w.text.is_empty())
             .collect();
-        self.accept_take(
-            target.at,
-            target.place == Place::Insert,
-            seconds,
-            &words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
-            Some(wav),
-            &words,
-        )
+        let text = |words: &[Heard]| words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        if target.place != Place::Over {
+            let insert = target.place == Place::Insert;
+            return self.accept_take(target.at, insert, seconds, &text(&words), Some(wav), &words, 0.);
+        }
+        if target.replaces > EPS {
+            self.clear_text(target.at..target.at + target.replaces)?;
+        }
+        // Rounding may leave the last sample just past the free time.
+        let over = seconds - target.room;
+        let first = if over < SHORTEST { seconds.min(target.room) } else { target.room };
+        let split = if over < SHORTEST {
+            words.len()
+        } else {
+            words.partition_point(|w| (w.start + w.end) / 2. < first)
+        };
+        if over >= SHORTEST {
+            let later: Vec<_> = words[split..]
+                .iter()
+                .map(|w| Heard { start: (w.start - first).max(0.), end: w.end - first, ..w.clone() })
+                .collect();
+            self.accept_take(target.at + first, true, over, &text(&later), Some(wav), &later, first)?;
+        }
+        if first > EPS {
+            self.accept_take(target.at, false, first, &text(&words[..split]), Some(wav), &words[..split], 0.)?;
+        }
+        Ok(())
     }
 }
 

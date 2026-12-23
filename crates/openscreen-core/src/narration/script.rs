@@ -1,14 +1,21 @@
 //! Native writing surface. Cells own text and time, never generation choices.
 //! The edit reducer is independent of the project format and of the host UI.
-use super::{edits, source, Mode, Session, Sheet, EPS};
+use super::{edits, source, Edge, Mode, Session, Sheet, EPS};
+use crate::commands::DocumentCommand;
 use crate::document::{AxcutDocument, InsertedSpeechMode, WordSource};
 use crate::narration_clips::{resize_hold, PROVIDER};
 use anyhow::{ensure, Result};
 use std::ops::Range;
 
 /// Gaps shorter than `Sheet`'s pause threshold (0.30 s) are tiny word splits
-/// (e.g. from overtyping a single character with space), not full pauses.
+/// (a letter or two removed), not full pauses.
 const SMALL_GAP_SEC: f64 = 0.30;
+/// A letter typed over a silence takes this long, about two and a half words per second.
+const LETTER_SEC: f64 = 0.08;
+/// How much faster than that a word may be said, give or take one letter.
+// ponytail: an average for every language and speaker. Measure the pace of the
+// recording if generated voices sound rushed.
+const TIGHT: f64 = 1.25;
 
 struct Cell {
     range: Range<usize>,
@@ -17,6 +24,10 @@ struct Cell {
     elastic: bool,
     text: Vec<char>,
     before: String,
+    /// The time this cell covered before the edit. Its old words are removed from it.
+    was: Range<f64>,
+    /// Typed or corrected, so its length is ours to choose.
+    edited: bool,
     dirty: bool,
 }
 
@@ -47,11 +58,13 @@ fn cells(sheet: &Sheet, doc: &AxcutDocument) -> Vec<Cell> {
         };
         result.push(Cell {
             range,
+            was: time.clone(),
             time,
             clip: p.clip,
             elastic,
             text,
             before,
+            edited: p.edited,
             dirty: false,
         });
     }
@@ -93,17 +106,82 @@ fn merge_cells(cells: &mut Vec<Cell>, left: usize, right: usize) -> (usize, usiz
     }
     cells[left].text.extend(tail.text);
     cells[left].time.end = tail.time.end;
+    cells[left].was.end = tail.was.end;
     cells[left].before = before_parts.join(" ");
     cells[left].dirty = true;
     (left, join)
 }
 
+/// Where the caret ends up: inside a word, or on its own in free time.
+enum At {
+    Word(usize, usize),
+    Free(f64),
+}
+
+/// Text that found no free time. It goes to a clip of its own.
+struct Overflow {
+    clip: usize,
+    text: String,
+    caret: usize,
+}
+
+fn letters(text: &[char]) -> usize {
+    text.iter().filter(|c| c.is_alphanumeric()).count().max(1)
+}
+
+/// A word is as long as its letters. Punctuation takes no time. What a deleted
+/// letter leaves stays free right after the word, so nothing behind it moves.
+fn resize(cell: &mut Cell, before: usize, end: f64) {
+    let pace = (cell.time.end - cell.time.start) / before as f64;
+    cell.time.end = (cell.time.start + pace * letters(&cell.text) as f64).min(end);
+    cell.dirty = true;
+}
+
+/// The recorded word that was removed from this time.
+fn recorded<'a>(doc: &'a AxcutDocument, clip: &str, t: f64) -> Option<&'a crate::document::AxcutWord> {
+    let mut erased = doc.timeline.erased_narration.iter().filter(|e| e.clip_id == clip).map(|e| &e.word);
+    erased.find(|w| w.start_sec <= t + EPS && t < w.end_sec - EPS)
+}
+
+/// What removed text left gives the same text its exact time back.
+fn pace(cells: &[Cell], doc: &AxcutDocument, clip: usize, at: f64) -> f64 {
+    let host = &doc.timeline.clips[clip];
+    let of = |text: &str, time: f64| time / letters(&text.chars().collect::<Vec<_>>()) as f64;
+    // The recorded word first, then what was typed over it.
+    recorded(doc, &host.id, source(host, at))
+        .map(|w| of(&w.text, w.end_sec - w.start_sec))
+        .or_else(|| {
+            let gone = |c: &&Cell| c.dirty && c.text.is_empty() && !c.before.trim().is_empty();
+            let c = cells.iter().filter(gone).find(|c| c.was.start <= at + EPS && at < c.was.end - EPS)?;
+            Some(of(&c.before, c.was.end - c.was.start))
+        })
+        .unwrap_or(LETTER_SEC)
+}
+
+/// Free time ends at the next text, the next cut, or the end of the clip.
+fn free_end(cells: &[Cell], sheet: &Sheet, doc: &AxcutDocument, clip: usize, at: f64) -> f64 {
+    let mut end = doc.timeline.clips[clip].timeline_end_sec;
+    if let Some(next) = cells
+        .iter()
+        .find(|c| c.clip == clip && !c.text.is_empty() && c.time.start >= at - EPS)
+    {
+        end = end.min(next.time.start);
+    }
+    if let Some(cut) = sheet.cut_between(at, end) {
+        end = end.min(cut.start);
+    }
+    end.max(at)
+}
+
 fn change(
     cells: &mut Vec<Cell>,
     sheet: &Sheet,
+    doc: &AxcutDocument,
     selection: Range<usize>,
+    sec: f64,
+    edge: Edge,
     input: Input<'_>,
-) -> (usize, usize) {
+) -> (At, Option<Overflow>) {
     let mut i = cells
         .partition_point(|c| c.range.start <= selection.start)
         .saturating_sub(1);
@@ -111,6 +189,8 @@ fn change(
         .start
         .saturating_sub(cells[i].range.start)
         .min(cells[i].text.len());
+    // Typing right before a word starts another one, unless its head was just removed.
+    let mut joined = edge == Edge::Head;
     if !selection.is_empty() {
         let mut last_touched = i;
         for (idx, cell) in cells.iter_mut().enumerate().skip(i) {
@@ -127,8 +207,15 @@ fn change(
                 .saturating_sub(cell.range.start)
                 .min(cell.text.len());
             if a < b {
+                let (before, end) = (letters(&cell.text), cell.time.end);
                 cell.text.drain(a..b);
-                cell.dirty = true;
+                resize(cell, before, end);
+                if idx > i && !cell.text.is_empty() {
+                    // The end of a later word stays where it was said.
+                    let moved = end - cell.time.end;
+                    cell.time = cell.time.start + moved..end;
+                }
+                joined |= idx == i && a == 0 && !cell.text.is_empty();
             }
         }
         // Selecting the separator (or letters across it) between two surviving
@@ -145,164 +232,211 @@ fn change(
             (i, k) = merge_cells(cells, i, right_edge);
         }
     }
+    // One caret offset covers a whole silence. The timeline has the exact time.
+    let written = cells[i].time.start;
+    let exact = selection.is_empty()
+        && sheet.at_time(sec) == selection.start
+        && (if cells[i].text.is_empty() { sec >= written } else { sec < written });
+    let start = if exact { sec } else { written };
     let data = match input {
         Input::Erase { back } => {
-            if selection.is_empty() {
-                if cells[i].elastic && ((back && k == 0) || (!back && k == cells[i].text.len())) {
-                    return (i, k);
-                }
-                // Standing inside a tiny split gap between two words: Backspace/Delete closes it.
-                if is_small_gap(&cells[i])
-                    && i > 0
-                    && i + 1 < cells.len()
-                    && can_join(sheet, &cells[i - 1], &cells[i + 1])
-                {
-                    return merge_cells(cells, i - 1, i + 1);
-                }
-                if back && k == 0 && i > 0 {
-                    // Directly adjacent words ("B |onjour"): remove the space, never 'B'.
-                    if can_join(sheet, &cells[i - 1], &cells[i]) {
-                        return merge_cells(cells, i - 1, i);
-                    }
-                    // Tiny split gap before this word ("B  |njour"): close the gap, never 'B'.
-                    if i >= 2
-                        && is_small_gap(&cells[i - 1])
-                        && can_join(sheet, &cells[i - 2], &cells[i])
-                    {
-                        return merge_cells(cells, i - 2, i);
-                    }
-                    i -= 1;
-                    k = cells[i].text.len();
-                } else if !back && k == cells[i].text.len() && i + 1 < cells.len() {
-                    // Directly adjacent words ("B| onjour"): Delete removes the space, never 'o'.
-                    if can_join(sheet, &cells[i], &cells[i + 1]) {
-                        return merge_cells(cells, i, i + 1);
-                    }
-                    // Tiny split gap after this word ("B|  njour"): Delete closes the gap, never 'n'.
-                    if i + 2 < cells.len()
-                        && is_small_gap(&cells[i + 1])
-                        && can_join(sheet, &cells[i], &cells[i + 2])
-                    {
-                        return merge_cells(cells, i, i + 2);
-                    }
-                    i += 1;
-                    k = 0;
-                }
-                if back && k > 0 {
-                    k -= 1;
-                    cells[i].text.remove(k);
-                    cells[i].dirty = true;
-                } else if !back && k < cells[i].text.len() {
-                    cells[i].text.remove(k);
-                    cells[i].dirty = true;
+            if !selection.is_empty() {
+                return (place(cells, i, k, start), None);
+            }
+            if cells[i].elastic && ((back && k == 0) || (!back && k == cells[i].text.len())) {
+                return (At::Word(i, k), None);
+            }
+            // The word before the caret, which one Backspace only comes back to.
+            let previous = cells[..i].iter().rposition(|c| !c.text.is_empty());
+            if back && k == 0 && edge == Edge::Space && !cells[i].text.is_empty() {
+                if let Some(j) = previous.filter(|j| start <= cells[*j].time.end + EPS) {
+                    return (At::Word(j, cells[j].text.len()), None);
                 }
             }
-            return (i, k);
+            if cells[i].text.is_empty() && !cells[i].elastic {
+                // Over a silence the caret walks letter by letter and removes nothing.
+                let clip = cells[i].clip;
+                let from = cells
+                    .iter()
+                    .filter(|c| c.clip == clip && !c.text.is_empty())
+                    .map(|c| c.time.end)
+                    .chain(sheet.cuts.iter().map(|c| c.end))
+                    .filter(|end| *end <= start + EPS)
+                    .fold(doc.timeline.clips[clip].timeline_start_sec, f64::max);
+                if back && start > from + EPS {
+                    return (At::Free((start - LETTER_SEC).max(from)), None);
+                }
+                if let Some(j) = previous.filter(|_| back) {
+                    return (At::Word(j, cells[j].text.len()), None);
+                }
+                let end = free_end(cells, sheet, doc, clip, start);
+                if !back && end > start + EPS {
+                    return (At::Free((start + LETTER_SEC).min(end)), None);
+                }
+            }
+            if back && k == 0 && i > 0 {
+                // Directly adjacent words ("B |onjour"): remove the space, never 'B'.
+                if can_join(sheet, &cells[i - 1], &cells[i]) {
+                    let (i, k) = merge_cells(cells, i - 1, i);
+                    return (At::Word(i, k), None);
+                }
+                // Tiny split gap before this word ("B  |njour"): close the gap, never 'B'.
+                if i >= 2 && is_small_gap(&cells[i - 1]) && can_join(sheet, &cells[i - 2], &cells[i]) {
+                    let (i, k) = merge_cells(cells, i - 2, i);
+                    return (At::Word(i, k), None);
+                }
+                i -= 1;
+                k = cells[i].text.len();
+            } else if !back && k == cells[i].text.len() && i + 1 < cells.len() {
+                // Directly adjacent words ("B| onjour"): Delete removes the space, never 'o'.
+                if can_join(sheet, &cells[i], &cells[i + 1]) {
+                    let (i, k) = merge_cells(cells, i, i + 1);
+                    return (At::Word(i, k), None);
+                }
+                // Tiny split gap after this word ("B|  njour"): Delete closes the gap, never 'n'.
+                if i + 2 < cells.len()
+                    && is_small_gap(&cells[i + 1])
+                    && can_join(sheet, &cells[i], &cells[i + 2])
+                {
+                    let (i, k) = merge_cells(cells, i, i + 2);
+                    return (At::Word(i, k), None);
+                }
+                i += 1;
+                k = 0;
+            }
+            let at = if back { k.checked_sub(1) } else { (k < cells[i].text.len()).then_some(k) };
+            if let Some(at) = at {
+                let (before, end) = (letters(&cells[i].text), cells[i].time.end);
+                cells[i].text.remove(at);
+                resize(&mut cells[i], before, end);
+                k = at;
+            }
+            let start = cells[i].time.start;
+            return (place(cells, i, k, start), None);
         }
         Input::Type(data) => data,
     };
-    let overtype = selection.is_empty();
-    for ch in data.chars() {
+    // `free` is set while the caret stands in free time instead of in a word.
+    let mut free = (!cells[i].elastic && (cells[i].text.is_empty() || (k == 0 && !joined)))
+        .then_some(start);
+    // Free time too short to show belongs to the clip it is in, not to the next word's.
+    let clip = free
+        .filter(|at| *at < cells[i].time.start - EPS)
+        .and_then(|at| doc.timeline.clips.iter().position(|c| at < c.timeline_end_sec - EPS))
+        .unwrap_or(cells[i].clip);
+    let mut rest = data.chars();
+    while let Some(ch) = rest.next() {
         if cells[i].elastic {
             cells[i].text.insert(k, ch);
             k += 1;
             cells[i].dirty = true;
             continue;
         }
-        if ch.is_whitespace() {
-            if !overtype {
-                if !cells[i].text.is_empty() {
-                    cells[i].text.insert(k, ch);
-                    k += 1;
-                    cells[i].dirty = true;
-                }
+        let overflow = |at: f64, head: &[char], tail: &[char]| {
+            let mut text: String = head.iter().collect();
+            text.push(ch);
+            text.push_str(rest.as_str());
+            let caret = text.chars().count();
+            text.extend(tail);
+            (At::Free(at), Some(Overflow { clip, text, caret }))
+        };
+        if let Some(at) = free {
+            let end = free_end(cells, sheet, doc, clip, at);
+            if end <= at + EPS {
+                return overflow(at, &[], &[]);
+            }
+            let next = (at + pace(cells, doc, clip, at)).min(end);
+            if ch.is_whitespace() {
+                free = Some(next);
                 continue;
             }
-            if k < cells[i].text.len() {
-                // Overtype one character with silence, preserving the rest of the word's timing.
-                let n = cells[i].text.len();
-                let t0 = cells[i].time.start;
-                let t1 = cells[i].time.end;
-                let dt = t1 - t0;
-                let char_start = t0 + dt * (k as f64 / n as f64);
-                let char_end = t0 + dt * ((k + 1) as f64 / n as f64);
-                let clip = cells[i].clip;
-                let before = cells[i].before.clone();
-                if n == 1 {
-                    cells[i].text.clear();
-                    cells[i].dirty = true;
-                    if i + 1 < cells.len() {
-                        i += 1;
-                        k = 0;
-                    } else {
-                        k = 0;
-                    }
-                } else {
-                    let left_text = cells[i].text[..k].to_vec();
-                    let right_text = cells[i].text[k + 1..].to_vec();
-                    let mut parts = Vec::with_capacity(3);
-                    if !left_text.is_empty() && char_start > t0 + EPS {
-                        parts.push(Cell {
-                            range: 0..0,
-                            time: t0..char_start,
-                            clip,
-                            elastic: false,
-                            text: left_text,
-                            before: before.clone(),
-                            dirty: true,
-                        });
-                    }
-                    let gap_idx = parts.len();
-                    parts.push(Cell {
-                        range: 0..0,
-                        time: char_start..char_end,
-                        clip,
-                        elastic: false,
-                        text: Vec::new(),
-                        before: before.clone(),
-                        dirty: true,
-                    });
-                    let has_right = !right_text.is_empty() && t1 > char_end + EPS;
-                    if has_right {
-                        parts.push(Cell {
-                            range: 0..0,
-                            time: char_end..t1,
-                            clip,
-                            elastic: false,
-                            text: right_text,
-                            before,
-                            dirty: true,
-                        });
-                    }
-                    let added = parts.len();
-                    cells.splice(i..=i, parts);
-                    if has_right {
-                        i += added - 1;
-                        k = 0;
-                    } else if i + added < cells.len() {
-                        i += added;
-                        k = 0;
-                    } else {
-                        i += gap_idx;
-                        k = 0;
-                    }
-                }
-            } else if i + 1 < cells.len() {
-                // At the end of a word or inside a silence: advance across the separator.
-                i += 1;
-                k = 0;
-            }
+            i = cells.partition_point(|c| {
+                c.clip < clip || (c.clip == clip && c.time.start < at - EPS)
+            });
+            k = 1;
+            cells.insert(
+                i,
+                Cell {
+                    range: 0..0,
+                    time: at..next,
+                    clip,
+                    elastic: false,
+                    text: vec![ch],
+                    before: String::new(),
+                    was: at..next,
+                    edited: true,
+                    dirty: true,
+                },
+            );
+            free = None;
             continue;
         }
-        if overtype && k < cells[i].text.len() {
-            cells[i].text[k] = ch;
-        } else {
-            cells[i].text.insert(k, ch);
+        if ch.is_whitespace() {
+            // One space separates two words and takes no time. The next ones are silence.
+            if k < cells[i].text.len() {
+                let word = &mut cells[i];
+                let tail = word.text.split_off(k);
+                let (left, right) = (letters(&word.text) as f64, letters(&tail) as f64);
+                let end = word.time.end;
+                let middle = word.time.start + (end - word.time.start) * left / (left + right);
+                word.time.end = middle;
+                word.dirty = true;
+                let before = word.before.clone();
+                cells.insert(
+                    i + 1,
+                    Cell {
+                        range: 0..0,
+                        time: middle..end,
+                        clip,
+                        elastic: false,
+                        text: tail,
+                        before,
+                        was: middle..end,
+                        edited: true,
+                        dirty: true,
+                    },
+                );
+                free = Some(middle);
+                continue;
+            }
+            let end = free_end(cells, sheet, doc, clip, cells[i].time.end);
+            if i + 1 == cells.len() {
+                return overflow(end, &[], &[]);
+            }
+            let word = &mut cells[i];
+            let natural = word.time.start + letters(&word.text) as f64 * LETTER_SEC;
+            if word.edited && word.time.end >= end - EPS && natural < end - EPS {
+                // Another word is coming. A typed one gives up the time it does not need.
+                word.time.end = natural;
+                word.dirty = true;
+            }
+            free = Some(word.time.end);
+            continue;
+        }
+        let end = free_end(cells, sheet, doc, clip, cells[i].time.end);
+        let word = &mut cells[i];
+        let before = letters(&word.text);
+        word.text.insert(k, ch);
+        resize(word, before, end);
+        let needed = letters(&word.text) as f64 * LETTER_SEC;
+        if needed > (word.time.end - word.time.start) * TIGHT + LETTER_SEC + EPS {
+            // Too long for its place, even with all the free time. The whole word goes on.
+            word.text.remove(k);
+            let word = std::mem::take(&mut word.text);
+            return overflow(end, &word[..k], &word[k..]);
         }
         k += 1;
-        cells[i].dirty = true;
     }
-    (i, k)
+    (free.map_or(At::Word(i, k), At::Free), None)
+}
+
+/// An emptied word is only the free time it left.
+fn place(cells: &[Cell], i: usize, k: usize, start: f64) -> At {
+    if cells[i].text.is_empty() && !cells[i].elastic {
+        At::Free(start)
+    } else {
+        At::Word(i, k)
+    }
 }
 
 impl<G> Session<'_, G> {
@@ -389,18 +523,45 @@ impl<G> Session<'_, G> {
                 }
             }
         }
-        let (index, offset) = change(&mut rows, &sheet, selection, input);
+        let spaced = matches!(input, Input::Type(data) if data.ends_with(char::is_whitespace));
+        let erased = !selection.is_empty() || matches!(input, Input::Erase { .. });
+        let (caret, overflow) = change(
+            &mut rows,
+            &sheet,
+            self.doc,
+            selection,
+            self.timeline_sec,
+            self.narration.edge,
+            input,
+        );
         let mut next = self.doc.clone();
         // Snapshot untouched original words before any split/merge write mutates them.
         for cell in rows.iter().filter(|c| c.dirty && !c.elastic) {
             let host = &self.doc.timeline.clips[cell.clip];
-            let start = source(host, cell.time.start);
-            let end = source(host, cell.time.end);
+            let start = source(host, cell.was.start.min(cell.time.start));
+            let end = source(host, cell.was.end.max(cell.time.end));
             if end > start + EPS {
                 edits::remember_span(&mut next, host, start..end)?;
             }
         }
-        let mut target = rows[index].time.start;
+        // Words shrink and move inside their own free time. Clear every old place
+        // first, or the end of one word would cut into the next.
+        for cell in rows.iter().filter(|c| c.dirty && !c.elastic) {
+            let host = &self.doc.timeline.clips[cell.clip];
+            let (start, end) = (source(host, cell.was.start), source(host, cell.was.end));
+            if end > start + EPS {
+                edits::write(&mut next, &host.id, start..end, "", WordSource::Script, None)?;
+            }
+        }
+        let mut target = match caret {
+            At::Word(i, _) => rows[i].time.start,
+            At::Free(at) => at,
+        };
+        let index = match caret {
+            At::Word(i, _) => i,
+            At::Free(at) => rows.partition_point(|c| c.time.end <= at + EPS),
+        };
+        let mut emptied = Vec::new();
         for (i, cell) in rows.iter().enumerate() {
             if !cell.dirty {
                 continue;
@@ -415,8 +576,15 @@ impl<G> Session<'_, G> {
             let start = source(host, cell.time.start);
             let mut end = source(host, cell.time.end);
             if cell.elastic {
-                let duration = edits::estimate(&after);
-                if i < index {
+                // A clip holds nothing but its text. Without any, it goes away.
+                let empty = after.is_empty();
+                if empty {
+                    emptied.push(host.id.clone());
+                }
+                let duration = if empty { cell.time.end - cell.time.start } else { edits::estimate(&after) };
+                if i < index && empty {
+                    target -= duration;
+                } else if i < index {
                     target += duration - (cell.time.end - cell.time.start);
                 }
                 resize_hold(&mut next, &host.id, duration)?;
@@ -424,7 +592,7 @@ impl<G> Session<'_, G> {
                 edits::transcript(&mut next, &host.id)?.words.clear();
                 end = start + duration;
             }
-            if end <= start + EPS {
+            if end <= start + EPS || (after.is_empty() && !cell.elastic) {
                 continue;
             }
             // Script changes do not queue synthesis, including in a new hold.
@@ -433,8 +601,12 @@ impl<G> Session<'_, G> {
                 .transcripts
                 .iter()
                 .find(|t| t.asset_id == host.asset_id)
-                .and_then(|t| t.words.iter().find(|w| (w.start_sec - start).abs() <= EPS))
+                .and_then(|t| t.words.iter().find(|w| (w.start_sec - source(host, cell.was.start)).abs() <= EPS))
                 .and_then(|w| w.original_text.clone())
+                .or_else(|| {
+                    let word = recorded(&next, &host.id, start).filter(|_| cell.before.is_empty())?;
+                    Some(word.text.clone())
+                })
                 .unwrap_or_else(|| cell.before.clone());
             edits::write(
                 &mut next,
@@ -445,11 +617,42 @@ impl<G> Session<'_, G> {
                 Some(original),
             )?;
         }
+        for id in emptied {
+            crate::commands::apply_command_raw(&mut next, DocumentCommand::DeleteClip { clip_id: id })?;
+        }
+        let mut inserted = None;
+        if let Some(o) = overflow {
+            let duration = edits::estimate(&o.text);
+            let host = edits::clip(&next, &self.doc.timeline.clips[o.clip].id)?;
+            let id = edits::insert(&mut next, &host, target, duration)?;
+            edits::write(&mut next, &id, 0.0..duration, &o.text, WordSource::Script, None)?;
+            inserted = Some((id, o.caret));
+        }
         if next != *self.doc {
             self.commit_narration(next, "Edit script", false);
         }
-        let at = Sheet::new(self.doc).at_time(target) + offset;
-        edits::set_caret(self, at);
+        let sheet = Sheet::new(self.doc);
+        if let Some((id, caret)) = inserted {
+            let piece = sheet.pieces.iter().find(|p| self.doc.timeline.clips[p.clip].id == id);
+            let start = piece.ok_or_else(|| anyhow::anyhow!("Missing inserted clip"))?.range.start;
+            edits::set_caret(self, start + caret);
+            return Ok(());
+        }
+        match caret {
+            At::Word(_, offset) => {
+                edits::set_caret(self, sheet.at_time(target) + offset);
+                if erased && offset == 0 {
+                    self.narration.edge = Edge::Head;
+                }
+            }
+            At::Free(_) => {
+                edits::set_caret(self, sheet.at_time(target));
+                self.timeline_sec = target;
+                if spaced {
+                    self.narration.edge = Edge::Space;
+                }
+            }
+        }
         Ok(())
     }
 }

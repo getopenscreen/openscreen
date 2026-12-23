@@ -236,7 +236,9 @@ pub(super) fn flow(
             .slice(piece.range.clone())
             .replace(['\n', '\r', '\t'], " ");
         let w = if piece.gap() {
-            ((piece.time.end - piece.time.start) as f32 * 28.).clamp(10., 42.)
+            // What a removed text leaves is about as wide as the text that fits in it.
+            let pace = if piece.erased.is_some() { 85. } else { 28. };
+            ((piece.time.end - piece.time.start) as f32 * pace).clamp(6., pace * 1.5)
         } else {
             crate::inspector_layout::estimate_prose_word_width(&text, false, width)
         };

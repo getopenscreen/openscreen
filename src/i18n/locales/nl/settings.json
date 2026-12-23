@@ -400,7 +400,9 @@
 		"selectedClip": "Geselecteerde clip",
 		"voice": "Stem",
 		"otherSounds": "Andere geluiden",
-		"clipSound": "Clipgeluid"
+		"clipSound": "Clipgeluid",
+		"outputLevel": "Uitvoerniveau",
+		"resetAudio": "Herstellen"
 	},
 	"language": {
 		"title": "Taal"

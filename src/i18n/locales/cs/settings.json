@@ -400,7 +400,9 @@
 		"selectedClip": "Vybraný klip",
 		"voice": "Hlas",
 		"otherSounds": "Ostatní zvuky",
-		"clipSound": "Zvuk klipu"
+		"clipSound": "Zvuk klipu",
+		"outputLevel": "Výstupní úroveň",
+		"resetAudio": "Obnovit"
 	},
 	"language": {
 		"title": "Jazyk"

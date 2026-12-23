@@ -400,7 +400,9 @@
 		"selectedClip": "المقطع المحدد",
 		"voice": "الصوت البشري",
 		"otherSounds": "أصوات أخرى",
-		"clipSound": "صوت المقطع"
+		"clipSound": "صوت المقطع",
+		"outputLevel": "مستوى الخرج",
+		"resetAudio": "إعادة ضبط"
 	},
 	"language": {
 		"title": "اللغة"

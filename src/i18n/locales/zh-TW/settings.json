@@ -400,7 +400,9 @@
 		"selectedClip": "所選片段",
 		"voice": "人聲",
 		"otherSounds": "其他聲音",
-		"clipSound": "片段聲音"
+		"clipSound": "片段聲音",
+		"outputLevel": "輸出音量",
+		"resetAudio": "重設"
 	},
 	"language": {
 		"title": "語言"

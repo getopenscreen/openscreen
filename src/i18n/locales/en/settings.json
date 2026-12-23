@@ -400,7 +400,9 @@
 		"selectedClip": "Selected clip",
 		"voice": "Voice",
 		"otherSounds": "Other sounds",
-		"clipSound": "Clip sound"
+		"clipSound": "Clip sound",
+		"outputLevel": "Output level",
+		"resetAudio": "Reset audio"
 	},
 	"language": {
 		"title": "Language"

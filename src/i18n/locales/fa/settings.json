@@ -400,7 +400,9 @@
 		"selectedClip": "کلیپ انتخاب‌شده",
 		"voice": "صدای گوینده",
 		"otherSounds": "صداهای دیگر",
-		"clipSound": "صدای کلیپ"
+		"clipSound": "صدای کلیپ",
+		"outputLevel": "سطح خروجی",
+		"resetAudio": "بازنشانی"
 	},
 	"language": {
 		"title": "زبان"

@@ -3334,7 +3334,7 @@ impl FloatingInspectorWidget {
         };
 
         let (g_row, g_scale) = make_labeled_scale_unit(
-            &cat.t_or("settings.audio.outputGain", "Volume"),
+            &cat.t_or("settings.audio.outputLevel", "Volume"),
             -24.0,
             12.0,
             track.gain_db.clamp(-24.0, 12.0),
@@ -7420,7 +7420,7 @@ fn build_audio_page(
     page.append(&clip_box);
 
     let (gain_row, gain_scale) = make_labeled_scale_loc(
-        "settings.audio.outputGain",
+        "settings.audio.outputLevel",
         "Output level",
         cat,
         reg,
@@ -7502,10 +7502,10 @@ fn build_audio_page(
     ve_row.append(&voice_enhance_sw);
     page.append(&ve_row);
 
-    let reset_btn = gtk4::Button::with_label(&cat.t_or("settings.audio.reset", "Reset audio"));
+    let reset_btn = gtk4::Button::with_label(&cat.t_or("settings.audio.resetAudio", "Reset audio"));
     reset_btn.add_css_class("openscreen-seg-btn");
     reset_btn.set_halign(gtk4::Align::Start);
-    reg.bind_button(&reset_btn, "settings.audio.reset", "Reset audio");
+    reg.bind_button(&reset_btn, "settings.audio.resetAudio", "Reset audio");
     {
         let sc = gain_scale.clone();
         let sw = mute_sw.clone();

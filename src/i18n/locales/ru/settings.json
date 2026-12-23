@@ -400,7 +400,9 @@
 		"selectedClip": "Выбранный клип",
 		"voice": "Голос",
 		"otherSounds": "Другие звуки",
-		"clipSound": "Звук клипа"
+		"clipSound": "Звук клипа",
+		"outputLevel": "Уровень на выходе",
+		"resetAudio": "Сбросить"
 	},
 	"language": {
 		"title": "Язык"

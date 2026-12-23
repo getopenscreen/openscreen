@@ -400,7 +400,9 @@
 		"selectedClip": "Seçili klip",
 		"voice": "Ses",
 		"otherSounds": "Diğer sesler",
-		"clipSound": "Klip sesi"
+		"clipSound": "Klip sesi",
+		"outputLevel": "Çıkış seviyesi",
+		"resetAudio": "Sıfırla"
 	},
 	"language": {
 		"title": "Dil"

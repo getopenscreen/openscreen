@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { test } from "vitest";
 import {
 	buildGateHeaders,
 	evaluateGatePayload,
 	formatGateSummaryMarkdown,
 	runVerifyRcGate,
 } from "./verify-rc-gate.mjs";
+
+const noop = () => {
+	// intentional no-op logger for silent test assertions
+};
 
 function makeTempSummaryPath() {
 	const dir = mkdtempSync(join(tmpdir(), "verify-rc-gate-"));
@@ -40,7 +44,7 @@ test("exits 1 when RUSUBAN_CLOUD_URL is unset and REQUIRE_RC_GATE=1", async () =
 	const errors = [];
 	const res = await runVerifyRcGate({
 		env: { RC_TAG: "v2.5.0-rc.1", REQUIRE_RC_GATE: "1" },
-		log: () => {},
+		log: noop,
 		errorLog: (m) => errors.push(m),
 	});
 	assert.equal(res.exitCode, 1);
@@ -87,8 +91,8 @@ test("passes only when verdict is PROMOTE_READY and sha256Verified is true", asy
 					{ status: 200 },
 				);
 			},
-			log: () => {},
-			errorLog: () => {},
+			log: noop,
+			errorLog: noop,
 		});
 
 		assert.equal(res.exitCode, 0);
@@ -125,7 +129,7 @@ test("blocks when verdict is PROMOTE_READY but sha256Verified is false", async (
 				}),
 				{ status: 200 },
 			),
-		log: () => {},
+		log: noop,
 		errorLog: (m) => errors.push(m),
 	});
 	assert.equal(res.exitCode, 1);
@@ -155,7 +159,7 @@ test("blocks and lists exact blockers on BLOCKED_CUT_NEXT_RC", async () => {
 				}),
 				{ status: 200 },
 			),
-		log: () => {},
+		log: noop,
 		errorLog: (m) => errors.push(m),
 	});
 	assert.equal(res.exitCode, 1);
@@ -205,7 +209,7 @@ test("handles HTTP error status cleanly", async () => {
 			RC_TAG: "v2.5.0-rc.2",
 		},
 		fetchImpl: async () => new Response("unauthorized", { status: 401 }),
-		log: () => {},
+		log: noop,
 		errorLog: (m) => errors.push(m),
 	});
 	assert.equal(res.exitCode, 1);
@@ -296,8 +300,8 @@ test("supports Rusuban Cloud RcCampaignRecord shape when PROMOTE_READY and all e
 					}),
 					{ status: 200 },
 				),
-			log: () => {},
-			errorLog: () => {},
+			log: noop,
+			errorLog: noop,
 		});
 
 		assert.equal(res.exitCode, 0);
@@ -349,7 +353,7 @@ test("blocks RcCampaignRecord when an evaluated cell has sha256Verified: false a
 					}),
 					{ status: 200 },
 				),
-			log: () => {},
+			log: noop,
 			errorLog: (m) => errors.push(m),
 		});
 

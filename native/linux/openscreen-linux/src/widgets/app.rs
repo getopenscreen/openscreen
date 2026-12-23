@@ -1718,13 +1718,18 @@ impl OpenScreenAppWindow {
                     let sec_ref = Rc::clone(&timeline_sec);
                     let export_flag = Rc::clone(&export_active);
                     let start_clk = Rc::clone(&ensure_frame_clock);
+                    let resume = Cell::new(false);
                     Rc::new(move |is_scrubbing| {
                         *sc_ref.borrow_mut() = is_scrubbing;
                         if is_scrubbing {
                             let (_, was_playing) = aud_ref.read_heard_state();
                             if was_playing {
+                                resume.set(true);
                                 aud_ref.set_playing(false, *sec_ref.borrow());
                             }
+                            start_clk();
+                        } else if resume.replace(false) {
+                            aud_ref.set_playing(true, *sec_ref.borrow());
                             start_clk();
                         } else if !export_flag.get() && !crate::exporter::is_export_active() {
                             // Settle onto the exact final frame after scrub release, then drop to 0 Hz.

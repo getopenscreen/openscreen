@@ -1133,12 +1133,12 @@ mod tests {
     fn preview_mixes_click_sounds_at_their_time() {
         use openscreen_core::scene::SceneClickHit;
         let doc = create_empty_document("clicks", "Clicks", "2026-01-01T00:00:00Z");
-        let mut cache = PcmCache::default();
-        cache.clicks = SceneClickSound {
+        let clicks = SceneClickSound {
             down_path: "down.wav".into(),
             up_path: String::new(),
             hits: vec![SceneClickHit { time_sec: 0.005, gain: 0.5, release: false }],
         };
+        let mut cache = PcmCache { clicks, ..Default::default() };
         let samples = Arc::new(std::sync::OnceLock::new());
         samples.set(vec![1.0_f32; 200]).unwrap();
         cache.chunks.push_front(PcmChunk { path: "down.wav".into(), index: 0, samples });

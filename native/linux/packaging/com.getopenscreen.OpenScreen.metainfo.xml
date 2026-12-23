@@ -35,6 +35,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.5" date="2026-12-23">
+      <description>
+        <p>Rebuilds the Transcript panel as one continuous text. Imported videos stay in place when you delete a project, edits are saved automatically, and AI chat uses the provider and model you chose.</p>
+        <p>Copy and paste effects on the timeline, open projects with Ctrl+O, and hear click sounds while editing. The editor remembers its window size, warns you when the disk is nearly full, and keeps AI conversations with their project.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.4" date="2026-12-22">
       <description>
         <p>Updates the native preview to RC4. This release fixes camera selection on Windows. Linux recording and editing are unchanged.</p>

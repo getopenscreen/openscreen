@@ -160,14 +160,14 @@ final class Wave3ParityTests: XCTestCase {
             ),
             .addAnnotation
         )
-        XCTAssertNil(
+        XCTAssertEqual(
             EditorKeyboardRouter.routeSingleKeyHotkey(
                 character: "v", keyCode: 9, hasModifiers: false, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
             ),
             .recordVoice
         )
-        XCTAssertEqual(
+        XCTAssertNil(
             EditorKeyboardRouter.routeSingleKeyHotkey(
                 character: "l", keyCode: 37, hasModifiers: false, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none

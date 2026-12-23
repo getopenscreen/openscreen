@@ -29,6 +29,7 @@ test("buildWebcamFiltergraph emits synced webcam counter and timecode", () => {
 	assert.match(fg, /WEBCAM SYNCED FEED\s+1280x720@30/);
 	assert.match(fg, /CAM FRAME %\{eif\\:n\\:d\\:4\} \/ 0450/);
 	assert.match(fg, /CAM TC %\{pts\\:hms\}'/);
+	assert.ok(fg.includes(";[cam_bg][1:v]overlay="));
 });
 
 test("buildCursorTelemetry includes deterministic clicks at 2s, 6s, and 10s", () => {

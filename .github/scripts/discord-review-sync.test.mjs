@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { reviewMessage, reviewsToPost, reviewWindow } from "./discord-review-sync.mjs";
+import { reviewStateOf } from "./discord-pr-shared.mjs";
+import {
+	notYetPosted,
+	reviewMessage,
+	reviewsToPost,
+	reviewWindow,
+} from "./discord-review-sync.mjs";
 
 const at = (time) => `2026-12-23T${time}Z`;
 
@@ -45,5 +51,22 @@ describe("review message", () => {
 		);
 		expect(message.content).toBe("🧪 Review CHANGES_REQUESTED by **dana** on PR #7 <@&42>");
 		expect(message.allowed_mentions).toEqual({ parse: [] });
+	});
+});
+
+describe("after an interrupted run", () => {
+	it("sends only the reviews missing from the thread", () => {
+		const sent = { state: "APPROVED", html_url: "https://example.test/7#review-1" };
+		const missing = { state: "APPROVED", html_url: "https://example.test/7#review-2" };
+		const thread = [{ content: "hello" }, reviewMessage({ number: 7 }, sent, "")];
+		expect(notYetPosted([sent, missing], thread)).toEqual([missing]);
+	});
+});
+
+describe("status tag", () => {
+	it("keeps requested changes over a later approval", () => {
+		expect(reviewStateOf([{ state: "CHANGES_REQUESTED" }, { state: "APPROVED" }])).toBe(
+			"CHANGES_REQUESTED",
+		);
 	});
 });

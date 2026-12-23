@@ -13,10 +13,9 @@ describe("Release access", () => {
 	});
 
 	it("reads signing secrets on owner-only refs and builds unsigned elsewhere", () => {
-		const line = workflow("build").match(/environment: \$\{\{ (.*) \}\}/)?.[1] ?? "";
-		for (const ref of ["refs/tags/v", "refs/heads/main", "refs/heads/release/", "refs/heads/qa/"]) {
-			expect(line).toContain(`'${ref}'`);
-		}
-		expect(line).toMatch(/&& 'release' \|\| 'native-qa'$/);
+		const job = workflow("build").split("\n  build-macos:\n")[1];
+		expect(job.match(/^ {4}environment: (.*)$/m)?.[1]).toBe(
+			"${{ (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/qa/')) && 'release' || 'native-qa' }}",
+		);
 	});
 });

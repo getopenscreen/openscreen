@@ -6,6 +6,7 @@ import {
 	desiredStatusTag,
 	extractThreadId,
 	NO_MENTIONS,
+	reviewStateOf,
 	safePatchChannel,
 	tagIdsFromLabels,
 	trimThreadName,
@@ -42,16 +43,7 @@ async function getReviewState(octokit, owner, repo, pullNumber) {
 		pull_number: pullNumber,
 		per_page: 100,
 	});
-	let hasChanges = false;
-	let hasApproved = false;
-	for (const r of data) {
-		const s = (r.state || "").toUpperCase();
-		if (s === "CHANGES_REQUESTED") hasChanges = true;
-		if (s === "APPROVED") hasApproved = true;
-	}
-	if (hasChanges) return "CHANGES_REQUESTED";
-	if (hasApproved) return "APPROVED";
-	return "NONE";
+	return reviewStateOf(data);
 }
 
 async function main() {

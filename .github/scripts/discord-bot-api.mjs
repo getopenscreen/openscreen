@@ -49,3 +49,10 @@ export async function postChannelMessage({ botToken, channelId, payload, timeout
 export async function patchChannel({ botToken, channelId, payload, timeoutMs }) {
 	return callDiscord(botToken, "PATCH", `/channels/${channelId}`, payload, { timeoutMs });
 }
+
+/** The newest 100 messages: enough to recognise what a recent run already posted. */
+export async function listChannelMessages({ botToken, channelId, timeoutMs }) {
+	return callDiscord(botToken, "GET", `/channels/${channelId}/messages?limit=100`, undefined, {
+		timeoutMs,
+	});
+}

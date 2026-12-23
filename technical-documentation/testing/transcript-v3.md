@@ -71,15 +71,18 @@ speech. A silent audio track is a different case. Confirm the stream layout with
 - [ ] **TS-02 Correct a caption.** Select the middle letter “w” of “two” in A and type “o”. Expect
   “too”, the caret after the new letter, captions updated during typing, the recorded voice
   unchanged and the word in D still “two”.
-- [ ] **TS-03 Overtype in time.** Type a word shorter than the pause in A. The next word stays.
-  Continue past the pause. Only the overflow replaces the following speech and the rest keeps
-  its timing. Continue across the join with B. No clip changes duration.
+- [ ] **TS-03 Type in time.** Type a word shorter than the pause in A. The next word stays.
+  Continue past the pause: a clip opens there by itself, the typing goes on in it, and no
+  following word is lost. Delete a letter then type it again: nothing changes, punctuation
+  included. Delete a word and type a longer one. Add a word between two touching words and at the
+  very end. Press `Space` several times in a pause, then in front of a word. Empty the clip that
+  opened: it goes away.
 - [ ] **TS-04 Delete.** Use `Backspace` and `Delete` for one character, then `Ctrl+Backspace` and
   `Ctrl+Delete` (`Option` on Mac) for one word. The place stays blank and selectable, the voice
   still plays and no cut appears. Hold `Backspace` past the last letter. It must never cut footage.
-- [ ] **TS-05 Playhead and caret.** Click a word. The playhead follows. Then scrub over words,
-  blanks and an insertion while a range is selected. A thin line follows the time. The
-  selection, the focus and the next typed character stay where they were.
+- [ ] **TS-05 Playhead and caret.** They are one line. Click a word: the playhead follows. Scrub
+  over words, blanks and an insertion: the line in the text is at the exact time, and does not
+  move on release. Do it again with a range selected: the range stays.
 - [ ] **TS-06 Undo.** After TS-02 to TS-04 press `Ctrl+Z` (`⌘Z`) until the project is back to
   its first state, then redo. Each step reverts what one gesture did, on the timeline and in
   the captions too.
@@ -181,11 +184,11 @@ Everything in this section is free until the green button of the summary is pres
 - [ ] **TS-28 Two curves.** On that take the voice stands up and the other sounds hang below it,
   lighter. Import music: it joins the lower curve where it plays. Generate a voice on an
   inserted clip: its curve is clearly visible. An older take keeps a single curve.
-- [ ] **TS-29 Record in overtype.** Click in a blank or on a spoken word and choose **Record**. The
-  level moves, the video runs without its sound, and no new clip is inserted. Recording consumes
-  the blank first, then overwrites following speech up to the next cut or timeline end, stopping by
-  itself at the end of available time. The words appear at the time they were spoken, with a real
-  curve. Repeat with a very quiet microphone. One undo removes the take.
+- [ ] **TS-29 Record like typing.** Click in a blank and choose **Record**. The level moves and the
+  video runs without its sound. Speak past the blank: the picture stops in front of the next word,
+  and the rest of the voice gets its own clip there. No following word is lost. The words appear
+  at the time they were spoken, with a real curve, and the voice is continuous across the join.
+  Repeat with a very quiet microphone. One undo removes the take.
 - [ ] **TS-30 Record an inserted clip or a selection.** Right-click a spoken word, choose **Insert
   clip**, record and choose **Finish**. Only then does the voice get its own clip on a still frame,
   no filmed word is lost and imported music placed later moves with the picture. Record over a

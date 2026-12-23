@@ -179,6 +179,7 @@ fn build_kitchen_sink_document(fix: &TempMediaFixture, include_shader_fx: bool) 
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
 
     // 1. 3D Zoom (`orbit`)

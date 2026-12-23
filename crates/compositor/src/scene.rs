@@ -19,6 +19,17 @@ pub struct SceneClip {
     /// Une source sans piste audio décodable garde sa durée via du silence natif.
     #[serde(default)]
     pub has_audio: bool,
+    /// Les sons du clip quand leur volume a été réglé. Vide : son mixage, tel qu'enregistré.
+    #[serde(default)]
+    pub sounds: Vec<SceneClipSound>,
+}
+
+/// Un son d'un clip et sa ligne de niveau, en `[seconde source, niveau]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneClipSound {
+    pub path: String,
+    pub line: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -859,6 +870,9 @@ pub struct SceneAudioTrack {
     /// what every imported file was before voiceovers were recorded in the app.
     #[serde(default)]
     pub kind: SceneAudioTrackKind,
+    /// Level lines the entry follows, multiplied: `[second since start_sec, level]`.
+    #[serde(default)]
+    pub lines: Vec<Vec<[f64; 2]>>,
 }
 
 /// `AxcutAudioTrack["kind"]` on the app side.

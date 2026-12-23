@@ -972,6 +972,7 @@ pub enum TimelineToolKind {
     AutoFocusAll,
     ChangeLayout,
     ClearTimeline,
+    VolumeMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1517,6 +1518,8 @@ pub enum InspectorControlAction {
     CancelSttTranscription,
     InspectLegacyTake(String),
     SetAudioTrackGainDb(f32),
+    SetClipGainDb(openscreen_core::clip_sound::Curve, f32),
+    ToggleClipMute(openscreen_core::clip_sound::Curve),
     SetAudioTrackFadeInMs(u32),
     SetAudioTrackFadeOutMs(u32),
     ToggleAudioTrackMute,
@@ -1806,6 +1809,8 @@ pub struct EditorLayout {
     pub pills: Vec<TimelinePillRect>,
     pub layout_segments: Vec<LayoutSegmentRect>,
     pub zoom_trails: Vec<ZoomTrailRect>,
+    /// The level lines, in volume mode only.
+    pub levels: Vec<openscreen_core::level_lane::LevelLane>,
     pub overlays: Vec<OverlayHitBox>,
     pub app_menu_panel: Option<RectF>,
     /// Action, label, hit rectangle, and whether to draw a separator after this row.
@@ -3471,6 +3476,7 @@ pub enum ActiveDrag {
         orig_end_sec: f64,
     },
     ClipReorder(crate::clip_reorder::ClipReorder),
+    Level(Box<openscreen_core::level_lane::LevelDrag>),
     EditClipCrop {
         handle: CropHandleKind,
         anchor_x: f32,
@@ -4360,6 +4366,8 @@ pub struct EditorPilotState {
     pub auto_enhance_popover_open: bool,
     pub add_audio_popover_open: bool,
     pub layout_change_popover_open: bool,
+    /// The timeline shows the level lines and the pointer edits them.
+    pub volume_mode: bool,
     pub media_detail_transcript_scroll_y: f32,
     pub hover_tooltip_target: Option<EditorTooltipSpec>,
     pub hover_tooltip_since: Option<std::time::Instant>,
@@ -5058,6 +5066,7 @@ impl EditorPilotState {
             auto_enhance_popover_open: false,
             add_audio_popover_open: false,
             layout_change_popover_open: false,
+            volume_mode: false,
             media_detail_transcript_scroll_y: 0.0,
             hover_tooltip_target: None,
             hover_tooltip_since: None,
@@ -5532,8 +5541,32 @@ impl EditorPilotState {
         };
     }
 
+    /// Volume mode opens the tab that shows the volumes of the selected clip.
+    pub fn toggle_volume_mode(&mut self) {
+        self.volume_mode = !self.volume_mode;
+        if self.volume_mode && !(self.inspector_open && self.facet == InspectorFacet::Audio) {
+            self.select_inspector_facet(InspectorFacet::Audio);
+        }
+    }
+
+    /// The Audio tab stays open on a clip, with the volumes of that clip.
+    pub fn clip_sound_panel(&self) -> bool {
+        self.mode == EditorWorkspaceMode::Edit
+            && self.facet == InspectorFacet::Audio
+            && self.selected_id.as_ref().is_some_and(|id| self.doc.timeline.clips.iter().any(|c| &c.id == id))
+    }
+
+    /// Whether the selected item replaces the tab of the inspector.
+    pub fn selection_pane(&self) -> bool {
+        self.selected_id.is_some() && !self.narration_panel() && !self.clip_sound_panel()
+    }
+
     pub(crate) fn select_inspector_facet(&mut self, facet: InspectorFacet) {
-        let had_selection = self.selected_id.take().is_some();
+        let had_selection = self.selection_pane();
+        let on_clip = self.selected_id.as_ref().is_some_and(|id| self.doc.timeline.clips.iter().any(|c| &c.id == id));
+        if facet != InspectorFacet::Audio || !on_clip {
+            self.selected_id = None;
+        }
         if facet == InspectorFacet::Transcript && !self.transcript_insert_busy {
             self.selected_inserted_clip_id = None;
         }
@@ -10126,6 +10159,23 @@ impl EditorPilotState {
                 self.capturing_shortcut = None;
                 self.focused_input = None;
             }
+            InspectorControlAction::SetClipGainDb(curve, db) => {
+                // The whole drag is one undo step, taken by the shell.
+                let Some(clip_id) = self.selected_id.clone() else { return };
+                let snapped = f64::from((db * 2.0).round() / 2.0);
+                let edit = openscreen_core::level_lane::set_clip_volume(&self.doc, &clip_id, curve, Some(snapped), None);
+                if openscreen_core::commands::apply_command_raw(&mut self.doc, edit).is_ok() {
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+            }
+            InspectorControlAction::ToggleClipMute(curve) => {
+                let Some(clip_id) = self.selected_id.clone() else { return };
+                let volumes = openscreen_core::level_lane::clip_volumes(&self.doc, &clip_id);
+                let Some(volume) = volumes.iter().find(|v| v.curve == curve) else { return };
+                let edit = openscreen_core::level_lane::set_clip_volume(&self.doc, &clip_id, curve, None, Some(!volume.muted));
+                let _ = self.apply_command(edit);
+            }
             InspectorControlAction::SetAudioTrackGainDb(db) => {
                 let snapped = ((db.clamp(-36.0, 12.0) * 2.0).round() / 2.0) as f64;
                 if let Some(sel_id) = self.selected_id.clone() {
@@ -12213,6 +12263,7 @@ pub fn create_demo_project_document() -> AxcutDocument {
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     doc.zoom_ranges.push(AxcutZoomRegion {
         id: "zoom_1".into(),
@@ -13170,7 +13221,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     };
     let insp_header_h = 52.0_f32;
     let is_selection_pane = state.mode == EditorWorkspaceMode::Edit
-        && state.selected_id.is_some() && !state.narration_panel();
+        && state.selection_pane();
     let is_captions_pane = state.mode == EditorWorkspaceMode::Edit
         && state.selected_id.is_none()
         && state.facet == InspectorFacet::Transcript
@@ -13680,6 +13731,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             TimelineToolKind::SplitClip,
             TimelineToolKind::AddAnnotation,
             TimelineToolKind::AddAudio,
+            TimelineToolKind::VolumeMode,
             TimelineToolKind::AddSpeed,
             TimelineToolKind::AddZoom,
             TimelineToolKind::AutoFocusAll,
@@ -13834,6 +13886,26 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     } else {
         66.0
     };
+    let mut effect_h = if compact_lanes { 20.0 } else { 24.0 };
+    let mut lane_gap = if compact_lanes { 3.0 } else { 5.0 };
+    let mut audio_row_h = match (compact_lanes, audio_row_count) {
+        (true, 1) => 22.0,
+        (true, _) => 18.0,
+        (false, 1) => 32.0,
+        (false, _) => 24.0,
+    };
+    let mut layout_lane_h = if compact_lanes { 24.0 } else { 28.0 };
+    let mut clip_h: f32 = clip_h;
+    let volume_mode = state.volume_mode && editing;
+    if volume_mode {
+        // The lanes without sound give their height to the level lines.
+        (effect_h, lane_gap) = (12.0, 2.0);
+        layout_lane_h = effect_h;
+        let lanes = 4 + extra_rows + usize::from(has_shader_ranges) + usize::from(show_layout_lane);
+        let room = track_viewport_h - 10.0 - lanes as f32 * (effect_h + lane_gap);
+        clip_h = (room * 0.66).clamp(clip_h, 150.0);
+        audio_row_h = (room * 0.34 / audio_row_count as f32 - audio_row_gap).clamp(audio_row_h, 60.0);
+    }
     let lane_clip_rect = if state.mode == EditorWorkspaceMode::Media {
         RectF {
             x: track_x,
@@ -13849,14 +13921,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             height: clip_h,
         }
     };
-    let effect_h = if compact_lanes { 20.0 } else { 24.0 };
-    let lane_gap = if compact_lanes { 3.0 } else { 5.0 };
-    let audio_row_h = match (compact_lanes, audio_row_count) {
-        (true, 1) => 22.0,
-        (true, _) => 18.0,
-        (false, 1) => 32.0,
-        (false, _) => 24.0,
-    };
     let lane_audio_h = audio_row_count as f32 * (audio_row_h + audio_row_gap) - audio_row_gap;
 
     let lane_audio_rect = RectF {
@@ -13865,7 +13929,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         width: track_w,
         height: lane_audio_h,
     };
-    let layout_lane_h = if compact_lanes { 24.0 } else { 28.0 };
     let (lane_layout_rect, above_layout_y) = if show_layout_lane {
         let lr = RectF {
             x: track_x,
@@ -14234,6 +14297,43 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                     height: pill_h,
                 },
             });
+        }
+    }
+
+    let mut levels = Vec::new();
+    if volume_mode {
+        let shown = |start: f64, end: f64| {
+            let part = |sec: f64| ((sec - start) / (end - start).max(1e-9)).clamp(0.0, 1.0);
+            [part(scroll_s), part(scroll_s + vis_span)]
+        };
+        for pill in &pills {
+            let rect = openscreen_core::level_lane::Rect {
+                x: pill.rect.x.into(),
+                y: pill.rect.y.into(),
+                width: pill.rect.width.into(),
+                height: pill.rect.height.into(),
+            };
+            match pill.kind {
+                TimelinePillKind::Clip => {
+                    let Some(clip) = state.doc.timeline.clips.iter().find(|c| c.id == pill.id) else { continue };
+                    let others = state.clip_waves.get(&pill.id).is_some_and(|w| !w.others.is_empty());
+                    let part = shown(clip.timeline_start_sec, clip.timeline_end_sec);
+                    levels.extend(
+                        openscreen_core::level_lane::clip_lanes(&state.doc, &pill.id, rect, others, rtl)
+                            .into_iter()
+                            .map(|lane| lane.showing(part)),
+                    );
+                }
+                TimelinePillKind::Audio => {
+                    let Some(track) = state.doc.audio_tracks.iter().find(|t| t.id == pill.id) else { continue };
+                    let part = shown(track.start_ms / 1000.0, track.end_ms / 1000.0);
+                    levels.extend(
+                        openscreen_core::level_lane::track_lane(&state.doc, &pill.id, rect, rtl)
+                            .map(|lane| lane.showing(part)),
+                    );
+                }
+                _ => {}
+            }
         }
     }
 
@@ -15252,6 +15352,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         pills,
         layout_segments,
         zoom_trails,
+        levels,
         overlays,
         app_menu_panel,
         app_menu_items,
@@ -15375,6 +15476,11 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
             Some(InspectorControlAction::SetCamBlurIntensity(frac * 100.0))
         }
         InspectorControlAction::SetOutputGain(_) => Some(InspectorControlAction::SetOutputGain(frac * 200.0)),
+        InspectorControlAction::SetClipGainDb(curve, _) => Some(InspectorControlAction::SetClipGainDb(
+            *curve,
+            (openscreen_core::level_lane::MIN_DB
+                + f64::from(frac) * (openscreen_core::level_lane::MAX_DB - openscreen_core::level_lane::MIN_DB)) as f32,
+        )),
         InspectorControlAction::SetAudioTrackGainDb(_) => {
             Some(InspectorControlAction::SetAudioTrackGainDb(-36.0 + frac * 48.0))
         }
@@ -16285,7 +16391,7 @@ pub fn hit_test_editor_ui(
         }
         if let Some(act_btn) = layout.inspector_header_action_btn {
             if act_btn.contains(px, py) {
-                if state.selected_id.is_some() && !state.narration_panel() {
+                if state.selection_pane() {
                     return Some(UiControlHit::PanelControl(InspectorControlAction::ClearSelection));
                 }
                 let target_tab = if state.transcript_subtab == TranscriptSubtab::Captions {
@@ -16425,6 +16531,10 @@ pub fn hit_test_editor_ui(
             });
         }
     }
+    if let Some(lane) = layout.level_at(px, py) {
+        let (id, kind) = level_pill(&lane.target);
+        return Some(UiControlHit::TimelinePill { id: id.to_owned(), kind });
+    }
     for pill in layout.pills.iter().rev() {
         if pill.kind == TimelinePillKind::Clip {
             if clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
@@ -16444,6 +16554,21 @@ pub fn hit_test_editor_ui(
         }
     }
     None
+}
+
+/// The pill that carries a level line.
+pub fn level_pill(target: &openscreen_core::level_lane::LevelTarget) -> (&str, TimelinePillKind) {
+    use openscreen_core::level_lane::LevelTarget;
+    match target {
+        LevelTarget::Clip { clip_id, .. } => (clip_id, TimelinePillKind::Clip),
+        LevelTarget::Track { track_id } => (track_id, TimelinePillKind::Audio),
+    }
+}
+
+impl EditorLayout {
+    pub fn level_at(&self, px: f32, py: f32) -> Option<&openscreen_core::level_lane::LevelLane> {
+        self.levels.iter().find(|l| self.track_viewport.contains(px, py) && l.contains(px.into(), py.into()))
+    }
 }
 
 fn cursor_for_crop_handle(handle: CropHandleKind) -> NativeCursorKind {
@@ -16479,7 +16604,7 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::DialogSlider { .. }
             | ActiveDrag::ColorPickerHue => NativeCursorKind::ResizeEw,
             ActiveDrag::PanelResize(drag) => drag.panel.cursor(),
-            ActiveDrag::ColorPickerSv => NativeCursorKind::Hand,
+            ActiveDrag::ColorPickerSv | ActiveDrag::Level(_) => NativeCursorKind::Hand,
             ActiveDrag::TimelinePillMove { .. }
             | ActiveDrag::TimelineNav {
                 mode: TimelineNavDragMode::Pan,
@@ -16801,6 +16926,9 @@ pub fn resolve_editor_cursor(
             if seg.boundary_handle.is_some_and(|bh| bh.contains(px, py)) {
                 return NativeCursorKind::ResizeEw;
             }
+        }
+        if layout.level_at(px, py).is_some() {
+            return NativeCursorKind::Hand;
         }
         for seg in &layout.layout_segments {
             if seg.rect.contains(px, py) {
@@ -17243,6 +17371,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             TimelineToolKind::AddAnnotation => ("addAnnotation", "Add annotation"),
             TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
             TimelineToolKind::AddAudio => ("addAudio", "Import audio file"),
+            TimelineToolKind::VolumeMode => ("volumeMode", "Adjust volume"),
             TimelineToolKind::AutoFocusAll => ("autoFocusAll", "Auto-focus zooms"),
             TimelineToolKind::ChangeLayout => ("changeLayout", "Change layout here"),
             TimelineToolKind::ClearTimeline => ("clearTimeline", "Clear timeline"),
@@ -18479,6 +18608,16 @@ pub fn resolve_editor_tooltip(
                         },
                         kbd(crate::shortcuts_store::ShortcutActionId::AddAudio),
                     ),
+                    TimelineToolKind::VolumeMode => (
+                        "tl.volumeMode",
+                        state
+                            .tr(
+                                "timeline.buttons.volumeMode",
+                                "Adjust volume on the timeline: click a curve to set its level, drag to add a keyframe",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::VolumeMode),
+                    ),
                     TimelineToolKind::AddSpeed => (
                         "tl.addSpeed",
                         state
@@ -18854,7 +18993,7 @@ pub fn resolve_editor_tooltip(
         if layout.inspector.width > 0.0 {
             if let Some(act_btn) = layout.inspector_header_action_btn {
                 if act_btn.contains(px, py) {
-                    if state.selected_id.is_some() && !state.narration_panel() {
+                    if state.selection_pane() {
                         return Some(tip(
                             "insp.header.closeSelection",
                             state.tr_bi("common.actions.close", "Close", "Fermer").to_string(),
@@ -19988,6 +20127,40 @@ mod zoom_3d_parity_tests {
             resolve_editor_cursor(&st, &lay, crop_r.x + crop_r.width * 0.5, crop_r.y + crop_r.height),
             NativeCursorKind::ResizeNs
         );
+    }
+
+    #[test]
+    fn volume_mode_gives_every_sound_a_level_line_and_keeps_the_clip_in_the_audio_tab() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        st.mode = EditorWorkspaceMode::Edit;
+        let clip = st.doc.timeline.clips[0].clone();
+        st.doc.audio_tracks.push(serde_json::from_value(serde_json::json!({
+            "id": "music", "assetId": clip.asset_id, "startMs": 0.0, "endMs": 2000.0
+        })).unwrap());
+        for (w, h) in [(1024.0, 680.0), (1440.0, 900.0)] {
+            st.volume_mode = false;
+            assert!(compute_editor_layout(&st, w, h).levels.is_empty());
+            st.toggle_volume_mode();
+            let lay = compute_editor_layout(&st, w, h);
+            assert_eq!(lay.levels.len(), st.doc.timeline.clips.len() + st.doc.audio_tracks.len());
+            for lane in &lay.levels {
+                let (x, y) = (lane.rect.x as f32 + lane.rect.width as f32 * 0.5, lane.rect.y as f32 + 4.0);
+                assert!(lane.rect.y + lane.rect.height <= f64::from(lay.track_viewport.y + lay.track_viewport.height));
+                let (id, kind) = level_pill(&lane.target);
+                assert_eq!(
+                    hit_test_editor_ui(&st, &lay, x, y),
+                    Some(UiControlHit::TimelinePill { id: id.to_owned(), kind })
+                );
+            }
+        }
+        // The volume of the clip sits in the Audio tab, and moves the same line.
+        st.selected_id = Some(clip.id.clone());
+        assert!(st.clip_sound_panel() && !st.selection_pane());
+        st.apply_panel_action(InspectorControlAction::SetClipGainDb(openscreen_core::clip_sound::Curve::Voice, -6.0));
+        let volumes = openscreen_core::level_lane::clip_volumes(&st.doc, &clip.id);
+        assert!((volumes[0].gain_db + 6.0).abs() < 1e-6);
+        let lay = compute_editor_layout(&st, 1440.0, 900.0);
+        assert!(lay.inspector_controls.iter().any(|c| c.id == "aud.clip.voice" && c.value_label == "-6.0 dB"));
     }
 
     #[test]

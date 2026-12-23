@@ -45,15 +45,15 @@ struct ClipWaveform: View {
             let below = wave.others.isEmpty ? 0 : size.height * 0.36
             let base = size.height - below
             // A floor keeps a silent card readable as sound.
-            draw(wave.levels.map { max(0.08, $0) }, in: context, width: size.width,
+            Self.draw(wave.levels.map { max(0.08, $0) }, in: context, width: size.width,
                  base: base, height: -base, ink: Color(hex: "#0b1220"), area: 0.16, line: 0.5)
-            draw(wave.others, in: context, width: size.width,
+            Self.draw(wave.others, in: context, width: size.width,
                  base: base + 1, height: below - 1, ink: .white, area: 0.38, line: 0.7)
         }
     }
 
     /// `height` is negative for a curve that stands up from `base`.
-    private func draw(
+    static func draw(
         _ levels: [Double], in context: GraphicsContext, width: Double,
         base: Double, height: Double, ink: Color, area: Double, line: Double
     ) {

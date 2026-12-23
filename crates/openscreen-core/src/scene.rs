@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::clip_sound::{self, ClipSound, Curve, LevelLine};
 use crate::captions::{
     caption_cues_to_scene_annotations, read_caption_settings,
 };
@@ -70,6 +71,17 @@ pub struct SceneClip {
     pub webcam_offset_sec: f64,
     #[serde(default)]
     pub has_audio: bool,
+    /// The sounds of the clip when their volume was changed. Empty: its own mix, as recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<SceneClipSound>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneClipSound {
+    pub path: String,
+    /// `[source second, level]`, straight from one point to the next.
+    pub line: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -525,6 +537,10 @@ pub struct SceneAudioTrack {
     pub fade_out_sec: f64,
     #[serde(default)]
     pub kind: SceneAudioTrackKind,
+    /// Level lines the sound follows, one on top of the other: its own, and the one of the
+    /// clips it plays over. `[second since start_sec, level]`, straight between points.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<Vec<[f64; 2]>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -733,6 +749,48 @@ pub fn audio_gain_linear(doc: &AxcutDocument) -> f32 {
     }
 }
 
+fn clip_sounds(sound: &ClipSound, mix: &str, window: [f64; 2]) -> Vec<SceneClipSound> {
+    let line = |curve| clip_sound::points(sound.line(curve), window).into_iter().map(|(t, l)| [t, l]).collect();
+    if !sound.apart {
+        return vec![SceneClipSound { path: mix.to_owned(), line: line(Curve::Voice) }];
+    }
+    let [voice, system] = crate::take_sounds::played_apart(mix);
+    [(voice, Curve::Voice), (system, Curve::Others)].into_iter()
+        // An empty path is a source that recorded nothing: the clip keeps its silence.
+        .map(|(path, curve)| SceneClipSound { path: path.unwrap_or_default(), line: line(curve) })
+        .collect()
+}
+
+/// The level lines of one curve over the whole film, as `[programme second, level]`, for
+/// the sounds that run across clips. Empty when nobody touched that curve.
+fn programme_line(doc: &AxcutDocument, kept: &[Interval], speeds: &[SpeedSpan], curve: Curve) -> Vec<[f64; 2]> {
+    if doc.timeline.clips.iter().all(|c| c.sound.as_ref().is_none_or(|s| s.line(curve).is_neutral())) {
+        return Vec::new();
+    }
+    let untouched = LevelLine::default();
+    let mut out = Vec::new();
+    for clip in &doc.timeline.clips {
+        let line = clip.sound.as_ref().map_or(&untouched, |s| s.line(curve));
+        let base = clip.timeline_start_sec - clip.source_start_sec;
+        for span in kept {
+            let (a, b) = (span.start_sec.max(clip.timeline_start_sec), span.end_sec.min(clip.timeline_end_sec));
+            if b <= a {
+                continue;
+            }
+            // A line that is straight on the ruler bends where the speed changes.
+            let mut at: Vec<f64> = clip_sound::points(line, [a - base, b - base]).iter().map(|p| p.0 + base)
+                .chain(speeds.iter().flat_map(|s| [s.start_sec, s.end_sec]).filter(|e| a < *e && *e < b))
+                .collect();
+            at.sort_by(f64::total_cmp);
+            for raw in at {
+                let level = if line.muted { 0. } else { line.level_at(raw - base) };
+                out.push([crate::timeline::playback_position_and_duration(kept, raw, speeds).0, level]);
+            }
+        }
+    }
+    out
+}
+
 /// Build the native multiclip stream (`buildNativeClipList` in `src/native/sceneDescription.ts`).
 pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
     let assets: HashMap<&str, &AxcutAsset> =
@@ -772,6 +830,9 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
                 source_end_sec,
                 webcam_offset_sec,
                 has_audio: clip_has_audio,
+                sounds: clip.sound.as_ref().map(|s| {
+                    clip_sounds(s, &asset.original_path, [clip.source_start_sec, source_end_sec])
+                }).unwrap_or_default(),
             })
         })
         .collect()
@@ -1031,7 +1092,17 @@ fn project_recording_audio(
             let (a, b) = (pair[0], pair[1]);
             let rate = speeds.iter().find(|r| a >= r.start_sec && a < r.end_sec)
                 .map_or(1.0, |r| r.speed);
+            // A generated voice follows the voice line of its clip.
+            let lines = doc.timeline.clips.iter()
+                .find(|c| c.timeline_start_sec <= a + 1e-9 && a + 1e-9 < c.timeline_end_sec)
+                .and_then(|c| Some((c, c.sound.as_ref().filter(|s| !s.voice.is_neutral())?)))
+                .map(|(c, sound)| {
+                    let base = c.source_start_sec - c.timeline_start_sec;
+                    clip_sound::points(&sound.voice, [a + base, b + base]).into_iter()
+                        .map(|(t, level)| [(t - base - a) / rate, level]).collect()
+                });
             tracks.push(SceneAudioTrack {
+                lines: lines.into_iter().collect(),
                 start_sec,
                 trim_start_sec: wav_start + (a - host.start_sec),
                 trim_end_sec: Some(wav_start + (b - host.start_sec)),
@@ -1519,7 +1590,17 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             fade_out_sec: piece.fade_out_ms as f64 / 1000.,
             kind: SceneAudioTrackKind::Voiceover,
             playback_rate: None,
+            lines: keys_line(piece.track, piece.source.start_sec),
         });
+    }
+    // What runs across clips also follows the curve of the clip it is heard on.
+    for (kind, curve) in [(SceneAudioTrackKind::Voiceover, Curve::Voice), (SceneAudioTrackKind::Music, Curve::Others)] {
+        let film = programme_line(doc, &kept, &speeds, curve);
+        if !film.is_empty() {
+            for t in audio_tracks.iter_mut().filter(|t| t.kind == kind) {
+                t.lines.push(film.iter().map(|[at, level]| [at - t.start_sec, *level]).collect());
+            }
+        }
     }
     // Visual seams do not split a WAV or add new audio fades.
     let audio_windows = doc.assets.iter().any(|a| a.camera_track.as_ref()
@@ -2025,6 +2106,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     }
 }
 
+fn keys_line(track: &AxcutAudioTrack, file_sec: f64) -> Vec<Vec<[f64; 2]>> {
+    let line: Vec<_> = track.level_keys.iter().map(|k| [k.source_sec - file_sec, k.level]).collect();
+    if line.is_empty() { Vec::new() } else { vec![line] }
+}
+
 /// Collapse continuous (music / looped voiceover) tracks into deduplicated pills, honor
 /// `offset_ms`, `source_start_sec`, `source_end_sec`, `end_ms` (+ `end_overflow_ms`), removed
 /// trim head, and expand `loop_enabled` into tiled programme slices matching TS
@@ -2175,6 +2261,7 @@ fn build_continuous_audio_tracks(
                 fade_in_sec,
                 fade_out_sec,
                 kind,
+                lines: keys_line(t, from_sec),
             });
         } else {
             let mut played = 0.0_f64;
@@ -2201,6 +2288,7 @@ fn build_continuous_audio_tracks(
                     fade_in_sec: if is_first { fade_in_sec } else { 0.0 },
                     fade_out_sec: if is_last { fade_out_sec } else { 0.0 },
                     kind,
+                    lines: keys_line(t, offset_sec + head_sec + played),
                 });
                 played += this_sec;
                 slices += 1;
@@ -3438,6 +3526,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
         }
         doc.audio_tracks = serde_json::from_value(json!([{
@@ -3465,6 +3554,71 @@ mod tests {
             reason: "narration".into(),
         });
         doc
+    }
+
+    #[test]
+    fn a_level_line_plays_the_same_in_the_preview_and_the_export() {
+        use crate::audio_live::resolve_audio_mix;
+        let mut doc: AxcutDocument = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 9,
+            "project": {"id":"p","title":"t","createdAt":"","updatedAt":""},
+            "assets": [
+                {"id":"rec","kind":"video","label":"","originalPath":"rec.mp4","durationSec":20.0},
+                {"id":"music","kind":"audio","label":"","originalPath":"music.wav","durationSec":20.0}
+            ],
+            "transcripts": [],
+            "timeline": {"clips":[
+                {"id":"a","assetId":"rec","sourceStartSec":10.0,"sourceEndSec":14.0,"timelineStartSec":0.0,"timelineEndSec":4.0,"origin":"user"},
+                {"id":"b","assetId":"rec","sourceStartSec":0.0,"sourceEndSec":4.0,"timelineStartSec":4.0,"timelineEndSec":8.0,"origin":"user"}
+            ], "speedRanges":[{"startSec":2.0,"endSec":4.0,"reason":"2"}]},
+            "audioTracks": [{"id":"m","assetId":"music","kind":"music","startMs":1000.0,"endMs":7000.0,"offsetMs":3000,
+                "durationSec":20.0,"levelKeys":[{"sourceSec":3.0,"level":0.5},{"sourceSec":5.0,"level":0.25}]}]
+        })).unwrap();
+        // The voice of the first clip goes down to silence, its other sounds are half way down.
+        let mut sound = ClipSound::default();
+        let end = sound.voice.hold(14., 0.1, [10., 14.]);
+        sound.voice.move_key(end, 14., 0., [10., 14.]);
+        sound.others.raise_to(12., 0.25);
+        doc.timeline.clips[0].sound = Some(sound);
+
+        let gain = |line: &[[f64; 2]], at: f64| {
+            let next = line.partition_point(|p| p[0] <= at);
+            let level = match (next.checked_sub(1).map(|i| line[i]), line.get(next)) {
+                (Some([a, from]), Some(&[b, to])) => from + (to - from) * (at - a) / (b - a),
+                (Some([_, l]), None) | (None, Some(&[_, l])) => l,
+                _ => 0.5,
+            };
+            clip_sound::gain(level)
+        };
+        let scene = build_scene_description(&doc, SceneOutput { width: 1920, height: 1080, fps: None });
+        assert_eq!(scene.clips[0].sounds[0].path, "rec.mp4");
+        assert!(scene.clips[1].sounds.is_empty());
+        for raw in [0.5, 1.5, 2.5, 3.5, 4.5, 5.9] {
+            let plan = resolve_audio_mix(&doc, raw, false);
+            if raw < 4. {
+                let line = &scene.clips[0].sounds[0].line;
+                assert!((plan.primary_gain - gain(line, 10. + raw)).abs() < 1e-5, "voice at {raw}");
+            }
+            let at = crate::audio_live::project_doc_raw_to_programme_sec(&doc, raw);
+            let music = &scene.audio_tracks[0];
+            if let Some(live) = plan.tracks.first() {
+                let exported: f32 = music.lines.iter().map(|l| gain(l, at - music.start_sec)).product();
+                assert!((live.gain - exported).abs() < 1e-5, "music at {raw}: {} {exported}", live.gain);
+            } else {
+                assert!(at < music.start_sec, "{raw}");
+            }
+        }
+
+        // With its two files, the take plays them side by side instead of its mix.
+        doc.timeline.clips[0].sound.as_mut().unwrap().apart = true;
+        let plan = resolve_audio_mix(&doc, 1.5, false);
+        assert!(plan.primary_muted);
+        let of = |id: &str| plan.tracks.iter().find(|t| t.asset_id == id).unwrap();
+        assert!((of("rec#voice").gain - clip_sound::gain(0.5 * 2.5 / 4.)).abs() < 1e-5);
+        assert_eq!((of("rec#system").gain, of("rec#system").source_time_sec), (0.25, 11.5));
+        // They are lost here: the mix takes the place of the voice.
+        assert_eq!(crate::take_sounds::planned(&doc, "rec#voice").unwrap().0, "rec.mp4");
+        assert_eq!(crate::take_sounds::planned(&doc, "rec#system"), None);
     }
 
     #[test]
@@ -3707,6 +3861,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.annotations.push(AxcutAnnotationRegion {
             id: "ann1".into(),
@@ -3759,6 +3914,7 @@ mod tests {
             muted: false,
             label: "VO".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "v1".into(),
@@ -3850,6 +4006,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.legacy_editor = Some(serde_json::json!({
             "aspectRatio": "auto",
@@ -3966,6 +4123,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         for frame_name in ["none", "window", "laptop", "monitor", "phone"] {
             doc.legacy_editor = Some(serde_json::json!({
@@ -4017,6 +4175,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.speed_ranges.push(crate::document::AxcutRange {
             start_sec: 2.0,
@@ -4165,6 +4324,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             },
             AxcutClip {
                 id: "c_synth".into(),
@@ -4188,6 +4348,7 @@ mod tests {
                     split_source_sec: 4.0,
                     animated_webcam_path: None,
                 }),
+                sound: None,
             },
             AxcutClip {
                 id: "c1b".into(),
@@ -4202,6 +4363,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             },
         ];
 
@@ -4377,6 +4539,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.legacy_editor = Some(serde_json::json!({
             "showWebcam": true,
@@ -4474,6 +4637,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.zoom_ranges.push(AxcutZoomRegion {
             id: "z1".into(),
@@ -4511,6 +4675,7 @@ mod tests {
             label: "BGM".into(),
             end_overflow_ms: None,
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         doc.audio_tracks.push(AxcutAudioTrack {
             id: "bgm_b".into(),
@@ -4532,6 +4697,7 @@ mod tests {
             label: "BGM".into(),
             end_overflow_ms: None,
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         // Figure with `figure_data: None`, Blur with `freehand_points` in 0..100, and auto-caption.
         doc.annotations.push(AxcutAnnotationRegion {
@@ -4804,6 +4970,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         // Default layout is vertical-stack and `webcamReactiveZoom` is intentionally OMITTED.
         doc.legacy_editor = Some(serde_json::json!({

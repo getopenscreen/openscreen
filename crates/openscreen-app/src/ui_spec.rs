@@ -372,6 +372,7 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
                 ctrl("tl.add_trim", "Toolbar", "Add trim range (scissors)", None, Button, All, &[WhenEditMode], &[], None),
                 ctrl("tl.add_annotation", "Toolbar", "Add annotation", None, Button, All, &[WhenEditMode], &[], None),
                 ctrl("tl.import_audio", "Toolbar", "Import audio file", None, Button, All, &[WhenEditMode], &[], None),
+                ctrl("tl.volume_mode", "Toolbar", "Adjust volume on the timeline (level lines)", None, Toggle, All, &[WhenEditMode], &[], None),
                 ctrl("tl.add_speed", "Toolbar", "Add speed range", None, Button, All, &[WhenEditMode], &[], None),
                 ctrl("tl.add_zoom", "Toolbar", "Add zoom range", None, Button, All, &[WhenEditMode], &[], None),
                 ctrl("tl.auto_focus_all", "Toolbar", "Auto-focus all zoom regions", None, Toggle, All, &[WhenEditMode], &[], None),

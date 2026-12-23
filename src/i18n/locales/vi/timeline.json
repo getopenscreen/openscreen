@@ -7,7 +7,8 @@
 		"addTrim": "Thêm cắt: xóa một đoạn video tại thời điểm hiện tại",
 		"addAnnotation": "Thêm văn bản, mũi tên, hình ảnh hoặc làm mờ tại thời điểm hiện tại",
 		"addSpeed": "Thêm thay đổi tốc độ tại thời điểm hiện tại",
-		"addCameraFullscreen": "Đổi bố cục tại đây"
+		"addCameraFullscreen": "Đổi bố cục tại đây",
+		"volumeMode": "Chỉnh âm lượng trên dòng thời gian: nhấp vào đường cong để đặt mức, kéo để thêm khung hình chính"
 	},
 	"hints": {
 		"pressZoom": "Nhấn {{key}} để thêm thu phóng",

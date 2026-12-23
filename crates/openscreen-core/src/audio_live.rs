@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::clip_sound::{self, Curve};
 use crate::document::{AudioTrackKind, AxcutAudioTrack, AxcutDocument};
 use crate::timeline::{
     is_raw_sec_kept, kept_raw_spans, kept_span_containing_raw, next_kept_raw_start_at_or_after,
@@ -795,6 +796,8 @@ pub fn resolve_audio_mix(
     let output_time_sec =
         crate::timeline::playback_position_and_duration(&kept, timeline_sec, &speeds).0;
     let mut tracks = Vec::new();
+    let voice_gain = clip_sound::gain_at(doc, timeline_sec, Curve::Voice);
+    let others_gain = clip_sound::gain_at(doc, timeline_sec, Curve::Others);
     for piece in voiceover_pieces(doc, &kept, &speeds) {
         let local = output_time_sec - piece.start_sec;
         let len = piece.source.end_sec - piece.source.start_sec;
@@ -803,7 +806,9 @@ pub fn resolve_audio_mix(
                 track_id: piece.track.id.clone(),
                 asset_id: piece.track.asset_id.clone(),
                 kind: AudioSourceKind::Voiceover,
-                gain: gain_with_fades(piece.track, len, local, piece.fade_in_ms, piece.fade_out_ms),
+                gain: gain_with_fades(piece.track, len, local, piece.fade_in_ms, piece.fade_out_ms)
+                    * clip_sound::track_keys_gain(piece.track, piece.source.start_sec + local)
+                    * voice_gain,
                 muted: false,
                 source_time_sec: piece.source.start_sec + local,
                 playback_rate: 1.,
@@ -811,7 +816,8 @@ pub fn resolve_audio_mix(
         }
     }
     for track in doc.audio_tracks.iter().filter(|t| plays_continuously(t)) {
-        if let Some(active) = evaluate_audio_track(doc, track, output_time_sec, &speeds) {
+        if let Some(mut active) = evaluate_audio_track(doc, track, output_time_sec, &speeds) {
+            active.gain *= if active.kind == AudioSourceKind::Voiceover { voice_gain } else { others_gain };
             tracks.push(active);
         }
     }
@@ -824,9 +830,31 @@ pub fn resolve_audio_mix(
                 track_id: track.id.clone(),
                 asset_id: track.asset_id.clone(),
                 kind: AudioSourceKind::Voiceover,
-                gain: track_gain(track, raw.end_sec - raw.start_sec, local),
+                gain: track_gain(track, raw.end_sec - raw.start_sec, local) * voice_gain,
                 muted: false,
                 source_time_sec: window.wav_offset_sec + local,
+                playback_rate,
+            });
+        }
+    }
+
+    // A take that keeps its two sounds apart plays both files, each on its own line. They
+    // carry speech like the recording did, so music ducks under them the same way.
+    let apart = pos.as_ref().filter(|_| !primary_muted).filter(|p| {
+        doc.timeline.clips.iter().find(|c| c.id == p.clip.id)
+            .and_then(|c| c.sound.as_ref()).is_some_and(|s| s.apart)
+    });
+    if let Some(p) = apart {
+        primary_muted = true;
+        for (source, gain) in [(crate::take_sounds::VOICE, voice_gain), (crate::take_sounds::SYSTEM, others_gain)] {
+            let id = format!("{}{source}", p.clip.asset_id);
+            tracks.push(ActiveAudioTrackGain {
+                track_id: id.clone(),
+                asset_id: id,
+                kind: AudioSourceKind::Voiceover,
+                gain,
+                muted: false,
+                source_time_sec: p.source_time_sec,
                 playback_rate,
             });
         }
@@ -844,7 +872,7 @@ pub fn resolve_audio_mix(
         primary_asset_id: pos.as_ref().map(|p| p.clip.asset_id.clone()),
         playback_rate,
         primary_muted,
-        primary_gain: if primary_muted { 0.0 } else { master_gain },
+        primary_gain: if primary_muted { 0.0 } else { master_gain * voice_gain },
         tracks,
     }
 }
@@ -891,11 +919,12 @@ fn evaluate_audio_track(
     }
 
     let muted = track.muted;
-    let gain = track_gain(track, playback_span_sec, local_sec);
     let base_src = track
         .source_start_sec
         .unwrap_or_else(|| track.offset_ms as f64 / 1000.0)
         .max(0.0);
+    let gain = track_gain(track, playback_span_sec, local_sec)
+        * clip_sound::track_keys_gain(track, base_src + local_sec);
     let source_end = track
         .source_end_sec
         .filter(|e| e.is_finite() && *e > base_src)
@@ -1026,6 +1055,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.trim_ranges.push(AxcutTrimRange {
             id: "tr1".into(),
@@ -1061,6 +1091,7 @@ mod tests {
             muted: false,
             label: "Voiceover".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
 
         // At t = 1.5s: fade-in is 50% -> 0.5 gain; primary unmuted and resolves primary_asset_id.
@@ -1143,6 +1174,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         // Head cut [0, 1], mid cut [3, 5], tail cut [10, 12] -> kept spans: [1, 3] (2s) + [5, 10] (5s)
         doc.timeline.trim_ranges = vec![
@@ -1254,6 +1286,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         let atomic = AtomicPlaybackClock::new();
@@ -1298,6 +1331,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.audio_tracks.push(AxcutAudioTrack {
             id: "bgm".into(),
@@ -1319,6 +1353,7 @@ mod tests {
             label: "BGM".into(),
             end_overflow_ms: None,
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
 
         doc.legacy_editor = Some(serde_json::json!({ "audioGainDb": -6.0 }));

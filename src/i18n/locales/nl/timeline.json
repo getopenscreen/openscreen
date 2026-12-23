@@ -7,7 +7,8 @@
 		"addTrim": "Trim toevoegen: verwijdert een deel van de video op het huidige tijdstip",
 		"addAnnotation": "Tekst, pijl, afbeelding of blur toevoegen op het huidige tijdstip",
 		"addSpeed": "Snelheidswijziging toevoegen op het huidige tijdstip",
-		"addCameraFullscreen": "Full Camera toevoegen: toont de camera op volledig scherm op het huidige tijdstip"
+		"addCameraFullscreen": "Full Camera toevoegen: toont de camera op volledig scherm op het huidige tijdstip",
+		"volumeMode": "Volume aanpassen op de tijdlijn: klik op een curve om het niveau in te stellen, sleep om een keyframe toe te voegen"
 	},
 	"hints": {
 		"pressZoom": "Druk op {{key}} om zoom toe te voegen",

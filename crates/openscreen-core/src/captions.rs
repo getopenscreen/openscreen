@@ -878,6 +878,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "a1".into(),

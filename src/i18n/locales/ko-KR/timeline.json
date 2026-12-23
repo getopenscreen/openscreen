@@ -7,7 +7,8 @@
 		"addTrim": "트림 추가: 현재 시점에서 영상의 한 구간을 제거합니다",
 		"addAnnotation": "현재 시점에 텍스트, 화살표, 이미지 또는 블러 추가",
 		"addSpeed": "현재 시점에 속도 변경 추가",
-		"addCameraFullscreen": "여기서 레이아웃 변경"
+		"addCameraFullscreen": "여기서 레이아웃 변경",
+		"volumeMode": "타임라인에서 볼륨 조절: 곡선을 클릭해 레벨을 정하고, 드래그해 키프레임을 추가합니다"
 	},
 	"hints": {
 		"pressZoom": "{{key}}를 눌러 줌 추가",

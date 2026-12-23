@@ -32,6 +32,7 @@ public enum EditorTimelineHotkey: Equatable, Sendable {
     case addTrim
     case addAnnotation
     case recordVoice
+    case volumeMode
     case deleteSelection
 }
 
@@ -100,6 +101,7 @@ public enum EditorKeyboardRouter {
         case "t": return .addTrim
         case "a": return .addAnnotation
         case "v": return .recordVoice
+        case "l": return .volumeMode
         default: return nil
         }
     }
@@ -924,6 +926,9 @@ public struct EditorShellView: View {
                         controller.inspectorOpen = true
                         controller.narration.toggleTake()
                     }
+                    return nil
+                case .volumeMode:
+                    controller.toggleVolumeMode()
                     return nil
                 case .deleteSelection:
                     if controller.selection != nil {

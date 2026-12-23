@@ -27,6 +27,7 @@ pub enum ShortcutActionId {
     #[serde(alias = "splitClip", alias = "addCameraFullscreen")]
     ChangeLayout,
     RecordVoiceover,
+    VolumeMode,
     Duplicate,
     PlayPause,
     Copy,
@@ -44,6 +45,7 @@ impl ShortcutActionId {
             Self::AddAnnotation,
             Self::AddAudio,
             Self::RecordVoiceover,
+            Self::VolumeMode,
             Self::Duplicate,
             Self::PlayPause,
             Self::Copy,
@@ -61,6 +63,7 @@ impl ShortcutActionId {
             Self::AddAnnotation => "Add Annotation",
             Self::AddAudio => "Import music or sound effects",
             Self::RecordVoiceover => "Record voice in Transcript",
+            Self::VolumeMode => "Adjust volume on the timeline",
             Self::Duplicate => "Duplicate Selected",
             Self::PlayPause => "Play / Pause",
             Self::Copy => "Copy Selected",
@@ -312,6 +315,15 @@ impl ShortcutMap {
             ShortcutActionId::RecordVoiceover,
             ShortcutBinding {
                 vk: b'V' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
+        );
+        bindings.insert(
+            ShortcutActionId::VolumeMode,
+            ShortcutBinding {
+                vk: b'L' as u16,
                 ctrl: false,
                 shift: false,
                 alt: false,

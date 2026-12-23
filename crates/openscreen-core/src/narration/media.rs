@@ -418,6 +418,7 @@ pub fn attach(
         end_overflow_ms: None,
         origin: RegionOrigin::User,
         label: "Narration".to_owned(),
+        level_keys: Vec::new(),
     });
     Ok(())
 }

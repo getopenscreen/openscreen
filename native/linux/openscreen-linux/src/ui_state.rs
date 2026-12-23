@@ -187,6 +187,8 @@ pub struct V4TimelineModel {
     /// Computed with the static timeline, never during playhead motion.
     pub speech: std::sync::Arc<[openscreen_core::narration::SpeechSpan]>,
     pub waves: std::sync::Arc<[openscreen_core::clip_wave::ClipWave]>,
+    /// The level lines, while the timeline is in volume mode.
+    pub levels: Option<Vec<openscreen_core::level_lane::LevelLane>>,
 }
 
 /// Raw un-trimmed clip span of the timeline (e.g. 12.0s for two 6s clips, matching v2.5.0 ruler).
@@ -445,6 +447,7 @@ impl V4TimelineModel {
             pills,
             speech: openscreen_core::narration::speech_preview(doc).into(),
             waves: Vec::new().into(),
+            levels: None,
         }
     }
 
@@ -1583,6 +1586,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.zoom_ranges.push(AxcutZoomRegion {
             id: "z1".into(),
@@ -1712,6 +1716,7 @@ mod tests {
                 muted: false,
                 label: lane.into(),
                 origin: RegionOrigin::User,
+                level_keys: Vec::new(),
             });
         }
         let model = V4TimelineModel::build(&doc, 0., 1000., false, 1.);

@@ -118,6 +118,7 @@ fn make_two_clip_transcribed_doc() -> AxcutDocument {
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     doc.timeline.clips.push(AxcutClip {
         id: "c2".into(),
@@ -132,6 +133,7 @@ fn make_two_clip_transcribed_doc() -> AxcutDocument {
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     doc.zoom_ranges.push(AxcutZoomRegion {
         id: "z1".into(),
@@ -874,6 +876,7 @@ fn timeline_empty_scrub_pill_edit_and_clip_pencil_trash_dispatch() {
         muted: false,
         label: "bgm.wav".into(),
         origin: RegionOrigin::User,
+        level_keys: Vec::new(),
     });
     let mut model2 = V4TimelineModel::build(&doc, 1.0, width, false, 1.0);
     fit_lanes(&mut model2, height);

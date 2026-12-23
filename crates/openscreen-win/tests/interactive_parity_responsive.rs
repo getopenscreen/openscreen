@@ -352,6 +352,7 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
         source_start_sec: None,
         source_end_sec: None,
         origin: RegionOrigin::User,
+        level_keys: Vec::new(),
     });
     state.doc = openscreen_core::layout_regions::add_layout_change(
         &state.doc,

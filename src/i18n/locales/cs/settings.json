@@ -396,7 +396,11 @@
 		"muteRecording": "Ztlumit nahrávku",
 		"help": "Hlas se automaticky vyrovná na standardní hlasitost. Výstupní úroveň upravte od ní; aplikuje se stejně v náhledu i při exportu.",
 		"reset": "Obnovit zvuk",
-		"title": "Zvuk"
+		"title": "Zvuk",
+		"selectedClip": "Vybraný klip",
+		"voice": "Hlas",
+		"otherSounds": "Ostatní zvuky",
+		"clipSound": "Zvuk klipu"
 	},
 	"language": {
 		"title": "Jazyk"

@@ -7,7 +7,8 @@
 		"addTrim": "Trim hinzufügen: entfernt einen Abschnitt des Videos zum aktuellen Zeitpunkt",
 		"addAnnotation": "Text, Pfeil, Bild oder Weichzeichner zum aktuellen Zeitpunkt hinzufügen",
 		"addSpeed": "Tempowechsel zum aktuellen Zeitpunkt hinzufügen",
-		"addCameraFullscreen": "Layout hier ändern"
+		"addCameraFullscreen": "Layout hier ändern",
+		"volumeMode": "Lautstärke auf der Timeline anpassen: Klicken Sie auf eine Kurve, um den Pegel festzulegen, ziehen Sie, um einen Keyframe hinzuzufügen"
 	},
 	"hints": {
 		"pressZoom": "Drücke {{key}}, um einen Zoom hinzuzufügen",

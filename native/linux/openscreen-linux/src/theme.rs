@@ -1131,7 +1131,8 @@ window.osd.openscreen-camera-bubble,
     background-color: {surface_hi};
     color: {fg_emph};
 }}
-.openscreen-timeline-btn.active {{
+.openscreen-timeline-btn.active,
+.openscreen-timeline-btn:checked {{
     background-color: {accent_soft};
 }}
 .openscreen-play-circle {{

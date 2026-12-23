@@ -7,7 +7,8 @@
 		"addTrim": "Aggiungi un taglio: rimuove una parte del video nel momento attuale",
 		"addAnnotation": "Aggiungi testo, una freccia, un'immagine o una sfocatura nel momento attuale",
 		"addSpeed": "Aggiungi un cambio di velocità nel momento attuale",
-		"addCameraFullscreen": "Cambia disposizione qui"
+		"addCameraFullscreen": "Cambia disposizione qui",
+		"volumeMode": "Regola il volume sulla timeline: fai clic su una curva per impostarne il livello, trascina per aggiungere un fotogramma chiave"
 	},
 	"hints": {
 		"pressZoom": "Premi {{key}} per aggiungere zoom",

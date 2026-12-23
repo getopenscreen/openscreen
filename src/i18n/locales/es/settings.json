@@ -396,7 +396,11 @@
 		"muteRecording": "Silenciar la grabación",
 		"help": "Las voces se nivelan automáticamente a una sonoridad estándar. Ajusta el nivel de salida a partir de ahí; se aplica igual en la vista previa y en la exportación.",
 		"reset": "Restablecer audio",
-		"title": "Audio"
+		"title": "Audio",
+		"selectedClip": "Clip seleccionado",
+		"voice": "Voz",
+		"otherSounds": "Otros sonidos",
+		"clipSound": "Sonido del clip"
 	},
 	"language": {
 		"title": "Idioma"

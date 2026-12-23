@@ -7,7 +7,8 @@
 		"addTrim": "Dodaj przycięcie: usuwa fragment wideo w bieżącym czasie",
 		"addAnnotation": "Dodaj tekst, strzałkę, obraz lub rozmycie w bieżącym czasie",
 		"addSpeed": "Dodaj zmianę prędkości w bieżącym czasie",
-		"addCameraFullscreen": "Zmień układ tutaj"
+		"addCameraFullscreen": "Zmień układ tutaj",
+		"volumeMode": "Dostosuj głośność na osi czasu: kliknij krzywą, aby ustawić poziom, przeciągnij, aby dodać klatkę kluczową"
 	},
 	"hints": {
 		"pressZoom": "Naciśnij {{key}}, aby dodać powiększenie",

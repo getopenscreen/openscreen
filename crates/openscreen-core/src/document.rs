@@ -605,6 +605,9 @@ pub struct AxcutClip {
     pub rotation: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inserted_speech: Option<InsertedSpeechMeta>,
+    /// Volume set on the curves of the card. Absent: everything plays as recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<crate::clip_sound::ClipSound>,
 }
 
 impl AxcutClip {
@@ -1145,6 +1148,10 @@ pub struct AxcutAudioTrack {
     pub offset_ms: u64,
     #[serde(default)]
     pub gain_db: f64,
+    /// Volume keyframes, on top of `gain_db`, see `clip_sound::track_line`. Times are in
+    /// the file, and keep counting past its end when it loops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level_keys: Vec<crate::clip_sound::LevelKey>,
     #[serde(rename = "loop", default)]
     pub loop_enabled: bool,
     #[serde(default)]

@@ -81,6 +81,7 @@ fn make_rich_doc() -> AxcutDocument {
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     doc.timeline.clips.push(AxcutClip {
         id: "clip_2".into(),
@@ -95,6 +96,7 @@ fn make_rich_doc() -> AxcutDocument {
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     doc.transcripts.push(AxcutTranscript {
         asset_id: "asset_screen_1".into(),

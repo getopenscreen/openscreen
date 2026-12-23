@@ -244,6 +244,7 @@ pub fn append_recording(
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     (asset_id, clip_id)
 }

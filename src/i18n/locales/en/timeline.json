@@ -7,7 +7,8 @@
 		"addTrim": "Add a trim: removes a section of the video at the current time",
 		"addAnnotation": "Add text, an arrow, an image or a blur at the current time",
 		"addSpeed": "Add a speed change at the current time",
-		"addCameraFullscreen": "Change layout here"
+		"addCameraFullscreen": "Change layout here",
+		"volumeMode": "Adjust volume on the timeline: click a curve to set its level, drag to add a keyframe"
 	},
 	"hints": {
 		"pressZoom": "Press {{key}} to add zoom",

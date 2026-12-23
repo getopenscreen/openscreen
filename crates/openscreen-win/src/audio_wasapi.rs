@@ -16,6 +16,7 @@ use openscreen_core::audio_live::{
     AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
+use openscreen_core::take_sounds;
 
 /// Decoded planar stereo f32 PCM buffer for one project asset (`asset_id`).
 #[derive(Debug, Clone)]
@@ -216,25 +217,36 @@ pub fn spawn_decode_audio_for_doc(
         }
     }
 
-    let mut missing_jobs: Vec<(String, String, f64, bool)> = Vec::new();
+    for clip in doc.timeline.clips.iter().filter(|c| c.sound.as_ref().is_some_and(|s| s.apart)) {
+        for source in [take_sounds::VOICE, take_sounds::SYSTEM] {
+            let id = format!("{}{source}", clip.asset_id);
+            if seen.insert(id.clone()) {
+                needed_ids.push(id);
+            }
+        }
+    }
+
+    // Id, file, the file whose loudness it follows, duration, voice.
+    let mut missing_jobs: Vec<(String, String, String, f64, bool)> = Vec::new();
     if let Ok(mut g) = audio.lock() {
         g.doc = doc.clone();
         // Retain only assets still referenced by this document so old projects don't leak RAM.
-        let valid_ids: HashSet<&str> = doc.assets.iter().map(|a| a.id.as_str()).collect();
-        g.asset_pcm.retain(|id, _| valid_ids.contains(id.as_str()));
+        // The two sounds of a take stay too, for an undo followed by a redo.
+        let valid_ids: HashSet<String> = doc.assets.iter()
+            .flat_map(|a| ["", take_sounds::VOICE, take_sounds::SYSTEM].map(|s| format!("{}{s}", a.id)))
+            .collect();
+        g.asset_pcm.retain(|id, _| valid_ids.contains(id));
         g.asset_pcm_source
-            .retain(|id, _| valid_ids.contains(id.as_str()));
+            .retain(|id, _| valid_ids.contains(id));
         g.asset_waveform_peaks
-            .retain(|id, _| valid_ids.contains(id.as_str()));
+            .retain(|id, _| valid_ids.contains(id));
         g.asset_loudness_gain
-            .retain(|id, _| valid_ids.contains(id.as_str()));
+            .retain(|id, _| valid_ids.contains(id));
         // Invalidate any cached asset whose SSOT effective audio source changed (e.g. toggling
         // between `Recorded` mic audio and `Avatar` synthesized narration on `camera_track`).
         for aid in &needed_ids {
-            if let Some(asset) = doc.assets.iter().find(|a| &a.id == aid) {
-                let resolved = crate::settings_store::resolve_bundled_asset_path(
-                    asset.effective_audio_source_path(),
-                );
+            if let Some((path, _)) = take_sounds::planned(doc, aid) {
+                let resolved = crate::settings_store::resolve_bundled_asset_path(&path);
                 if g.asset_pcm_source.get(aid).map(String::as_str) != Some(resolved.as_str()) {
                     g.asset_pcm.remove(aid);
                     g.asset_waveform_peaks.remove(aid);
@@ -253,16 +265,17 @@ pub fn spawn_decode_audio_for_doc(
             if g.asset_pcm.contains_key(aid) {
                 continue;
             }
-            if let Some(asset) = doc.assets.iter().find(|a| &a.id == aid) {
-                let resolved = crate::settings_store::resolve_bundled_asset_path(
-                    asset.effective_audio_source_path(),
-                );
-                if Path::new(&resolved).is_file() {
+            let source = aid.trim_end_matches(take_sounds::VOICE).trim_end_matches(take_sounds::SYSTEM);
+            let asset = doc.assets.iter().find(|a| a.id == source);
+            if let Some((asset, (path, heard_as))) = asset.zip(take_sounds::planned(doc, aid)) {
+                let resolved = crate::settings_store::resolve_bundled_asset_path(&path);
+                let heard_as = crate::settings_store::resolve_bundled_asset_path(&heard_as);
+                if Path::new(&resolved).is_file() && g.decoding.insert((aid.clone(), resolved.clone())) {
                     let clip_span = doc
                         .timeline
                         .clips
                         .iter()
-                        .filter(|c| &c.asset_id == aid)
+                        .filter(|c| c.asset_id == source)
                         .map(|c| c.source_end_sec.unwrap_or(c.timeline_end_sec - c.timeline_start_sec))
                         .fold(0.0_f64, f64::max);
                     let track_span = doc
@@ -278,12 +291,12 @@ pub fn spawn_decode_audio_for_doc(
                         .or_else(|| (track_span > 0.2).then_some(track_span))
                         .unwrap_or(120.0)
                         .clamp(1.0, 300.0);
-                    let is_voice = doc.timeline.clips.iter().any(|c| &c.asset_id == aid)
+                    let is_voice = doc.timeline.clips.iter().any(|c| c.asset_id == source)
                         || doc.audio_tracks.iter().any(|t| {
                             &t.asset_id == aid
                                 && t.kind == openscreen_core::document::AudioTrackKind::Voiceover
                         });
-                    missing_jobs.push((aid.clone(), resolved, dur, is_voice));
+                    missing_jobs.push((aid.clone(), resolved, heard_as, dur, is_voice));
                 }
             }
         }
@@ -295,7 +308,7 @@ pub fn spawn_decode_audio_for_doc(
 
     let audio_clone = Arc::clone(audio);
     std::thread::spawn(move || {
-        for (asset_id, resolved, dur, is_voice) in missing_jobs {
+        for (asset_id, resolved, heard_as, dur, is_voice) in missing_jobs {
             let decoded_opt: Option<DecodedAssetPcm> = if resolved
                 .to_ascii_lowercase()
                 .ends_with(".wav")
@@ -308,11 +321,12 @@ pub fn spawn_decode_audio_for_doc(
                 decode_via_compositor_if_enabled(&resolved, dur)
             };
 
+            let job = (asset_id.clone(), resolved.clone());
             if let Some(pcm) = decoded_opt {
                 let peaks = compute_waveform_peaks(&pcm.left, 120);
                 // Measure `-16 LUFS` voice loudness normalization gain on this background thread
                 // via `compositor::audio::loudness_gain_db` (shares process cache with Export!).
-                let loudness_lin = measure_voice_loudness_linear(&resolved, is_voice);
+                let loudness_lin = measure_voice_loudness_linear(&heard_as, is_voice);
                 if let Ok(mut guard) = audio_clone.lock() {
                     if !peaks.is_empty() {
                         guard.asset_waveform_peaks.insert(asset_id.clone(), peaks);
@@ -321,6 +335,9 @@ pub fn spawn_decode_audio_for_doc(
                     guard.asset_pcm_source.insert(asset_id.clone(), resolved);
                     guard.asset_pcm.insert(asset_id, Arc::new(pcm));
                 }
+            }
+            if let Ok(mut guard) = audio_clone.lock() {
+                guard.decoding.remove(&job);
             }
         }
     });
@@ -767,6 +784,8 @@ pub struct SharedAudioMixerState {
     /// Resolved audio source file path last decoded into `asset_pcm[asset_id]` (allows instant
     /// invalidation when toggling a clip's camera source between Recorded mic and AI Avatar voice).
     pub asset_pcm_source: HashMap<String, String>,
+    /// Sounds being decoded, by id and file, so that a drag does not start one twice.
+    pub decoding: HashSet<(String, String)>,
     /// Per-asset normalized waveform peaks (`AUD-4`: enables waveforms on every audio/voiceover pill).
     pub asset_waveform_peaks: HashMap<String, Vec<f32>>,
     /// Per-asset `-16 LUFS` voice loudness normalization linear gain (measured via
@@ -837,6 +856,7 @@ impl SharedAudioMixerState {
             track_wsolas: HashMap::new(),
             asset_pcm: HashMap::new(),
             asset_pcm_source: HashMap::new(),
+            decoding: HashSet::new(),
             asset_waveform_peaks: HashMap::new(),
             asset_loudness_gain: HashMap::new(),
             decoded_pcm: None,
@@ -2436,6 +2456,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.mute_ranges.push(AxcutRange {
             start_sec: 1.0,
@@ -2505,6 +2526,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         bind_take(&mut doc, "host", 2.125, 2.5, std::path::Path::new("take.wav"), 125).unwrap();
         silence(&mut doc, "host", 2.5, 2.625);
@@ -2586,6 +2608,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         // Build deterministic decoded PCM where sample[i] == i / 48000.0 so we can prove
@@ -2686,6 +2709,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.clips.push(AxcutClip {
             id: "clip2".into(),
@@ -2700,6 +2724,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.audio_tracks.push(AxcutAudioTrack {
             id: "vo1".into(),
@@ -2721,6 +2746,7 @@ mod tests {
             muted: false,
             label: "Voiceover".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
 
         // Mix into a 44.1 kHz output device (like Logitech PRO X) from 48 kHz asset buffers!
@@ -2813,6 +2839,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         // 1 kHz sine tone at 0.25 amplitude
         let sr = 48_000usize;
@@ -2938,6 +2965,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.audio_tracks.push(openscreen_core::document::AxcutAudioTrack {
             id: "aud_music".into(),
@@ -2959,6 +2987,7 @@ mod tests {
             muted: false,
             label: "BGM".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
 
         let tone = vec![0.5_f32; sr * 4];
@@ -2998,6 +3027,7 @@ mod tests {
             muted: false,
             label: "VO".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         let mut mixer_duck = SharedAudioMixerState::new(doc, sr as u32);
         mixer_duck.clock.mute_recording = true;
@@ -3053,6 +3083,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.trim_ranges.push(AxcutTrimRange {
             id: "tr1".into(),
@@ -3184,6 +3215,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         let audio = Arc::new(Mutex::new(SharedAudioMixerState::new(doc.clone(), 16_000)));
@@ -3299,6 +3331,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
             if (rate - 1.0).abs() > 0.01 {
                 doc.timeline.speed_ranges.push(AxcutRange {

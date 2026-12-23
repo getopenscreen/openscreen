@@ -46,8 +46,8 @@ public struct TimelineToolbarLayout: Equatable, Sendable {
         let zoomSliderW: CGFloat = isCompact ? 50 : 68
         let zoomSpacing: CGFloat = isCompact ? 4 : 5
 
-        // Left: Wand + Div + 8 edit tools (Trim, Split, Annotation, Audio, Speed, Zoom, AutoFocus, Layout) + optional (Div + Eraser)
-        let buttonCount: CGFloat = hasEditRegions ? 10 : 9
+        // Left: Wand + Div + 9 edit tools (Trim, Split, Annotation, Audio, Volume, Speed, Zoom, AutoFocus, Layout) + optional (Div + Eraser)
+        let buttonCount: CGFloat = hasEditRegions ? 11 : 10
         let dividerCount: CGFloat = hasEditRegions ? 2 : 1
         let voiceoverChipW: CGFloat = isRecordingVoiceover
             ? (showVoiceoverStopLabel ? 136 : 92) + spacing
@@ -240,6 +240,28 @@ public struct V4TimelineView: View {
             || !(controller.document.layoutRegions ?? []).isEmpty
     }
 
+    private var volumeMode: Bool {
+        controller.volumeMode && controller.mode == .edit
+    }
+
+    /// In volume mode the lanes without sound give their height to the level lines.
+    private func laneHeights(total: CGFloat, isCompact: Bool) -> (lane: CGFloat, audio: CGFloat, clip: CGFloat) {
+        guard volumeMode else {
+            return isCompact ? (lane: 22, audio: 24, clip: 54) : (lane: 24, audio: 28, clip: 66)
+        }
+        let lane: CGFloat = 12
+        let around: CGFloat = 73 + (isCompact ? 8 : 12) + navigatorBottomPadding(isCompact: isCompact)
+        let room: CGFloat = total - around - lane * 5
+        return (lane: lane, audio: min(60, max(28, room * 0.34)), clip: min(150, max(66, room * 0.66)))
+    }
+
+    /// The part of a card on screen, from 0 to 1.
+    private func shownPart(x: CGFloat, width: CGFloat) -> ClosedRange<Double> {
+        let from = min(1, max(0, -x / max(1, width)))
+        let to = min(1, max(0, (usableTrackWidth - x) / max(1, width)))
+        return Double(from)...Double(max(from, to))
+    }
+
     private func resignTextFocus() {
         if let responder = NSApp.keyWindow?.firstResponder,
            (responder is NSText) || (responder is NSTextView) || (responder is NSTextField) {
@@ -255,9 +277,10 @@ public struct V4TimelineView: View {
 
             GeometryReader { geo in
                 let isCompact = geo.size.height < 312
-                let laneH: CGFloat = isCompact ? 22 : 24
-                let audioH: CGFloat = isCompact ? 24 : 28
-                let clipH: CGFloat = isCompact ? 54 : 66
+                let heights = laneHeights(total: geo.size.height, isCompact: isCompact)
+                let laneH = heights.lane
+                let audioH = heights.audio
+                let clipH = heights.clip
 
                 ZStack(alignment: .topLeading) {
                     if controller.mode == .edit {
@@ -676,6 +699,21 @@ public struct V4TimelineView: View {
                 resignTextFocus()
                 importAudioFileFromPanel()
             }
+
+            // Volume mode (`volume-2`, L)
+            toolIconButton(
+                "volume-2",
+                fallback: "speaker.wave.2",
+                size: btnSize,
+                tint: controller.volumeMode ? p.brand : nil,
+                bg: controller.volumeMode ? p.accentSoft : Color.clear,
+                help: i18n.string("timeline.buttons.volumeMode", fallback: "Adjust volume on the timeline") + " (L)",
+                palette: p
+            ) {
+                resignTextFocus()
+                controller.toggleVolumeMode()
+            }
+            .accessibilityValue(controller.volumeMode ? "On" : "Off")
 
             // 6. Speed (`clock`, S)
             toolIconButton("clock", fallback: "gauge.with.needle", size: btnSize, help: i18n.string("timeline.addSpeed"), palette: p) {
@@ -1756,7 +1794,7 @@ public struct V4TimelineView: View {
                     candyPill(
                         icon: "music",
                         fallback: "music.note",
-                        title: track.label,
+                        title: volumeMode ? nil : track.label,
                         topColor: topColor,
                         bottomColor: bottomColor,
                         selected: controller.selection == .audioTrack(id: track.id),
@@ -1820,6 +1858,15 @@ public struct V4TimelineView: View {
                             }
                         )
                     }
+                    .overlay {
+                        if volumeMode {
+                            LevelLines(
+                                controller: controller, narration: controller.narration, id: track.id, isClip: false,
+                                title: track.label, size: CGSize(width: w, height: pillH),
+                                showing: shownPart(x: x, width: w)
+                            )
+                        }
+                    }
                     .contextMenu {
                         Button(track.muted ? (fr ? "Réactiver le son" : "Unmute") : (fr ? "Couper le son" : "Mute")) {
                             controller.mutate { doc in
@@ -1860,7 +1907,7 @@ public struct V4TimelineView: View {
                 ZStack(alignment: .leading) {
                     // Back sibling: clip card surface + duration + unified click / double-click / reorder-drag
                     HStack(spacing: 0) {
-                        if showDuration {
+                        if showDuration && !volumeMode {
                             Text(formatDetailedTimecode(dur))
                                 .font(.system(size: 12, weight: .semibold)).monospacedDigit()
                                 .foregroundStyle(Color(hex: "#0b1220"))
@@ -1872,9 +1919,11 @@ public struct V4TimelineView: View {
                     }
                     .frame(width: w, height: height, alignment: .leading)
                     .background(alignment: .bottom) {
-                        ClipWaveform(narration: controller.narration, clipID: clip.id)
-                            .frame(height: height * 0.58)
-                            .accessibilityHidden(true)
+                        if !volumeMode {
+                            ClipWaveform(narration: controller.narration, clipID: clip.id)
+                                .frame(height: height * 0.58)
+                                .accessibilityHidden(true)
+                        }
                     }
                     .background(LinearGradient(colors: [color, base], startPoint: .top, endPoint: .bottom))
                     .overlay(alignment: .bottomLeading) {
@@ -1929,8 +1978,15 @@ public struct V4TimelineView: View {
                             }
                     )
 
+                    if volumeMode {
+                        LevelLines(
+                            controller: controller, narration: controller.narration, id: clip.id, isClip: true,
+                            size: CGSize(width: w, height: height), showing: shownPart(x: x, width: w)
+                        )
+                    }
+
                     // Front sibling: inline Edit (pencil) and Delete (trash) action buttons
-                    HStack(spacing: 0) {
+                    if !volumeMode { HStack(spacing: 0) {
                         if w >= 38 {
                             ClipActionCircleButton(
                                 icon: hold ? "sparkles" : "pencil",
@@ -1971,7 +2027,7 @@ public struct V4TimelineView: View {
                             .padding(.trailing, 8)
                         }
                     }
-                    .frame(width: w, height: height)
+                    .frame(width: w, height: height) }
                 }
                 .contextMenu {
                     Button(fr ? "Modifier le clip…" : "Edit clip…") {
@@ -2126,7 +2182,7 @@ public struct V4TimelineView: View {
     private func candyPill(
         icon: String,
         fallback: String,
-        title: String,
+        title: String?,
         topColor: Color,
         bottomColor: Color,
         selected: Bool,
@@ -2135,12 +2191,14 @@ public struct V4TimelineView: View {
         palette p: ResolvedThemePalette
     ) -> some View {
         HStack(spacing: 5) {
-            LucideIconView(icon, size: 12, strokeWidth: 2.0, fallback: fallback)
-                .foregroundStyle(Color(hex: "#0b1220"))
-            Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color(hex: "#0b1220"))
-                .lineLimit(1)
+            if let title {
+                LucideIconView(icon, size: 12, strokeWidth: 2.0, fallback: fallback)
+                    .foregroundStyle(Color(hex: "#0b1220"))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#0b1220"))
+                    .lineLimit(1)
+            }
         }
         .padding(.horizontal, 8)
         .frame(width: width, height: height, alignment: .leading)

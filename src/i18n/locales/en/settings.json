@@ -396,7 +396,11 @@
 		"muteRecording": "Mute recording",
 		"help": "Voices are levelled to a standard loudness automatically. Adjust the output level from there; it applies identically in the preview and the export.",
 		"reset": "Reset audio",
-		"title": "Audio"
+		"title": "Audio",
+		"selectedClip": "Selected clip",
+		"voice": "Voice",
+		"otherSounds": "Other sounds",
+		"clipSound": "Clip sound"
 	},
 	"language": {
 		"title": "Language"

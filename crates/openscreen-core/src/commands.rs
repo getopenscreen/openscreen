@@ -201,6 +201,19 @@ pub enum DocumentCommand {
         #[serde(default)]
         label: Option<String>,
     },
+    /// The two level lines of a clip. `None` goes back to the recorded volume.
+    #[serde(rename_all = "camelCase")]
+    SetClipSound {
+        clip_id: String,
+        #[serde(default)]
+        sound: Option<crate::clip_sound::ClipSound>,
+    },
+    /// The level line of an added sound, on every fragment of its pill.
+    #[serde(rename_all = "camelCase")]
+    SetTrackLine {
+        track_id: String,
+        line: crate::clip_sound::LevelLine,
+    },
     #[serde(rename_all = "camelCase")]
     ToggleMuteRecording {
         start_sec: f64,
@@ -1004,10 +1017,28 @@ pub fn apply_command_raw(
                 muted: false,
                 label: label.unwrap_or_else(|| "Audio Track".to_string()),
                 origin: RegionOrigin::User,
+                level_keys: Vec::new(),
             });
             Ok(("Add audio track".to_string(), Some(id)))
         }
 
+        DocumentCommand::SetClipSound { clip_id, sound } => {
+            let clip = doc.timeline.clips.iter_mut().find(|c| c.id == clip_id)
+                .with_context(|| format!("clip `{clip_id}` not found"))?;
+            clip.sound = sound.and_then(crate::clip_sound::ClipSound::stored);
+            Ok(("Change clip volume".to_string(), Some(clip_id)))
+        }
+        DocumentCommand::SetTrackLine { track_id, line } => {
+            let group = doc.audio_tracks.iter().find(|t| t.id == track_id)
+                .with_context(|| format!("audio track `{track_id}` not found"))?
+                .track_id.clone().filter(|g| !g.is_empty());
+            for track in doc.audio_tracks.iter_mut()
+                .filter(|t| t.id == track_id || (group.is_some() && t.track_id == group))
+            {
+                crate::clip_sound::set_track_line(track, line.clone());
+            }
+            Ok(("Change sound volume".to_string(), Some(track_id)))
+        }
         DocumentCommand::ToggleMuteRecording {
             start_sec,
             end_sec,
@@ -1924,6 +1955,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         let tr = AxcutTranscript {
             asset_id: "a1".into(),
@@ -2192,6 +2224,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
         }
         doc.timeline.trim_ranges.push(AxcutTrimRange {
@@ -2311,6 +2344,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
         }
 
@@ -2390,6 +2424,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             },
             AxcutClip {
                 id: "c_synth".into(),
@@ -2413,6 +2448,7 @@ mod tests {
                     split_source_sec: 4.0,
                     animated_webcam_path: None,
                 }),
+                sound: None,
             },
             AxcutClip {
                 id: "c1b".into(),
@@ -2427,6 +2463,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             },
         ];
 
@@ -2582,6 +2619,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.legacy_editor = Some(serde_json::json!({
             "webcamLayoutPreset": "picture-in-picture"
@@ -2689,6 +2727,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             },
             AxcutClip {
                 id: "c2".into(),
@@ -2703,6 +2742,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             },
         ];
 

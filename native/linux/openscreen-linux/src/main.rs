@@ -225,6 +225,7 @@ fn create_opt_in_demo_document() -> AxcutDocument {
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     doc
 }

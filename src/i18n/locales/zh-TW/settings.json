@@ -396,7 +396,11 @@
 		"muteRecording": "將錄影靜音",
 		"help": "人聲會自動統一到標準響度。在此基礎上調整輸出音量；它在預覽與匯出中的效果完全一致。",
 		"reset": "重設音訊",
-		"title": "音訊"
+		"title": "音訊",
+		"selectedClip": "所選片段",
+		"voice": "人聲",
+		"otherSounds": "其他聲音",
+		"clipSound": "片段聲音"
 	},
 	"language": {
 		"title": "語言"

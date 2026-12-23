@@ -29,6 +29,35 @@ pub fn apart(media: &Path) -> Option<[Option<PathBuf>; 2]> {
     Some([heard(voice), beside(media, "system").and_then(heard)])
 }
 
+/// How the mix plan names the two files of a take that has its own volume for each.
+pub const VOICE: &str = "#voice";
+pub const SYSTEM: &str = "#system";
+
+/// The file behind an asset of the mix plan, and the file whose loudness it follows.
+/// A take that lost its two files plays its mix as the voice.
+pub fn planned(doc: &crate::document::AxcutDocument, id: &str) -> Option<(String, String)> {
+    let (asset_id, source) = match (id.strip_suffix(VOICE), id.strip_suffix(SYSTEM)) {
+        (Some(asset), _) => (asset, Some(0)),
+        (_, Some(asset)) => (asset, Some(1)),
+        _ => (id, None),
+    };
+    let mix = doc.assets.iter().find(|a| a.id == asset_id)?.effective_audio_source_path().to_owned();
+    Some((sound(&mix, source)?, mix))
+}
+
+fn sound(mix: &str, source: Option<usize>) -> Option<String> {
+    let Some(source) = source else { return Some(mix.to_owned()) };
+    match apart(Path::new(mix)) {
+        Some(files) => files.into_iter().nth(source)??.to_str().map(str::to_owned),
+        None => (source == 0).then(|| mix.to_owned()),
+    }
+}
+
+/// The voice and the system sound of a take, as they are played when each has its volume.
+pub fn played_apart(mix: &str) -> [Option<String>; 2] {
+    [sound(mix, Some(0)), sound(mix, Some(1))]
+}
+
 /// What to transcribe for `media`: only the user's voice, never the system sound.
 pub fn speech_source(media: &Path) -> Result<PathBuf> {
     match apart(media) {

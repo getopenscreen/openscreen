@@ -37,7 +37,7 @@ use openscreen_core::captions::{
     read_caption_settings, read_caption_translations, write_caption_settings,
     write_caption_translation, SubtitleFormat,
 };
-use openscreen_core::commands::CommandHistory;
+use openscreen_core::commands::{apply_command_raw, CommandHistory};
 use openscreen_core::document::{
     AnnotationType, ArrowDirection, AudioTrackKind, AxcutClipCropRegion, AxcutDocument,
     AxcutTranscript, BlurData, BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset,
@@ -54,6 +54,7 @@ use openscreen_core::timeline::pills;
 
 use crate::ai_client::resolve_provider_auth;
 use crate::audio::doc_voice_enhance_enabled;
+use openscreen_core::{clip_sound::Curve, level_lane};
 use crate::gpu_surface::{
     image_surface_from_shared_bgra, paint_linear_gradient, parse_hex_rgb,
     parse_linear_gradient_spec, resolve_wallpaper_path,
@@ -452,6 +453,8 @@ struct LayoutControls {
 }
 
 struct AudioControls {
+    /// The volumes of the selected clip, empty without one.
+    clip_box: gtk4::Box,
     gain_scale: gtk4::Scale,
     mute_sw: gtk4::Switch,
     voice_enhance_sw: gtk4::Switch,
@@ -1051,6 +1054,9 @@ impl FloatingInspectorWidget {
             self.sync_cursor_controls(doc);
             self.sync_captions_controls(doc);
         });
+        if !self.session.in_commit.get() {
+            self.show_clip_volumes();
+        }
         if !self.session.in_commit.get()
             && self.stack.visible_child_name().as_deref() == Some("selection")
         {
@@ -1866,6 +1872,13 @@ impl FloatingInspectorWidget {
                 .set_visible_child_name("transcript");
             self.stack
                 .set_visible_child_name(InspectorFacet::Transcript.id());
+            return;
+        }
+        self.show_clip_volumes();
+        let on_audio = *self.active_facet.borrow() == InspectorFacet::Audio;
+        if on_audio && matches!(selection, Some(TimelineSelection::Clip(_))) {
+            // The Audio tab stays open and shows the volumes of the clip.
+            self.stack.set_visible_child_name(InspectorFacet::Audio.id());
             return;
         }
         self.selection_label.set_tooltip_text(None);
@@ -3225,6 +3238,86 @@ impl FloatingInspectorWidget {
             });
         }
         self.selection_body.append(&del_btn);
+    }
+
+    pub fn open_facet(&self, facet: InspectorFacet) {
+        let Some((_, button)) = self.rail_facet_buttons.iter().find(|(f, _)| *f == facet) else { return };
+        if button.is_active() {
+            self.stack.set_visible_child_name(facet.id());
+        } else {
+            button.set_active(true);
+        }
+    }
+
+    /// Fills the top of the Audio tab with the volumes of the selected clip.
+    fn show_clip_volumes(&self) {
+        let body = &self.audio_controls.clip_box;
+        while let Some(child) = body.first_child() {
+            body.remove(&child);
+        }
+        let selection = self.active_selection.borrow().clone();
+        let Some(TimelineSelection::Clip(clip_id)) = selection else { return };
+        let volumes = level_lane::clip_volumes(&self.session.doc.borrow(), &clip_id);
+        if volumes.is_empty() {
+            return;
+        }
+        let cat = self.locale.borrow().clone();
+        let title = gtk4::Label::new(Some(&cat.t_or("settings.audio.selectedClip", "Selected clip")));
+        title.add_css_class("caption");
+        title.add_css_class("openscreen-muted");
+        title.set_xalign(0.);
+        body.append(&title);
+        for volume in volumes {
+            let curve = volume.curve;
+            let name = match (curve, volume.apart) {
+                (Curve::Others, _) => cat.t_or("settings.audio.otherSounds", "Other sounds"),
+                (Curve::Voice, true) => cat.t_or("settings.audio.voice", "Voice"),
+                (Curve::Voice, false) => cat.t_or("settings.audio.clipSound", "Clip sound"),
+            };
+            let (row, scale) = make_labeled_scale_unit(
+                &name, level_lane::MIN_DB, level_lane::MAX_DB, volume.gain_db, " dB",
+            );
+            let edit = {
+                let (session, clip_id) = (self.session.clone(), clip_id.clone());
+                move |slider: bool, gain_db: Option<f64>, muted: Option<bool>| {
+                    let mutate = |doc: &mut AxcutDocument| {
+                        let command = level_lane::set_clip_volume(doc, &clip_id, curve, gain_db, muted);
+                        apply_command_raw(doc, command).is_ok()
+                    };
+                    if slider {
+                        session.commit_slider("Change clip volume", mutate)
+                    } else {
+                        session.commit("Mute clip sound", mutate)
+                    }
+                }
+            };
+            let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            row.set_hexpand(true);
+            line.append(&row);
+            let mute = gtk4::ToggleButton::new();
+            mute.add_css_class("openscreen-timeline-btn");
+            mute.set_valign(gtk4::Align::End);
+            mute.set_tooltip_text(Some(&cat.t_or("settings.audioTrack.mute", "Mute")));
+            let icon = |muted: bool| if muted {
+                lucide_image(VectorIcon::VolumeX, 16, "#fca5a5", "audio-volume-muted-symbolic")
+            } else {
+                lucide_image(VectorIcon::Volume2, 16, "#8b95a3", "audio-volume-high-symbolic")
+            };
+            mute.set_child(Some(&icon(volume.muted)));
+            mute.set_active(volume.muted);
+            line.append(&mute);
+            body.append(&line);
+            let set = edit.clone();
+            scale.connect_value_changed(move |s| {
+                set(true, Some(s.value()), None);
+            });
+            mute.connect_toggled(move |button| {
+                button.set_child(Some(&icon(button.is_active())));
+                edit(false, None, Some(button.is_active()));
+            });
+        }
+        apply_interactive_cursors(body);
+        body.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     }
 
     fn populate_audio_track_controls(&self, cat: &LocaleCatalog, track_id: &str) {
@@ -7323,6 +7416,9 @@ fn build_audio_page(
     ));
     page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
+    let clip_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    page.append(&clip_box);
+
     let (gain_row, gain_scale) = make_labeled_scale_loc(
         "settings.audio.outputGain",
         "Output level",
@@ -7437,6 +7533,7 @@ fn build_audio_page(
     (
         page,
         AudioControls {
+            clip_box,
             gain_scale,
             mute_sw,
             voice_enhance_sw,
@@ -8894,6 +8991,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         let doc = add_layout_change(&initial, 2.0, LayoutPreset::DualFrame);
         let doc = add_layout_change(&doc, 6.0, LayoutPreset::CameraOnly);
@@ -9186,6 +9284,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "a1".into(),

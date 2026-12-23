@@ -24,6 +24,7 @@ use openscreen_core::document::{
     WordSource,
 };
 use openscreen_core::export::ExportFormat;
+use openscreen_core::region_clipboard::CopiedRegion;
 use openscreen_core::scene::{build_scene_description, SceneDescription, SceneOutput};
 use openscreen_core::store::now_iso8601;
 use openscreen_core::timeline::pills as timeline_pills;
@@ -106,6 +107,46 @@ pub enum TimelineSelection {
     AudioTrack(String),
     LayoutRegion(String),
     ShaderEffect(String),
+}
+
+impl TimelineSelection {
+    pub fn region_id(&self) -> String {
+        match self {
+            Self::Speed(index) => format!("speed_{index}"),
+            Self::Clip(id)
+            | Self::Zoom(id)
+            | Self::Trim(id)
+            | Self::Annotation(id)
+            | Self::AudioTrack(id)
+            | Self::LayoutRegion(id)
+            | Self::ShaderEffect(id) => id.clone(),
+        }
+    }
+
+    fn speed(id: &str) -> Self {
+        Self::Speed(id.trim_start_matches("speed_").parse().unwrap_or_default())
+    }
+
+    /// The region of the clicked pill that is drawn at `sec`.
+    pub fn at(self, doc: &AxcutDocument, sec: f64) -> Self {
+        let member = |id: &str| timeline_pills::member_at(doc, id, sec);
+        match self {
+            Self::Speed(_) => Self::speed(&member(&self.region_id())),
+            Self::Zoom(id) => Self::Zoom(member(&id)),
+            other => other,
+        }
+    }
+
+    pub fn pasted(region: &CopiedRegion, id: String) -> Self {
+        match region {
+            CopiedRegion::Clip(_) => Self::Clip(id),
+            CopiedRegion::Zoom(_) => Self::Zoom(id),
+            CopiedRegion::Annotation(_) => Self::Annotation(id),
+            CopiedRegion::Speed(_) => Self::speed(&id),
+            CopiedRegion::Trim(_) => Self::Trim(id),
+            CopiedRegion::AudioTrack(_) => Self::AudioTrack(id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

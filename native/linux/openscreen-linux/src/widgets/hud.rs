@@ -17,7 +17,7 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
-use openscreen_app::recordings_store::default_recordings_dir;
+use openscreen_app::recordings_store::{default_recordings_dir, low_recording_space_mib};
 use openscreen_app::settings_store::{
     default_app_config_dir, load_persisted_settings, sanitize_camera_quality,
     save_persisted_settings,
@@ -2198,6 +2198,22 @@ impl HudWindowWidget {
                     })
                 };
                 let _ = std::fs::create_dir_all(&rec_dir);
+                let low_space = gtk4::gio::File::for_path(&rec_dir)
+                    .query_filesystem_info("filesystem::free", gtk4::gio::Cancellable::NONE)
+                    .ok()
+                    .and_then(|info| low_recording_space_mib(info.attribute_uint64("filesystem::free")));
+                if let Some(mib) = low_space {
+                    let catalog = LocaleCatalog::load_default(&rt_ref.borrow().locale);
+                    gtk4::AlertDialog::builder()
+                        .message(catalog.t_with(
+                            "dialogs.recording.lowDiskSpace",
+                            &[("availableMb", &mib.to_string())],
+                        ))
+                        .buttons([catalog.t_or("common.actions.close", "Close")])
+                        .build()
+                        .show(hud.upgrade().as_ref());
+                    return;
+                }
                 let stamp = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_millis())

@@ -377,7 +377,10 @@ impl ChatStripPanelWidget {
         root.set_vexpand(true);
         root.set_visible(false); // Hidden by default matching v2.5.0 02_editor_dark.png
 
-        let session_store = Rc::new(RefCell::new(ChatSessionStore::load(&config_dir)));
+        let session_store = Rc::new(RefCell::new(ChatSessionStore::load(
+            &config_dir,
+            &doc.borrow().project.id,
+        )));
         let initial_msgs = session_store.borrow().active_session().messages.clone();
         let messages = Rc::new(RefCell::new(initial_msgs));
         let undo_ai_stack: Rc<RefCell<Vec<(usize, AxcutDocument)>>> =
@@ -904,21 +907,12 @@ impl ChatStripPanelWidget {
             let dd_ref = session_dropdown.clone();
             new_session_btn.connect_clicked(move |_| {
                 (ctx.on_cancel_active)();
-                let (titles, new_idx) = {
+                {
                     let mut st = ctx.session_store.borrow_mut();
                     st.create_session();
                     let _ = st.save(&ctx.config_dir);
-                    let titles: Vec<String> = st.sessions.iter().map(|s| s.title.clone()).collect();
-                    let idx = st.sessions.len().saturating_sub(1);
-                    (titles, idx)
-                };
-                *ctx.messages.borrow_mut() = Vec::new();
-                ctx.undo_ai_stack.borrow_mut().clear();
-                ctx.undo_ai_btn.set_visible(false);
-                let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
-                dd_ref.set_model(Some(&gtk4::StringList::new(&refs)));
-                dd_ref.set_selected(new_idx as u32);
-                refresh_chat_view(&ctx, &ctx.catalog.borrow());
+                }
+                show_active_session(&ctx, &dd_ref);
             });
         }
 
@@ -1234,6 +1228,19 @@ impl ChatStripPanelWidget {
         self.root.set_size_request(width.max(248), -1);
     }
 
+    /// Conversations belong to a project: follow the one that is open.
+    pub fn sync_project(&self) {
+        let project_id = self.view_ctx.doc.borrow().project.id.clone();
+        if self.session_store.borrow().project_id() == project_id {
+            return;
+        }
+        (self.view_ctx.on_cancel_active)();
+        self.status_label.set_visible(false);
+        let store = ChatSessionStore::load(&self.view_ctx.config_dir, &project_id);
+        *self.session_store.borrow_mut() = store;
+        show_active_session(&self.view_ctx, &self.session_dropdown);
+    }
+
     pub fn refresh(&self, catalog: &LocaleCatalog) {
         self.locale_reg.apply(catalog);
         super::timeline::sync_locale_from_catalog(catalog);
@@ -1244,6 +1251,22 @@ impl ChatStripPanelWidget {
             .set_tooltip_text(Some(&catalog.t_or("editor.chat.send", "Send")));
         refresh_chat_view(&self.view_ctx, catalog);
     }
+}
+
+fn show_active_session(ctx: &ChatViewCtx, dropdown: &gtk4::DropDown) {
+    let (titles, active_idx, messages) = {
+        let st = ctx.session_store.borrow();
+        let titles: Vec<String> = st.sessions.iter().map(|s| s.title.clone()).collect();
+        let active = st.sessions.iter().position(|s| s.id == st.active_session_id);
+        (titles, active.unwrap_or(0), st.active_session().messages.clone())
+    };
+    let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+    dropdown.set_model(Some(&gtk4::StringList::new(&refs)));
+    dropdown.set_selected(active_idx as u32);
+    *ctx.messages.borrow_mut() = messages;
+    ctx.undo_ai_stack.borrow_mut().clear();
+    ctx.undo_ai_btn.set_visible(false);
+    refresh_chat_view(ctx, &ctx.catalog.borrow());
 }
 
 fn rebuild_history_popover(
@@ -1328,29 +1351,35 @@ fn rebuild_history_popover(
             let pop_d = pop_ref.clone();
             let dd_d = dd_ref.clone();
             let sid_d = sid;
+            let cat = cat.clone();
+            let title = title.clone();
             del_btn.connect_clicked(move |_| {
-                (ctx_d.on_cancel_active)();
-                let (titles, active_idx, active_msgs) = {
-                    let mut s = ctx_d.session_store.borrow_mut();
-                    s.delete_session(&sid_d);
-                    let _ = s.save(&ctx_d.config_dir);
-                    let titles: Vec<String> = s.sessions.iter().map(|r| r.title.clone()).collect();
-                    let active_idx = s
-                        .sessions
-                        .iter()
-                        .position(|r| r.id == s.active_session_id)
-                        .unwrap_or(0);
-                    let msgs = s.active_session().messages.clone();
-                    (titles, active_idx, msgs)
-                };
-                *ctx_d.messages.borrow_mut() = active_msgs;
-                ctx_d.undo_ai_stack.borrow_mut().clear();
-                ctx_d.undo_ai_btn.set_visible(false);
-                let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
-                dd_d.set_model(Some(&gtk4::StringList::new(&refs)));
-                dd_d.set_selected(active_idx as u32);
-                refresh_chat_view(&ctx_d, &ctx_d.catalog.borrow());
-                rebuild_history_popover(&list_d, &pop_d, &dd_d, &ctx_d);
+                let confirm = gtk4::AlertDialog::builder()
+                    .message(cat.t_with("editor.chat.confirmDeleteConversation", &[("title", &title)]))
+                    .buttons([
+                        cat.t_or("common.actions.cancel", "Cancel"),
+                        cat.t_or("editor.chat.deleteConversation", "Delete conversation"),
+                    ])
+                    .cancel_button(0)
+                    .default_button(0)
+                    .build();
+                let owner = ctx_d.messages_box.root().and_downcast::<gtk4::Window>();
+                pop_d.popdown();
+                let (ctx, list, pop) = (ctx_d.clone(), list_d.clone(), pop_d.clone());
+                let (dropdown, id) = (dd_d.clone(), sid_d.clone());
+                confirm.choose(owner.as_ref(), gtk4::gio::Cancellable::NONE, move |choice| {
+                    if choice != Ok(1) {
+                        return;
+                    }
+                    (ctx.on_cancel_active)();
+                    {
+                        let mut st = ctx.session_store.borrow_mut();
+                        st.delete_session(&id);
+                        let _ = st.save(&ctx.config_dir);
+                    }
+                    show_active_session(&ctx, &dropdown);
+                    rebuild_history_popover(&list, &pop, &dropdown, &ctx);
+                });
             });
         }
 

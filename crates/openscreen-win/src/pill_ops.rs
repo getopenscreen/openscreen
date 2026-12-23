@@ -1,13 +1,12 @@
 //! Projection of the native document onto the timeline. Hit testing, the clipboard,
 //! inspector and pointer edits address the same pill as the one drawn on screen.
 use crate::ui_model::{
-    pill_resize_edge_hit, ActiveDrag, CopiedRegion, EditorPilotState, PillEdge,
+    pill_resize_edge_hit, scrub_sec_from_x, ActiveDrag, EditorLayout, EditorPilotState, PillEdge,
     TimelinePillKind as Kind, TimelinePillRect,
 };
 use openscreen_core::document::{
-    AxcutAnnotationRegion, AxcutClip, AxcutDocument, AxcutRange, AxcutZoomRegion,
+    AxcutAnnotationRegion, AxcutClip, AxcutDocument, AxcutZoomRegion,
 };
-use openscreen_core::store::next_unique_id;
 use openscreen_core::timeline::{
     clamp_span_against_neighbours, pills, resolve_region_ids, RegionPillOptions, SpanBounds,
     DEFAULT_COALESCE_EPSILON_SEC,
@@ -49,9 +48,10 @@ pub(crate) fn delete_speed(doc: &mut AxcutDocument, id: &str) -> bool {
     true
 }
 
+/// Only the selected range changes: touching ranges that share a pill then split.
 pub(crate) fn set_speed(doc: &mut AxcutDocument, id: &str, reason: &str) {
-    for idx in speed_indices(doc, id) {
-        doc.timeline.speed_ranges[idx].reason = reason.to_owned();
+    if let Some(range) = speed_index(id).and_then(|i| doc.timeline.speed_ranges.get_mut(i)) {
+        range.reason = reason.to_owned();
     }
     pills::sync_speed_cache(doc);
 }
@@ -379,6 +379,20 @@ pub(crate) fn drag_to(
     move_pill(state, original, id, kind, start, end);
 }
 
+/// The pressed pill, carrying the id of the merged region drawn under the pointer.
+pub(crate) fn member_under_pointer(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    pill: &TimelinePillRect,
+    x: f32,
+) -> TimelinePillRect {
+    let sec = scrub_sec_from_x(state, layout, x);
+    TimelinePillRect {
+        id: pills::member_at(&state.doc, &pill.id, sec),
+        ..pill.clone()
+    }
+}
+
 /// Only a deliberate body click opens the inspector. Resizes, even with no
 /// movement, and lost capture must leave the active transcript unchanged.
 pub(crate) fn activate_body_on_release(
@@ -537,102 +551,6 @@ pub(crate) fn move_pill(
     }
     state.scene_dirty = true;
     state.dirty = true;
-}
-
-/// Copy the displayed duration. Anchor fields are replaced on paste, so the
-/// clipboard does not depend on the continued existence of the source clips.
-pub(crate) fn copy(doc: &AxcutDocument, id: &str) -> Option<(CopiedRegion, SpanBounds)> {
-    if let Some(z) = doc.zoom_ranges.iter().find(|z| z.id == id) {
-        let span = lookup(doc, id, Kind::Zoom)?;
-        let mut copy = z.clone();
-        copy.start_ms = span.start * 1000.;
-        copy.end_ms = span.end * 1000.;
-        Some((CopiedRegion::Zoom(copy), span))
-    } else if let Some(a) = doc.annotations.iter().find(|a| a.id == id) {
-        let span = lookup(doc, id, Kind::Annotation)?;
-        let mut copy = a.clone();
-        copy.start_ms = span.start * 1000.;
-        copy.end_ms = span.end * 1000.;
-        Some((CopiedRegion::Annotation(Box::new(copy)), span))
-    } else if let Some(t) = doc.timeline.trim_ranges.iter().find(|t| t.id == id) {
-        let span = lookup(doc, id, Kind::Trim)?;
-        let mut copy = t.clone();
-        copy.start_sec = span.start;
-        copy.end_sec = span.end;
-        Some((CopiedRegion::Trim(copy), span))
-    } else {
-        let idx = speed_index(id)?;
-        let span = lookup(doc, id, Kind::Speed)?;
-        let speed = AxcutRange {
-            start_sec: span.start,
-            end_sec: span.end,
-            reason: doc.timeline.speed_ranges.get(idx)?.reason.clone(),
-        };
-        Some((CopiedRegion::Speed(speed), span))
-    }
-}
-
-/// New regions stop at the end of the footage and may cross any number of seams.
-pub(crate) fn paste(doc: &mut AxcutDocument, item: CopiedRegion, start: f64) -> Option<String> {
-    let clips = &doc.timeline.clips;
-    let limit = clips.last()?.timeline_end_sec;
-    let span = |len: f64| SpanBounds {
-        start,
-        end: (start + len).min(limit),
-    };
-    if start >= limit {
-        return None;
-    }
-    match item {
-        CopiedRegion::Trim(mut tr) => {
-            let id = next_unique_id("trim");
-            tr.id = id.clone();
-            let parts = pills::trim_fragments(clips, &tr, span(tr.end_sec - tr.start_sec));
-            if parts.is_empty() {
-                return None;
-            }
-            doc.timeline.trim_ranges.extend(parts);
-            Some(id)
-        }
-        CopiedRegion::Zoom(mut z) => {
-            let id = next_unique_id("zoom");
-            z.id = id.clone();
-            let parts = pills::region_fragments(clips, &z, span((z.end_ms - z.start_ms) / 1000.));
-            if parts.is_empty() {
-                return None;
-            }
-            doc.zoom_ranges.extend(parts);
-            Some(id)
-        }
-        CopiedRegion::Annotation(mut a) => {
-            let id = next_unique_id("ann");
-            a.id = id.clone();
-            // A pasted annotation is a new top layer. Otherwise identical
-            // fragments on both sides of a seam cannot be paired safely.
-            a.z_index = doc
-                .annotations
-                .iter()
-                .map(|r| r.z_index)
-                .max()
-                .unwrap_or(0)
-                .saturating_add(1);
-            let parts = pills::region_fragments(clips, &*a, span((a.end_ms - a.start_ms) / 1000.));
-            if parts.is_empty() {
-                return None;
-            }
-            doc.annotations.extend(parts);
-            Some(id)
-        }
-        CopiedRegion::Speed(mut sp) => {
-            let id = format!("speed_{}", doc.timeline.speed_ranges.len());
-            sp.end_sec = span(sp.end_sec - sp.start_sec).end;
-            sp.start_sec = start;
-            doc.timeline.speed_ranges.push(sp);
-            pills::sync_speed_cache(doc);
-            Some(id)
-        }
-        CopiedRegion::AudioTrack(_) | CopiedRegion::Clip(_) => None,
-    }
 }
 
 /// Slice & resample an audio asset's waveform `peaks` according to the active pill's

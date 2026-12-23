@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+use openscreen_app::scene_assets::click_sound_for_document;
 use openscreen_app::settings_store::resolve_ffmpeg_executable;
 use openscreen_core::audio_dsp::{
     VoiceEnhanceDsp as CoreVoiceEnhanceDsp,
@@ -23,10 +24,11 @@ use openscreen_core::audio_dsp::{
     VOICE_ENHANCE_HPF_HZ as CORE_VOICE_ENHANCE_HPF_HZ,
 };
 use openscreen_core::audio_live::{
-    heard_ceiling_in_kept_span, mix_pcm_buffers, next_kept_raw_start_for_doc, resolve_audio_mix,
-    AtomicPlaybackClock, AudioMixerPlan, MasterAvClock,
+    heard_ceiling_in_kept_span, mix_pcm_buffers, next_kept_raw_start_for_doc,
+    project_doc_raw_to_programme_sec, resolve_audio_mix, AtomicPlaybackClock, AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
+use openscreen_core::scene::SceneClickSound;
 
 pub const SAMPLE_RATE_HZ: u32 = 48_000;
 pub const CHANNELS: u8 = 2;
@@ -444,6 +446,7 @@ impl LiveAudioWorker {
                 let mut voice_dsp = VoiceEnhanceDsp::new(SAMPLE_RATE_HZ);
                 let mut prev_ve = ve_w.load(Ordering::Acquire);
                 let mut next_fetch = Instant::now();
+                let mut clicks_doc: Option<Arc<AxcutDocument>> = None;
                 clock_w.set_audio_active(true);
 
                 const QUANTUM_SEC: f64 = 0.010;
@@ -465,6 +468,13 @@ impl LiveAudioWorker {
                         next_tick = Instant::now();
                         std::thread::sleep(Duration::from_millis(40));
                         continue;
+                    }
+                    if !clicks_doc.as_ref().is_some_and(|d| Arc::ptr_eq(d, &doc_snap)) {
+                        // ponytail: reads the cursor files again after each edit while click
+                        // sounds are on. Cache them per asset if long takes make it audible.
+                        cache.clicks = click_sound_for_document(&doc_snap);
+                        clicks_doc = Some(Arc::clone(&doc_snap));
+                        next_fetch = Instant::now();
                     }
                     if sought || Instant::now() >= next_fetch {
                         cache.prepare(&doc_snap, master.timeline_sec);
@@ -833,6 +843,7 @@ struct PcmCache {
     chunks: std::collections::VecDeque<PcmChunk>,
     primary_stretch: TimeStretchState,
     track_stretches: std::collections::HashMap<String, TimeStretchState>,
+    clicks: SceneClickSound,
 }
 
 fn read_pcm_stereo_range(
@@ -954,6 +965,9 @@ impl PcmCache {
     }
 
     fn prepare(&mut self, doc: &AxcutDocument, at: f64) {
+        for path in [&self.clicks.down_path, &self.clicks.up_path] {
+            request_chunk(&mut self.chunks, path, 0);
+        }
         for clip in &doc.timeline.clips {
             if clip.timeline_start_sec <= at + 1. && clip.timeline_end_sec >= at {
                 if let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) {
@@ -1058,6 +1072,29 @@ impl PcmCache {
         mixed
     }
 
+    fn mix_clicks(&mut self, doc: &AxcutDocument, at: f64, mixed: &mut [f32]) {
+        const MAX_CLICK_SEC: f64 = 0.15;
+        if self.clicks.hits.is_empty() {
+            return;
+        }
+        let rate = f64::from(SAMPLE_RATE_HZ);
+        let start = project_doc_raw_to_programme_sec(doc, at);
+        let end = start + (mixed.len() / CHANNELS as usize) as f64 / rate;
+        let mut click = vec![0.0_f32; mixed.len()];
+        for hit in &self.clicks.hits {
+            if hit.time_sec >= end || hit.time_sec <= start - MAX_CLICK_SEC {
+                continue;
+            }
+            let path = if hit.release { &self.clicks.up_path } else { &self.clicks.down_path };
+            let first = ((start - hit.time_sec) * rate).round() as isize;
+            click.fill(0.0);
+            read_pcm_stereo_range(&mut self.chunks, path, first, &mut click);
+            for (dst, sample) in mixed.iter_mut().zip(&click) {
+                *dst += sample * hit.gain;
+            }
+        }
+    }
+
     fn mix_with_voice_enhance(
         &mut self,
         doc: &AxcutDocument,
@@ -1067,6 +1104,7 @@ impl PcmCache {
         voice_dsp: &mut VoiceEnhanceDsp,
     ) -> Vec<f32> {
         let mut mixed = self.mix_raw(doc, plan, len);
+        self.mix_clicks(doc, plan.timeline_sec, &mut mixed);
         if voice_enhance {
             voice_dsp.process_interleaved(&mut mixed, CHANNELS as usize);
         }
@@ -1090,6 +1128,26 @@ mod tests {
         create_empty_document, AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack, AxcutClip,
         AxcutRange, RegionOrigin,
     };
+
+    #[test]
+    fn preview_mixes_click_sounds_at_their_time() {
+        use openscreen_core::scene::SceneClickHit;
+        let doc = create_empty_document("clicks", "Clicks", "2026-01-01T00:00:00Z");
+        let mut cache = PcmCache::default();
+        cache.clicks = SceneClickSound {
+            down_path: "down.wav".into(),
+            up_path: String::new(),
+            hits: vec![SceneClickHit { time_sec: 0.005, gain: 0.5, release: false }],
+        };
+        let samples = Arc::new(std::sync::OnceLock::new());
+        samples.set(vec![1.0_f32; 200]).unwrap();
+        cache.chunks.push_front(PcmChunk { path: "down.wav".into(), index: 0, samples });
+        let mut mixed = vec![0.0_f32; 960];
+        cache.mix_clicks(&doc, 0.0, &mut mixed);
+        assert!(mixed[..480].iter().all(|s| *s == 0.0));
+        assert!(mixed[480..680].iter().all(|s| *s == 0.5));
+        assert!(mixed[680..].iter().all(|s| *s == 0.0));
+    }
 
     #[test]
     fn live_audio_engine_mixes_via_openscreen_core() {

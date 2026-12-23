@@ -512,7 +512,7 @@ fn chat_sessions_persist_and_compact_tokens() {
     use openscreen_win::chat_store::ChatSessionStore;
 
     let root = std::env::temp_dir().join(format!("os_chat_e2e_{}", next_unique_id("c")));
-    let mut store = ChatSessionStore::load(&root);
+    let mut store = ChatSessionStore::load(&root, "proj_1");
     let second_id = store.create_session().id.clone();
     assert!(store.select_session(&second_id));
     for i in 0..14 {
@@ -526,7 +526,7 @@ fn chat_sessions_persist_and_compact_tokens() {
         });
     }
     store.save(&root).unwrap();
-    let mut reloaded = ChatSessionStore::load(&root);
+    let mut reloaded = ChatSessionStore::load(&root, "proj_1");
     assert_eq!(reloaded.sessions.len(), 2);
     let (reduced, before, after) = reloaded.compact_active_session();
     assert!(reduced, "expected compaction reduction (before={before}, after={after})");

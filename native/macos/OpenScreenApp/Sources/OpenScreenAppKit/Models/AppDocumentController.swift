@@ -1450,6 +1450,8 @@ public final class AppDocumentController: ObservableObject {
         try? coreDocument?.resolveNativePosition(rawSec: rawSec)
     }
 
+    private var copiedRegion: [String: Any]?
+
     // MARK: - Shared C-ABI Command History, Undo/Redo & Local Mutations
 
     @discardableResult
@@ -1888,6 +1890,23 @@ public final class AppDocumentController: ObservableObject {
         return document.annotations
             .filter { ms >= $0.startMs && ms <= $0.endMs }
             .sorted { $0.zIndex < $1.zIndex }
+    }
+
+    /// Returns `false` when there is nothing to copy, so that the key can do something else.
+    public func copySelection() -> Bool {
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        guard let selection, let region = coreDocument?.copyRegion(id: selection.regionId) else { return false }
+        copiedRegion = region
+        return true
+    }
+
+    public func pasteRegion() -> Bool {
+        guard let copiedRegion else { return false }
+        let paste: [String: Any] = ["type": "pasteRegion", "region": copiedRegion, "atSec": timelineSec]
+        if let id = applyCoreCommand(paste)?.createdId {
+            selection = TimelineSelection(copiedKind: copiedRegion["kind"] as? String, id: id)
+        }
+        return true
     }
 
     public func addZoomRegion(at startSec: Double? = nil, durationSec: Double = 3.0, depth: UInt8 = 2) {

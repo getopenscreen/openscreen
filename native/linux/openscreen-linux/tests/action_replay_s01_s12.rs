@@ -528,7 +528,7 @@ fn s10_s11_s12_ai_settings_live_mcp_chat_compaction_t002_and_export_plan() {
     assert!(!mcp.status().running);
 
     // S11: Multi-session Chat store + Compaction
-    let mut chat_store = ChatSessionStore::load(&tmp);
+    let mut chat_store = ChatSessionStore::load(&tmp, "proj_1");
     chat_store.create_session();
     assert!(chat_store.sessions.len() >= 2);
     chat_store.save(&tmp).expect("save chat sessions");

@@ -23,7 +23,8 @@ use openscreen_core::surface::{
     compute_preview_viewport, hit_test_overlays, project_overlays_at_time, OverlayHitBox,
     OverlayKind, ViewportRect,
 };
-use openscreen_core::timeline::{pills, resequence_clips};
+use openscreen_core::region_clipboard;
+use openscreen_core::timeline::pills;
 use crate::pill_ops;
 
 use crate::theme::{
@@ -3309,6 +3310,16 @@ pub fn find_editable_text_box_at(
         }
         return None;
     }
+    // Toolbar popovers are drawn over the chat composer and own the click.
+    let popovers = [
+        layout.auto_enhance_popover_panel,
+        layout.layout_popover_panel,
+        layout.clip_picker_panel,
+        layout.app_menu_panel,
+    ];
+    if popovers.into_iter().flatten().any(|panel| panel.contains(px, py)) {
+        return None;
+    }
     if state.mode == EditorWorkspaceMode::Media {
         if let Some(dp) = layout.media_detail_panel {
             if dp.contains(px, py) {
@@ -4426,16 +4437,7 @@ pub struct EditorPilotState {
     pub accessibility: AccessibilityPrefs,
 }
 
-/// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum CopiedRegion {
-    Clip(AxcutClip),
-    Zoom(openscreen_core::document::AxcutZoomRegion),
-    Annotation(Box<AxcutAnnotationRegion>),
-    Speed(AxcutRange),
-    Trim(openscreen_core::document::AxcutTrimRange),
-    AudioTrack(openscreen_core::document::AxcutAudioTrack),
-}
+pub use openscreen_core::region_clipboard::CopiedRegion;
 
 /// Collect distinct non-arrow cursor types from cursor sidecars, falling back to
 /// `legacyEditor.cursorTypes` when a project/fixture explicitly declares them.
@@ -4765,7 +4767,7 @@ impl EditorPilotState {
             .unwrap_or(0);
         let settings_dir = crate::settings_store::default_app_config_dir();
         let style_presets = crate::presets_store::StylePresetStore::new(&settings_dir).list();
-        let chat_sessions = crate::chat_store::ChatSessionStore::load(&settings_dir);
+        let chat_sessions = crate::chat_store::ChatSessionStore::load(&settings_dir, &doc.project.id);
         let available_llm_models = crate::chat_store::curated_models_for_provider("google");
         let initial_rec_add_to_project = !doc.timeline.clips.is_empty();
         let voice_enhance_enabled = legacy
@@ -7127,23 +7129,7 @@ impl EditorPilotState {
         self.mcp_status.token =
             crate::mcp_runtime::load_or_create_mcp_token(vault, &config_dir);
         self.style_presets = crate::presets_store::StylePresetStore::new(&config_dir).list();
-        self.chat_sessions = crate::chat_store::ChatSessionStore::load(&config_dir);
-        if !self.chat_sessions.active_session().messages.is_empty() {
-            self.chat_history = self.chat_sessions.active_session().messages.clone();
-            self.chat_messages = self
-                .chat_history
-                .iter()
-                .map(|m| {
-                    let prefix = match m.role {
-                        openscreen_core::ai::ChatRole::User => "User: ",
-                        openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
-                        openscreen_core::ai::ChatRole::Tool => "Tool: ",
-                        openscreen_core::ai::ChatRole::System => "System: ",
-                    };
-                    format!("{prefix}{}", m.content)
-                })
-                .collect();
-        }
+        self.load_project_chat();
         self.available_llm_models =
             crate::chat_store::curated_models_for_provider(&self.provider_id);
         self.shortcuts = crate::shortcuts_store::ShortcutMap::load(&config_dir);
@@ -10569,29 +10555,7 @@ impl EditorPilotState {
                     if let Err(err) = self.chat_sessions.save(&self.settings_dir) {
                         eprintln!("[ui_model] chat_sessions save failed: {err:#}");
                     }
-                    self.chat_history = self.chat_sessions.active_session().messages.clone();
-                    self.chat_messages = if self.chat_history.is_empty() {
-                        vec![self
-                            .tr_bi(
-                                "editor.chat.welcome",
-                                "Ask AI Editor to add zooms, cut pauses, or polish captions.",
-                                "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
-                            )
-                            .to_string()]
-                    } else {
-                        self.chat_history
-                            .iter()
-                            .map(|m| {
-                                let p = match m.role {
-                                    openscreen_core::ai::ChatRole::User => "User: ",
-                                    openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
-                                    openscreen_core::ai::ChatRole::Tool => "Tool: ",
-                                    openscreen_core::ai::ChatRole::System => "System: ",
-                                };
-                                format!("{p}{}", m.content)
-                            })
-                            .collect()
-                    };
+                    self.show_active_chat();
                     if self.dialog == ActiveDialog::ChatHistory {
                         self.dialog = ActiveDialog::None;
                     }
@@ -11254,6 +11218,41 @@ impl EditorPilotState {
         }
     }
 
+    /// Conversations are stored per project: call this whenever `doc` becomes another project.
+    pub fn load_project_chat(&mut self) {
+        self.chat_sessions =
+            crate::chat_store::ChatSessionStore::load(&self.settings_dir, &self.doc.project.id);
+        self.chat_checkpoints.clear();
+        self.chat_undo_batch_doc = None;
+        self.show_active_chat();
+    }
+
+    fn show_active_chat(&mut self) {
+        self.chat_history = self.chat_sessions.active_session().messages.clone();
+        self.chat_messages = if self.chat_history.is_empty() {
+            vec![self
+                .tr_bi(
+                    "editor.chat.welcome",
+                    "Ask AI Editor to add zooms, cut pauses, or polish captions.",
+                    "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
+                )
+                .to_string()]
+        } else {
+            self.chat_history
+                .iter()
+                .map(|m| {
+                    let prefix = match m.role {
+                        openscreen_core::ai::ChatRole::User => "User: ",
+                        openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
+                        openscreen_core::ai::ChatRole::Tool => "Tool: ",
+                        openscreen_core::ai::ChatRole::System => "System: ",
+                    };
+                    format!("{prefix}{}", m.content)
+                })
+                .collect()
+        };
+    }
+
     /// Reset the editor state to a fresh, empty project while preserving UI theme, locale, and settings.
     pub fn reset_to_new_project(&mut self) {
         let fresh_doc = create_empty_document(
@@ -11262,6 +11261,7 @@ impl EditorPilotState {
             crate::capture::utc_iso_now(),
         );
         self.doc = fresh_doc;
+        self.load_project_chat();
         self.transcript_review = Default::default();
         self.history = CommandHistory::default();
         self.project_path = None;
@@ -12138,24 +12138,11 @@ impl EditorPilotState {
         let Some(sel_id) = self.selected_id.clone() else {
             return false;
         };
-        let copied = if let Some(clip) = self.doc.timeline.clips.iter().find(|c| c.id == sel_id).cloned() {
-            Some(CopiedRegion::Clip(clip))
-        } else if let Some((item, _)) = pill_ops::copy(&self.doc, &sel_id) {
-            Some(item)
-        } else {
-            self.doc
-                .audio_tracks
-                .iter()
-                .find(|t| t.id == sel_id)
-                .cloned()
-                .map(CopiedRegion::AudioTrack)
+        let Some((item, _)) = region_clipboard::copy(&self.doc, &sel_id) else {
+            return false;
         };
-        if let Some(item) = copied {
-            self.clipboard_region = Some(item);
-            true
-        } else {
-            false
-        }
+        self.clipboard_region = Some(item);
+        true
     }
 
     /// Paste the previously copied timeline item at the current playhead (or end of clips for clips).
@@ -12165,44 +12152,10 @@ impl EditorPilotState {
         };
         let prev = self.doc.clone();
         let at_sec = self.timeline_sec.max(0.0);
-        match item {
-            CopiedRegion::Clip(clip) if self.doc.timeline.clips.iter().any(|c| c.id == clip.id) => {
-                let Ok(id) = openscreen_app::narration_clips::append_duplicate(&mut self.doc, &clip.id) else {
-                    return false;
-                };
-                self.selected_id = Some(id);
-            }
-            CopiedRegion::Clip(mut clip) => {
-                if !self.doc.assets.iter().any(|a| a.id == clip.asset_id) { return false; }
-                let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.1);
-                let new_id = openscreen_core::store::next_unique_id("clip");
-                clip.id = new_id.clone();
-                let end = self
-                    .doc
-                    .timeline
-                    .clips
-                    .iter()
-                    .map(|c| c.timeline_end_sec)
-                    .fold(0.0_f64, f64::max);
-                clip.timeline_start_sec = end;
-                clip.timeline_end_sec = end + dur;
-                self.doc.timeline.clips.push(clip);
-                self.doc.timeline.clips =
-                    openscreen_core::timeline::resequence_clips(&self.doc.timeline.clips);
-                self.selected_id = Some(new_id);
-            }
-            item @ (CopiedRegion::Zoom(_) | CopiedRegion::Annotation(_) | CopiedRegion::Speed(_) | CopiedRegion::Trim(_)) => {
-                let Some(id) = pill_ops::paste(&mut self.doc, item, at_sec) else { return false; };
-                self.selected_id = Some(id);
-            }
-            CopiedRegion::AudioTrack(mut au) => {
-                let new_id = openscreen_core::store::next_unique_id("audio");
-                au.id = new_id.clone();
-                au.start_ms = at_sec * 1000.0;
-                self.doc.audio_tracks.push(au);
-                self.selected_id = Some(new_id);
-            }
-        }
+        let Some(id) = region_clipboard::paste(&mut self.doc, item, at_sec) else {
+            return false;
+        };
+        self.selected_id = Some(id);
         self.history.push_snapshot("Paste region", prev);
         self.dirty = true;
         self.scene_dirty = true;
@@ -12220,22 +12173,15 @@ impl EditorPilotState {
                 return false;
             };
             self.selected_id = Some(new_id);
-        } else if let Some((item, span)) = pill_ops::copy(&self.doc, &sel_id) {
-            // Preserve the established half-second offset for visual overlays.
+        } else if let Some((item, span)) = region_clipboard::copy(&self.doc, &sel_id) {
+            // Preserve the established half-second offset for overlays and audio.
             // A second speed/trim interval must start beyond the first one.
             let at = match &item {
-                CopiedRegion::Zoom(_) | CopiedRegion::Annotation(_) => span.start + 0.5,
-                _ => span.end + 0.5,
+                CopiedRegion::Speed(_) | CopiedRegion::Trim(_) => span.end + 0.5,
+                _ => span.start + 0.5,
             };
-            let Some(id) = pill_ops::paste(&mut self.doc, item, at) else { return false; };
+            let Some(id) = region_clipboard::paste(&mut self.doc, item, at) else { return false; };
             self.selected_id = Some(id);
-        } else if let Some(au) = self.doc.audio_tracks.iter().find(|a| a.id == sel_id).cloned() {
-            let mut copy = au;
-            let new_id = openscreen_core::store::next_unique_id("audio");
-            copy.id = new_id.clone();
-            copy.start_ms += 500.0;
-            self.doc.audio_tracks.push(copy);
-            self.selected_id = Some(new_id);
         } else {
             return false;
         }

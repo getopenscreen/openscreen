@@ -237,6 +237,7 @@ public final class AppServicesStore: ObservableObject {
     @Published public private(set) var studioPresets: [StudioPresetSpecDTO] = []
     @Published public var shortcuts: ShortcutMapDTO
     @Published public var chatStore: ChatSessionStoreDTO
+    public private(set) var chatProjectId = ""
     @Published public private(set) var mcpStatus: McpRuntimeStatusDTO
     @Published public private(set) var sttProbe: SttProbeStatusDTO?
     @Published public private(set) var recordings: [RecordingFolderEntryDTO] = []
@@ -295,10 +296,7 @@ public final class AppServicesStore: ObservableObject {
         self.studioPresets = (try? OpenScreenAppServices.studioPresets()) ?? []
         self.shortcuts = (try? OpenScreenAppServices.loadShortcuts(configDir: resolvedConfig))
             ?? ShortcutMapDTO()
-        self.chatStore = (try? OpenScreenAppServices.loadChatStore(configDir: resolvedConfig))
-            ?? ChatSessionStoreDTO(activeSessionId: "chat_1", sessions: [
-                ChatSessionRecordDTO(id: "chat_1", title: "Session 1", updatedAt: ISO8601DateFormatter().string(from: Date())),
-            ])
+        self.chatStore = Self.emptyChatStore()
         self.mcpStatus = (try? mcpRuntime.status())
             ?? McpRuntimeStatusDTO(running: false, enabled: false, allowEdits: false, port: 47821, url: "http://127.0.0.1:47821/mcp", token: "", error: nil)
         self.onnxSegmentationAvailable = OnnxSegmentationProbe.isAvailable(configDir: resolvedConfig)
@@ -411,8 +409,22 @@ public final class AppServicesStore: ObservableObject {
 
     // MARK: - Multi-Session AI Chat (`os_app_chat_*`)
 
+    private static func emptyChatStore() -> ChatSessionStoreDTO {
+        ChatSessionStoreDTO(activeSessionId: "chat_1", sessions: [
+            ChatSessionRecordDTO(id: "chat_1", title: "Session 1", updatedAt: ISO8601DateFormatter().string(from: Date())),
+        ])
+    }
+
+    /// Conversations are stored per project.
+    public func openChatStore(projectId: String) {
+        chatProjectId = projectId
+        chatStore = (try? OpenScreenAppServices.loadChatStore(configDir: configDir, projectId: projectId))
+            ?? Self.emptyChatStore()
+    }
+
     public func saveChatStore() {
-        try? OpenScreenAppServices.saveChatStore(configDir: configDir, store: chatStore)
+        guard !chatProjectId.isEmpty else { return }
+        try? OpenScreenAppServices.saveChatStore(configDir: configDir, projectId: chatProjectId, store: chatStore)
     }
 
     @discardableResult

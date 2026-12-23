@@ -168,6 +168,27 @@ pub fn build_click_sound_for_document(doc: &AxcutDocument, gain_db: f32) -> Scen
     }
 }
 
+/// Click sounds as the document's cursor settings ask for them: empty when they are off.
+pub fn click_sound_for_document(doc: &AxcutDocument) -> SceneClickSound {
+    let legacy = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    let cursor = legacy.and_then(|m| m.get("cursor")).and_then(|v| v.as_object());
+    let setting = |key: &str, nested: &str| {
+        legacy
+            .and_then(|m| m.get(key))
+            .or_else(|| cursor.and_then(|c| c.get(nested)))
+    };
+    let is_on = |v: Option<&serde_json::Value>, default| v.and_then(|v| v.as_bool()).unwrap_or(default);
+    if !is_on(setting("cursorShow", "show"), true)
+        || !is_on(setting("cursorClickSound", "clickSound"), false)
+    {
+        return SceneClickSound::default();
+    }
+    let gain_db = setting("cursorClickSoundGainDb", "clickSoundGainDb")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    build_click_sound_for_document(doc, gain_db as f32)
+}
+
 /// Populate `scene_desc.click_sound` and apply `cursorAsArrow` / `cursorAlwaysArrow` overrides
 /// from `doc.legacy_editor` (including v2.5 nested `legacyEditor.cursor.*`) after resolving bundled
 /// scene assets (`CHK-3`).
@@ -176,21 +197,7 @@ pub fn resolve_scene_assets_for_document(doc: &AxcutDocument, scene_desc: &mut S
 
     let legacy = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
     let legacy_cursor = legacy.and_then(|m| m.get("cursor")).and_then(|v| v.as_object());
-    let click_sound_on = legacy
-        .and_then(|m| m.get("cursorClickSound"))
-        .or_else(|| legacy_cursor.and_then(|c| c.get("clickSound")))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if scene_desc.cursor.show && click_sound_on {
-        let gain_db = legacy
-            .and_then(|m| m.get("cursorClickSoundGainDb"))
-            .or_else(|| legacy_cursor.and_then(|c| c.get("clickSoundGainDb")))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0) as f32;
-        scene_desc.click_sound = build_click_sound_for_document(doc, gain_db);
-    } else {
-        scene_desc.click_sound = SceneClickSound::default();
-    }
+    scene_desc.click_sound = click_sound_for_document(doc);
 
     let always_arrow = legacy
         .and_then(|m| m.get("cursorAlwaysArrow"))

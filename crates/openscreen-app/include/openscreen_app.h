@@ -124,15 +124,25 @@ struct OsStatus os_app_curated_models_json(
 struct OsStatus os_app_chat_load_json(
     const char *config_dir_ptr,
     size_t config_dir_len,
+    const char *project_id_ptr,
+    size_t project_id_len,
     struct OsOwnedStr *out_json);
 struct OsStatus os_app_chat_save_json(
     const char *config_dir_ptr,
     size_t config_dir_len,
+    const char *project_id_ptr,
+    size_t project_id_len,
     const char *store_json_ptr,
     size_t store_json_len);
 struct OsStatus os_app_chat_compact_json(
     const char *store_json_ptr,
     size_t store_json_len,
+    struct OsOwnedStr *out_json);
+
+struct OsStatus os_app_copy_region_json(
+    const struct OsDocument *doc,
+    const char *id_ptr,
+    size_t id_len,
     struct OsOwnedStr *out_json);
 
 struct OsStatus os_app_transcript_words_json(

@@ -409,6 +409,17 @@ public final class ChatAgentViewModel: ObservableObject {
         controller.selection = nil
     }
 
+    /// Follow the open project: stop its predecessor's turn and show its own conversations.
+    public func openProject(id: String) {
+        guard id != services.chatProjectId else { return }
+        stopStreaming()
+        services.openChatStore(projectId: id)
+        messages = []
+        aiEditUndoStack.removeAll()
+        compactionBanner = nil
+        syncMessagesFromRustStoreIfNonEmpty()
+    }
+
     private func syncMessagesFromRustStoreIfNonEmpty() {
         let store = services.chatStore
         if let active = store.sessions.first(where: { $0.id == store.activeSessionId }),
@@ -467,6 +478,7 @@ public final class ChatAgentViewModel: ObservableObject {
         stopStreaming()
         if services.chatStore.sessions.count <= 1 {
             services.chatStore.sessions[0].messages = []
+            services.chatStore.sessions[0].title = "Session 1"
             messages = []
             aiEditUndoStack.removeAll()
         } else {
@@ -545,26 +557,16 @@ public final class ChatAgentViewModel: ObservableObject {
         activeTurnNonce &+= 1
         let turnNonce = activeTurnNonce
         let preEditSnapshot = controller.document
+        let projectId = services.chatProjectId
         messages.append(ChatMessageModel(role: .user, content: trimmed))
         draftPrompt = ""
         isThinking = true
 
         defer {
-            if controller.document != preEditSnapshot {
-                let targetMsgId = messages.last(where: { $0.role == .assistant })?.id ?? UUID().uuidString
-                aiEditUndoStack.append(
-                    AiEditUndoEntry(
-                        messageId: targetMsgId,
-                        summary: String(trimmed.prefix(48)),
-                        snapshot: preEditSnapshot
-                    )
-                )
+            // Another project opened during the turn: its messages and undo are not ours.
+            if services.chatProjectId == projectId {
+                finishTurn(turnNonce, prompt: trimmed, before: preEditSnapshot, controller: controller)
             }
-            if activeTurnNonce == turnNonce {
-                isThinking = false
-                activeStreamTask = nil
-            }
-            persistMessagesToRustStore()
         }
 
         if hasConfiguredCredential,
@@ -608,6 +610,28 @@ public final class ChatAgentViewModel: ObservableObject {
                 )
             )
         }
+    }
+
+    private func finishTurn(
+        _ turnNonce: UInt64,
+        prompt: String,
+        before snapshot: AxcutDocumentModel,
+        controller: AppDocumentController
+    ) {
+        if controller.document != snapshot {
+            aiEditUndoStack.append(
+                AiEditUndoEntry(
+                    messageId: messages.last(where: { $0.role == .assistant })?.id ?? UUID().uuidString,
+                    summary: String(prompt.prefix(48)),
+                    snapshot: snapshot
+                )
+            )
+        }
+        if activeTurnNonce == turnNonce {
+            isThinking = false
+            activeStreamTask = nil
+        }
+        persistMessagesToRustStore()
     }
 
     public func rewind(toMessageId id: String) {
@@ -727,25 +751,15 @@ public final class ChatAgentViewModel: ObservableObject {
                     }
                 }
             }
+            // `stopStreaming` has already closed the message of a cancelled turn.
+            if Task.isCancelled { return }
             if messages.indices.contains(msgIndex),
-               messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                if !messages[msgIndex].steps.isEmpty {
-                    messages[msgIndex].content = "Executed \(messages[msgIndex].steps.count) timeline tool call(s)."
-                } else if Task.isCancelled {
-                    messages[msgIndex].content = "Stopped."
-                }
-            }
-        } catch is CancellationError {
-            if messages.indices.contains(msgIndex),
-               messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                messages[msgIndex].content = "Stopped."
-            }
-        } catch let urlErr as URLError where urlErr.code == .cancelled {
-            if messages.indices.contains(msgIndex),
-               messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                messages[msgIndex].content = "Stopped."
+               messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !messages[msgIndex].steps.isEmpty {
+                messages[msgIndex].content = "Executed \(messages[msgIndex].steps.count) timeline tool call(s)."
             }
         } catch {
+            if Task.isCancelled { return }
             if messages.indices.contains(msgIndex) {
                 messages[msgIndex].content = "SSE network error contacting \(provider.label): \(error.localizedDescription)"
             }
@@ -765,6 +779,7 @@ public struct ChatStripView: View {
     public var onOpenProviderSettings: () -> Void
 
     @State private var showHistoryPopover = false
+    @State private var sessionPendingDelete: ChatSessionRecordDTO?
     @State private var copiedMessageId: String?
 
     public init(
@@ -866,6 +881,21 @@ public struct ChatStripView: View {
                 .help(osNative: "Chat history")
                 .popover(isPresented: $showHistoryPopover) {
                     chatHistoryPopover(palette: p)
+                }
+                .alert(
+                    i18n.currentLocale.hasPrefix("fr")
+                        ? "Supprimer « \(sessionPendingDelete?.title ?? "") » ?"
+                        : "Delete \"\(sessionPendingDelete?.title ?? "")\"?",
+                    isPresented: Binding(
+                        get: { sessionPendingDelete != nil },
+                        set: { if !$0 { sessionPendingDelete = nil } }
+                    ),
+                    presenting: sessionPendingDelete
+                ) { sess in
+                    Button(i18n.string("settings.cancel"), role: .cancel) {}
+                    Button(i18n.string("presets.delete"), role: .destructive) {
+                        viewModel.deleteSession(id: sess.id)
+                    }
                 }
 
                 // New chat session
@@ -1119,7 +1149,8 @@ public struct ChatStripView: View {
                     .buttonStyle(.osPlain)
 
                     Button {
-                        viewModel.deleteSession(id: sess.id)
+                        showHistoryPopover = false
+                        sessionPendingDelete = sess
                     } label: {
                         LucideIconView("trash-2", size: 13, strokeWidth: 2.0, fallback: "trash")
                             .foregroundStyle(p.muted)

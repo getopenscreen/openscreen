@@ -3111,7 +3111,26 @@ mod tests {
             .auto_enhance_popover_controls
             .iter()
             .any(|c| c.action == InspectorControlAction::AutoEnhanceSmartCuts));
+
+        // With the chat open, the menu lies over the composer and must keep its clicks.
+        state.chat_open = true;
+        let over_chat = compute_editor_layout(&state, 1440.0, 900.0);
+        let under = over_chat.chat_input_rect;
+        let ctrl = over_chat.auto_enhance_popover_controls.iter().map(|c| c.rect);
+        let (x, y) = ctrl
+            .map(|r| (r.x + 12.0, r.y + r.height * 0.5))
+            .find(|(x, y)| under.contains(*x, *y))
+            .expect("menu overlaps the composer");
+        assert!(crate::ui_model::find_editable_text_box_at(&state, &over_chat, x, y).is_none());
         state.auto_enhance_popover_open = false;
+        assert!(crate::ui_model::find_editable_text_box_at(
+            &state,
+            &compute_editor_layout(&state, 1440.0, 900.0),
+            x,
+            y
+        )
+        .is_some());
+        state.chat_open = false;
 
         // 3. `CHK-3`: Cursor Mouse clicks toggle + conditional volume slider + preview click SFX mixing
         state.facet = InspectorFacet::Cursor;
@@ -6171,12 +6190,12 @@ mod tests {
         let controls = &lay_tr.inspector_controls;
         assert!(!controls.iter().any(|c| c.id.starts_with("tr.clipHdr.")));
         let sheet = crate::narration::Sheet::new(&state.doc);
-        for clip in 0..3 {
-            let piece = sheet.pieces.iter().find(|p| p.clip == clip && p.has_text).unwrap();
+        for (index, clip) in state.doc.timeline.clips.iter().enumerate() {
+            let piece = sheet.pieces.iter().find(|p| p.clip == index && p.has_text).unwrap();
             let word = controls.iter().find(|c| crate::narration_view::offset(c) == Some(piece.range.start)).unwrap();
             assert_eq!(word.label, sheet.slice(piece.range.clone()));
             let hold = controls.iter().any(|c| c.id == format!("tr.hold.{}",piece.range.start));
-            assert_eq!(hold, state.doc.timeline.clips[clip].id == splice.clip_id);
+            assert_eq!(hold, clip.id == splice.clip_id);
         }
         assert!(!sheet.pieces.iter().any(|p| p.clip == 1 && p.gap()),
             "Inserted clip must not add trailing silence");

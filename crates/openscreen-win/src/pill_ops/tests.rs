@@ -9,6 +9,7 @@ use crate::{
 };
 use openscreen_app::narration_clips::{duplicate_clip, insert_hold};
 use openscreen_core::{
+    region_clipboard,
     commands::DocumentCommand,
     document::{
         validate_document, AnnotationType, AxcutShaderEffectRange, LayoutPreset, LayoutRegion,
@@ -240,7 +241,7 @@ fn effects(st: &mut EditorPilotState) {
         height: 14.,
     })
     .unwrap();
-    st.doc.timeline.speed_ranges.push(AxcutRange {
+    st.doc.timeline.speed_ranges.push(openscreen_core::document::AxcutRange {
         start_sec: 3.,
         end_sec: 5.,
         reason: "1.50×".into(),
@@ -395,12 +396,37 @@ fn layout_and_shader_legacy_ranges_anchor_before_reorder() {
 }
 
 #[test]
+fn changing_one_of_two_merged_speeds_splits_the_pill() {
+    let mut st = fixture();
+    let range = |start_sec, end_sec| openscreen_core::document::AxcutRange {
+        start_sec,
+        end_sec,
+        reason: "1.5×".into(),
+    };
+    st.doc.timeline.speed_ranges = vec![range(1., 2.), range(2., 3.)];
+    let merged = visible(&st, Kind::Speed);
+    assert_eq!(merged.len(), 1);
+    let r = merged[0].rect;
+    let (x, y) = (r.x + r.width * 0.75, r.y + r.height / 2.);
+    let ui = compute_editor_layout(&st, 1460., 920.);
+    let pressed = member_under_pointer(&st, &ui, &merged[0], x);
+    st.active_drag = begin_pointer(&st.doc, &pressed, x, y, false, false);
+    let orig = st.doc.clone();
+    activate_body_on_release(&mut st, &orig, x, y);
+    let right = st.selected_id.clone().unwrap();
+    set_speed(&mut st.doc, &right, "2×");
+    let split = visible(&st, Kind::Speed);
+    assert_eq!(split.len(), 2);
+    assert_eq!(st.doc.timeline.speed_ranges[0].reason, "1.5×");
+}
+
+#[test]
 fn overlapping_annotation_pills_are_individually_selectable_across_clips() {
     let mut st = fixture();
     effects(&mut st);
     let base = visible(&st, Kind::Annotation).remove(0);
-    let (copy, _) = copy(&st.doc, &base.id).unwrap();
-    let pasted = paste(&mut st.doc, copy, 3.5).unwrap();
+    let (copy, _) = region_clipboard::copy(&st.doc, &base.id).unwrap();
+    let pasted = region_clipboard::paste(&mut st.doc, copy, 3.5).unwrap();
     let both = visible(&st, Kind::Annotation);
     assert_eq!(both.len(), 2);
     let upper = both.iter().find(|p| p.id == pasted).unwrap();

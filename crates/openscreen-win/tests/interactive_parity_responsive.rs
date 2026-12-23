@@ -8,7 +8,7 @@ use openscreen_core::document::{
     AxcutTranscript, AxcutTranscriptSegment, AxcutWord, LayoutPreset, Point2D, RegionOrigin,
     Size2D, TranscriptSegmentKind, WordSource,
 };
-use openscreen_win::narration::{Action as NarrationAction, Mode as NarrationMode, Sheet};
+use openscreen_win::narration::{Action as NarrationAction, Sheet};
 use openscreen_win::theme::ThemeMode;
 use openscreen_win::ui_model::{
     clip_delete_badge_rect, clip_edit_badge_rect, compute_editor_layout,
@@ -822,20 +822,15 @@ fn layout_zero_gap_seam_clip_badges_and_transcript_floating_toolbar() {
 
     let tr_lay = compute_editor_layout(&tr_state, 1440.0, 900.0);
     // Floating menu action buttons must show IDC_HAND (NEVER IDC_IBEAM!)
-    let mode_btn = tr_lay
+    let cut_btn = tr_lay
         .inspector_controls
         .iter()
-        .find(|c| matches!(c.action, InspectorControlAction::Narration(NarrationAction::Mode(NarrationMode::Insert))))
-        .expect("Transcript floating Insert button");
+        .find(|c| matches!(c.action, InspectorControlAction::Narration(NarrationAction::Cut)))
+        .expect("Transcript floating Cut button");
     assert_eq!(
-        resolve_editor_cursor(&tr_state, &tr_lay, mode_btn.rect.x + 8.0, mode_btn.rect.y + 8.0),
+        resolve_editor_cursor(&tr_state, &tr_lay, cut_btn.rect.x + 8.0, cut_btn.rect.y + 8.0),
         NativeCursorKind::Hand
     );
-    // Toggling Insert / Overtype keeps narration focused (floating popup stays open!)
-    tr_state.narration.mode = NarrationMode::Overtype;
-    assert!(tr_state.narration.focused);
-    tr_state.narration.mode = NarrationMode::Insert;
-    assert!(tr_state.narration.focused);
     // Outside click blurs & dismisses floating contextual toolbar
     tr_state.narration.blur();
     assert!(!tr_state.narration.focused);

@@ -1841,6 +1841,10 @@ impl FloatingInspectorWidget {
         self.selection_label.set_text(title);
     }
 
+    pub fn selection(&self) -> Option<TimelineSelection> {
+        self.active_selection.borrow().clone()
+    }
+
     pub fn show_selection(&self, selection: Option<&TimelineSelection>) {
         *self.active_selection.borrow_mut() = selection.cloned();
         while let Some(ch) = self.selection_body.first_child() {

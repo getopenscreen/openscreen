@@ -1590,11 +1590,10 @@ fn preflight_recording_dir(dir: &std::path::Path) -> Result<(), String> {
 }
 
 fn check_recording_space(free_bytes_available: u64) -> Result<(), String> {
-    const MIN_FREE_MIB: u64 = 500;
-    let mib = free_bytes_available / (1024 * 1024);
-    if mib < MIN_FREE_MIB {
+    use crate::recordings_store::{low_recording_space_mib, MIN_RECORDING_FREE_MIB};
+    if let Some(mib) = low_recording_space_mib(free_bytes_available) {
         return Err(format!(
-            "Not enough disk space to start recording. {mib} MiB available. Free up space until at least {MIN_FREE_MIB} MiB is available."
+            "Not enough disk space to start recording. {mib} MiB available. Free up space until at least {MIN_RECORDING_FREE_MIB} MiB is available."
         ));
     }
     Ok(())
@@ -8437,12 +8436,13 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         }
                     } else if !on_clip_badge && pill.kind != TimelinePillKind::Clip {
                         let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
-                        if let Some(drag) = crate::pill_ops::begin_pointer(&ctx.state.doc, pill, x, y, layout.rtl, alt) {
+                        let pill = crate::pill_ops::member_under_pointer(&ctx.state, &layout, pill, x);
+                        if let Some(drag) = crate::pill_ops::begin_pointer(&ctx.state.doc, &pill, x, y, layout.rtl, alt) {
                             ctx.drag_undo_snapshot = Some(("Edit timeline region", ctx.state.doc.clone()));
                             ctx.state.active_drag = Some(drag);
                             // Select the dragged pill immediately (`WIN-03`) so the open Inspector
                             // switches to its matching card and live-updates readouts during drag.
-                            ctx.state.selected_id = Some(pill.id.clone());
+                            ctx.state.selected_id = Some(pill.id);
                             ctx.state.inspector_open = true;
                             ctx.layout_dirty = true;
                             ctx.needs_render = true;
@@ -9591,16 +9591,27 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         });
                     }
                 }
-                InspectorControlAction::ChatCancelTurn => {
-                    ctx.chat_cancel.store(true, Ordering::Relaxed);
-                    ctx.state.chat_running = false;
-                    ctx.state.chat_stream_partial.clear();
-                    ctx.state.chat_active_steps.clear();
-                    if let Ok(mut j) = ctx.ai_job.lock() {
-                        j.chat_running = false;
-                        j.chat_stream_partial.clear();
-                        j.chat_active_steps.clear();
+                InspectorControlAction::ChatDeleteSession(id) => {
+                    let title = ctx.state.chat_sessions.sessions.iter().find(|s| s.id == id);
+                    let title = title.map_or(String::new(), |s| s.title.clone());
+                    let question = ctx
+                        .state
+                        .tr_bi(
+                            "editor.chat.confirmDeleteConversation",
+                            "Delete \"{{title}}\"?",
+                            "Supprimer « {{title}} » ?",
+                        )
+                        .replace("{{title}}", &title);
+                    if confirm_delete(hwnd, &question) {
+                        if id == ctx.state.chat_sessions.active_session_id {
+                            cancel_chat_turn(ctx);
+                        }
+                        ctx.state.apply_panel_action(InspectorControlAction::ChatDeleteSession(id));
+                        ctx.state.dialog = ActiveDialog::ChatHistory;
                     }
+                }
+                InspectorControlAction::ChatCancelTurn => {
+                    cancel_chat_turn(ctx);
                     ctx.state.chat_messages.push("Assistant: [Cancelled by user]".into());
                     ctx.state.status_banner = Some("Cancelled AI turn".into());
                 }
@@ -10408,6 +10419,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 | InspectorControlAction::NewProjectCreateRecord => {
                     let is_media = matches!(act, InspectorControlAction::NewProjectCreateMedia);
                     let custom_title = ctx.state.new_project_title_draft.trim().to_string();
+                    cancel_chat_turn(ctx);
                     ctx.state.reset_to_new_project();
                     if !custom_title.is_empty() {
                         ctx.state.doc.project.title = custom_title;
@@ -11377,7 +11389,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ctx.state.chat_scroll_y = f32::MAX;
 
                 let ai_arc = Arc::clone(&ctx.ai_job);
-                ctx.chat_cancel.store(false, Ordering::Relaxed);
+                // A fresh flag per turn: a stopped turn must stay stopped once the next one starts.
+                ctx.chat_cancel = Arc::new(AtomicBool::new(false));
                 let cancel_flag = Arc::clone(&ctx.chat_cancel);
                 if let Ok(mut j) = ai_arc.lock() {
                     j.running = true;
@@ -11400,16 +11413,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         max_turns: 8,
                     };
                     let res = run_agent_loop(&doc_clone, &hist_clone, &prompt_owned, &loop_cfg, &mut transport);
-                    if cancel_flag.load(Ordering::Relaxed) {
-                        if let Ok(mut j) = ai_arc.lock() {
-                            j.running = false;
-                            j.chat_running = false;
-                            j.chat_stream_partial.clear();
-                            j.chat_active_steps.clear();
-                        }
-                        return;
-                    }
                     if let Ok(mut j) = ai_arc.lock() {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            return;
+                        }
                         j.running = false;
                         j.chat_running = false;
                         j.chat_stream_partial.clear();
@@ -13395,7 +13402,9 @@ fn complete_wgc_recording_stop(
 
                 // Persist real `.openscreen` project file into Recordings directory
                 let proj_path = rec_dir.join(format!("{stem}.openscreen"));
+                cancel_chat_turn(ctx);
                 ctx.state.doc = new_doc;
+                ctx.state.load_project_chat();
                 ctx.state.project_path = Some(proj_path.clone());
                 ctx.state.history = openscreen_core::commands::CommandHistory::default();
                 ctx.state.sync_cached_fields_from_doc();
@@ -14402,6 +14411,43 @@ fn spawn_decode_audio_for_doc(doc: &AxcutDocument, audio: &Arc<Mutex<SharedAudio
     spawn_decode_audio_for_doc_opts(doc, audio, true);
 }
 
+/// Stop the running chat turn and drop what it already returned, so that its answer
+/// and edits cannot land in another project or conversation.
+fn cancel_chat_turn(ctx: &mut EditorWindowCtx) {
+    if !ctx.state.chat_running {
+        return;
+    }
+    ctx.state.chat_running = false;
+    ctx.state.chat_stream_partial.clear();
+    ctx.state.chat_active_steps.clear();
+    if let Ok(mut j) = ctx.ai_job.lock() {
+        ctx.chat_cancel.store(true, Ordering::Relaxed);
+        j.running = false;
+        j.chat_running = false;
+        j.chat_stream_partial.clear();
+        j.chat_active_steps.clear();
+        j.pending_chat_history = None;
+        j.pending_chat_replies.clear();
+        j.pending_mutated_doc = None;
+    }
+}
+
+fn confirm_delete(hwnd: HWND, question: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL,
+    };
+    let body: Vec<u16> = question.encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "OpenScreen\0".encode_utf16().collect();
+    unsafe {
+        MessageBoxW(
+            hwnd,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDOK
+    }
+}
+
 fn open_project_from_dialog(ctx: &mut EditorWindowCtx) {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("OpenScreen Project", &["openscreen", "json"])
@@ -14466,6 +14512,7 @@ fn open_project_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
             fresh.status_banner = Some(format!("Opened: {}", fresh.doc.project.title));
             // Discard the old receiver even for Save As copies with identical IDs.
             ctx.narration_generation = None;
+            cancel_chat_turn(ctx);
             ctx.state = fresh;
             ctx.gpu.reset_compositor_session();
             spawn_decode_audio_for_doc(&doc, &ctx.audio);

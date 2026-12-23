@@ -1335,6 +1335,22 @@ final class OpenScreenAppTests: XCTestCase {
         chatVM.compactActiveSession()
         XCTAssertNotNil(chatVM.compactionBanner)
 
+        // Each project keeps its own conversations.
+        chatVM.openProject(id: "proj_a")
+        chatVM.draftPrompt = "Add a zoom here"
+        await chatVM.sendPrompt(controller: controller)
+        chatVM.openProject(id: "proj_b")
+        XCTAssertTrue(chatVM.messages.isEmpty)
+        chatVM.openProject(id: "proj_a")
+        XCTAssertEqual(chatVM.messages.first?.content, "Add a zoom here")
+
+        // Copy and paste a timeline region.
+        controller.selection = controller.document.zoomRanges.first.map { .zoom(id: $0.id) }
+        XCTAssertTrue(controller.copySelection())
+        let zooms = controller.document.zoomRanges.count
+        XCTAssertTrue(controller.pasteRegion())
+        XCTAssertGreaterThan(controller.document.zoomRanges.count, zooms)
+
         // S12: Audio (incl. T-002 Voice & TTS / Voice Enhance), Cursor & Export Modal plan summary
         controller.selectedFacet = .audio
         services.settings.ttsAudioConfig.ttsProvider = TTSProviderKind.gemini.rawValue

@@ -121,6 +121,20 @@ pub enum TimelinePressTarget {
     ScrubPlayhead(f64),
 }
 
+impl TimelinePressTarget {
+    /// Regions that touch share a pill: select the one under the pointer.
+    fn at(self, doc: &AxcutDocument, sec: f64) -> Self {
+        match self {
+            Self::SelectPill { selection, clip_id, pill } => Self::SelectPill {
+                selection: selection.at(doc, sec),
+                clip_id,
+                pill,
+            },
+            other => other,
+        }
+    }
+}
+
 /// Cache key for `V4TimelineModel` excluding `timeline_sec` so playhead motion and mouse hover
 /// reuse the fitted multi-track layout in O(1) without rebuilding pills or re-fitting lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1040,6 +1054,7 @@ impl V4TimelineWidget {
                         zoom_ref.get(),
                     );
                     classify_timeline_press(model, width, n_press, x, y)
+                        .at(&doc_b, model.sec_from_x(x, width))
                 };
                 match target {
                     TimelinePressTarget::OpenClipEditor(cid) => {
@@ -1235,6 +1250,7 @@ impl V4TimelineWidget {
                             zoom_ref.get(),
                         );
                         classify_timeline_press(model, width, 1, start_x, start_y)
+                            .at(&doc_b, model.sec_from_x(start_x, width))
                     };
                     match target {
                         TimelinePressTarget::OpenClipEditor(_)

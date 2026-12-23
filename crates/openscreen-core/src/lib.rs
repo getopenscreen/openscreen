@@ -22,6 +22,7 @@ pub mod narration;
 pub mod narration_clips;
 pub mod narration_dsl;
 pub mod perf_telemetry;
+pub mod region_clipboard;
 pub mod scene;
 pub mod secrets;
 pub mod store;

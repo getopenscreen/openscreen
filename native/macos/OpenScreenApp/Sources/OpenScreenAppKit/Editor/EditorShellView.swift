@@ -758,10 +758,12 @@ public struct EditorShellView: View {
         .onChange(of: i18n.currentLocale) { _ in
             toolTipRefreshSignal?.requestSync()
         }
-        .onChange(of: controller.document.project.id) { _ in
+        .onChange(of: controller.document.project.id) { projectId in
             toolTipRefreshSignal?.requestSync()
+            chatViewModel.openProject(id: projectId)
         }
         .onAppear {
+            chatViewModel.openProject(id: controller.document.project.id)
             installKeyboardMonitor()
             let layer = activeModal != .none ? 2 : (openMenu != .none ? 1 : 0)
             toolTipRefreshSignal?.requestSync(activeLayer: layer)
@@ -873,6 +875,13 @@ public struct EditorShellView: View {
             let mods = event.modifierFlags.intersection([.command, .control, .option])
             let responder = event.window?.firstResponder ?? NSApp.keyWindow?.firstResponder
             let isTextFocused = (responder is NSText) || (responder is NSTextView) || (responder is NSTextField)
+            if mods == .command, !isTextFocused, controller.mode == .edit, activeModal == .none, openMenu == .none {
+                switch event.charactersIgnoringModifiers {
+                case "c" where controller.copySelection(): return nil
+                case "v" where controller.pasteRegion(): return nil
+                default: break
+                }
+            }
             if let hotkey = EditorKeyboardRouter.routeSingleKeyHotkey(
                 character: event.charactersIgnoringModifiers,
                 keyCode: event.keyCode,

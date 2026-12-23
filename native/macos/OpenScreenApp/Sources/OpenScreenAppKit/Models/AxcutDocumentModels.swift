@@ -118,6 +118,30 @@ public enum TimelineSelection: Equatable, Sendable {
     case annotation(id: String)
     case audioTrack(id: String)
     case layoutRegion(id: String)
+
+    /// Id used by the shared timeline commands. Speed ranges are addressed by position.
+    var regionId: String {
+        switch self {
+        case let .speed(index): return "speed_\(index)"
+        case let .clip(id), let .zoom(id), let .trim(id), let .annotation(id), let .audioTrack(id),
+             let .layoutRegion(id):
+            return id
+        }
+    }
+
+    init?(copiedKind: String?, id: String) {
+        switch copiedKind {
+        case "clip": self = .clip(id: id)
+        case "zoom": self = .zoom(id: id)
+        case "trim": self = .trim(id: id)
+        case "annotation": self = .annotation(id: id)
+        case "audioTrack": self = .audioTrack(id: id)
+        case "speed":
+            guard let index = Int(id.dropFirst("speed_".count)) else { return nil }
+            self = .speed(index: index)
+        default: return nil
+        }
+    }
 }
 
 // MARK: - AxcutDocument v9 Canonical Schema

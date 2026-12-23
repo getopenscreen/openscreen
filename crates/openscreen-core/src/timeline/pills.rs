@@ -157,6 +157,28 @@ pub fn trim_pills(doc: &AxcutDocument) -> Vec<CoalescedTrimGroup> {
     )
 }
 
+/// Regions that share a pill stay separate edits: the member drawn at `sec`,
+/// or `id` itself when none is.
+pub fn member_at(doc: &AxcutDocument, id: &str, sec: f64) -> String {
+    let ms = sec * 1000.;
+    let has = |ids: &[String]| ids.iter().any(|m| m == id);
+    let find = |ids: &[String], hit: &dyn Fn(&str) -> bool| ids.iter().find(|m| hit(m)).cloned();
+    let speeds = &doc.timeline.speed_ranges;
+    let member = if let Some(p) = speed_pills(speeds).iter().find(|p| has(&p.ids)) {
+        find(&p.ids, &|m| {
+            let range = m.strip_prefix("speed_").and_then(|i| speeds.get(i.parse::<usize>().ok()?));
+            range.is_some_and(|r| r.start_sec <= sec && sec < r.end_sec)
+        })
+    } else if let Some(p) = region_pills(&doc.zoom_ranges).iter().find(|p| has(&p.ids)) {
+        find(&p.ids, &|m| {
+            doc.zoom_ranges.iter().any(|z| z.id == m && z.start_ms <= ms && ms < z.end_ms)
+        })
+    } else {
+        None
+    };
+    member.unwrap_or_else(|| id.to_owned())
+}
+
 /// AxcutRange has no persisted ID in v9. Keep the existing speed_N handles,
 /// derived from the exact list used by the inspector and the audio clock.
 pub fn speed_pills(ranges: &[AxcutRange]) -> Vec<MergedSpan> {

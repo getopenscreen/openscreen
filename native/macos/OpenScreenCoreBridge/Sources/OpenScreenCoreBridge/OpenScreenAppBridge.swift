@@ -544,24 +544,30 @@ public enum OpenScreenAppServices {
 
     // MARK: Multi-Session AI Chat & Compaction
 
-    public static func loadChatStore(configDir: URL) throws -> ChatSessionStoreDTO {
+    public static func loadChatStore(configDir: URL, projectId: String) throws -> ChatSessionStoreDTO {
         let dir = configDir.path
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
         try dir.withCString { dirPtr in
-            try checkStatus(os_app_chat_load_json(dirPtr, dir.utf8.count, &owned))
+            try projectId.withCString { idPtr in
+                try checkStatus(os_app_chat_load_json(dirPtr, dir.utf8.count, idPtr, projectId.utf8.count, &owned))
+            }
         }
         let json = consumeOwnedString(owned)
         guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode(ChatSessionStoreDTO.self, from: data)
     }
 
-    public static func saveChatStore(configDir: URL, store: ChatSessionStoreDTO) throws {
+    public static func saveChatStore(configDir: URL, projectId: String, store: ChatSessionStoreDTO) throws {
         let dir = configDir.path
         let payload = try bridgeEncoder.encode(store)
         guard let raw = String(data: payload, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         try dir.withCString { dirPtr in
-            try raw.withCString { rawPtr in
-                try checkStatus(os_app_chat_save_json(dirPtr, dir.utf8.count, rawPtr, raw.utf8.count))
+            try projectId.withCString { idPtr in
+                try raw.withCString { rawPtr in
+                    try checkStatus(os_app_chat_save_json(
+                        dirPtr, dir.utf8.count, idPtr, projectId.utf8.count, rawPtr, raw.utf8.count
+                    ))
+                }
             }
         }
     }
@@ -702,6 +708,15 @@ public enum OpenScreenAppServices {
 // MARK: - OpenScreenDocument Transcript Extensions (`os_app_transcript_*`)
 
 public extension OpenScreenDocument {
+    /// The timeline item `id`, ready for the `pasteRegion` command. `nil` when it cannot be copied.
+    func copyRegion(id: String) -> [String: Any]? {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        let status = id.withCString { os_app_copy_region_json(handle, $0, id.utf8.count, &owned) }
+        guard (try? checkStatus(status)) != nil else { return nil }
+        let json = consumeOwnedString(owned)
+        return (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+    }
+
     func transcriptWords(lane: String = "recording") throws -> [TranscriptWordItemDTO] {
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
         try lane.withCString { lanePtr in

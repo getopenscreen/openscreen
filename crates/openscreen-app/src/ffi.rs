@@ -620,7 +620,7 @@ pub unsafe extern "C" fn os_app_curated_models_json(
 
 // ── Chat Sessions & Compaction ──────────────────────────────────────────────────────────
 
-/// Load persistent [`ChatSessionStore`] JSON from `config_dir`.
+/// Load the [`ChatSessionStore`] JSON of one project from `config_dir`.
 ///
 /// # Safety
 /// `config_dir_ptr` and `out_json` must be valid non-null pointers.
@@ -628,15 +628,20 @@ pub unsafe extern "C" fn os_app_curated_models_json(
 pub unsafe extern "C" fn os_app_chat_load_json(
     config_dir_ptr: *const c_char,
     config_dir_len: usize,
+    project_id_ptr: *const c_char,
+    project_id_len: usize,
     out_json: *mut OsOwnedStr,
 ) -> OsStatus {
     if out_json.is_null() {
         return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
     }
-    let Some(dir) = (unsafe { optional_utf8(config_dir_ptr, config_dir_len) }) else {
-        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid config_dir");
+    let (Some(dir), Some(project_id)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(project_id_ptr, project_id_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_chat_load_json");
     };
-    let store = ChatSessionStore::load(Path::new(dir));
+    let store = ChatSessionStore::load(Path::new(dir), project_id);
     write_json_out(&store, out_json)
 }
 
@@ -648,11 +653,14 @@ pub unsafe extern "C" fn os_app_chat_load_json(
 pub unsafe extern "C" fn os_app_chat_save_json(
     config_dir_ptr: *const c_char,
     config_dir_len: usize,
+    project_id_ptr: *const c_char,
+    project_id_len: usize,
     store_json_ptr: *const c_char,
     store_json_len: usize,
 ) -> OsStatus {
-    let (Some(dir), Some(raw)) = (
+    let (Some(dir), Some(project_id), Some(raw)) = (
         unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(project_id_ptr, project_id_len) },
         unsafe { optional_utf8(store_json_ptr, store_json_len) },
     ) else {
         return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_chat_save_json");
@@ -663,7 +671,7 @@ pub unsafe extern "C" fn os_app_chat_save_json(
             return OsStatus::err(OsStatusCode::ValidationError, format!("invalid chat store JSON: {err}"))
         }
     };
-    match store.save(Path::new(dir)) {
+    match store.with_project(project_id).save(Path::new(dir)) {
         Ok(()) => OsStatus::ok(),
         Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
     }
@@ -700,6 +708,29 @@ pub unsafe extern "C" fn os_app_chat_compact_json(
         "store": store,
     });
     write_json_out(&payload, out_json)
+}
+
+// ── Timeline Clipboard ──────────────────────────────────────────────────────────────────
+
+/// Copy one timeline item. Paste it back with the `pasteRegion` document command.
+///
+/// # Safety
+/// `doc`, `id_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_copy_region_json(
+    doc: *const OsDocument,
+    id_ptr: *const c_char,
+    id_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_app_copy_region_json");
+    }
+    let id = unsafe { optional_utf8(id_ptr, id_len) }.unwrap_or_default();
+    match openscreen_core::region_clipboard::copy(unsafe { &*doc }.doc(), id) {
+        Some((region, _)) => write_json_out(&region, out_json),
+        None => OsStatus::err(OsStatusCode::NotFound, "timeline item not found"),
+    }
 }
 
 // ── Transcript Operations ───────────────────────────────────────────────────────────────

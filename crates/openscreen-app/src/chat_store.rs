@@ -12,7 +12,6 @@ use openscreen_core::ai::{
 };
 use openscreen_core::store::next_unique_id;
 
-const CHAT_SESSIONS_FILE: &str = "chat-sessions.json";
 const DEFAULT_BUDGET_TOKENS: usize = 16_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +37,17 @@ struct ChatSessionsDisk {
 pub struct ChatSessionStore {
     pub active_session_id: String,
     pub sessions: Vec<ChatSessionRecord>,
+    /// Project these conversations belong to. Names the file, so it is not saved in it.
+    #[serde(skip)]
+    project_id: String,
+}
+
+/// `<projectId>.chat.json`. Project files come from anywhere, so their id must not
+/// be able to name another folder.
+pub fn project_chat_path(config_dir: &Path, project_id: &str) -> PathBuf {
+    let safe = |c: char| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' };
+    let name: String = project_id.trim().chars().map(safe).collect();
+    config_dir.join(format!("{name}.chat.json"))
 }
 
 impl Default for ChatSessionStore {
@@ -47,6 +57,7 @@ impl Default for ChatSessionStore {
         Self {
             active_session_id: id,
             sessions: vec![first],
+            project_id: String::new(),
         }
     }
 }
@@ -61,8 +72,8 @@ impl ChatSessionStore {
         }
     }
 
-    pub fn load(config_dir: &Path) -> Self {
-        let path = config_dir.join(CHAT_SESSIONS_FILE);
+    pub fn load(config_dir: &Path, project_id: &str) -> Self {
+        let path = project_chat_path(config_dir, project_id);
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(disk) = serde_json::from_str::<ChatSessionsDisk>(&raw) {
                 if !disk.sessions.is_empty() {
@@ -78,11 +89,21 @@ impl ChatSessionStore {
                     return Self {
                         active_session_id: active,
                         sessions: disk.sessions,
+                        project_id: project_id.to_owned(),
                     };
                 }
             }
         }
-        Self::default()
+        Self { project_id: project_id.to_owned(), ..Self::default() }
+    }
+
+    pub fn project_id(&self) -> &str {
+        &self.project_id
+    }
+
+    pub fn with_project(mut self, project_id: &str) -> Self {
+        self.project_id = project_id.to_owned();
+        self
     }
 
     pub fn save(&self, config_dir: &Path) -> anyhow::Result<()> {
@@ -91,9 +112,8 @@ impl ChatSessionStore {
             active_session_id: self.active_session_id.clone(),
             sessions: self.sessions.clone(),
         };
-        let path: PathBuf = config_dir.join(CHAT_SESSIONS_FILE);
-        fs::write(path, serde_json::to_string_pretty(&disk)?)?;
-        Ok(())
+        let path = project_chat_path(config_dir, &self.project_id);
+        openscreen_core::store::write_file_atomic(&path, &serde_json::to_vec_pretty(&disk)?)
     }
 
     pub fn active_session(&self) -> &ChatSessionRecord {
@@ -133,6 +153,7 @@ impl ChatSessionStore {
         if self.sessions.len() <= 1 {
             if let Some(only) = self.sessions.first_mut() {
                 only.messages.clear();
+                only.title = "Session 1".to_owned();
             }
             return true;
         }
@@ -480,7 +501,7 @@ mod tests {
     #[test]
     fn chat_sessions_persist_and_compaction_reduces_tokens() {
         let dir = std::env::temp_dir().join(format!("os_chat_{}", next_unique_id("c")));
-        let mut store = ChatSessionStore::load(&dir);
+        let mut store = ChatSessionStore::load(&dir, "proj_a");
         for i in 0..8 {
             store.push_message(
                 ChatRole::User,
@@ -500,9 +521,16 @@ mod tests {
         store.push_message(ChatRole::User, "Hello second session");
         store.save(&dir).unwrap();
 
-        let reloaded = ChatSessionStore::load(&dir);
+        let reloaded = ChatSessionStore::load(&dir, "proj_a");
         assert_eq!(reloaded.sessions.len(), 2);
         assert_eq!(reloaded.active_session_id, second_id);
+
+        // Another project starts empty, and an id cannot leave the folder.
+        let other = ChatSessionStore::load(&dir, "proj_b");
+        assert!(other.sessions.iter().all(|s| s.messages.is_empty()));
+        assert_eq!(project_chat_path(&dir, "../x").parent(), Some(dir.as_path()));
+        crate::recordings_store::delete_project_chat_file(&dir, "proj_a");
+        assert_eq!(ChatSessionStore::load(&dir, "proj_a").sessions.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

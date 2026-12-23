@@ -21,13 +21,15 @@ use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::mcp_runtime::{load_or_create_mcp_token, McpRuntimeController};
 use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
-    load_persisted_settings, onnx_segmentation_ready, resolve_ffmpeg_executable,
+    load_editor_window_bounds, load_persisted_settings, onnx_segmentation_ready,
+    resolve_ffmpeg_executable, save_editor_window_bounds, EditorWindowBounds,
     PersistedNativeSettings,
 };
 use openscreen_app::shortcuts_store::{ShortcutActionId, ShortcutMap};
-use openscreen_core::commands::CommandHistory;
+use openscreen_core::commands::{CommandHistory, DocumentCommand};
 use openscreen_core::document::{create_empty_document, parse_document_file, AxcutDocument};
 use openscreen_core::perf_telemetry::PerfTelemetry;
+use openscreen_core::region_clipboard::{self, CopiedRegion};
 use openscreen_core::store::{next_unique_id, now_iso8601, ProjectStore};
 
 use crate::audio::LiveAudioWorker;
@@ -388,6 +390,33 @@ impl OpenScreenAppWindow {
         window.add_css_class("openscreen-root");
 
         let config_dir = projects_root.join("config");
+        if !cfg!(test) {
+            if let Some(b) = load_editor_window_bounds(&config_dir) {
+                window.set_default_size(b.width, b.height);
+                window.set_maximized(b.maximized);
+            }
+            // Quitting from a menu ends the app without unmapping its window.
+            let dir = config_dir.clone();
+            let save_bounds = move |win: &adw::ApplicationWindow| {
+                let (width, height) = win.default_size();
+                // Wayland does not tell an app where its window is.
+                let bounds = EditorWindowBounds {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                    maximized: win.is_maximized(),
+                };
+                let _ = save_editor_window_bounds(&dir, &bounds);
+            };
+            window.connect_unmap(save_bounds.clone());
+            let win_ref = window.downgrade();
+            app.connect_shutdown(move |_| {
+                if let Some(win) = win_ref.upgrade().filter(|w| w.is_visible()) {
+                    save_bounds(&win);
+                }
+            });
+        }
         let vault = Rc::new(LinuxSecretServiceStore::open_default());
         let legacy_bundle = Rc::new(RefCell::new(LinuxPreferencesBundle::load_from_dir(
             &config_dir,
@@ -774,6 +803,7 @@ impl OpenScreenAppWindow {
             let scrub_ref = Rc::clone(&scrubbing);
             let last_disp = Rc::clone(&last_dispatched_sec);
             let start_clk = Rc::clone(&ensure_frame_clock);
+            let chat_ref = Rc::clone(&chat_slot);
             Rc::new(move || {
                 if reentrancy.replace(true) {
                     return;
@@ -805,6 +835,9 @@ impl OpenScreenAppWindow {
                     h.apply_locale(&cat_ref.borrow(), true);
                     let hist = hist_ref.borrow();
                     h.set_undo_redo_state(hist.can_undo(), hist.can_redo());
+                }
+                if let Some(chat) = chat_ref.borrow().as_ref() {
+                    chat.sync_project();
                 }
                 if let Some(st) = stg_stack_slot.borrow().as_ref() {
                     st.set_visible_child_name(if is_empty { "empty" } else { "stage" });
@@ -2323,12 +2356,22 @@ impl OpenScreenAppWindow {
             let ann_cb = Rc::clone(&do_add_annotation);
             let sec_ref = Rc::clone(&timeline_sec);
             let sc_ref = Rc::clone(&shortcuts);
+            let open_cb = Rc::clone(&do_open_project);
+            let insp_ref = Rc::clone(&inspector);
+            let doc_ref = Rc::clone(&doc);
+            let hist_ref = Rc::clone(&history);
+            let changed_cb = Rc::clone(&on_doc_changed);
+            let clipboard: RefCell<Option<CopiedRegion>> = RefCell::new(None);
             key_ctrl.connect_key_pressed(move |_ctrl, keyval, _keycode, state| {
                 let ctrl_down = state.contains(gdk::ModifierType::CONTROL_MASK);
                 let shift_down = state.contains(gdk::ModifierType::SHIFT_MASK);
                 let alt_down = state.contains(gdk::ModifierType::ALT_MASK);
                 if ctrl_down && (keyval == gdk::Key::s || keyval == gdk::Key::S) {
                     save_cb();
+                    return gtk4::glib::Propagation::Stop;
+                }
+                if ctrl_down && (keyval == gdk::Key::o || keyval == gdk::Key::O) {
+                    open_cb();
                     return gtk4::glib::Propagation::Stop;
                 }
                 // Let text inputs own normal typing, Space, Backspace, and their own Ctrl+Z
@@ -2357,6 +2400,33 @@ impl OpenScreenAppWindow {
                             ShortcutActionId::ChangeLayout => on_tool(Tool::Layout, t),
                             ShortcutActionId::AddTrim => trim_cb(t),
                             ShortcutActionId::AddAnnotation => ann_cb(t),
+                            ShortcutActionId::Copy => {
+                                let copied = insp_ref.selection().and_then(|sel| {
+                                    region_clipboard::copy(&doc_ref.borrow(), &sel.region_id())
+                                });
+                                let Some((region, _)) = copied else {
+                                    return gtk4::glib::Propagation::Proceed;
+                                };
+                                clipboard.replace(Some(region));
+                            }
+                            ShortcutActionId::Paste => {
+                                let Some(region) = clipboard.borrow().clone() else {
+                                    return gtk4::glib::Propagation::Proceed;
+                                };
+                                let paste = DocumentCommand::PasteRegion {
+                                    region: region.clone(),
+                                    at_sec: t,
+                                };
+                                let pasted = hist_ref
+                                    .borrow_mut()
+                                    .apply(&mut doc_ref.borrow_mut(), paste);
+                                if let Some(id) = pasted.ok().and_then(|out| out.created_id) {
+                                    changed_cb();
+                                    insp_ref.show_selection(Some(&TimelineSelection::pasted(
+                                        &region, id,
+                                    )));
+                                }
+                            }
                             _ => return gtk4::glib::Propagation::Proceed,
                         }
                         return gtk4::glib::Propagation::Stop;

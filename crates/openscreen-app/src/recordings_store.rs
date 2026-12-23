@@ -553,19 +553,19 @@ pub fn scan_open_projects(
     entries
 }
 
+/// A recording does not start with less free space than this.
+pub const MIN_RECORDING_FREE_MIB: u64 = 500;
+
+/// Free MiB when `free_bytes` is too little to start a recording.
+pub fn low_recording_space_mib(free_bytes: u64) -> Option<u64> {
+    let mib = free_bytes / (1024 * 1024);
+    (mib < MIN_RECORDING_FREE_MIB).then_some(mib)
+}
+
 /// Remove any persisted `<projectId>.chat.json` chat sidecar when deleting a project (`F5-3`).
 pub fn delete_project_chat_file(config_dir: &Path, project_id: &str) {
-    let trimmed = project_id.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    for cand in [
-        config_dir.join(format!("{trimmed}.chat.json")),
-        config_dir.join("chats").join(format!("{trimmed}.chat.json")),
-    ] {
-        if cand.is_file() {
-            let _ = fs::remove_file(cand);
-        }
+    if !project_id.trim().is_empty() {
+        let _ = fs::remove_file(crate::chat_store::project_chat_path(config_dir, project_id));
     }
 }
 

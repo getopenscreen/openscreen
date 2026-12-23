@@ -153,6 +153,12 @@ pub enum DocumentCommand {
         #[serde(default)]
         rotation: Option<u16>,
     },
+    /// Paste an item copied with [`crate::region_clipboard::copy`].
+    #[serde(rename_all = "camelCase")]
+    PasteRegion {
+        region: crate::region_clipboard::CopiedRegion,
+        at_sec: f64,
+    },
     #[serde(rename_all = "camelCase")]
     ReorderClip { clip_id: String, to_index: usize },
     #[serde(rename_all = "camelCase")]
@@ -831,6 +837,13 @@ pub fn apply_command_raw(
             doc.timeline.clips = resequence_clips(&doc.timeline.clips);
             pills::reanchor_clip_links(doc, &previous);
             Ok(("Edit clip".to_string(), Some(clip_id)))
+        }
+
+        DocumentCommand::PasteRegion { region, at_sec } => {
+            let Some(id) = crate::region_clipboard::paste(doc, region, at_sec) else {
+                bail!("nothing can be pasted at {at_sec}");
+            };
+            Ok(("Paste region".to_string(), Some(id)))
         }
 
         DocumentCommand::AddZoomRegion {
@@ -2710,6 +2723,28 @@ mod tests {
         assert_eq!((c1.timeline_end_sec, c2.timeline_start_sec), (1.0, 1.0));
         let zoom = &edited.zoom_ranges[0];
         assert_eq!((zoom.start_ms, zoom.end_ms), (0.0, 500.0));
+
+        // Copy and paste goes through the same JSON on every platform.
+        let mut pasted = doc.clone();
+        let (region, _) = crate::region_clipboard::copy(&pasted, &z_id).unwrap();
+        let json = serde_json::json!({ "type": "pasteRegion", "region": region, "atSec": 5.0 });
+        let out = CommandHistory::default()
+            .apply(&mut pasted, serde_json::from_value(json).unwrap())
+            .unwrap();
+        let copy = &pasted.zoom_ranges[1];
+        assert_eq!((copy.start_ms, copy.end_ms, copy.depth), (5000.0, 7000.0, 3));
+        assert_eq!((copy.clip_id.as_deref(), out.created_id.as_ref()), (Some("c2"), Some(&copy.id)));
+
+        // Touching regions share a pill, but each half is its own edit.
+        let speed = |start_sec, end_sec| crate::document::AxcutRange {
+            start_sec,
+            end_sec,
+            reason: "2×".into(),
+        };
+        pasted.timeline.speed_ranges = vec![speed(1.0, 2.0), speed(2.0, 3.0)];
+        assert_eq!(pills::speed_pills(&pasted.timeline.speed_ranges).len(), 1);
+        assert_eq!(pills::member_at(&pasted, "speed_0", 2.5), "speed_1");
+        assert_eq!(pills::member_at(&pasted, "speed_0", 1.5), "speed_0");
 
         hist.apply(
             &mut doc,

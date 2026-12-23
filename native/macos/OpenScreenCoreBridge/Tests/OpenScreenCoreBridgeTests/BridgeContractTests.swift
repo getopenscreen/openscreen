@@ -364,7 +364,7 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertFalse(models.isEmpty)
 
         // Multi-session Chat + Compaction
-        var chatStore = try OpenScreenAppServices.loadChatStore(configDir: tmpDir)
+        var chatStore = try OpenScreenAppServices.loadChatStore(configDir: tmpDir, projectId: "proj_a")
         XCTAssertFalse(chatStore.sessions.isEmpty)
         chatStore.sessions[0].messages = (0..<12).map { i in
             ChatSessionMessageDTO(
@@ -373,7 +373,9 @@ final class BridgeContractTests: XCTestCase {
                 content: "Turn \(i) " + String(repeating: "context ", count: 20)
             )
         }
-        try OpenScreenAppServices.saveChatStore(configDir: tmpDir, store: chatStore)
+        try OpenScreenAppServices.saveChatStore(configDir: tmpDir, projectId: "proj_a", store: chatStore)
+        let other = try OpenScreenAppServices.loadChatStore(configDir: tmpDir, projectId: "proj_b")
+        XCTAssertTrue(other.sessions.allSatisfy(\.messages.isEmpty))
         let compacted = try OpenScreenAppServices.compactChatStore(chatStore)
         XCTAssertGreaterThan(compacted.beforeTokens, 0)
 

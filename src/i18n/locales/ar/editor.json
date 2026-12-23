@@ -267,7 +267,7 @@
 		"applyAnyway": "تطبيق على أي حال",
 		"chatFailed": "فشلت المحادثة",
 		"rewindFailed": "فشلت العودة",
-		"rewoundSuccess": "تمت إعادة الضبط إلى بداية تلك الرسالة",
+		"rewoundSuccess": "عُدت إلى بداية تلك الرسالة",
 		"notEnoughHistory": "لا يوجد سجل كافٍ للضغط بعد.",
 		"compactedSuccess": "تم ضغط السياق السابق",
 		"compactFailed": "فشل الضغط",

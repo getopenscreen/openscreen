@@ -202,7 +202,7 @@ impl ZeroCopyGpuPipeline {
                 let disabled = (kind == TimelineToolKind::ChangeLayout && !over_clip)
                     || (kind == TimelineToolKind::SplitClip && !can_split);
                 let voiceover_rec = kind == TimelineToolKind::AddAudio && state.voiceover_recording;
-                let active = (kind == TimelineToolKind::AutoFocusAll && state.auto_focus_all)
+                let active = (kind == TimelineToolKind::AutoFocusAll && state.doc.auto_focus_all())
                     || (kind == TimelineToolKind::AutoEnhance && state.auto_enhance_popover_open)
                     || (kind == TimelineToolKind::AddAudio && state.add_audio_popover_open)
                     || (kind == TimelineToolKind::ChangeLayout && state.layout_change_popover_open);

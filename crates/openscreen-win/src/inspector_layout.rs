@@ -1083,9 +1083,7 @@ pub(crate) fn build_inspector_controls(
             let cur_depth = sel_zoom.map_or(2, |z| z.depth);
             let cur_custom_scale = sel_zoom.and_then(|z| z.custom_scale);
             let cur_3d = sel_zoom.and_then(|z| z.rotation_preset);
-            let cur_focus_mode = sel_zoom
-                .and_then(|z| z.focus_mode)
-                .unwrap_or(ZoomFocusMode::Manual);
+            let cur_focus_mode = state.doc.zoom_focus_mode(sel_id);
             let cur_hide_cursor = sel_zoom.and_then(|z| z.hide_cursor).unwrap_or(false);
 
             if let Some(span) =

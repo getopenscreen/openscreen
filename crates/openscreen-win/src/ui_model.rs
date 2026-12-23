@@ -4190,7 +4190,6 @@ pub struct EditorPilotState {
     pub available_llm_models: Vec<String>,
     pub export_running: bool,
     pub export_last_output_path: Option<PathBuf>,
-    pub auto_focus_all: bool,
     pub rec_system_audio: bool,
     pub rec_mic: bool,
     pub rec_camera: bool,
@@ -4911,7 +4910,6 @@ impl EditorPilotState {
             available_llm_models,
             export_running: false,
             export_last_output_path: None,
-            auto_focus_all: false,
             rec_system_audio: false,
             rec_mic: false,
             rec_camera: false,
@@ -9838,6 +9836,7 @@ impl EditorPilotState {
             }
             InspectorControlAction::SetZoomFocusMode(mode) => {
                 if let Some(sel) = self.selected_id.clone() {
+                    self.doc.expand_auto_focus_all();
                     if pill_ops::edit_zoom(&mut self.doc, &sel, |z| {
                         z.focus_mode = Some(if mode == "auto" {
                             ZoomFocusMode::Auto
@@ -9845,9 +9844,6 @@ impl EditorPilotState {
                             ZoomFocusMode::Manual
                         });
                     }) {
-                        if mode != "auto" {
-                            self.auto_focus_all = false;
-                        }
                         self.dirty = true;
                         self.scene_dirty = true;
                     }
@@ -15246,7 +15242,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
 
     let zoom_focus_box_rect = if state.mode == EditorWorkspaceMode::Edit
         && state.dialog == ActiveDialog::None
-        && !state.auto_focus_all
+        && !state.doc.auto_focus_all()
     {
         state.selected_id.as_deref().and_then(|sel_id| {
             state
@@ -19819,7 +19815,7 @@ mod zoom_3d_parity_tests {
 
         // Project-level auto_focus_all -> MUST hide gimbal even if a zoom is still Manual.
         st.apply_panel_action(InspectorControlAction::SetZoomFocusMode("manual"));
-        st.auto_focus_all = true;
+        set_legacy_editor_field(&mut st.doc, "autoFocusAll", serde_json::json!(true));
         let lay_all = compute_editor_layout(&st, 1440.0, 900.0);
         assert!(
             lay_all.zoom_focus_box_rect.is_none(),
@@ -19828,7 +19824,11 @@ mod zoom_3d_parity_tests {
 
         // Explicitly switching a zoom back to Manual clears auto_focus_all and shows gimbal again.
         st.apply_panel_action(InspectorControlAction::SetZoomFocusMode("manual"));
-        assert!(!st.auto_focus_all);
+        assert!(!st.doc.auto_focus_all());
+        st.doc.toggle_auto_focus_all();
+        assert!(st.doc.auto_focus_all());
+        st.doc.toggle_auto_focus_all();
+        assert!(!st.doc.auto_focus_all());
         let lay_restored = compute_editor_layout(&st, 1440.0, 900.0);
         assert!(lay_restored.zoom_focus_box_rect.is_some());
     }

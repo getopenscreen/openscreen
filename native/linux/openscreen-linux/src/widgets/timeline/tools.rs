@@ -14,7 +14,6 @@ use openscreen_core::{
     commands::{apply_command_raw, DocumentCommand},
     document::{
         AssetKind, AudioTrackKind, AxcutAsset, AxcutDocument, AxcutRange, LayoutPreset,
-        ZoomFocusMode,
     },
     layout_regions::add_layout_change,
     store::next_unique_id,
@@ -338,15 +337,7 @@ pub(super) fn smart_cuts(doc: &mut AxcutDocument) -> Result<usize> {
 
 pub(super) fn auto_focus(doc: &mut AxcutDocument) -> Result<()> {
     ensure!(!doc.zoom_ranges.is_empty(), "Add a zoom region first.");
-    ensure!(
-        doc.zoom_ranges
-            .iter()
-            .any(|z| z.focus_mode != Some(ZoomFocusMode::Auto)),
-        "All zoom regions already use auto-focus."
-    );
-    for zoom in &mut doc.zoom_ranges {
-        zoom.focus_mode = Some(ZoomFocusMode::Auto);
-    }
+    doc.toggle_auto_focus_all();
     Ok(())
 }
 

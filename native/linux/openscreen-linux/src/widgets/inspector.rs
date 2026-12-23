@@ -2095,7 +2095,8 @@ impl FloatingInspectorWidget {
     }
 
     fn populate_zoom_controls(&self, cat: &LocaleCatalog, zoom_id: &str) {
-        let (cur_depth, cur_custom, cur_rot, cur_fm, cur_hide) = {
+        let cur_fm = self.session.doc.borrow().zoom_focus_mode(zoom_id);
+        let (cur_depth, cur_custom, cur_rot, cur_hide) = {
             let d = self.session.doc.borrow();
             d.zoom_ranges
                 .iter()
@@ -2105,11 +2106,10 @@ impl FloatingInspectorWidget {
                         z.depth,
                         z.custom_scale,
                         z.rotation_preset,
-                        z.focus_mode.unwrap_or(ZoomFocusMode::Manual),
                         z.hide_cursor.unwrap_or(false),
                     )
                 })
-                .unwrap_or((2, None, None, ZoomFocusMode::Manual, false))
+                .unwrap_or((2, None, None, false))
         };
 
         let zl = gtk4::Label::new(Some(&cat.t_or("settings.zoom.level", "Zoom level")));
@@ -2299,6 +2299,7 @@ impl FloatingInspectorWidget {
                     return;
                 }
                 sess.commit("Zoom focus mode", |d| {
+                    d.expand_auto_focus_all();
                     if let Some(z) = d.zoom_ranges.iter_mut().find(|z| z.id == zid) {
                         z.focus_mode = Some(mode);
                         true

@@ -53,6 +53,58 @@ pub struct AxcutDocument {
     pub original_narration: Option<std::sync::Arc<str>>,
 }
 
+impl AxcutDocument {
+    /// Whether every zoom follows the cursor, either one by one or through the
+    /// project-wide flag that v2 projects carry.
+    pub fn auto_focus_all(&self) -> bool {
+        self.auto_focus_all_flag()
+            || (!self.zoom_ranges.is_empty()
+                && self.zoom_ranges.iter().all(|z| z.focus_mode == Some(ZoomFocusMode::Auto)))
+    }
+
+    /// What one zoom does today, project-wide flag included.
+    pub fn zoom_focus_mode(&self, zoom_id: &str) -> ZoomFocusMode {
+        if self.auto_focus_all_flag() {
+            return ZoomFocusMode::Auto;
+        }
+        self.zoom_ranges
+            .iter()
+            .find(|z| z.id == zoom_id)
+            .and_then(|z| z.focus_mode)
+            .unwrap_or(ZoomFocusMode::Manual)
+    }
+
+    fn auto_focus_all_flag(&self) -> bool {
+        self.legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("autoFocusAll"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Replace the v2 project-wide flag by the same setting on each zoom, so one
+    /// zoom can then differ from the others.
+    pub fn expand_auto_focus_all(&mut self) {
+        if !self.auto_focus_all_flag() {
+            return;
+        }
+        if let Some(editor) = self.legacy_editor.as_mut().and_then(Value::as_object_mut) {
+            editor.remove("autoFocusAll");
+        }
+        for zoom in &mut self.zoom_ranges {
+            zoom.focus_mode = Some(ZoomFocusMode::Auto);
+        }
+    }
+
+    pub fn toggle_auto_focus_all(&mut self) {
+        self.expand_auto_focus_all();
+        let mode = if self.auto_focus_all() { ZoomFocusMode::Manual } else { ZoomFocusMode::Auto };
+        for zoom in &mut self.zoom_ranges {
+            zoom.focus_mode = Some(mode);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxcutProject {

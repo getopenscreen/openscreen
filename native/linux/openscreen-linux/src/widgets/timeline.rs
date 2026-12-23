@@ -259,6 +259,7 @@ pub struct V4TimelineWidget {
     pub zoom_btn: gtk4::Button,
     pub annotate_btn: gtk4::Button,
     pub clear_timeline_btn: gtk4::Button,
+    focus_btn: gtk4::Button,
     pub zoom_out_btn: gtk4::Button,
     pub zoom_scale: gtk4::Scale,
     pub zoom_in_btn: gtk4::Button,
@@ -1696,6 +1697,7 @@ impl V4TimelineWidget {
             zoom_btn,
             annotate_btn,
             clear_timeline_btn,
+            focus_btn,
             zoom_out_btn,
             zoom_scale,
             zoom_in_btn,
@@ -1784,6 +1786,11 @@ impl V4TimelineWidget {
         self.update_timecode_if_changed(&doc, sec);
         self.clear_timeline_btn
             .set_sensitive(tools::has_clearable_timeline_regions(&doc));
+        if doc.auto_focus_all() {
+            self.focus_btn.add_css_class("active");
+        } else {
+            self.focus_btn.remove_css_class("active");
+        }
         drop(doc);
         let dark = libadwaita::StyleManager::default().is_dark();
         self.set_play_button_icon(playing, dark);

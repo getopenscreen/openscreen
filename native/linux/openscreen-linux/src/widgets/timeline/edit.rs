@@ -627,6 +627,11 @@ mod tests {
             doc.zoom_ranges[0].focus_mode,
             Some(openscreen_core::document::ZoomFocusMode::Auto)
         );
+        TimelineEdit::AutoFocus
+            .apply(&mut doc, &mut history)
+            .unwrap();
+        assert_eq!(doc, before, "a second click turns it off");
+        history.undo(&mut doc);
         history.undo(&mut doc);
         assert_eq!(doc, before);
     }

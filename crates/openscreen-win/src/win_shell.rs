@@ -7009,7 +7009,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             ref id,
                             viewport_rect,
                         } => {
-                            if !ctx.state.auto_focus_all {
+                            if !ctx.state.doc.auto_focus_all() {
                                 let cx = ((x - viewport_rect.x) / viewport_rect.width.max(1.0))
                                     .clamp(0.05, 0.95) as f64;
                                 let cy = ((y - viewport_rect.y) / viewport_rect.height.max(1.0))
@@ -8187,7 +8187,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
             }
         }
         if !started_direct_drag
-            && !ctx.state.auto_focus_all
+            && !ctx.state.doc.auto_focus_all()
             && layout.zoom_focus_box_rect.is_some()
             && hit_test_editor_ui(&ctx.state, &layout, x, y).is_none()
         {
@@ -11255,20 +11255,17 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 TimelineToolKind::AutoFocusAll => {
                     if ctx.state.doc.zoom_ranges.is_empty() {
-                        ctx.state.auto_focus_all = !ctx.state.auto_focus_all;
                         ctx.state.status_banner = Some("Add zoom regions to apply auto-focus".into());
                     } else {
                         let prev = ctx.state.doc.clone();
-                        for z in &mut ctx.state.doc.zoom_ranges {
-                            z.focus_mode = Some(openscreen_core::document::ZoomFocusMode::Auto);
-                        }
-                        ctx.state.auto_focus_all = true;
+                        ctx.state.doc.toggle_auto_focus_all();
                         let count = ctx.state.doc.zoom_ranges.len();
+                        let word = if ctx.state.doc.auto_focus_all() { "enabled" } else { "disabled" };
                         ctx.state.history.push_snapshot("Auto-focus all zooms", prev);
                         ctx.state.dirty = true;
                         ctx.state.scene_dirty = true;
                         ctx.state.status_banner =
-                            Some(format!("Auto-focus enabled on {count} zoom regions"));
+                            Some(format!("Auto-focus {word} on {count} zoom regions"));
                     }
                 }
                 TimelineToolKind::ChangeLayout => {

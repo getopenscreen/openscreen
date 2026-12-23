@@ -1873,7 +1873,7 @@ impl ZeroCopyGpuPipeline {
                 } else {
                     self.draw_studio_preview_card(state, layout)?;
                 }
-                let show_manual_zoom_focus = !state.auto_focus_all
+                let show_manual_zoom_focus = !state.doc.auto_focus_all()
                     && state.selected_id.as_deref().is_some_and(|sel_id| {
                         state.doc.zoom_ranges.iter().any(|z| {
                             z.id == sel_id

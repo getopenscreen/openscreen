@@ -2,7 +2,7 @@
 id: captions
 title: Untertitel & Transkript
 sidebar_position: 7
-description: "Mit Whisper lokal in 100 Sprachen transkribieren, gestaltete Untertitel einbrennen, mit eigenem LLM-Schlüssel übersetzen, durch Löschen von Wörtern schneiden."
+description: "Mit Whisper lokal transkribieren, Untertitel korrigieren, Videos schneiden oder einen Satz in OpenScreen einfügen."
 keywords:
   - automatische Untertitel
   - Untertitel
@@ -12,20 +12,27 @@ keywords:
   - Transkript bearbeiten
 ---
 
+import DemoLoop from "@site/src/components/DemoLoop";
+
 # Untertitel & Transkript
 
-OpenScreen transkribiert den Ton deiner Aufnahme **vollständig lokal auf deinem Gerät**: Dein Audio wird nie hochgeladen, und sobald das Modell auf der Festplatte liegt, funktioniert die Transkription offline. Dieses eine Transkript ist dann die Grundlage für zwei Dinge: die Untertitel, die in dein Video eingebrannt werden, und eine Textansicht, über die du deine Aufnahme bearbeiten kannst.
+Öffne **Transkript**, wenn der Clip in der Zeitleiste liegt. Fehlt der Text, starte die Transkription und lade bei Bedarf ein Whisper-Modell herunter. Danach kannst du offline transkribieren.
 
 ## Transkribieren {#transcribing}
 
-Jeder Clip hat sein eigenes Transkript. Du startest es auf einem von zwei Wegen:
+Bei separaten Tonspuren transkribiert Whisper nur das Mikrofon. Systemton und hinzugefügte Musik liefern kein Transkript. Prüfe bei importierten Videos den Ton der Quelldatei. Verschiebe `-voice.wav` und `-system.wav` zusammen mit der Aufnahme.
 
-- Über die Arbeitsfläche **Media**: Wähle eine Asset-Karte aus und klicke auf **Regenerate**. Hier legst du unter **Regenerate as** auch eine der 100 Sprachen von Whisper fest, statt die automatische Erkennung (**Auto**) beizubehalten, und hier steht der Status jedes Assets (Pending transcription, Transcribing, Transcript ready, Transcription failed und die anderen, die unter [Mediathek](./media-library.md#media-mode) aufgeführt sind).
-- Über den Tab **Transcript** im Inspektor des Editors: **Transcribe now** führt dieselbe Pipeline für das aktuelle Medium aus.
+## Bearbeitung über das Transkript {#transcript-editing}
 
-Die Engine whisper.cpp ist in der App enthalten, das Modell nicht. Der erste Durchlauf lädt es von huggingface.co herunter (ca. 264 MB, per SHA-256 geprüft und atomar geschrieben, sodass ein halber Download nie verwendet werden kann). Das ist der einzige Moment, in dem die Transkription eine Netzwerkverbindung braucht. Danach läuft sie komplett offline, auf einem Backend, das zur Laufzeit gewählt wird: Metal auf Apple Silicon; Vulkan unter Windows und Linux, mit CPU als Fallback; CPU auf Intel-Macs.
+Öffne das Transkript mit Clips auf der Zeitleiste. Du kannst alle Clips unter Windows, macOS und Linux als fortlaufenden Text bearbeiten. Klicke auf ein Wort, um zum passenden Bild zu springen.
 
-Die Zeitmarken der Wörter stammen aus Whispers eigenen DTW-Token-Zeitstempeln und werden dann am Audio selbst neu verankert: Jede Grenze wird auf den leisesten Moment direkt davor zurückgezogen. Deshalb landet ein über das Transkript gesetzter Schnitt dort, wo das Wort tatsächlich beginnt, und nicht eine Silbe zu spät.
+- **Untertitel korrigieren.** Ersetze das falsch geschriebene Wort. Bei einer Aufnahme ändern Eingabe und `Backspace` das Skript und erhalten den Originalton. Um auch den Ton zu ändern, [prüfe die Spracherzeugung](./voice-and-avatar.md).
+- **Einen Satz aus dem Video schneiden.** Markiere ihn und wähle **Cut video**. Beim Abspielen wird der durchgestrichene Text übersprungen. Über das Bedienelement am Schnitt stellst du die Stelle wieder her.
+- **Einen Satz einfügen, ohne den nächsten zu überschreiben.** Klicke mit der rechten Maustaste an die Stelle, wähle **Insert clip** und tippe den Text. Das Bild bleibt für den Satz stehen, die folgenden Clips rücken nach hinten.
+
+Mit `Ctrl+Z` oder `⌘Z` machst du eine Änderung rückgängig. **Restore originals…** setzt Textänderungen, Schnitte, eingefügte Clips und erzeugte Aufnahmen gemeinsam zurück, auch nach erneutem Öffnen. Lies die Bestätigung aufmerksam durch.
+
+<DemoLoop name="edit-by-transcript" />
 
 ## Untertitel {#captions}
 
@@ -39,29 +46,13 @@ Klicke im Tab **Transcript** des Inspektors auf **Captions**:
 | **Language** | *Original (transcript)* oder eine der Übersetzungsebenen, die du erzeugt hast. |
 | **Text** | Schrift, Größe, Fett, Textfarbe. |
 | **Background** | Fläche **None**, **Dark** oder **Light** hinter dem Text, und ihre Deckkraft. |
-| **Position** | **Bottom** oder **Top**, mit dem Abstand von diesem Rand (0–50 % des Bildes); **Left**, **Center** oder **Right**, mit dem Abstand von dieser Seite (0–25 %, keiner bei Center). |
-| **Line length** | Mindest- und Höchstzahl an Wörtern pro Zeile (1–12). Die Zeilen werden innerhalb dieses Bereichs gefüllt. |
-
-Alles unter **Position** wird am **exportierten Bild** gemessen, nicht am Video darin. Untertitel bleiben an ihrem Platz, wenn du den Innenabstand änderst, und sie können im Randbereich sitzen: Setzt du den vertikalen Abstand auf 0, liegt der Text bündig am oberen oder unteren Bildrand. Lange Untertitel wachsen von dem Rand weg, an dem sie verankert sind: Ein Untertitel unten wächst nach oben, einer oben nach unten.
-
-Die Größe wird in Pixeln bei einem 1080 Pixel hohen Bild angegeben und skaliert mit der tatsächlichen Ausgabe, sodass Untertitel bei 720p, 1080p oder Quellauflösung gleich aussehen. Vorschau und Export nutzen denselben Layout-Code: Was du siehst, wird eingebrannt. Im Editor und in der CLI ist eingebrannt die einzige Form: Keiner von beiden schreibt eine separate `.srt`- oder `.vtt`-Datei, deshalb kann niemand, der das Video ansieht, die Untertitel ausschalten. Ein Agent kann eine mit dem Werkzeug `exportCaptions` schreiben, getaktet auf das exportierte Video ([KI-Bearbeitung](./ai-editing.md#letting-an-agent-make-the-whole-video)). [Lokale Untertitel im Vergleich](/features/captions/) nennt Rekorder, die eine Untertiteldatei schreiben.
 
 ### Übersetzung {#translation}
 
-Wähle eine Zielsprache und klicke auf **Translate**. Die Liste enthält fünfzehn Zielsprachen: Englisch, Französisch, Spanisch, Deutsch, Italienisch, Portugiesisch, Niederländisch, Polnisch, Türkisch, Russisch, Arabisch, Hindi, Japanisch, Koreanisch und Chinesisch.
+Wähle die Zielsprache und klicke auf **Übersetzen**. OpenScreen sendet den Text an deinen [KI-Anbieter](./ai-editing.md). Wähle die Originalsprache, um zum Transkript zurückzukehren.
 
-Die Übersetzung läuft über den LLM-Anbieter, den du verbunden hast (siehe [KI-Bearbeitung](./ai-editing.md)). Sie ist die einzige Untertitelfunktion, die eine Netzwerkverbindung braucht. Gespeichert wird sie **neben** dem Transkript, nie darin: Originaltext und Zeitmarken bleiben unverändert, du kannst jederzeit zurück zu *Original* wechseln, und das Löschen einer Übersetzung lässt die Aufnahme genau so, wie sie war. Übersetzt du nach dem Hinzufügen von Material erneut, kostet das nur das neue Material, und alles, was das Modell nicht zurückgibt, fällt auf die Originalwörter zurück, statt erfunden zu werden.
+## Separate Untertiteldateien {#subtitle-files}
 
-:::note
-Projekte, die mit dem älteren Ablauf „generate captions“ erstellt wurden, enthalten den Untertiteltext als echte Annotationen, die über der Live-Ebene gezeichnet würden. Der Bereich **Captions** erkennt sie und bietet an, sie zu entfernen. Er fragt vorher nach, weil dabei Daten gelöscht werden.
-:::
+Damit Zuschauer Untertitel ein- und ausschalten können, wähle **SRT exportieren** oder **VTT exportieren** in den Untertiteleinstellungen. Blende die Untertitel vor dem Videoexport aus, damit sie nicht doppelt erscheinen. Ein Agent kann mit `exportCaptions` beide Formate speichern.
 
-## Bearbeitung über das Transkript {#transcript-editing}
-
-Der Tab **Transcript** zeigt das zusammengeführte Transkript aller Clips auf der Zeitleiste. Er ist eine Live-Textansicht deiner Aufnahme:
-
-- Wähle ein Wort oder mehrere Wörter aus und drücke `Backspace`/`Delete`, um diesen Abschnitt als übersprungen zu markieren. Er fällt aus Wiedergabe und Export heraus, genau wie ein Schnittbereich auf der Zeitleiste, nur eben über den Text gesteuert.
-- Übersprungene Abschnitte erscheinen rot durchgestrichen. Fahr mit der Maus über einen davon, um ihn wiederherzustellen.
-- Pausen werden direkt im Text markiert und lassen sich genauso schneiden oder wiederherstellen.
-
-Kein Upload, keine Cloud: Das alles arbeitet mit dem Transkript, das schon in deinem Projekt liegt.
+[Stimme und Avatar](./voice-and-avatar.md) · [Export](./export.md)

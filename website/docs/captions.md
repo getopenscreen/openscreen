@@ -2,7 +2,7 @@
 id: captions
 title: Captions & transcript
 sidebar_position: 7
-description: "Transcribe on-device with Whisper in 100 languages, burn in styled captions, translate them with your own LLM key, and cut a recording by deleting words."
+description: "Transcribe locally with Whisper, correct subtitles, cut video or insert a line of narration in OpenScreen."
 keywords:
   - automatic captions
   - subtitles
@@ -12,20 +12,27 @@ keywords:
   - transcript editing
 ---
 
+import DemoLoop from "@site/src/components/DemoLoop";
+
 # Captions & transcript
 
-OpenScreen transcribes your recording's audio **entirely on-device** — your audio is never uploaded, and once the model is on disk it works offline. That one transcript is then the source for two things: the captions burned into your video, and a text view you can edit your recording from.
+Open **Transcript** with the clip on the timeline. If the text is missing, start transcription and let Whisper download a model if prompted. Once the model is installed, you can transcribe offline.
 
 ## Transcribing
 
-Every clip carries its own transcript. Run it either way:
+Whisper uses the microphone track on recordings with separate audio. System audio and added music won’t produce a transcript. For an imported video, check the audio in the source file. Keep `-voice.wav` and `-system.wav` beside the video when moving a recording.
 
-- From the **Media** stage — select an asset card and hit **Regenerate**. This is also where you force one of Whisper's 100 languages under **Regenerate as** instead of leaving it on **Auto** detection, and where per-asset status lives (Pending transcription, Transcribing, Transcript ready, Transcription failed, and the others listed in [Media library](./media-library.md#media-mode)).
-- From the **Transcript** facet in the editor's inspector — **Transcribe now** runs the same pipeline on the current media.
+## Transcript editing
 
-The whisper.cpp engine ships inside the app; the model does not. The first run downloads it from huggingface.co (~264 MB, SHA-256 verified, written atomically so a half-download can never be picked up) — the one moment transcription needs a network. After that it is fully offline, on a backend picked at runtime: Metal on Apple Silicon, Vulkan on Windows and Linux with a CPU fallback, and CPU on Intel Macs.
+Open **Transcript** with clips on the timeline. You can edit all clips as one text on Windows, macOS and Linux. Click a word to find the frame.
 
-Word timings come from Whisper's own DTW token timestamps, then get re-anchored on the audio itself — every boundary is pulled back to the quietest moment just before it. This is what makes a transcript-driven cut land where the word actually starts instead of a syllable late.
+- **Correct a subtitle.** Replace the misspelled word. On a recorded clip, typing or pressing `Backspace` changes the script and leaves the take in place. To change what viewers hear, [review voice generation](./voice-and-avatar.md).
+- **Remove a sentence from the video.** Select it and choose **Cut video**. Playback skips the struck-through passage. Use the cut's restore control to bring it back.
+- **Add a line without overwriting the next one.** Right-click where the line belongs, choose **Insert clip** and type. The frame holds while the new line plays. The following clips move to make room.
+
+To undo a single edit, press `Ctrl+Z` or `⌘Z`. **Restore originals…** resets transcript edits, cuts, insertions and generated takes together, even after reopening the project. Read the confirmation before proceeding.
+
+<DemoLoop name="edit-by-transcript" />
 
 ## Captions
 
@@ -39,29 +46,13 @@ In the **Transcript** facet of the inspector, click **Captions**:
 | **Language** | *Original (transcript)*, or any translation layer you've generated. |
 | **Text** | Font, size, bold, text color. |
 | **Background** | **None**, **Dark**, or **Light** plate behind the text, and its opacity. |
-| **Position** | **Bottom** or **Top**, with the distance from that edge (0–50% of the frame); **Left**, **Center**, or **Right**, with the distance from that side (0–25%, none for Center). |
-| **Line length** | Min and max words per line (1–12). Lines are packed inside that range. |
-
-Everything in **Position** is measured against the **exported frame**, not against the video inside it. Captions stay where you put them when you change padding, and they can sit in the padded area — set the vertical distance to 0 and the text lands flush against the top or bottom edge of the frame. Long captions grow away from the edge they are pinned to, so a bottom caption grows upward and a top caption grows downward.
-
-Size is expressed in pixels at a 1080-high frame and scales with the real output, so captions look the same at 720p, 1080p, or source. Preview and export share the same layout code — what you see is what gets burned in. Burned in is the only form they take in the editor and the CLI: neither writes a sidecar `.srt` or `.vtt`, so captions can't be turned off by whoever watches the file. An agent can write one with the `exportCaptions` tool, timed on the exported video ([AI editing](./ai-editing.md#letting-an-agent-make-the-whole-video)). [Local captions compared](/features/captions/) names recorders that do write a caption file.
 
 ### Translation
 
-Pick a target language and hit **Translate**. Fifteen targets ship in the dropdown: English, French, Spanish, German, Italian, Portuguese, Dutch, Polish, Turkish, Russian, Arabic, Hindi, Japanese, Korean, and Chinese.
+Choose the target language and select **Translate**. OpenScreen sends the text to your configured [AI provider](./ai-editing.md). Select the original language to return to the transcript.
 
-Translation goes through the LLM provider you've connected (see [AI editing](./ai-editing.md)) — it's the one caption feature that needs a network. It's stored **beside** the transcript, never in it: the original text and its timings stay untouched, you can switch back to *Original* at any time, and deleting a translation leaves the recording exactly as it was. Re-running after adding footage only costs the new material, and anything the model doesn't return falls back to the original words rather than being invented.
+## Separate subtitle files {#subtitle-files}
 
-:::note
-Projects made with the older "generate captions" flow carry caption text as real annotations, which would draw on top of the live layer. The Captions pane detects them and offers to remove them — it asks first, since it deletes data.
-:::
+To let viewers switch subtitles on and off, use **Export SRT** or **Export VTT** in the caption controls. Turn off visible captions before exporting the video to avoid showing the text twice. An agent can save the same formats with `exportCaptions`.
 
-## Transcript editing
-
-The **Transcript** facet shows the aggregated transcript across every clip on the timeline. It's a live text view of your recording:
-
-- Select a word or a range of words and press `Backspace`/`Delete` to mark that span as skipped — it's cut from playback and export, exactly like a trim region on the timeline, just driven from the text instead.
-- Skipped spans show struck through in red. Hover one to restore it.
-- Silences are marked inline and can be trimmed or restored the same way.
-
-No upload, no cloud — this runs on the transcript already sitting in your project.
+[Voice and avatar](./voice-and-avatar.md) · [Export](./export.md)

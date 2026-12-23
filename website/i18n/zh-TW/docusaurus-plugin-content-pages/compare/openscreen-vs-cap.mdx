@@ -20,13 +20,13 @@ OpenScreen 是採 MIT 授權、支援 Windows、macOS 與 Linux 的螢幕錄影�
 | --- | --- | --- |
 | 價格 | 免費，包含商業使用 | 個人使用免費。商業使用需要桌面授權，每年 29 美元或買斷 58 美元，或 Cap Pro 每位使用者每月 12 美元，按月計費（截至 2026 年 9 月） |
 | 原始碼 | MIT 授權 | AGPLv3，但攝影機與擷取相關套件為 MIT |
-| 平台 | Windows 10（1903 或更新版本）與 11，x64 與 ARM64。macOS 13 或更新版本，Apple Silicon 與 Intel。Linux，x64 | macOS，建議 13.1 或更新版本，Apple Silicon 與 Intel。64 位元 Windows，其下載選項中列為「Windows（Beta）」。Linux 提供 .deb、AppImage、RPM 與 Arch 套件（截至 2026 年 9 月） |
+| 平台 | Windows x64、搭載 Apple 晶片的 Mac、Linux x86-64 | macOS，建議 13.1 或更新版本，Apple Silicon 與 Intel。64 位元 Windows，其下載選項中列為「Windows（Beta）」。Linux 提供 .deb、AppImage、RPM 與 Arch 套件（截至 2026 年 9 月） |
 | 錄製內容 | 螢幕畫面或單一視窗，之後可在編輯器中裁切 | 螢幕畫面、視窗、區域，或僅攝影機畫面 |
 | 託管分享連結 | 無 | 有。免費版與桌面授權每個連結最長 5 分鐘，Cap Pro 則不限時長（截至 2026 年 9 月） |
 | 登入 | 永遠不需要 | 分享連結與 Instant Mode 需要登入 |
 | 自動縮放 | 是，根據錄下的點擊規劃 | 是，根據錄下的點擊產生 |
-| 字幕 | 裝置端 Whisper，一個約 264 MB 的模型，下載一次。燒錄進影片 | 裝置端 Whisper 或 Parakeet，目前為 beta。可燒錄進影片，或另存為 SRT 或 WebVTT |
-| AI 功能 | 可選用自己金鑰的聊天剪輯，以及支援 15 種語言的字幕翻譯 | Cap Pro 提供代管功能：標題、摘要、章節、轉錄與字幕翻譯，不需要金鑰 |
+| 字幕 | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | 裝置端 Whisper 或 Parakeet，目前為 beta。可燒錄進影片，或另存為 SRT 或 WebVTT |
+| AI 功能 | 聊天、翻譯、配音和虛擬人像 | Cap Pro 提供代管功能：標題、摘要、章節、轉錄與字幕翻譯，不需要金鑰 |
 | 匯出 | MP4（H.264），720p、1080p 或原始尺寸，24、30 或 60 fps。GIF 為 15 至 30 fps。無浮水印 | MP4，720p、1080p 或 4K，15、30 或 60 fps。GIF 為 10 至 30 fps。僅含游標的透明背景 MOV。無浮水印 |
 | 團隊與合規 | 無 | 團隊工作區。SAML SSO 附加元件每月 199 美元。SOC 2 Type II、ISO 27001 與 HIPAA，簽署 BAA 每月 99 美元（截至 2026 年 9 月） |
 | 命令列介面 | 是，可輸出 JSON | 是，可輸出 JSON |
@@ -42,9 +42,9 @@ OpenScreen 是採 MIT 授權、支援 Windows、macOS 與 Linux 的螢幕錄影�
 - **同一個專案中的多個片段。** 兩者都能在新錄影旁匯入現有的 MP4 檔案，重新排序片段，並更改某段的速度。
 - **文字、圖片、模糊遮罩與音樂。** 兩者都能在影片上加入文字與圖片，用模糊或馬賽克遮罩隱藏敏感區域，並加上音樂軌道。
 - **在你自己的電腦上轉錄。** 兩者都在本機執行 Whisper，讓你修正逐字稿、設定字幕樣式，並將字幕燒錄進影片。詳見[字幕](/features/captions/)。
-- **依文字剪輯。** 在 OpenScreen 的桌面版編輯器中，選取逐字稿中的字詞並刪除即可剪掉那段內容。Cap 在 2026 年 7 月為其網頁版編輯器加入了同類的剪輯功能。
+- 修改文字可以修正字幕。若要在播放和匯出時移除一段影片，請選取該段並按**剪下影片**。
 - **提詞機**，可在錄影時閱讀講稿。OpenScreen 的提詞機支援 Windows 與 macOS。
-- **本機編輯。** Cap 的 Studio Mode 會將專案留在你的電腦上，直到你選擇匯出分享連結。OpenScreen 沒有帳號，也沒有自己的伺服器。它唯一的回報是每天一次的活躍安裝匿名計數，而且你可以關閉。[常見問題](/docs/faq/#does-openscreen-work-offline)列出了它仍會連線的少數幾種情況。
+- 不必註冊帳號就能在本機錄製、剪輯和匯出。下載模型後，Whisper 會在你的電腦上轉錄。選用的線上聊天、翻譯、語音生成和對嘴服務可能收費。
 - **供指令碼與程式碼代理使用的命令列介面。** 兩者都能輸出供機器讀取的 JSON。詳見 [OpenScreen CLI 參考](/docs/cli/)。
 
 ## OpenScreen 的不同之處 {#where-openscreen-differs}
@@ -59,7 +59,7 @@ OpenScreen 是採 MIT 授權、支援 Windows、macOS 與 Linux 的螢幕錄影�
 ### 桌面應用程式，而非服務 {#a-desktop-app-not-a-service}
 
 - **不需要登入任何東西。** OpenScreen 在你的電腦上錄製與剪輯，並直接交給你一個檔案。沒有託管連結，不需要帳號，也沒有方案。Cap 則將本機的 Studio Mode 與邊錄邊上傳的 Instant Mode 搭配使用，其分享連結需要登入。
-- **可選用自己金鑰的聊天剪輯。** 這是可選功能：連接 Claude、OpenAI、Gemini、Mistral、OpenRouter、MiniMax，或任何相容 OpenAI 介面的服務，並用一般語言描述剪切、縮放、變速或標註。在你連接提供者之前，這項功能是關閉的，而每項變更都會成為一般可復原的編輯。同一個提供者也用來將字幕翻譯成 15 種語言。Cap 的代管 AI 功能，例如標題、摘要與章節，則包含在 Cap Pro 中。詳見 [AI 剪輯](/docs/ai-editing/)。
+- [AI 剪輯](/docs/ai-editing/) · [配音和虛擬人像](/docs/voice-and-avatar/) · [用代理程式製作示範](/docs/guides/agent-demo/)
 
 ### 剪輯與匯出 {#editing-and-export}
 
@@ -68,18 +68,16 @@ OpenScreen 是採 MIT 授權、支援 Windows、macOS 與 Linux 的螢幕錄影�
 
 ### 平台 {#platforms}
 
-- **不帶 Beta 標籤的 Windows 版本。** OpenScreen 提供 Windows 安裝程式與 Microsoft Store 上架版本。Cap 的下載頁面在其他下載選項中，將 Windows 連結列為「Windows（Beta）」。
-- **相同的 Linux 套件，另加 Nix。** 兩者都提供 .deb、AppImage、RPM 與 Arch 套件。Cap 在 2026 年 8 月 31 日發布的 0.6.0 版加入這些依發行版區分的套件。OpenScreen 另外也提供 Nix flake。詳見 [Linux](/screen-recorder-linux/)、[Windows](/screen-recorder-windows/) 與 [macOS](/screen-recorder-mac/) 頁面。
+- Windows x64、搭載 Apple 晶片的 Mac、Linux x86-64 · [安裝](/docs/installation/)
 
 ## Cap 更適合的情況 {#when-cap-is-the-better-choice}
 
 - **你以連結分享。** Cap 的 Instant Mode 會邊錄邊上傳，公開連結的觀眾不需要帳號即可在瀏覽器中觀看。已登入的觀眾可以留言，Cap Pro 還提供觀眾分析、密碼保護與自訂網域。OpenScreen 則給你一個檔案，讓你自行上傳到想分享的地方。
 - **你的組織需要 SSO 或合規認證。** Cap 提供團隊工作區、SAML SSO 附加元件、SOC 2 Type II 與 ISO 27001 認證，以及簽署 BAA 的 HIPAA 合規服務。
-- **你需要提供字幕檔案。** Cap 可以另存為 SRT 或 WebVTT 檔案。OpenScreen 則是把字幕燒錄進影片。
 
 ## 開始使用 {#getting-started}
 
-1. 從[下載頁面](/download/)下載 OpenScreen。在 Windows 上，建議使用 Microsoft Store。
+1. [下載 OpenScreen](/download/)
 2. 依照[安裝](/docs/installation/)步驟進行。在 macOS 上，請在首次啟動時開啟的視窗中授予權限。
 3. 依照[快速入門](/docs/quick-start/)錄下第一段影片。影片會在編輯器中開啟，自動縮放已經放好。
 4. 若要重複使用在 Cap 中製作的影片，請先將它們匯出為 MP4。[媒體庫](/docs/media-library/)可將 MP4、MOV、MKV 等影片檔匯入專案。
@@ -99,7 +97,5 @@ Cap 的資訊，於 2026 年 9 月確認：
 - Instant Mode、分享頁面與留言所需的登入：[cap.so/docs/recording/instant-mode](https://cap.so/docs/recording/instant-mode)
 - 版本歷史，包含 0.6.0 版（Linux 套件、macOS 攝影機背景移除、圖片軌道）、0.5.7 版的提詞機、網頁版編輯器的逐字稿剪輯、SOC 2 Type II、ISO 27001 與 HIPAA：[cap.so/changelog](https://cap.so/changelog)
 - Instant Mode 的登入、代管 AI 功能與字幕翻譯、無浮水印、CLI 的 JSON 輸出：[cap.so/llms-full.txt](https://cap.so/llms-full.txt)
-
-OpenScreen 的資訊描述的是 2.1.0 版，並連結至上方的說明文件。
 
 Cap 為其所有者的商標。OpenScreen 是獨立專案，與 Cap 無關，亦未獲其認可或贊助。

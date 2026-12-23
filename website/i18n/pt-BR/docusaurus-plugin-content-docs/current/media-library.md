@@ -13,24 +13,19 @@ keywords:
 
 # Biblioteca de mídia e clipes
 
-Um projeto não é uma única gravação — é um conjunto de fontes e uma lista ordenada de clipes tirados delas. O modo **Mídia** é onde você gerencia as fontes; a fileira de clipes na parte de baixo da linha do tempo é onde você organiza os clipes.
+Adicione suas gravações em **Mídia** e escolha na linha do tempo os trechos que deseja manter.
 
 ## Modo Mídia {#media-mode}
 
-Mude para **Mídia** na barra superior. A área principal mostra um cartão para cada fonte do projeto, com uma caixa de busca acima deles.
+Importe um vídeo em **Mídia**. Se ele ainda não estiver na linha do tempo, arraste-o para a faixa de clipes. Use `M` para áudio e [anotações de imagem](./editing-timeline.md#annotations) para um logotipo.
 
-Selecione um cartão para abrir o painel de detalhes dele:
-
-- **Transcrição da Fonte** — o texto completo daquele arquivo, com o status (Sem transcrição / Transcrição pendente / Baixando modelo de voz / Iniciando modelo de voz / Transcrevendo / Transcrição pronta / Nenhuma fala detectada / Sem faixa de áudio / Falha na transcrição) e o idioma detectado.
-- **Regenerar em** — roda de novo o Whisper local para esse arquivo, seja com a detecção em **Automático**, seja forçando um dos 100 idiomas que o Whisper suporta.
-
-**Importar mídia** adiciona um vídeo do disco. A caixa de diálogo de arquivos aceita `webm`, `mp4`, `mov`, `avi`, `mkv`, `m4v`, `wmv`, `flv` e `ts`. Esta área só recebe vídeo: músicas e outros arquivos de áudio entram pelo menu **Adicionar áudio** da barra de ferramentas da linha do tempo, e imagens entram como [anotações de imagem](./editing-timeline.md#annotations).
-
-Importar uma fonte *não* a coloca na linha do tempo. Para isso, arraste o cartão dela para a fileira de clipes.
+[Transcrição](./captions.md#transcribing)
 
 ## Clipes na linha do tempo {#clips-on-the-timeline}
 
 A fileira de baixo da linha do tempo é a faixa de clipes. Cada clipe mostra a própria forma de onda.
+
+**Como ler a forma de onda.** Quando as duas curvas aparecem, a de cima representa a voz gravada ou gerada e a de baixo, o áudio do sistema e as faixas adicionadas. Os pontos indicam texto que ainda precisa de voz. Ao arrastar um clipe inserido, o texto, a voz e a imagem se movem juntos.
 
 - **Arraste para reordenar.** As regiões acima acompanham o clipe delas — um zoom que você colocou em um clipe continua nesse clipe quando ele é movido.
 - **Clique duplo** (ou o lápis em um clipe) abre **Editar clipe**: pontos de entrada/saída com um intervalo que pode ser percorrido, e um retângulo de corte com alças arrastáveis, campos numéricos X/Y/L/A e proporções predefinidas. O corte da imagem é por clipe.
@@ -50,10 +45,10 @@ O controle **Formato** na aba **Composição** define a proporção do quadro; *
 - **Gravação de tela** — vai direto para o [modo Gravar](./recording.md#recording-from-the-editor-rec-mode).
 - **Importar mídia** — abre o seletor de arquivos.
 
-**Abrir projeto** lista seus arquivos `.openscreen` recentes, com caixa de busca, navegação pelo teclado e a opção **Procurar arquivos…** como alternativa. Você também pode soltar um arquivo `.openscreen` no editor vazio.
-
-O ícone de lixeira na linha de um projeto o exclui após uma confirmação. As gravações dele são mantidas, a menos que você ative **Mover também as gravações para a Lixeira**: as tomadas da pasta de gravações do OpenScreen vão para a Lixeira do sistema, exceto as que outro projeto ainda usa, que a linha nomeia. Se a Lixeira recusar, como pode acontecer em alguns sistemas Linux e unidades, o OpenScreen pergunta antes de excluí-las permanentemente.
+Guarde o arquivo `.openscreen` junto com as mídias originais. O projeto é salvo automaticamente. Exporte uma cópia para compartilhar.
 
 ## Gerenciar gravações {#managing-recordings}
+
+Ao excluir um projeto, você também pode enviar as gravações dele para a lixeira. Só aparecem as gravações do OpenScreen que nenhum outro projeto usa. Os vídeos importados ficam onde estão.
 
 **Gerenciar gravações**, no menu do OpenScreen, lista todas as tomadas da sua pasta de gravações, da mais recente para a mais antiga, com o tamanho e os projetos que as usam. Marque as que deseja remover, ou use **Selecionar não usadas**, e depois **Excluir**: elas vão para a Lixeira do sistema junto com os arquivos de cursor e câmera. Se um projeto ainda usa uma tomada selecionada, a confirmação nomeia esse projeto, que perderá essa mídia. Se a Lixeira recusar, o OpenScreen pergunta antes de excluí-las permanentemente. As tomadas usadas pelo projeto aberto no editor aparecem na lista, mas não podem ser excluídas.

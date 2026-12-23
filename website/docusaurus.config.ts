@@ -8,13 +8,7 @@ import type { Config } from "@docusaurus/types";
 import { themes as prismThemes } from "prism-react-renderer";
 
 import { BLOG_PATH } from "./src/lib/locale-routes";
-import {
-	type AppLanguage,
-	ASSET_PATTERNS,
-	type AssetKind,
-	findAsset,
-	type LatestRelease,
-} from "./src/lib/release";
+import { type AppLanguage, type LatestRelease, missingInstallers } from "./src/lib/release";
 
 const SITE_URL = "https://getopenscreen.com";
 const REPO_SLUG = "getopenscreen/openscreen";
@@ -314,9 +308,7 @@ export default async function createConfig(): Promise<Config> {
 	// releases list for a whole release without anyone noticing. Failing here is
 	// one line in the build log instead of a page that looks fine.
 	if (latestRelease) {
-		const missing = (Object.keys(ASSET_PATTERNS) as AssetKind[]).filter(
-			(kind) => !findAsset(latestRelease, kind),
-		);
+		const missing = missingInstallers(latestRelease);
 		if (missing.length > 0) {
 			throw new Error(
 				`${latestRelease.tag} has no asset matching ${missing.join(", ")}; update ASSET_PATTERNS in src/lib/release.ts`,
@@ -448,7 +440,15 @@ export default async function createConfig(): Promise<Config> {
 					// rest (img, video) stays: pages resolve images through the locale's
 					// baseUrl.
 					if (LOCALE !== "en") {
-						for (const entry of [BLOG_PATH, "discord", "llms.txt", "robots.txt", "_headers"]) {
+						// The launch film and its English captions are shared at /film/ in every language.
+						for (const entry of [
+							BLOG_PATH,
+							"discord",
+							"film",
+							"llms.txt",
+							"robots.txt",
+							"_headers",
+						]) {
 							await rm(path.join(outDir, entry), { recursive: true, force: true });
 						}
 					}
@@ -604,7 +604,7 @@ export default async function createConfig(): Promise<Config> {
 			colorMode: {
 				defaultMode: "dark",
 				disableSwitch: false,
-				respectPrefersColorScheme: false,
+				respectPrefersColorScheme: true,
 			},
 			navbar: {
 				title: "OpenScreen",
@@ -624,6 +624,7 @@ export default async function createConfig(): Promise<Config> {
 						label: "Docs",
 						className: "navbar-link-strong",
 					},
+					{ type: "custom-home-news", position: "left" },
 					LOCALE === "en"
 						? {
 								// A router link (not href) so it gets SPA navigation and route

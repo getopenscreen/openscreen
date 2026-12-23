@@ -5,26 +5,28 @@ description: "What OpenScreen's desktop app, website, MCP server and agent plugi
 
 # Privacy policy
 
-Last updated: 22 November 2026.
+Last updated: 23 December 2026.
 
-OpenScreen is a free, open-source screen recorder and video editor. It has no account and no servers of its own: your recordings, projects and transcripts are stored on your computer, and no feature uploads a recording. This page lists everything that does leave your machine, from the desktop app, this website, the MCP server and the agent plugin, including the project data that AI features send to the provider you choose.
+OpenScreen stores recordings, projects and transcripts on your computer. Recording the screen, editing a project locally and exporting a video require no OpenScreen account.
+
+Optional voice generation can send your script and, for cloning, a voice sample to fal. Lip sync sends the audio and a video excerpt. These services may cost money. When using an agent, review the requests with `reviewNarration` before approving paid generation with `generateNarration`. The native MCP server can share project content with the connected agent. That agent may forward it to its own model provider.
 
 ## Who is responsible
 
 OpenScreen is maintained by Etienne Lescot, who is the data controller for the data described here. Contact: privacy@getopenscreen.com.
 
-## The desktop app
+## The desktop app {#the-desktop-app}
 
 ### An anonymous daily count
 
-Once a day at most, the app tells PostHog, on its EU servers, that one installation was active. The count holds:
+On installations with anonymous usage reporting enabled, the following data is sent to PostHog’s EU servers at most once a day.
 
 - the app version, the operating system and the processor architecture;
 - how the app was installed (installer, Microsoft Store, AppImage, Flatpak and so on);
 - whether the app was used directly or through its MCP server by an AI agent;
 - whether it is the installation's first count of the week and of the month;
 - the week the app was installed, such as `2026-W44`, or `unknown` when it cannot be dated. Every installation from that week sends the same value: it is the week of installation, not an identifier;
-- when an AI agent used the MCP server, how many times it called each of the server's tools since the previous count: the tool's name, such as `getFrames`, and a number. Never what was passed to a tool or what it returned;
+- when an AI agent used the MCP server, how many times it called each of the server's tools since the previous count: the tool's name, such as `getProjectSummary`, and a number. Never what was passed to a tool or what it returned;
 - a one-time yes/no signal that the editor finished its first observed video or GIF export with anonymous usage enabled. Only a yes is sent, in the next normal count, with no export time, file name, path, format or content. The local marker prevents repeats; the signal itself is not a permanent identifier.
 
 It holds nothing else: no installation identifier (each count gets a new random ID), no name, no file names, nothing about your recordings. Location lookup is off, and the PostHog project is set to discard IP addresses. The purpose is to know how many people use OpenScreen, on which systems, how many still use it weeks after installing, and which tools agents call, which is the project's legitimate interest.
@@ -33,16 +35,13 @@ To turn it off, untick **Send Anonymous Usage Count** in the tray menu, or set t
 
 ### Connections the app makes
 
-- **GitHub.** Builds that update themselves check for a new release every 24 hours and when you ask. GitHub receives the request, including your IP address, under [its privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
-- **Hugging Face and GitHub, once.** The first transcription downloads the Whisper speech model from huggingface.co, and on a machine with a GPU a word-timing model from github.com. Transcription itself runs on your computer.
-- **Google Fonts, only for a font added in version 1.x.** A custom font added in an earlier version is still fetched at launch.
+- **GitHub.** Builds that update themselves check for a new release every 6 hours and when you ask. GitHub receives the request, including your IP address, under [its privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- Speech recognition runs on your computer. Downloading a missing speech model requires a connection to its host, such as Hugging Face.
 - **Your AI provider, only if you connect one.** Chat editing sends your messages and the project data the agent reads, such as the timeline and the transcript. Caption translation sends the caption text. Nothing is sent until you choose a provider and give it your own API key. The provider (Anthropic, OpenAI, Google, Mistral, OpenRouter, MiniMax or a server you set) handles that data under its own terms. Keys are stored encrypted on your computer.
-
-The app contains no crash reporting. **Save Diagnostics** writes a file to your disk and sends nothing.
 
 ## The MCP server and the agent plugin
 
-OpenScreen's MCP server runs on your computer: `openscreen mcp` talks to the agent that started it, and the server built into the app listens only on 127.0.0.1, behind a token. What they exchange with the agent stays on your machine. The only thing either sends off it is the anonymous daily count described above, which `openscreen mcp` sends just as the app does. The agent you connect, such as Claude Code or Codex, receives project data and still frames from them, and may pass them to its own model provider under that agent's terms.
+The local `openscreen-mcp` server communicates with the agent that starts it over stdio. The agent can read project data, including the transcript, and may pass it to its model provider. Voice and lip-sync requests can send the material described above to fal.
 
 The `openscreen-demo` skill and the OpenScreen plugin for coding agents send data only when you ask for it:
 

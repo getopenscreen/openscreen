@@ -18,13 +18,13 @@ Os efeitos vêm de um agente: o chat integrado ou um cliente MCP como o Claude C
 
 ## Pedir um efeito {#asking-for-an-effect}
 
-Descreva o que você quer ver, e quando: "uma onda a cada clique", "fade para preto nos dois últimos segundos, com as legendas". O agente escreve o efeito, coloca-o na linha do tempo e pode ver o resultado com `getFrames` sem exportar o vídeo. A skill `openscreen-effects` do plugin do OpenScreen dá a um agente exemplos completos para começar.
+Descreva o efeito, por exemplo “Escureça toda a imagem até o preto nos dois últimos segundos, incluindo as legendas”. Confira os últimos quadros na prévia.
 
 Um efeito sabe onde está o cursor e onde caiu cada clique, onde ficam a gravação e a webcam no vídeo depois dos zooms e do layout, e em que momento está. Assim, um halo pode seguir o mouse, e uma onda pode partir de cada clique, onde quer que o zoom o tenha levado.
 
 ## No editor {#in-the-editor}
 
-Os efeitos ganham uma fileira própria na linha do tempo, abaixo dos trechos de Câmera em Tela Cheia, assim que o projeto tem um. Cada bloco leva o nome do efeito. Mova, redimensione, copie e cole ou exclua o bloco como qualquer outra região, e `Ctrl/Cmd + Z` desfaz a alteração. Só um efeito toca por vez: colar sobre outro efeito é recusado.
+Selecione o efeito na linha do tempo. Mova o bloco para mudar o início ou arraste as bordas para ajustar a duração.
 
 Clique em um bloco para abrir o inspetor dele:
 
@@ -33,10 +33,6 @@ Clique em um bloco para abrir o inspetor dele:
   - **Imagem**, o padrão: a gravação, a webcam, o cursor e o fundo, abaixo das suas anotações e legendas, que continuam legíveis.
   - **Textos**: só as anotações e as legendas.
   - **Ambos**: o quadro inteiro, com o texto, para um fade para preto que também cubra as legendas.
-- **Custo**: **Leve**, **Médio**, **Pesado** ou **Muito pesado** (veja [abaixo](#cost)).
-- **Código**: o shader, somente leitura, com **Copiar código**. Para mudá-lo, peça ao agente.
-
-Um efeito copiado e colado em outro projeto leva o seu código junto.
 
 ## Custo {#cost}
 
@@ -53,12 +49,8 @@ O custo é estimado a partir do código, contando quantas vezes o efeito lê a i
 
 O código de um agente é compilado antes de o efeito ser aceito. Um código que falha é recusado com o erro do compilador, e o projeto não muda.
 
-Um projeto aberto em outro computador ainda pode encontrar um compilador que discorda. O efeito então não é desenhado, o inspetor dele mostra **Não compila neste computador** com o erro, e a exportação continua sem ele.
-
-## Projetos de outras pessoas {#projects-from-someone-else}
-
-Um projeto leva o código dos seus efeitos, então abrir o projeto de outra pessoa executa código que você não escreveu. Esse código roda só na GPU, sem acesso aos seus arquivos, à rede nem à memória do app.
-
 ## Para autores de agentes {#for-agent-authors}
 
-As ferramentas são `addEffect`, `setEffect`, `setEffectDefinition` e `getEffect`, e `removeModifier` remove um efeito. O contrato completo, ou seja, a função `effect(uv)`, o que ela pode ler e as suas regras, é o recurso MCP `openscreen://effects/contract`.
+Confira o shader WGSL e estime o custo de processamento com `checkShaderEffect` sem alterar o projeto. Adicione com `addEffect`, consulte com `getEffect`, ajuste com `setEffect` ou `setEffectDefinition` e remova com `removeModifier`.
+
+[Conecte o OpenScreen](./guides/agent-demo.md#connect-openscreen)

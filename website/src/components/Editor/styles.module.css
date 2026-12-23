@@ -1,8 +1,6 @@
 /**
- * Nothing here is drawn any more except on focus. `.head` exists to give the
- * skip link a positioning context and the hidden heading a home; the recreation
- * is a sibling of it, not a child, which is why the section has no horizontal
- * padding of its own.
+ * Keep the editor at viewport width. Only the heading and skip link
+ * need the narrower text column.
  */
 
 .section {
@@ -11,7 +9,7 @@
 	   viewport — so a section without a background sits on the wrong grey. */
 	background: var(--os-bg);
 	color: var(--os-fg);
-	/* The full-width live preview begins directly beneath the promise. */
+	/* Keep the editor full-width so its scroll calculations match the viewport. */
 	padding: 0 0 8px;
 }
 
@@ -22,8 +20,7 @@
 	padding: 0 28px;
 }
 
-/* Read, never seen. Not `display: none`, which would take it out of the
-   accessibility tree along with the outline it is there to keep. */
+/* While the editor moves, each step already has a visible caption. */
 .title {
 	position: absolute;
 	width: 1px;
@@ -34,6 +31,25 @@
 	clip-path: inset(50%);
 	white-space: nowrap;
 	border: 0;
+}
+
+/* Without the interactive sequence, distinguish the two previews. */
+@media (max-width: 359px), (prefers-reduced-motion: reduce), (forced-colors: active), (scripting: none) {
+	.title {
+		position: static;
+		width: auto;
+		height: auto;
+		margin: 0;
+		padding: 24px 0 32px;
+		clip-path: none;
+		white-space: normal;
+		font-size: clamp(28px, 3.6vw, 44px);
+		font-weight: 600;
+		letter-spacing: -0.03em;
+		color: var(--os-fg-emphasis);
+		text-align: center;
+		text-wrap: balance;
+	}
 }
 
 /* Visible only on focus. */

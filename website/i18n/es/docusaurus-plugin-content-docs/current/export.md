@@ -16,22 +16,14 @@ keywords:
 
 Haz clic en **Exportar** en la barra superior para abrir el cuadro de diálogo de exportación.
 
-Un solo panel de ajustes: elige el **Formato**, luego la calidad y la tasa de fotogramas, más los controles de tamaño y bucle del GIF. Nada de esto cambia la relación de aspecto del proyecto.
-
 ## Formatos {#formats}
 
 - **MP4**: calidad **720p**, **1080p** o **Source**; 24 / 30 / 60 fotogramas por segundo; códec **H.264**.
 - **GIF**: 15 / 20 / 25 / 30 fotogramas por segundo, tamaño Small / Medium / Large / Original y un interruptor **Bucle de GIF**.
 
-:::note
-Se eliminó VP9. Las GPU a las que apunta el flujo nativo no tienen codificador VP9 por hardware, y el respaldo por software era excesivamente lento para ofrecerlo como una opción con el mismo aspecto que las demás.
-:::
-
 ## Resolución {#resolution}
 
-El cuadro de diálogo muestra el tamaño exacto en píxeles que producirá cada nivel de calidad, según la relación de aspecto de tu línea de tiempo.
-
-**Source** ajusta el tamaño a la superficie real, una vez recortada, del clip *más pequeño*, así que por construcción nunca amplía: ningún clip de la línea de tiempo se estira más allá de su resolución real. Los niveles fijos de 720p y 1080p apuntan a un lado corto fijo, sea cual sea el clip, así que sí pueden ampliar un clip pequeño; el cuadro de diálogo marca el nivel cuando eso ocurriría.
+Empieza con 1080p para una demo. Revisa las dimensiones tras recortar o cambiar la disposición. Elige **Origen** para calcular la resolución a partir de los clips.
 
 ## Exportar {#exporting}
 
@@ -40,18 +32,22 @@ El cuadro de diálogo muestra el tamaño exacto en píxeles que producirá cada 
 3. El cuadro de diálogo muestra el progreso real del codificador: fotogramas renderizados sobre el total, más un tiempo estimado, y luego una fase de escritura.
 4. Si todo sale bien, **Mostrar en la carpeta** te lleva directamente al archivo.
 
-Si algo falla durante el renderizado o la escritura, el cuadro de diálogo muestra el error para que puedas volver a intentarlo.
+Revisa el archivo exportado. Comprueba el encuadre, el último subtítulo y la transición entre voz grabada y generada. Para automatizarlo usa la [línea de comandos](./cli.md#native-cli).
+
+## Archivos de subtítulos separados {#subtitle-files}
+
+Para que el público pueda activar y desactivar los subtítulos, elige **Exportar SRT** o **Exportar VTT** en los ajustes de subtítulos. Ocúltalos antes de exportar el vídeo para evitar que aparezcan dos veces. Un agente puede guardar los mismos formatos con `exportCaptions`.
+
+[Subtítulos](./captions.md#captions)
 
 ## Cómo se renderiza el MP4 {#how-mp4-is-rendered}
 
-La exportación MP4 pasa por el mismo compositor nativo en Rust que dibuja la vista previa en vivo (Direct3D 11 en Windows, Metal en macOS, wgpu/WGSL en Linux), un clip a la vez, en un único dispositivo GPU: demux → decodificación → composición → codificación → mux. En Windows, los codificadores de AMD (AMF) y NVIDIA (NVENC) toman el fotograma compuesto directamente de la GPU, sin copia intermedia a la CPU; Intel Quick Sync, Media Foundation y el respaldo por software reciben una copia en la memoria del sistema. En macOS codifica VideoToolbox: una exportación H.264 se renderiza directamente en el búfer propio del codificador cuando VideoToolbox lo permite, mientras que la ruta de reintento de H.264 y el respaldo por software reciben una copia en la memoria del sistema. En Linux, una exportación H.264 va al codificador de la GPU mediante VAAPI, también sin copia en la CPU, cuando la pila de controladores lo permite; en caso contrario el fotograma se copia de vuelta a la CPU y se codifica por software. Mientras dura la exportación, la vista previa se pausa sola para que ambas no compitan por la GPU.
+OpenScreen usa la captura nativa y la GPU para la vista previa y el renderizado final. El codificador depende del equipo y de los controladores.
 
-Como la vista previa y la exportación consumen la misma descripción de escena, el fotograma que estás viendo es el fotograma que obtienes: no hay un renderizador de exportación aparte que pueda divergir.
-
-:::note Compatibilidad por plataforma
 La exportación a MP4 y a GIF funciona en Windows, macOS y Linux. Lo que cambia es la velocidad en Linux: H.264 usa la GPU solo cuando VAAPI y el dispositivo Vulkan lo admiten, y recurre a un codificador por software en caso contrario. La nota [Exportación MP4 en Linux](./installation.md#platform-differences) indica lo que necesita la ruta por GPU.
-:::
 
 ## Archivo exportado frente a archivo de proyecto {#exported-file-vs-project-file}
 
-Exportar produce un video (o un GIF) terminado y aplanado: después no se puede editar. Si quieres seguir editando más tarde, guarda en su lugar un **proyecto** `.openscreen` (consulta [Edición y línea de tiempo](./editing-timeline.md#saving-your-work)); los archivos de proyecto conservan intactos todos los clips, zooms, recortes, anotaciones y ajustes.
+Conserva el archivo `.openscreen` junto a los originales. El proyecto se guarda automáticamente. Exporta una copia para compartirla.
+
+[Guardar tu trabajo](./editing-timeline.md#saving-your-work)

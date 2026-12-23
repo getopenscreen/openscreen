@@ -21,12 +21,12 @@ Esta página la publica el proyecto OpenScreen. Los datos sobre OBS Studio viene
 | --- | --- | --- |
 | Precio | Gratis, incluido el uso comercial | Gratis, financiado por patrocinadores y donaciones (a septiembre de 2026) |
 | Licencia | MIT | GNU GPL versión 2 |
-| Plataformas | Windows 10 (1903 o posterior) y 11, x64 y ARM64. macOS 13 o posterior, Apple Silicon e Intel. Linux, x64 | Windows 10 y 11, instalador x64 y zip ARM64. macOS 13 o posterior, Apple Silicon e Intel. Linux mediante Flathub o un PPA para Ubuntu 24.04+ (a septiembre de 2026) |
+| Plataformas | Windows x64, macOS con chip de Apple, Linux x86-64 | Windows 10 y 11, instalador x64 y zip ARM64. macOS 13 o posterior, Apple Silicon e Intel. Linux mediante Flathub o un PPA para Ubuntu 24.04+ (a septiembre de 2026) |
 | Qué graba | Una pantalla o una ventana, con cámara web, micrófono y audio del sistema. Recorte posterior en el editor | Escenas que combinan pantallas, ventanas, cámaras web, imágenes, texto, ventanas de navegador y tarjetas de captura. Las fuentes se pueden recortar antes de grabar |
 | Transmisión en vivo | No | Sí, a servicios integrados o a un servidor propio |
 | Editor integrado | Sí. Línea de tiempo multiclip, cortes, cambios de velocidad, zooms y anotaciones | Ninguno. Su lista de funciones cubre captura, mezcla, escenas y transmisión |
 | Zooms automáticos | Sí, colocados en los clics grabados | Script comunitario "Zoom to Mouse", activado por una tecla de acceso rápido |
-| Subtítulos | Whisper en el equipo, un modelo de unos 264 MB, descargado una vez. Incrustados en el video | Herramienta de subtítulos integrada, solo en Windows. El complemento gratuito LocalVocal transcribe en local en los tres sistemas y escribe archivos .srt |
+| Subtítulos | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | Herramienta de subtítulos integrada, solo en Windows. El complemento gratuito LocalVocal transcribe en local en los tres sistemas y escribe archivos .srt |
 | Formato de grabación | MP4 H.264 con captura nativa | H.264, AV1, HEVC con codificador de hardware, o ProRes en Mac. MP4 o MOV híbridos por defecto, también MKV, FLV, MPEG-TS y otros |
 | Salida | MP4 (H.264) o GIF, hasta 60 fps, sin marca de agua | El propio archivo de grabación |
 | Extensibilidad | Interfaz de línea de comandos con salida JSON | Gestor de complementos, scripts Lua y Python, control remoto por WebSocket |
@@ -40,7 +40,7 @@ Las dos se solapan más de lo que sugiere la división "streamer contra editor".
 - **Pantalla, cámara web, micrófono y audio del sistema** en la misma grabación.
 - **Grabaciones que sobreviven a un fallo.** Los formatos por defecto Hybrid MP4 y MOV de OBS siguen siendo recuperables si la escritura se interrumpe. OpenScreen escribe MP4 fragmentado en Windows y macOS, así que una toma cortada de golpe queda legible hasta su último segundo aproximadamente.
 - **Voz a texto local con Whisper.** OpenScreen lo trae integrado. En OBS, el complemento LocalVocal ejecuta Whisper en tu equipo y puede mostrar subtítulos en vivo mediante una fuente de texto.
-- **Automatización.** OBS incluye un servidor WebSocket para control remoto y ejecuta scripts Lua o Python. OpenScreen tiene una [línea de comandos](/docs/cli/) que graba, exporta, subtitula y empaqueta proyectos, con salida JSON.
+- [CLI](/docs/cli/) · Enumera proyectos, valida un archivo, inspecciona una escena y exporta un MP4 o GIF con openscreen-cli.
 
 ## En qué se diferencia OpenScreen {#where-openscreen-differs}
 
@@ -54,9 +54,9 @@ Las dos se solapan más de lo que sugiere la división "streamer contra editor".
 
 ### Subtítulos y transcripción {#captions-and-transcript}
 
-- **Subtítulos sin complemento, en los tres sistemas.** whisper.cpp viene incluido en la app. Un modelo Whisper Small de unos 264 MB se descarga una vez, y los subtítulos se incrustan en el video. La herramienta de subtítulos propia de OBS está compilada solo para Windows. Más en [subtítulos](/features/captions/).
-- **Edición por texto.** Selecciona palabras en la transcripción y elimínalas para cortar ese tramo del video. Los silencios se marcan y se pueden cortar de la misma forma. Consulta [Edición de la transcripción](/docs/captions/#transcript-editing).
-- **Traducción de subtítulos** a 15 idiomas, mediante un proveedor de IA que tú conectas.
+- Crea subtítulos en local con Whisper. Incrústalos en el vídeo o exporta un archivo SRT o WebVTT independiente.
+- Edita el texto para corregir un subtítulo. Selecciona un tramo y elige **Cortar vídeo** para quitarlo de la reproducción y la exportación.
+- Elige el idioma de destino y pulsa **Traducir**. OpenScreen envía el texto al [proveedor de IA configurado](/docs/ai-editing/). Selecciona el idioma original para volver a la transcripción.
 
 ### Exportación y edición por chat {#export-and-chat-editing}
 
@@ -67,7 +67,6 @@ Las dos se solapan más de lo que sugiere la división "streamer contra editor".
 
 - **Transmites.** OBS transmite a servicios integrados o a un servidor propio. OpenScreen graba y edita.
 - **Produces con varias fuentes.** OBS ofrece escenas ilimitadas, transiciones personalizadas, un modo Studio para previsualizar cambios antes de emitirlos, y un Multiview que monitorea 8 escenas.
-- **Necesitas un archivo de subtítulos.** El complemento LocalVocal escribe archivos `.srt`. OpenScreen incrusta los subtítulos en el video.
 
 ## Usar las dos {#using-both}
 
@@ -76,13 +75,13 @@ No tienes que elegir. OBS puede grabar, y OpenScreen puede editar el resultado.
 1. Graba en OBS. Desde la versión 32.0, los perfiles nuevos graban en Hybrid MP4 en Windows y Linux, y en Hybrid MOV en macOS.
 2. En OpenScreen, cambia a **Multimedia** y elige **Importar contenido**. El cuadro de diálogo de archivos acepta `mp4`, `mov`, `mkv`, `flv` y `ts`, entre otros.
 3. Arrastra la tarjeta de la fuente a la fila de clips, y luego corta, acelera, haz zoom, anota y encuadra como de costumbre.
-4. Selecciona su tarjeta en modo **Multimedia** y elige **Regenerar** para transcribir el archivo y así obtener subtítulos y edición de la transcripción.
+4. Abre **Transcripción** con el clip en la línea de tiempo. Si falta el texto, inicia la transcripción y deja que Whisper descargue el modelo si hace falta. Después podrás transcribir sin conexión.
 
 Algunas funciones no se aplican a un archivo de OBS. Los zooms automáticos, el enfoque de zoom que sigue el cursor y el estilo del cursor leen los datos de cursor que OpenScreen guarda junto a sus propias grabaciones, y un archivo de OBS no tiene ninguno. Los zooms manuales siguen funcionando. Si tu escena de OBS incluía una cámara web, la cámara web ya forma parte de la imagen, así que las disposiciones de cámara web y los segmentos de cámara a pantalla completa de OpenScreen no tienen con qué trabajar.
 
 ## Primeros pasos {#getting-started}
 
-1. Descarga OpenScreen desde la [página de descargas](/download/). En Windows, la Microsoft Store es la vía recomendada.
+1. [Descargar OpenScreen](/download/)
 2. Sigue la [instalación](/docs/installation/). En macOS, concede los permisos desde la ventana que se abre en el primer inicio.
 3. Haz una primera grabación con el [inicio rápido](/docs/quick-start/). Se abre en el editor con los zooms automáticos ya colocados. Si prefieres editar una grabación de OBS, empieza por la [Biblioteca multimedia](/docs/media-library/) y agrega [subtítulos](/docs/captions/).
 
@@ -108,7 +107,5 @@ Datos de OBS Studio, verificados en septiembre de 2026:
 - Subtítulos integrados compilados solo para Windows: [plugins/frontend-tools/CMakeLists.txt](https://github.com/obsproject/obs-studio/blob/master/plugins/frontend-tools/CMakeLists.txt)
 - Script Zoom to Mouse: [obsproject.com/forum/resources/zoom-to-mouse.1823](https://obsproject.com/forum/resources/zoom-to-mouse.1823/)
 - Complemento LocalVocal, sus plataformas, motor Whisper, subtítulos en pantalla y salida .srt: [obsproject.com/forum/resources/localvocal-local-live-captions-translation-on-the-go.1769](https://obsproject.com/forum/resources/localvocal-local-live-captions-translation-on-the-go.1769/)
-
-Los datos de OpenScreen describen la versión 2.1.0 y enlazan con su documentación arriba.
 
 OBS Studio y los demás nombres de producto de esta página son marcas comerciales de sus respectivos propietarios. OpenScreen es un proyecto independiente y no está afiliado al OBS Project ni cuenta con su respaldo.

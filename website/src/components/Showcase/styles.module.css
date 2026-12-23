@@ -24,17 +24,13 @@
 	   viewport — so a section without a background sits on the wrong grey. */
 	background: var(--os-bg);
 	color: var(--os-fg);
-	padding: 130px 28px 0;
-
-	/* The glow behind each panel bleeds 50px past its box. Clip, not hidden:
-	   `clip` trims the bleed without making the section a scroll container. */
-	overflow-x: clip;
+	padding: 120px 28px 0;
 
 	--ph-a: rgba(255, 255, 255, 0.14);
 	--ph-b: rgba(255, 255, 255, 0.08);
 	--ph-dot: rgba(255, 255, 255, 0.25);
 	--ph-track: rgba(255, 255, 255, 0.1);
-	--panel-elev: 0 24px 64px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+	--panel-elev: none;
 	--win-elev: 0 18px 40px rgba(0, 0, 0, 0.45);
 	--rec-fg: #f87171;
 	--rec-bg: rgba(239, 68, 68, 0.13);
@@ -63,7 +59,7 @@
 	max-width: 640px;
 	text-align: center;
 	font-size: clamp(30px, 3.4vw, 40px);
-	font-weight: 750;
+	font-weight: 600;
 	letter-spacing: -0.03em;
 	line-height: 1.12;
 	color: var(--os-fg-emphasis);
@@ -116,17 +112,16 @@
 .itemKicker {
 	margin: 0;
 	font-family: var(--ifm-font-family-monospace);
-	font-size: 11px;
+	font-size: 13px;
 	font-weight: 600;
-	letter-spacing: 0.16em;
-	text-transform: uppercase;
+	letter-spacing: normal;
 	color: var(--os-accent);
 }
 
 .claim {
 	margin: 14px 0 0;
 	font-size: clamp(24px, 2.6vw, 31px);
-	font-weight: 750;
+	font-weight: 600;
 	letter-spacing: -0.025em;
 	line-height: 1.15;
 	color: var(--os-fg-emphasis);
@@ -158,13 +153,6 @@
 	position: relative;
 	margin: 0;
 	min-width: 0;
-}
-
-.glow {
-	position: absolute;
-	inset: -40px -50px;
-	background: radial-gradient(ellipse 62% 56% at 50% 44%, var(--os-accent-wash), transparent 68%);
-	pointer-events: none;
 }
 
 .panel {
@@ -558,10 +546,6 @@
 	.section {
 		padding-left: 18px;
 		padding-right: 18px;
-	}
-
-	.glow {
-		inset: -30px -20px;
 	}
 }
 

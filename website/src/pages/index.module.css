@@ -1,581 +1,391 @@
-/* Marketing landing page. Both themes — every colour here is an --os-* token,
-   which swaps under [data-theme="light"]; nothing may be a literal. */
+@font-face {
+	font-family: Geist;
+	src: url("../../static/fonts/Geist.woff2") format("woff2");
+	font-style: normal;
+	font-weight: 100 900;
+	font-display: swap;
+}
 
-.hero,
-.agents,
-.features,
-.quickStart {
+/* Limit the homepage treatment to this route, including the shared navbar. */
+:global(body):has(.hero) {
+	--os-bg: #090c0e;
+	--ifm-navbar-height: clamp(60px, 6vw, 76px);
+	--os-nav-bg: #090c0eec;
+	--os-fg-emphasis: #f7fbfb;
+	--os-fg: #ced5d6;
+	--os-accent: #27d399;
+	--ifm-heading-font-family: inherit;
+	--ifm-font-family-base: Geist, system-ui, sans-serif;
+	font-family: var(--ifm-font-family-base);
 	background: var(--os-bg);
-	color: var(--os-fg);
 }
 
-/* The promise hands straight over to the live, full-width picture. */
-.hero {
-	padding: clamp(44px, 6vh, 72px) 28px clamp(44px, 5vh, 64px);
-	background: radial-gradient(ellipse 60% 40% at 50% 0%, var(--os-accent-wash), transparent 60%), var(--os-bg);
+:global([data-theme="light"] body):has(.hero) {
+	--os-bg: #fff;
+	--os-nav-bg: #ffffffec;
+	--os-fg-emphasis: #101515;
+	--os-fg: #303939;
+	--os-accent: #057355;
 }
 
-.heroInner {
-	max-width: 1080px;
-	margin: 0 auto;
+/* The body itself is one viewport tall in Docusaurus. Paint its full-height
+   wrapper as well, so scrolling never exposes the default document color. */
+:global(body):has(.hero) :global(#__docusaurus) {
+	background: var(--os-bg);
 }
 
-/* Japanese has no spaces, so the hero lines broke mid-word on phones
-   (動 / 画編集). auto-phrase breaks between phrases instead; browsers without it
-   keep the old behaviour. */
-.heroInner:lang(ja) {
-	word-break: auto-phrase;
+:global(body):has(.hero) :global(.navbar) {
+	height: var(--ifm-navbar-height);
+	border-color: var(--os-border);
 }
 
-.heroCopy {
-	text-align: center;
+:global(body):has(.hero) :global(.navbar__inner) {
+	max-width: 1240px;
+	margin-inline: auto;
 }
 
-.title {
-	margin: 0 auto;
-	max-width: 22ch;
-	font-size: clamp(42px, 5vw, 66px);
-	font-weight: 700;
-	letter-spacing: -0.03em;
-	line-height: 1.1;
-	text-wrap: balance;
-	color: var(--os-fg-emphasis);
+:global(body):has(.hero) :global(.navbar__brand::after),
+:global(body):has(.hero) :global(.navbar__items > .navbar-download-cta) {
+	display: none;
 }
 
-.titleKicker {
-	display: block;
-	margin-bottom: 18px;
-	font-size: 13px;
-	letter-spacing: 0.12em;
+:global(body):has(.hero) :global(.navbar__title) {
+	font-size: 19px;
+	font-weight: 630;
+	letter-spacing: -0.035em;
 }
 
-.tagline {
-	margin: 28px auto 0;
-	max-width: 620px;
-	font-size: 18px;
-	line-height: 1.55;
-	color: var(--os-fg);
+/* Preserve the width of the link and leave the mobile drawer's brand visible. */
+:global(body):has(.hero) :global(.navbar__inner .navbar__title) {
+	opacity: 0;
 }
 
-.reassurance {
-	margin: 18px 0 0;
-	font-size: 13px;
-	line-height: 1.55;
-	color: var(--os-fg-2);
+:global(body):has(.hero[data-past-title="true"]) :global(.navbar__inner .navbar__title) {
+	opacity: 1;
 }
 
-/* Same size and tone as the sentence it leads, so it reads as evidence, not a second CTA. */
-.stars {
-	color: inherit;
-	border-bottom: 1px dotted var(--os-border-hi);
+@media (prefers-reduced-motion: no-preference) {
+	:global(body):has(.hero) :global(.navbar__inner .navbar__title) {
+		transition: opacity 200ms ease;
+	}
 }
 
-/* Inline, not flex: the link has to share the sentence's baseline when it wraps. */
-.stars svg {
-	margin-right: 5px;
-	vertical-align: -2px;
-	fill: #f5c542;
-	stroke: #f5c542;
-}
-
-.stars strong {
-	color: var(--os-fg);
-	font-variant-numeric: tabular-nums;
-}
-
-.stars:hover {
-	color: var(--os-fg);
-	text-decoration: none;
-	border-bottom-color: var(--os-fg-2);
-}
-
-/* The download and the demo badge share one size: equal columns as wide as the wider one,
-   centred by .heroCopy's text-align. */
-.actions {
-	display: inline-grid;
-	grid-auto-flow: column;
-	grid-auto-columns: 1fr;
-	gap: 12px;
-	margin: 32px 0 0;
-}
-
-.pills {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: center;
-	gap: 10px;
-	margin-bottom: 32px;
-}
-
-/* The row carries the spacing, so two wrapped pills sit 10px apart, not a full
-   margin apart. */
-.pills > a {
-	margin-bottom: 0;
-}
-
-.platforms {
-	margin: 8px 0 0;
-	font-size: 12px;
-	color: var(--os-muted);
-}
-
-.primaryCta {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.5rem;
-	padding: 0.75rem 1.65rem;
-	border-radius: 9px;
-	font-weight: 600;
-	font-size: 1rem;
-	text-decoration: none;
-	transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-
-/* The glow is derived from the accent rather than written as a literal: the old
-   rgba(16,185,129,.25) was the *dark* accent, and it shipped unchanged into the
-   light theme. Foreground is --os-bg, not #fff — white on the light-theme accent
-   measures 3.76:1, which is a Level AA failure on the page's main call to
-   action. Against --os-bg the same button measures 7.81:1 dark and 4.96:1 light:
-   AA in both, AAA in one. */
-.primaryCta {
-	background: var(--os-accent);
-	color: var(--os-bg);
-	box-shadow: 0 8px 24px var(--os-accent-ring);
-}
-
-.primaryCta:hover {
-	transform: translateY(-2px);
-	color: var(--os-bg);
-}
-
-/* ---- shared section chrome ---- */
-
-.sectionKicker {
-	font-family: var(--ifm-font-family-monospace);
-	font-size: 11px;
-	font-weight: 600;
-	letter-spacing: 0.16em;
-	color: var(--os-accent);
-	text-transform: uppercase;
-}
-
-.sectionTitle {
-	margin: 14px 0 0 !important;
-	font-size: clamp(24px, 2.8vw, 32px);
-	font-weight: 750 !important;
-	letter-spacing: -0.025em;
-	color: var(--os-fg-emphasis) !important;
-}
-
-/* ---- coding agents ----
-   One prompt, in the install panes' chrome: what the reader does here is paste a
-   line, the same act as typing an install command below. */
-
-.agents {
-	padding: 140px 28px 0;
-}
-
-.agentsInner {
-	max-width: 1080px;
-	margin: 0 auto;
-	text-align: center;
-}
-
-.agentPrompt {
-	max-width: 760px;
-	margin: 44px auto 0;
-}
-
-/* One click takes the whole prompt, so it copies by hand where the clipboard is denied. */
-.agentPrompt pre {
-	user-select: all;
-}
-
-/* The demo prompt beside the download: the download button's size, a quiet surface instead of
-   its accent, and a copy chip that says what a click does. */
-.agentBadge {
-	display: inline-flex;
-	align-items: center;
-	gap: 10px;
-	padding: 0.5rem 0.5rem 0.5rem 0.95rem;
-	border-radius: 9px;
-	border: 1px solid var(--os-border);
-	background: var(--os-surface-1);
-	box-shadow: var(--os-elev-card);
-	font: inherit;
-	font-size: 0.95rem;
-	font-weight: 600;
-	color: var(--os-fg-emphasis);
-	text-align: left;
-	text-wrap: balance;
+:global(.home-news-link) {
+	font-family: inherit;
+	background: transparent;
+	border: 0;
 	cursor: pointer;
-	justify-content: center;
-	transition: transform 0.15s ease, border-color 0.15s ease;
 }
 
-.agentBadge:hover {
-	transform: translateY(-2px);
-	border-color: var(--os-accent);
+:global(.home-news-link::before) {
+	content: "";
+	width: 7px;
+	height: 7px;
+	background: var(--os-accent);
+	border-radius: 50%;
+	margin-right: 8px;
+	display: inline-block;
+	vertical-align: 0.1em;
 }
 
-.agentBadgeIcon {
-	flex: none;
+:global(.navbar__inner .home-news-link) {
 	color: var(--os-accent);
-}
-
-.agentBadgeChip {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	padding: 5px 10px;
-	border-radius: 6px;
-	background: var(--os-accent-wash);
-	font-family: var(--ifm-font-family-monospace);
-	font-size: 12px;
-	font-weight: 600;
-	color: var(--os-accent);
+	background: color-mix(in srgb, var(--os-accent) 9%, transparent);
+	border-radius: 999px;
 	white-space: nowrap;
 }
 
-.copyButton {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	margin-left: auto;
-	padding: 2px 9px;
-	border-radius: 999px;
-	border: 1px solid var(--os-border-soft);
-	background: transparent;
-	font: inherit;
-	font-size: 11.5px;
-	color: var(--os-fg-2);
-	cursor: pointer;
+:global(.navbar__inner .home-news-link:hover) {
+	background: color-mix(in srgb, var(--os-accent) 16%, transparent);
 }
 
-.copyButton:hover {
-	border-color: var(--os-accent);
-	color: var(--os-accent);
-}
-
-.paneFoot a {
-	color: var(--os-accent);
-}
-
-/* ---- coda ----
-   Three claims that are not events: a licence, an absence of network traffic, a
-   list of platforms. Everything that *is* an event — the editor, the recorder,
-   the captions, the agent — is demonstrated above, so these three are set as
-   columns of prose rather than as cards: a card is a container for a thing, and
-   there is no thing here, only a sentence. The rules between them are the only
-   chrome, and they are what makes three paragraphs read as one list. */
-
-.features {
-	padding: 140px 28px 0;
-}
-
-.featuresInner {
-	max-width: 1080px;
-	margin: 0 auto;
-	text-align: center;
-}
-
-.trio {
-	margin-top: 52px;
-	display: grid;
-	grid-template-columns: repeat(3, 1fr);
-	text-align: left;
-}
-
-.trioItem {
-	padding: 6px 38px;
-	border-left: 1px solid var(--os-border-soft);
-}
-
-/* The first column's rule would be a rule against nothing, and its text has to
-   line up with the heading above it, so it keeps the gutter and loses the edge.
-   The last one only loses the gutter. */
-.trioItem:first-child {
-	padding-left: 0;
-	border-left: none;
-}
-
-.trioItem:last-child {
-	padding-right: 0;
-}
-
-.trioTick {
-	color: var(--os-accent);
-}
-
-.trioItem h3 {
-	margin: 16px 0 0;
-	font-size: 16.5px;
-	font-weight: 650;
-	letter-spacing: -0.015em;
-	color: var(--os-fg-emphasis);
-}
-
-.trioItem p {
-	margin: 10px 0 0;
-	font-size: 13.5px;
-	line-height: 1.75;
-	color: var(--os-fg);
-	text-wrap: pretty;
-}
-
-@media (max-width: 900px) {
-	.trio {
-		grid-template-columns: 1fr;
-		gap: 34px;
-	}
-
-	/* Stacked, a left rule points down the page instead of between the columns
-	   it was separating. */
-	.trioItem,
-	.trioItem:first-child {
-		padding: 0;
-		border-left: none;
-	}
-}
-
-/* ---- quick start ---- */
-
-.quickStart {
-	padding: 140px 28px 100px;
-	display: flex;
-	justify-content: center;
-}
-
-.quickStartInner {
+:global(.menu__link.home-news-link) {
 	width: 100%;
-	max-width: 1080px;
-	text-align: center;
+	font-size: inherit;
 }
 
-/* Grid items stretch, which is what keeps the three panes equal height even
-   though only two of them carry a command. */
-.installGrid {
-	margin-top: 52px;
-	display: grid;
-	grid-template-columns: repeat(3, 1fr);
-	gap: 0.875rem;
-	text-align: left;
-}
-
-@media (max-width: 700px) {
-	.installGrid {
-		grid-template-columns: 1fr;
-	}
-}
-
-.artifactChip {
-	margin-left: auto;
-	padding: 1px 7px;
-	border-radius: 999px;
-	border: 1px solid var(--os-border-soft);
-	font-family: var(--ifm-font-family-monospace);
-	font-size: 10.5px;
-	color: var(--os-muted);
-}
-
-/* Windows has no command to run. Styling the line as prose rather than as
-   accented code keeps the pane the same size without implying it's typed. */
-.plainAction {
-	color: var(--os-fg-2);
-	font-family: var(--ifm-font-family-base);
-	font-style: italic;
-}
-
-/* Flex column so .terminalBody can absorb the slack: the install commands are
-   1–3 lines depending on platform, and without this the foot rule would sit at
-   a different height in each of the three panes. */
-.terminal {
-	display: flex;
-	flex-direction: column;
-	border-radius: 14px;
-	border: 1px solid var(--os-border);
-	background: var(--os-surface-1);
-	box-shadow: var(--os-elev-card);
-	overflow: hidden;
-	text-align: left;
-}
-
-.terminalHeader {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 10px 16px;
-	border-bottom: 1px solid var(--os-border-soft);
-	font-size: 12px;
-	font-weight: 500;
-	color: var(--os-fg-2);
-}
-
-.terminalBody {
-	flex: 1;
-	margin: 0;
-	padding: 1rem;
-	font-size: 12.5px;
-	line-height: 1.7;
-	color: var(--os-fg-2);
-	overflow-x: auto;
-	white-space: pre-wrap;
-}
-
-/* Colours the `#` comment lines inside the three install panes. */
-.meta {
-	color: var(--os-muted);
-}
-
-/* Second half of each pane: what the platform actually gives you. */
-.paneFoot {
-	margin: 0;
-	padding: 0.875rem 1rem;
-	border-top: 1px solid var(--os-border-soft);
-	font-size: 12px;
-	line-height: 1.55;
-	color: var(--os-muted);
-}
-
-.accentText {
-	color: var(--os-accent);
-}
-
-.productSummary {
-	margin: 18px auto 0;
-	max-width: 700px;
-	font-size: 16px;
-	line-height: 1.7;
-	color: var(--os-fg-2);
-}
-
-.productSummary a {
-	color: var(--os-accent);
-}
-
-/* The interface languages, under the trio: a quiet line in the note's type, so
-   a dozen names read as a list rather than as a fourth claim. */
-.appLanguages {
-	margin: 36px auto 0;
-	max-width: 700px;
-	font-size: 13px;
-	line-height: 1.7;
-	color: var(--os-muted);
-	text-align: center;
-}
-
-.quickStartNote {
-	margin: 30px auto 0;
-	max-width: 700px;
-	font-size: 12.5px;
-	line-height: 1.7;
-	color: var(--os-muted);
-}
-
-.quickStartNote a {
-	color: var(--os-accent);
-}
-
-.quickStartNote code {
-	margin: 0 2px;
-	padding: 1px 5px;
-	border-radius: 5px;
-	border: 1px solid var(--os-border-soft);
-	background: var(--os-surface-1);
-	font-size: 11.5px;
-	color: var(--os-fg-2);
-}
-
-/* ---- phone ----
-   The 28px section gutter is a third of the width of a small phone. */
-
-@media (max-width: 600px) {
-	.hero {
-		padding: 32px 20px 36px;
+@media (min-width: 997px) {
+	:global(body):has(.hero) :global(.navbar) {
+		padding-inline: 5.1vw;
 	}
 
-	.title {
-		font-size: clamp(34px, 9.5vw, 44px);
-	}
-
-	.tagline {
-		margin-top: 20px;
-		font-size: 16px;
-	}
-
-	.reassurance {
-		margin-top: 16px;
-	}
-
-	.pills {
-		margin-bottom: 24px;
-	}
-
-	/* Stacked, both full width and the same height. */
-	.actions {
-		display: grid;
-		grid-auto-flow: row;
-		grid-auto-rows: 1fr;
-		gap: 8px;
-		margin-top: 24px;
-	}
-
-	/* The terminal icon and the chip's words give their room to the label, so it holds on one
-	   line and the badge keeps the download button's height. */
-	.agentBadge {
-		gap: 8px;
-	}
-
-	.agentBadgeIcon,
-	.agentBadgeChipText {
+	:global(body):has(.hero) :global(.navbar__items > .navbar__item:has(a[href*="/discord"])),
+	:global(body):has(.hero) :global(.navbar__items > a[href$="/blog/"]) {
 		display: none;
 	}
 
-	.agentBadgeChip {
-		padding: 7px;
-	}
-
-	.features {
-		padding: 96px 20px 0;
-	}
-
-	.quickStart {
-		padding: 96px 20px 76px;
+	:global(body):has(.hero) :global(.navbar__link) {
+		font-size: 14px;
+		font-weight: 475;
 	}
 }
 
-/* Keep some of the live picture visible in short desktop windows. */
-@media (min-width: 601px) and (max-height: 700px) {
-	.hero {
-		padding-top: 24px;
-		padding-bottom: 28px;
+@media (max-width: 996px) {
+	:global(body):has(.hero) :global(.navbar__items--right .navbar-github-item) {
+		display: flex;
 	}
 
-	.title {
-		line-height: 1.04;
+	/* Share the wordmark slot with the shortcut, keeping the drawer link independent. */
+	:global(body):has(.hero) :global(.navbar__inner .theme-layout-navbar-left) {
+		display: grid;
+		grid-template-columns: max-content max-content;
+		justify-content: start;
 	}
 
-	.tagline {
-		margin-top: 22px;
+	:global(body):has(.hero) :global(.navbar__inner .navbar__brand),
+	:global(.navbar__inner .home-news-link) {
+		grid-area: 1 / 2;
 	}
 
-	.actions {
-		margin-top: 26px;
+	:global(.navbar__inner .home-news-link) {
+		display: inline-flex;
+		align-items: center;
+		justify-self: start;
+		position: relative;
+		margin-inline-start: 38px;
+		padding: 7px 10px;
+		font-size: 13px;
 	}
 
-	.reassurance {
-		margin-top: 16px;
-	}
-
-	.platforms {
-		margin-top: 6px;
+	:global(body):has(.hero[data-past-title="true"]) :global(.navbar__inner .home-news-link) {
+		visibility: hidden;
 	}
 }
 
+@media (max-width: 420px) {
+	:global(.navbar__inner .home-news-link) {
+		margin-inline-start: 31px;
+		padding-inline: 8px;
+		font-size: 12px;
+	}
+	:global(body):has(.hero) :global(.navbar) {
+		padding-inline: 12px;
+	}
+	:global(body):has(.hero) :global(.navbar__inner) {
+		gap: 4px;
+	}
+	:global(body):has(.hero) :global(.navbar__brand) {
+		gap: 0;
+	}
+	:global(body):has(.hero) :global(.navbar__title) {
+		font-size: 17px;
+	}
+	:global(body):has(.hero) :global(.navbar__items--right .navbar-github-stars) {
+		display: none;
+	}
+}
+
+.opening,
+.download {
+	width: min(89.8%, 1240px);
+	margin-inline: auto;
+	color: var(--os-fg);
+}
+
+.hero {
+	text-align: center;
+	padding-top: clamp(40px, 3.38vw, 52px);
+}
+
+/* Reserve the original gap above the film so the invitation doesn't move it. */
+.afterDownload {
+	display: grid;
+	place-items: center;
+	min-height: clamp(36px, 3.75vw, 57px);
+}
+
+.invitation,
+.starLink {
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+}
+
+.invitation {
+	flex-wrap: wrap;
+	column-gap: 10px;
+	font-size: 14px;
+	line-height: 1.4;
+	padding-block: 0.3em;
+}
+
+/* Preserve the space even when a translation wraps to a second line. */
+.invitation[data-visible="false"] {
+	visibility: hidden;
+	opacity: 0;
+}
+
+.starLink {
+	min-height: 32px;
+	gap: 6px;
+	color: var(--os-accent);
+	font-weight: 560;
+}
+
+.starLink:hover {
+	color: var(--os-accent);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.starLink svg {
+	flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.invitation {
+		transition: opacity 180ms ease-out;
+	}
+}
+
+.hero .title {
+	font-size: clamp(70px, 8.65vw, 120px);
+	line-height: 1.025;
+	letter-spacing: -0.064em;
+	font-weight: 600;
+	color: var(--os-fg-emphasis);
+	margin: 0;
+}
+
+.promise,
+.download p {
+	margin: clamp(15px, 1.45vw, 22px) 0 clamp(23px, 2.1vw, 30px);
+	color: var(--os-fg);
+	font-size: clamp(17px, 1.55vw, 21px);
+	font-weight: 405;
+	line-height: 1.48;
+	letter-spacing: -0.024em;
+	text-wrap: balance;
+}
+
+.promise span,
+.download p span {
+	display: block;
+}
+
+.install {
+	display: inline-block;
+	margin-top: 12px;
+	padding: 10px 4px;
+	font-size: 15px;
+	color: var(--os-fg);
+	text-decoration: underline;
+	text-underline-offset: 4px;
+	text-decoration-color: var(--os-border-hi);
+}
+
+.install:hover {
+	color: var(--os-fg-emphasis);
+	text-decoration-color: currentColor;
+}
+
+.primaryCta,
+.star {
+	display: inline-flex;
+	gap: 12px;
+	align-items: center;
+	justify-content: center;
+	min-height: 54px;
+	padding: 10px 22px;
+	border-radius: 12px;
+	font-size: 16px;
+	font-weight: 595;
+	letter-spacing: -0.016em;
+	line-height: 1.3;
+	transition: background-color 140ms ease;
+}
+
+.primaryCta {
+	background: var(--os-accent);
+	color: var(--os-bg);
+}
+
+.primaryCta:hover {
+	background: color-mix(in srgb, var(--os-accent) 87%, var(--os-fg-emphasis));
+	color: var(--os-bg);
+	text-decoration: none;
+}
+
+.download {
+	padding: clamp(48px, 6vw, 80px) 0;
+	margin-top: 0;
+	scroll-margin-top: var(--ifm-navbar-height);
+	text-align: center;
+	border-top: 1px solid var(--os-border);
+}
+
+.download:focus-visible {
+	outline: 2px solid var(--os-accent);
+	outline-offset: 4px;
+}
+
+.download h2 {
+	font-size: clamp(32px, 4vw, 52px);
+	text-wrap: balance;
+	letter-spacing: -0.045em;
+	font-weight: 600;
+	margin: 0;
+	color: var(--os-fg-emphasis);
+}
+
+.actions {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: 12px;
+}
+
+.star {
+	border: 1px solid var(--os-border-hi);
+	color: var(--os-fg-emphasis);
+}
+
+.star:hover {
+	color: var(--os-fg-emphasis);
+	background: var(--os-surface-2);
+	text-decoration: none;
+}
+
+@media (max-width: 700px) {
+	.opening,
+	.download {
+		width: calc(100% - 32px);
+	}
+	.hero .title {
+		font-size: 12vw;
+	}
+	.promise {
+		font-size: clamp(15px, 3.8vw, 18px);
+	}
+	.primaryCta,
+	.star {
+		min-height: 50px;
+		font-size: 14px;
+	}
+}
 
 @media (prefers-reduced-motion: reduce) {
+	:global(body):has(.hero) :global(.navbar-sidebar),
+	:global(body):has(.hero) :global(.navbar-sidebar__backdrop),
+	:global(body):has(.hero) :global(.navbar-sidebar__items),
 	.primaryCta,
-	.agentBadge {
+	.star {
 		transition: none;
 	}
+}
+
+@media (max-width: 600px) {
+	.actions {
+		display: grid;
+		grid-template-columns: minmax(0, max-content);
+	}
+}
+
+:global(body):has(.hero):is(:lang(ja), :lang(zh)) main {
+	line-break: strict;
+}
+
+:is(.promise, .download):is(:lang(ja), :lang(zh)) {
+	letter-spacing: normal;
 }

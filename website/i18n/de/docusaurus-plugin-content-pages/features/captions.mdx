@@ -1,6 +1,6 @@
 ---
 title: Bildschirmrekorder mit lokalen Whisper-Untertiteln
-description: "OpenScreen ist ein kostenloser Bildschirmrekorder mit Untertiteln: Whisper transkribiert lokal, du gestaltest, übersetzt und brennst sie ins Video ein."
+description: "Erstelle Untertitel lokal mit Whisper. Brenne sie ins Video ein oder exportiere eine separate SRT- oder WebVTT-Datei."
 keywords:
   - bildschirmrekorder mit untertiteln
   - offline automatische untertitel bildschirmrekorder
@@ -10,11 +10,10 @@ keywords:
 ---
 
 import DemoLoop from "@site/src/components/DemoLoop";
-import DemoLoopPair from "@site/src/components/DemoLoop/Pair";
 
 # Ein Bildschirmrekorder mit Untertiteln vom eigenen Rechner
 
-OpenScreen ist ein kostenloser, unter der MIT-Lizenz stehender Bildschirmrekorder mit Untertiteln für Windows, macOS und Linux. Er transkribiert deine Aufnahme auf deinem eigenen Computer mit Whisper, nach einem einmaligen Modell-Download von etwa 264 MB, und brennt gestaltete Untertitel in das exportierte Video ein. Brauchst du separate SRT- oder VTT-Untertiteldateien für eine Kursplattform oder eine Barrierefreiheitsvorgabe, ist Cap oder Camtasia die bessere Wahl.
+Erstelle Untertitel lokal mit Whisper. Brenne sie ins Video ein oder exportiere eine separate SRT- oder WebVTT-Datei.
 
 Diese Seite wird vom OpenScreen-Projekt veröffentlicht. Die Angaben zu Cap, Camtasia und Screen Studio stammen von cap.so, techsmith.com und screen.studio und wurden im September 2026 geprüft. Die Quellen stehen am Ende.
 
@@ -25,30 +24,23 @@ Diese Seite wird vom OpenScreen-Projekt veröffentlicht. Die Angaben zu Cap, Cam
 | | |
 | --- | --- |
 | Engine | whisper.cpp, läuft auf deinem Computer |
-| Modell | Ein Whisper-Small-Modell von etwa 264 MB |
-| Modell-Download | Einmalig, von huggingface.co, geprüft per SHA-256. Nicht im Installer enthalten |
-| Hardware | Metal auf Apple Silicon. CPU auf Intel-Macs. Vulkan mit CPU-Fallback unter Windows und Linux |
-| Sprachen | Automatisch erkannt, oder von Hand auf eine von 100 Sprachen gesetzt |
 | Gestaltung | Schriftart, Größe, Fett, Textfarbe, Hintergrund, Position, sowie 1 bis 12 Wörter pro Zeile |
-| Ausgabe | In das exportierte Video eingebrannt |
-| Transkriptbearbeitung | Wörter löschen, um sie aus dem Video zu schneiden. Stille wird markiert und kann ebenfalls geschnitten werden |
-| Übersetzung | 15 Sprachen, über einen von dir mit eigenem Schlüssel angebundenen KI-Anbieter |
-| Kommandozeile | Der Befehl `captions` fügt einem Projekt Untertitel hinzu |
+| Ausgabe | MP4 / GIF · SRT / WebVTT |
+| Transkriptbearbeitung | Ändere den Text, um Untertitel zu korrigieren. Markiere für einen Schnitt die Passage und wähle **Video schneiden**, um sie aus Wiedergabe und Export zu entfernen. |
+| Übersetzung | [KI-Bearbeitung](/docs/ai-editing/) |
 | Preis | Kostenlos, auch für kommerzielle Nutzung. Kein Konto |
 
 ## Wie Untertitel in OpenScreen funktionieren {#how-captions-work-in-openscreen}
 
 ### Transkription auf deinem Computer {#transcription-on-your-computer}
 
-Klicke im Editor im Tab **Transcript** auf **Transcribe now** oder auf der Arbeitsfläche **Media** bei einer Medienkarte auf **Regenerate**. Der erste Durchlauf lädt das Modell von huggingface.co: ein Whisper-Small-Modell von etwa 264 MB, einmalig heruntergeladen. OpenScreen prüft die Datei vor der Nutzung gegen einen fest hinterlegten SHA-256-Hash. Danach braucht die Transkription keine Netzwerkverbindung mehr.
+Öffne **Transkript**, wenn der Clip in der Zeitleiste liegt. Fehlt der Text, starte die Transkription und lade bei Bedarf ein Whisper-Modell herunter. Danach kannst du offline transkribieren.
 
-Die Berechnung läuft auf der GPU, wo OpenScreen das unterstützt: Metal auf Apple Silicon und Vulkan unter Windows und Linux. Windows und Linux fallen auf die CPU zurück, wenn Vulkan nicht verfügbar ist. Intel-Macs nutzen die CPU.
-
-Whisper erkennt die gesprochene Sprache selbstständig. Liegt es falsch, wähle auf der Arbeitsfläche **Media** unter **Regenerate as** eine von 100 Sprachen und führe es erneut aus. Siehe [Mediathek](/docs/media-library/).
+Bewahre die Dateien für Stimme und Systemton beim Video auf. Whisper transkribiert die Mikrofonspur.
 
 ### Untertitel aus dem Transkript {#captions-drawn-from-the-transcript}
 
-Untertitel sind eine Live-Ansicht des Transkripts, keine Kopie davon. Schneidest du Wörter aus dem Transkript, änderst den Stil oder verschiebst einen Clip, folgen die Untertitel im nächsten Frame, ohne dass du sie neu erzeugen musst.
+Untertitel sind eine **Live-Ansicht des Transkripts**, kein erzeugter Text, den du danach pflegen musst. Änderst du das Transkript oder die Untertiteleinstellungen oder verschiebst du Clips auf der Zeitleiste, ziehen die Untertitel im nächsten Frame nach. Es gibt keinen Schritt zum Neuerzeugen und keine veraltete Kopie, die abgeglichen werden müsste.
 
 - **Text.** Schriftart, Größe, Fett und Farbe.
 - **Hintergrund.** Eine Fläche hinter dem Text, mit eigener Farbe und Deckkraft, oder keine.
@@ -59,28 +51,25 @@ Vorschau und Export nutzen dasselbe Layout, sodass die Untertitel, die du siehst
 
 <DemoLoop name="caption-styles" />
 
-### Schneiden durch Löschen von Wörtern {#cutting-by-deleting-words}
+### Bearbeitung über das Transkript {#transcript-editing}
 
-Das Panel **Transcript** zeigt die Wörter jedes Clips auf der Zeitleiste. Wähle ein Wort oder eine Passage aus und drücke Entf: Diese Stelle wird aus Wiedergabe und Export geschnitten, wie eine Kürzung auf der Zeitleiste. Geschnittene Wörter erscheinen durchgestrichen, und du kannst sie wiederherstellen. Stille wird im Text markiert und kann auf dieselbe Weise geschnitten oder wiederhergestellt werden.
+Ändere den Text, um Untertitel zu korrigieren. Markiere für einen Schnitt die Passage und wähle **Video schneiden**, um sie aus Wiedergabe und Export zu entfernen.
 
-Whisper meldet Wortzeiten etwas zu spät. OpenScreen zieht jede Wortgrenze zurück auf das Audio, sodass ein Schnitt dort beginnt, wo das gesprochene Wort beginnt, statt eine Silbe später. Siehe [Transkriptbearbeitung](/docs/captions/#transcript-editing).
+**Einen Satz einfügen, ohne den nächsten zu überschreiben.** Klicke mit der rechten Maustaste an die Stelle, wähle **Insert clip** und tippe den Text. Das Bild bleibt für den Satz stehen, die folgenden Clips rücken nach hinten.
 
-<DemoLoopPair>
-  <DemoLoop name="edit-by-transcript" />
-  <DemoLoop name="tighten-pauses" />
-</DemoLoopPair>
+[Untertitel & Transkript](/docs/captions/) · [Stimme und Avatar](/docs/voice-and-avatar/)
 
 ### Übersetzung mit eigenem Schlüssel {#translation-with-your-own-key}
 
-Die Übersetzung deckt 15 Sprachen ab: Englisch, Französisch, Spanisch, Deutsch, Italienisch, Portugiesisch, Niederländisch, Polnisch, Türkisch, Russisch, Arabisch, Hindi, Japanisch, Koreanisch und Chinesisch. Sie läuft über den KI-Anbieter, den du für die Chat-Bearbeitung mit eigenem Schlüssel verbindest. Bis du einen Anbieter verbindest, wird nichts gesendet. Die Übersetzung wird neben dem Transkript gespeichert, sodass die ursprünglichen Wörter und Zeiten unverändert bleiben und du jederzeit zurückwechseln kannst. Siehe [Übersetzung](/docs/captions/#translation) und [KI-Bearbeitung](/docs/ai-editing/).
+Wähle die Zielsprache und klicke auf **Übersetzen**. OpenScreen sendet den Text an deinen [KI-Anbieter](/docs/ai-editing/). Wähle die Originalsprache, um zum Transkript zurückzukehren.
 
-### Über die Kommandozeile {#from-the-command-line}
+### Separate Untertiteldateien {#subtitle-files}
 
-Der Befehl `captions` der [CLI](/docs/cli/) transkribiert ein Projekt mit demselben lokalen Whisper-Modell und fügt ihm Untertitel hinzu. `--min-words` und `--max-words` legen die Wörter pro Untertitel fest, und `export` brennt sie in das Video ein.
+Damit Zuschauer Untertitel ein- und ausschalten können, wähle **SRT exportieren** oder **VTT exportieren** in den Untertiteleinstellungen. Blende die Untertitel vor dem Videoexport aus, damit sie nicht doppelt erscheinen. Ein Agent kann mit `exportCaptions` beide Formate speichern.
 
 ### Was über das Netzwerk geht {#what-goes-over-the-network}
 
-Das Audio bleibt auf deinem Computer. Abgesehen von einmaligen Modell-Downloads geht nur die Übersetzung ins Netzwerk: Sie sendet den Transkripttext an den von dir gewählten Anbieter. Für die App insgesamt gilt: OpenScreen hat kein Konto und keinen eigenen Server. Seine einzige Meldung ist eine anonyme tägliche Zählung aktiver Installationen, die du abschalten kannst. Die [FAQ](/docs/faq/#does-openscreen-work-offline) listet die wenigen Verbindungen, die es dennoch aufbaut.
+Aufnahme, Schnitt und Export funktionieren lokal und ohne Konto. Nach dem Modelldownload läuft Whisper auf deinem Computer. Optionale Onlinedienste für Chat, Übersetzung, Stimme und Lippensynchronisation können Kosten verursachen.
 
 ## Andere Rekorder mit lokalen Untertiteln {#other-recorders-with-local-captions}
 
@@ -93,19 +82,13 @@ Lokales Whisper gibt es nicht nur bei OpenScreen. Stand September 2026:
 ## Wo OpenScreen sich unterscheidet {#where-openscreen-differs}
 
 - **Kostenlos, auch für kommerzielle Nutzung.** Kein Tarif und kein Konto. Caps Preisseite sagt, seine kostenlose Version sei nur für den privaten Gebrauch. Screen Studio braucht einen aktiven Plan, um Videodateien zu exportieren. Camtasias Desktop-Editor versieht Exporte mit einem Wasserzeichen, bis du auf einen kostenpflichtigen Plan (Essentials, Create oder Pro) oder eine Business-Lizenz umsteigst. Alle drei Stand September 2026.
-- **Windows, macOS und Linux.** OpenScreen läuft unter Windows 10 (ab 1903) und 11, x64 und ARM64. macOS ab 13, Apple Silicon und Intel. Linux, x64. Stand September 2026 läuft Screen Studio nur unter macOS, Camtasias Desktop-Editor läuft unter Windows und macOS, und Cap bietet Apps für alle drei. Siehe [Linux](/screen-recorder-linux/), [Windows](/screen-recorder-windows/) und [macOS](/screen-recorder-mac/).
-- **Transkriptbearbeitung ohne Abo.** Schneiden durch Löschen von Wörtern ist Teil der kostenlosen App. Camtasia listet textbasierte Bearbeitung in seinen kostenpflichtigen Plänen (Stand September 2026). Cap hat das Schneiden über das Transkript im Juli 2026 zu seinem Web-Editor hinzugefügt. Sein Guide zum Desktop-Studio Mode deckt das Korrigieren von Untertiteltext und Timing ab, beschreibt aber kein Schneiden von Video aus dem Transkript.
 - **Übersetzung über einen selbst gewählten Anbieter.** Jeder von OpenScreen unterstützte Anbieter, mit eigenem Schlüssel, und kein Tarif, den du bei OpenScreen kaufen musst. Die Übersetzung selbst ist nicht einzigartig: Cap Pro listet ebenfalls Untertitelübersetzung (Stand September 2026).
-
-## Wann OpenScreen nicht das richtige Werkzeug ist {#when-openscreen-is-not-the-right-tool}
-
-- **Du musst eine Untertiteldatei liefern.** Verlangt eine Kursplattform oder eine Barrierefreiheitsvorgabe Untertitel, die Betrachter abschalten können, brauchst du eine separate Datei. Cap speichert SRT- und WebVTT-Dateien, und Camtasia importiert und exportiert VTT. OpenScreen brennt Untertitel in das Video ein.
 
 ## Erste Schritte {#getting-started}
 
-1. Lade OpenScreen von der [Download-Seite](/download/) herunter und folge der [Installation](/docs/installation/).
+1. [OpenScreen herunterladen](/download/)
 2. Nimm mit eingeschaltetem Mikrofon auf und folge dem [Schnellstart](/docs/quick-start/).
-3. Öffne im Editor den Tab **Transcript** und klicke auf **Transcribe now**. Der erste Durchlauf lädt das Modell herunter.
+3. Öffne **Transkript**, wenn der Clip in der Zeitleiste liegt. Fehlt der Text, starte die Transkription und lade bei Bedarf ein Whisper-Modell herunter. Danach kannst du offline transkribieren.
 4. Gestalte die Untertitel, schneide bei Bedarf im Panel **Transcript** und exportiere. Siehe [Export](/docs/export/).
 
 Ebenfalls lesenswert: [Automatische Zooms](/features/auto-zoom/), die [Screen-Studio-Alternative](/alternatives/screen-studio/), [OpenScreen vs Cap](/compare/openscreen-vs-cap/), die [Camtasia-Alternative](/alternatives/camtasia/) und die [FAQ](/docs/faq/). Oder geh zurück zur [OpenScreen-Startseite](/).
@@ -125,7 +108,5 @@ Angaben zu Cap, Camtasia und Screen Studio, geprüft im September 2026:
 - Camtasias Untertitelung in Essentials, textbasierte Bearbeitung in kostenpflichtigen Plänen: [support.techsmith.com/hc/en-us/articles/41688340554765](https://support.techsmith.com/hc/en-us/articles/41688340554765-What-Is-the-Difference-Between-Camtasia-Pro-Create-and-Essentials)
 - Camtasias VTT-Untertitel-Import und -Export in 2026.1.0: [support.techsmith.com/hc/en-us/articles/41261973472269](https://support.techsmith.com/hc/en-us/articles/41261973472269-Camtasia-Windows-2026-Version-History)
 - Camtasias Plattformen und kostenlose Exporte mit Wasserzeichen: [techsmith.com/camtasia](https://www.techsmith.com/camtasia/)
-
-Die Angaben zu OpenScreen beschreiben Version 2.1.0 und verlinken oben auf seine Dokumentation.
 
 Cap, Camtasia und Screen Studio sind Marken ihrer jeweiligen Inhaber. OpenScreen ist ein unabhängiges Projekt und steht mit keinem von ihnen in Verbindung und wird von keinem von ihnen unterstützt.

@@ -2,7 +2,7 @@
 id: editing-timeline
 title: Bearbeitung & Zeitleiste
 sidebar_position: 6
-description: "Bearbeiten auf der Zeitleiste von OpenScreen: Zoom-, Schnitt- und Tempobereiche, Full-Camera-Segmente, Annotationen, Cursorgestaltung, schwebender Inspektor."
+description: "Clips anordnen, Wellenformen lesen und Zooms, Schnitte, Kameralayouts, Tempo und Anmerkungen in OpenScreen anpassen."
 keywords:
   - Video-Zeitleiste
   - Zoombereiche
@@ -24,19 +24,19 @@ Der Editor hat drei Modi, die du über den Umschalter in der oberen Leiste wechs
 
 Alles Folgende beschreibt den Modus **Edit**: oben eine Vorschau mit anpassbarer Größe, darunter die Zeitleiste. Zieh den Griff zwischen beiden, um die Aufteilung zu ändern.
 
-## Schwebender Inspektor {#floating-inspector}
+Im [Transkript](./captions.md#transcript-editing) kannst du einen Namen berichtigen, einen Satz herausschneiden oder ein Standbild für eine zusätzliche Erklärung einfügen.
 
-Über der Vorschau schwebt eine Symbolleiste mit fünf Tabs:
+![OpenScreen unter Windows mit der Hintergrundauswahl neben der Vorschau und den Zoom- und Kameraspuren darunter](/img/guides/studio-en.webp)
+
+## Schwebender Inspektor {#floating-inspector}
 
 | Tab | Was er steuert |
 |---|---|
-| **Composition** | Ein Abschnitt für den Hintergrund (Bild, Volltonfarbe oder Verlauf hinter deiner Aufnahme; eigenes Bild hochladen oder eine Vorlage wählen), mit einer Zeile **Animation** (None, Drift, Aurora, Waves), die Verläufe und Bilder gleichermaßen bewegt, und einer Hintergrundunschärfe von 0 bis 100 %. Dann der Rahmen: Schatten (None, Light, Medium, Strong), Innenabstand, Eckenrundung und Bewegungsunschärfe. Die Zeile **Format** legt die Ausgabeform für Vorschau und Export fest: **Auto** (Standard für neue Projekte), bei dem sich das Bild mit einem gleichmäßigen Innenabstand als Rand um deine Aufnahme und das Webcam-Layout legt, die eigenen Formen deiner Clips unter **Original**, dazu 16:9, 9:16, 1:1, 4:3, 4:5, 16:10 und 10:16. |
-| **Camera layout** | Webcam-Komposition: Bild-im-Bild, vertikal gestapelt, Doppelrahmen oder keine Webcam. Spiegeln und „Shrink on Zoom“. Für Bild-im-Bild: Kameraform (Quadrat, oder Original: die eigenen Proportionen der Kamera, eine Hochformat-Kamera bleibt also hochkant), Rundung (ganz rund wird eine quadratische Kamera zum Kreis), Größe und Position: einer von acht Plätzen am Rand, immer im gleichen Abstand dazu. Zieh die Webcam auf der Arbeitsfläche, und sie rastet am nächsten Platz ein. |
+| **Composition** | Wähle für eine Website Querformat und für einen mobilen Feed Hochformat. Vor einem ruhigen Hintergrund ist der Cursor leichter zu verfolgen. |
+| **Camera layout** | Prüfe vor der Wahl eines Kameralayouts, ob der Clip eine Kameraspur hat, oder [füge einen Avatar hinzu](./voice-and-avatar.md). |
 | **Audio** | Der Ausgabepegel, in Vorschau und Export gleich angewendet. |
 | **Cursor** | Nur sinnvoll für Aufnahmen im bearbeitbaren Cursormodus, unter Windows, macOS oder Linux. Ein-/Ausblenden und automatisches Ausblenden, der Cursorstil mit seinem Schalter **3D cursor**, die Cursortypen (jeder Typ, den das Video zeigt, wie aufgezeichnet oder als Pfeil gezeichnet), Regler für Größe (bis zum Achtfachen des System-Cursors), Glättung und Bewegungsunschärfe, Klick-Bounce (None, Light, Strong) und **Click impact**, das den Bildschirm bei jedem Klick nach hinten drückt, unter jeder Kamera. |
 | **Transcript** | Das zusammengeführte Transkript aller Clips, bearbeitbar, siehe [Bearbeitung über das Transkript](./captions.md#transcript-editing). Die Schaltfläche **Captions** darin schaltet Untertitel ein, gestaltet und übersetzt sie, siehe [Untertitel & Transkript](./captions.md#captions). |
-
-Die **Stift**-Schaltfläche in derselben Leiste öffnet den Dialog **Edit clip** für den ausgewählten Clip: ein ziehbares Zuschnittrechteck mit Eingabefeldern für X/Y/W/H und Seitenverhältnis-Vorgaben, dazu Start- und Endpunkt des Clips. Der Zuschnitt gilt pro Clip, nicht pro Projekt.
 
 Wählst du auf der Zeitleiste einen Bereich aus (einen Zoom-, Schnitt-, Annotations-, Geschwindigkeits- oder Full-Camera-Block), ersetzt ein Inspektor für diesen Bereich den Inhalt des Tabs. Er ist unten bei der jeweiligen Bereichsart beschrieben.
 
@@ -47,14 +47,14 @@ Wählst du auf der Zeitleiste einen Bereich aus (einen Zoom-, Schnitt-, Annotati
   - **Smart cuts** (mit *With AI* markiert): übergibt die Aufgabe stattdessen dem KI-Agenten, der einen [verbundenen Anbieter](./ai-editing.md) braucht.
 - **Speed** (`S`): fügt am Abspielkopf einen Geschwindigkeitsbereich ein.
 - **Comment** (`A`): fügt am Abspielkopf eine Annotation ein.
-- **Trim** (`T`): setzt am Abspielkopf einen zwei Sekunden langen Schnitt („Schnittbereich“). Zieh an seinen Rändern, um die Größe zu ändern, wie bei jedem anderen Bereich.
+- Stelle den Abspielkopf an den Anfang der Pause, drücke `T` und ziehe die Ränder des Schnitts über die Pause. Höre dir den Übergang an.
 - **Add Zoom** (`Z`): setzt am Abspielkopf einen animierten Zoombereich.
 - **Auto-Focus** (Fadenkreuz): ein Schalter. Ist er an, folgt jeder Zoombereich dem Cursor, und die Fokuseinstellung der einzelnen Zooms ist gesperrt.
-- **Full Camera** (`C`): fügt ein Segment ein, in dem die Webcam das ganze Bild füllt.
+- **Layout ändern** (`C`)
 
 Zieh an den Rändern eines Bereichs, um die Größe zu ändern, oder zieh den Block, um ihn zu verschieben. Bereiche rasten am Abspielkopf, an den Rändern anderer Bereiche sowie an Anfang und Ende der Zeitleiste ein. `Ctrl/Cmd + C` / `Ctrl/Cmd + V` überträgt die Attribute eines ausgewählten Bereichs auf einen anderen Bereich derselben Art.
 
-`Shift` + Scrollen verschiebt die Zeitleiste; `Ctrl` + Scrollen zoomt hinein und heraus. Beides steht als Hinweis neben den Wiedergabesteuerelementen.
+**Die Wellenform lesen.** Sind beide Kurven sichtbar, siehst du oben die aufgenommene oder erzeugte Stimme, unten den Systemton und zusätzliche Spuren. Punkte kennzeichnen Text, der noch eine Stimme braucht. Verschiebst du einen eingefügten Clip, folgen Text, Stimme und Bild gemeinsam.
 
 ### Zoombereiche {#zoom-regions}
 
@@ -68,19 +68,25 @@ Zoombereiche aus **Auto-enhance → Automatic zooms** öffnen denselben Inspekto
 
 ### Schnittbereiche {#trim-regions}
 
-Ein geschnittener Abschnitt fällt aus Wiedergabe und Export heraus. Der Inspektor zeigt, wie viel Quellmaterial er verbirgt, und bietet nur eine Aktion, **Bring this part back**, die den Schnitt löscht. Oder drücke `Del`. Dieselben Schnitte kannst du auch über den Text machen, im [Transkript](./captions.md#transcript-editing).
+Stelle den Abspielkopf an den Anfang der Pause, drücke `T` und ziehe die Ränder des Schnitts über die Pause. Höre dir den Übergang an.
+
+[Bearbeitung über das Transkript](./captions.md#transcript-editing)
 
 ### Geschwindigkeitsbereiche {#speed-regions}
 
-Eine Reihe von Vorgabe-Schaltflächen (0.5×, 1×, 1.5×, 2×, 4×) und ein freies Zahlenfeld für jede andere Geschwindigkeit von 0.25× bis 16×. Der Export gibt in beiden Fällen die tatsächliche Geschwindigkeit wieder.
+Wähle einen Geschwindigkeitsbereich und ändere das Tempo. Probiere 2× für Wartezeiten oder 0,5× für schnelle Bewegungen. Prüfe beide Übergänge.
 
-### Full-Camera-Bereiche {#full-camera-regions}
+### Layout ändern {#layout-regions}
 
-Ein Abschnitt, in dem die Webcam das Bild füllt, statt in ihrem Layout-Rahmen zu sitzen. Praktisch für ein Intro mit dir vor der Kamera mitten in einer Bildschirmaufnahme. Nur sinnvoll, wenn die Aufnahme eine Webcam-Spur hat.
+Drücke an der gewünschten Stelle `C` und wähle das Layout. Zeige Bildschirm und Kamera nebeneinander, blende die Kamera ins Bild ein oder zeige nur Kamera oder Bildschirm. Ziehe an den Rändern, um die Dauer anzupassen.
+
+Prüfe vor der Wahl eines Kameralayouts, ob der Clip eine Kameraspur hat, oder [füge einen Avatar hinzu](./voice-and-avatar.md).
 
 ### Effektbereiche {#effect-regions}
 
-Ein visueller Effekt, den ein KI-Agent für das Projekt geschrieben hat. Seine Reihe erscheint unter den Full-Camera-Segmenten, sobald das Projekt einen enthält: siehe [Eigene Effekte](./effects.md#in-the-editor).
+Wähle den Effekt auf der Zeitleiste. Verschiebe den Block für einen anderen Startzeitpunkt oder ziehe an den Rändern für die Dauer.
+
+[Eigene Effekte](./effects.md)
 
 ### Annotationen {#annotations}
 
@@ -92,10 +98,6 @@ Texte, Bilder und Pfeile liegen auf dem Bildrahmen: Zieh sie, wohin du willst, a
 - **Image**: ein JPG, PNG, GIF oder WebP hochladen.
 - **Arrow**: acht Richtungen, Strichstärke (1–20) und Farbe.
 - **Blur**: eine Maske für den Datenschutz. Gaussian oder Mosaic, Rechteck oder Oval. Zieh und skaliere sie über der Aufnahme wie jede andere Annotation.
-
-:::note
-Freihand-Unschärfeformen lassen sich nicht mehr zeichnen. Vorhandene werden weiterhin gerendert, aber als ihr umschließendes Rechteck. Das deckt absichtlich zu viel ab, statt etwas, das du als privat markiert hast, im Export sichtbar zu lassen. Der Inspektor weist darauf hin, wenn er eine solche Form findet.
-:::
 
 ## Cursorgestaltung {#cursor-styling}
 
@@ -111,35 +113,20 @@ Das Zahnradsymbol in der oberen Leiste öffnet den Dialog für Tastenkürzel. Do
 | Add Trim | `T` |
 | Add Speed | `S` |
 | Add Annotation | `A` |
-| Add Full Camera | `C` |
+| Layout ändern | `C` |
 | Add Audio | `M` |
-| Record Voiceover | `V` |
-| Delete Selected | `Ctrl/Cmd + D` |
+| Bearbeitung über das Transkript | `V` |
+| Auswahl duplizieren | `Ctrl/Cmd + D` |
 | Play / Pause | `Space` |
-| Bereichsattribute kopieren | `Ctrl/Cmd + C` |
-| Bereichsattribute einfügen | `Ctrl/Cmd + V` |
-| Open App (funktioniert aus jeder App) | `Ctrl/Cmd + Shift + O` |
-
-Fest (nicht neu belegbar):
-
-| Aktion | Tastenkürzel |
-|---|---|
 | Undo | `Ctrl/Cmd + Z` |
 | Redo | `Ctrl/Cmd + Shift + Z` (oder `+ Y`) |
 | Delete Selected (alt) | `Del` / `⌫` |
-| Cycle Annotations Forward / Backward | `Tab` / `Shift + Tab` |
 | Frame Back / Forward | `←` / `→` |
-| Pan Timeline | `Shift + Scroll` |
-| Zoom Timeline | `Ctrl + Scroll` |
 
 ## Deine Arbeit speichern {#saving-your-work}
 
-Deine Bearbeitungen liegen in einer `.openscreen`-Projektdatei, getrennt von jedem exportierten Video und vollständig weiter bearbeitbar:
+Bewahre die `.openscreen`-Datei mit den Quelldateien auf. Das Projekt wird automatisch gespeichert. Exportiere zum Teilen eine Kopie.
 
-- **Save Project** (`Ctrl/Cmd + S`): speichert in die bestehende Datei oder fragt beim ersten Mal nach einem Speicherort.
-- **Load Project** (`Ctrl/Cmd + O`): öffnet eine vorhandene `.openscreen`-Datei.
-- **New Project** (`Ctrl/Cmd + N`): leert das aktuelle Projekt.
-
-Die obere Leiste zeigt den Status **Saved** / **Unsaved** an. Wenn du mit ungespeicherten Änderungen schließt, wirst du gefragt, ob du speichern, verwerfen oder abbrechen willst.
+Sichere vor größeren Änderungen eine Kopie des Projekts und der Quelldateien.
 
 Wenn du so weit bist, geht es weiter mit [Export](./export.md).

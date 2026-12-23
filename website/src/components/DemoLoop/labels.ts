@@ -55,7 +55,7 @@ export function loopLabel(name: LoopName): string {
 				id: "demoLoop.edit-by-transcript",
 				description: LOOP,
 				message:
-					"In the editor's transcript, a sentence is selected and deleted, and the matching cut appears on the timeline.",
+					"Selecting a sentence and choosing Cut video removes three seconds. Restoring the passage brings the video back to 27 seconds.",
 			});
 		case "tighten-pauses":
 			return translate({
@@ -69,14 +69,14 @@ export function loopLabel(name: LoopName): string {
 				id: "demoLoop.background-picker",
 				description: LOOP,
 				message:
-					"The editor's background picker going through wallpapers, a gradient and a solid color, then turning on the animated Aurora background.",
+					"The same recording appears over a wallpaper, a blue-green gradient and a solid color.",
 			});
 		case "every-format":
 			return translate({
 				id: "demoLoop.every-format",
 				description: LOOP,
 				message:
-					"The same recording exported in 16:9, then square, then vertical, with the framing following the cursor.",
+					"The same recording in landscape, square and vertical layouts, with the framing following the cursor.",
 			});
 		case "sensitive-data-mask":
 			return translate({
@@ -184,7 +184,7 @@ export function loopTitle(name: LoopName): string {
 			return translate({
 				id: "demoLoop.title.edit-by-transcript",
 				description: TITLE,
-				message: "Cutting video by deleting text in the transcript",
+				message: "Cut and restore a sentence in the video",
 			});
 		case "tighten-pauses":
 			return translate({

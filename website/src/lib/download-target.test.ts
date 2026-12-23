@@ -166,3 +166,23 @@ test("a download click names the asset kind and the release, and other links are
 	assert.equal(downloadClick("https://github.com/someone/else/releases/download/v1/x.dmg"), null);
 	assert.equal(downloadClick(`https://example.com/?next=${base}/Openscreen-mac-arm64.dmg`), null);
 });
+
+test("native packages use Windows x64 and Linux AppImage without guessing unsupported CPUs", () => {
+	const release = {
+		tag: "v3.0.0",
+		published: "",
+		publishedIso: "",
+		assets: ["OpenScreen.Setup.3.0.0-x64.exe", "OpenScreen-Linux-x86_64.AppImage"].map((name) => ({
+			name,
+			url: name,
+			size: 1,
+		})),
+	};
+	const url = (userAgent: string) => directDownloadUrl(downloadTarget({ userAgent }), release);
+	assert.equal(url("Windows NT 10.0; Win64; x64"), release.assets[0].url);
+	assert.equal(url("Windows NT 10.0; ARM64"), null);
+	assert.equal(url("Linux Fedora"), release.assets[1].url);
+	assert.equal(url("Linux Arch"), release.assets[1].url);
+	assert.equal(url("Linux aarch64"), null);
+	assert.equal(directDownloadUrl({ os: "macos", kind: "macIntel" }, release), null);
+});

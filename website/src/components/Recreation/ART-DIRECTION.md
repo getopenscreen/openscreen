@@ -1,20 +1,10 @@
 # The recreation — art direction
 
-Five settings in two acts, told by the scroll. This replaces an earlier build
-that drew the whole editor at 1:1 in a 1920px scene and flew a camera over it;
-this note records what was wrong with that and what the rules are now, so the
-next pass does not rediscover either.
-
-The picture now starts as the hero's full-width, real-time loop. As soon as
-the reader scrolls, 0.28 viewport of scroll docks it into the editor and
-rewinds the displayed scene time to zero. The five beats then run as before.
-Scrolling back reverses the same movement and resumes the loop. The pause
-button controls the preview; reduced motion gets a still and stacked captions.
-One short scroll follower controls its position, scale and rewind, including
-the handoff into the editor. A large wheel increment passes through the dock
-seam instead of skipping it. The stage floats in viewport space until it can
-hand back to sticky at the same origin, so native scrolling cannot move it
-between animation frames.
+The editor follows the hero film. Scrolling through the editor shows the background,
+frame effects, cursor settings and zoom tools in that order. The stage stays in
+place for six viewport heights. The last frame keeps the zoom tools visible until
+the download section scrolls into view. Readers who prefer reduced motion get a
+still and four stacked captions.
 
 On desktop, the background frame follows the actual height of the caption and
 inspector on its left, including pane transitions. Its ratio can change with
@@ -39,9 +29,8 @@ background. ResizeObserver follows the column without per-frame layout reads.
 **Nothing is drawn that the current beat does not need.** Act one is a
 composite and one inspector panel; there is no timeline, because a background
 swap, a padding change and a cursor resize are all legible in a still frame and
-the picture would rather have the room. Act two adds the timeline, because
-zooms, a pinned note and cuts arriving from a transcript are only meaningful
-against one. The floor slides in once, between the acts.
+the picture can use the space. The timeline slides in for the last step to show
+where OpenScreen placed each zoom and the speed change.
 
 **Everything is sized to the viewport.** Percentages, `min()` against a measure,
 and container units inside the composite. There is no pixel scene and therefore
@@ -53,10 +42,8 @@ the right, the floor at the bottom in act two. The composite gets a hairline and
 a seated shadow, not a glow — a halo reads as a selection state on something
 that is not selected.
 
-**One score.** The preview clock, then scroll position, becomes scene seconds;
-scene seconds become document seconds in act two, and the playhead, the pill under it, the composite's
-magnification and the transcript's cue are four readings of that one number. No
-independent playback clock for the picture or its pointers, nothing that can drift.
+**One clock.** Scroll position sets the scene time, which drives the playhead,
+zoom, footage and both pointers. The film above has separate playback controls.
 
 **The beats touch.** A gap between beats is a stretch with no caption, no panel
 and no palette — which looks like breathing room on paper and like the left half
@@ -91,15 +78,7 @@ travel between two controls.
   names.
 - **The pills' scales and labels** are the document's: `effectiveZoomScale` for
   the zooms, `toFixed(2)` and all, which is how a hand-typed "1.8×" gives itself
-  away. Their times are not. The document's own edit is two trims at the two ends
-  of a forty-second take — truthful, and almost nothing to look at — so the rail
-  stages nine objects over twenty-six seconds: three zooms, a speed ramp and five
-  trims. The annotation is the one drawn object; the document holds none, which
-  is exactly why that lane still shows its "Press A" hint.
-- **The transcript** is staged for the same reason: 76 tokens against the
-  document's 106, and five of them strike — the three silences and the two
-  filler words. The document's own transcript, as `buildClipSection` builds it,
-  is in `generated.ts`; the pane does not read it.
+  away. The tour stages three zooms and a speed change on the timeline.
 - **The picture in the window** is a render of the page the recording was of.
 - **The webcam bubble** is staged too, and is the one thing on screen the
   document contradicts rather than merely omits: `cameraTrack.visible` is false,
@@ -117,9 +96,6 @@ exactly what it did for as long as lint-staged was formatting it.
 
 ## Verifying
 
-Check the preview, the midpoint of docking, and each of the five beats in a
-browser, at desktop and portrait sizes. Stop scrolling during docking: the
-picture should stay still. Scroll back: it should widen, undo the rewind and
-resume playing. Also check pause, reduced motion and the static no-JavaScript
-fallback. Every defect in the list above was visible in a screenshot and
-invisible in the source.
+Check all four steps in both directions on desktop and mobile. Scroll past the
+zoom tools and check that the download section follows directly. Verify the
+static preview with reduced motion and with JavaScript disabled.

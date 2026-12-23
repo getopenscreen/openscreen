@@ -20,22 +20,22 @@ Este inicio rápido explica cómo grabar, recortar y exportar tu primer video. S
 
 Al iniciar OpenScreen aparece una pequeña píldora flotante (el HUD) acoplada en la parte inferior de la pantalla. Se mantiene por encima de todo y no intercepta los clics hasta que interactúas con ella.
 
+![Barra de grabación en Linux con el micrófono, la cámara y el audio del sistema desactivados](/img/guides/recording-bar.webp)
+
 ## 2. Elige qué grabar {#2-pick-what-to-record}
 
-Haz clic en el selector de fuente (ícono de pantalla) para abrir la ventana de selección de fuentes. Muestra tus **Pantallas** y **Ventanas** en dos pestañas: elige una miniatura y haz clic en **Compartir**. En macOS 15.2 y posteriores, en su lugar eliges la pantalla o la ventana en el selector del sistema de Apple.
-
-En Linux, el HUD no tiene selector de fuente. Muestra *El sistema te preguntará qué compartir*: cuando presionas grabar, el propio cuadro de diálogo para compartir de tu escritorio te pide la pantalla o la ventana, antes de la cuenta regresiva y otra vez en cada toma.
+Elige una ventana para mostrar una aplicación o una pantalla para cambiar de aplicación. En macOS usa el selector del sistema cuando aparezca. En Wayland pulsa Grabar y elige qué compartir en el diálogo del escritorio.
 
 ## 3. Activa el audio y la cámara web (opcional) {#3-turn-on-audio-and-webcam-optional}
 
-En el grupo de audio del HUD, activa o desactiva:
 - **Audio del sistema**: captura lo que se reproduce en tu equipo.
 - **Micrófono**: graba tu voz; el engranaje (*Ajustes de dispositivos*) elige el micrófono y muestra su nivel.
 - **Cámara web**: se graba como una pista aparte que colocarás después en el editor; el mismo engranaje elige la cámara.
 
 ## 4. Graba {#4-record}
 
-Haz clic en el botón de grabar. Aparece una cuenta regresiva 3‑2‑1 sobre tu escritorio y luego empieza la grabación. Mientras grabas puedes:
+Pulsa **Grabar**. Si activaste la cuenta atrás de tres segundos, espera a que arranque el cronómetro antes de hablar.
+
 - **Pausar grabación / Reanudar grabación**
 - **Reiniciar grabación**: descarta la toma actual y empieza de nuevo
 - **Cancelar grabación**: descarta sin guardar
@@ -46,18 +46,15 @@ Haz clic en **Detener** cuando termines.
 
 Haz clic en **Abrir Studio** (o se abre automáticamente al detener la grabación) para cargar tu grabación en el editor.
 
+Haz una prueba corta. Escucha tu voz, comprueba el encuadre de la cámara y asegúrate de que no aparezcan notas ni notificaciones privadas.
+
 ## 6. Recorta y exporta {#6-trim-and-export}
 
-- Coloca el cabezal de reproducción donde quieras un corte y presiona `T` (o el botón de las tijeras): ahí aparece una región de recorte de dos segundos. Arrastra sus bordes para ajustar lo que se elimina.
+Coloca el cabezal al inicio de la pausa, pulsa `T` y arrastra los bordes del corte hasta cubrirla. Escucha la transición.
+
 - Haz clic en **Exportar** en la barra superior, revisa el formato y la calidad, y haz clic en **Exportar**.
 - Cuando termine, haz clic en **Mostrar en la carpeta** para encontrar tu archivo.
 
-Ese es el ciclo básico. Para ver todas las herramientas de edición (zooms, cambios de velocidad, anotaciones, estilo del cursor, disposición de la cámara web), consulta [Edición y línea de tiempo](./editing-timeline.md). Para unir varias tomas en un solo video, consulta [Biblioteca multimedia](./media-library.md).
+Conserva el archivo `.openscreen` junto a los originales. El proyecto se guarda automáticamente. Exporta una copia para compartirla.
 
-:::note
-La barra superior cambia el editor entre tres modos: **Multimedia** (tus clips), **Editar** (todo lo anterior) y **Grabar** (preparar la siguiente grabación sin salir de la app).
-:::
-
-:::tip
-Guarda tu trabajo como proyecto (`⌘/Ctrl S`) antes de exportar si quieres volver y seguir editando más tarde: los archivos de proyecto `.openscreen` mantienen editables todas las capas, a diferencia del video exportado.
-:::
+[Edición y línea de tiempo](./editing-timeline.md) · [Edición de la transcripción](./captions.md#transcript-editing) · [Voz y avatar](./voice-and-avatar.md) · [Exportación](./export.md)

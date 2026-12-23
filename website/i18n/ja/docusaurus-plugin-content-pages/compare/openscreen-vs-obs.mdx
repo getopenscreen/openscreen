@@ -21,12 +21,12 @@ OpenScreen と OBS Studio は、どちらも Windows・macOS・Linux 向けの�
 | --- | --- | --- |
 | 価格 | 商用利用を含めて無料 | 無料。スポンサーと寄付で運営（2026 年 9 月時点） |
 | ライセンス | MIT | GNU GPL バージョン 2 |
-| 対応プラットフォーム | Windows 10（1903 以降）と 11、x64 と ARM64。macOS 13 以降、Apple Silicon と Intel。Linux、x64 | Windows 10 と 11、x64 インストーラーと ARM64 の zip。macOS 13 以降、Apple Silicon と Intel。Linux は Flathub または Ubuntu 24.04 以降の PPA（2026 年 9 月時点） |
+| 対応プラットフォーム | Windows x64、Apple シリコン搭載の Mac、Linux x86-64 | Windows 10 と 11、x64 インストーラーと ARM64 の zip。macOS 13 以降、Apple Silicon と Intel。Linux は Flathub または Ubuntu 24.04 以降の PPA（2026 年 9 月時点） |
 | 録画対象 | ディスプレイまたはウィンドウ 1 つ、ウェブカメラ・マイク・システム音声付き。エディターで後からクロップ可能 | ディスプレイ、ウィンドウ、ウェブカメラ、画像、テキスト、ブラウザーウィンドウ、キャプチャカードを組み合わせたシーン。ソースは録画前にクロップ可能 |
 | ライブ配信 | なし | あり。組み込みのサービスまたはカスタムサーバーへ |
 | 内蔵エディター | あり。マルチクリップのタイムライン、カット、速度変更、ズーム、注釈 | なし。機能一覧はキャプチャ、ミキシング、シーン、配信が中心 |
 | 自動ズーム | あり。記録したクリックに配置 | コミュニティ製の「Zoom to Mouse」スクリプト。ホットキーで発動 |
-| 字幕 | 端末上の Whisper、約 264 MB のモデル 1 つを一度だけダウンロード。動画に焼き込み | 内蔵の字幕ツールは Windows のみ。無料の LocalVocal プラグインは 3 つの OS すべてでローカルに文字起こしし、.srt ファイルを書き出す |
+| 字幕 | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | 内蔵の字幕ツールは Windows のみ。無料の LocalVocal プラグインは 3 つの OS すべてでローカルに文字起こしし、.srt ファイルを書き出す |
 | 録画形式 | ネイティブキャプチャによる H.264 MP4 | H.264、AV1、HEVC（ハードウェアエンコーダーのみ）、または Mac では ProRes。既定は Hybrid の MP4 または MOV、ほかに MKV、FLV、MPEG-TS など |
 | 出力 | MP4（H.264）または GIF、最大 60 fps、透かしなし | 録画ファイルそのもの |
 | 拡張方法 | JSON 出力対応のコマンドラインインターフェース | プラグインマネージャー、Lua・Python スクリプト、WebSocket リモート制御 |
@@ -40,7 +40,7 @@ OpenScreen と OBS Studio は、どちらも Windows・macOS・Linux 向けの�
 - **同じ録画内での画面、ウェブカメラ、マイク、システム音声。**
 - **クラッシュに強い録画。** OBS の既定の Hybrid MP4・MOV 形式は、書き込みが止まっても復元可能です。OpenScreen は Windows と macOS でフラグメント化された MP4 を書き込むため、途中で切れたテイクも、最後の 1 秒程度までは再生可能なまま残ります。
 - **Whisper によるローカルの音声文字起こし。** OpenScreen には標準搭載されています。OBS では LocalVocal プラグインが自分のマシンで Whisper を実行し、テキストソースを通じてライブ字幕を表示できます。
-- **自動化。** OBS にはリモート制御用の WebSocket サーバーが組み込まれており、Lua や Python のスクリプトも実行できます。OpenScreen には、プロジェクトの録画・エクスポート・字幕付け・パックを行う JSON 出力対応の[コマンドライン](/docs/cli/)があります。
+- [CLI](/docs/cli/) · openscreen-cli でプロジェクトの一覧表示、ファイル検証、シーンの確認、MP4 や GIF の書き出しを行います。
 
 ## OpenScreen が異なる点 {#where-openscreen-differs}
 
@@ -54,9 +54,9 @@ OpenScreen と OBS Studio は、どちらも Windows・macOS・Linux 向けの�
 
 ### 字幕と文字起こし {#captions-and-transcript}
 
-- **プラグイン不要、3 つのシステムすべてで使える字幕。** whisper.cpp はアプリに同梱されています。約 264 MB の Whisper Small モデル 1 つを一度だけダウンロードし、字幕は動画に焼き込まれます。OBS 自体の字幕ツールは Windows 専用です。詳しくは[字幕](/features/captions/)を参照してください。
-- **テキストによる編集。** 文字起こしの中で単語を選んで削除すると、その箇所が動画からカットされます。無音区間もマークされ、同じ方法でカットできます。[文字起こしの編集](/docs/captions/#transcript-editing)を参照してください。
-- **字幕の翻訳。** 接続した AI プロバイダーを通じて 15 言語に対応しています。
+- Whisper でローカルに字幕を作成します。動画に焼き込むか、SRT または WebVTT ファイルを別に書き出せます。
+- 字幕の修正にはテキストを編集します。再生と書き出しから除くには区間を選んで **Cut video** を使います。
+- 翻訳先の言語を選んで**翻訳**を押します。OpenScreen はテキストを[設定した AI プロバイダー](/docs/ai-editing/)に送信します。元の言語を選ぶと文字起こしに戻れます。
 
 ### エクスポートとチャット編集 {#export-and-chat-editing}
 
@@ -67,7 +67,6 @@ OpenScreen と OBS Studio は、どちらも Windows・macOS・Linux 向けの�
 
 - **配信する場合。** OBS は組み込みのサービスやカスタムサーバーに配信できます。OpenScreen は録画と編集を行います。
 - **複数のソースで制作する場合。** OBS には、数に上限のないシーン、カスタムトランジション、変更を配信前にプレビューできる Studio Mode、8 つのシーンを監視できる Multiview があります。
-- **字幕ファイルが必要な場合。** LocalVocal プラグインが `.srt` ファイルを書き出します。OpenScreen は字幕を動画に焼き込みます。
 
 ## 両方を使う {#using-both}
 
@@ -76,13 +75,13 @@ OpenScreen と OBS Studio は、どちらも Windows・macOS・Linux 向けの�
 1. OBS で録画します。バージョン 32.0 以降、新しいプロファイルは Windows と Linux では Hybrid MP4、macOS では Hybrid MOV で録画します。
 2. OpenScreen で**メディア**に切り替え、**メディアをインポート**を選びます。ファイルダイアログは `mp4`、`mov`、`mkv`、`flv`、`ts` などのファイルを受け付けます。
 3. ソースのカードをクリップ行にドラッグし、いつもどおりカット、速度変更、ズーム、注釈、フレーミングを行います。
-4. **メディア**モードでそのカードを選び、**再生成**を選んで文字起こしを行い、字幕と文字起こしの編集を有効にします。
+4. タイムラインにクリップを置き、**文字起こし**を開きます。テキストがない場合は文字起こしを開始し、必要に応じて Whisper モデルをダウンロードします。以後はオフラインで利用できます。
 
 OBS のファイルには当てはまらない機能もあります。自動ズーム、カーソル追従のズームフォーカス、カーソルのスタイル設定は、OpenScreen が自身の録画とともに保存するカーソルデータを読み取りますが、OBS のファイルにはそれがありません。手動ズームは引き続き使えます。OBS のシーンにウェブカメラが含まれていた場合、そのウェブカメラはすでに映像の一部になっているため、OpenScreen のウェブカメラレイアウトやフルスクリーンカメラのセグメントには手を加える対象がありません。
 
 ## はじめかた {#getting-started}
 
-1. [ダウンロードページ](/download/)から OpenScreen を入手します。Windows では Microsoft Store の利用がおすすめです。
+1. [OpenScreen をダウンロード](/download/)
 2. [インストール](/docs/installation/)の手順に従います。macOS では、初回起動時に開くウィンドウから権限を許可してください。
 3. [クイックスタート](/docs/quick-start/)で最初の録画を行います。録画は自動ズームが配置された状態でエディターに開きます。代わりに OBS の録画を編集する場合は、[メディアライブラリ](/docs/media-library/)から始めて[字幕](/docs/captions/)を追加してください。
 
@@ -108,7 +107,5 @@ OBS Studio に関する情報、2026 年 9 月確認：
 - Windows 専用でビルドされる内蔵の字幕：[plugins/frontend-tools/CMakeLists.txt](https://github.com/obsproject/obs-studio/blob/master/plugins/frontend-tools/CMakeLists.txt)
 - Zoom to Mouse スクリプト：[obsproject.com/forum/resources/zoom-to-mouse.1823](https://obsproject.com/forum/resources/zoom-to-mouse.1823/)
 - LocalVocal プラグイン、対応プラットフォーム、Whisper エンジン、画面上の字幕、.srt 出力：[obsproject.com/forum/resources/localvocal-local-live-captions-translation-on-the-go.1769](https://obsproject.com/forum/resources/localvocal-local-live-captions-translation-on-the-go.1769/)
-
-OpenScreen に関する情報はバージョン 2.1.0 のもので、上記のドキュメントにリンクしています。
 
 OBS Studio、およびこのページに登場するその他の製品名は、それぞれの所有者の商標です。OpenScreen は独立したプロジェクトであり、OBS Project と提携または承認された関係にはありません。

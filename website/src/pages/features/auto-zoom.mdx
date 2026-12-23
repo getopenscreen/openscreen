@@ -31,8 +31,8 @@ This page is published by the OpenScreen project. The Screen Studio, Cap and Cam
 | Manual zoom levels | Presets of 1.5×, 1.8×, 2.2× and 3.5×, or any level from 1× to 5× |
 | Focus | A point you place, or the recorded cursor |
 | 3D camera | Off, screen turned left or right, or 3D Orbit |
-| Command line | The `export` command's `--auto-zoom` flag |
-| Platforms | Windows 10 (1903 or later) and 11, x64 and ARM64. macOS 13 or later, Apple Silicon and Intel. Linux, x64 |
+| Command line | `openscreen-cli export` |
+| Platforms | Windows x64, macOS on Apple silicon, Linux x86-64 |
 | Price | Free, including commercial use. MIT license |
 
 ## How automatic zooms work
@@ -52,7 +52,7 @@ A few details matter in practice:
 - **Every clip gets its own zooms.** On a multi-clip timeline, each clip is matched to its own stretch of the recording, even when two clips come from the same take. A zoom never spans a cut.
 - **One undo removes the batch.** The whole pass is a single edit.
 - **The results are ordinary zooms.** Click one to change its depth, 3D camera or focus, drag its edges to move its start and end, or delete it.
-- **It runs after every take.** Each new recording gets its zooms as it opens in the editor. To stop it, turn off **Auto-zoom after recording** in the editor's **Record** mode. To run it on demand, choose **Automatic zooms** in the editor, or pass `--auto-zoom` on the command line.
+- Enable auto-zoom on clicks before recording. If a click is missing, press `Z` at the right moment and position the focus point yourself.
 - **It tells you when nothing qualifies.** The editor reports that no auto-zoom moments were found.
 - **It works from recorded clicks.** Clicks are recorded on Windows. On macOS they need the Accessibility permission, and on Linux your user needs read access to the mouse, through a udev rule (recommended) or the `input` group ([Mouse clicks on Wayland](/docs/installation/#mouse-clicks-on-wayland)).
 - **Pointing is not clicking.** A pointer held still while you talk over something gets no zoom. Add one by hand with `Z`.
@@ -84,7 +84,7 @@ Click bounce needs recorded clicks. On macOS that takes the Accessibility permis
 
 ## From the command line
 
-The `export` command of the [CLI](/docs/cli/) accepts `--auto-zoom`. Before rendering, it plans zooms from the recording's clicks, the same way the editor does, and keeps them clear of the project's own. A video with no OpenScreen cursor data gives it nothing to work from.
+Prepare zooms in the editor or use `addZoom` via MCP. Export the saved project with `openscreen-cli export`. [CLI](/docs/cli/)
 
 ## Other tools that zoom automatically
 
@@ -103,7 +103,7 @@ Like OpenScreen, Cap and Camtasia need data their own recorder captured. OpenScr
 
 ## Getting started
 
-1. Download OpenScreen from the [download page](/download/). On Windows, the Microsoft Store is the recommended route.
+1. [Download OpenScreen](/download/)
 2. Follow [Installation](/docs/installation/). On macOS, grant permissions from the window that opens on first launch.
 3. Record a first take with the [quick start](/docs/quick-start/), and leave the cursor mode on Editable overlay.
 4. The take opens in the editor with automatic zooms already placed. Adjust them as described in [Editing & timeline](/docs/editing-timeline/).
@@ -117,7 +117,5 @@ Screen Studio, Cap and Camtasia facts, checked September 2026:
 - Screen Studio auto zoom on click positions: [screen.studio/guide/auto-zoom](https://screen.studio/guide/auto-zoom)
 - Cap automatic and manual zooms, and imported MP4s: [cap.so/docs/recording/studio-mode](https://cap.so/docs/recording/studio-mode)
 - Camtasia SmartFocus and its `.trec` requirement: [techsmith.com/camtasia/features/ai-auto-zoom-and-pan](https://www.techsmith.com/camtasia/features/ai-auto-zoom-and-pan/)
-
-OpenScreen facts describe version 2.1.0 and link to its documentation above.
 
 Screen Studio, Cap and Camtasia are trademarks of their respective owners. OpenScreen is an independent project and is not affiliated with or endorsed by any of them.

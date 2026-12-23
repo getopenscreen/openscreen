@@ -171,7 +171,37 @@ if (total > TOTAL_MAX) {
 	);
 }
 
-const summary = `${counted} file${counted === 1 ? "" : "s"}, ${total.toLocaleString()} B of ${TOTAL_MAX.toLocaleString()}`;
+// The hero film plays on demand. The teaser and the agent walkthrough loop silently.
+const film = new Map([
+	["preview.mp4", 900_000],
+	["poster.jpg", 170_000],
+	["release.jpg", 70_000],
+	["OpenScreen-web.mp4", 7_000_000],
+	["openscreen-en.vtt", 8_000],
+	["agent.mp4", 1_700_000],
+	["agent.jpg", 65_000],
+	["keyboard-credits.txt", 4_000],
+]);
+const filmDir = join(ROOT, "static/film");
+let filmBytes = 0;
+for (const [name, budget] of film) {
+	const path = join(filmDir, name);
+	if (!existsSync(path)) {
+		problems.push(`Missing film asset: ${name}`);
+		continue;
+	}
+	const size = statSync(path).size;
+	filmBytes += size;
+	if (size > budget) problems.push(`${name}: ${size} B exceeds ${budget} B`);
+	if (name.endsWith(".mp4") && hasAudioTrack(path) !== (name === "OpenScreen-web.mp4")) {
+		problems.push(`${name}: only the on-demand launch film should have sound`);
+	}
+}
+for (const file of walk(filmDir)) {
+	if (!film.has(relative(filmDir, file))) problems.push(`Unexpected film asset: ${file}`);
+}
+
+const summary = `walkthrough ${counted} files, ${total.toLocaleString()} B of ${TOTAL_MAX.toLocaleString()} B, film ${filmBytes.toLocaleString()} B`;
 
 if (problems.length) {
 	console.error(`media budget FAILED — ${summary}`);

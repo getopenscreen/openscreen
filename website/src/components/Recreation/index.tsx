@@ -1,7 +1,7 @@
 /**
  * The OpenScreen editor, redrawn in live DOM and walked through by the scroll.
  *
- * Five beats in two acts. Act one — background, effects, cursor — is the
+ * Four beats in two acts. Act one — background, effects, cursor — is the
  * composite and one inspector panel, and draws no timeline: those three
  * settings are legible in a still frame and the picture would rather have the
  * room. Act two brings the floor in once and keeps it, for the edits that only
@@ -15,14 +15,12 @@
  * panel goes plausibly wrong — and `CURSORS` the default pack's sprites, each
  * with the hotspot the renderer actually uses.
  *
- * The session is staged: the transcript, the trims, the zooms and the speed
- * ramp are a composed demonstration, not a recording. `generated.ts` carries the
- * provenance of every string it draws.
+ * The demonstration stages three zooms and a speed change. The app supplies
+ * the labels and controls through `generated.ts`.
  *
  * ── ONE CLOCK, TWO TIMEBASES ─────────────────────────────────────────────────
  *
- * The preview first plays on a clock, then rewinds into the scroll-driven
- * editor. `scene.ts` turns its progress into a `Frame`
+ * The editor follows its own section’s scroll position. `scene.ts` turns its progress into a `Frame`
  * carrying both the scene clock and the footage clock — which differ, because a
  * speed ramp is in the middle of the take. `driver.ts` writes that frame to
  * custom properties on one element and seeks one video. React renders once.
@@ -33,43 +31,28 @@
  * as controls they become tab stops announcing actions this page will never
  * perform. Every swatch, slider and pill here is a span.
  *
- * What is exposed is the five claims and the transcript's words as real text.
+ * The four captions remain accessible as real text.
  * The drawn application — wallpaper, window, pointers, ruler, waveform,
  * playhead, webcam — is `aria-hidden`: it is a picture of software, and a
  * screen reader that walked it would recite a hundred nodes of chrome.
  */
 
 import { translate } from "@docusaurus/Translate";
-import {
-	ArrowDown,
-	Clock,
-	Crosshair,
-	MessageSquare,
-	Pause,
-	Play,
-	Scissors,
-	Wand2,
-	ZoomIn,
-} from "lucide-react";
+import { Clock, Crosshair, MessageSquare, Scissors, Wand2, ZoomIn } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { BACKGROUND_SIZES, backgroundFallback, backgroundSrcSet } from "../../lib/background-media";
 import { restoreLocalBackground } from "./backgrounds";
 import { attachDriver, SCENE_QUERIES } from "./driver";
-import { CONTROLS, CURSORS, INSPECTOR, PANELS, WAVEFORM } from "./generated";
-import { DOCK_VIEWPORTS } from "./playback";
+import { CONTROLS, CURSORS, PANELS, WAVEFORM } from "./generated";
+
 import {
 	BEATS,
 	type BeatId,
 	CLIPS,
-	CUT_INDEX,
-	FLOOR_H,
 	frameAt,
-	LANES,
 	PLAYHEAD,
 	SPEED,
-	TOKENS,
-	trims,
 	WALLPAPER_COUNT_SHOWN,
 	ZOOMS,
 } from "./scene";
@@ -158,7 +141,7 @@ const pctOf = (c: { value: number; min: number; max: number }) =>
 
 /* ── the captions ─────────────────────────────────────────────────────────── */
 
-/** The five captions, the section's real copy: translated, unlike the drawn
+/** The four captions, the section's real copy: translated, unlike the drawn
  *  application around them, which stays the English build of the app. Built at
  *  render because translate() answers in the locale being rendered. */
 function beatCopy(): Record<BeatId, { kicker: string; title: string; sub: string }> {
@@ -202,14 +185,6 @@ function beatCopy(): Record<BeatId, { kicker: string; title: string; sub: string
 				message: "Zooms, speed ramps, trims, comments — each edit lands as a pill on the timeline.",
 			}),
 		},
-		transcript: {
-			kicker: translate({ id: "recreation.transcript.kicker", message: "Transcript" }),
-			title: translate({ id: "recreation.transcript.title", message: "Edit video like text" }),
-			sub: translate({
-				id: "recreation.transcript.sub",
-				message: "Delete a word or a silence; the cut lands on the timeline. Nothing destructive.",
-			}),
-		},
 	};
 }
 
@@ -220,8 +195,6 @@ export default function Recreation() {
 	const root = useRef<HTMLDivElement | null>(null);
 	const cam = useRef<HTMLVideoElement | null>(null);
 	const padValue = useRef<HTMLSpanElement | null>(null);
-	const flow = useRef<HTMLParagraphElement | null>(null);
-	const pause = useRef<HTMLButtonElement | null>(null);
 
 	useEffect(() => {
 		const refs = {
@@ -229,21 +202,18 @@ export default function Recreation() {
 			root: root.current,
 			cam: cam.current,
 			padValue: padValue.current,
-			flow: flow.current,
-			pause: pause.current,
 		};
 		if (Object.values(refs).some((el) => el === null)) return;
-		const classes = { struck: styles.struck };
 
 		// The gate is re-checked, not decided once: a reader who opens the page
 		// narrower than 360px and widens it past that gets the stage from CSS the
 		// instant the query flips, and a driver that had given up at mount would
 		// leave it frozen at its resting frame with the scroll doing nothing.
-		let detach = attachDriver(refs as Parameters<typeof attachDriver>[0], classes);
+		let detach = attachDriver(refs as Parameters<typeof attachDriver>[0]);
 		const queries = SCENE_QUERIES.map((q) => window.matchMedia(q));
 		const recheck = () => {
 			detach();
-			detach = attachDriver(refs as Parameters<typeof attachDriver>[0], classes);
+			detach = attachDriver(refs as Parameters<typeof attachDriver>[0]);
 		};
 		for (const q of queries) q.addEventListener("change", recheck);
 		return () => {
@@ -252,19 +222,10 @@ export default function Recreation() {
 		};
 	}, []);
 
-	const placed = trims(0);
 	const copy = beatCopy();
-	const pauseLabel = translate({ id: "recreation.pause", message: "Pause animation" });
-	const playLabel = translate({ id: "recreation.play", message: "Play animation" });
 
 	return (
-		<section
-			className={styles.band}
-			ref={band}
-			data-recreation=""
-			style={{ "--dock-height": `${DOCK_VIEWPORTS * 100}vh` } as React.CSSProperties}
-		>
-			<span id="editor" className={styles.editorStart} />
+		<section id="editor" className={styles.band} ref={band} data-recreation="">
 			{/* Three resting values that cannot live in the stylesheet, all read off
 			    the closing frame rather than typed:
 
@@ -291,25 +252,6 @@ export default function Recreation() {
 					} as React.CSSProperties
 				}
 			>
-				<div className={styles.previewControls}>
-					<button
-						ref={pause}
-						type="button"
-						className={styles.pause}
-						aria-label={pauseLabel}
-						aria-pressed="false"
-						data-pause={pauseLabel}
-						data-play={playLabel}
-						data-paused="false"
-					>
-						<Pause size={16} data-icon="pause" />
-						<Play size={16} data-icon="play" />
-					</button>
-					<a className={styles.scrollCue} href="#editor">
-						{translate({ id: "home.hero.explore", message: "Scroll to explore the editor" })}
-						<ArrowDown size={14} />
-					</a>
-				</div>
 				{/* ═══ THE LEFT COLUMN ═══ The caption and the inspector, in one flow
 				    so the pair can be balanced against the picture as a unit — nothing
 				    can align two boxes that are positioned absolutely and
@@ -346,9 +288,6 @@ export default function Recreation() {
 							</h4>
 							<h4 className={styles.panelTitle} data-pane="cursor">
 								{PANELS.cursor.title}
-							</h4>
-							<h4 className={styles.panelTitle} data-pane="transcript">
-								{INSPECTOR.title}
 							</h4>
 						</header>
 
@@ -461,36 +400,6 @@ export default function Recreation() {
 									options={CONTROLS.clickBounce.levels.map((l) => l.label)}
 									pressed={levelIndex(CONTROLS.clickBounce)}
 								/>
-							</div>
-
-							{/* ── Transcript ── */}
-							<div className={styles.pane} data-pane="transcript">
-								<span className={styles.flowMask}>
-									<p className={styles.flow} ref={flow}>
-										{TOKENS.map((tok, i) =>
-											tok.silence ? (
-												<span
-													key={`${tok.text}-${i}`}
-													className={styles.sil}
-													data-w={i}
-													data-t={`tok-${i}`}
-												>
-													{tok.text}
-												</span>
-											) : (
-												<span
-													key={`${tok.text}-${i}`}
-													className={styles.word}
-													data-w={i}
-													data-tier={tok.tier}
-													data-t={CUT_INDEX.includes(i) ? `tok-${i}` : undefined}
-												>
-													{tok.text}{" "}
-												</span>
-											),
-										)}
-									</p>
-								</span>
 							</div>
 						</div>
 					</div>
@@ -747,8 +656,7 @@ export default function Recreation() {
 
 						{/* 16/10.5, not a circle. */}
 						<span className={styles.webcam}>
-							{/* The preview is now in the hero, so its webcam has a poster
-							    immediately; the driver still defers the clip until visible. */}
+							{/* Only load the webcam clip when the editor enters the viewport. */}
 							<video
 								ref={cam}
 								className={styles.webcamVideo}
@@ -821,21 +729,6 @@ export default function Recreation() {
 								>
 									{SPEED.label}
 								</span>
-
-								{placed.map((c, i) => (
-									<span
-										key={`${c.label}-${c.from}`}
-										className={styles.pillTrim}
-										data-trim=""
-										style={{
-											left: x(c.from),
-											width: x(c.to - c.from),
-											["--i" as string]: i,
-										}}
-									>
-										{c.label}
-									</span>
-								))}
 							</div>
 						</div>
 

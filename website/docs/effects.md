@@ -18,13 +18,13 @@ Effects come from an agent: the built-in chat or an MCP client such as Claude Co
 
 ## Asking for an effect
 
-Describe what you want to see, and when: "a ripple on every click", "fade to black over the last two seconds, captions included". The agent writes the effect, places it on the timeline, and can look at the result with `getFrames` without exporting the video. The `openscreen-effects` skill in OpenScreen's plugin gives an agent worked examples to start from.
+Ask for a specific change, for example “Fade the whole frame to black in the last two seconds, including captions.” Check the last few frames in the preview.
 
 An effect knows where the cursor is and where each click landed, where the recording and the webcam sit in the video after zooms and layout, and the time. So a halo can follow the mouse, and a ripple can start from each click, wherever the zoom has moved it.
 
 ## In the editor
 
-Effects get their own row on the timeline, under the Full Camera segments, once the project has one. Each block carries the effect's name. Move it, resize it, copy and paste it or delete it like any other region, and `Ctrl/Cmd + Z` undoes the change. One effect plays at a time: a paste onto another effect is refused.
+Select the effect on the timeline. Move the block to change when it starts or drag its edges to adjust the duration.
 
 Click a block to open its inspector:
 
@@ -33,10 +33,6 @@ Click a block to open its inspector:
   - **Image**, the default: the recording, the webcam, the cursor and the background, under your annotations and captions, which stay legible.
   - **Text**: the annotations and captions only.
   - **Both**: the whole frame, text included, for a fade to black that also covers the captions.
-- **Cost**: **Light**, **Medium**, **Heavy** or **Very heavy** (see [below](#cost)).
-- **Code**: the shader, read-only, with **Copy code**. To change it, ask the agent.
-
-A copied effect pasted into another project brings its code along.
 
 ## Cost
 
@@ -53,12 +49,8 @@ The cost is estimated from the code, by counting how many times the effect reads
 
 An agent's code is compiled before the effect is accepted. Code that fails is refused with the compiler's error, and the project doesn't change.
 
-A project opened on another computer can still meet a compiler that disagrees. The effect is then not drawn, its inspector shows **Doesn't compile on this computer** with the error, and the export goes on without it.
-
-## Projects from someone else
-
-A project carries the code of its effects, so opening someone else's project runs code you didn't write. That code runs only on the GPU, with no access to your files, the network or the app's memory.
-
 ## For agent authors
 
-The tools are `addEffect`, `setEffect`, `setEffectDefinition` and `getEffect`, and `removeModifier` takes an effect off. The full contract, the `effect(uv)` function, what it can read and its rules, is the MCP resource `openscreen://effects/contract`.
+Use `checkShaderEffect` to check the WGSL shader and estimate its cost without editing the project. Apply it with `addEffect`, inspect it with `getEffect`, adjust it with `setEffect` or `setEffectDefinition` and remove it with `removeModifier`.
+
+[Connect OpenScreen](./guides/agent-demo.md#connect-openscreen)

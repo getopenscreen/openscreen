@@ -240,12 +240,12 @@
 	color: var(--os-meta);
 }
 
-/* ---- pre-release / all releases ---- */
+/* ---- release history ---- */
 
 /* Deliberately quieter than the cards: bordered but unfilled, no accent
    background, and a ghost CTA rather than a solid one, so it reads as the
    secondary path it is. */
-.preRelease {
+.history {
 	margin-top: 0.875rem;
 	display: flex;
 	align-items: center;
@@ -256,31 +256,31 @@
 	background: transparent;
 }
 
-.preReleaseIcon {
+.historyIcon {
 	flex: none;
 	color: var(--os-muted);
 }
 
-.preReleaseText {
+.historyText {
 	flex: 1;
 	min-width: 0;
 }
 
-.preReleaseTitle {
+.historyTitle {
 	margin: 0;
 	font-size: 13px;
 	font-weight: 600;
 	color: var(--os-fg-2);
 }
 
-.preReleaseBody {
+.historyBody {
 	margin: 2px 0 0;
 	font-size: 12.5px;
 	line-height: 1.55;
 	color: var(--os-meta);
 }
 
-.preReleaseCta {
+.historyCta {
 	flex: none;
 	padding: 8px 14px;
 	border-radius: 9px;
@@ -292,19 +292,19 @@
 	white-space: nowrap;
 }
 
-.preReleaseCta:hover {
+.historyCta:hover {
 	border-color: var(--os-fg-2);
 	color: var(--os-fg-2);
 	text-decoration: none;
 }
 
 @media (max-width: 700px) {
-	.preRelease {
+	.history {
 		flex-direction: column;
 		align-items: flex-start;
 	}
 
-	.preReleaseCta {
+	.historyCta {
 		align-self: stretch;
 		text-align: center;
 	}

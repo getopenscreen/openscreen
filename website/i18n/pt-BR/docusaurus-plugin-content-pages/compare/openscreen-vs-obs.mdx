@@ -21,12 +21,12 @@ Esta página é publicada pelo projeto OpenScreen. Os dados sobre o OBS Studio v
 | --- | --- | --- |
 | Preço | Grátis, inclusive para uso comercial | Grátis, financiado por patrocinadores e doações (em setembro de 2026) |
 | Licença | MIT | GNU GPL versão 2 |
-| Plataformas | Windows 10 (1903 ou posterior) e 11, x64 e ARM64. macOS 13 ou posterior, Apple Silicon e Intel. Linux, x64 | Windows 10 e 11, instalador x64 e zip ARM64. macOS 13 ou posterior, Apple Silicon e Intel. Linux via Flathub ou um PPA do Ubuntu 24.04+ (em setembro de 2026) |
+| Plataformas | Windows x64, macOS com chip da Apple, Linux x86-64 | Windows 10 e 11, instalador x64 e zip ARM64. macOS 13 ou posterior, Apple Silicon e Intel. Linux via Flathub ou um PPA do Ubuntu 24.04+ (em setembro de 2026) |
 | O que grava | Uma tela ou uma janela, com webcam, microfone e áudio do sistema. Corte a imagem depois no editor | Cenas que combinam telas, janelas, webcams, imagens, texto, janelas de navegador e placas de captura. As fontes podem ser cortadas antes de gravar |
 | Transmissão ao vivo | Não | Sim, para serviços integrados ou um servidor personalizado |
 | Editor integrado | Sim. Linha do tempo com vários clipes, cortes, mudanças de velocidade, zooms e anotações | Nenhum. A lista de recursos dele cobre captura, mixagem, cenas e transmissão |
 | Zooms automáticos | Sim, posicionados nos cliques gravados | Script da comunidade "Zoom to Mouse", acionado por atalho |
-| Legendas | Whisper no dispositivo, um modelo de cerca de 264 MB, baixado uma vez. Embutidas no vídeo | Ferramenta de legendas integrada, só no Windows. O plugin gratuito LocalVocal transcreve localmente nos três sistemas e grava arquivos .srt |
+| Legendas | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | Ferramenta de legendas integrada, só no Windows. O plugin gratuito LocalVocal transcreve localmente nos três sistemas e grava arquivos .srt |
 | Formato de gravação | MP4 H.264 com captura nativa | H.264, AV1, HEVC com codificador por hardware, ou ProRes em um Mac. Hybrid MP4 ou MOV por padrão, além de MKV, FLV, MPEG-TS e outros |
 | Saída | MP4 (H.264) ou GIF, até 60 fps, sem marca d'água | O próprio arquivo de gravação |
 | Como estender | Uma interface de linha de comando com saída em JSON | Gerenciador de plugins, scripts Lua e Python, controle remoto por WebSocket |
@@ -40,7 +40,7 @@ As duas se sobrepõem mais do que a divisão "quem transmite versus quem edita" 
 - **Tela, webcam, microfone e áudio do sistema** na mesma gravação.
 - **Gravações que sobrevivem a uma falha.** Os formatos padrão Hybrid MP4 e MOV do OBS continuam recuperáveis se a gravação parar. O OpenScreen grava MP4 fragmentado no Windows e no macOS, então uma gravação interrompida continua legível até cerca do último segundo.
 - **Conversão de fala em texto local com Whisper.** O OpenScreen tem isso embutido. No OBS, o plugin LocalVocal roda o Whisper na sua máquina e pode mostrar legendas ao vivo por meio de uma fonte de texto.
-- **Automação.** O OBS inclui um servidor WebSocket para controle remoto e roda scripts Lua ou Python. O OpenScreen tem uma [linha de comando](/docs/cli/) que grava, exporta, legenda e empacota projetos, com saída em JSON.
+- [CLI](/docs/cli/) · Liste projetos, valide um arquivo, examine uma cena e exporte um MP4 ou GIF com openscreen-cli.
 
 ## Onde o OpenScreen se diferencia {#where-openscreen-differs}
 
@@ -54,9 +54,9 @@ As duas se sobrepõem mais do que a divisão "quem transmite versus quem edita" 
 
 ### Legendas e transcrição {#captions-and-transcript}
 
-- **Legendas sem plugin, nos três sistemas.** O whisper.cpp vem dentro do app. Um modelo Whisper Small de cerca de 264 MB é baixado uma vez, e as legendas são embutidas no vídeo. A própria ferramenta de legendas do OBS é compilada só para Windows. Mais em [legendas](/features/captions/).
-- **Edição por texto.** Selecione palavras na transcrição e apague-as para cortar aquele trecho do vídeo. Os silêncios são marcados e podem ser cortados da mesma forma. Veja [Edição da transcrição](/docs/captions/#transcript-editing).
-- **Tradução de legendas** em 15 idiomas, por um provedor de IA que você conecta.
+- Crie legendas localmente com o Whisper. Incorpore as legendas ao vídeo ou exporte um arquivo SRT ou WebVTT separado.
+- Edite o texto para corrigir uma legenda. Selecione um trecho e escolha **Cortar vídeo** para removê-lo da reprodução e da exportação.
+- Escolha o idioma de destino e clique em **Traduzir**. O OpenScreen envia o texto ao [provedor de IA configurado](/docs/ai-editing/). Selecione o idioma original para voltar à transcrição.
 
 ### Exportação e edição por chat {#export-and-chat-editing}
 
@@ -67,7 +67,6 @@ As duas se sobrepõem mais do que a divisão "quem transmite versus quem edita" 
 
 - **Você transmite.** O OBS transmite para serviços integrados ou para um servidor personalizado. O OpenScreen grava e edita.
 - **Você produz com várias fontes.** O OBS oferece cenas ilimitadas, transições personalizadas, um Studio Mode para pré-visualizar mudanças antes de irem ao ar, e um Multiview que monitora 8 cenas.
-- **Você precisa de um arquivo de legenda.** O plugin LocalVocal grava arquivos `.srt`. O OpenScreen embute as legendas no vídeo.
 
 ## Usando os dois {#using-both}
 
@@ -76,13 +75,13 @@ Você não precisa escolher. O OBS pode gravar, e o OpenScreen pode editar o res
 1. Grave no OBS. Desde a versão 32.0, novos perfis gravam em Hybrid MP4 no Windows e no Linux, e em Hybrid MOV no macOS.
 2. No OpenScreen, mude para **Mídia** e escolha **Importar mídia**. A caixa de diálogo de arquivos aceita arquivos `mp4`, `mov`, `mkv`, `flv` e `ts`, entre outros.
 3. Arraste o cartão da fonte para a fileira de clipes, depois corte, acelere, dê zoom, anote e enquadre normalmente.
-4. Selecione o cartão dele no modo **Mídia** e escolha **Regenerar** para transcrevê-lo, para legendas e edição da transcrição.
+4. Abra **Transcrição** com o clipe na linha do tempo. Se faltar texto, inicie a transcrição e deixe o Whisper baixar um modelo se necessário. Depois disso, é possível transcrever offline.
 
 Alguns recursos não se aplicam a um arquivo do OBS. Zooms automáticos, foco de zoom que segue o cursor e estilização do cursor leem os dados de cursor que o OpenScreen salva junto das próprias gravações, e um arquivo do OBS não tem nenhum. Zooms manuais continuam funcionando. Se sua cena do OBS incluía uma webcam, a webcam já faz parte da imagem, então os layouts de webcam e os segmentos de Câmera em Tela Cheia do OpenScreen não têm com o que trabalhar.
 
 ## Primeiros passos {#getting-started}
 
-1. Baixe o OpenScreen na [página de download](/download/). No Windows, a Microsoft Store é o caminho recomendado.
+1. [Baixar o OpenScreen](/download/)
 2. Siga a [Instalação](/docs/installation/). No macOS, conceda as permissões na janela que se abre na primeira execução.
 3. Faça uma primeira gravação com o [início rápido](/docs/quick-start/). Ela abre no editor com os zooms automáticos já posicionados. Para editar uma gravação do OBS, comece pela [biblioteca de mídia](/docs/media-library/) e adicione [legendas](/docs/captions/).
 
@@ -108,7 +107,5 @@ Dados sobre o OBS Studio, verificados em setembro de 2026:
 - Ferramenta de legendas integrada compilada só para Windows: [plugins/frontend-tools/CMakeLists.txt](https://github.com/obsproject/obs-studio/blob/master/plugins/frontend-tools/CMakeLists.txt)
 - Script Zoom to Mouse: [obsproject.com/forum/resources/zoom-to-mouse.1823](https://obsproject.com/forum/resources/zoom-to-mouse.1823/)
 - Plugin LocalVocal, suas plataformas, motor Whisper, legendas na tela e saída em .srt: [obsproject.com/forum/resources/localvocal-local-live-captions-translation-on-the-go.1769](https://obsproject.com/forum/resources/localvocal-local-live-captions-translation-on-the-go.1769/)
-
-Os dados do OpenScreen descrevem a versão 2.1.0 e remetem à documentação dele acima.
 
 OBS Studio e os outros nomes de produtos nesta página são marcas registradas dos respectivos proprietários. O OpenScreen é um projeto independente e não é afiliado nem endossado pelo OBS Project.

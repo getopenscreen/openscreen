@@ -2,9 +2,8 @@
  * What the app is besides the editor: the recorder in front of it, the encoder
  * behind it, and the two features that are easier to show than to describe.
  *
- * Four claims, four drawn panels, alternating sides. Nothing here plays: the
- * page has one moving thing on it and it is the editor above, which is the
- * point of having built it.
+ * Capture and export use drawn panels. Captions and agent editing use
+ * short recordings of the corresponding actions.
  *
  * The copy is first in the DOM in every band, including the two that draw the
  * panel on the left — the sides are swapped by grid placement, so which way a
@@ -58,7 +57,6 @@ export default function Showcase() {
 
 						{item.video ? (
 							<div className={styles.figure}>
-								<span className={styles.glow} />
 								<div className={`${styles.panel} ${styles.filmPanel}`}>
 									<DemoLoop name={item.video} />
 								</div>
@@ -70,7 +68,6 @@ export default function Showcase() {
 							   The drawing is in English on every locale, so it says so; the
 							   figure does not, its label is translated. */
 							<figure className={styles.figure} role="img" aria-label={item.label}>
-								<span className={styles.glow} />
 								<div lang="en">{PANELS[item.id]}</div>
 							</figure>
 						)}

@@ -21,12 +21,12 @@ OpenScreen 與 OBS Studio 都是支援 Windows、macOS 與 Linux 的免費開源
 | --- | --- | --- |
 | 價格 | 免費，包含商業使用 | 免費，由贊助者與捐款資助（截至 2026 年 9 月） |
 | 授權 | MIT | GNU GPL 第 2 版 |
-| 平台 | Windows 10（1903 或更新版本）與 11，x64 與 ARM64。macOS 13 或更新版本，Apple Silicon 與 Intel。Linux，x64 | Windows 10 與 11，提供 x64 安裝程式與 ARM64 壓縮檔。macOS 13 或更新版本，Apple Silicon 與 Intel。Linux 透過 Flathub 或 Ubuntu 24.04 以上版本的 PPA（截至 2026 年 9 月） |
+| 平台 | Windows x64、搭載 Apple 晶片的 Mac、Linux x86-64 | Windows 10 與 11，提供 x64 安裝程式與 ARM64 壓縮檔。macOS 13 或更新版本，Apple Silicon 與 Intel。Linux 透過 Flathub 或 Ubuntu 24.04 以上版本的 PPA（截至 2026 年 9 月） |
 | 錄製內容 | 螢幕畫面或單一視窗，含攝影機、麥克風與系統音訊，之後可在編輯器中裁切 | 組合螢幕、視窗、攝影機、圖片、文字、瀏覽器視窗與擷取卡的場景。來源可在錄製前先行裁切 |
 | 直播 | 無 | 有，可直播至內建服務或自訂伺服器 |
 | 內建編輯器 | 有。多片段時間軸、剪切、變速、縮放與標註 | 無。其功能列表涵蓋擷取、混音、場景與直播 |
 | 自動縮放 | 是，放置在錄下的點擊處 | 社群製作的「Zoom to Mouse」腳本，由快捷鍵觸發 |
-| 字幕 | 裝置端 Whisper，一個約 264 MB 的模型，下載一次。燒錄進影片 | 內建字幕工具僅支援 Windows。免費的 LocalVocal 外掛可在三個系統上本機轉錄，並寫出 .srt 檔 |
+| 字幕 | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | 內建字幕工具僅支援 Windows。免費的 LocalVocal 外掛可在三個系統上本機轉錄，並寫出 .srt 檔 |
 | 錄製格式 | 原生擷取搭配 H.264 MP4 | H.264、AV1、以硬體編碼器編碼的 HEVC，或在 Mac 上使用 ProRes。預設為 Hybrid MP4 或 MOV，另外也支援 MKV、FLV、MPEG-TS 等格式 |
 | 輸出 | MP4（H.264）或 GIF，最高 60 fps，無浮水印 | 錄製的檔案本身 |
 | 擴充方式 | 可輸出 JSON 的命令列介面 | 外掛管理員、Lua 與 Python 腳本、WebSocket 遠端控制 |
@@ -40,7 +40,7 @@ OpenScreen 與 OBS Studio 都是支援 Windows、macOS 與 Linux 的免費開源
 - **同一次錄影中的螢幕、攝影機、麥克風與系統音訊。**
 - **能撐過當機的錄影檔。** OBS 預設的 Hybrid MP4 與 MOV 格式，在寫入中斷時仍可復原。OpenScreen 在 Windows 與 macOS 上寫出分段式 MP4（fragmented MP4），因此即使錄影中途中斷，檔案仍可讀取到中斷前大約最後一秒。
 - **本機語音轉文字，使用 Whisper。** OpenScreen 內建此功能。在 OBS 上，LocalVocal 外掛會在你的電腦上執行 Whisper，並可透過文字來源顯示即時字幕。
-- **自動化。** OBS 內建供遠端控制的 WebSocket 伺服器，並可執行 Lua 或 Python 腳本。OpenScreen 有一個可錄製、匯出、加字幕並打包專案的[命令列](/docs/cli/)，並支援 JSON 輸出。
+- [CLI](/docs/cli/) · 用 openscreen-cli 列出專案、驗證專案檔、檢查場景並匯出 MP4 或 GIF。
 
 ## OpenScreen 的不同之處 {#where-openscreen-differs}
 
@@ -54,9 +54,9 @@ OpenScreen 與 OBS Studio 都是支援 Windows、macOS 與 Linux 的免費開源
 
 ### 字幕與逐字稿 {#captions-and-transcript}
 
-- **三個系統都不需要外掛即可使用字幕。** whisper.cpp 內建在應用程式中。下載一次約 264 MB 的 Whisper Small 模型後，字幕就會燒錄進影片。OBS 自家的字幕工具僅支援 Windows。詳見[字幕](/features/captions/)。
-- **依文字剪輯。** 選取逐字稿中的字詞並刪除，即可從影片中剪掉那段內容。靜音片段會被標記，也能用同樣的方式剪掉。詳見[逐字稿編輯](/docs/captions/#transcript-editing)。
-- **字幕翻譯**支援 15 種語言，透過你自行連接的 AI 提供者。
+- 使用 Whisper 在本機建立字幕。可將字幕嵌入影片或另外匯出 SRT 或 WebVTT 檔案。
+- 修改文字可以修正字幕。若要在播放和匯出時移除一段影片，請選取該段並按**剪下影片**。
+- 選取目標語言並按一下**翻譯**。OpenScreen 會將文字傳送給[設定的 AI 服務供應商](/docs/ai-editing/)。選取原始語言即可回到原文。
 
 ### 匯出與聊天剪輯 {#export-and-chat-editing}
 
@@ -67,7 +67,6 @@ OpenScreen 與 OBS Studio 都是支援 Windows、macOS 與 Linux 的免費開源
 
 - **你要直播。** OBS 可直播至內建服務或自訂伺服器。OpenScreen 則是錄製與剪輯。
 - **你要用多種來源製作內容。** OBS 提供不限數量的場景、自訂轉場效果、可在畫面切換前預覽變更的 Studio Mode，以及可同時監看 8 個場景的 Multiview。
-- **你需要字幕檔案。** LocalVocal 外掛會寫出 `.srt` 檔。OpenScreen 則是把字幕燒錄進影片。
 
 ## 兩者搭配使用 {#using-both}
 
@@ -76,13 +75,13 @@ OpenScreen 與 OBS Studio 都是支援 Windows、macOS 與 Linux 的免費開源
 1. 在 OBS 中錄製。從 32.0 版開始，新的設定檔在 Windows 與 Linux 上會錄製為 Hybrid MP4，在 macOS 上則是 Hybrid MOV。
 2. 在 OpenScreen 中，切換到**媒體**並選擇**匯入媒體**。檔案對話框接受 `mp4`、`mov`、`mkv`、`flv` 與 `ts` 等格式的檔案。
 3. 把來源卡片拖曳到片段列，再依平常方式剪切、加速、縮放、標註與構圖。
-4. 在**媒體**模式中選取該卡片，選擇**重新產生**，即可轉錄以供字幕與逐字稿編輯使用。
+4. 在時間軸放入片段後開啟**逐字稿**。如果沒有文字，請啟動轉錄，依提示下載 Whisper 模型。模型安裝後即可離線轉錄。
 
 有些功能不適用於 OBS 檔案。自動縮放、跟隨游標的縮放焦點與游標樣式設定，都需要讀取 OpenScreen 在自家錄影旁儲存的游標資料，而 OBS 檔案沒有這項資料。手動縮放仍然可以使用。如果你的 OBS 場景包含攝影機畫面，攝影機已經是畫面的一部分，所以 OpenScreen 的攝影機版面與全螢幕攝影機片段將沒有可運作的素材。
 
 ## 開始使用 {#getting-started}
 
-1. 從[下載頁面](/download/)下載 OpenScreen。在 Windows 上，建議使用 Microsoft Store。
+1. [下載 OpenScreen](/download/)
 2. 依照[安裝](/docs/installation/)步驟進行。在 macOS 上，請在首次啟動時開啟的視窗中授予權限。
 3. 依照[快速入門](/docs/quick-start/)錄下第一段影片。影片會在編輯器中開啟，自動縮放已經放好。若要改為剪輯 OBS 錄下的內容，請從[媒體庫](/docs/media-library/)開始，並加上[字幕](/docs/captions/)。
 
@@ -108,7 +107,5 @@ OBS Studio 的資訊，於 2026 年 9 月確認：
 - 內建字幕僅為 Windows 編譯：[plugins/frontend-tools/CMakeLists.txt](https://github.com/obsproject/obs-studio/blob/master/plugins/frontend-tools/CMakeLists.txt)
 - Zoom to Mouse 腳本：[obsproject.com/forum/resources/zoom-to-mouse.1823](https://obsproject.com/forum/resources/zoom-to-mouse.1823/)
 - LocalVocal 外掛、其支援平台、Whisper 引擎、螢幕上字幕與 .srt 輸出：[obsproject.com/forum/resources/localvocal-local-live-captions-translation-on-the-go.1769](https://obsproject.com/forum/resources/localvocal-local-live-captions-translation-on-the-go.1769/)
-
-OpenScreen 的資訊描述的是 2.1.0 版，並連結至上方的說明文件。
 
 OBS Studio 及本頁提及的其他產品名稱為其各自所有者的商標。OpenScreen 是獨立專案，與 OBS Project 無關，亦未獲其認可或贊助。

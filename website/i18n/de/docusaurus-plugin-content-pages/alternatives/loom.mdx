@@ -22,12 +22,12 @@ Diese Seite wird vom OpenScreen-Projekt veröffentlicht. Die Angaben zu Loom sta
 | Preis | Kostenlos, auch für kommerzielle Nutzung | Starter kostenlos. Business 18 $ pro Nutzer/Monat, oder 15 $/Monat bei jährlicher Abrechnung. Business + AI 24 $, oder 20 $/Monat bei jährlicher Abrechnung. Enterprise über den Vertrieb (Stand September 2026) |
 | Grenzen im kostenlosen Plan | Keine. Kein Limit bei Aufnahmelänge oder Videoanzahl | Starter: 25 Videos pro Person, 5 Minuten pro Aufnahme, bis zu 720p, kein Video-Download (Stand September 2026) |
 | Quellcode | Open Source, MIT-Lizenz | Proprietär |
-| Desktop-Plattformen | Windows 10 (ab 1903) und 11, x64 und ARM64. macOS ab 13, Apple Silicon und Intel. Linux, x64 | Windows 10 oder neuer und macOS ab 12.3. Keine Linux- oder ChromeOS-App (Stand September 2026) |
-| Weitere Aufnahmewege | Die Desktop-App, dazu eine Kommandozeile | Chrome-Erweiterung, sowie iOS- und Android-Apps (Stand September 2026) |
+| Desktop-Plattformen | Windows x64, macOS mit Apple-Chip, Linux x86-64 | Windows 10 oder neuer und macOS ab 12.3. Keine Linux- oder ChromeOS-App (Stand September 2026) |
+| Weitere Aufnahmewege | OpenScreen · Windows / macOS / Linux | Chrome-Erweiterung, sowie iOS- und Android-Apps (Stand September 2026) |
 | Wo das Video liegt | Eine Datei auf deiner Festplatte | Looms Cloud. Kostenpflichtige Pläne können es als MP4 herunterladen (Stand September 2026) |
 | Upload-Geschwindigkeit | Kein Faktor. Aufnahme und Export laufen auf deinem Rechner | Der Fehlerbehebungs-Guide verlangt mindestens 5 Mbit/s Upload für eine erfolgreiche Aufnahme |
-| Transkription | Lokales Whisper, ein Modell von etwa 264 MB, einmalig heruntergeladen. Sprache erkannt oder aus 100 gewählt | Auf Looms Seite, mit selbst gehostetem Whisper und Anbietern wie Speechmatics. 50+ Sprachen in jedem Plan (Stand September 2026) |
-| Untertitel | In das Video eingebrannt | Zuschaltbare Untertitel im Loom-Player. Fehlen in einer heruntergeladenen MP4 |
+| Transkription | Whisper | Auf Looms Seite, mit selbst gehostetem Whisper und Anbietern wie Speechmatics. 50+ Sprachen in jedem Plan (Stand September 2026) |
+| Untertitel | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | Zuschaltbare Untertitel im Loom-Player. Fehlen in einer heruntergeladenen MP4 |
 | Automatische Zooms | Ja, platziert auf aufgezeichneten Klicks | Kein automatischer Zoom im Bearbeitungs-Guide |
 | Bearbeitung | Zeitleiste mit mehreren Clips, Schnitte, Geschwindigkeit, Zooms, Annotationen und Bearbeitung über das Transkript, alles kostenlos | Trimmen und Zusammenfügen in Business. Bearbeitung über das Transkript und Overlays in Business + AI (Stand September 2026) |
 | Export | MP4 (H.264) in 720p, 1080p oder Originalgröße, oder GIF. Kein Wasserzeichen | MP4-Download in kostenpflichtigen Plänen. Aufnahme bis zu 4K ab Business (Stand September 2026) |
@@ -40,7 +40,7 @@ Bei der Aufnahme überschneiden sich beide stärker als beim Teilen. Nichts davo
 - **Kamerahintergründe.** Loom listet virtuelle Hintergründe in jedem Plan. OpenScreen entfernt, verwischt oder ersetzt den Webcam-Hintergrund ohne Greenscreen.
 - **Sprechernotizen.** Beide zeigen Notizen während der Aufnahme. Unter Windows und macOS hat OpenScreens Notizfenster zusätzlich einen Teleprompter-Modus.
 - **Transkripte und Untertitel.** Beide transkribieren die Aufnahme und zeigen daraus Untertitel.
-- **Bearbeitung.** Beide trimmen eine Aufnahme, fügen Clips zusammen und schneiden das Video, wenn du Wörter aus dem Transkript löschst. Beide behandeln auch Stille: Loom entfernt sie, OpenScreen markiert sie, damit du sie schneiden kannst. Bei Loom ist all das in kostenpflichtigen Plänen.
+- Ändere den Text, um Untertitel zu korrigieren. Markiere für einen Schnitt die Passage und wähle **Video schneiden**, um sie aus Wiedergabe und Export zu entfernen.
 - **Text und Pfeile über dem Video.** Looms Overlays sind Text, Kästen und Pfeile. OpenScreens Annotationen sind Text, Pfeile, Bilder und Unschärfebereiche.
 
 ## Wo OpenScreen sich unterscheidet {#where-openscreen-differs}
@@ -49,14 +49,14 @@ Bei der Aufnahme überschneiden sich beide stärker als beim Teilen. Nichts davo
 
 - **Kein Tarif und keine Grenzen.** Es gibt kein Limit bei Aufnahmelänge oder Videoanzahl, keinen gesperrten Export und kein Konto. Kommerzielle Nutzung ist erlaubt. Stand September 2026 ist Looms kostenloser Starter-Plan auf 25 Videos pro Person und 5 Minuten pro Aufnahme begrenzt, nimmt höchstens in 720p auf und erlaubt keinen Video-Download.
 - **Quelloffen unter MIT-Lizenz.** Der Code liegt auf [GitHub](https://github.com/getopenscreen/openscreen). Loom, im Besitz von Atlassian, ist proprietär.
-- **Eine Linux-Desktop-App.** Auf die Frage, ob es Linux und ChromeOS unterstützt, antwortet Looms Kompatibilitäts-FAQ „Leider nein“. OpenScreen liefert ein AppImage, `.deb`, `.rpm` und `.pacman` für x64-Linux, dazu ein Nix-Flake, und nimmt über PipeWire und das ScreenCast-Portal auf. Mehr zu [OpenScreen für Linux](/screen-recorder-linux/).
+- **Linux x86-64** · AppImage, `.deb` oder `.tar.gz` · [Installation](/docs/installation/)
 
 ### Lokal von Haus aus {#local-by-default}
 
 - **Die Datei gehört dir von Anfang an.** Die Aufnahme landet auf deiner Festplatte, und der Export schreibt eine MP4 in H.264, in 720p, 1080p oder Originalgröße, bis zu 60 fps, oder ein GIF, ohne Wasserzeichen. Loom speichert Videos in seiner Cloud. Die heruntergeladene MP4 behält deine Kürzungen, lässt aber zuschaltbare Untertitel, Kapitel, Calls to Action sowie die Entfernung von Füllwörtern und Stille weg. Siehe [Export](/docs/export/).
-- **Deine Upload-Geschwindigkeit spielt keine Rolle.** Looms Fehlerbehebungs-Guide verlangt mindestens 5 Mbit/s Upload-Geschwindigkeit für eine erfolgreiche Aufnahme. OpenScreen hat kein Konto und keinen eigenen Server. Seine einzige Meldung ist eine anonyme tägliche Zählung aktiver Installationen, die du abschalten kannst. Die [FAQ](/docs/faq/#does-openscreen-work-offline) listet die wenigen Verbindungen, die es dennoch aufbaut.
-- **Transkription auf dem eigenen Rechner.** Whisper läuft lokal mit einem Modell von etwa 264 MB, einmalig heruntergeladen, und funktioniert danach offline. Es erkennt die Sprache, oder du wählst eine von 100. Untertitel werden in das Video eingebrannt. Mehr zu [Untertiteln](/features/captions/).
-- **KI nur, wenn du sie anbindest.** Chat-Bearbeitung ist optional und funktioniert mit deinem eigenen Schlüssel für Claude, OpenAI, Gemini, Mistral, OpenRouter, MiniMax oder einen beliebigen OpenAI-kompatiblen Endpunkt. Sie ist aus, bis du einen Anbieter verbindest, und jede Änderung landet als gewöhnliche, rückgängig machbare Bearbeitung. Looms KI-Funktionen senden Transkripte als Text an OpenAI, und Google Gemini erhält Video und Audio, um seine Aktionspläne für KI-Agenten zu erstellen. Siehe [KI-Bearbeitung](/docs/ai-editing/).
+- Aufnahme, Schnitt und Export funktionieren lokal und ohne Konto. Nach dem Modelldownload läuft Whisper auf deinem Computer. Optionale Onlinedienste für Chat, Übersetzung, Stimme und Lippensynchronisation können Kosten verursachen.
+- Erstelle Untertitel lokal mit Whisper. Brenne sie ins Video ein oder exportiere eine separate SRT- oder WebVTT-Datei.
+- [KI-Bearbeitung](/docs/ai-editing/) · [Stimme und Avatar](/docs/voice-and-avatar/) · [Demo mit Agent](/docs/guides/agent-demo/)
 
 ### Feinschliff für Demos {#demo-polish}
 
@@ -75,7 +75,7 @@ Looms Plandetails in diesem Abschnitt sind Stand September 2026.
 
 ## Erste Schritte {#getting-started}
 
-1. Lade OpenScreen von der [Download-Seite](/download/) herunter. Unter Linux wähle das AppImage, `.deb`, `.rpm` oder `.pacman`, oder nutze das Nix-Flake.
+1. [OpenScreen herunterladen](/download/)
 2. Folge der [Installation](/docs/installation/). Unter macOS erteile die Berechtigungen im Fenster, das sich beim ersten Start öffnet. Unter Linux braucht die Aufnahme PipeWire und `xdg-desktop-portal`, und [Mausklicks unter Wayland](/docs/installation/#mouse-clicks-on-wayland) brauchen Lesezugriff auf die Maus, über eine udev-Regel (empfohlen) oder die Gruppe `input`.
 3. Mach eine erste Aufnahme mit dem [Schnellstart](/docs/quick-start/), exportiere sie dann als MP4 und teile die Datei, wo dein Team schon arbeitet.
 
@@ -94,7 +94,5 @@ Angaben zu Loom, geprüft im September 2026:
 - Bearbeitungs-Guide (kein automatischer Zoom): [support.atlassian.com/loom/docs/edit-your-loom-video](https://support.atlassian.com/loom/docs/edit-your-loom-video/)
 - Öffentliche Repositories, keines davon die App: [github.com/loomhq](https://github.com/loomhq)
 - Übernahme durch Atlassian: [atlassian.com/blog/announcements/atlassian-acquires-loom](https://www.atlassian.com/blog/announcements/atlassian-acquires-loom) (vom 12. Oktober 2023)
-
-Die Angaben zu OpenScreen beschreiben Version 2.1.0 und verlinken oben auf seine Dokumentation.
 
 Loom ist eine Marke seines Inhabers. OpenScreen ist ein unabhängiges Projekt und steht in keiner Verbindung zu Loom oder Atlassian und wird von keinem der beiden unterstützt.

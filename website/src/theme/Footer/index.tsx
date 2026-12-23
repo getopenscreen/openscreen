@@ -1,4 +1,5 @@
 import Link from "@docusaurus/Link";
+import { useLocation } from "@docusaurus/router";
 import Translate from "@docusaurus/Translate";
 import useBaseUrl from "@docusaurus/useBaseUrl";
 import type { ReactNode } from "react";
@@ -28,6 +29,8 @@ const EN_ONLY = "Links to an English-only page.";
  */
 export default function Footer(): ReactNode {
 	const logoSrc = useBaseUrl("img/logo-icon.png");
+	const { pathname } = useLocation();
+	const isHome = pathname === useBaseUrl("/");
 
 	return (
 		<footer className={styles.footer}>
@@ -60,9 +63,15 @@ export default function Footer(): ReactNode {
 							<LocaleLink to="/features/captions/">
 								<Translate id="footer.product.captions">Local captions</Translate>
 							</LocaleLink>
-							<LocaleLink to="/features/edit-video-with-claude/">
-								<Translate id="footer.product.claude">Edit with Claude</Translate>
-							</LocaleLink>
+							{isHome ? (
+								<Link to="/docs/guides/agent-demo/">
+									<Translate id="footer.product.agent">Demo with an agent</Translate>
+								</Link>
+							) : (
+								<LocaleLink to="/features/edit-video-with-claude/">
+									<Translate id="footer.product.claude">Edit with Claude</Translate>
+								</LocaleLink>
+							)}
 						</div>
 					</div>
 

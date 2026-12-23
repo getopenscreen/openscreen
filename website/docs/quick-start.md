@@ -20,22 +20,22 @@ This quick start walks through recording, trimming, and exporting your first vid
 
 Launching OpenScreen shows a small floating pill (the HUD) docked at the bottom of your screen. It stays on top of everything and doesn't intercept clicks until you interact with it.
 
+![OpenScreen recording bar on Linux with the microphone, webcam and system audio off](/img/guides/recording-bar.webp)
+
 ## 2. Pick what to record
 
-Click the source picker (screen icon) to open the source selector. It lists your **Screens** and **Windows** in two tabs — pick a thumbnail and hit **Select**. On macOS 15.2 and later, you pick the screen or window in Apple's system picker instead.
-
-On Linux the HUD has no source picker. It reads *Your system will ask what to share*: when you press record, your desktop's own sharing dialog asks for the screen or window, before the countdown and again on every take.
+Choose the window for a single app or a display if you’ll switch between apps. On macOS, use the system picker when it appears. On Wayland, press Record and choose what to share in the desktop dialog.
 
 ## 3. Turn on audio and webcam (optional)
 
-In the HUD's audio group, toggle:
 - **System audio** — captures what's playing on your machine.
 - **Microphone** — records your voice; the gear (*Device settings*) picks the mic and shows its level.
 - **Webcam** — records as a separate track you'll position later in the editor; the same gear picks the camera.
 
 ## 4. Record
 
-Click the record button. A 3‑2‑1 countdown appears over your desktop, then recording starts. While recording you can:
+Press **Record**. If the three-second countdown is on, wait for the timer before you speak.
+
 - **Pause / Resume**
 - **Restart** — discard the current take and start over
 - **Cancel** — discard without saving
@@ -46,18 +46,15 @@ Click **Stop** when you're done.
 
 Click **Open Studio** (or it opens automatically after stopping) to load your recording into the editor.
 
+Check a short take before recording the whole demo. Listen for your voice, check the webcam framing and make sure no private notifications or notes appear.
+
 ## 6. Trim and export
 
-- Park the playhead where you want a cut and press `T` (or the scissors button) — a two-second trim region drops there. Drag its edges to adjust what gets removed.
+Place the playhead at the start of the pause, press `T` and drag the edges of the trim to cover it. Replay the cut.
+
 - Click **Export** in the top bar, check the format and quality, and hit **Export**.
 - When it finishes, click **Show in folder** to find your file.
 
-That's the core loop. For the full editing toolset — zooms, speed changes, annotations, cursor styling, webcam layout — see [Editing & timeline](./editing-timeline.md). To assemble several takes into one video, see [Media library](./media-library.md).
+Keep the `.openscreen` file and all its source media together. The project saves automatically. Export a separate copy to share.
 
-:::note
-The top bar switches the editor between three modes: **Media** (your clips), **Edit** (everything above), and **Record** (set up the next recording without leaving the app).
-:::
-
-:::tip
-Save your work as a project (`⌘/Ctrl S`) before exporting if you want to come back and keep editing later — `.openscreen` project files keep every layer editable, unlike the exported video.
-:::
+[Editing & timeline](./editing-timeline.md) · [Transcript editing](./captions.md#transcript-editing) · [Voice and avatar](./voice-and-avatar.md) · [Export](./export.md)

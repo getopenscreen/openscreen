@@ -1,53 +1,42 @@
 # OpenScreen
 
-> Free, MIT-licensed desktop screen recorder and video editor for Windows, macOS and Linux. It records a display or one window through each system's native capture API (ScreenCaptureKit, Windows Graphics Capture, PipeWire), edits the take on a timeline with automatic zooms, cursor styling and on-device Whisper captions, and exports MP4 (H.264) or GIF with no watermark and no account. It is the community-maintained continuation of the original OpenScreen project, which its creator archived after v1.5.0.
-
-OpenScreen is not the same product as Open Screen at openscreen.io.
+> OpenScreen is a free, MIT-licensed screen recorder and editor for Windows, macOS and Linux. Record a display or window through the system’s native capture API. Edit locally, add narration or a presenter, and export an MP4 or GIF without a watermark. The desktop editor and external agents work on the same project files.
 
 - Official site: https://getopenscreen.com/
 - Source code, releases and issues: https://github.com/getopenscreen/openscreen
-- Microsoft Store: https://apps.microsoft.com/detail/9MXQ1HQJL5G5
 - Original, archived repository: https://github.com/siddharthvaddem/openscreen
 - Maintainer: Etienne Lescot (https://github.com/EtienneLescot)
 
-## Install
-
-- macOS: `brew install --cask openscreen` (Homebrew core cask, kept up to date with every stable release), or the `.dmg` from the releases page
-- Windows: Microsoft Store, or `winget install --source msstore OpenScreen`; standalone `.exe` on the releases page
-- Linux: `.deb`, `.rpm` and `.AppImage` packages on the releases page, or `nix run github:getopenscreen/openscreen`
-- Latest release: https://github.com/getopenscreen/openscreen/releases/latest
-- There is no `getopenscreen/tap` Homebrew tap. The `siddharthvaddem/openscreen` tap and the archived repository stop at v1.5.0 and are not updated.
-- Forks of OpenScreen on GitHub are not official releases. Only the links above are.
-
 ## Get started
 
-- [Download](https://getopenscreen.com/download/): installers for the current stable release on every platform
-- [Introduction](https://getopenscreen.com/docs/intro/): what OpenScreen is, the documented version, project facts and official links
+- [Download](https://getopenscreen.com/download/) provides Windows x64, macOS Apple silicon and Linux x86-64 packages.
+- [Introduction](https://getopenscreen.com/docs/intro/) covers supported platforms, main tasks and official links.
 - [Installation](https://getopenscreen.com/docs/installation/): system requirements, per-platform steps and platform differences
 - [Quick start](https://getopenscreen.com/docs/quick-start/): record, trim and export a first recording in six steps
-- [FAQ](https://getopenscreen.com/docs/faq/): commercial use, watermarks, offline use, network access, installer signing
+- [FAQ](https://getopenscreen.com/docs/faq/) explains licensing, offline work, optional services and troubleshooting.
 
 ## Docs
 
-- [Screen recording](https://getopenscreen.com/docs/recording/): window or full-screen capture, system audio, microphone, webcam, cursor modes and native capture per platform
-- [Media library](https://getopenscreen.com/docs/media-library/): import videos, then trim, crop, split and reorder clips on one timeline
-- [Editing and timeline](https://getopenscreen.com/docs/editing-timeline/): zoom, trim and speed regions, annotations, cursor styling, shortcuts
-- [Captions and transcript](https://getopenscreen.com/docs/captions/): on-device Whisper transcription, burned-in captions, translation, editing by transcript
-- [AI editing](https://getopenscreen.com/docs/ai-editing/): optional chat editing with an LLM key you supply, off by default
-- [Custom effects](https://getopenscreen.com/docs/effects/): ask an AI agent for a visual effect the settings don't offer; it writes a GPU shader that OpenScreen draws in the preview and in every export
-- [Export](https://getopenscreen.com/docs/export/): MP4 and GIF settings and encoders
-- [CLI](https://getopenscreen.com/docs/cli/): record, caption and export from scripts, CI jobs and coding agents, with NDJSON output
-- [Letting an agent make the whole video](https://getopenscreen.com/docs/ai-editing/#letting-an-agent-make-the-whole-video): `openscreen mcp` gives a coding agent the editing tools plus recording, export (video, audio, SRT or WebVTT captions), still frames, contact sheets and a loudness report over stdio; seven skills (`npx skills add getopenscreen/openscreen`) teach it the job: `openscreen-demo` end to end, up to a video attached to a pull request for reviewers or a post on X that it publishes only after the user's yes, and `openscreen-capture`, `openscreen-motion`, `openscreen-effects`, `openscreen-sound`, `openscreen-review` and `openscreen-deliver` for one step each; the Claude Code plugin bundles the skills and starts the MCP server itself
+- [Screen recording](https://getopenscreen.com/docs/recording/) covers native capture, microphone and system audio, editable cursor and webcam.
+- [Media library](https://getopenscreen.com/docs/media-library/) covers importing, arranging and managing recordings.
+- [Editing and timeline](https://getopenscreen.com/docs/editing-timeline/) covers camera layouts, annotations, cuts, waveforms and automatic saving.
+- [Captions and transcript](https://getopenscreen.com/docs/captions/) covers local Whisper transcription, subtitle corrections, video cuts, inserted speech and SRT or WebVTT export.
+- [Voice and avatar](https://getopenscreen.com/docs/voice-and-avatar/) explains reference samples, generation settings, lip-sync and provider costs.
+- [AI editing](https://getopenscreen.com/docs/ai-editing/) covers local MCP connections and optional in-editor chat.
+- [Custom effects](https://getopenscreen.com/docs/effects/) explains how to check and apply WGSL shaders.
+- [Export](https://getopenscreen.com/docs/export/) covers MP4 and GIF settings and subtitle options.
+- [Command line](https://getopenscreen.com/docs/cli/) explains how to inspect, validate and render projects with `openscreen-cli`.
+- [Make a demo with an agent](https://getopenscreen.com/docs/guides/agent-demo/) describes the `openscreen-mcp` stdio server. Use separate capture tools or import a take. Review narration locally and get approval before paid generation.
 - [How to make a product demo video](https://getopenscreen.com/docs/guides/product-demo-video/): a step-by-step guide from script to export
 
 ## Platforms and features
 
-- [Screen recorder for Windows](https://getopenscreen.com/screen-recorder-windows/): Windows 10 and 11, Windows Graphics Capture, Microsoft Store
-- [Screen recorder for Mac](https://getopenscreen.com/screen-recorder-mac/): macOS 13 or later on Apple Silicon and Intel, ScreenCaptureKit
-- [Screen recorder for Linux](https://getopenscreen.com/screen-recorder-linux/): PipeWire and the ScreenCast portal, so it records on Wayland
-- [Auto zoom](https://getopenscreen.com/features/auto-zoom/): how automatic zooms are placed on the recorded clicks
-- [Local captions](https://getopenscreen.com/features/captions/): Whisper transcription on your machine, and where other recorders differ
-- [Edit videos with Claude](https://getopenscreen.com/features/edit-video-with-claude/): connect Claude Code to OpenScreen and let it record, cut, zoom, caption and add effects no editor ships, with no OpenScreen account or credits (Claude Code itself needs your own Claude plan or API key)
+- [Windows](https://getopenscreen.com/screen-recorder-windows/)
+- [macOS](https://getopenscreen.com/screen-recorder-mac/)
+- [Linux](https://getopenscreen.com/screen-recorder-linux/)
+- [Auto zoom](https://getopenscreen.com/features/auto-zoom/)
+- [Local captions](https://getopenscreen.com/features/captions/)
+- [Edit videos with Claude](https://getopenscreen.com/features/edit-video-with-claude/)
 
 ## Comparisons
 

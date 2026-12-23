@@ -13,24 +13,19 @@ keywords:
 
 # Médiathèque et clips
 
-Un projet n'est pas un enregistrement unique : c'est un ensemble de sources et une liste ordonnée de clips découpés dans ces sources. Le mode **Médias** sert à gérer les sources ; la rangée de clips, en bas de la timeline, sert à les organiser.
+Ajoutez vos prises dans **Médias**, puis choisissez sur la timeline les passages à conserver.
 
 ## Mode Médias {#media-mode}
 
-Choisissez **Médias** dans la barre supérieure. La zone principale affiche une carte par source du projet, avec un champ de recherche au-dessus.
+Importez une vidéo dans **Médias**. Si elle ne figure pas encore sur la timeline, faites-la glisser sur la rangée des clips. Utilisez `M` pour ajouter du son et les [annotations d’image](./editing-timeline.md#annotations) pour un logo.
 
-Sélectionnez une carte pour ouvrir son panneau de détails :
-
-- **Transcription de la source** : le texte complet de ce média, avec son état (Aucune transcription / Transcription en attente / Téléchargement du modèle vocal / Démarrage du modèle vocal / Transcription en cours / Transcription prête / Aucune parole détectée / Aucune piste audio / Échec de la transcription) et la langue détectée.
-- **Régénérer en** : relance Whisper en local pour ce média, soit en détection **Auto**, soit en forçant l'une des 100 langues prises en charge par Whisper.
-
-**Importer un média** ajoute une vidéo depuis le disque. La boîte de dialogue accepte `webm`, `mp4`, `mov`, `avi`, `mkv`, `m4v`, `wmv`, `flv` et `ts`. Cette zone ne contient que des vidéos : la musique et les autres fichiers audio s'ajoutent depuis le menu **Ajouter un audio** de la barre d'outils de la timeline, et les images s'ajoutent comme [annotations image](./editing-timeline.md#annotations).
-
-Importer une source ne la place *pas* sur la timeline. Pour cela, faites glisser sa carte sur la rangée de clips.
+[Transcrire](./captions.md#transcribing)
 
 ## Clips sur la timeline {#clips-on-the-timeline}
 
 La rangée du bas de la timeline est la bande des clips. Chaque clip affiche sa propre forme d'onde.
+
+**Lire les formes d’onde.** Quand les deux courbes sont présentes, celle du haut représente la voix enregistrée ou générée. Celle du bas représente le son système et les pistes ajoutées. Les pointillés indiquent un texte en attente de voix. Déplacez un clip inséré pour déplacer ensemble son texte, sa voix et son image.
 
 - **Glissez pour réordonner.** Les régions posées au-dessus suivent leur clip : un zoom placé sur un clip reste sur ce clip quand celui-ci bouge.
 - **Double-cliquez** (ou utilisez le crayon d'un clip) pour ouvrir **Modifier le clip** : points d'entrée et de sortie avec une plage que l'on peut parcourir, et un rectangle de recadrage avec des poignées déplaçables, des valeurs X/Y/L/H numériques et des préréglages de proportions. Le recadrage se règle clip par clip.
@@ -50,10 +45,10 @@ Le réglage **Format** de l'onglet **Composition** définit la forme du cadre 
 - **Enregistrement d'écran** : ouvre directement le [mode Enregistrement](./recording.md#recording-from-the-editor-rec-mode).
 - **Importer un média** : ouvre le sélecteur de fichiers.
 
-**Ouvrir un projet** liste vos fichiers `.openscreen` récents avec un champ de recherche, la navigation au clavier et un bouton **Parcourir les fichiers…** pour chercher ailleurs. Vous pouvez aussi déposer un fichier `.openscreen` sur l'éditeur vide.
-
-L'icône de corbeille sur la ligne d'un projet le supprime après confirmation. Ses enregistrements sont conservés, sauf si vous activez **Placer aussi ses enregistrements dans la Corbeille** : les prises du dossier d'enregistrements d'OpenScreen partent alors dans la Corbeille du système, sauf celles qu'un autre projet utilise encore, que la ligne nomme. Si la Corbeille les refuse, comme sur certains systèmes Linux et certains disques, OpenScreen demande avant de les supprimer définitivement.
+Gardez le fichier `.openscreen` avec tous ses médias sources. Le projet s’enregistre automatiquement. Exportez une copie à partager.
 
 ## Gérer les enregistrements {#managing-recordings}
+
+Quand vous supprimez un projet, vous pouvez aussi mettre ses enregistrements à la corbeille. Seules les prises créées par OpenScreen et inutilisées dans les autres projets sont proposées. Les vidéos importées restent en place.
 
 **Gérer les enregistrements**, dans le menu OpenScreen, liste toutes les prises de votre dossier d'enregistrements, de la plus récente à la plus ancienne, avec leur taille et les projets qui les utilisent. Cochez celles à retirer, ou utilisez **Sélectionner les inutilisés**, puis **Supprimer** : elles partent dans la Corbeille du système avec leurs fichiers de curseur et de caméra. Si un projet utilise encore une prise sélectionnée, la confirmation nomme ce projet, qui perdra ces médias. Si la Corbeille les refuse, OpenScreen demande avant de les supprimer définitivement. Les prises utilisées par le projet ouvert dans l'éditeur sont listées, mais ne peuvent pas être supprimées.

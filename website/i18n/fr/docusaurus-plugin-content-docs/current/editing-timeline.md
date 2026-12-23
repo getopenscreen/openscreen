@@ -2,7 +2,7 @@
 id: editing-timeline
 title: Montage et timeline
 sidebar_position: 6
-description: "Monter dans la timeline d'OpenScreen : régions de zoom, coupe et vitesse, segments Caméra plein écran, annotations, style du curseur, inspecteur flottant."
+description: "Organiser les clips, lire les formes d’onde et ajuster les zooms, les coupes, la disposition de la caméra, la vitesse et les annotations dans OpenScreen."
 keywords:
   - éditeur vidéo avec timeline
   - zoom sur une vidéo
@@ -24,19 +24,19 @@ L'éditeur a trois modes, que l'on change avec le sélecteur segmenté de la bar
 
 Tout ce qui suit décrit le mode **Édition** : un aperçu redimensionnable en haut, une timeline en dessous. Faites glisser la poignée qui les sépare pour rééquilibrer le partage.
 
-## Inspecteur flottant {#floating-inspector}
+Ouvrez la [transcription](./captions.md#transcript-editing) pour corriger un nom, couper une phrase ou insérer un arrêt sur image le temps d’une explication.
 
-Une barre d'icônes flottante se superpose à l'aperçu. Elle donne accès à cinq onglets :
+![OpenScreen sous Windows avec les fonds à droite de l’aperçu et les pistes de zoom et de caméra en dessous](/img/guides/studio-fr.webp)
+
+## Inspecteur flottant {#floating-inspector}
 
 | Onglet | Ce qu'il contrôle |
 |---|---|
-| **Composition** | Une section d'arrière-plan (image, couleur unie ou dégradé derrière votre enregistrement ; importez votre propre image ou choisissez parmi les préréglages), avec une ligne **Animation** (Aucun, Dérive, Aurore, Vagues) qui anime aussi bien les dégradés que les images, et un flou d'arrière-plan de 0 à 100 %. Puis le cadre : l'ombre (Aucune, Légère, Moyenne, Forte), la marge, l'arrondi des coins et le flou de mouvement. Sa ligne **Format** définit la forme de sortie pour l'aperçu et l'export : **Auto** (par défaut pour les nouveaux projets), qui ajuste le cadre autour de votre enregistrement et de la disposition caméra avec une marge égale sur chaque bord, les formes propres à vos clips sous **Original**, plus 16:9, 9:16, 1:1, 4:3, 4:5, 16:10 et 10:16. |
-| **Disposition caméra** | La composition de la webcam : incrustation d'image, empilement vertical, double cadre ou sans webcam. Effet miroir et « réduire au zoom ». En incrustation : forme de la caméra (carrée, ou originale : les proportions de la caméra elle-même, une caméra en portrait reste en portrait), arrondi (tout à fait ronde, une caméra carrée devient un cercle), taille et position : l'un des huit emplacements le long du bord, toujours à la même distance de celui-ci. Faites glisser la webcam sur le canevas : elle se cale sur l'emplacement le plus proche. |
+| **Composition** | Choisissez un cadre horizontal pour un site web ou vertical pour un fil mobile. Un fond fixe permet de mieux suivre le curseur. |
+| **Disposition caméra** | Vérifiez que le clip sélectionné contient une piste caméra ou [ajoutez un avatar](./voice-and-avatar.md) avant de choisir une disposition avec caméra. |
 | **Audio** | Le niveau de sortie, appliqué de la même façon dans l'aperçu et à l'export. |
 | **Curseur** | Utile uniquement pour les enregistrements faits en mode curseur éditable, sous Windows, macOS ou Linux. Afficher/masquer et le masquage automatique, le style du curseur avec son interrupteur **Curseur 3D**, les types de curseur (chaque type que montre la vidéo, dessiné tel qu'enregistré ou comme la flèche), des glissières pour la taille (jusqu'à huit fois le curseur système), le lissage et le flou de mouvement, le rebond au clic (Aucun, Léger, Marqué), et **Impact du clic**, qui repousse l'écran à chaque clic, avec toutes les caméras. |
 | **Transcription** | La transcription agrégée de tous les clips, modifiable : voir [Montage par la transcription](./captions.md#transcript-editing). Son bouton **Sous-titres** active les sous-titres, les met en forme et les traduit : voir [Sous-titres et transcription](./captions.md#captions). |
-
-Le bouton **crayon** de la même barre ouvre la fenêtre **Modifier le clip** pour le clip sélectionné : un rectangle de recadrage déplaçable avec des champs numériques X/Y/L/H et des préréglages de proportions, plus les points d'entrée et de sortie du clip. Le recadrage se règle clip par clip, pas pour tout le projet.
 
 Sélectionner une région sur la timeline (un bloc de zoom, de coupe, d'annotation, de vitesse ou Caméra plein écran) remplace le contenu de l'onglet par un inspecteur propre à cette région, décrit plus bas avec chaque type de région.
 
@@ -47,14 +47,14 @@ Sélectionner une région sur la timeline (un bloc de zoom, de coupe, d'annotati
   - **Coupes intelligentes** (avec la mention *Avec l'IA*) : confie plutôt la tâche à l'agent IA, qui a besoin d'un [fournisseur connecté](./ai-editing.md).
 - **Vitesse** (`S`) : ajoute une région de changement de vitesse à la tête de lecture.
 - **Commentaire** (`A`) : ajoute une annotation à la tête de lecture.
-- **Couper** (`T`) : place une coupe de deux secondes (une « région de coupe ») à la tête de lecture. Faites glisser ses bords pour la redimensionner, comme toute autre région.
+- Placez la tête de lecture au début du silence, appuyez sur `T` et faites glisser les bords de la coupe pour couvrir le passage. Réécoutez le raccord.
 - **Ajouter un zoom** (`Z`) : place une région de zoom animée à la tête de lecture.
 - **Mise au point automatique** (viseur) : un interrupteur ; activé, chaque région de zoom suit le curseur et le réglage de mise au point propre à chaque zoom se verrouille.
-- **Caméra plein écran** (`C`) : ajoute un segment où la webcam occupe tout le cadre.
+- **Changer la disposition** (`C`)
 
 Faites glisser les bords d'une région pour la redimensionner, ou le bloc lui-même pour la déplacer. Les régions s'aimantent à la tête de lecture, aux bords des autres régions, ainsi qu'au début et à la fin de la timeline. `Ctrl/Cmd + C` / `Ctrl/Cmd + V` copie les attributs d'une région sélectionnée sur une autre région du même type.
 
-`Shift` + molette fait défiler la timeline ; `Ctrl` + molette zoome et dézoome. Ces deux gestes sont rappelés à côté des commandes de lecture.
+**Lire les formes d’onde.** Quand les deux courbes sont présentes, celle du haut représente la voix enregistrée ou générée. Celle du bas représente le son système et les pistes ajoutées. Les pointillés indiquent un texte en attente de voix. Déplacez un clip inséré pour déplacer ensemble son texte, sa voix et son image.
 
 ### Régions de zoom {#zoom-regions}
 
@@ -68,19 +68,25 @@ Les régions de zoom placées par **Amélioration auto → Zooms automatiques** 
 
 ### Régions de coupe {#trim-regions}
 
-Un passage coupé est retiré de la lecture et de l'export. L'inspecteur indique la durée de source que masque la coupe et propose une seule action, **Restaurer (supprimer le découpage)**, qui la supprime ; vous pouvez aussi appuyer sur `Del`. Les mêmes coupes peuvent aussi se faire depuis le texte, dans la [transcription](./captions.md#transcript-editing).
+Placez la tête de lecture au début du silence, appuyez sur `T` et faites glisser les bords de la coupe pour couvrir le passage. Réécoutez le raccord.
+
+[Montage par la transcription](./captions.md#transcript-editing)
 
 ### Régions de vitesse {#speed-regions}
 
-Une rangée de boutons de préréglage (0.5×, 1×, 1.5×, 2×, 4×) et un champ numérique libre pour toute autre vitesse de 0.25× à 16×. Dans les deux cas, l'export restitue la vitesse réelle.
+Sélectionnez une zone de vitesse et réglez la vitesse de lecture. Essayez 2× pour raccourcir une attente ou 0,5× pour détailler un geste rapide. Vérifiez le raccord de chaque côté.
 
-### Régions Caméra plein écran {#full-camera-regions}
+### Changer la disposition {#layout-regions}
 
-Un passage où la webcam remplit le cadre au lieu de rester dans l'emplacement que lui donne sa disposition : utile pour une introduction face caméra au milieu d'un enregistrement d'écran. N'a de sens que si l'enregistrement contient une piste webcam.
+Placez la tête de lecture au bon endroit, appuyez sur `C` et choisissez une disposition pour ce passage. Vous pouvez afficher l’écran et la caméra côte à côte, incruster le visage sur la vidéo ou afficher seulement la caméra ou l’écran. Faites glisser les bords du segment pour ajuster sa durée.
+
+Vérifiez que le clip sélectionné contient une piste caméra ou [ajoutez un avatar](./voice-and-avatar.md) avant de choisir une disposition avec caméra.
 
 ### Régions d'effet {#effect-regions}
 
-Un effet visuel qu'un agent IA a écrit pour le projet. Sa rangée apparaît sous les passages Caméra plein écran dès que le projet en contient un : voir [Effets personnalisés](./effects.md#in-the-editor).
+Sélectionnez l’effet sur la timeline. Déplacez le bloc pour changer son point de départ ou faites glisser ses bords pour régler sa durée.
+
+[Effets personnalisés](./effects.md)
 
 ### Annotations {#annotations}
 
@@ -92,10 +98,6 @@ Textes, images et flèches se posent sur le cadre : faites-les glisser où vous 
 - **Image** : importez un JPG, PNG, GIF ou WebP.
 - **Flèche** : huit directions, épaisseur du trait (1–20) et couleur.
 - **Flou** : un masque de confidentialité. Gaussien ou Mosaïque, rectangle ou ovale. Faites-le glisser et redimensionnez-le sur l'enregistrement comme toute autre annotation.
-
-:::note
-Il n'est plus possible de dessiner des formes de flou à main levée. Celles qui existent s'affichent encore, mais sous la forme de leur boîte englobante : elles couvrent volontairement trop, plutôt que de laisser visible dans l'export quelque chose que vous aviez marqué comme privé. L'inspecteur le signale quand il en rencontre une.
-:::
 
 ## Style du curseur {#cursor-styling}
 
@@ -111,35 +113,20 @@ L'icône d'engrenage de la barre supérieure ouvre la fenêtre des raccourcis, o
 | Ajouter une coupe | `T` |
 | Ajouter une vitesse | `S` |
 | Ajouter une annotation | `A` |
-| Ajouter une caméra en plein écran | `C` |
+| Changer la disposition | `C` |
 | Ajouter un audio | `M` |
-| Enregistrer une voix off | `V` |
-| Supprimer la sélection | `Ctrl/Cmd + D` |
+| Montage par la transcription | `V` |
+| Dupliquer la sélection | `Ctrl/Cmd + D` |
 | Lecture / Pause | `Space` |
-| Copier les attributs de la région | `Ctrl/Cmd + C` |
-| Coller les attributs de la région | `Ctrl/Cmd + V` |
-| Ouvrir l'application (fonctionne depuis n'importe quelle application) | `Ctrl/Cmd + Shift + O` |
-
-Fixes (non réaffectables) :
-
-| Action | Raccourci |
-|---|---|
 | Annuler | `Ctrl/Cmd + Z` |
 | Rétablir | `Ctrl/Cmd + Shift + Z` (ou `+ Y`) |
 | Supprimer la sélection (alt) | `Del` / `⌫` |
-| Parcourir les annotations en avant / en arrière | `Tab` / `Shift + Tab` |
 | Image précédente / suivante | `←` / `→` |
-| Panoramique de la timeline | `Shift + Scroll` |
-| Zoom de la timeline | `Ctrl + Scroll` |
 
 ## Enregistrer votre travail {#saving-your-work}
 
-Les modifications sont stockées dans un fichier de projet `.openscreen`, distinct de toute vidéo exportée et entièrement modifiable :
+Gardez le fichier `.openscreen` avec tous ses médias sources. Le projet s’enregistre automatiquement. Exportez une copie à partager.
 
-- **Enregistrer le projet** (`Ctrl/Cmd + S`) : enregistre dans le fichier existant, ou demande un emplacement la première fois.
-- **Charger un projet** (`Ctrl/Cmd + O`) : ouvre un fichier `.openscreen` existant.
-- **Nouveau projet** (`Ctrl/Cmd + N`) : vide le projet en cours.
-
-La barre supérieure affiche un indicateur **Enregistré** / **Non enregistré**, et fermer avec des modifications non enregistrées vous propose d'enregistrer, d'ignorer les modifications ou d'annuler.
+Conservez une copie du projet et de ses fichiers sources avant un montage important.
 
 Quand vous êtes prêt, passez à [Export](./export.md).

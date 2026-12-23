@@ -58,11 +58,7 @@
     "message": "下载 Windows、macOS 和 Linux 版"
   },
   "download.meta.description": {
-    "message": "免费下载 OpenScreen，支持 Windows、macOS 和 Linux：Microsoft Store、.exe、.dmg、.deb、.rpm、.pacman、AppImage、Nix flake。开源软件，无需账号。"
-  },
-  "download.hero.badge.release": {
-    "message": "{tag} · MIT 许可证",
-    "description": "{tag} is the release tag, e.g. v1.11.0"
+    "message": "下载适用于 Windows、macOS 或 Linux 的 OpenScreen。免费开源，无需账号。"
   },
   "download.hero.badge.noRelease": {
     "message": "MIT 许可证 · 永久免费"
@@ -100,13 +96,13 @@
   "download.panels.nix.foot.installationGuide": {
     "message": "安装指南"
   },
-  "download.preRelease.title": {
-    "message": "想试试即将推出的版本？"
+  "download.history.title": {
+    "message": "版本历史"
   },
-  "download.preRelease.body": {
-    "message": "两个稳定版之间会发布候选版本，与旧版本、校验和以及完整的发布说明放在一起。"
+  "download.history.body": {
+    "message": "在 GitHub 上查看历史版本、校验和及发行说明。"
   },
-  "download.preRelease.cta": {
+  "download.history.cta": {
     "message": "浏览所有版本"
   },
   "download.started.title": {
@@ -124,99 +120,15 @@
   "home.meta.description": {
     "message": "把屏幕录制变成精美的演示视频：自动缩放、自定义背景、可编辑光标。适用于 Windows、macOS 和 Linux，免费开源，无水印。"
   },
-  "home.hero.tagline": {
-    "message": "自动缩放、流畅光标和精美边框。录制、调整、分享。"
-  },
   "home.hero.download": {
     "message": "下载"
-  },
-  "home.features.kicker": {
-    "message": "此外"
-  },
-  "home.features.title": {
-    "message": "免费、本地、跨平台：截图展示不了的三件事。"
-  },
-  "home.features.summary": {
-    "message": "OpenScreen 是一款免费、开源的录屏与视频剪辑软件，支持 Windows、macOS 和 Linux：放进去的是原始录屏，产出的是成品演示视频，属于 {screenStudio} 开创的这类工具。它采用 MIT 许可证，没有水印，无需账号，是{originalProject}的延续；原作者在 v1.5.0 之后将原项目归档。",
-    "description": "{screenStudio} is a link to the Screen Studio comparison page."
-  },
-  "home.features.summary.screenStudio": {
-    "message": "Screen Studio",
-    "description": "A product name, used as a link."
-  },
-  "home.features.summary.originalProject": {
-    "message": "原版 OpenScreen 项目"
-  },
-  "home.features.free.title": {
-    "message": "MIT 许可证，永久免费"
-  },
-  "home.features.free.body": {
-    "message": "没有付费墙，没有高级版，没有用量上限。所有功能都免费提供，个人和商业用途均可。"
-  },
-  "home.features.local.title": {
-    "message": "不上传任何内容"
-  },
-  "home.features.local.body": {
-    "message": "录制、转录和渲染全部在你的电脑上完成，视频始终留在本机。只有在你主动使用时才会发送文字：聊天面板和字幕翻译，两者都使用你自己提供的密钥。转录功能会在首次运行时下载一次 264 MB 的 Whisper 模型。"
-  },
-  "home.features.platforms.title": {
-    "message": "Windows、macOS、Linux"
-  },
-  "home.features.platforms.body": {
-    "message": "同一套源代码，在每个系统上都使用原生采集。提供 Microsoft Store 版、.dmg、.exe、.deb、.rpm、.pacman、AppImage 和 Nix flake。"
-  },
-  "home.install.kicker": {
-    "message": "快速上手"
-  },
-  "home.install.title": {
-    "message": "下载并安装"
-  },
-  "home.install.mac.comment": {
-    "message": "# 打开 .dmg，然后"
-  },
-  "home.install.mac.action": {
-    "message": "将 OpenScreen 拖到“应用程序”文件夹。"
-  },
-  "home.install.mac.foot": {
-    "message": "已签名并经过公证。使用 ScreenCaptureKit 采集；授予“辅助功能”权限后，还会记录光标形状和点击。"
-  },
-  "home.install.windows.comment": {
-    "message": "# 在终端中安装 Microsoft Store 版"
-  },
-  "home.install.windows.foot": {
-    "message": "使用 Windows Graphics Capture 采集，系统音频开箱即录，摄像头通过 Media Foundation 采集。"
-  },
-  "home.install.linux.comment": {
-    "message": "# 从 Releases 下载 .deb，然后"
-  },
-  "home.install.linux.foot": {
-    "message": "通过 ScreenCast 门户进行 PipeWire 采集；需要 PipeWire 和 xdg-desktop-portal。"
-  },
-  "home.install.note": {
-    "message": "Windows 另有 {exe} 安装程序。它没有代码签名，因此运行前 SmartScreen 会发出警告：请选择“更多信息”，再选择“仍要运行”。Linux 另提供 {rpm}、{pacman}、AppImage 和 Nix flake。所有安装文件都在 {releasesPage}，完整步骤见{installation}页面。各系统能录制什么，请参阅 {windows}、{mac} 和 {linux} 页面。",
-    "description": "{exe}, {rpm} and {pacman} are file extensions shown as code. {windows}, {mac} and {linux} link to the platform pages. More info and Run anyway are SmartScreen's buttons: use the labels Windows shows in your language."
-  },
-  "home.install.note.releasesPage": {
-    "message": "Releases 页面"
-  },
-  "home.install.note.installation": {
-    "message": "安装"
-  },
-  "home.install.note.windows": {
-    "message": "Windows"
-  },
-  "home.install.note.mac": {
-    "message": "Mac"
-  },
-  "home.install.note.linux": {
-    "message": "Linux"
   },
   "editor.skipLink": {
     "message": "跳过编辑器演示，直接前往下载"
   },
   "editor.title": {
-    "message": "你真正会用到的五项操作",
-    "description": "Read by screen readers only: the heading of the five captioned steps below"
+    "message": "编辑器一览",
+    "description": "Heading for the editor steps, visible in the static layout"
   },
   "recreation.style.kicker": {
     "message": "样式"
@@ -254,15 +166,6 @@
   "recreation.timeline.sub": {
     "message": "缩放、变速、剪辑、评论，每项编辑都会以一个色块出现在时间轴上。"
   },
-  "recreation.transcript.kicker": {
-    "message": "转录文本"
-  },
-  "recreation.transcript.title": {
-    "message": "像编辑文字一样编辑视频"
-  },
-  "recreation.transcript.sub": {
-    "message": "删掉一个词或一段静音，对应的剪切就会出现在时间轴上。所有操作都是非破坏性的。"
-  },
   "showcase.record.kicker": {
     "message": "录制"
   },
@@ -270,7 +173,7 @@
     "message": "它借助操作系统录制，而不是绕开系统。"
   },
   "showcase.record.body": {
-    "message": "选择一个窗口或一个显示器。macOS 通过 ScreenCaptureKit，Windows 通过 Windows Graphics Capture，Linux 通过 PipeWire 和 ScreenCast 门户：每个平台用的都是系统自身提供的采集途径。指针以数据形式记录，而不是烧进像素里，正因如此，你才能在本页上方重新设置它的样式。"
+    "message": "选择窗口或显示器。OpenScreen 在 macOS 上使用 ScreenCaptureKit，在 Windows 上使用 Windows Graphics Capture，在 Linux 上使用 PipeWire 和 ScreenCast 门户。光标会单独记录，方便你在录制后更改它的外观。"
   },
   "showcase.record.fact": {
     "message": "ScreenCaptureKit · Windows Graphics Capture · PipeWire · 系统音频无需额外驱动"
@@ -327,7 +230,7 @@
     "message": "描述你要的修改，代理来完成。"
   },
   "showcase.agent.body": {
-    "message": "本页上方的向导根据光标去过的位置放置缩放。AI 代理更进一步：它读取真实的转录文本和真实的时间轴，因此回答时会给出你可以去核对的时间码，说明要剪掉哪些片段、能省下多少时间。它做的每项编辑都是可撤销的普通编辑，并且需要你自己提供的提供方密钥。在你连接之前，什么都不会运行。"
+    "message": "自动缩放会跟随你的点击。AI 代理会读取转录文本和时间轴，列出建议剪掉的片段、相应的时间码和可缩短的时长。每项编辑都可以撤销。输入你自己的 API 密钥后，代理才会启用。"
   },
   "showcase.agent.fact": {
     "message": "自带密钥 · 默认关闭 · 每项编辑均可撤销"
@@ -777,7 +680,7 @@
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.edit-by-transcript": {
-    "message": "在编辑器的转录文本中选中并删除一句话，时间线上随即出现对应的剪切。",
+    "message": "剪掉选中的句子后，视频缩短了 3 秒。恢复该片段后，视频时长回到 27 秒。",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.tighten-pauses": {
@@ -785,11 +688,11 @@
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.background-picker": {
-    "message": "编辑器的背景选择器依次切换壁纸、渐变和纯色，然后开启动态背景 Aurora。",
+    "message": "同一段录屏依次使用壁纸、蓝绿色渐变和纯色背景。",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.every-format": {
-    "message": "同一段录制依次导出为 16:9、方形和竖屏，构图跟随光标。",
+    "message": "同一段录制内容依次切换为横屏、正方形和竖屏，取景范围跟随光标移动。",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.sensitive-data-mask": {
@@ -824,157 +727,9 @@
     "message": "在编辑器聊天面板中输入的请求，以及代理所做的编辑出现在时间线上。",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
-  "films.default.kicker": {
-    "message": "开箱即用"
-  },
-  "films.default.title": {
-    "message": "第一条素材就好看。"
-  },
-  "films.default.lead": {
-    "message": "每段新录制打开时都{zoomed}，带壁纸、边距、阴影和圆角。想改哪里都行，也可以直接导出。"
-  },
-  "films.default.lead.zoomed": {
-    "message": "已经在你的点击处放大"
-  },
-  "films.default.note.zooms": {
-    "message": "{t} 每段素材都按固定规则在你点击的位置放大：不用 AI，也不联网。可在录制模式中关闭。"
-  },
-  "films.default.note.zooms.t": {
-    "message": "按点击放大。"
-  },
-  "films.default.note.frame": {
-    "message": "{t} 壁纸、边距、阴影、圆角和一点动态模糊，在你动手之前就已经就位。"
-  },
-  "films.default.note.frame.t": {
-    "message": "现成的画面。"
-  },
-  "films.default.note.cursor": {
-    "message": "{t} 指针与像素分开记录，所以录完后仍可更改它的大小和样式。"
-  },
-  "films.default.note.cursor.t": {
-    "message": "可以重做的光标。"
-  },
-  "films.depth.kicker": {
-    "message": "3D"
-  },
-  "films.depth.title": {
-    "message": "不只是缩放，还有纵深。"
-  },
-  "films.depth.lead": {
-    "message": "放大时可以倾斜屏幕或{orbit}，把指针画成带阴影的{cursor}，再把整段素材{device}，放在会动的背景上。"
-  },
-  "films.depth.lead.orbit": {
-    "message": "绕着它旋转"
-  },
-  "films.depth.lead.cursor": {
-    "message": "3D 光标"
-  },
-  "films.depth.lead.device": {
-    "message": "放进设备里"
-  },
-  "films.depth.tab.camera": {
-    "message": "3D 摄像机"
-  },
-  "films.depth.tab.cursors": {
-    "message": "光标"
-  },
-  "films.depth.tab.frames": {
-    "message": "设备边框"
-  },
-  "films.depth.tab.backgrounds": {
-    "message": "动态背景"
-  },
-  "films.depth.note.camera": {
-    "message": "{t} 每次缩放都可以保持平面、把屏幕向左或向右转，或跟随缩放焦点环绕屏幕。景深会柔化远侧。"
-  },
-  "films.depth.note.camera.t": {
-    "message": "3D 摄像机。"
-  },
-  "films.depth.note.cursors": {
-    "message": "{t} Studio Ink, Prism Glow, Pop Coral, Pixel Candy 和 Star Sprout，每一套都能画成带阴影的 3D 对象。"
-  },
-  "films.depth.note.cursors.t": {
-    "message": "五套光标。"
-  },
-  "films.depth.note.frames": {
-    "message": "{t} 窗口、笔记本电脑、手机或屏幕，浅色或深色，背景可用漂移、极光或波浪动画。"
-  },
-  "films.depth.note.frames.t": {
-    "message": "边框与动态。"
-  },
-  "films.camera.kicker": {
-    "message": "摄像头"
-  },
-  "films.camera.title": {
-    "message": "你的摄像头、你的屏幕，或两者兼有。"
-  },
-  "films.camera.lead": {
-    "message": "带摄像头的素材可以{layouts}，你身后的房间也可以在你自己的电脑上{blurred}、抠除或替换，无需绿幕。"
-  },
-  "films.camera.lead.layouts": {
-    "message": "画中画、左右并排、上下堆叠或全屏"
-  },
-  "films.camera.tab.layouts": {
-    "message": "布局"
-  },
-  "films.camera.note.layouts": {
-    "message": "{t} 画中画、双画框、垂直堆叠，或完全不用摄像头。"
-  },
-  "films.camera.note.layouts.t": {
-    "message": "四种布局。"
-  },
-  "films.camera.note.full": {
-    "message": "{t} 把时间线上的一段交给摄像头：它会放大到全屏，然后平滑地缩回。"
-  },
-  "films.camera.note.full.t": {
-    "message": "全屏摄像头。"
-  },
-  "films.camera.note.background": {
-    "message": "{t} 分割模型在你自己的电脑上把你和房间分开，什么都不会上传。"
-  },
-  "films.camera.note.background.t": {
-    "message": "虚化、抠图或替换。"
-  },
-  "films.ship.kicker": {
-    "message": "发布之前"
-  },
-  "films.ship.title": {
-    "message": "适配任何格式，模糊不该露出的内容。"
-  },
-  "films.ship.lead": {
-    "message": "一段素材可以变成{formats}，不该被看到的内容始终{blur}。"
-  },
-  "films.ship.lead.formats": {
-    "message": "横屏、方形或竖屏"
-  },
-  "films.ship.lead.blur": {
-    "message": "藏在模糊之下"
-  },
-  "films.ship.formats": {
-    "message": "{t} 同一段素材，可按 16:9、9:16、1:1、4:3、4:5、16:10 或 10:16 构图。"
-  },
-  "films.ship.formats.t": {
-    "message": "任意宽高比。"
-  },
-  "films.ship.blur": {
-    "message": "{t} 高斯或马赛克，矩形、椭圆或手绘形状，盖住邮箱、密钥或密码。"
-  },
-  "films.ship.blur.t": {
-    "message": "模糊区域。"
-  },
-  "films.label": {
-    "message": "更多应用功能，动起来看",
-    "description": "Read by screen readers only: names the section of feature videos"
-  },
   "demoLoop.camera-blur": {
     "message": "屏幕录制上的方形摄像头小窗。画面推近小窗，同时人物身后的房间变得模糊，随后再拉远。",
     "description": "Describes a short silent video loop of the app for screen readers."
-  },
-  "films.camera.lead.blurred": {
-    "message": "虚化"
-  },
-  "films.camera.tab.blur": {
-    "message": "背景虚化"
   },
   "demoLoop.title.classic-zoom": {
     "message": "自动放大点击处",
@@ -997,7 +752,7 @@
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
   "demoLoop.title.edit-by-transcript": {
-    "message": "在转录文本中删除文字来剪辑视频",
+    "message": "剪掉并恢复视频中的一句话",
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
   "demoLoop.title.tighten-pauses": {
@@ -1048,24 +803,6 @@
     "message": "请编辑器的代理完成修改",
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
-  "home.hero.kicker": {
-    "message": "开源录屏软件"
-  },
-  "home.hero.title": {
-    "message": "一次录制，就有精美的演示。"
-  },
-  "home.hero.reassurance": {
-    "message": "免费开源。无水印。无需账号。"
-  },
-  "home.hero.explore": {
-    "message": "滚动以探索编辑器"
-  },
-  "recreation.pause": {
-    "message": "暂停动画"
-  },
-  "recreation.play": {
-    "message": "播放动画"
-  },
   "download.cta.mac": {
     "message": "下载 Mac 版"
   },
@@ -1091,44 +828,130 @@
   "download.windows.arm.sublabel": {
     "message": "ARM64 · .exe · 未签名"
   },
-  "home.agents.copied": {
-    "message": "已复制"
-  },
-  "home.agents.copy": {
-    "message": "复制"
-  },
-  "home.agents.kicker": {
-    "message": "面向AI 代理"
-  },
-  "home.agents.title": {
-    "message": "你的AI 代理交付功能时，连视频一起交付。"
-  },
-  "home.agents.summary": {
-    "message": "OpenScreen 的 MCP 服务器把整件事交给 AI 代理：录制应用、用编辑器自己的工具剪辑录制内容、导出 MP4，并逐帧检查。把这段话粘贴到你的AI 代理（Claude Code、Codex、Cursor 等）中，你这次改动的视频就会出现在拉取请求里。"
-  },
-  "home.agents.foot": {
-    "message": "如果尚未安装 OpenScreen，它会在你同意后安装。Codex、Cursor 和其他任何 MCP 客户端也可以使用：{docs}。",
-    "description": "{docs} links to the AI editing docs."
-  },
-  "home.agents.foot.docs": {
-    "message": "手动设置"
-  },
   "footer.community.privacy": {
     "message": "隐私政策"
   },
   "footer.community.terms": {
     "message": "使用条款"
   },
-  "home.hero.agentBadge.copied": {
-    "message": "现在粘贴到你的AI 代理中"
+  "footer.product.agent": {
+    "message": "用智能体制作演示"
   },
-  "home.hero.agentBadge": {
-    "message": "用你的AI 代理制作演示"
+  "home.promise": {
+    "message": "把屏幕录制变成随时可分享的精美视频。"
   },
-  "home.hero.agentBadge.copy": {
-    "message": "复制提示词"
+  "home.open": {
+    "message": "免费开源。"
   },
-  "home.hero.stars": {
-    "message": "GitHub 上 {count} 颗星"
+  "home.download.title": {
+    "message": "下载 OpenScreen"
+  },
+  "home.download.platforms": {
+    "message": "Windows、macOS 和 Linux 均支持原生录制和 GPU 渲染。"
+  },
+  "home.github.star": {
+    "message": "在 GitHub 上加星"
+  },
+  "home.film.watch": {
+    "message": "查看制作过程"
+  },
+  "home.film.pause": {
+    "message": "暂停预览"
+  },
+  "home.film.play": {
+    "message": "播放预览"
+  },
+  "home.film.label": {
+    "message": "我如何用 OpenScreen 制作演示视频（英语）"
+  },
+  "home.film.open": {
+    "message": "打开视频文件"
+  },
+  "home.film.close": {
+    "message": "关闭视频"
+  },
+  "home.news.kicker": {
+    "message": "版本动态"
+  },
+  "home.news.close": {
+    "message": "关闭版本动态"
+  },
+  "home.news.title": {
+    "message": "你的数字人，你的声音"
+  },
+  "home.news.avatar": {
+    "message": "对着镜头录几秒，OpenScreen 就能创建你的数字人，并用你的声音朗读脚本。你或你的智能体可以随时修改台词，无需重新录制。"
+  },
+  "home.news.watch": {
+    "message": "观看演示"
+  },
+  "home.news.guide": {
+    "message": "阅读指南"
+  },
+  "home.news.notes": {
+    "message": "全部版本说明"
+  },
+  "home.news.link": {
+    "message": "v3 新功能"
+  },
+  "home.download.all": {
+    "message": "所有平台"
+  },
+  "home.news.native": {
+    "message": "在 Windows、macOS 和 Linux 上，原生渲染引擎利用 GPU 让预览更流畅、导出更快。"
+  },
+  "home.download.local": {
+    "message": "在本机录制并导出，无需账号，不加水印。"
+  },
+  "home.download.guide": {
+    "message": "安装指南"
+  },
+  "home.record.zoom": {
+    "message": "自动缩放"
+  },
+  "home.record.zoomCaption": {
+    "message": "画面跟随点击放大，然后回到全屏视图。"
+  },
+  "home.record.layout": {
+    "message": "布局"
+  },
+  "home.record.layoutCaption": {
+    "message": "将摄像头画面放在角落，或与录屏画面并排显示。"
+  },
+  "home.record.transcript": {
+    "message": "转录文本"
+  },
+  "home.record.transcriptCaption": {
+    "message": "选中一句话，点击“Cut video”即可从录屏中移除对应片段。"
+  },
+  "home.record.title": {
+    "message": "自己录制屏幕"
+  },
+  "home.record.body": {
+    "message": "选择一个窗口，按需打开摄像头，开始演示操作。OpenScreen 会自动构图并放大你点击的位置。完成后即可导出 MP4。"
+  },
+  "home.record.guide": {
+    "message": "制作首个演示视频"
+  },
+  "home.agent.title": {
+    "message": "让你的智能体制作演示视频"
+  },
+  "home.agent.body": {
+    "message": "刚上线新功能？让你常用的智能体试用它、编写脚本、录制操作，再用 OpenScreen 剪辑成演示视频。"
+  },
+  "home.agent.presenter": {
+    "message": "面对镜头录制几秒钟。OpenScreen 就能创建你的数字分身，并用你的声音解说演示。"
+  },
+  "home.agent.guide": {
+    "message": "通过 MCP 连接智能体"
+  },
+  "home.agent.note": {
+    "message": "你的智能体需要能操作该应用。可选的语音和数字分身服务可能会收费。"
+  },
+  "home.agent.video": {
+    "message": "智能体设计三个分镜，录制在 Atlas 中规划骑行路线的过程，然后在 OpenScreen 中剪辑演示视频并添加旁白和数字分身。"
+  },
+  "home.download.thanks": {
+    "message": "谢谢！"
   }
 }

@@ -1,299 +1,187 @@
-/* The films under the editor: one centred head per block, a wide stage, and
-   the notes under it — the shape the category's own pages use, in this site's
-   type, accent and panel chrome. */
-
-.section {
-	background: var(--os-bg);
+.paths {
+	width: min(89.8%, 1240px);
+	margin-inline: auto;
 	color: var(--os-fg);
-	padding: 120px 28px 0;
-	overflow-x: clip;
 }
 
-.inner {
-	max-width: 1080px;
-	margin: 0 auto;
+.row {
+	display: grid;
+	grid-template-columns: minmax(0, 36fr) minmax(0, 57fr);
+	column-gap: 7%;
+	align-items: center;
+	padding-block: clamp(72px, 7.6vw, 112px);
+	scroll-margin-top: var(--ifm-navbar-height);
 }
 
-.block {
-	scroll-margin-top: 76px;
+.reverse {
+	grid-template-columns: minmax(0, 57fr) minmax(0, 36fr);
+	border-top: 1px solid var(--os-border);
 }
 
-.block + .block {
-	margin-top: 150px;
-}
-
-/* ---- head ---- */
-
-.head {
-	max-width: 720px;
-	margin: 0 auto;
-	text-align: center;
-}
-
-.kicker {
-	margin: 0;
-	font-family: var(--ifm-font-family-monospace);
-	font-size: 11px;
-	font-weight: 600;
-	letter-spacing: 0.16em;
-	text-transform: uppercase;
-	color: var(--os-accent);
+.reverse .copy {
+	grid-column: 2;
+	grid-row: 1;
 }
 
 .title {
-	margin: 14px 0 0;
-	font-size: clamp(30px, 3.6vw, 44px);
-	font-weight: 750;
-	letter-spacing: -0.03em;
-	line-height: 1.1;
 	color: var(--os-fg-emphasis);
+	font-size: clamp(36px, 4vw, 54px);
+	font-weight: 600;
+	letter-spacing: -0.045em;
+	line-height: 1.08;
 	text-wrap: balance;
+	margin: 0 0 24px;
 }
 
-.lead {
-	margin: 18px auto 0;
-	max-width: 58ch;
-	font-size: 16px;
-	line-height: 1.7;
-	color: var(--os-muted);
+.copy p {
+	color: var(--os-fg);
+	font-size: clamp(17px, 1.5vw, 20px);
+	font-weight: 405;
+	line-height: 1.52;
+	letter-spacing: -0.018em;
+	margin: 0 0 16px;
 	text-wrap: pretty;
 }
 
-.lead strong {
-	font-weight: 600;
-	color: var(--os-fg-emphasis);
+.guide {
+	display: inline-flex;
+	gap: 8px;
+	align-items: center;
+	min-height: 44px;
+	color: var(--os-accent);
+	font-size: 16px;
+	font-weight: 550;
 }
 
-/* ---- stage ---- */
-
-.stage {
-	position: relative;
-	margin-top: 44px;
+.guide svg {
+	flex-shrink: 0;
 }
 
-/* The same wash the Showcase panels sit on, so the two sections read as one
-   page rather than two templates. */
-.glow {
-	position: absolute;
-	inset: -60px -80px;
-	background: radial-gradient(ellipse 60% 55% at 50% 45%, var(--os-accent-wash), transparent 70%);
-	pointer-events: none;
+.guide:hover {
+	color: var(--os-accent);
+	text-decoration: underline;
+	text-underline-offset: 4px;
 }
 
-.frame {
-	position: relative;
-	border-radius: 18px;
-	border: 1px solid var(--os-border);
-	background: var(--os-surface);
-	box-shadow:
-		0 30px 80px rgba(0, 0, 0, 0.5),
-		inset 0 1px 0 rgba(255, 255, 255, 0.04);
-	overflow: hidden;
+.disclosure {
+	display: block;
+	margin-top: 8px;
+	color: var(--os-muted);
+	font-size: 14px;
+	line-height: 1.5;
+	text-wrap: pretty;
 }
 
-:global([data-theme="light"]) .frame {
-	box-shadow: var(--os-elev-pop);
-}
-
-/* The loop fills the frame: no second border, no second radius. */
-.frame figure {
-	margin: 0;
-}
-
-.frame figure > div {
-	border: 0;
-	border-radius: 0;
-}
-
-/* Loops on a stage are stacked: the one being left stays on top, holding its
-   last frame, until the next has a frame of its own, then dissolves. */
-.layers {
-	display: grid;
-}
-
-.layer {
-	grid-area: 1 / 1;
-	min-width: 0;
-}
-
-.outgoing {
-	z-index: 1;
-	opacity: 1;
-	transition: opacity 0.6s ease;
-}
-
-.gone {
-	opacity: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.outgoing {
-		transition-duration: 0.01s;
-	}
-}
-
-/* ---- tabs ---- */
-
+/* The label, poster and video all change together. */
 .tabs {
-	position: absolute;
-	z-index: 2;
-	top: 14px;
-	left: 50%;
-	transform: translateX(-50%);
 	display: flex;
-	gap: 2px;
-	max-width: calc(100% - 28px);
-	padding: 4px;
-	overflow-x: auto;
-	scrollbar-width: none;
-	border-radius: 999px;
-	border: 1px solid rgba(255, 255, 255, 0.1);
-	background: rgba(8, 10, 13, 0.66);
-	backdrop-filter: blur(14px);
-	-webkit-backdrop-filter: blur(14px);
+	flex-wrap: wrap;
+	justify-content: center;
+	align-items: center;
+	gap: 0 clamp(16px, 2.4vw, 36px);
+	margin-bottom: 12px;
 }
 
 .tab {
 	position: relative;
-	flex: none;
-	overflow: hidden;
-	padding: 7px 14px;
-	border: 0;
-	border-radius: 999px;
-	background: transparent;
+	color: var(--os-muted);
+	background: none;
+	border: none;
+	padding: 0;
 	font: inherit;
-	font-size: 13px;
-	font-weight: 550;
-	white-space: nowrap;
-	color: rgba(255, 255, 255, 0.66);
+	font-size: clamp(14px, 1.25vw, 17px);
+	font-weight: 520;
+	min-height: 44px;
 	cursor: pointer;
-	transition:
-		color 0.15s,
-		background 0.15s;
 }
 
-.tab:hover {
-	color: #fff;
-}
-
+.tab:hover,
 .tab[aria-selected="true"] {
-	background: rgba(255, 255, 255, 0.12);
-	color: #fff;
+	color: var(--os-fg-emphasis);
 }
 
-/* How far the current loop has played: the tab is also the progress bar,
-   so a reader can see when the stage will move on by itself. */
-.tabProgress {
+.tabProgress,
+.pinned {
 	position: absolute;
-	left: 10px;
-	right: 10px;
-	bottom: 3px;
+	left: 0;
+	right: 0;
+	bottom: 0;
 	height: 2px;
 	border-radius: 2px;
 	background: var(--os-accent);
-	transform-origin: left center;
-	transform: scaleX(var(--p, 0));
 }
 
-/* ---- notes ---- */
-
-.notes {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: 28px;
-	margin: 40px 0 0;
-	padding: 28px 0 0;
-	border-top: 1px solid var(--os-border-soft);
-	list-style: none;
+@media (prefers-reduced-motion: no-preference) {
+	.tabProgress {
+		transform: scaleX(var(--p, 0));
+		transform-origin: left;
+	}
 }
 
-.note {
+.row > figure,
+.frame figure {
 	margin: 0;
-	font-size: 14px;
-	line-height: 1.65;
-	color: var(--os-muted);
-	text-wrap: pretty;
 }
 
-.note strong {
-	font-weight: 600;
-	color: var(--os-fg-emphasis);
+.caption {
+	color: var(--os-fg);
+	font-size: 15px;
+	line-height: 1.5;
+	text-align: center;
+	margin: 12px 0 0;
+	min-height: 3em;
+	text-wrap: balance;
 }
 
-/* ---- the pair ---- */
-
-.pair {
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 24px;
-	margin-top: 44px;
-}
-
-.pairItem .frame {
-	border-radius: 16px;
-}
-
-.pairCaption {
-	margin: 18px 4px 0;
-	font-size: 14px;
-	line-height: 1.65;
-	color: var(--os-muted);
-}
-
-.pairCaption strong {
-	font-weight: 600;
-	color: var(--os-fg-emphasis);
-}
-
-@media (max-width: 900px) {
-	.section {
-		padding-top: 90px;
-	}
-
-	.block + .block {
-		margin-top: 110px;
-	}
-
-	.notes {
-		grid-template-columns: 1fr;
-		gap: 14px;
-	}
-
-	.pair {
-		grid-template-columns: 1fr;
+@media (max-width: 1100px) {
+	.row {
+		column-gap: 5%;
 	}
 }
 
-@media (max-width: 600px) {
-	.section {
-		padding-left: 16px;
-		padding-right: 16px;
+@media (max-width: 960px) {
+	.row {
+		grid-template-columns: minmax(0, 1fr);
+		row-gap: 28px;
+		padding-block: 64px;
+	}
+	.reverse .copy {
+		grid-column: 1;
 	}
 
-	.frame {
-		border-radius: 12px;
+	.copy {
+		max-width: 58ch;
 	}
 
-	/* Over a 340px-wide loop the bar would cover the picture it labels. */
-	.tabs {
-		position: static;
-		transform: none;
-		margin: 0 auto 12px;
-		width: fit-content;
-		background: var(--os-surface-1);
-		border-color: var(--os-border);
+	.title {
+		margin-bottom: 16px;
+		font-size: clamp(32px, 5vw, 44px);
 	}
+}
 
+@media (max-width: 700px) {
+	.paths {
+		width: calc(100% - 32px);
+	}
+	.row {
+		padding-block: 48px;
+		row-gap: 20px;
+	}
+	.caption {
+		min-height: 0;
+		font-size: 14px;
+	}
+	.copy p {
+		margin-bottom: 12px;
+	}
 	.tab {
-		color: var(--os-muted);
+		font-size: clamp(12px, 3.8vw, 16px);
 	}
+	.tabs {
+		column-gap: 4vw;
+	}
+}
 
-	.tab[aria-selected="true"] {
-		background: var(--os-surface-3);
-		color: var(--os-fg-emphasis);
-	}
-
-	.glow {
-		inset: -30px -16px;
-	}
+.paths:is(:lang(ja), :lang(zh)) :is(.title, .copy p) {
+	letter-spacing: normal;
 }

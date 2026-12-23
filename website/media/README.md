@@ -1,6 +1,6 @@
 # Demo loops
 
-The silent loops on the homepage and the feature pages are served from
+Most silent loops on the homepage and feature pages are served from
 Cloudflare R2 at `media.getopenscreen.com/loops/<cut>/`, not from git:
 `static/` is committed for good, and a cut of eighteen loops in two codecs and
 two sizes is about 75 MB. This folder holds the record of them instead.
@@ -8,6 +8,48 @@ two sizes is about 75 MB. This folder holds the record of them instead.
 `loops.json` lists every published file with its size and SHA-256, and each
 loop's duration. CI (`npm run check:loops -- --live`) holds the code and the
 CDN to it.
+
+## Editor recordings
+
+The guides, homepage and comparison page share footage recorded in the native Windows
+editor with the Nuance project. The two editor recordings in `static/video/` take
+precedence over the older CDN cuts. Keep the corresponding entry in
+`editorCapture`, the accessibility text and the posters together when replacing them.
+
+- `edit-by-transcript-{en,fr}.mp4` (7 s). Select “Just drag this dot.”, use **Cut video**,
+  check the three-second cut on the timeline and restore it. Use the frame at 1.62 s.
+- `background-picker-editor.mp4` (10 s). Switch from a wallpaper to a gradient
+  and a solid color, then restore the wallpaper. Use the frame at 1.47 s.
+
+The voice review dialog and full editor screenshots in `static/img/guides/` use the
+same project. The recording bar and both AppStream screenshots come from the Linux
+application's `--capture-screens` output. Check that the preview has decoded and no
+local paths or personal data appear before using a screenshot.
+
+## Demo stills
+
+When a loop changes, check its still in `static/img/walkthrough/film-<slug>`.
+The homepage and feature pages show these while the video loads and for visitors who reduce
+motion. Pick a frame that shows the action named on the tab. Extract both
+the AVIF and JPEG from the same 720p source and run `npm run check:media`.
+
+| Loop | Time in seconds for 2026-10b |
+| --- | ---: |
+| classic-zoom | 2.47 |
+| every-layout | 2.42 |
+| caption-styles | 1.15 |
+
+## Agent walkthrough
+
+The agent section uses a single silent loop in `static/film/agent.mp4` (1280×720,
+30 fps, 15.5 s). It illustrates an external agent planning three shots in Atlas,
+recording a bike route and assembling the screen, voice and avatar tracks.
+The agent conversation and timeline are illustrative. The Atlas clip uses an
+OpenScreen export and the existing fictional presenter from the launch film.
+
+Use the three-shot plan at 3.14 s for `agent.jpg`. The same player as the three
+recording examples handles pause, reduced motion and offscreen playback.
+Run `npm run check:media` to check the file sizes and absence of an audio track.
 
 ## Publishing a new cut
 

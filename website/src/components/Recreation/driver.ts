@@ -1,6 +1,5 @@
 /**
- * Preview clock or scroll in, custom properties out — plus one video seek and a handful of class
- * changes. This is the only thing that runs per frame.
+ * Editor scroll position in, custom properties out — plus one video seek. This is the only thing that runs per frame.
  *
  * Three rules keep it cheap.
  *
@@ -10,8 +9,7 @@
  * translated.
  *
  * **Geometry is read once per resize, never per frame.** The demonstration
- * pointer aims at real controls — a swatch, a slider's 48% mark, a word in the
- * transcript — so those have to be measured. They are measured on attach and on
+ * pointer aims at real controls — a swatch or a slider's 48% mark — so those have to be measured. They are measured on attach and on
  * resize into a cache keyed by `data-t`, and the per-frame code only
  * interpolates between cached numbers. A target that is display:none when the
  * cache is built keeps its last known position, which is exactly right: the
@@ -25,17 +23,15 @@
 import { attachBackgrounds } from "./backgrounds";
 import { CURSORS } from "./generated";
 import { followHeight, footageSize } from "./layout";
-import { createPlayback, DOCK_VIEWPORTS, followDock } from "./playback";
+import { editorScroll, followScroll } from "./playback";
 import {
 	BEATS,
 	type BeatId,
-	CUT_INDEX,
 	type Frame,
 	frameAt,
 	railScale,
 	SHOT_PATH,
 	type ShotKey,
-	strikeOf,
 	T_TOTAL,
 } from "./scene";
 
@@ -44,12 +40,6 @@ export interface DriverRefs {
 	root: HTMLElement;
 	cam: HTMLVideoElement;
 	padValue: HTMLElement;
-	flow: HTMLElement;
-	pause: HTMLButtonElement;
-}
-
-export interface DriverClasses {
-	struck: string;
 }
 
 export const SCENE_QUERIES = [
@@ -70,7 +60,7 @@ export function sceneEnabled(): boolean {
 
 /** Every custom property `apply` writes, so a driver that shuts down hands the
  *  element back to the stylesheet's resting values rather than freezing mid-ride.
- *  Attributes and classes are handed back by `release` below. */
+ *  Attributes are handed back by `release` below. */
 const WRITTEN = [
 	"--t",
 	"--tf",
@@ -99,14 +89,10 @@ const WRITTEN = [
 	"--zooms-placed",
 	"--speed-placed",
 	"--panel",
-	"--intro",
 	"--palette",
 	"--wand",
 	"--comment",
 	"--k",
-	"--dock",
-	"--stage-y",
-	"--card-scale",
 	"--card-height",
 	"--footage-fit",
 	"--column-h",
@@ -128,7 +114,7 @@ function kf(t: number, pts: number[][]): number[] {
 	return pts[pts.length - 1].slice(1);
 }
 
-/** Windows where the pointer is over something clickable, or over text. */
+/** Windows where the pointer is over a clickable control. */
 const HOVERS = [
 	[1.45, 3.05],
 	[3.4, 4.9],
@@ -138,74 +124,38 @@ const HOVERS = [
 	[12.7, 14.3],
 	[15.05, 16.6],
 	[17.5, 18.9],
-	[19.7, 20.4],
-	[20.95, 21.5],
-	[22.05, 22.36],
-];
-const TEXTS = [
-	[20.4, 20.95],
-	[21.5, 22.0],
 ];
 const inAny = (t: number, w: number[][]) => w.some(([a, b]) => t >= a && t < b);
 
-/**
- * Hands the scene back to the stylesheet.
- *
- * Not only the custom properties: `apply` also selects the wallpaper and the
- * pointer art with attributes, writes each trim's opacity
- * inline, and strikes words with a class. A driver that stops — the reader
- * crossed a breakpoint, or turned reduced motion on mid-ride — has to give all
- * of it back, or the still it hands over is a frozen frame of the ride rather
- * than the closing one the stylesheet is written for.
- *
- * `data-bg` is restored rather than removed, because there is no resting value
- * for it in the stylesheet: the wallpaper is chosen by attribute, and the still
- * shows the one the take ends on. The markup renders the same expression.
- */
-function release(refs: DriverRefs, cls: DriverClasses): void {
-	const { root, flow } = refs;
+/** Restore the static preview when the interactive layout is disabled. */
+function release(refs: DriverRefs): void {
+	const { root } = refs;
 	for (const name of WRITTEN) root.style.removeProperty(name);
 	delete root.dataset.beat;
 	delete root.dataset.cur;
-	delete root.dataset.phase;
-	delete root.dataset.floating;
 	delete refs.band.dataset.driven;
-	refs.band.style.removeProperty("--hero-offset");
 	root.dataset.bg = String(frameAt(1).bg);
-	for (const el of Array.from(root.querySelectorAll<HTMLElement>("[data-trim]"))) {
-		el.style.removeProperty("opacity");
-	}
-	for (const el of Array.from(flow.querySelectorAll<HTMLElement>(`.${cls.struck}`))) {
-		el.classList.remove(cls.struck);
-	}
 }
 
-export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
+export function attachDriver(refs: DriverRefs): () => void {
 	if (!sceneEnabled()) {
-		release(refs, cls);
+		release(refs);
 		return () => {
 			// Nothing was attached, so there is nothing to detach.
 		};
 	}
 
-	const { band, root, cam, padValue, flow, pause } = refs;
+	const { band, root, cam, padValue } = refs;
 	const backgrounds = attachBackgrounds(root, frameAt(1).bg);
-	const hero = document.querySelector<HTMLElement>("[data-home-hero]");
 	const card = root.querySelector<HTMLElement>("[data-composite]")!;
 	const captions = root.querySelector<HTMLElement>("[data-cap]")!.parentElement!;
 	const panel = root.querySelector<HTMLElement>("[data-editor-panel]")!;
 	const palette = root.querySelector<HTMLElement>("[data-tool-palette]")!;
 	const timeline = root.querySelector<HTMLElement>("[data-editor-timeline]")!;
 	let raf = 0;
-	const sample = createPlayback(T_TOTAL);
-	let paused = false;
 	let visible = false;
 	let offset = 0;
 	let span = 1;
-	let dockDistance = window.innerHeight * DOCK_VIEWPORTS;
-	let heroTop = 0;
-	let previewScale = 1;
-	let heroWidth = 1;
 	let dockWidth = 1;
 	let columnHeight = 1;
 	const paneHeights = new Map<BeatId, number>();
@@ -215,9 +165,9 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 	let smoothOffset = 0;
 	let lastTick: number | undefined;
 
-	const heightFor = (beat: BeatId | null, paletteOn: number, timelineOn: number) => {
-		if (paletteOn) return paneHeights.get("timeline") ?? columnHeight;
-		const settled = paneHeights.get(beat ?? "transcript") ?? columnHeight;
+	const heightFor = (beat: BeatId, timelineOn: number) => {
+		const settled = paneHeights.get(beat) ?? columnHeight;
+		if (beat === "timeline") return settled;
 		return Math.min(settled, fullBoxHeight - timelineOn * (timelineHeight + timelineInset));
 	};
 
@@ -232,8 +182,6 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 	 * a `transform`, a `height` or an `inset`, it belongs here.
 	 */
 	const GEOMETRY = [
-		{ css: "--dock", of: () => 1 },
-		{ css: "--card-scale", of: () => 1 },
 		{ css: "--tl", of: (f: Frame) => f.tl },
 		{ css: "--panel", of: (f: Frame) => f.panel },
 		{ css: "--palette", of: (f: Frame) => f.palette },
@@ -244,8 +192,7 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 	 * `claimed` makes the first beat that can see a target the one that owns it.
 	 *
 	 * The timeline beat deliberately keeps the cursor pane on screen so the panel
-	 * does not empty while it fades (styles.module.css, ".floor's two beats hand
-	 * the column to the palette"). That pane is therefore measurable twice: once
+	 * does not empty while it fades. That pane is therefore measurable twice: once
 	 * in the cursor beat, where it plays, and again in the timeline beat, where
 	 * the act has moved the whole column 151px. Last-write-wins handed the
 	 * pointer the second one, and it spent the Size and Smoothing sliders that
@@ -281,18 +228,6 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		}
 	};
 
-	/**
-	 * Measure every target, including those inside a pane that is closed.
-	 *
-	 * Three of the four panes are `display: none` at any moment, and a closed
-	 * pane's children have no box — so a single pass leaves the swatches, the
-	 * sliders and the transcript's words at their fallback coordinates, and the
-	 * pointer spends the whole ride a hundred pixels from everything it is
-	 * meant to be clicking. That was the first defect this build shipped.
-	 *
-	 * Open each pane in turn to read its settled height and target positions
-	 * without including an outgoing pane's transition.
-	 */
 	/**
 	 * Where the things the recorded pointer aims at actually are, in the frame's
 	 * own per-cent — the space `--shot-x` is read in.
@@ -450,22 +385,19 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 				if (b.id === "style") {
 					fullBoxHeight =
 						captions.offsetHeight + Number.parseFloat(getComputedStyle(panel).maxHeight);
-					heroWidth =
-						window.innerWidth * (window.innerWidth > 900 ? 0.91 : 1) -
-						(window.innerWidth > 900 ? 0 : 36);
+
 					dockWidth = card.getBoundingClientRect().width;
-					previewScale = heroWidth / dockWidth;
 				}
 				if (withTargets) measureVisible(claimed);
 			}
 		};
 		// Measure final panes, never their temporary combined cross-fade height.
-		// The largest closing group sets one bottom inset for the entire tour.
+		// Use the closing palette to set the timeline inset.
 		root.style.setProperty("--timeline-bottom", "0px");
 		measurePanes(false);
 		timelineHeight = timeline.offsetHeight;
 		if (window.innerWidth > 900) {
-			const closingHeight = Math.max(paneHeights.get("timeline")!, paneHeights.get("transcript")!);
+			const closingHeight = paneHeights.get("timeline")!;
 			const closingPicture = footageSize(dockWidth, closingHeight, fullBoxHeight - timelineHeight);
 			root.style.setProperty("--timeline-content-h", `${closingPicture.height}px`);
 		} else {
@@ -480,17 +412,7 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 			if (was) root.style.setProperty(css, was);
 			else root.style.removeProperty(css);
 		}
-		/* Flush the restored state while transitions are still suppressed.
-		   
-		   Without this the browser's last computed style is the one from the end
-		   of the loop — the transcript beat, because it is measured last — and
-		   re-enabling transitions animates FROM there back to the real beat. On a
-		   resize, which is when this runs, "Edit video like text" appeared at
-		   full opacity and faded out over 0.4s. Suppressing the transitions made
-		   that worse rather than better: it took the caption to 1 instantly
-		   instead of starting a fade that would be interrupted. Reading a layout
-		   property here makes the restored state the one transitions start from,
-		   so there is nothing to animate. */
+		// Flush the restored state before enabling transitions to avoid flashing the last pane.
 		void root.offsetHeight;
 		// After the restore, so the boxes are the ones the reader is looking at.
 		measureShots();
@@ -498,24 +420,20 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		if (window.innerWidth > 900) {
 			columnHeight = heightFor(
 				(had as BeatId | undefined) ?? "style",
-				Number(root.style.getPropertyValue("--palette")),
 				Number(root.style.getPropertyValue("--tl")),
 			);
 			root.style.setProperty("--column-h", `${columnHeight}px`);
 		} else {
 			root.style.removeProperty("--column-h");
 		}
-		fitCard(
-			Number(root.style.getPropertyValue("--dock")),
-			Number(root.style.getPropertyValue("--tl")),
-		);
+		fitCard(Number(root.style.getPropertyValue("--tl")));
 	};
 
 	const at = (name: string, fx = 20, fy = 45): [number, number] => {
 		const p = targets.get(name);
 		const w = targets.get(`${name}:w`);
 		if (!p) return [fx, fy];
-		// Centre by default; `along` handles the two sliders and the two words.
+		// Centre by default; `along` handles the two sliders.
 		return [p[0] + (w ? w[0] / 2 : 0), p[1]];
 	};
 	const along = (name: string, frac: number, fx = 20, fy = 45): [number, number] => {
@@ -537,15 +455,6 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		   second. Now there is one number and the hand is on it. */
 		const pad = () => along("padtrk", f.paddingPct / 100);
 		const sz = () => along("sztrk", f.cursorSizePct / 100);
-		const tok = (i: number) => at(`tok-${i}`);
-		const tokU = (i: number, ax: number) => along(`tok-${i}`, ax);
-		/* The five removable tokens, by the same list the strikes are keyed to.
-		   These were written as literal indices — 12, 13, 30, 35, 39 — and the
-		   moment the transcript was rewritten around them, two of them pointed
-		   at ordinary words: the pointer swept the wrong word and struck nothing
-		   while the cut landed somewhere else. CUT_INDEX is derived from the
-		   tokens' own `cut` field, so this cannot drift again. */
-		const [c0, c1, c2, c3, c4] = CUT_INDEX;
 		return [
 			[0.4, 58, 66],
 			[1.45, ...at("th-1")],
@@ -566,20 +475,6 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 			[16.6, ...at("wand")],
 			[17.5, ...at("comment")],
 			[18.9, ...at("comment")],
-			[19.75, ...tok(c0)],
-			[20.35, ...tok(c0)],
-			[20.5, ...tokU(c1, 1.02)],
-			[20.699, ...tokU(c1, 1.02)],
-			[20.7, ...tokU(c1, 0.02)],
-			[20.85, ...tokU(c1, 0.02)],
-			[21.0, ...tok(c2)],
-			[21.45, ...tok(c2)],
-			[21.6, ...tokU(c3, 1.02)],
-			[21.799, ...tokU(c3, 1.02)],
-			[21.8, ...tokU(c3, 0.02)],
-			[21.95, ...tokU(c3, 0.02)],
-			[22.1, ...tok(c4)],
-			[22.36, ...tok(c4)],
 		];
 	};
 
@@ -659,24 +554,20 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 
 	/* ── the frame ────────────────────────────────────────────────────────── */
 
-	let lastBeat: string | null | undefined;
+	let lastBeat: BeatId | undefined;
 	let lastPad = "";
 	let lastArt = "";
-	const struck = new Set<number>();
-	let trimEls: HTMLElement[] = [];
 
 	const num = (n: string, v: number, dp = 4) => root.style.setProperty(n, v.toFixed(dp));
 
-	const fitCard = (dock: number, timelineOn: number) => {
-		const scale = previewScale + (1 - previewScale) * dock;
-		num("--card-scale", scale);
+	const fitCard = (timelineOn: number) => {
 		if (window.innerWidth > 900) {
 			const picture = footageSize(
 				dockWidth,
 				columnHeight,
 				fullBoxHeight - timelineOn * (timelineHeight + timelineInset),
 			);
-			const height = (heroWidth * 0.5625 * (1 - dock) + picture.height * dock) / scale;
+			const { height } = picture;
 			root.style.setProperty("--card-height", `${height.toFixed(3)}px`);
 			num("--footage-fit", Math.min(1, height / (picture.width * 0.5625)));
 		} else {
@@ -685,18 +576,8 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		}
 	};
 
-	const apply = (f: Frame, dock: number, phase: string) => {
-		num("--dock", dock);
-		fitCard(dock, f.tl);
-		// Keep the first-screen picture in viewport space while it docks. The
-		// browser's unsmoothed document scroll cannot shift it between our frames.
-		root.dataset.floating = String(offset < heroTop || dock < 1);
-		num("--stage-y", heroTop * (1 - dock));
-		if (hero) {
-			hero.style.opacity = String((1 - dock) ** 2);
-			hero.inert = dock === 1;
-		}
-		root.dataset.phase = phase;
+	const apply = (f: Frame) => {
+		fitCard(f.tl);
 		num("--t", f.t, 3);
 		num("--tf", f.tf, 3);
 		// Three decimals, not zero. This was written at `toFixed(0)` from when --tl
@@ -725,106 +606,64 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		num("--zooms-placed", f.zoomsPlaced, 0);
 		num("--speed-placed", f.speedPlaced, 0);
 		num("--panel", f.panel, 0);
-		// A switch, so no decimals to lose — unlike --tl, which is a ramp.
-		num("--intro", f.intro, 0);
 		num("--palette", f.palette, 0);
 		num("--wand", f.wand, 0);
 		num("--comment", f.comment, 0);
-		// Written onto the elements, not through a variable and a positional
-		// selector — see the note in the stylesheet.
-		if (!trimEls.length) trimEls = Array.from(root.querySelectorAll<HTMLElement>("[data-trim]"));
-		f.trims.forEach((c, i) => {
-			const el = trimEls[i];
-			if (el) el.style.opacity = c.placed ? "1" : "0";
-		});
 
-		// The reader's pointer: arrow, pointer over a control, caret over text.
-		// The hotspot is the app's own, which is why the tip lands on the target
-		// rather than near it.
-		const art = inAny(f.t, TEXTS) ? "text" : inAny(f.t, HOVERS) ? "pointer" : "arrow";
+		const art = inAny(f.t, HOVERS) ? "pointer" : "arrow";
 		if (art !== lastArt) {
 			lastArt = art;
-			const sprite =
-				art === "text" ? CURSORS.text : art === "pointer" ? CURSORS.pointer : CURSORS.themes[0];
+			const sprite = art === "pointer" ? CURSORS.pointer : CURSORS.themes[0];
 			root.style.setProperty("--ui-cursor", `url(${sprite.src})`);
 			num("--ui-hx", sprite.hotspotX * 100, 2);
 			num("--ui-hy", sprite.hotspotY * 100, 2);
 			root.dataset.cur = art;
 		}
 
-		const [ux, uy] = kf(Math.min(f.t, 22.36), path(f));
+		const [ux, uy] = kf(f.t, path(f));
 		num("--ui-x", ux, 2);
 		num("--ui-y", uy, 2);
-		num("--ui-on", phase === "editor" && f.t > 1.1 && f.t < 22.36 ? 1 : 0, 0);
+		num("--ui-on", f.t > 1.1 && f.t < 18.9 ? 1 : 0, 0);
 
 		if (f.beat !== lastBeat) {
 			lastBeat = f.beat;
-			// Set, never unset. The beats tile the scene so `f.beat` is always
-			// defined, and this keeps a future gap from falling through to the
-			// stylesheet's undriven fallback — which is the closing frame, not an
-			// empty one. Teardown still clears it.
-			if (f.beat) root.dataset.beat = f.beat;
+			root.dataset.beat = f.beat;
 		}
 
 		const pad = `${Math.round(f.padding)}%`;
 		if (pad !== lastPad) padValue.textContent = lastPad = pad;
-		// Only the five removable entries can ever change, so the other forty
-		// nodes in the transcript are never touched.
-		for (const i of CUT_INDEX) {
-			const on = f.t >= strikeOf(i);
-			if (on === struck.has(i)) continue;
-			on ? struck.add(i) : struck.delete(i);
-			flow.querySelector(`[data-w="${i}"]`)?.classList.toggle(cls.struck, on);
-		}
 
 		seekCam(f.tf);
 	};
 
 	/* ── the scroll ───────────────────────────────────────────────────────── */
 
-	// Scroll geometry is cached by events. The autonomous preview reads only a
-	// clock, so its animation never measures the page per frame.
+	// Only the editor's own sticky range advances its four steps. The film,
+	// navbar and translated copy above it can all change height independently.
 	const readScroll = () => {
-		let rect = band.getBoundingClientRect();
-		const top = rect.top + window.scrollY;
-		if (top !== heroTop) {
-			heroTop = top;
-			band.style.setProperty("--hero-offset", `${heroTop}px`);
-			rect = band.getBoundingClientRect();
-		}
-		span = heroTop + rect.height + window.innerHeight * 0.04;
-		dockDistance = window.innerHeight * DOCK_VIEWPORTS;
-		offset = Math.min(span, Math.max(0, window.scrollY));
+		const rect = band.getBoundingClientRect();
+		({ span, offset } = editorScroll(rect.top, rect.height, root.offsetHeight));
 	};
 	const tick = (now: number) => {
 		raf = 0;
 		const elapsed = lastTick === undefined ? 0 : now - lastTick;
-		smoothOffset =
-			lastTick === undefined ? offset : followDock(smoothOffset, offset, elapsed, dockDistance);
+		smoothOffset = lastTick === undefined ? offset : followScroll(smoothOffset, offset, elapsed);
 		lastTick = now;
 		const following = smoothOffset !== offset;
-		const playing = visible && !paused && !document.hidden;
-		const { time, dock, phase } = sample(now, smoothOffset, span, dockDistance, playing);
-		const scored = frameAt(time / T_TOTAL);
-		// The opening loop shows the picture alone. The first inspector is
-		// revealed while the picture rewinds, before the scroll score begins.
-		const frame =
-			phase === "editor"
-				? scored
-				: { ...scored, tl: 0, beat: "style" as const, panel: 1, intro: 1, palette: 0 };
+		const frame = frameAt(smoothOffset / span);
 		let resizing = false;
 		if (window.innerWidth > 900) {
-			const target = heightFor(frame.beat, frame.palette, frame.tl);
+			const target = heightFor(frame.beat, frame.tl);
 			columnHeight = followHeight(columnHeight, target, elapsed);
 			root.style.setProperty("--column-h", `${columnHeight.toFixed(3)}px`);
 			resizing = columnHeight !== target;
 		}
-		apply(frame, dock, phase);
+		apply(frame);
 		if (visible) {
 			primeCam();
 			primeStrip();
 		}
-		if (!document.hidden && (following || resizing || (phase === "preview" && playing))) {
+		if (!document.hidden && (following || resizing)) {
 			raf = requestAnimationFrame(tick);
 		}
 	};
@@ -838,20 +677,6 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		readScroll();
 		schedule();
 	};
-	const onPause = () => {
-		paused = !paused;
-		pause.dataset.paused = String(paused);
-		pause.setAttribute("aria-pressed", String(paused));
-		pause.setAttribute("aria-label", (paused ? pause.dataset.play : pause.dataset.pause)!);
-		schedule();
-	};
-	const onVisibility = () => {
-		if (raf) cancelAnimationFrame(raf);
-		raf = 0;
-		// Browsers suspend rAF in background tabs. Record the pause now so
-		// returning to this tab resumes instead of jumping ahead by minutes.
-		tick(performance.now());
-	};
 	const observer = new IntersectionObserver(
 		(entries) => {
 			visible = entries[0].isIntersecting;
@@ -860,7 +685,7 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		{ threshold: 0 },
 	);
 	observer.observe(root);
-	// Coalesced into a frame, like the scroll. `measure()` opens all five beats,
+	// Coalesced into a frame, like the scroll. `measure()` opens each pane,
 	// reads a rect for every `data-t` node and forces layout to do it; a window
 	// drag fires resize many times a second, and running that work per event was
 	// the one thing on this element's main thread that could take longer than
@@ -880,12 +705,11 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 	band.dataset.driven = "";
 	measure();
 	// Targets inside a closed pane cannot be measured until it opens, and the
-	// panes open on scroll — so re-measure once the fonts have settled, which is
-	// also when the transcript's words stop moving.
+	// panes open on scroll — so re-measure once the fonts have settled.
 	//
 	// Guarded: the driver re-attaches whenever a SCENE_QUERIES breakpoint is
 	// crossed, and by then `fonts.ready` is already resolved, so an unguarded
-	// `.then` runs a second full measuring pass — five panes opened and closed —
+	// `.then` runs a second full measuring pass
 	// for a driver that has since been thrown away.
 	document.fonts?.ready
 		.then(() => {
@@ -899,16 +723,14 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		});
 	window.addEventListener("scroll", onScroll, { passive: true });
 	window.addEventListener("resize", onResize);
-	document.addEventListener("visibilitychange", onVisibility);
-	pause.addEventListener("click", onPause);
+
 	onScroll();
 
 	return () => {
 		detached = true;
 		window.removeEventListener("scroll", onScroll);
 		window.removeEventListener("resize", onResize);
-		document.removeEventListener("visibilitychange", onVisibility);
-		pause.removeEventListener("click", onPause);
+
 		observer.disconnect();
 		// The video outlives the driver — it is the same element on re-attach —
 		// so listeners left on it accumulate one pair per breakpoint crossing,
@@ -916,15 +738,8 @@ export function attachDriver(refs: DriverRefs, cls: DriverClasses): () => void {
 		cam.removeEventListener("seeked", onCamSeeked);
 		if (raf) cancelAnimationFrame(raf);
 		if (resizeRaf) cancelAnimationFrame(resizeRaf);
-		pause.dataset.paused = "false";
-		pause.setAttribute("aria-pressed", "false");
-		pause.setAttribute("aria-label", pause.dataset.pause!);
-		if (hero) {
-			hero.style.removeProperty("opacity");
-			hero.inert = false;
-		}
 		backgrounds.dispose();
-		release(refs, cls);
+		release(refs);
 	};
 }
 

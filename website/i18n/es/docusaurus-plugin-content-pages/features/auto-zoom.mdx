@@ -31,8 +31,8 @@ Esta página la publica el proyecto OpenScreen. Los datos sobre Screen Studio, C
 | Niveles de zoom manual | Valores predefinidos de 1,5×, 1,8×, 2,2× y 3,5×, o cualquier nivel de 1× a 5× |
 | Enfoque | Un punto que colocas tú, o el cursor grabado |
 | Cámara 3D | Desactivada, pantalla girada a la izquierda o a la derecha, u Órbita 3D |
-| Línea de comandos | El indicador `--auto-zoom` del comando `export` |
-| Plataformas | Windows 10 (1903 o posterior) y 11, x64 y ARM64. macOS 13 o posterior, Apple Silicon e Intel. Linux, x64 |
+| Línea de comandos | `openscreen-cli export` |
+| Plataformas | Windows x64, macOS con chip de Apple, Linux x86-64 |
 | Precio | Gratis, incluido el uso comercial. Licencia MIT |
 
 ## Cómo funcionan los zooms automáticos {#how-automatic-zooms-work}
@@ -52,7 +52,7 @@ Algunos detalles importan en la práctica:
 - **Cada clip tiene sus propios zooms.** En una línea de tiempo con varios clips, cada clip se relaciona con su propio tramo de la grabación, incluso cuando dos clips vienen de la misma toma. Un zoom nunca cruza un corte.
 - **Un solo deshacer quita todo el lote.** Todo el proceso es una única edición.
 - **Los resultados son zooms comunes.** Haz clic en uno para cambiar su profundidad, cámara 3D o enfoque, arrastra sus bordes para mover su inicio y fin, o elimínalo.
-- **Se ejecuta después de cada toma.** Cada grabación nueva recibe sus zooms al abrirse en el editor. Para evitarlo, desactiva **Zoom automático tras grabar** en el modo **Grabar** del editor. Para ejecutarlo cuando quieras, elige **Zooms automáticos** en el editor, o pasa `--auto-zoom` en la línea de comandos.
+- Activa el zoom automático en los clics antes de grabar. Si falta un clic, pulsa `Z` en ese instante y coloca el punto de enfoque manualmente.
 - **Te avisa cuando no encuentra ningún momento válido.** El editor reporta que no se encontraron momentos para zoom automático.
 - **Funciona a partir de los clics grabados.** En Windows se graban los clics. En macOS necesitan el permiso de Accesibilidad, y en Linux tu usuario necesita acceso de lectura al mouse, mediante una regla de udev (recomendada) o el grupo `input` ([Clics del mouse en Wayland](/docs/installation/#mouse-clicks-on-wayland)).
 - **Señalar no es hacer clic.** Un puntero que mantienes quieto mientras hablas sobre algo no recibe zoom. Agrega uno a mano con `Z`.
@@ -84,7 +84,7 @@ El rebote al clic necesita clics grabados. En macOS eso requiere el permiso de A
 
 ## Desde la línea de comandos {#from-the-command-line}
 
-El comando `export` de la [CLI](/docs/cli/) acepta `--auto-zoom`. Antes de renderizar, planifica zooms a partir de los clics de la grabación, igual que el editor, y los mantiene apartados de los propios del proyecto. Un video sin datos de cursor de OpenScreen no le da nada con qué trabajar.
+Prepara los zooms en el editor o usa `addZoom` por MCP. Exporta el proyecto guardado con `openscreen-cli export`. [CLI](/docs/cli/)
 
 ## Otras herramientas que hacen zoom automáticamente {#other-tools-that-zoom-automatically}
 
@@ -103,7 +103,7 @@ Igual que OpenScreen, Cap y Camtasia necesitan datos que capturó su propio grab
 
 ## Primeros pasos {#getting-started}
 
-1. Descarga OpenScreen desde la [página de descargas](/download/). En Windows, la Microsoft Store es la vía recomendada.
+1. [Descargar OpenScreen](/download/)
 2. Sigue la [instalación](/docs/installation/). En macOS, concede los permisos desde la ventana que se abre en el primer inicio.
 3. Graba una primera toma con el [inicio rápido](/docs/quick-start/), y deja el modo de cursor en Cursor editable.
 4. La toma se abre en el editor con los zooms automáticos ya colocados. Ajústalos como se describe en [Edición y línea de tiempo](/docs/editing-timeline/).
@@ -117,7 +117,5 @@ Datos de Screen Studio, Cap y Camtasia, verificados en septiembre de 2026:
 - Zoom automático de Screen Studio sobre posiciones de clic: [screen.studio/guide/auto-zoom](https://screen.studio/guide/auto-zoom)
 - Zooms automáticos y manuales de Cap, y MP4 importados: [cap.so/docs/recording/studio-mode](https://cap.so/docs/recording/studio-mode)
 - SmartFocus de Camtasia y su requisito de `.trec`: [techsmith.com/camtasia/features/ai-auto-zoom-and-pan](https://www.techsmith.com/camtasia/features/ai-auto-zoom-and-pan/)
-
-Los datos de OpenScreen describen la versión 2.1.0 y enlazan con su documentación arriba.
 
 Screen Studio, Cap y Camtasia son marcas comerciales de sus respectivos propietarios. OpenScreen es un proyecto independiente y no está afiliado a ninguno de ellos ni cuenta con su respaldo.

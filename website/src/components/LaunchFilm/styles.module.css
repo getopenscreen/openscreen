@@ -1,0 +1,258 @@
+.frame {
+	position: relative;
+	isolation: isolate;
+	width: 100%;
+	aspect-ratio: 16 / 9;
+	overflow: hidden;
+	background: #10191c;
+	border-radius: clamp(14px, 1.65vw, 26px);
+	container-type: inline-size;
+}
+
+.frame video,
+.watch,
+.fallback {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+}
+
+.frame video {
+	object-fit: contain;
+}
+.frame [hidden] {
+	display: none;
+}
+
+.frame button,
+.news button {
+	padding: 0;
+	border: 0;
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+}
+
+.frame .watch:not([hidden]),
+.frame .fallback {
+	display: flex;
+	align-items: end;
+	justify-content: start;
+	padding: clamp(11px, 2.45cqw, 32px);
+	color: #fff;
+	text-decoration: none;
+}
+
+.frame .fallback {
+	justify-content: center;
+	align-items: center;
+	text-decoration: underline;
+}
+
+.frame .toggle:focus-visible,
+.frame .close:focus-visible {
+	outline: 3px solid white;
+	outline-offset: 2px;
+}
+
+.frame .watch:focus-visible,
+.frame video:focus-visible {
+	outline: 3px solid white;
+	outline-offset: -6px;
+	border-radius: inherit;
+}
+
+.playLabel,
+.frame .toggle:not([hidden]),
+.frame .close:not([hidden]) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.62em;
+	border-radius: 100px;
+	background: #061013d9;
+	box-shadow: 0 2px 10px #0d1e2d15;
+	color: white;
+	backdrop-filter: blur(12px);
+}
+
+.playLabel {
+	padding: 0 1.16em;
+	min-height: 2.85em;
+	font-size: clamp(12px, 1.5cqw, 16px);
+	font-weight: 535;
+	letter-spacing: -0.024em;
+}
+
+.playLabel svg {
+	width: 1em;
+}
+.duration {
+	padding-left: 0.72em;
+	font-size: 0.9em;
+	font-weight: 420;
+	font-variant-numeric: tabular-nums;
+	letter-spacing: 0;
+	border-left: 1px solid #ffffff50;
+}
+
+.frame .toggle,
+.frame .close {
+	position: absolute;
+	right: clamp(11px, 2.45cqw, 32px);
+	bottom: clamp(11px, 2.45cqw, 32px);
+	width: clamp(36px, 4.3cqw, 44px);
+	aspect-ratio: 1;
+}
+
+.frame .close {
+	top: clamp(8px, 2cqw, 28px);
+	bottom: auto;
+	right: clamp(8px, 2cqw, 28px);
+}
+
+.frame .toggle:hover,
+.frame .close:hover,
+.watch:hover .playLabel,
+.newsCover:hover .playLabel {
+	background: #070f11;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.playLabel {
+		transition:
+			transform 160ms ease,
+			background 160ms ease;
+	}
+	.watch:hover .playLabel {
+		transform: translateY(-2px);
+	}
+}
+
+:global(body):has(.news[open]) {
+	overflow: hidden;
+}
+
+.news {
+	width: min(550px, calc(100vw - 32px));
+	max-width: none;
+	max-height: calc(100dvh - 40px);
+	margin: auto;
+	padding: clamp(20px, 4vw, 32px);
+	border: 1px solid var(--os-border);
+	border-radius: 23px;
+	background: var(--os-bg);
+	color: var(--os-fg-emphasis);
+	box-shadow: 0 30px 95px #0003;
+}
+
+.news::backdrop {
+	background: #0b141964;
+	backdrop-filter: blur(7px);
+}
+
+.newsHead,
+.links {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	letter-spacing: -0.016em;
+	font-size: 14px;
+	font-weight: 550;
+}
+
+.newsHead {
+	margin: -6px -6px 15px 0;
+	color: var(--os-accent);
+}
+
+.newsHead > span {
+	display: inline-flex;
+	gap: 8px;
+	align-items: center;
+}
+.newsHead > span::before {
+	content: "";
+	width: 7px;
+	height: 7px;
+	border-radius: 100%;
+	background: currentColor;
+}
+
+.news .dismiss {
+	display: grid;
+	place-items: center;
+	width: 38px;
+	height: 38px;
+	border-radius: 50%;
+	color: var(--os-fg);
+	background: var(--os-surface-2);
+}
+.news .dismiss:hover {
+	background: var(--os-surface-3);
+}
+
+.news h2 {
+	margin: 0 0 14px;
+	font-size: clamp(28px, 6.6vw, 36px);
+	line-height: 1.06;
+	font-weight: 610;
+	letter-spacing: -0.052em;
+	text-wrap: balance;
+}
+
+.news p {
+	margin: 0 0 10px;
+	color: var(--os-fg);
+	font-size: clamp(15px, 3.8vw, 16px);
+	line-height: 1.5;
+	letter-spacing: -0.017em;
+}
+
+.news .newsCover {
+	position: relative;
+	display: block;
+	overflow: hidden;
+	width: 100%;
+	margin: 22px 0 15px;
+	border-radius: 15px;
+	background: var(--os-surface-1);
+}
+
+.newsCover img {
+	width: 100%;
+	height: auto;
+	display: block;
+}
+.newsCover .playLabel {
+	position: absolute;
+	bottom: 10px;
+	left: 10px;
+	font-size: 13px;
+}
+.links {
+	flex-wrap: wrap;
+}
+.links a {
+	display: inline-flex;
+	align-items: center;
+	min-height: 36px;
+	color: var(--os-fg);
+	gap: 4px;
+}
+
+.links a:hover {
+	color: var(--os-accent);
+	text-decoration: none;
+}
+
+@media (max-width: 480px) {
+	.frame .playLabel {
+		max-width: calc(100% - 46px);
+	}
+	.duration {
+		flex-shrink: 0;
+	}
+}

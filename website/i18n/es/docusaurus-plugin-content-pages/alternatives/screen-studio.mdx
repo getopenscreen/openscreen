@@ -27,8 +27,8 @@ Esta página la publica el proyecto OpenScreen. Los datos sobre Screen Studio vi
 | Screen Studio 4 | En OpenScreen |
 | --- | --- |
 | Camera Cutout | **Fondo de la cámara → Recortado** quita el fondo que hay detrás de ti, sin pantalla verde. **Desenfocado** y **Personalizado** lo desenfocan o lo reemplazan |
-| Edit by Transcript | En la faceta **Transcripción**, selecciona palabras y pulsa `Delete`: ese tramo se corta de la reproducción y de la exportación |
-| Diseños de pantalla dividida | **Disposición de cámara → Marco dual** pone la cámara junto a la pantalla, y **Apilado vertical**, encima o debajo |
+| Edit by Transcript | Edita el texto para corregir un subtítulo. Selecciona un tramo y elige **Cortar vídeo** para quitarlo de la reproducción y la exportación. |
+| Diseños de pantalla dividida | Pulsa `C` en la posición del cabezal y elige una disposición para ese tramo. Muestra pantalla y cámara lado a lado, superpón la cámara al vídeo o deja solo la cámara o la pantalla. Arrastra los bordes para ajustar la duración. |
 
 OpenScreen es gratis y funciona en Windows, macOS y Linux. Screen Studio 4 sigue funcionando solo en macOS y necesita un plan de pago para exportar.
 
@@ -44,14 +44,14 @@ OpenScreen es gratis y funciona en Windows, macOS y Linux. Screen Studio 4 sigue
 | Precio | Gratis, incluido el uso comercial | 29 USD/mes, o 108 USD/año. Sin prueba gratuita y sin licencia de por vida para nuevos compradores (a octubre de 2026) |
 | Exportar sin pagar | Sí, y no hace falta cuenta | No. Sin un plan activo, todas las funciones sirven salvo la exportación de archivos de video |
 | Código fuente | Código abierto, licencia MIT | Propietario |
-| Plataformas | Windows 10 (1903 o posterior) y 11, x64 y ARM64. macOS 13 o posterior, Apple Silicon e Intel. Linux, x64 | Solo macOS, Ventura 13.1 o posterior (a septiembre de 2026). Sigue siendo solo para macOS en la versión 4 |
+| Plataformas | Windows x64, macOS con chip de Apple, Linux x86-64 | Solo macOS, Ventura 13.1 o posterior (a septiembre de 2026). Sigue siendo solo para macOS en la versión 4 |
 | Fondo de la cámara | Recortado, desenfocado o fondo personalizado | Camera Cutout, desde la versión 4.0 |
 | Edición por transcripción | Sí | Sí, desde la versión 4.0 |
 | Diseños de pantalla dividida | Marco dual (lado a lado) y apilado vertical | Sí, desde la versión 4.0 |
 | Qué graba | Una pantalla o una ventana. Recorte posterior en el editor | Una pantalla, una ventana o un área seleccionada |
 | Zooms automáticos | Sí, colocados en los clics grabados | Sí |
-| Subtítulos | Whisper en tu equipo, un modelo de unos 264 MB, descargado una vez. Incrustados en el video | Whisper en el equipo (Base, Small o Medium), o Apple Speech Recognition en macOS 26 o posterior. La transcripción se puede exportar como archivo |
-| Traducción de subtítulos | 15 idiomas, mediante un proveedor de IA que tú conectas | Sin paso de traducción en su guía de subtítulos |
+| Subtítulos | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | Whisper en el equipo (Base, Small o Medium), o Apple Speech Recognition en macOS 26 o posterior. La transcripción se puede exportar como archivo |
+| Traducción de subtítulos | [Elige el idioma de destino y pulsa **Traducir**](/docs/captions/#translation) | Sin paso de traducción en su guía de subtítulos |
 | Línea de tiempo multiclip | Sí | "Grabaciones multiclip" en su hoja de ruta, marcadas como planeadas |
 | Anotaciones de texto, flecha e imagen | Sí | "Anotaciones" en su hoja de ruta, marcadas como en pausa |
 | Exportación | MP4 (H.264) o GIF, hasta 60 fps, sin marca de agua | MP4 o GIF, con ajustes de fps, tamaño de salida y calidad |
@@ -72,7 +72,7 @@ Ambas apps cubren lo siguiente. Nada de esto es exclusivo de una sola.
 - **Transcripción en tu equipo.** Las dos ejecutan Whisper localmente, muestran los subtítulos sobre el video y te dejan corregir la transcripción. Más en [subtítulos](/features/captions/).
 - **Ocultar contenido sensible.** Screen Studio desenfoca datos sensibles con máscaras. OpenScreen tiene regiones de desenfoque, suave o mosaico.
 - **Notas mientras grabas.** Las dos tienen notas para el presentador. En Windows y macOS, la ventana de notas de OpenScreen también tiene modo teleprompter.
-- **Procesamiento local.** Screen Studio dice que nunca envía datos de tus grabaciones a sus servidores. OpenScreen no tiene cuenta ni servidor propio. Su único informe es un recuento diario anónimo de instalaciones activas, que puedes desactivar. Las [preguntas frecuentes](/docs/faq/#does-openscreen-work-offline) enumeran las pocas conexiones que sigue haciendo.
+- Graba, edita y exporta en local sin cuenta. Whisper transcribe en tu equipo después de descargar el modelo. Los servicios opcionales de chat, traducción, voz y sincronización labial pueden tener coste.
 
 <DemoLoopPair>
   <DemoLoop name="background-picker" />
@@ -85,7 +85,7 @@ Ambas apps cubren lo siguiente. Nada de esto es exclusivo de una sola.
 
 - **Gratis y sin restricciones.** Sin plan, sin cuenta, sin exportación bloqueada, y se permite el uso comercial.
 - **Código con licencia MIT.** El código está en [GitHub](https://github.com/getopenscreen/openscreen). Screen Studio es propietario.
-- **Windows y Linux, no solo macOS.** Screen Studio 4 sigue siendo una app para Mac, y sus preguntas frecuentes dicen que no hay planes a corto plazo para una versión de Windows. OpenScreen ofrece un instalador de Windows y una ficha en la Microsoft Store, archivos `.dmg` para Mac con Apple Silicon e Intel, y un AppImage, `.deb`, `.rpm` y `.pacman` para Linux, además de un flake de Nix. Consulta las páginas de [Windows](/screen-recorder-windows/), [macOS](/screen-recorder-mac/) y [Linux](/screen-recorder-linux/).
+- Windows x64, macOS con chip de Apple, Linux x86-64 · [Instalación](/docs/installation/)
 
 ### Edición {#editing}
 
@@ -96,18 +96,17 @@ Ambas apps cubren lo siguiente. Nada de esto es exclusivo de una sola.
 
 ### Exportación y automatización {#export-and-automation}
 
-- **Una interfaz de línea de comandos.** Scripts, CI y agentes de código pueden manejar OpenScreen desde su [línea de comandos](/docs/cli/). La guía de Screen Studio no tiene entrada de línea de comandos.
-- **Edición por chat opcional con tu propia clave.** Conecta Claude, OpenAI, Gemini, Mistral, OpenRouter, MiniMax o cualquier endpoint compatible con OpenAI, y describe cortes, zooms, cambios de velocidad o anotaciones en lenguaje natural. Cada cambio se aplica como una edición común que se puede deshacer. Está desactivado hasta que conectas un proveedor, y ese mismo proveedor traduce los subtítulos a 15 idiomas. Consulta [Edición con IA](/docs/ai-editing/).
+- [CLI](/docs/cli/) · Enumera proyectos, valida un archivo, inspecciona una escena y exporta un MP4 o GIF con openscreen-cli.
+- [Edición con IA](/docs/ai-editing/) · [Voz y avatar](/docs/voice-and-avatar/) · [Demo con un agente](/docs/guides/agent-demo/)
 
 ## Cuándo Screen Studio es la mejor opción {#when-screen-studio-is-the-better-choice}
 
 - **Compartes por enlace.** Screen Studio genera un enlace alojado para grabaciones de hasta 30 minutos, y los espectadores pueden dejar comentarios asociados a una marca de tiempo. OpenScreen te da un archivo para que lo subas donde quieras compartirlo.
 - **Grabas un iPhone o un iPad.** Screen Studio los graba por USB y agrega marcos de dispositivo. OpenScreen graba una pantalla de Windows, macOS o Linux.
-- **Necesitas la transcripción como archivo.** Screen Studio la exporta. OpenScreen incrusta los subtítulos en el video.
 
 ## Primeros pasos {#getting-started}
 
-1. Descarga OpenScreen desde la [página de descargas](/download/). En Windows, la Microsoft Store es la vía recomendada.
+1. [Descargar OpenScreen](/download/)
 2. Sigue la [instalación](/docs/installation/). En macOS, concede los permisos desde la ventana que se abre en el primer inicio.
 3. Haz una primera grabación con el [inicio rápido](/docs/quick-start/). Se abre en el editor con los zooms automáticos ya colocados.
 
@@ -137,7 +136,5 @@ Datos de Screen Studio, verificados en septiembre de 2026 salvo que se indique o
 - Lanzamiento en Product Hunt (1 de noviembre de 2026, n.º 1 del día): [producthunt.com/products/screen-studio/launches](https://www.producthunt.com/products/screen-studio/launches)
 - Precios, sin prueba gratuita ni licencia de por vida para nuevos compradores (verificado el 27 de octubre de 2026): [cursorclip.com/blog/cursorclip-vs-screenstudio](https://cursorclip.com/blog/cursorclip-vs-screenstudio/)
 - Suavizado de cursor, zooms, fondos, fuentes de grabación y herramientas de edición: [screen.studio/llms.txt](https://screen.studio/llms.txt) (con fecha del 21 de octubre de 2025)
-
-Los datos de OpenScreen describen la versión 2.1.0 y enlazan con su documentación arriba.
 
 Screen Studio es una marca comercial de su propietario. OpenScreen es un proyecto independiente y no está afiliado a Screen Studio ni cuenta con su respaldo.

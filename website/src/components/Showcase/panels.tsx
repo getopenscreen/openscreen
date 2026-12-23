@@ -2,18 +2,11 @@
  * The two panels still drawn: the recorder and the export. Captions and the
  * agent are filmed now (content.ts names their loops).
  *
- * Every string in here is a string the application shows, and every one of them
- * is either in the fixture the editor above is driven from or in the repository
- * — the quality tiers are the export dialog's, the capture chips are what macOS
- * reports for the take.
+ * The export dialog supplies the quality tiers, and macOS supplies the capture settings.
  * The panels are illustrations and are labelled as such by their `role="img"`,
  * which is also why the placeholder bars and window controls are drawn rather
  * than described: with the subtree collapsed to one label, nothing in here is
  * read out twice.
- *
- * Sizes are the design's. The only thing that moved is where the two wallpapers
- * come from: both are already on the page, loaded by the composite the editor
- * scrubs, so the panels reuse those two URLs and cost no further request.
  */
 
 import { CircleCheck, Mic, Volume1 } from "lucide-react";

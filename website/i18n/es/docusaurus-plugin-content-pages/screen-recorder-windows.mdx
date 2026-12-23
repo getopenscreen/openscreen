@@ -1,6 +1,6 @@
 ---
 title: Grabador de pantalla libre y gratis para Windows
-description: "OpenScreen es un grabador de pantalla gratis y de código abierto para Windows 10 y 11: captura nativa, audio del sistema, zooms y sin marca de agua."
+description: "En Windows, OpenScreen captura la pantalla y el sonido del sistema con Windows Graphics Capture y WASAPI. La edición y la exportación se hacen en tu equipo."
 keywords:
   - grabador de pantalla para windows
   - grabador de pantalla gratis windows 11 sin marca de agua
@@ -10,7 +10,7 @@ keywords:
 
 # Un grabador de pantalla libre y gratis para Windows
 
-OpenScreen es un grabador de pantalla para Windows 10 y 11, gratis y con licencia MIT, que además edita la toma hasta convertirla en un video terminado. En Windows graba mediante Windows Graphics Capture, toma el audio del sistema sin necesitar un controlador aparte, escribe un archivo que sigue siendo reproducible aunque el grabador falle, y exporta MP4 o GIF sin marca de agua y sin cuenta. OBS Studio sigue siendo la mejor opción si transmites en vivo.
+En Windows, OpenScreen captura la pantalla y el sonido del sistema con Windows Graphics Capture y WASAPI. La edición y la exportación se hacen en tu equipo.
 
 Esta página la publica el proyecto OpenScreen. Los datos sobre otras herramientas vienen de sus propios sitios y documentación, y se verificaron en septiembre de 2026. Las fuentes están al final.
 
@@ -19,18 +19,15 @@ Esta página la publica el proyecto OpenScreen. Los datos sobre otras herramient
 | | |
 | --- | --- |
 | Precio | Gratis, incluido el uso comercial. Sin cuenta |
-| Versiones de Windows | Windows 10 (1903 o posterior) y 11. La captura nativa necesita la compilación 19041 (versión 2004) o posterior |
-| Arquitectura | x64, más un instalador `.exe` para ARM64 |
-| Instalación | Microsoft Store, con firma de Microsoft. O un instalador `.exe` sin firmar |
+| Arquitectura | x64 |
+| Instalación | `.exe`, `.zip` |
 | Captura de pantalla | Windows Graphics Capture. Una pantalla o una ventana, con un objetivo de 60 fps, hasta 3840×2160 |
 | Archivo de grabación | MP4 fragmentado en fragmentos de un segundo, H.264 mediante Media Foundation |
 | Audio del sistema | WASAPI loopback. Sin controlador de terceros |
 | Cámara web | Media Foundation, con respaldo en DirectShow. Guardada como su propio archivo |
-| Controles de grabación | Fuera de la captura en Windows 11 22H2 y posteriores. La ventana de notas, desde la compilación 19041 |
 | Exportación | MP4 (H.264) o GIF. Sin marca de agua |
 | Codificadores de exportación | AMD AMF, NVIDIA NVENC, Intel Quick Sync, Media Foundation, y luego software |
-| Subtítulos | Whisper en tu equipo, en Vulkan o en la CPU. Incrustados en el video |
-| Actualizaciones | Integradas en la compilación `.exe`. La Store actualiza su propia compilación |
+| Subtítulos | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) |
 
 ## Lo que hace OpenScreen en Windows {#what-openscreen-does-on-windows}
 
@@ -41,9 +38,8 @@ Screen Studio, la app que definió este tipo de grabador, solo funciona en macOS
 - **Captura nativa.** Un módulo auxiliar basado en Windows Graphics Capture graba una pantalla o una ventana, desde Windows 10 compilación 19041. Apunta a 60 fps, hasta 3840×2160. Recorta el cuadro después en el editor. Consulta [Grabación](/docs/recording/).
 - **H.264 por hardware cuando está disponible.** El módulo auxiliar codifica mediante Media Foundation. Desde la versión 1.11, usa un codificador de hardware cuando hay uno instalado y funcionando.
 - **Una toma que sobrevive a un fallo.** La grabación se escribe como MP4 fragmentado, un segundo por fragmento. Si el proceso de captura se cae, el archivo sigue siendo reproducible hasta el último fragmento completo. Si ese proceso no logra detenerse limpiamente y termina, OpenScreen conserva el archivo reproducible y lo abre como cualquier otra toma.
-- **Audio del sistema sin controlador.** WASAPI loopback captura lo que reproduce el PC, sin necesidad de instalar un dispositivo de audio virtual. Se mezcla con el micrófono en una sola pista.
+- **WASAPI** · Guarda los archivos de voz y sonido del sistema junto al vídeo. Whisper transcribe la pista del micrófono.
 - **Cámara web mediante Media Foundation.** Las cámaras que Media Foundation no puede ver, como NVIDIA Broadcast, se detectan mediante un respaldo en DirectShow. La cámara web se guarda como su propio archivo y se compone en el editor.
-- **Controles que se mantienen fuera del video.** En Windows 11 versión 22H2 y posteriores, los controles de grabación flotantes quedan excluidos de la captura, y la ventana de notas desde Windows 10 compilación 19041, así que pueden permanecer en pantalla mientras grabas. La ventana de notas tiene modo teleprompter.
 - **Un cursor que puedes cambiar después.** En el modo predeterminado, la forma real del cursor y los clics se graban como datos en lugar de píxeles. Puedes redimensionar el cursor, suavizarlo y cambiar su estilo después de la toma, y los zooms automáticos se colocan a partir de su movimiento.
 
 ### Edición y exportación {#editing-and-export}
@@ -52,25 +48,21 @@ Screen Studio, la app que definió este tipo de grabador, solo funciona en macOS
 - **Renderizado en Direct3D 11.** La vista previa en vivo y la exportación MP4 comparten un compositor nativo, que se ejecuta en Direct3D 11 en Windows.
 - **Codificadores de exportación por hardware.** La exportación MP4 prueba AMD AMF, NVIDIA NVENC, Intel Quick Sync y Media Foundation, en ese orden, y luego un codificador por software. Eliges 720p, 1080p o calidad de origen, y 24, 30 o 60 fps. La exportación a GIF también está disponible, y ninguno de los dos formatos lleva marca de agua. Consulta [Exportación](/docs/export/). Sobre la velocidad de exportación, lee la [entrada del banco de pruebas de exportación (en inglés)](/blog/2026/09/09/an-export-benchmark-hard-to-fake/) y sus salvedades.
 - **Una exportación sin GPU utilizable.** En un PC sin GPU compatible, OpenScreen renderiza en la CPU mediante WARP, con decodificación por software. El cuadro de diálogo de exportación lo avisa antes de empezar, y la exportación tarda más.
-- **Subtítulos en tu equipo.** whisper.cpp se ejecuta en Vulkan, con respaldo en CPU. Usa un modelo Whisper Small de unos 264 MB, descargado una vez, y los subtítulos se incrustan en el video. Consulta [subtítulos](/features/captions/).
-- **Una interfaz de línea de comandos.** La [CLI](/docs/cli/) graba, exporta, subtitula y empaqueta proyectos, con salida JSON. Con el instalador, se ejecuta desde `Openscreen.exe` en la carpeta elegida durante la instalación.
+- Crea subtítulos en local con Whisper. Incrústalos en el vídeo o exporta un archivo SRT o WebVTT independiente.
+- [CLI](/docs/cli/) · Enumera proyectos, valida un archivo, inspecciona una escena y exporta un MP4 o GIF con openscreen-cli.
 
-### Instalación y actualización {#installing-and-updating}
+### Instalación {#installing-and-updating}
 
-- **Microsoft Store, la vía recomendada.** Microsoft firma el paquete durante la certificación, así que se instala sin advertencia, y la Store lo mantiene actualizado. Desde una terminal: `winget install --source msstore OpenScreen`.
-- **Un instalador `.exe` independiente.** Úsalo donde la Store no sea una opción. Pesa unos 180 MB y no tiene firma de código, así que SmartScreen muestra "Windows protegió su PC". Elige **Más información**, luego **Ejecutar de todas formas**.
-- **Actualizaciones para la compilación `.exe`.** La app busca una versión nueva cada 24 horas y, por defecto, solo te avisa. Puedes configurarla para descargar actualizaciones, o para descargarlas e instalarlas. Instalar siempre pasa por un aviso de reinicio, y nunca se ofrece una actualización durante una grabación.
-- **Qué se conecta a internet.** OpenScreen no tiene cuenta ni servidor propio. Aun así se conecta a internet para algunas cosas: la descarga única de los modelos de transcripción, la búsqueda de actualizaciones, un recuento diario anónimo de instalaciones activas que puedes desactivar, y el proveedor de IA si conectas uno.
+Ejecuta el instalador `.exe` o descomprime el `.zip` portátil completo antes de abrir OpenScreen. Elige una ventana o pantalla. Si el medidor no se mueve, comprueba que Windows permita a las aplicaciones de escritorio usar el micrófono.
 
 ## Cuándo OpenScreen no es la herramienta adecuada {#when-openscreen-is-not-the-right-tool}
 
-- **Tu Windows 10 es anterior a la versión 2004.** OpenScreen es compatible con Windows 10 desde la versión 1903, pero su grabador nativo necesita la compilación 19041. Las compilaciones anteriores graban solo mediante un respaldo de captura por navegador, sin la captura nativa descrita arriba.
 - **Transmites en vivo.** OpenScreen graba y edita, y no transmite. OBS Studio, también gratis y de código abierto, graba y transmite en vivo.
 - **Compartes grabaciones por enlace.** OpenScreen te da un archivo para que lo subas donde quieras compartirlo. Cap puede publicar una captura en una página web que los espectadores ven en el navegador, y Loom comparte una grabación mediante un enlace copiado con ajustes de acceso. Consulta [OpenScreen frente a Cap](/compare/openscreen-vs-cap/) y la [alternativa a Loom](/alternatives/loom/).
 
 ## Primeros pasos {#getting-started}
 
-1. Instala OpenScreen desde la Microsoft Store, o descarga el `.exe` desde la [página de descargas](/download/).
+1. [Descargar OpenScreen](/download/)
 2. Sigue los pasos para Windows en [Instalación](/docs/installation/#windows), y revisa los requisitos del sistema en la misma página.
 3. Haz una primera grabación con el [inicio rápido](/docs/quick-start/). Se abre en el editor con los zooms automáticos ya colocados.
 
@@ -84,7 +76,5 @@ Otras herramientas, verificadas en septiembre de 2026:
 - OBS Studio, grabación y transmisión en vivo gratis y de código abierto: [obsproject.com](https://obsproject.com/)
 - Cap, páginas para compartir que se ven en el navegador: [cap.so](https://cap.so/)
 - Compartición por enlace y ajustes de acceso de Loom: [support.atlassian.com/loom/docs/share-your-recording](https://support.atlassian.com/loom/docs/share-your-recording/)
-
-Los datos de OpenScreen describen la versión 2.1.0 y enlazan con su documentación arriba.
 
 Screen Studio, OBS Studio, Cap, Loom, Windows y los demás nombres de producto de esta página son marcas comerciales de sus respectivos propietarios. OpenScreen es un proyecto independiente y no está afiliado a ninguno de ellos ni cuenta con su respaldo.

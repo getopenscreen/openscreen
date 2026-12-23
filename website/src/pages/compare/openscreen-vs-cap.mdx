@@ -20,13 +20,13 @@ This page is published by the OpenScreen project. The Cap details come from cap.
 | --- | --- | --- |
 | Price | Free, including commercial use | Free for personal use. Commercial use needs a Desktop License at $29 per year or $58 lifetime, or Cap Pro at $12 per user per month billed monthly (as of September 2026) |
 | Source code | MIT license | AGPLv3, except the camera and capture crates, which are MIT |
-| Platforms | Windows 10 (1903 or later) and 11, x64 and ARM64. macOS 13 or later, Apple Silicon and Intel. Linux, x64 | macOS, 13.1 or later recommended, Apple Silicon and Intel. 64-bit Windows, listed as "Windows (Beta)" among its download options. Linux .deb, AppImage, RPM and Arch packages (as of September 2026) |
+| Platforms | Windows x64, macOS on Apple silicon, Linux x86-64 | macOS, 13.1 or later recommended, Apple Silicon and Intel. 64-bit Windows, listed as "Windows (Beta)" among its download options. Linux .deb, AppImage, RPM and Arch packages (as of September 2026) |
 | What it records | A display or one window. Crop afterward in the editor | A display, a window, an area, or the camera only |
 | Hosted share links | No | Yes. Up to 5 minutes per link on Free and the Desktop License, unlimited on Cap Pro (as of September 2026) |
 | Sign-in | Never needed | Needed for share links and Instant Mode |
 | Automatic zooms | Yes, planned from recorded clicks | Yes, generated from recorded clicks |
-| Captions | On-device Whisper, one model of about 264 MB, downloaded once. Burned into the video | On-device Whisper or Parakeet, in beta. Burned into the video, or saved as SRT or WebVTT |
-| AI features | Optional chat editing and caption translation into 15 languages, with your own provider key | Hosted in Cap Pro: titles, summaries, chapters, transcriptions and caption translation. No key needed |
+| Captions | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | On-device Whisper or Parakeet, in beta. Burned into the video, or saved as SRT or WebVTT |
+| AI features | Chat, translation, voice and avatar | Hosted in Cap Pro: titles, summaries, chapters, transcriptions and caption translation. No key needed |
 | Export | MP4 (H.264) at 720p, 1080p or source size, 24, 30 or 60 fps. GIF at 15 to 30 fps. No watermark | MP4 at 720p, 1080p or 4K, 15, 30 or 60 fps. GIF at 10 to 30 fps. Transparent cursor-only MOV. No watermark |
 | Teams and compliance | None | Team workspaces. SAML SSO add-on at $199/month. SOC 2 Type II, ISO 27001 and HIPAA, with a signed BAA at $99/month (as of September 2026) |
 | Command-line interface | Yes, with JSON output | Yes, with JSON output |
@@ -42,9 +42,9 @@ The two editors overlap widely. None of the following is unique to either app.
 - **Several clips in one project.** Both import existing MP4 files next to new recordings, reorder clips, and change the speed of a section.
 - **Text, images, blur masks and music.** Both put text and images over the video, hide sensitive areas with a blur or pixelated mask, and add music tracks.
 - **Transcription on your machine.** Both run Whisper locally, let you correct the transcript, style the captions and burn them into the video. More on [captions](/features/captions/).
-- **Cutting by text.** In OpenScreen's desktop editor, selecting words in the transcript and deleting them cuts that passage. Cap added the same kind of cut to its web editor in July 2026.
+- Edit the text to correct a subtitle. Select a passage and choose **Cut video** to remove it from playback and export.
 - **A teleprompter** for reading a script while you record. OpenScreen's is on Windows and macOS.
-- **Local editing.** Cap's Studio Mode keeps the project on your machine until you choose to export a share link. OpenScreen has no account and no server of its own. Its only report is an anonymous daily count of active installs, which you can turn off. The [FAQ](/docs/faq/#does-openscreen-work-offline) lists the few connections it still makes.
+- Record, edit and export locally without an account. Whisper transcribes on your computer once you download a model. Optional online services can charge for chat, translation, voice and lip-sync.
 - **A command-line interface for scripts and coding agents.** Both print JSON for machines to read. See the [OpenScreen CLI reference](/docs/cli/).
 
 ## Where OpenScreen differs
@@ -59,7 +59,7 @@ If you are choosing between the two, check the license first. The others come fr
 ### A desktop app, not a service
 
 - **Nothing to sign in to.** OpenScreen records and edits on your machine and hands you a file. There is no hosted link, no account and no plan. Cap pairs its local Studio Mode with Instant Mode, which uploads while you record, and its share links require signing in.
-- **Chat editing with your own key.** It is optional: connect Claude, OpenAI, Gemini, Mistral, OpenRouter, MiniMax or any OpenAI-compatible endpoint, and describe cuts, zooms, speed changes or annotations in plain language. It is off until you connect a provider, and each change lands as an ordinary undoable edit. The same provider translates captions into 15 languages. Cap's hosted AI features, such as titles, summaries and chapters, come with Cap Pro. See [AI editing](/docs/ai-editing/).
+- [AI editing](/docs/ai-editing/) · [Voice and avatar](/docs/voice-and-avatar/) · [Demo with an agent](/docs/guides/agent-demo/)
 
 ### Editing and export
 
@@ -68,18 +68,16 @@ If you are choosing between the two, check the license first. The others come fr
 
 ### Platforms
 
-- **A Windows build without a beta label.** OpenScreen ships a Windows installer and a Microsoft Store listing. Cap's download page lists its Windows link as "Windows (Beta)" among its other download options.
-- **The same Linux packages, plus Nix.** Both ship .deb, AppImage, RPM and Arch packages. Cap added its per-distribution packages in version 0.6.0, dated August 31, 2026. OpenScreen also has a Nix flake. See the [Linux](/screen-recorder-linux/), [Windows](/screen-recorder-windows/) and [macOS](/screen-recorder-mac/) pages.
+- Windows x64, macOS on Apple silicon, Linux x86-64 · [Installation](/docs/installation/)
 
 ## When Cap is the better choice
 
 - **You share by link.** Cap's Instant Mode uploads while you record, and viewers of a public link watch in the browser without an account. Signed-in viewers can leave comments, and Cap Pro adds viewer analytics, password protection and a custom domain. OpenScreen gives you a file to upload wherever you share.
 - **Your organization needs SSO or compliance.** Cap offers team workspaces, a SAML SSO add-on, SOC 2 Type II and ISO 27001 certification, and HIPAA compliance with a signed BAA.
-- **You deliver caption files.** Cap saves captions as SRT or WebVTT. OpenScreen burns captions into the video.
 
 ## Getting started
 
-1. Download OpenScreen from the [download page](/download/). On Windows, the Microsoft Store is the recommended route.
+1. [Download OpenScreen](/download/)
 2. Follow [Installation](/docs/installation/). On macOS, grant permissions from the window that opens on first launch.
 3. Make a first recording with the [quick start](/docs/quick-start/). It opens in the editor with automatic zooms already placed.
 4. To reuse videos made in Cap, export them as MP4 first. The [media library](/docs/media-library/) imports MP4, MOV, MKV and other video files into a project.
@@ -99,7 +97,5 @@ Cap facts, checked September 2026:
 - Instant Mode, share pages and sign-in for comments: [cap.so/docs/recording/instant-mode](https://cap.so/docs/recording/instant-mode)
 - Release history, version 0.6.0 (Linux packages, camera background removal on macOS, image tracks), the 0.5.7 teleprompter, transcript cutting in the web editor, SOC 2 Type II, ISO 27001 and HIPAA: [cap.so/changelog](https://cap.so/changelog)
 - Sign-in for Instant Mode, hosted AI features and caption translation, no watermark, CLI JSON output: [cap.so/llms-full.txt](https://cap.so/llms-full.txt)
-
-OpenScreen facts describe version 2.1.0 and link to its documentation above.
 
 Cap is a trademark of its owner. OpenScreen is an independent project and is not affiliated with or endorsed by Cap.

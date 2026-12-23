@@ -1,6 +1,6 @@
 ---
-title: Edite vídeos com o Claude, de graça e local
-description: "Conecte o Claude Code ao OpenScreen, um gravador de tela e editor gratuito e open source, e deixe-o gravar, cortar, dar zoom, legendar e adicionar efeitos que nenhum editor oferece. Sem créditos, sem conta."
+title: "Editar vídeos com Claude e OpenScreen"
+description: "Peça ao agente que edite uma gravação, gere a narração e exporte uma demonstração de produto."
 keywords:
   - editar vídeo com claude
   - editar vídeo de demonstração de produto com claude
@@ -11,54 +11,42 @@ keywords:
   - editar vídeos do youtube com claude
 ---
 
-# Edite vídeos com o Claude, de graça e local
+# Editar vídeos com Claude e OpenScreen
 
-O OpenScreen é um gravador de tela e editor de vídeo gratuito, com licença MIT, para Windows, macOS e Linux, com um servidor MCP integrado. Adicione-o ao Claude Code e o Claude faz toda a edição da sua demo de produto: grava a take, corta o tempo morto, dá zoom nos cliques, esconde detalhes privados, ativa as legendas, escreve efeitos que nenhum editor oferece e exporta o vídeo. O OpenScreen não cobra nada por nada disso: sem créditos, sem conta, sem marca d'água. A edição roda na sua máquina, e o Claude roda no plano do Claude que você já usa.
-
-Esta página é publicada pelo projeto OpenScreen e descreve a versão 2.1.
+Peça ao agente que edite uma gravação, gere a narração e exporte uma demonstração de produto.
 
 ## Resumo rápido {#at-a-glance}
 
 | | |
 | --- | --- |
-| O que o Claude pode fazer | Gravar, cortar, acelerar, dar zoom, recortar, reordenar clipes, adicionar texto, setas e desfoques, adicionar música, transcrever, legendar e traduzir, escrever efeitos personalizados, exportar, olhar o resultado |
-| Como ele se conecta | O servidor MCP do OpenScreen: o próprio executável do app iniciado com `mcp`, ou o servidor nas Configurações de IA do app |
+| Como ele se conecta | `openscreen-mcp` · stdio |
 | Clientes | Claude Code, Claude Desktop, Codex, Cursor e qualquer outro cliente MCP |
 | O que o OpenScreen cobra | Nada. Sem créditos, sem conta, sem marca d'água |
 | Onde a edição roda | No seu computador: gravação, edição, transcrição com Whisper e exportação |
-| Seu desfazer | Toda edição entra no projeto. No editor aberto, `Ctrl/Cmd + Z` a desfaz; em um projeto fechado, um ponto de restauração a devolve em um só passo. Os pontos de restauração ficam na memória, e só os 20 mais recentes são mantidos. Um criado com o OpenScreen aberto dura até o OpenScreen ser fechado; um criado com ele fechado dura até a sessão do agente terminar, e não pode ser restaurado enquanto o OpenScreen estiver aberto ([detalhes](/docs/ai-editing/#using-claude-code-codex-or-another-mcp-client)) |
-| Plataformas | Windows 10 (1903 ou posterior) e 11. macOS 13 ou posterior. Linux, x64 |
+| Plataformas | Windows x64, macOS com chip da Apple, Linux x86-64 |
 | Licença | MIT, grátis para uso comercial |
 
-## Configure em dois minutos {#set-it-up-in-two-minutes}
+## Conectar seu agente {#connect-your-agent}
 
-O jeito mais rápido é colar isto no Claude Code:
+No Claude Code, substitua a pasta de exemplo pelo caminho absoluto da pasta de projetos. Para editar, feche o projeto no editor, adicione `--allow-edits` e peça ao agente para criar um ponto de restauração primeiro.
 
-```text
-Install the OpenScreen demo skill with `npx skills add getopenscreen/openscreen --skill openscreen-demo -y`, then follow it to make a demo video of this feature.
+```sh
+claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
 ```
 
-A skill instala o OpenScreen se ele estiver faltando, depois que você concordar, e adiciona o servidor MCP dele. Em seguida, o Claude pede que você abra uma nova sessão, já que um agente só recebe novas ferramentas em uma nova sessão.
+Seu agente pode examinar um projeto fechado com `listProjects` e `getProjectSummary`. Para editar, inicie o servidor com `--allow-edits` e crie um ponto de restauração com `createCheckpoint`. Use `restoreCheckpoint` para voltar a esse estado.
 
-Para adicionar o servidor manualmente:
+O agente precisa de ferramentas separadas para operar o aplicativo e gravar a tela. Ele também pode importar uma gravação existente. Feche o projeto no editor e mantenha os arquivos originais no lugar.
 
-```bash
-claude mcp add openscreen -- "<executable>" mcp
-```
-
-`<executable>` é o executável do app, listado para cada sistema em [Como executar a CLI](/docs/cli/#running-the-cli). Iniciado assim, o servidor não precisa de porta, token nem configuração. Se você preferir manter o OpenScreen aberto e ver cada edição chegar no editor dele, ative o servidor em **Configurações de IA** → **Servidor MCP** e copie o comando mostrado ali ([detalhes](/docs/ai-editing/#using-claude-code-codex-or-another-mcp-client)).
+[Conectar seu agente](/docs/guides/agent-demo/#connect-openscreen)
 
 ## Edite uma demo de produto com o Claude {#edit-a-product-demo-with-claude}
 
-Peça com palavras simples. Cada pedido abaixo é uma frase para o Claude.
+> Aproxime a imagem quando eu clicar em Compartilhar. Mostre a janela inteira de novo quando o link aparecer. Mantenha o áudio como está.
 
-1. **Grave a take.** "Grave a janela de Configurações enquanto eu mostro a nova caixa de exportação." O Claude lista as janelas, inicia a gravação e a para. A take abre como um projeto, já com zoom nos cliques. Uma take conduzida por um script, Playwright por exemplo, recebe o cursor e os zooms do mesmo jeito.
-2. **Corte o tempo morto.** "Corte os primeiros quatro segundos e acelere a espera do upload." O Claude apara ou adiciona uma região de velocidade, e a edição fica na linha do tempo, onde você pode arrastá-la.
-3. **Dê zoom no que importa.** "Dê zoom no campo de preço quando eu digitar nele." Os zooms se mantêm, fazem panorâmica entre cliques próximos e podem virar a tela em 3D.
-4. **Esconda o que é privado.** "Desfoque o endereço de e-mail na barra superior." O desfoque permanece sobre o que esconde quando um zoom move a imagem.
-5. **Adicione legendas.** "Transcreva, ative as legendas e adicione uma versão em francês." O Whisper roda no seu computador. O Claude traduz as legendas ele mesmo, então nenhum outro serviço as vê.
-6. **Adicione um efeito que nenhum editor oferece.** "Uma onda a partir de cada clique", "queime a tela na próxima cena". Veja abaixo.
-7. **Exporte e confira.** "Exporte em 1080p para o X." O Claude olha quadros do próprio resultado com `getFrames` antes de lhe entregar o arquivo.
+Peça ao agente que escreva o roteiro e grave o aplicativo com as próprias ferramentas ou forneça uma gravação para importar. Peça para ver os cortes e revisar voz e avatar com `reviewNarration` antes de qualquer geração paga.
+
+[Demonstração com agente](/docs/guides/agent-demo/) · [Voz e avatar](/docs/voice-and-avatar/)
 
 O [guia de vídeo de demonstração de produto](/docs/guides/product-demo-video/) cobre os mesmos passos feitos à mão.
 
@@ -68,25 +56,12 @@ Toda ferramenta que o Claude usa é uma edição comum: um corte, um zoom, uma l
 
 O efeito sabe o que uma gravação de tela sabe: onde cada clique caiu, onde está o ponteiro e onde a gravação se encontra depois dos zooms, do layout e da câmera 3D. Uma onda começa no clique, onde quer que o zoom o tenha levado. Um raio pode cair no botão que você clicou.
 
-O OpenScreen é o primeiro editor com efeitos fora do menu que exportam exatamente o que você vê na pré-visualização. A pré-visualização e a exportação rodam o mesmo shader no mesmo compositor de GPU nativo, no Windows, no macOS e no Linux. [Efeitos personalizados](/docs/effects/) tem os detalhes, incluindo os níveis de custo.
-
 ## O que fica na sua máquina {#what-stays-on-your-machine}
 
-- **A edição.** Gravação, cada edição, transcrição e exportação rodam no OpenScreen, no seu computador. Seu vídeo não é enviado a lugar nenhum.
-- **O que o Claude vê.** O Claude lê o projeto, a transcrição quando pede uma e os quadros que solicita com `getFrames`. Eles vão para a Anthropic como parte da sua sessão do Claude, dentro do seu plano.
-- **Sua conta.** O OpenScreen nunca vê sua conta nem sua chave do Claude: o Claude Code inicia o OpenScreen, e não o contrário.
+O servidor local `openscreen-mcp` se comunica por stdio com o agente que o inicia. O agente pode ler dados do projeto, incluindo a transcrição, e enviá-los ao provedor do modelo.
 
-## Quando o OpenScreen não é a ferramenta certa {#when-openscreen-is-not-the-right-tool}
+A geração opcional de voz pode enviar ao fal o roteiro e, para clonagem, uma amostra de voz. A sincronização labial envia o áudio e um trecho de vídeo. Esses serviços podem ser pagos. Se usar um agente, confira os pedidos com `reviewNarration` antes de autorizar a geração paga com `generateNarration`. O servidor MCP nativo pode compartilhar o conteúdo do projeto com o agente conectado. O agente pode enviá-lo ao provedor do modelo.
 
-- **Você quer imagens geradas por IA.** O OpenScreen edita o que você gravou ou importou. Ele não gera vídeo, imagens nem vozes.
-- **Você edita em um navegador com uma equipe.** O OpenScreen é um app de desktop, e os projetos são arquivos no seu computador.
-
-## Primeiros passos {#getting-started}
-
-1. Baixe o OpenScreen na [página de download](/download/).
-2. Cole o prompt de [Configure em dois minutos](#set-it-up-in-two-minutes) no Claude Code.
-3. Peça sua primeira edição.
-
-[Edição com IA](/docs/ai-editing/) cobre todas as ferramentas e o painel de chat integrado, que funciona com sua própria chave de API da Anthropic, da OpenAI, do Google e de outros. O OpenScreen também faz [zooms automáticos](/features/auto-zoom/) e [legendas locais](/features/captions/) sem nenhum agente. Ou volte para a [página inicial do OpenScreen](/).
+[Edição com IA](/docs/ai-editing/) · [CLI](/docs/cli/) · [Baixar o OpenScreen](/download/)
 
 Claude e Claude Code são marcas registradas da Anthropic. O OpenScreen é um projeto independente e não é afiliado nem endossado pela Anthropic.

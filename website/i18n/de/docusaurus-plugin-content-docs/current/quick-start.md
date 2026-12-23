@@ -20,22 +20,22 @@ Dieser Schnellstart führt dich durch Aufnahme, Kürzen und Export deines ersten
 
 Nach dem Start zeigt OpenScreen eine kleine schwebende Leiste (das HUD) am unteren Bildschirmrand. Sie bleibt über allen anderen Fenstern und fängt keine Klicks ab, solange du sie nicht benutzt.
 
+![Aufnahmeleiste unter Linux mit ausgeschaltetem Mikrofon, ausgeschalteter Webcam und deaktiviertem Systemton](/img/guides/recording-bar.webp)
+
 ## 2. Auswählen, was aufgenommen wird {#2-pick-what-to-record}
 
-Klicke auf die Quellenauswahl (Bildschirmsymbol), um die Quellenliste zu öffnen. Sie zeigt deine **Bildschirme** und **Fenster** in zwei Tabs. Wähle ein Vorschaubild und klicke auf **Teilen**. Unter macOS 15.2 und neuer wählst du den Bildschirm oder das Fenster stattdessen in der Systemauswahl von Apple aus.
-
-Unter Linux hat das HUD keine Quellenauswahl. Dort steht *Dein System fragt gleich, was du teilen möchtest*: Wenn du auf Aufnahme klickst, fragt der Freigabedialog deines Desktops nach dem Bildschirm oder Fenster, vor dem Countdown und bei jedem Take erneut.
+Wähle für eine App ein Fenster, für mehrere Apps einen Bildschirm. Nutze unter macOS die Systemauswahl, sobald sie erscheint. Unter Wayland klickst du auf Aufnehmen und wählst die Quelle im Freigabedialog.
 
 ## 3. Audio und Webcam einschalten (optional) {#3-turn-on-audio-and-webcam-optional}
 
-Schalte in der Audiogruppe des HUD ein oder aus:
 - **System audio**: nimmt auf, was auf deinem Rechner abgespielt wird.
 - **Microphone**: nimmt deine Stimme auf; das Zahnrad (*Device settings*) wählt das Mikrofon und zeigt seinen Pegel.
 - **Webcam**: wird als separate Spur aufgenommen, die du später im Editor platzierst; dasselbe Zahnrad wählt die Kamera.
 
 ## 4. Aufnehmen {#4-record}
 
-Klicke auf den Aufnahmeknopf. Über deinem Desktop erscheint ein 3‑2‑1-Countdown, dann beginnt die Aufnahme. Während der Aufnahme kannst du:
+Klicke auf **Aufnehmen**. Bei aktiviertem Drei-Sekunden-Countdown warte mit dem Sprechen, bis der Timer läuft.
+
 - **Pause / Resume**: pausieren und fortsetzen
 - **Restart**: den aktuellen Take verwerfen und neu beginnen
 - **Cancel**: verwerfen, ohne zu speichern
@@ -46,18 +46,15 @@ Klicke auf **Stop**, wenn du fertig bist.
 
 Klicke auf **Open Studio** (oder warte, bis es sich nach dem Stoppen von selbst öffnet), um deine Aufnahme in den Editor zu laden.
 
+Mache eine kurze Probeaufnahme. Prüfe Stimme und Kamerabild und achte darauf, dass keine privaten Benachrichtigungen oder Notizen zu sehen sind.
+
 ## 6. Kürzen und exportieren {#6-trim-and-export}
 
-- Setze den Abspielkopf an die Stelle, an der du schneiden willst, und drücke `T` (oder klicke auf die Scheren-Schaltfläche): Dort entsteht ein zwei Sekunden langer Schnittbereich. Ziehe an seinen Rändern, um anzupassen, was entfernt wird.
+Stelle den Abspielkopf an den Anfang der Pause, drücke `T` und ziehe die Ränder des Schnitts über die Pause. Höre dir den Übergang an.
+
 - Klicke in der oberen Leiste auf **Export**, prüfe Format und Qualität und klicke auf **Export**.
 - Wenn der Export fertig ist, findest du deine Datei über **Show in folder**.
 
-Das ist der grundlegende Ablauf. Die vollständigen Bearbeitungswerkzeuge (Zooms, Geschwindigkeitsänderungen, Annotationen, Cursorgestaltung, Webcam-Layout) findest du unter [Bearbeitung & Zeitleiste](./editing-timeline.md). Wie du mehrere Takes zu einem Video zusammensetzt, steht unter [Mediathek](./media-library.md).
+Bewahre die `.openscreen`-Datei mit den Quelldateien auf. Das Projekt wird automatisch gespeichert. Exportiere zum Teilen eine Kopie.
 
-:::note
-Die obere Leiste schaltet den Editor zwischen drei Modi um: **Media** (deine Clips), **Edit** (alles oben Beschriebene) und **Rec** (die nächste Aufnahme vorbereiten, ohne die App zu verlassen).
-:::
-
-:::tip
-Speichere deine Arbeit vor dem Export als Projekt (`⌘/Ctrl S`), wenn du später weiterbearbeiten willst. Anders als das exportierte Video halten `.openscreen`-Projektdateien jede Ebene bearbeitbar.
-:::
+[Bearbeitung & Zeitleiste](./editing-timeline.md) · [Bearbeitung über das Transkript](./captions.md#transcript-editing) · [Stimme und Avatar](./voice-and-avatar.md) · [Export](./export.md)

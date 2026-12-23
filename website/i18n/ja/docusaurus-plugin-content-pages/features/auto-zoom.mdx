@@ -31,8 +31,8 @@ OpenScreen は、Windows・macOS・Linux 向けの無料の MIT ライセンス�
 | 手動ズームの倍率 | 1.5 倍、1.8 倍、2.2 倍、3.5 倍のプリセット、または 1 倍から 5 倍までの任意の倍率 |
 | フォーカス | 自分で配置する点、または記録されたカーソル |
 | 3Dカメラ | オフ、画面を左または右に向ける、3D オービット |
-| コマンドライン | `export` コマンドの `--auto-zoom` フラグ |
-| 対応プラットフォーム | Windows 10（1903 以降）と 11、x64 と ARM64。macOS 13 以降、Apple Silicon と Intel。Linux、x64 |
+| コマンドライン | `openscreen-cli export` |
+| 対応プラットフォーム | Windows x64、Apple シリコン搭載の Mac、Linux x86-64 |
 | 価格 | 商用利用を含めて無料。MIT ライセンス |
 
 ## 自動ズームの仕組み {#how-automatic-zooms-work}
@@ -52,7 +52,7 @@ OpenScreen は、Windows・macOS・Linux 向けの無料の MIT ライセンス�
 - **クリップごとに独自のズームが付きます。** マルチクリップのタイムラインでは、たとえ 2 つのクリップが同じテイクから来ていても、それぞれのクリップが録画の対応する区間に個別に対応付けられます。ズームがカットをまたぐことはありません。
 - **1 回の取り消しでまとめて削除できます。** この処理全体が 1 つの編集として扱われます。
 - **結果は通常のズームです。** クリックして深さ・3Dカメラ・フォーカスを変更したり、端をドラッグして開始・終了位置を動かしたり、削除したりできます。
-- **テイクのたびに実行されます。** 新しい録画は、エディターで開いた時点でズームが配置されます。オフにするには、エディターの**録画**モードで**録画後に自動ズーム**をオフにします。必要なときに実行するには、エディターで**自動ズーム**を選ぶか、コマンドラインで `--auto-zoom` を渡します。
+- 録画前にクリック時の自動ズームを有効にします。クリックを検出できなかった位置で `Z` を押し、手動で焦点を合わせます。
 - **対象がなければ知らせます。** エディターは、自動ズームの瞬間が見つからなかったことを報告します。
 - **記録されたクリックをもとに動作します。** Windows ではクリックが記録されます。macOS ではアクセシビリティの権限が必要で、Linux では udev ルール（推奨）か `input` グループで、ユーザーがマウスを読み取れるようにする必要があります（[Wayland でのマウスクリック](/docs/installation/#mouse-clicks-on-wayland)）。
 - **指し示すこととクリックは別です。** 何かについて話している間に静止させたポインターには、ズームが付きません。`Z` で手動でズームを追加してください。
@@ -84,7 +84,7 @@ OpenScreen は、Windows・macOS・Linux 向けの無料の MIT ライセンス�
 
 ## コマンドラインから {#from-the-command-line}
 
-[CLI](/docs/cli/) の `export` コマンドは `--auto-zoom` を受け付けます。レンダリング前に、エディターと同じ方法で録画のクリックからズームを計画し、プロジェクト自体のズームを避けて配置します。OpenScreen のカーソルデータがない動画には、この処理の元になるデータがありません。
+エディターまたは MCP の `addZoom` でズームを追加します。保存したプロジェクトを `openscreen-cli export` で書き出します。 [CLI](/docs/cli/)
 
 ## 自動ズームに対応するほかのツール {#other-tools-that-zoom-automatically}
 
@@ -103,7 +103,7 @@ OpenScreen と同じように、Cap と Camtasia も、自身のレコーダー�
 
 ## はじめかた {#getting-started}
 
-1. [ダウンロードページ](/download/)から OpenScreen を入手します。Windows では Microsoft Store の利用がおすすめです。
+1. [OpenScreen をダウンロード](/download/)
 2. [インストール](/docs/installation/)の手順に従います。macOS では、初回起動時に開くウィンドウから権限を許可してください。
 3. [クイックスタート](/docs/quick-start/)で最初のテイクを録画し、カーソルモードは既定の編集可能なカーソルのままにしておきます。
 4. テイクは自動ズームが配置された状態でエディターに開きます。[編集とタイムライン](/docs/editing-timeline/)の説明に沿ってズームを調整します。
@@ -117,7 +117,5 @@ Screen Studio、Cap、Camtasia に関する情報、2026 年 9 月確認：
 - Screen Studio のクリック位置に基づく自動ズーム：[screen.studio/guide/auto-zoom](https://screen.studio/guide/auto-zoom)
 - Cap の自動ズームと手動ズーム、インポートした MP4：[cap.so/docs/recording/studio-mode](https://cap.so/docs/recording/studio-mode)
 - Camtasia の SmartFocus と `.trec` 要件：[techsmith.com/camtasia/features/ai-auto-zoom-and-pan](https://www.techsmith.com/camtasia/features/ai-auto-zoom-and-pan/)
-
-OpenScreen に関する情報はバージョン 2.1.0 のもので、上記のドキュメントにリンクしています。
 
 Screen Studio、Cap、Camtasia はそれぞれの所有者の商標です。OpenScreen は独立したプロジェクトであり、これらのいずれとも提携または承認された関係にはありません。

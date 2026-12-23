@@ -1,4 +1,10 @@
-import { ASSET_PATTERNS, type AssetKind, findAsset, type LatestRelease } from "./release.ts";
+import {
+	ASSET_PATTERNS,
+	type AssetKind,
+	findAsset,
+	hasNativePackages,
+	type LatestRelease,
+} from "./release.ts";
 
 // `cid` makes the site its own campaign in Partner Center's Acquisitions report.
 export const STORE_URL = "https://apps.microsoft.com/detail/9MXQ1HQJL5G5?cid=website";
@@ -34,7 +40,8 @@ export function downloadTarget(signals: BrowserSignals): DownloadTarget {
 	}
 
 	if (/Windows/i.test(uaPlatform) || /Win/i.test(platform) || /Windows NT/i.test(userAgent)) {
-		return { os: "windows", kind: null };
+		const arm = /^arm|aarch64/i.test(architecture) || /ARM64|aarch64/i.test(userAgent);
+		return { os: "windows", kind: arm ? "windowsArm" : null };
 	}
 	if (/macOS/i.test(uaPlatform) || /Mac/i.test(platform) || /Macintosh/i.test(userAgent)) {
 		const renderer = signals.macRenderer ?? "";
@@ -89,7 +96,7 @@ export async function browserDownloadTarget(
 		mobile: nav.userAgentData?.mobile,
 	};
 	const initial = downloadTarget(signals);
-	if (initial.os !== "macos" && initial.os !== "linux") return initial;
+	if (!initial.os) return initial;
 	try {
 		const hints = await nav.userAgentData?.getHighEntropyValues?.(["architecture"]);
 		signals.architecture = hints?.architecture;
@@ -106,9 +113,20 @@ export async function browserDownloadTarget(
 	return downloadTarget(signals);
 }
 
+export function targetForRelease(target: DownloadTarget, release: LatestRelease): DownloadTarget {
+	if (!hasNativePackages(release))
+		return target.os === "windows" ? { os: "windows", kind: null } : target;
+	if (target.os === "windows") return { os: "windows", kind: target.kind ?? "windows" };
+	if (target.os === "linux" && (target.kind === "rpm" || target.kind === "pacman")) {
+		return { os: "linux", kind: "appImage" };
+	}
+	return target;
+}
+
 export function directDownloadUrl(target: DownloadTarget, release: LatestRelease): string | null {
-	if (target.os === "windows") return STORE_INSTALLER_URL;
-	return target.kind ? (findAsset(release, target.kind)?.url ?? null) : null;
+	const actual = targetForRelease(target, release);
+	if (actual.os === "windows" && !actual.kind) return STORE_INSTALLER_URL;
+	return actual.kind ? (findAsset(release, actual.kind)?.url ?? null) : null;
 }
 
 export type DownloadClick = {

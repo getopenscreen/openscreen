@@ -22,12 +22,12 @@ OpenScreen 是一款适用于 Linux、Windows 和 macOS 的免费 Loom 替代软
 | 价格 | 免费，含商业用途 | Starter 免费。Business 每用户每月 18 美元，或按年计费每月 15 美元。Business + AI 每用户每月 24 美元，或按年计费每月 20 美元。Enterprise 需联系销售（截至 2026 年 9 月） |
 | 免费方案限制 | 无限制，录制时长和视频数量均无上限 | Starter：每人 25 个视频，每段录制 5 分钟，最高 720p，不能下载视频（截至 2026 年 9 月） |
 | 源代码 | 开源，MIT 许可证 | 闭源 |
-| 桌面平台 | Windows 10（1903 及以上）和 11，x64 和 ARM64。macOS 13 及以上，Apple Silicon 和 Intel。Linux，x64 | Windows 10 及以上，macOS 12.3 及以上。没有 Linux 或 ChromeOS 应用（截至 2026 年 9 月） |
-| 其他录制方式 | 桌面应用，外加命令行界面 | Chrome 扩展程序，以及 iOS 和 Android 应用（截至 2026 年 9 月） |
+| 桌面平台 | Windows x64、搭载 Apple 芯片的 Mac、Linux x86-64 | Windows 10 及以上，macOS 12.3 及以上。没有 Linux 或 ChromeOS 应用（截至 2026 年 9 月） |
+| 其他录制方式 | OpenScreen · Windows / macOS / Linux | Chrome 扩展程序，以及 iOS 和 Android 应用（截至 2026 年 9 月） |
 | 视频存放位置 | 磁盘上的文件 | Loom 的云端。付费方案可下载为 MP4（截至 2026 年 9 月） |
 | 上传速度 | 不是影响因素，采集和导出都在本机进行 | 其故障排除指南要求至少 5 Mbps 上传速度才能成功录制 |
-| 转录 | 本机 Whisper，一个约 264 MB 的模型，仅下载一次。自动检测语言，或从 100 种语言中选择 | 在 Loom 服务端完成，使用自建 Whisper 和 Speechmatics 等提供方。所有方案均支持 50 种以上语言（截至 2026 年 9 月） |
-| 字幕 | 烧录进视频 | Loom 播放器中的隐藏式字幕，下载的 MP4 中不包含 |
+| 转录 | Whisper | 在 Loom 服务端完成，使用自建 Whisper 和 Speechmatics 等提供方。所有方案均支持 50 种以上语言（截至 2026 年 9 月） |
+| 字幕 | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | Loom 播放器中的隐藏式字幕，下载的 MP4 中不包含 |
 | 自动缩放 | 是，在录制的点击处放置 | 其编辑指南中没有自动缩放功能 |
 | 编辑 | 多片段时间轴、剪切、变速、缩放、标注和按转录文本编辑，全部免费 | Business 方案支持修剪和拼接。Business + AI 支持按转录文本编辑和叠加层（截至 2026 年 9 月） |
 | 导出 | MP4（H.264），720p、1080p 或原始尺寸，或 GIF，无水印 | 付费方案支持下载 MP4。Business 及以上方案支持最高 4K 录制（截至 2026 年 9 月） |
@@ -40,7 +40,7 @@ OpenScreen 是一款适用于 Linux、Windows 和 macOS 的免费 Loom 替代软
 - **摄像头背景。** Loom 在所有方案中都提供虚拟背景；OpenScreen 可以去除、模糊或替换摄像头背景，无需绿幕。
 - **演讲者笔记。** 两者都能在录制时显示笔记。在 Windows 和 macOS 上，OpenScreen 的笔记窗口还带有提词器模式。
 - **转录文本与字幕。** 两者都会转录录制内容，并据此显示字幕。
-- **编辑。** 两者都能修剪录制内容、拼接片段，并在你从转录文本中删除词语时剪掉对应视频片段，也都能处理静音：Loom 会直接移除，OpenScreen 会标出静音供你剪切。在 Loom 中，以上功能均属于付费方案。
+- 修改文字可以修正字幕。若要在播放和导出时移除某一段，请选中它并选择**剪切视频**。
 - **视频上的文字和箭头。** Loom 的叠加层是文字、方框和箭头；OpenScreen 的标注是文字、箭头、图片和模糊区域。
 
 ## OpenScreen 的不同之处 {#where-openscreen-differs}
@@ -49,14 +49,14 @@ OpenScreen 是一款适用于 Linux、Windows 和 macOS 的免费 Loom 替代软
 
 - **没有付费方案，也没有上限。** 录制时长和视频数量均无限制，没有锁定的导出功能，也无需账号，允许商业用途。截至 2026 年 9 月，Loom 的免费 Starter 方案每人限 25 个视频、每段录制 5 分钟、最高 720p，且不能下载视频。
 - **MIT 许可的源代码。** 代码托管在 [GitHub](https://github.com/getopenscreen/openscreen)。Loom 归 Atlassian 所有，是闭源软件。
-- **提供 Linux 桌面应用。** 在被问及是否支持 Linux 和 ChromeOS 时，Loom 的兼容性常见问题回答“很遗憾，不支持”。OpenScreen 为 x64 Linux 提供 AppImage、`.deb`、`.rpm` 和 `.pacman` 包，还有 Nix flake，并通过 PipeWire 和 ScreenCast 门户进行录制。详见 [Linux 版 OpenScreen](/screen-recorder-linux/)。
+- **Linux x86-64** · AppImage、`.deb` 或 `.tar.gz` · [安装](/docs/installation/)
 
 ### 默认在本地 {#local-by-default}
 
 - **文件从一开始就是你的。** 录制内容落在你的磁盘上，导出会生成 H.264 编码的 MP4，尺寸为 720p、1080p 或原始尺寸，最高 60 fps，或生成 GIF，均无水印。Loom 把视频保存在其云端，下载的 MP4 会保留你的修剪，但不包含隐藏式字幕、章节、行动号召，以及对填充词和静音的移除。参见[导出](/docs/export/)。
-- **上传速度无关紧要。** Loom 的故障排除指南要求至少 5 Mbps 的上传速度才能成功录制。OpenScreen 没有账号体系，也没有自己的服务器。它唯一的上报是每天一次的活跃安装匿名计数，你可以将其关闭。[常见问题](/docs/faq/#does-openscreen-work-offline)列出了它仍会联网的少数情形。
-- **在本机上转录。** Whisper 在本地运行，使用一个约 264 MB 的模型，仅下载一次，之后即可离线工作。它会自动检测语言，或由你从 100 种语言中选择。字幕会烧录进视频中。详见[字幕](/features/captions/)。
-- **只有在你连接时才使用 AI。** 聊天式编辑是可选功能，可使用你自己的密钥，支持 Claude、OpenAI、Gemini、Mistral、OpenRouter、MiniMax 或任意 OpenAI 兼容端点。在你连接提供方之前处于关闭状态，每次修改都是一次可撤销的普通编辑。Loom 的 AI 功能会把转录文本以文字形式发送给 OpenAI，而 Google Gemini 会接收视频和音频，用于为 AI 代理构建行动计划。参见 [AI 编辑](/docs/ai-editing/)。
+- 无需账号即可在本地录制、编辑和导出。下载模型后，Whisper 在你的电脑上转写。可选的在线聊天、翻译、语音生成和口型同步服务可能收费。
+- 使用 Whisper 在本地生成字幕。可将字幕嵌入视频或单独导出 SRT 或 WebVTT 文件。
+- [AI 编辑](/docs/ai-editing/) · [配音和数字人](/docs/voice-and-avatar/) · [用智能体制作演示](/docs/guides/agent-demo/)
 
 ### 演示打磨 {#demo-polish}
 
@@ -75,7 +75,7 @@ OpenScreen 是一款适用于 Linux、Windows 和 macOS 的免费 Loom 替代软
 
 ## 开始使用 {#getting-started}
 
-1. 从[下载页面](/download/)下载 OpenScreen。在 Linux 上，选择 AppImage、`.deb`、`.rpm` 或 `.pacman`，或使用 Nix flake。
+1. [下载 OpenScreen](/download/)
 2. 按照[安装说明](/docs/installation/)操作。在 macOS 上，请在首次启动时打开的窗口中授予权限。在 Linux 上，录制需要 PipeWire 和 `xdg-desktop-portal`，[Wayland 上的鼠标点击](/docs/installation/#mouse-clicks-on-wayland)需要你的用户通过 udev 规则（推荐）或 `input` 组获得鼠标的读取权限。
 3. 参照[快速上手](/docs/quick-start/)完成第一次录制，然后导出为 MP4，并将文件分享到团队常用的渠道。
 
@@ -94,7 +94,5 @@ Loom 相关信息，核实于 2026 年 9 月：
 - 编辑指南（无自动缩放）：[support.atlassian.com/loom/docs/edit-your-loom-video](https://support.atlassian.com/loom/docs/edit-your-loom-video/)
 - 公开代码仓库，均非应用本体：[github.com/loomhq](https://github.com/loomhq)
 - Atlassian 收购信息：[atlassian.com/blog/announcements/atlassian-acquires-loom](https://www.atlassian.com/blog/announcements/atlassian-acquires-loom)（日期为 2023 年 10 月 12 日）
-
-OpenScreen 相关信息描述的是 2.1.0 版本，并链接到上文提到的文档。
 
 Loom 是其所有者的商标。OpenScreen 是一个独立项目，与 Loom 或 Atlassian 没有关联，也未获得其背书。

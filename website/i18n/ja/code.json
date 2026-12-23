@@ -58,11 +58,7 @@
     "message": "Windows・macOS・Linux 版をダウンロード"
   },
   "download.meta.description": {
-    "message": "OpenScreen を Windows・macOS・Linux 向けに無料でダウンロード。配布形式は Microsoft Store、.exe、.dmg、.deb、.rpm、.pacman、AppImage、Nix flake。オープンソースで、アカウントは不要です。"
-  },
-  "download.hero.badge.release": {
-    "message": "{tag} · MIT ライセンス",
-    "description": "{tag} is the release tag, e.g. v1.11.0"
+    "message": "Windows、macOS、Linux 用の OpenScreen をダウンロード。無料のオープンソースで、アカウントは不要です。"
   },
   "download.hero.badge.noRelease": {
     "message": "MIT ライセンス · ずっと無料"
@@ -96,13 +92,13 @@
   "download.panels.nix.foot.installationGuide": {
     "message": "インストールガイド"
   },
-  "download.preRelease.title": {
-    "message": "次のバージョンを試してみませんか？"
+  "download.history.title": {
+    "message": "バージョン履歴"
   },
-  "download.preRelease.body": {
-    "message": "安定版の合間にはリリース候補版が公開されます。過去のリリース、チェックサム、完全なリリースノートも同じ場所にあります。"
+  "download.history.body": {
+    "message": "以前のバージョン、チェックサム、リリースノートは GitHub で確認できます。"
   },
-  "download.preRelease.cta": {
+  "download.history.cta": {
     "message": "すべてのリリースを見る"
   },
   "home.meta.title": {
@@ -111,99 +107,15 @@
   "home.meta.description": {
     "message": "画面録画を、見栄えのよいデモ動画に。自動ズーム、背景のカスタマイズ、カーソル編集に対応。Windows、macOS、Linuxで使える無料のオープンソース。透かしなし。"
   },
-  "home.hero.tagline": {
-    "message": "自動ズーム、なめらかなカーソル、見栄えのよいフレーム。録画して、調整して、共有しましょう。"
-  },
   "home.hero.download": {
     "message": "ダウンロード"
-  },
-  "home.features.kicker": {
-    "message": "さらに"
-  },
-  "home.features.title": {
-    "message": "無料、ローカル、クロスプラットフォーム：スクリーンショットでは伝わらない 3 つのこと。"
-  },
-  "home.features.summary": {
-    "message": "OpenScreen は Windows・macOS・Linux 向けの、無料・オープンソースの画面録画・動画編集ソフトです。録画したままの素材から完成したデモ動画を仕上げる、{screenStudio} が確立したジャンルのツールです。MIT ライセンスで、透かしは入らず、アカウントも不要です。作者が v1.5.0 のあとにアーカイブした{originalProject}を引き継いでいます。",
-    "description": "{screenStudio} is a link to the Screen Studio comparison page."
-  },
-  "home.features.summary.screenStudio": {
-    "message": "Screen Studio",
-    "description": "A product name, used as a link."
-  },
-  "home.features.summary.originalProject": {
-    "message": "元の OpenScreen プロジェクト"
-  },
-  "home.features.free.title": {
-    "message": "MIT ライセンス、ずっと無料"
-  },
-  "home.features.free.body": {
-    "message": "課金による機能制限も、プレミアムプランも、利用上限もありません。すべての機能を、個人でも商用でも無料で使えます。"
-  },
-  "home.features.local.title": {
-    "message": "何もアップロードされません"
-  },
-  "home.features.local.body": {
-    "message": "録画、文字起こし、レンダリングはすべてお使いのパソコン上で行われ、動画が外に出ることはありません。テキストが送信されるのは、あなたが求めたときだけです。対象はチャットパネルと字幕の翻訳で、どちらもあなたが用意したキーを使います。文字起こしは初回実行時に、264 MB の Whisper モデルを一度だけダウンロードします。"
-  },
-  "home.features.platforms.title": {
-    "message": "Windows、macOS、Linux"
-  },
-  "home.features.platforms.body": {
-    "message": "ソースコードはひとつで、どの OS でもネイティブキャプチャ。配布形式は Microsoft Store、.dmg、.exe、.deb、.rpm、.pacman、AppImage、Nix flake です。"
-  },
-  "home.install.kicker": {
-    "message": "クイックスタート"
-  },
-  "home.install.title": {
-    "message": "ダウンロードとインストール"
-  },
-  "home.install.mac.comment": {
-    "message": "# .dmg を開いてから"
-  },
-  "home.install.mac.action": {
-    "message": "OpenScreen を「アプリケーション」にドラッグします。"
-  },
-  "home.install.mac.foot": {
-    "message": "署名・公証済み。ScreenCaptureKit でキャプチャし、「アクセシビリティ」を許可するとカーソルの形状とクリックも記録します。"
-  },
-  "home.install.windows.comment": {
-    "message": "# ターミナルから Microsoft Store 版を"
-  },
-  "home.install.windows.foot": {
-    "message": "Windows Graphics Capture でキャプチャ。システム音声は設定不要で録音でき、ウェブカメラは Media Foundation でキャプチャします。"
-  },
-  "home.install.linux.comment": {
-    "message": "# Releases から .deb をダウンロードしてから"
-  },
-  "home.install.linux.foot": {
-    "message": "ScreenCast ポータル経由の PipeWire キャプチャ。PipeWire と xdg-desktop-portal が必要です。"
-  },
-  "home.install.note": {
-    "message": "Windows には {exe} インストーラーもあります。コード署名されていないため、実行前に SmartScreen が警告を表示します。「詳細情報」を選び、「実行」をクリックしてください。Linux 向けには {rpm}、{pacman}、AppImage、Nix flake もあります。すべての配布ファイルは{releasesPage}にあり、詳しい手順は{installation}のページにあります。各 OS で何を録画できるかは、{windows}・{mac}・{linux} の各ページで説明しています。",
-    "description": "{exe}, {rpm} and {pacman} are file extensions shown as code. {windows}, {mac} and {linux} link to the platform pages. More info and Run anyway are SmartScreen's buttons: use the labels Windows shows in your language."
-  },
-  "home.install.note.releasesPage": {
-    "message": "Releases ページ"
-  },
-  "home.install.note.installation": {
-    "message": "インストール"
-  },
-  "home.install.note.windows": {
-    "message": "Windows"
-  },
-  "home.install.note.mac": {
-    "message": "Mac"
-  },
-  "home.install.note.linux": {
-    "message": "Linux"
   },
   "editor.skipLink": {
     "message": "エディターの紹介を飛ばしてダウンロードへ"
   },
   "editor.title": {
-    "message": "実際によく使う 5 つの操作",
-    "description": "Read by screen readers only: the heading of the five captioned steps below"
+    "message": "エディターの使い方",
+    "description": "Heading for the editor steps, visible in the static layout"
   },
   "showcase.record.kicker": {
     "message": "録画"
@@ -212,7 +124,7 @@
     "message": "OS を迂回せず、OS の仕組みで録画します。"
   },
   "showcase.record.body": {
-    "message": "ウィンドウかディスプレイを選びます。macOS は ScreenCaptureKit、Windows は Windows Graphics Capture、Linux は PipeWire と ScreenCast ポータルを経由します。いずれも、その OS 自身が提供するキャプチャ経路です。ポインターは映像のピクセルに焼き込まれず、データとして記録されます。このページの上のほうでポインターのスタイルを変えられたのは、ひとえにそのためです。"
+    "message": "ウィンドウかディスプレイを選びます。OpenScreen は macOS では ScreenCaptureKit、Windows では Windows Graphics Capture、Linux では PipeWire と ScreenCast ポータルを使います。カーソルは映像と別に記録されるので、録画後に見た目を変えられます。"
   },
   "showcase.record.fact": {
     "message": "ScreenCaptureKit · Windows Graphics Capture · PipeWire · 追加ドライバー不要のシステム音声"
@@ -269,7 +181,7 @@
     "message": "編集内容を伝えるだけ。エージェントが実行します。"
   },
   "showcase.agent.body": {
-    "message": "このページの上にあるウィザードは、カーソルの動きを見てズームを配置します。エージェントはさらに踏み込み、実際の文字起こしと実際のタイムラインを読み取ります。そのため、どの区間をカットし、それでどれだけ短くなるかを、確認できるタイムコード付きで答えます。エージェントの編集はどれも通常どおり元に戻せる操作で、あなたが用意したプロバイダーのキーが必要です。キーを接続するまで、何も実行されません。"
+    "message": "自動ズームはクリックした位置に合わせて適用されます。エージェントは文字起こしとタイムラインを読み取り、カットを提案する箇所とそのタイムコード、短縮できる時間を示します。どの編集も元に戻せます。自分の API キーを入力するまで、エージェントは無効です。"
   },
   "showcase.agent.fact": {
     "message": "自分のキーを使用 · 既定でオフ · すべての編集を元に戻せる"
@@ -319,15 +231,6 @@
   },
   "recreation.timeline.sub": {
     "message": "ズーム、速度変化、トリム、コメント。どの編集もタイムライン上にブロックとして並びます。"
-  },
-  "recreation.transcript.kicker": {
-    "message": "文字起こし"
-  },
-  "recreation.transcript.title": {
-    "message": "テキストのように動画を編集"
-  },
-  "recreation.transcript.sub": {
-    "message": "単語や無音を削除すると、そのカットがタイムラインに反映されます。すべて非破壊です。"
   },
   "footer.brand.description": {
     "message": "無料・オープンソースの画面録画・編集ソフト。コミュニティがメンテナンスする後継プロジェクトで、MIT ライセンスです。"
@@ -777,7 +680,7 @@
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.edit-by-transcript": {
-    "message": "エディターの文字起こしで文を選択して削除すると、対応するカットがタイムラインに現れます。",
+    "message": "選択した文をカットすると動画が3秒短くなり、復元すると元の27秒に戻ります。",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.tighten-pauses": {
@@ -785,11 +688,11 @@
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.background-picker": {
-    "message": "エディターの背景ピッカーで壁紙、グラデーション、単色を順に選び、最後にアニメーション背景 Aurora をオンにします。",
+    "message": "同じ録画の背景を壁紙、青と緑のグラデーション、単色の順に切り替えます。",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.every-format": {
-    "message": "同じ録画を 16:9、正方形、縦長の順に書き出し、構図はカーソルを追います。",
+    "message": "同じ録画が横長、正方形、縦長に切り替わり、カーソルに合わせて表示範囲が移動します。",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.sensitive-data-mask": {
@@ -824,157 +727,9 @@
     "message": "エディターのチャットパネルに入力した依頼と、エージェントによる編集がタイムラインに現れる様子。",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
-  "films.default.kicker": {
-    "message": "最初から"
-  },
-  "films.default.title": {
-    "message": "最初のテイクから見栄えよく。"
-  },
-  "films.default.lead": {
-    "message": "新しい録画はどれも{zoomed}状態で開き、壁紙、余白、影、角丸もついています。好きなところを変えても、そのまま書き出しても構いません。"
-  },
-  "films.default.lead.zoomed": {
-    "message": "クリックした箇所にすでにズームした"
-  },
-  "films.default.note.zooms": {
-    "message": "{t} 各テイクはクリックした位置で、決まったルールに従ってズームされます。AI もネットワーク通信も使いません。録画モードでオフにできます。"
-  },
-  "films.default.note.zooms.t": {
-    "message": "クリックからズーム。"
-  },
-  "films.default.note.frame": {
-    "message": "{t} 壁紙、余白、影、角丸、少しのモーションブラーが、何も触らないうちから適用されています。"
-  },
-  "films.default.note.frame.t": {
-    "message": "仕上がったフレーム。"
-  },
-  "films.default.note.cursor": {
-    "message": "{t} ポインターはピクセルとは別に記録されるので、テイクの後でもサイズとスタイルを変えられます。"
-  },
-  "films.default.note.cursor.t": {
-    "message": "やり直せるカーソル。"
-  },
-  "films.depth.kicker": {
-    "message": "3D"
-  },
-  "films.depth.title": {
-    "message": "ズームだけでなく、奥行きを。"
-  },
-  "films.depth.lead": {
-    "message": "ズームしながら画面を傾けたり{orbit}、ポインターを影つきの{cursor}として描いたり、テイク全体を{device}、動く背景の上に置いたりできます。"
-  },
-  "films.depth.lead.orbit": {
-    "message": "周りを回ったり"
-  },
-  "films.depth.lead.cursor": {
-    "message": "3D カーソル"
-  },
-  "films.depth.lead.device": {
-    "message": "デバイスの中に収めて"
-  },
-  "films.depth.tab.camera": {
-    "message": "3D カメラ"
-  },
-  "films.depth.tab.cursors": {
-    "message": "カーソル"
-  },
-  "films.depth.tab.frames": {
-    "message": "デバイスフレーム"
-  },
-  "films.depth.tab.backgrounds": {
-    "message": "アニメーション背景"
-  },
-  "films.depth.note.camera": {
-    "message": "{t} 各ズームは平面のまま、画面を左右に回転、またはズームの焦点を追いながら周りを回ることができます。被写界深度が奥側をぼかします。"
-  },
-  "films.depth.note.camera.t": {
-    "message": "3D カメラ。"
-  },
-  "films.depth.note.cursors": {
-    "message": "{t} Studio Ink, Prism Glow, Pop Coral, Pixel Candy、Star Sprout の 5 種類。どれも影つきの 3D オブジェクトとして描けます。"
-  },
-  "films.depth.note.cursors.t": {
-    "message": "5 つのカーソルパック。"
-  },
-  "films.depth.note.frames": {
-    "message": "{t} ウィンドウ、ノート PC、スマートフォン、ディスプレイをライトかダークで。背景はドリフト、オーロラ、ウェーブでアニメーションできます。"
-  },
-  "films.depth.note.frames.t": {
-    "message": "フレームと動き。"
-  },
-  "films.camera.kicker": {
-    "message": "カメラ"
-  },
-  "films.camera.title": {
-    "message": "カメラも、画面も、その両方も。"
-  },
-  "films.camera.lead": {
-    "message": "ウェブカメラ付きのテイクは{layouts}にでき、背後の部屋はお使いのコンピューター上で{blurred}、切り抜いたり、差し替えたりできます。グリーンバックは不要です。"
-  },
-  "films.camera.lead.layouts": {
-    "message": "ピクチャーインピクチャ、横並び、縦並び、全画面"
-  },
-  "films.camera.tab.layouts": {
-    "message": "レイアウト"
-  },
-  "films.camera.note.layouts": {
-    "message": "{t} ピクチャーインピクチャ、デュアルフレーム、縦並び、またはウェブカメラなし。"
-  },
-  "films.camera.note.layouts.t": {
-    "message": "4 つのレイアウト。"
-  },
-  "films.camera.note.full": {
-    "message": "{t} タイムラインの一区間をカメラに任せると、全画面に広がってから滑らかに戻ります。"
-  },
-  "films.camera.note.full.t": {
-    "message": "フルスクリーンカメラ。"
-  },
-  "films.camera.note.background": {
-    "message": "{t} セグメンテーションモデルが、お使いのコンピューター上であなたと部屋を切り分けます。何もアップロードされません。"
-  },
-  "films.camera.note.background.t": {
-    "message": "ぼかし、切り抜き、差し替え。"
-  },
-  "films.ship.kicker": {
-    "message": "公開の前に"
-  },
-  "films.ship.title": {
-    "message": "どんな形式にも合わせて。見せたくないものはぼかして。"
-  },
-  "films.ship.lead": {
-    "message": "1 つのテイクが{formats}になり、見せたくないものは{blur}。"
-  },
-  "films.ship.lead.formats": {
-    "message": "横長、正方形、縦長"
-  },
-  "films.ship.lead.blur": {
-    "message": "ぼかしの下に隠れたまま"
-  },
-  "films.ship.formats": {
-    "message": "{t} 同じテイクを 16:9、9:16、1:1、4:3、4:5、16:10、10:16 で構成します。"
-  },
-  "films.ship.formats.t": {
-    "message": "あらゆるアスペクト比。"
-  },
-  "films.ship.blur": {
-    "message": "{t} ガウスまたはモザイクで、長方形、楕円、フリーハンドの形に。メールアドレス、キー、パスワードの上に。"
-  },
-  "films.ship.blur.t": {
-    "message": "ぼかし領域。"
-  },
-  "films.label": {
-    "message": "動くアプリをもっと",
-    "description": "Read by screen readers only: names the section of feature videos"
-  },
   "demoLoop.camera-blur": {
     "message": "画面録画の上の正方形のウェブカメラ枠。話し手の背後の部屋がぼけていく間にカメラが寄り、その後引いていきます。",
     "description": "Describes a short silent video loop of the app for screen readers."
-  },
-  "films.camera.lead.blurred": {
-    "message": "ぼかしたり"
-  },
-  "films.camera.tab.blur": {
-    "message": "背景ぼかし"
   },
   "demoLoop.title.classic-zoom": {
     "message": "クリックへの自動ズーム",
@@ -997,7 +752,7 @@
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
   "demoLoop.title.edit-by-transcript": {
-    "message": "文字起こしのテキストを消して動画をカット",
+    "message": "文を選んで動画をカットし、元に戻す",
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
   "demoLoop.title.tighten-pauses": {
@@ -1048,24 +803,6 @@
     "message": "エディターのエージェントに編集を依頼",
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
-  "home.hero.kicker": {
-    "message": "オープンソースの画面録画ソフト"
-  },
-  "home.hero.title": {
-    "message": "一度の録画で、美しいデモに。"
-  },
-  "home.hero.reassurance": {
-    "message": "無料でオープンソース。透かしなし。アカウント不要。"
-  },
-  "home.hero.explore": {
-    "message": "スクロールしてエディターを見る"
-  },
-  "recreation.pause": {
-    "message": "アニメーションを一時停止"
-  },
-  "recreation.play": {
-    "message": "アニメーションを再生"
-  },
   "download.cta.mac": {
     "message": "Mac用をダウンロード"
   },
@@ -1091,44 +828,130 @@
   "download.windows.arm.sublabel": {
     "message": "ARM64 · .exe · 署名なし"
   },
-  "home.agents.copied": {
-    "message": "コピーしました"
-  },
-  "home.agents.copy": {
-    "message": "コピー"
-  },
-  "home.agents.kicker": {
-    "message": "AI エージェント向け"
-  },
-  "home.agents.title": {
-    "message": "AI エージェントが、機能と一緒にその動画も届けます。"
-  },
-  "home.agents.summary": {
-    "message": "OpenScreen の MCP サーバーを使えば、エージェントがすべてを担います。アプリを録画し、エディターと同じツールでテイクを編集し、MP4 をエクスポートして、1 フレームずつ確認します。これをAI エージェント（Claude Code、Codex、Cursor など）に貼り付ければ、変更の動画がプルリクエストに届きます。"
-  },
-  "home.agents.foot": {
-    "message": "OpenScreen がなければ、あなたの同意を得てからインストールします。Codex、Cursor など、ほかの MCP クライアントでも使えます：{docs}。",
-    "description": "{docs} links to the AI editing docs."
-  },
-  "home.agents.foot.docs": {
-    "message": "手動で設定する"
-  },
   "footer.community.privacy": {
     "message": "プライバシー"
   },
   "footer.community.terms": {
     "message": "利用規約"
   },
-  "home.hero.agentBadge.copied": {
-    "message": "AI エージェントに貼り付けてください"
+  "footer.product.agent": {
+    "message": "エージェントとデモを作る"
   },
-  "home.hero.agentBadge": {
-    "message": "AI エージェントでデモを作成"
+  "home.promise": {
+    "message": "画面録画を、そのまま共有できる動画に。"
   },
-  "home.hero.agentBadge.copy": {
-    "message": "プロンプトをコピー"
+  "home.open": {
+    "message": "無料で使えるオープンソース。"
   },
-  "home.hero.stars": {
-    "message": "GitHub で {count} スター"
+  "home.download.title": {
+    "message": "OpenScreen をダウンロード"
+  },
+  "home.download.platforms": {
+    "message": "Windows、macOS、Linux でネイティブ録画と GPU レンダリングに対応。"
+  },
+  "home.github.star": {
+    "message": "GitHub でスターを付ける"
+  },
+  "home.film.watch": {
+    "message": "制作の流れを見る"
+  },
+  "home.film.pause": {
+    "message": "プレビューを一時停止"
+  },
+  "home.film.play": {
+    "message": "プレビューを再生"
+  },
+  "home.film.label": {
+    "message": "OpenScreen でデモを作った方法（英語）"
+  },
+  "home.film.open": {
+    "message": "動画ファイルを開く"
+  },
+  "home.film.close": {
+    "message": "動画を閉じる"
+  },
+  "home.news.kicker": {
+    "message": "リリース情報"
+  },
+  "home.news.close": {
+    "message": "リリース情報を閉じる"
+  },
+  "home.news.title": {
+    "message": "自分のアバターと声で"
+  },
+  "home.news.avatar": {
+    "message": "数秒間、自分を撮影するだけで、OpenScreen がアバターを作成し、台本からあなたの声でナレーションを生成します。セリフの修正は自分でもエージェントに頼んでも、撮り直しは不要です。"
+  },
+  "home.news.watch": {
+    "message": "デモを見る"
+  },
+  "home.news.guide": {
+    "message": "ガイドを読む"
+  },
+  "home.news.notes": {
+    "message": "すべてのリリースノート"
+  },
+  "home.news.link": {
+    "message": "v3 の新機能"
+  },
+  "home.download.all": {
+    "message": "すべてのプラットフォーム"
+  },
+  "home.news.native": {
+    "message": "Windows、macOS、Linux では、各 OS に対応したネイティブの描画エンジンが GPU を活用し、滑らかなプレビューと高速な書き出しを実現します。"
+  },
+  "home.download.local": {
+    "message": "録画も書き出しも手元の端末で完結。アカウント不要で、透かしも入りません。"
+  },
+  "home.download.guide": {
+    "message": "インストールガイド"
+  },
+  "home.record.zoom": {
+    "message": "自動ズーム"
+  },
+  "home.record.zoomCaption": {
+    "message": "クリックした場所にズームし、その後、画面全体に戻ります。"
+  },
+  "home.record.layout": {
+    "message": "レイアウト"
+  },
+  "home.record.layoutCaption": {
+    "message": "カメラ映像を画面の隅に重ねたり、画面の横に並べたりできます。"
+  },
+  "home.record.transcript": {
+    "message": "文字起こし"
+  },
+  "home.record.transcriptCaption": {
+    "message": "文を選択し、「Cut video」を選ぶと、その区間を録画から取り除けます。"
+  },
+  "home.record.title": {
+    "message": "自分で画面を録画"
+  },
+  "home.record.body": {
+    "message": "ウィンドウを選び、必要に応じてカメラをオンにして、操作を実演します。OpenScreen が構図を整え、クリックした位置にズームします。あとは MP4 で書き出すだけです。"
+  },
+  "home.record.guide": {
+    "message": "最初のデモを作成"
+  },
+  "home.agent.title": {
+    "message": "デモ制作をエージェントに任せる"
+  },
+  "home.agent.body": {
+    "message": "新機能が完成したら、いつものエージェントに試してもらいましょう。台本を書き、操作を録画し、OpenScreen でデモを編集できます。"
+  },
+  "home.agent.presenter": {
+    "message": "カメラで自分を数秒撮影すると、OpenScreen がアバターを作り、あなたの声でデモを解説します。"
+  },
+  "home.agent.guide": {
+    "message": "MCP でエージェントを接続"
+  },
+  "home.agent.note": {
+    "message": "アプリを操作できるエージェントが必要です。任意の音声・アバター生成サービスは有料の場合があります。"
+  },
+  "home.agent.video": {
+    "message": "エージェントが3つのカットを計画し、Atlas でサイクリングルートを作る様子を録画します。次に OpenScreen でナレーションとアバターを加えてデモを編集します。"
+  },
+  "home.download.thanks": {
+    "message": "ありがとうございます！"
   }
 }

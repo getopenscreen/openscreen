@@ -58,11 +58,7 @@
     "message": "Descargar para Windows, macOS y Linux"
   },
   "download.meta.description": {
-    "message": "Descarga OpenScreen gratis para Windows, macOS y Linux: Microsoft Store, .exe, .dmg, .deb, .rpm, .pacman, AppImage, flake de Nix. Código abierto, sin cuenta."
-  },
-  "download.hero.badge.release": {
-    "message": "{tag} · licencia MIT",
-    "description": "{tag} is the release tag, e.g. v1.11.0"
+    "message": "Descarga OpenScreen para Windows, macOS o Linux. Gratis y de código abierto, sin cuenta."
   },
   "download.hero.badge.noRelease": {
     "message": "Licencia MIT · gratis para siempre"
@@ -96,13 +92,13 @@
   "download.panels.nix.foot.installationGuide": {
     "message": "guía de instalación"
   },
-  "download.preRelease.title": {
-    "message": "¿Quieres probar lo que viene?"
+  "download.history.title": {
+    "message": "Historial de versiones"
   },
-  "download.preRelease.body": {
-    "message": "Las versiones candidatas (release candidates) se publican entre versiones estables, junto con las versiones anteriores, las sumas de verificación y las notas de versión completas."
+  "download.history.body": {
+    "message": "Las versiones anteriores, las sumas de verificación y las notas de cada versión están en GitHub."
   },
-  "download.preRelease.cta": {
+  "download.history.cta": {
     "message": "Ver todas las versiones"
   },
   "home.meta.title": {
@@ -111,99 +107,15 @@
   "home.meta.description": {
     "message": "Convierte tus grabaciones de pantalla en demos cuidadas con zooms automáticos, fondos personalizados y un cursor editable. Gratis y de código abierto para Windows, macOS y Linux. Sin marca de agua."
   },
-  "home.hero.tagline": {
-    "message": "Zooms automáticos, un cursor fluido y un marco cuidado. Graba, ajusta y comparte."
-  },
   "home.hero.download": {
     "message": "Descargar"
-  },
-  "home.features.kicker": {
-    "message": "Además"
-  },
-  "home.features.title": {
-    "message": "Gratis, local y multiplataforma: tres cosas que una captura de pantalla no puede mostrar."
-  },
-  "home.features.summary": {
-    "message": "OpenScreen es un grabador de pantalla y editor de video gratis y de código abierto para Windows, macOS y Linux: entra una captura en bruto y sale una demo terminada, en la categoría que definió {screenStudio}. Tiene licencia MIT, sin marca de agua ni cuenta, y continúa el {originalProject}, que su creador archivó después de la v1.5.0.",
-    "description": "{screenStudio} is a link to the Screen Studio comparison page."
-  },
-  "home.features.summary.screenStudio": {
-    "message": "Screen Studio",
-    "description": "A product name, used as a link."
-  },
-  "home.features.summary.originalProject": {
-    "message": "proyecto original de OpenScreen"
-  },
-  "home.features.free.title": {
-    "message": "MIT, gratis para siempre"
-  },
-  "home.features.free.body": {
-    "message": "Sin muros de pago, sin nivel premium, sin límites de uso. Todas las funciones son gratuitas para uso personal y comercial."
-  },
-  "home.features.local.title": {
-    "message": "No se sube nada"
-  },
-  "home.features.local.body": {
-    "message": "La grabación, la transcripción y el renderizado ocurren en tu equipo, y tu video nunca sale de él. El texto solo sale cuando tú lo pides: el panel de chat y la traducción de subtítulos, cada uno con una clave que tú proporcionas. La transcripción descarga su modelo Whisper de 264 MB una sola vez, en el primer uso."
-  },
-  "home.features.platforms.title": {
-    "message": "Windows, macOS, Linux"
-  },
-  "home.features.platforms.body": {
-    "message": "Un solo código fuente, con captura nativa en cada sistema. Una ficha en Microsoft Store, un .dmg, un .exe, un .deb, un .rpm, un .pacman, un AppImage y un flake de Nix."
-  },
-  "home.install.kicker": {
-    "message": "Inicio rápido"
-  },
-  "home.install.title": {
-    "message": "Descarga e instalación"
-  },
-  "home.install.mac.comment": {
-    "message": "# abre el .dmg y luego"
-  },
-  "home.install.mac.action": {
-    "message": "Arrastra OpenScreen a Aplicaciones."
-  },
-  "home.install.mac.foot": {
-    "message": "Firmado y notarizado. Captura con ScreenCaptureKit; forma del cursor y clics una vez concedido el permiso de Accesibilidad."
-  },
-  "home.install.windows.comment": {
-    "message": "# Microsoft Store, desde una terminal"
-  },
-  "home.install.windows.foot": {
-    "message": "Windows Graphics Capture, audio del sistema sin configurar nada, captura de cámara web con Media Foundation."
-  },
-  "home.install.linux.comment": {
-    "message": "# descarga el .deb desde Releases y luego"
-  },
-  "home.install.linux.foot": {
-    "message": "Captura con PipeWire a través del portal ScreenCast; requiere PipeWire y xdg-desktop-portal."
-  },
-  "home.install.note": {
-    "message": "Windows también tiene un instalador {exe}. No tiene firma de código, así que SmartScreen muestra una advertencia antes de ejecutarlo: elige Más información y luego Ejecutar de todas formas. Linux también se distribuye como {rpm}, {pacman}, AppImage y flake de Nix. Todos los archivos están en la {releasesPage}, y en {installation} están los pasos completos. Lo que graba cada sistema se explica en las páginas de {windows}, {mac} y {linux}.",
-    "description": "{exe}, {rpm} and {pacman} are file extensions shown as code. {windows}, {mac} and {linux} link to the platform pages. More info and Run anyway are SmartScreen's buttons: use the labels Windows shows in your language."
-  },
-  "home.install.note.releasesPage": {
-    "message": "página de Releases"
-  },
-  "home.install.note.installation": {
-    "message": "Instalación"
-  },
-  "home.install.note.windows": {
-    "message": "Windows"
-  },
-  "home.install.note.mac": {
-    "message": "Mac"
-  },
-  "home.install.note.linux": {
-    "message": "Linux"
   },
   "editor.skipLink": {
     "message": "Saltar el editor e ir a las descargas"
   },
   "editor.title": {
-    "message": "Cinco cosas que realmente vas a hacer",
-    "description": "Read by screen readers only: the heading of the five captioned steps below"
+    "message": "En el editor",
+    "description": "Heading for the editor steps, visible in the static layout"
   },
   "recreation.style.kicker": {
     "message": "Estilo"
@@ -241,15 +153,6 @@
   "recreation.timeline.sub": {
     "message": "Zooms, rampas de velocidad, recortes, comentarios: cada edición aparece como una píldora en la línea de tiempo."
   },
-  "recreation.transcript.kicker": {
-    "message": "Transcripción"
-  },
-  "recreation.transcript.title": {
-    "message": "Edita video como si fuera texto"
-  },
-  "recreation.transcript.sub": {
-    "message": "Borra una palabra o un silencio; el corte aparece en la línea de tiempo. Nada es destructivo."
-  },
   "showcase.record.kicker": {
     "message": "grabar"
   },
@@ -257,7 +160,7 @@
     "message": "Graba con el sistema operativo, sin esquivarlo."
   },
   "showcase.record.body": {
-    "message": "Elige una ventana o una pantalla. macOS pasa por ScreenCaptureKit, Windows por Windows Graphics Capture y Linux por PipeWire y el portal ScreenCast: en cada caso, la vía de captura que ofrece el propio sistema. El puntero se graba como datos en lugar de quedar incrustado en los píxeles, y solo por eso pudiste cambiarle el estilo más arriba en esta página."
+    "message": "Elige una ventana o una pantalla. OpenScreen usa ScreenCaptureKit en macOS, Windows Graphics Capture en Windows y PipeWire con el portal ScreenCast en Linux. El cursor se graba por separado para que puedas cambiar su aspecto después de grabar."
   },
   "showcase.record.fact": {
     "message": "ScreenCaptureKit · Windows Graphics Capture · PipeWire · audio del sistema sin controlador adicional"
@@ -314,7 +217,7 @@
     "message": "Describe la edición. El agente la hace."
   },
   "showcase.agent.body": {
-    "message": "El asistente de más arriba en esta página coloca zooms observando por dónde pasó tu cursor. El agente va más allá: lee la transcripción real y la línea de tiempo real, así que responde con códigos de tiempo que puedes ir a comprobar (qué tramos va a cortar y cuánto tiempo ahorra eso). Cada edición que hace es una edición normal que se puede deshacer, y necesita una clave de proveedor que tú proporcionas. No se ejecuta nada hasta que conectes una."
+    "message": "Los zooms automáticos siguen tus clics. El agente lee la transcripción y la línea de tiempo para mostrarte qué fragmentos cortaría, sus códigos de tiempo y cuánto tiempo ahorrarías. Puedes deshacer cada cambio. El agente permanece desactivado hasta que introduzcas tu propia clave de API."
   },
   "showcase.agent.fact": {
     "message": "usa tu propia clave · desactivado por defecto · todas las ediciones se pueden deshacer"
@@ -777,7 +680,7 @@
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.edit-by-transcript": {
-    "message": "En la transcripción del editor se selecciona y elimina una frase, y el corte correspondiente aparece en la línea de tiempo.",
+    "message": "Al cortar la frase seleccionada, el vídeo pierde tres segundos. Al restaurarla, vuelve a durar 27 segundos.",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.tighten-pauses": {
@@ -785,11 +688,11 @@
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.background-picker": {
-    "message": "El selector de fondo del editor recorre fondos de pantalla, un degradado y un color sólido, y después activa el fondo animado Aurora.",
+    "message": "La misma grabación con una imagen de fondo, un degradado azul y verde y un color liso.",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.every-format": {
-    "message": "La misma grabación exportada en 16:9, luego cuadrada y luego vertical, con el encuadre siguiendo el cursor.",
+    "message": "La misma grabación en formato horizontal, cuadrado y vertical, con un encuadre que sigue el cursor.",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
   "demoLoop.sensitive-data-mask": {
@@ -824,157 +727,9 @@
     "message": "Una petición escrita en el panel de chat del editor, y los cambios del agente apareciendo en la línea de tiempo.",
     "description": "Describes a short silent video loop of the app for screen readers."
   },
-  "films.default.kicker": {
-    "message": "Listo de serie"
-  },
-  "films.default.title": {
-    "message": "Bien desde la primera toma."
-  },
-  "films.default.lead": {
-    "message": "Cada grabación nueva se abre {zoomed}, sobre un fondo de pantalla, con margen, sombra y esquinas redondeadas. Cambia lo que quieras o expórtala tal cual."
-  },
-  "films.default.lead.zoomed": {
-    "message": "ya con zoom en tus clics"
-  },
-  "films.default.note.zooms": {
-    "message": "{t} Cada toma recibe zoom donde hiciste clic, según una regla fija: sin IA ni llamadas de red. Se desactiva en el modo Grabar."
-  },
-  "films.default.note.zooms.t": {
-    "message": "Zooms a partir de tus clics."
-  },
-  "films.default.note.frame": {
-    "message": "{t} Fondo de pantalla, margen, sombra, esquinas redondeadas y un poco de desenfoque de movimiento están activos antes de que toques nada."
-  },
-  "films.default.note.frame.t": {
-    "message": "Un encuadre terminado."
-  },
-  "films.default.note.cursor": {
-    "message": "{t} El puntero se graba aparte de los píxeles, así que su tamaño y su estilo pueden cambiar después de la toma."
-  },
-  "films.default.note.cursor.t": {
-    "message": "Un cursor que se puede rehacer."
-  },
-  "films.depth.kicker": {
-    "message": "3D"
-  },
-  "films.depth.title": {
-    "message": "Profundidad, no solo zoom."
-  },
-  "films.depth.lead": {
-    "message": "Inclina la pantalla o {orbit} mientras haces zoom, dibuja el puntero como {cursor} con sombra y coloca toda la toma {device}, sobre un fondo que se mueve."
-  },
-  "films.depth.lead.orbit": {
-    "message": "gira a su alrededor"
-  },
-  "films.depth.lead.cursor": {
-    "message": "un cursor 3D"
-  },
-  "films.depth.lead.device": {
-    "message": "dentro de un dispositivo"
-  },
-  "films.depth.tab.camera": {
-    "message": "Cámara 3D"
-  },
-  "films.depth.tab.cursors": {
-    "message": "Cursores"
-  },
-  "films.depth.tab.frames": {
-    "message": "Marcos de dispositivo"
-  },
-  "films.depth.tab.backgrounds": {
-    "message": "Fondos animados"
-  },
-  "films.depth.note.camera": {
-    "message": "{t} Cada zoom puede quedarse plano, girar la pantalla a la izquierda o a la derecha, u orbitar a su alrededor siguiendo el foco del zoom. La profundidad de campo suaviza el lado lejano."
-  },
-  "films.depth.note.camera.t": {
-    "message": "Cámara 3D."
-  },
-  "films.depth.note.cursors": {
-    "message": "{t} Studio Ink, Prism Glow, Pop Coral, Pixel Candy y Star Sprout, y cada uno puede dibujarse como un objeto 3D con sombra."
-  },
-  "films.depth.note.cursors.t": {
-    "message": "Cinco paquetes de cursores."
-  },
-  "films.depth.note.frames": {
-    "message": "{t} Una ventana, un portátil, un teléfono o una pantalla, claro u oscuro, sobre un fondo animado con Deriva, Aurora u Ondas."
-  },
-  "films.depth.note.frames.t": {
-    "message": "Marcos y movimiento."
-  },
-  "films.camera.kicker": {
-    "message": "Cámara"
-  },
-  "films.camera.title": {
-    "message": "Tu cámara, tu pantalla, o ambas."
-  },
-  "films.camera.lead": {
-    "message": "Una toma con webcam puede ser {layouts}, y la habitación detrás de ti puede {blurred}, recortarse o reemplazarse en tu propio ordenador, sin pantalla verde."
-  },
-  "films.camera.lead.layouts": {
-    "message": "imagen en imagen, lado a lado, apilada o a pantalla completa"
-  },
-  "films.camera.tab.layouts": {
-    "message": "Diseños"
-  },
-  "films.camera.note.layouts": {
-    "message": "{t} Imagen en imagen, marco dual, apilado vertical o sin webcam."
-  },
-  "films.camera.note.layouts.t": {
-    "message": "Cuatro diseños."
-  },
-  "films.camera.note.full": {
-    "message": "{t} Dale un tramo de la línea de tiempo a la cámara: pasa a pantalla completa y luego vuelve con suavidad."
-  },
-  "films.camera.note.full.t": {
-    "message": "Cámara a pantalla completa."
-  },
-  "films.camera.note.background": {
-    "message": "{t} Un modelo de segmentación te separa de la habitación en tu propio ordenador. No se sube nada."
-  },
-  "films.camera.note.background.t": {
-    "message": "Desenfocar, recortar o reemplazar."
-  },
-  "films.ship.kicker": {
-    "message": "Antes de publicar"
-  },
-  "films.ship.title": {
-    "message": "Adáptalo a cualquier formato. Difumina lo que no debe verse."
-  },
-  "films.ship.lead": {
-    "message": "Una toma se convierte en {formats}, y lo que no debe verse queda {blur}."
-  },
-  "films.ship.lead.formats": {
-    "message": "horizontal, cuadrada o vertical"
-  },
-  "films.ship.lead.blur": {
-    "message": "bajo un desenfoque"
-  },
-  "films.ship.formats": {
-    "message": "{t} La misma toma, encuadrada en 16:9, 9:16, 1:1, 4:3, 4:5, 16:10 o 10:16."
-  },
-  "films.ship.formats.t": {
-    "message": "Cualquier relación de aspecto."
-  },
-  "films.ship.blur": {
-    "message": "{t} Gaussiano o mosaico, en rectángulo, óvalo o a mano alzada, sobre un correo, una clave o una contraseña."
-  },
-  "films.ship.blur.t": {
-    "message": "Zonas de desenfoque."
-  },
-  "films.label": {
-    "message": "Más de la app, en movimiento",
-    "description": "Read by screen readers only: names the section of feature videos"
-  },
   "demoLoop.camera-blur": {
     "message": "Una viñeta cuadrada de webcam sobre una grabación de pantalla. La vista se acerca mientras la habitación detrás de la persona se desenfoca, y luego se aleja.",
     "description": "Describes a short silent video loop of the app for screen readers."
-  },
-  "films.camera.lead.blurred": {
-    "message": "desenfocarse"
-  },
-  "films.camera.tab.blur": {
-    "message": "Desenfoque de fondo"
   },
   "demoLoop.title.classic-zoom": {
     "message": "Zoom automático en los clics",
@@ -997,7 +752,7 @@
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
   "demoLoop.title.edit-by-transcript": {
-    "message": "Cortar vídeo borrando texto en la transcripción",
+    "message": "Cortar y restaurar una frase del vídeo",
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
   "demoLoop.title.tighten-pauses": {
@@ -1048,24 +803,6 @@
     "message": "Pedir una edición al agente del editor",
     "description": "The name of a short silent video of the app, given to search engines (schema.org VideoObject)."
   },
-  "home.hero.kicker": {
-    "message": "Grabador de pantalla de código abierto"
-  },
-  "home.hero.title": {
-    "message": "Demos atractivas a la primera."
-  },
-  "home.hero.reassurance": {
-    "message": "Gratis y de código abierto. Sin marca de agua. Sin cuenta."
-  },
-  "home.hero.explore": {
-    "message": "Desplázate para explorar el editor"
-  },
-  "recreation.pause": {
-    "message": "Pausar la animación"
-  },
-  "recreation.play": {
-    "message": "Reproducir la animación"
-  },
   "download.cta.mac": {
     "message": "Descargar para Mac"
   },
@@ -1091,44 +828,130 @@
   "download.windows.arm.sublabel": {
     "message": "ARM64 · .exe · sin firmar"
   },
-  "home.agents.copied": {
-    "message": "Copiado"
-  },
-  "home.agents.copy": {
-    "message": "Copiar"
-  },
-  "home.agents.kicker": {
-    "message": "Para agentes de IA"
-  },
-  "home.agents.title": {
-    "message": "Tu agente de IA entrega la función con su video."
-  },
-  "home.agents.summary": {
-    "message": "El servidor MCP de OpenScreen le da a un agente todo el trabajo: graba la app, edita la toma con las herramientas del editor, exporta el MP4 y lo revisa fotograma a fotograma. Pega esto en tu agente de IA (Claude Code, Codex, Cursor…) y el video de tu cambio llega a la pull request."
-  },
-  "home.agents.foot": {
-    "message": "Instala OpenScreen si falta, una vez que aceptas. Codex, Cursor y cualquier otro cliente MCP también funcionan: {docs}.",
-    "description": "{docs} links to the AI editing docs."
-  },
-  "home.agents.foot.docs": {
-    "message": "configuración manual"
-  },
   "footer.community.privacy": {
     "message": "Privacidad"
   },
   "footer.community.terms": {
     "message": "Condiciones"
   },
-  "home.hero.agentBadge.copied": {
-    "message": "Ahora pégalo en tu agente de IA"
+  "footer.product.agent": {
+    "message": "Demo con un agente"
   },
-  "home.hero.agentBadge": {
-    "message": "Haz una demo con tu agente de IA"
+  "home.promise": {
+    "message": "Convierte tus grabaciones de pantalla en vídeos listos para compartir."
   },
-  "home.hero.agentBadge.copy": {
-    "message": "Copiar el prompt"
+  "home.open": {
+    "message": "Gratis y de código abierto."
   },
-  "home.hero.stars": {
-    "message": "{count} estrellas en GitHub"
+  "home.download.title": {
+    "message": "Descargar OpenScreen"
+  },
+  "home.download.platforms": {
+    "message": "Captura nativa y renderizado con GPU en Windows, macOS y Linux."
+  },
+  "home.github.star": {
+    "message": "Dar una estrella en GitHub"
+  },
+  "home.download.all": {
+    "message": "Todas las plataformas"
+  },
+  "home.film.watch": {
+    "message": "Cómo se hizo"
+  },
+  "home.film.pause": {
+    "message": "Pausar vista previa"
+  },
+  "home.film.play": {
+    "message": "Reproducir vista previa"
+  },
+  "home.film.label": {
+    "message": "Cómo hice mi demo con OpenScreen (en inglés)"
+  },
+  "home.film.open": {
+    "message": "Abrir el archivo de vídeo"
+  },
+  "home.film.close": {
+    "message": "Cerrar vídeo"
+  },
+  "home.news.kicker": {
+    "message": "Novedades"
+  },
+  "home.news.close": {
+    "message": "Cerrar novedades"
+  },
+  "home.news.title": {
+    "message": "Tu avatar, tu voz"
+  },
+  "home.news.avatar": {
+    "message": "Grábate unos segundos. OpenScreen crea tu avatar y genera la narración con tu voz a partir del guion. Tú o tu agente podéis corregir una frase sin volver a grabar."
+  },
+  "home.news.watch": {
+    "message": "Ver la demo"
+  },
+  "home.news.guide": {
+    "message": "Leer la guía"
+  },
+  "home.news.notes": {
+    "message": "Todas las notas de versión"
+  },
+  "home.news.link": {
+    "message": "Novedades v3"
+  },
+  "home.news.native": {
+    "message": "En Windows, macOS y Linux, el motor de renderizado nativo usa la GPU para ofrecer vistas previas fluidas y exportaciones rápidas."
+  },
+  "home.download.local": {
+    "message": "Graba y exporta en tu equipo, sin cuenta ni marca de agua."
+  },
+  "home.download.guide": {
+    "message": "Guía de instalación"
+  },
+  "home.record.zoom": {
+    "message": "Zoom auto."
+  },
+  "home.record.zoomCaption": {
+    "message": "El encuadre sigue tus clics y luego vuelve a mostrar toda la pantalla."
+  },
+  "home.record.layout": {
+    "message": "Diseños"
+  },
+  "home.record.layoutCaption": {
+    "message": "Coloca la cámara en una esquina o junto a la pantalla."
+  },
+  "home.record.transcript": {
+    "message": "Transcripción"
+  },
+  "home.record.transcriptCaption": {
+    "message": "Selecciona una frase y elige «Cut video» para quitar ese fragmento de la grabación."
+  },
+  "home.record.title": {
+    "message": "Graba tu pantalla"
+  },
+  "home.record.body": {
+    "message": "Elige una ventana, activa la cámara si quieres y empieza tu tutorial. OpenScreen encuadra la imagen y acerca la vista donde haces clic. Al terminar, exporta el MP4."
+  },
+  "home.record.guide": {
+    "message": "Crea tu primera demo"
+  },
+  "home.agent.title": {
+    "message": "Encarga la demo a tu agente"
+  },
+  "home.agent.body": {
+    "message": "¿Acabas de lanzar una función? Tu agente habitual puede probarla, escribir el guion, grabar los pasos y editar la demo con OpenScreen."
+  },
+  "home.agent.presenter": {
+    "message": "Grábate unos segundos. OpenScreen crea tu avatar y narra la demo con tu voz."
+  },
+  "home.agent.guide": {
+    "message": "Conecta tu agente mediante MCP"
+  },
+  "home.agent.note": {
+    "message": "Tu agente debe poder manejar tu aplicación. Los servicios opcionales de voz y avatar pueden tener un coste."
+  },
+  "home.agent.video": {
+    "message": "Un agente prepara tres planos, graba una ruta en bici en Atlas y monta la demo en OpenScreen con voz en off y un avatar."
+  },
+  "home.download.thanks": {
+    "message": "¡Gracias!"
   }
 }

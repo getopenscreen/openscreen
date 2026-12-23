@@ -5,9 +5,11 @@ description: "O que o app para desktop, o site, o servidor MCP e o plugin para a
 
 # Política de privacidade
 
-Última atualização: 22 de novembro de 2026.
+Última atualização: 23 de dezembro de 2026.
 
-O OpenScreen é um gravador de tela e editor de vídeo grátis e de código aberto. Ele não tem conta nem servidores próprios: suas gravações, projetos e transcrições ficam guardados no seu computador, e nenhum recurso faz upload de uma gravação. Esta página lista tudo o que sai da sua máquina, a partir do app para desktop, deste site, do servidor MCP e do plugin para agentes, incluindo os dados do projeto que os recursos de IA enviam ao provedor que você escolher.
+O OpenScreen guarda gravações, projetos e transcrições no seu computador. Você pode gravar a tela, editar localmente e exportar o vídeo sem uma conta do OpenScreen.
+
+A geração opcional de voz pode enviar ao fal o roteiro e, para clonagem, uma amostra de voz. A sincronização labial envia o áudio e um trecho de vídeo. Esses serviços podem ser pagos. Se usar um agente, confira os pedidos com `reviewNarration` antes de autorizar a geração paga com `generateNarration`. O servidor MCP nativo pode compartilhar o conteúdo do projeto com o agente conectado. O agente pode enviá-lo ao provedor do modelo.
 
 ## Quem é o responsável {#who-is-responsible}
 
@@ -17,14 +19,15 @@ O OpenScreen é mantido por Etienne Lescot, que é o controlador dos dados descr
 
 ### Uma contagem diária anônima {#an-anonymous-daily-count}
 
-No máximo uma vez por dia, o app informa ao PostHog, em seus servidores na UE, que uma instalação esteve ativa. A contagem contém:
+Quando a contagem anônima está ativada, o aplicativo envia os seguintes dados aos servidores europeus do PostHog no máximo uma vez por dia.
 
 - a versão do app, o sistema operacional e a arquitetura do processador;
 - como o app foi instalado (instalador, Microsoft Store, AppImage, Flatpak etc.);
 - se o app foi usado diretamente ou pelo seu servidor MCP por um agente de IA;
 - se é a primeira contagem da instalação na semana e no mês;
 - a semana em que o app foi instalado, como `2026-W44`, ou `unknown` quando não é possível datá-la. Todas as instalações daquela semana enviam o mesmo valor: é a semana de instalação, não um identificador;
-- quando um agente de IA usou o servidor MCP, quantas vezes ele chamou cada ferramenta do servidor desde a contagem anterior: o nome da ferramenta, como `getFrames`, e um número. Nunca o que foi passado a uma ferramenta nem o que ela devolveu.
+- quando um agente de IA usou o servidor MCP, quantas vezes ele chamou cada ferramenta do servidor desde a contagem anterior: o nome da ferramenta, como `getProjectSummary`, e um número. Nunca o que foi passado a uma ferramenta nem o que ela devolveu.
+- Com a contagem anônima ativada, o editor informa uma única vez na contagem seguinte que detectou a primeira exportação bem-sucedida de vídeo ou GIF. Só o sucesso é informado, sem horário, formato, nome, caminho ou conteúdo. Uma marca local evita repetições.
 
 Ela não contém mais nada: nenhum identificador de instalação (cada contagem recebe um ID aleatório novo), nenhum nome, nenhum nome de arquivo, nada sobre suas gravações. A geolocalização está desativada, e o projeto no PostHog está configurado para descartar os endereços IP. A finalidade é saber quantas pessoas usam o OpenScreen, em quais sistemas, quantas ainda o usam semanas depois de instalar e quais ferramentas os agentes chamam, o que é um interesse legítimo do projeto.
 
@@ -32,16 +35,13 @@ Para desativá-la, desmarque **Enviar contagem de uso anônima** no menu da band
 
 ### Conexões que o app faz {#connections-the-app-makes}
 
-- **GitHub.** Os builds que se atualizam sozinhos procuram uma nova versão a cada 24 horas e quando você pede. O GitHub recebe a requisição, incluindo seu endereço IP, sob [a declaração de privacidade dele](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
-- **Hugging Face e GitHub, uma vez.** A primeira transcrição baixa o modelo de fala Whisper de huggingface.co e, em uma máquina com GPU, um modelo de tempo das palavras de github.com. A transcrição em si roda no seu computador.
-- **Google Fonts, só para uma fonte adicionada na versão 1.x.** Uma fonte personalizada adicionada numa versão anterior ainda é baixada na inicialização.
+- **GitHub.** Os builds que se atualizam sozinhos procuram uma nova versão a cada 6 horas e quando você pede. O GitHub recebe a requisição, incluindo seu endereço IP, sob [a declaração de privacidade dele](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- O reconhecimento de fala ocorre no seu computador. Para baixar um modelo ausente, é preciso se conectar ao site que o hospeda, como o Hugging Face.
 - **Seu provedor de IA, somente se você conectar um.** A edição por chat envia suas mensagens e os dados do projeto que o agente lê, como a linha do tempo e a transcrição. A tradução de legendas envia o texto das legendas. Nada é enviado até você escolher um provedor e informar sua própria chave de API. O provedor (Anthropic, OpenAI, Google, Mistral, OpenRouter, MiniMax ou um servidor que você definir) trata esses dados sob os termos dele. As chaves são armazenadas criptografadas no seu computador.
-
-O app não contém nenhum relatório de falhas. **Salvar Diagnósticos** grava um arquivo no seu disco e não envia nada.
 
 ## O servidor MCP e o plugin para agentes {#the-mcp-server-and-the-agent-plugin}
 
-O servidor MCP do OpenScreen roda no seu computador: `openscreen mcp` conversa com o agente que o iniciou, e o servidor embutido no app escuta apenas em 127.0.0.1, protegido por um token. O que eles trocam com o agente fica na sua máquina. A única coisa que qualquer um dos dois envia para fora dela é a contagem diária anônima descrita acima, que o `openscreen mcp` envia assim como o app. O agente que você conecta, como o Claude Code ou o Codex, recebe deles dados do projeto e quadros estáticos, e pode repassá-los ao provedor de modelo dele, sob os termos desse agente.
+O servidor local `openscreen-mcp` se comunica por stdio com o agente que o inicia. O agente pode ler dados do projeto, incluindo a transcrição, e enviá-los ao provedor do modelo. As solicitações de voz e sincronização labial podem enviar à fal o material descrito acima.
 
 A skill `openscreen-demo` e o plugin do OpenScreen para agentes de programação só enviam dados quando você pede:
 

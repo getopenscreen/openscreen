@@ -1,6 +1,6 @@
 ---
 title: Grabador de pantalla libre y gratis para Mac
-description: "OpenScreen es un grabador de pantalla gratis y de código abierto para Mac con Apple Silicon o Intel y macOS 13+, con zooms automáticos y sin marca de agua."
+description: "Graba una ventana o pantalla con ScreenCaptureKit en un Mac con chip de Apple y edita el vídeo en local con OpenScreen."
 keywords:
   - grabador de pantalla para mac
   - grabador de pantalla gratis mac sin marca de agua
@@ -10,7 +10,7 @@ keywords:
 
 # Un grabador de pantalla libre y gratis para Mac
 
-OpenScreen es un grabador de pantalla para Mac, gratis y con licencia MIT, con compilaciones para Apple Silicon e Intel en macOS 13 o posterior. Graba una pantalla o una ventana mediante ScreenCaptureKit, y luego abre la toma en un editor para zooms automáticos, estilo del cursor, fondos y subtítulos generados en el equipo, y exporta MP4 o GIF sin marca de agua. Si compartes por enlace alojado o grabas un iPhone o un iPad, otra app se ajusta mejor.
+Graba una ventana o pantalla con ScreenCaptureKit en un Mac con chip de Apple y edita el vídeo en local con OpenScreen.
 
 Esta página la publica el proyecto OpenScreen. Los datos sobre Screen Studio, Loom y Cap vienen de sus propios sitios y se verificaron en septiembre de 2026. Las fuentes están al final.
 
@@ -20,14 +20,12 @@ Esta página la publica el proyecto OpenScreen. Los datos sobre Screen Studio, L
 | --- | --- |
 | Precio | Gratis, incluido el uso comercial. Licencia MIT, sin cuenta |
 | Versión de macOS | macOS 13 Ventura o posterior |
-| Macs | Apple Silicon e Intel, un `.dmg` para cada uno |
-| Firma | Firmado con un Developer ID y notarizado desde la versión 1.9.0 |
+| Macs | Apple Silicon · `.dmg`, `.zip` |
 | Qué graba | Una pantalla o una ventana, a 60 fps, hasta 4K. Recorte posterior en el editor |
 | Captura | ScreenCaptureKit, escrito como H.264 en un MP4 fragmentado |
-| Audio | Audio del sistema. Micrófono en macOS 15 y posterior |
 | Cámara web | Grabada en un archivo aparte, luego colocada en el editor |
 | Cursor | Grabado como datos y editable después de la toma. La forma y los clics necesitan el permiso de Accesibilidad |
-| Subtítulos | Whisper en el equipo, en Metal con Apple Silicon y en la CPU con Intel. Incrustados en el video |
+| Subtítulos | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) |
 | Exportación | MP4 (H.264) mediante VideoToolbox, o GIF. Hasta 60 fps, sin marca de agua |
 
 ## Cómo graba OpenScreen en un Mac {#how-openscreen-records-on-a-mac}
@@ -41,18 +39,15 @@ La captura de pantalla pasa por un módulo auxiliar nativo escrito en Swift sobr
 - **Un cursor editable.** Por defecto, el puntero del sistema queda fuera de los píxeles y se graba como datos. Después de la toma puedes cambiar su tamaño, suavizado y tema, y agregar un rebote al clic. Un interruptor cambia al cursor del sistema, incrustado en la imagen.
 - **Cámara web.** La cámara se graba en su propio archivo durante la toma. El editor la coloca como imagen en imagen, apilado vertical o marco dual, y puede quitar, desenfocar o reemplazar su fondo sin pantalla verde. La app admite Continuity Camera, la función de Apple para usar un iPhone como cámara web.
 - **Notas y teleprompter.** Una ventana de notas mantiene tu guion junto a la captura. Su modo teleprompter desplaza el texto a una velocidad definida y puede reflejarlo.
-- **Controles de la toma.** Pausar y reanudar, reiniciar, cancelar o detener. Una cuenta regresiva de 3-2-1 abre cada toma.
 
-## Edición y exportación en Apple Silicon e Intel {#editing-and-export-on-apple-silicon-and-intel}
-
-El editor es el mismo en macOS, Windows y Linux. Lo que cambia en un Mac es el hardware que usa.
+## Edición y línea de tiempo · macOS {#editing-and-export-on-macos}
 
 - **Renderizado en Metal.** La vista previa en vivo y la exportación MP4 comparten un compositor nativo, que se ejecuta en Metal en macOS.
 - **Codificación con VideoToolbox.** Las exportaciones H.264 van al codificador VideoToolbox de Apple, probando primero una ruta sin copia, donde el fotograma compuesto nunca vuelve a la CPU. Un codificador por software toma el control si VideoToolbox no está disponible. Las exportaciones MP4 se ejecutan a 24, 30 o 60 fps, desde 720p hasta el tamaño de origen. La exportación a GIF también está disponible. Consulta [Exportación](/docs/export/).
-- **Subtítulos en el propio chip del Mac.** La transcripción ejecuta whisper.cpp con un modelo Whisper Small de unos 264 MB, descargado una vez. Usa Metal en Apple Silicon y la CPU en Mac con Intel. Los subtítulos se incrustan en el video. Más en [subtítulos](/features/captions/).
+- Crea subtítulos en local con Whisper. Incrústalos en el vídeo o exporta un archivo SRT o WebVTT independiente.
 - **El resto del editor.** [Zooms automáticos](/features/auto-zoom/) colocados a partir del cursor grabado, fondos, una línea de tiempo multiclip, anotaciones de texto y flecha, regiones de desenfoque, y pistas de voz en off y música. Consulta [Edición y línea de tiempo](/docs/editing-timeline/).
 - **Edición por chat opcional.** Conecta un proveedor con tu propia clave y describe cortes, zooms o cambios de velocidad en lenguaje natural. Está desactivada hasta que conectas un proveedor, y cada cambio se aplica como una edición común que se puede deshacer. Consulta [Edición con IA](/docs/ai-editing/).
-- **Una interfaz de línea de comandos.** La [CLI](/docs/cli/) graba, exporta, subtitula y empaqueta proyectos, con salida JSON. En un Mac, se ejecuta desde `/Applications/Openscreen.app/Contents/MacOS/Openscreen`.
+- [CLI](/docs/cli/) · Enumera proyectos, valida un archivo, inspecciona una escena y exporta un MP4 o GIF con openscreen-cli.
 
 Cómo se midió la velocidad de exportación de OpenScreen frente a otras herramientas está en [Un banco de pruebas de exportación hecho para ser difícil de falsear (en inglés)](/blog/2026/09/09/an-export-benchmark-hard-to-fake/).
 
@@ -64,7 +59,7 @@ Cómo se midió la velocidad de exportación de OpenScreen frente a otras herram
 
 ## Primeros pasos {#getting-started}
 
-1. Descarga el `.dmg` para Apple Silicon o Intel desde la [página de descargas](/download/), de unos 140 MB, y arrastra OpenScreen a Aplicaciones. La compilación está firmada y notarizada, así que no hace falta ningún paso de terminal.
+1. [Descargar OpenScreen](/download/)
 2. Concede los permisos desde la ventana que se abre en el primer inicio. La [guía de instalación](/docs/installation/#macos) explica qué pide cada versión de macOS.
 3. Haz una primera grabación con el [inicio rápido](/docs/quick-start/). Se abre en el editor con los zooms automáticos ya colocados. [Grabación de pantalla](/docs/recording/) cubre las opciones del grabador.
 
@@ -79,7 +74,5 @@ Datos de terceros, verificados en septiembre de 2026:
 - Enlaces para compartir de Cap: [cap.so/docs/recording/instant-mode](https://cap.so/docs/recording/instant-mode)
 - Enlaces compartibles de Screen Studio: [screen.studio/guide/shareable-links](https://screen.studio/guide/shareable-links)
 - Grabación de iPhone y iPad de Screen Studio: [screen.studio/guide/recording-iphone-ipad](https://screen.studio/guide/recording-iphone-ipad)
-
-Los datos de OpenScreen describen la versión 2.1.0 y enlazan con su documentación arriba.
 
 Apple, Mac, macOS, Screen Studio, Loom y Cap son marcas comerciales de sus respectivos propietarios. OpenScreen es un proyecto independiente y no está afiliado a ninguno de ellos ni cuenta con su respaldo.

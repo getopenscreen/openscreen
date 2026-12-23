@@ -23,17 +23,17 @@ OpenScreen は、Windows・macOS・Linux 向けの無料の Camtasia 代替で�
 | 無料版 | アプリ全体 | Camtasia Editor のエクスポートは、Essentials・Create・Pro またはビジネスライセンスに移行するまで透かし付き。ブラウザー録画の Camtasia Online は透かしなしで無料 |
 | アカウントとアクティベーション | アカウント不要。アクティベーション不要 | 体験版には TechSmith アカウントとインターネット接続が必要。サブスクリプションはアクティベーションにインターネット接続が必要で、以降は 90 日ごとに必要 |
 | ソースコード | オープンソース、MIT ライセンス | 非公開 |
-| 対応プラットフォーム | Windows 10（1903 以降）と 11、x64 と ARM64。macOS 13 以降、Apple Silicon と Intel。Linux、x64 | Windows 10 20H2 以降、64 ビット、AVX2 対応プロセッサが必要。macOS 14.0 以降。Linux 非対応（2026 年 9 月時点） |
+| 対応プラットフォーム | Windows x64、Apple シリコン搭載の Mac、Linux x86-64 | Windows 10 20H2 以降、64 ビット、AVX2 対応プロセッサが必要。macOS 14.0 以降。Linux 非対応（2026 年 9 月時点） |
 | 録画対象 | ディスプレイまたはウィンドウ 1 つ。ウェブカメラ、マイク、システム音声付き | 画面、ウェブカメラ、マイク、システム音声を別々のトラックで |
 | 自動ズーム | あり。記録したクリックに配置 | あり。SmartFocus。Camtasia Recorder と Camtasia Rev の録画で使用可能 |
 | カーソルエフェクト | サイズ、スムージング、モーションブラー、クリックバウンス | 14 種類のカーソルエフェクトに加え、リップル、リング、クリックズームなどのクリックエフェクト |
-| 字幕 | 端末上の Whisper、約 264 MB のモデル 1 つを一度だけダウンロード。自動検出または 100 の言語コード。動画に焼き込み | 端末上の Whisper、対応言語として 57 言語を掲載。ダイナミックキャプション、クローズドキャプション、基本的な VTT のインポート・エクスポート |
-| 翻訳 | 接続した AI プロバイダーを通じて字幕を 15 言語に | Pro プランで、音声と文字起こしを 7 言語 9 方言に |
-| 生成 AI | 自分の API キーによる任意のチャット編集 | Create プランと Pro プランに組み込み。両プランで音声、Pro でアバター・吹き替え・翻訳 |
+| 字幕 | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | 端末上の Whisper、対応言語として 57 言語を掲載。ダイナミックキャプション、クローズドキャプション、基本的な VTT のインポート・エクスポート |
+| 翻訳 | [翻訳先の言語を選んで**翻訳**を押します](/docs/captions/#translation) | Pro プランで、音声と文字起こしを 7 言語 9 方言に |
+| 生成 AI | チャット、翻訳、音声、アバター | Create プランと Pro プランに組み込み。両プランで音声、Pro でアバター・吹き替え・翻訳 |
 | クイズと SCORM | なし | あり。4 種類の設問形式、SCORM 準拠の LMS への結果レポート |
 | エクスポート | MP4（H.264）または GIF、最大 60 fps、透かしなし | MP4、GIF、M4A、透過対応 WebM、またはインタラクティブな Smart Player 動画 |
 | 公開 | ディスク上のファイル。ホスティングなし | Screencast でのホスティングと YouTube への直接アップロード |
-| コマンドライン | `record`、`sources`、`export`、`captions`、`pack`、`info` の各コマンド。`--json` で NDJSON 出力 | Windows の Camtasia Recorder（バージョン 9 以降）を制御するスイッチを文書化 |
+| コマンドライン | `openscreen-cli` · `info`, `validate`, `scene`, `export`, `projects`, `mcp` | Windows の Camtasia Recorder（バージョン 9 以降）を制御するスイッチを文書化 |
 
 ## 両方のアプリができること {#what-both-apps-do}
 
@@ -45,8 +45,8 @@ OpenScreen は、Windows・macOS・Linux 向けの無料の Camtasia 代替で�
 - **複数クリップのタイムライン。** どちらも、録画とインポートした動画をタイムライン上で編集します。OpenScreen ではタイムラインにナレーションと音楽のトラック、速度範囲、クリップごとのクロップも含まれます。[メディアライブラリとクリップ](/docs/media-library/)を参照してください。
 - **注釈。** Camtasia には、曲線矢印を含むコールアウトがあります。OpenScreen には、6 種類のアニメーション付きテキスト、8 方向の矢印、画像、ぼかし領域があります。
 - **カメラ背景の削除。** Camtasia には背景削除エフェクトがあります。OpenScreen は、グリーンスクリーンなしにウェブカメラの背景を削除・ぼかし・置き換えできます。
-- **自分のマシンでの文字起こし。** Camtasia の字幕は Whisper を使い、TechSmith は文字起こしを端末上で行うとしています。OpenScreen は約 264 MB の Whisper Small モデルを 1 つ、一度だけダウンロードして実行します。詳しくは[字幕](/features/captions/)を参照してください。
-- **文字起こしからの編集。** Camtasia はテキストベースの動画編集を挙げています。OpenScreen では、文字起こしの中で単語を選んで削除すると、その箇所がカットされます。[字幕と文字起こし](/docs/captions/)を参照してください。
+- Whisper でローカルに字幕を作成します。動画に焼き込むか、SRT または WebVTT ファイルを別に書き出せます。
+- 字幕の修正にはテキストを編集します。再生と書き出しから除くには区間を選んで **Cut video** を使います。
 
 ## OpenScreen が異なる点 {#where-openscreen-differs}
 
@@ -58,23 +58,22 @@ OpenScreen は、Windows・macOS・Linux 向けの無料の Camtasia 代替で�
 
 ### 対応プラットフォーム {#platforms}
 
-- **Linux。** Camtasia は Windows と macOS のみで動作します。OpenScreen は x64 Linux 向けに AppImage・`.deb`・`.rpm`・`.pacman` を提供するほか Nix flake も用意し、これに加えて Windows インストーラー、Microsoft Store での配布、両方の Mac 向けの `.dmg` があります。[Linux](/screen-recorder-linux/)、[Windows](/screen-recorder-windows/)、[macOS](/screen-recorder-mac/) の各ページを参照してください。
+- **Linux x86-64** · AppImage、`.deb`、`.tar.gz` · [インストール](/docs/installation/)
 
 ### 自動化と AI {#automation-and-ai}
 
-- **すべてのプラットフォームで使えるコマンドラインインターフェース。** アプリの実行ファイルは `record`、`sources`、`export`、`captions`、`pack`、`info` の各コマンドを受け付け、ウィンドウを表示せずに実行し、`--json` で NDJSON を出力します。スクリプト、CI、コーディングエージェント向けです。TechSmith が文書化しているのは、Windows 版 Camtasia Recorder（バージョン 9 以降）のコマンドラインスイッチです。[CLI リファレンス](/docs/cli/)と、CI やサーバーで必要な環境を説明した[ディスプレイ、CI、サーバー](/docs/cli/#displays-ci-and-servers)を参照してください。
-- **自分の API キーによる任意のチャット編集。** Claude、OpenAI、Gemini、Mistral、OpenRouter、MiniMax、または任意の OpenAI 互換エンドポイントを接続し、カット、ズーム、速度変更、注釈を普段の言葉で指示できます。変更はすべて元に戻せる通常の編集として反映されます。プロバイダーを接続するまではオフで、同じプロバイダーが字幕を 15 言語に翻訳します。Camtasia は代わりに、生成機能を Create プランと Pro プランに組み込んでいます。[AI 編集](/docs/ai-editing/)を参照してください。
+- [CLI](/docs/cli/) · openscreen-cli でプロジェクトの一覧表示、ファイル検証、シーンの確認、MP4 や GIF の書き出しを行います。
+- [AI 編集](/docs/ai-editing/) · [音声とアバター](/docs/voice-and-avatar/) · [エージェントでデモを作成](/docs/guides/agent-demo/)
 
 ## Camtasia のほうが適している場合 {#when-camtasia-is-the-better-choice}
 
 - **クイズ付きの e ラーニングを作る場合。** Camtasia は Smart Player 動画にクイズの設問を追加し、SCORM 準拠の LMS へ結果をレポートします。
-- **字幕ファイルを納品する場合。** Camtasia は VTT ファイルのインポートとエクスポートに対応しています。OpenScreen は字幕を動画に焼き込みます。
 - **エディターから直接公開する場合。** Camtasia は YouTube へのアップロードと Screencast でのホスティングに対応しています。OpenScreen が出力するのはファイルなので、共有したい場所に自分でアップロードします。
 - **組織として購入する場合。** すべての Camtasia プランにチャットとメールのサポートが含まれ、譲渡可能なチームサブスクリプションは TechSmith の営業チームまたは販売代理店を通じて購入でき、管理者が文字起こしをオフにできる展開ツールもあります。
 
 ## はじめかた {#getting-started}
 
-1. [ダウンロードページ](/download/)から OpenScreen を入手します。Windows では Microsoft Store の利用がおすすめです。
+1. [OpenScreen をダウンロード](/download/)
 2. [インストール](/docs/installation/)の手順に従います。macOS では、初回起動時に開くウィンドウから権限を許可してください。
 3. 制作済みの作品は動画ファイルとして移行します。OpenScreen は Camtasia のプロジェクトを開けないため、まず MP4 にエクスポートしてから、[メディアライブラリ](/docs/media-library/)でそのファイルをインポートしてください。
 4. [クイックスタート](/docs/quick-start/)で最初の録画を行います。録画は自動ズームが配置された状態でエディターに開きます。そのあと[字幕](/docs/captions/)を追加します。
@@ -101,7 +100,5 @@ Camtasia に関する情報、2026 年 9 月確認：
 - クイズと SCORM レポート：[www.techsmith.com/learn/tutorials/camtasia/quizzing](https://www.techsmith.com/learn/tutorials/camtasia/quizzing/)
 - Rev メディアでの SmartFocus、VTT、WebM エクスポート、曲線矢印のコールアウト、背景削除：[support.techsmith.com/hc/en-us/articles/41261973472269](https://support.techsmith.com/hc/en-us/articles/41261973472269-Camtasia-Windows-2026-Version-History)（2026 年 8 月 18 日付）
 - Camtasia Recorder のコマンドラインスイッチ：[support.techsmith.com/hc/en-us/articles/203728678](https://support.techsmith.com/hc/en-us/articles/203728678-Camtasia-Windows-Command-line-switches-and-options-for-automation-with-Camtasia-Recorder)（2025 年 8 月 8 日付）
-
-OpenScreen に関する情報はバージョン 2.1.0 のもので、上記のドキュメントにリンクしています。
 
 Camtasia、TechSmith、およびこのページに登場するその他の製品名は、それぞれの所有者の商標です。OpenScreen は独立したプロジェクトであり、TechSmith と提携または承認された関係にはありません。

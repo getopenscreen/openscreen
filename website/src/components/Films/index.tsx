@@ -1,64 +1,50 @@
 /**
- * Films of the app, under the editor: a centred head, a wide stage, and the
- * notes that say what the film just showed.
- *
  * A stage with several loops plays them in turn. Each plays once, its tab
  * filling as it goes, then hands over to the next; a click on a tab jumps
- * there. Everything about loading and playback (nothing fetched before the
+ * there and loops the chosen clip. Everything about loading and playback (nothing fetched before the
  * stage is near, 720p or 1080p from the real width, pause off screen, no
  * autoplay under reduced motion, a pause button) is DemoLoop's.
  */
 
-import { translate } from "@docusaurus/Translate";
+import Link from "@docusaurus/Link";
+import Translate, { translate } from "@docusaurus/Translate";
 import Heading from "@theme/Heading";
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { ArrowRight } from "lucide-react";
+import { type KeyboardEvent, useCallback, useRef, useState } from "react";
 
 import DemoLoop, { LoopSchema } from "../DemoLoop";
-import { type Block, getBlocks, getPair } from "./content";
+import { getExamples } from "./content";
 import styles from "./styles.module.css";
 
-function Stage({ block }: { block: Block }) {
+function RecordingExamples() {
+	const examples = getExamples();
 	const [index, setIndex] = useState(0);
-	// The loop being left, kept on top while the next one loads, then faded out.
-	const [prev, setPrev] = useState<number | null>(null);
-	const [fading, setFading] = useState(false);
-	const bars = useRef<(HTMLSpanElement | null)[]>([]);
+	const [pinned, setPinned] = useState(false);
+	const bar = useRef<HTMLSpanElement>(null);
 	const tabs = useRef<(HTMLButtonElement | null)[]>([]);
-	const panel = useRef<HTMLDivElement>(null);
-	const tablist = useRef<HTMLDivElement>(null);
-	const many = block.tabs.length > 1;
+	const stage = useRef<HTMLDivElement>(null);
+	const current = examples[index];
 
-	// Straight to the DOM: a state update per frame would re-render the block.
-	const onProgress = useCallback(
-		(p: number) => bars.current[index]?.style.setProperty("--p", String(p)),
-		[index],
-	);
-	const go = (i: number) => {
-		if (i === index) return;
-		bars.current.forEach((el) => el?.style.setProperty("--p", "0"));
-		setPrev(index);
-		setFading(false);
+	// Let the examples rotate until the reader chooses one. Keep that example
+	// on screen, even if they select the one that is already playing.
+	const select = (i: number) => {
+		setPinned(true);
 		setIndex(i);
 	};
 
-	// A clip that ends hands over to the next. If focus was inside it (its pause
-	// button, which is about to fade out and unmount), it moves to the tab now
-	// selected rather than falling back to the page.
 	const advance = () => {
-		const next = (index + 1) % block.tabs.length;
-		// On a tab too: the selection moves, so the one Tab stop moves with it.
-		const hadFocus =
-			(panel.current?.contains(document.activeElement) ||
-				tablist.current?.contains(document.activeElement)) ??
-			false;
-		go(next);
-		if (hadFocus) requestAnimationFrame(() => tabs.current[next]?.focus());
+		const next = (index + 1) % examples.length;
+		const hadFocus = stage.current?.contains(document.activeElement);
+		setIndex(next);
+		if (hadFocus) tabs.current[next]?.focus({ preventScroll: true });
 	};
 
-	// The WAI-ARIA tabs pattern: one Tab stop for the whole list (the selected
-	// tab), arrows and Home/End to move, selection following focus.
+	const onProgress = useCallback((p: number) => {
+		bar.current?.style.setProperty("--p", String(p));
+	}, []);
+
 	const onKeyDown = (e: KeyboardEvent) => {
-		const n = block.tabs.length;
+		const n = examples.length;
 		const to =
 			e.key === "ArrowRight"
 				? (index + 1) % n
@@ -71,160 +57,131 @@ function Stage({ block }: { block: Block }) {
 							: null;
 		if (to === null) return;
 		e.preventDefault();
-		go(to);
+		select(to);
 		tabs.current[to]?.focus();
 	};
 
-	// Without a first frame (reduced motion fetches nothing until play), fade anyway.
-	useEffect(() => {
-		if (prev === null) return;
-		const t = window.setTimeout(() => setFading(true), 900);
-		return () => window.clearTimeout(t);
-	}, [prev]);
-
-	// Drop the outgoing layer once its fade (0.6 s in the CSS) is over. A timer,
-	// not transitionend: the layer's descendants transition too, and an event
-	// from any of them ended the fade early.
-	// Focus left inside it (a pause button) would fall back to the page with
-	// it, so it moves to the selected tab first.
-	useEffect(() => {
-		if (!fading || prev === null) return;
-		const t = window.setTimeout(() => {
-			const out = panel.current?.querySelector("[data-outgoing]");
-			if (out?.contains(document.activeElement)) tabs.current[index]?.focus();
-			setPrev(null);
-		}, 700);
-		return () => window.clearTimeout(t);
-	}, [fading, prev, index]);
-
-	// Both layers are keyed by their loop, so the outgoing one keeps its last
-	// frame instead of remounting from the start.
-	const layers = [
-		...(prev !== null && prev !== index ? [{ i: prev, out: true }] : []),
-		{ i: index, out: false },
-	];
-
 	return (
-		<div className={styles.stage}>
-			{/* Every tab's loop is on the page, one click away: declare them all. */}
-			<LoopSchema names={block.tabs.map((t) => t.loop)} />
-			<span className={styles.glow} />
-			{many && (
-				<div
-					ref={tablist}
-					className={styles.tabs}
-					role="tablist"
-					aria-label={block.title}
-					onKeyDown={onKeyDown}
-				>
-					{block.tabs.map((tab, i) => (
-						<button
-							key={tab.loop}
-							type="button"
-							role="tab"
-							id={`${block.id}-tab-${i}`}
-							aria-selected={i === index}
-							aria-controls={`${block.id}-panel`}
-							tabIndex={i === index ? 0 : -1}
-							ref={(el) => {
-								tabs.current[i] = el;
-							}}
-							className={styles.tab}
-							onClick={() => go(i)}
-						>
-							{tab.label}
+		<div ref={stage}>
+			<LoopSchema names={examples.map((t) => t.loop)} />
+			<div
+				className={styles.tabs}
+				role="tablist"
+				aria-labelledby="record-title"
+				onKeyDown={onKeyDown}
+			>
+				{examples.map((tab, i) => (
+					<button
+						key={tab.loop}
+						type="button"
+						role="tab"
+						id={`record-tab-${i}`}
+						aria-selected={i === index}
+						aria-controls="record-panel"
+						tabIndex={i === index ? 0 : -1}
+						ref={(el) => {
+							tabs.current[i] = el;
+						}}
+						className={styles.tab}
+						onClick={() => select(i)}
+					>
+						{tab.label}
+						{i === index && (
 							<span
-								ref={(el) => {
-									bars.current[i] = el;
-								}}
-								className={styles.tabProgress}
+								ref={bar}
+								className={pinned ? styles.pinned : styles.tabProgress}
 								aria-hidden="true"
 							/>
-						</button>
-					))}
-				</div>
-			)}
-			<div
-				ref={panel}
-				className={`${styles.frame} ${styles.layers}`}
-				id={`${block.id}-panel`}
-				role={many ? "tabpanel" : undefined}
-				aria-labelledby={many ? `${block.id}-tab-${index}` : undefined}
-			>
-				{layers.map(({ i, out }) => (
-					<div
-						key={block.tabs[i].loop}
-						className={`${styles.layer} ${out ? styles.outgoing : ""} ${out && fading ? styles.gone : ""}`}
-						aria-hidden={out || undefined}
-						data-outgoing={out || undefined}
-					>
-						<DemoLoop
-							name={block.tabs[i].loop}
-							schema={false}
-							loop={!many}
-							onProgress={!out && many ? onProgress : undefined}
-							onEnded={!out && many ? advance : undefined}
-							onReady={!out ? () => setFading(true) : undefined}
-						/>
-					</div>
+						)}
+					</button>
 				))}
+			</div>
+			<div
+				id="record-panel"
+				role="tabpanel"
+				aria-labelledby={`record-tab-${index}`}
+				className={styles.frame}
+			>
+				{/* Replace the previous frame at the same time as the tab label. */}
+				<DemoLoop
+					key={current.loop}
+					name={current.loop}
+					schema={false}
+					loop={pinned}
+					onProgress={pinned ? undefined : onProgress}
+					onEnded={pinned ? undefined : advance}
+				/>
+				<p className={styles.caption}>{current.caption}</p>
 			</div>
 		</div>
 	);
 }
 
 export default function Films() {
-	const pair = getPair();
 	return (
-		<section
-			className={styles.section}
-			aria-label={translate({
-				id: "films.label",
-				description: "Read by screen readers only: names the section of feature videos",
-				message: "More of the app, in motion",
-			})}
-		>
-			<div className={styles.inner}>
-				{getBlocks().map((block) => (
-					<article key={block.id} id={block.id} className={styles.block}>
-						<header className={styles.head}>
-							<p className={styles.kicker}>{block.kicker}</p>
-							<Heading as="h2" className={styles.title}>
-								{block.title}
-							</Heading>
-							<p className={styles.lead}>{block.lead}</p>
-						</header>
-						<Stage block={block} />
-						<ul className={styles.notes}>
-							{block.notes.map((note, i) => (
-								<li key={i} className={styles.note}>
-									{note}
-								</li>
-							))}
-						</ul>
-					</article>
-				))}
-
-				<article id={pair.id} className={styles.block}>
-					<header className={styles.head}>
-						<p className={styles.kicker}>{pair.kicker}</p>
-						<Heading as="h2" className={styles.title}>
-							{pair.title}
-						</Heading>
-						<p className={styles.lead}>{pair.lead}</p>
-					</header>
-					<div className={styles.pair}>
-						{pair.items.map((item) => (
-							<div key={item.loop} className={styles.pairItem}>
-								<div className={styles.frame}>
-									<DemoLoop name={item.loop} />
-								</div>
-								<p className={styles.pairCaption}>{item.caption}</p>
-							</div>
-						))}
-					</div>
-				</article>
-			</div>
-		</section>
+		<div className={styles.paths}>
+			<section className={styles.row} id="record" aria-labelledby="record-title">
+				<div className={styles.copy}>
+					<Heading as="h2" id="record-title" className={styles.title}>
+						<Translate id="home.record.title">Record your screen</Translate>
+					</Heading>
+					<p>
+						<Translate id="home.record.body">
+							Pick a window and show each step, with or without your camera. OpenScreen frames the
+							shot and zooms in on your clicks. Export your tutorial as an MP4.
+						</Translate>
+					</p>
+					<Link className={styles.guide} to="/docs/guides/product-demo-video/">
+						<Translate id="home.record.guide">Make your first demo</Translate>
+						<ArrowRight size={17} aria-hidden="true" />
+					</Link>
+				</div>
+				<RecordingExamples />
+			</section>
+			<section
+				className={`${styles.row} ${styles.reverse}`}
+				id="coding-agents"
+				aria-labelledby="agent-title"
+			>
+				<div className={styles.copy}>
+					<Heading as="h2" id="agent-title" className={styles.title}>
+						<Translate id="home.agent.title">Let your agent make the demo</Translate>
+					</Heading>
+					<p>
+						<Translate id="home.agent.body">
+							Just shipped a feature? Ask the agent you already use to try it out, write the script,
+							record the steps and edit the demo with OpenScreen.
+						</Translate>
+					</p>
+					<p>
+						<Translate id="home.agent.presenter">
+							Record a few seconds on camera. OpenScreen creates your avatar and narrates the demo
+							in your voice.
+						</Translate>
+					</p>
+					<Link className={styles.guide} to="/docs/guides/agent-demo/">
+						<Translate id="home.agent.guide">Connect your agent via MCP</Translate>
+						<ArrowRight size={17} aria-hidden="true" />
+					</Link>
+					<small className={styles.disclosure}>
+						<Translate id="home.agent.note">
+							Your agent needs access to your app. Optional avatar and voice services may charge a
+							fee.
+						</Translate>
+					</small>
+				</div>
+				<DemoLoop
+					file={{
+						src: "/film/agent.mp4",
+						poster: "/film/agent.jpg",
+						label: translate({
+							id: "home.agent.video",
+							message:
+								"An agent plans three shots, records a bike route in Atlas, then edits the demo in OpenScreen with a voiceover and an avatar.",
+						}),
+					}}
+				/>
+			</section>
+		</div>
 	);
 }

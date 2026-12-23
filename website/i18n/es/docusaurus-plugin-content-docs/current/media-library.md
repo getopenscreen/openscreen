@@ -13,24 +13,19 @@ keywords:
 
 # Biblioteca multimedia y clips
 
-Un proyecto no es una sola grabación: es un conjunto de fuentes y una lista ordenada de clips cortados a partir de ellas. El modo **Multimedia** es donde administras las fuentes; la fila de clips de la parte inferior de la línea de tiempo es donde las organizas.
+Añade tus tomas en **Medios** y elige en la línea de tiempo los tramos que quieres conservar.
 
 ## Modo Multimedia {#media-mode}
 
-Cambia a **Multimedia** en la barra superior. La vista muestra una tarjeta por cada fuente del proyecto, con un cuadro de búsqueda encima.
+Importa un vídeo en **Medios**. Si aún no está en la línea de tiempo, arrástralo a la fila de clips. Usa `M` para añadir audio y las [anotaciones de imagen](./editing-timeline.md#annotations) para un logotipo.
 
-Selecciona una tarjeta para abrir su panel de detalles:
-
-- **Transcripción de la fuente**: el texto completo de ese recurso, con su estado (Sin transcripción / Transcripción pendiente / Descargando modelo de voz / Iniciando el modelo de voz / Transcribiendo / Transcripción lista / No se detectó voz / Sin pista de audio / Error de transcripción) y el idioma detectado.
-- **Regenerar en**: vuelve a ejecutar Whisper localmente para este recurso, ya sea con detección **Auto** o forzando uno de los 100 idiomas que admite Whisper.
-
-**Importar contenido** agrega un video desde el disco. El cuadro de diálogo de archivos acepta `webm`, `mp4`, `mov`, `avi`, `mkv`, `m4v`, `wmv`, `flv` y `ts`. Esta vista solo admite video: la música y otros archivos de audio se agregan desde el menú **Añadir audio** de la barra de herramientas de la línea de tiempo, y las imágenes, como [anotaciones de imagen](./editing-timeline.md#annotations).
-
-Importar una fuente *no* la pone en la línea de tiempo. Para eso, arrastra su tarjeta a la fila de clips.
+[Transcribir](./captions.md#transcribing)
 
 ## Clips en la línea de tiempo {#clips-on-the-timeline}
 
 La fila inferior de la línea de tiempo es la tira de clips. Cada clip muestra su propia forma de onda.
+
+**Interpretar la forma de onda.** Cuando aparecen las dos curvas, la superior representa la voz grabada o generada y la inferior, el audio del sistema y las pistas añadidas. Los puntos indican texto pendiente de voz. Al arrastrar un clip insertado se mueven juntos el texto, la voz y la imagen.
 
 - **Arrastra para reordenar.** Las regiones de arriba siguen a su clip: un zoom que colocaste en un clip se queda en ese clip cuando lo mueves.
 - **Doble clic** (o el lápiz de un clip) abre **Editar clip**: puntos de entrada y salida con un rango que puedes recorrer, y un rectángulo de recorte con controles arrastrables, campos numéricos X/Y/A/Al y proporciones predefinidas. El recorte de imagen es por clip.
@@ -50,10 +45,10 @@ El control **Formato** del panel **Composición** define la forma del cuadro; **
 - **Grabación de pantalla**: pasa directamente al [modo Grabar](./recording.md#recording-from-the-editor-rec-mode).
 - **Importar contenido**: abre el selector de archivos.
 
-**Abrir proyecto** muestra tus archivos `.openscreen` recientes con un cuadro de búsqueda, navegación con el teclado y, como alternativa, **Explorar archivos…**. También puedes soltar un archivo `.openscreen` en el editor vacío.
-
-El icono de papelera en la fila de un proyecto lo elimina tras una confirmación. Sus grabaciones se conservan salvo que actives **Mover también sus grabaciones a la Papelera** (**Papelera de reciclaje** en Windows): las tomas de la carpeta de grabaciones de OpenScreen van a la Papelera del sistema, excepto las que otro proyecto todavía usa, que la fila nombra. Si la Papelera las rechaza, como puede ocurrir en algunos sistemas Linux y unidades, OpenScreen pregunta antes de eliminarlas definitivamente.
+Conserva el archivo `.openscreen` junto a los originales. El proyecto se guarda automáticamente. Exporta una copia para compartirla.
 
 ## Gestionar grabaciones {#managing-recordings}
+
+Al eliminar un proyecto también puedes enviar sus grabaciones a la papelera. Solo se ofrecen las grabaciones de OpenScreen que no se usan en otros proyectos. Los vídeos importados se conservan.
 
 **Gestionar grabaciones**, en el menú de OpenScreen, lista todas las tomas de tu carpeta de grabaciones, de la más reciente a la más antigua, con su tamaño y los proyectos que las usan. Marca las que quieras quitar, o usa **Seleccionar sin usar**, y luego **Eliminar**: van a la Papelera del sistema (**Papelera de reciclaje** en Windows) junto con sus archivos de cursor y cámara. Si un proyecto todavía usa una toma seleccionada, la confirmación nombra ese proyecto, que perderá ese contenido. Si la Papelera las rechaza, OpenScreen pregunta antes de eliminarlas definitivamente. Las tomas que usa el proyecto abierto en el editor aparecen en la lista, pero no se pueden eliminar.

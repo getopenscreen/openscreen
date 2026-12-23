@@ -23,17 +23,17 @@ This page is published by the OpenScreen project. The Camtasia details come from
 | Free option | The whole app | Camtasia Editor exports carry a watermark until you move to Essentials, Create, Pro or a Business license. Camtasia Online, a browser recorder, is free with no watermark |
 | Account and activation | No account. No activation | The trial needs a TechSmith account and an internet connection. Subscriptions need internet access to activate, then once every 90 days |
 | Source code | Open source, MIT license | Proprietary |
-| Platforms | Windows 10 (1903 or later) and 11, x64 and ARM64. macOS 13 or later, Apple Silicon and Intel. Linux, x64 | Windows 10 20H2 or later, 64-bit, with an AVX2 processor. macOS 14.0 or later. No Linux (as of September 2026) |
+| Platforms | Windows x64, macOS on Apple silicon, Linux x86-64 | Windows 10 20H2 or later, 64-bit, with an AVX2 processor. macOS 14.0 or later. No Linux (as of September 2026) |
 | What it records | A display or one window, with webcam, microphone and system audio | Screen, webcam, microphone and system audio, on separate tracks |
 | Automatic zooms | Yes, placed on recorded clicks | Yes, SmartFocus, on Camtasia Recorder and Camtasia Rev recordings |
 | Cursor effects | Size, smoothing, motion blur and click bounce | 14 cursor effects, plus click effects such as ripple, rings and click zoom |
-| Captions | On-device Whisper, one model of about 264 MB, downloaded once. Auto-detect or 100 language codes. Burned into the video | On-device Whisper, 57 languages listed. Dynamic captions, closed captions, and basic VTT import and export |
-| Translation | Captions into 15 languages, through an AI provider you connect | Audio and transcript into 7 languages and 9 dialects, on the Pro plan |
-| Generative AI | Optional chat editing, with your own key | Built into the Create and Pro plans. Voices on both. Avatars, dubbing and translation on Pro |
+| Captions | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | On-device Whisper, 57 languages listed. Dynamic captions, closed captions, and basic VTT import and export |
+| Translation | [Choose the target language and select **Translate**](/docs/captions/#translation) | Audio and transcript into 7 languages and 9 dialects, on the Pro plan |
+| Generative AI | Chat, translation, voice and avatar | Built into the Create and Pro plans. Voices on both. Avatars, dubbing and translation on Pro |
 | Quizzes and SCORM | No | Yes. Four question types, with results reported to a SCORM-compliant LMS |
 | Export | MP4 (H.264) or GIF, up to 60 fps, no watermark | MP4, GIF, M4A, WebM with transparency, or an interactive Smart Player video |
 | Publishing | A file on disk. No hosting | Screencast hosting and direct YouTube upload |
-| Command line | `record`, `sources`, `export`, `captions`, `pack` and `info` commands. NDJSON output with `--json` | Documented switches that control Camtasia Recorder on Windows, versions 9 and later |
+| Command line | `openscreen-cli` · `info`, `validate`, `scene`, `export`, `projects`, `mcp` | Documented switches that control Camtasia Recorder on Windows, versions 9 and later |
 
 ## What both apps do
 
@@ -45,8 +45,8 @@ The core of a screen-recording workflow is in both. None of the following is uni
 - **A timeline with several clips.** Both edit recordings and imported videos on a timeline. In OpenScreen, the timeline also holds voice-over and music tracks, speed regions, and a crop for each clip. See [Media library & clips](/docs/media-library/).
 - **Annotations.** Camtasia has callouts, including curved arrows. OpenScreen has text with six animations, arrows in eight directions, images, and blur regions.
 - **Camera background removal.** Camtasia has a Background Removal effect. OpenScreen removes, blurs or replaces the webcam background without a green screen.
-- **Transcription on your machine.** Camtasia's captions use Whisper, and TechSmith says transcription is done locally, on the device. OpenScreen runs one Whisper Small model of about 264 MB, downloaded once. More on [captions](/features/captions/).
-- **Editing by transcript.** Camtasia lists text-based video editing. In OpenScreen, you select words in the transcript and delete them to cut that passage. See [Captions & transcript](/docs/captions/).
+- Add captions to a recording with local Whisper transcription. Export visible captions or a separate SRT or WebVTT file.
+- Edit the text to correct a subtitle. Select a passage and choose **Cut video** to remove it from playback and export.
 
 ## Where OpenScreen differs
 
@@ -58,23 +58,22 @@ The core of a screen-recording workflow is in both. None of the following is uni
 
 ### Platforms
 
-- **Linux.** Camtasia runs on Windows and macOS only. OpenScreen ships an AppImage, `.deb`, `.rpm` and `.pacman` for x64 Linux, plus a Nix flake, next to a Windows installer, a Microsoft Store listing and `.dmg` files for both kinds of Mac. See the [Linux](/screen-recorder-linux/), [Windows](/screen-recorder-windows/) and [macOS](/screen-recorder-mac/) pages.
+- **Linux x86-64** · AppImage, `.deb` or `.tar.gz` · [Installation](/docs/installation/)
 
 ### Automation and AI
 
-- **A command-line interface on every platform.** The app binary takes `record`, `sources`, `export`, `captions`, `pack` and `info` commands, runs them with no visible window, and prints NDJSON with `--json`, for scripts, CI and coding agents. TechSmith documents command-line switches for Camtasia Recorder on Windows, versions 9 and later. See the [CLI reference](/docs/cli/), and [what it needs on CI and servers](/docs/cli/#displays-ci-and-servers).
-- **Optional chat editing with your own key.** Connect Claude, OpenAI, Gemini, Mistral, OpenRouter, MiniMax or any OpenAI-compatible endpoint, and describe cuts, zooms, speed changes or annotations in plain language. Each change lands as an ordinary undoable edit. It is off until you connect a provider, and the same provider translates captions into 15 languages. Camtasia builds its generative features into the Create and Pro plans instead. See [AI editing](/docs/ai-editing/).
+- [CLI](/docs/cli/) · List projects, validate a project file, inspect a scene and export an MP4 or GIF with openscreen-cli.
+- [AI editing](/docs/ai-editing/) · [Voice and avatar](/docs/voice-and-avatar/) · [Demo with an agent](/docs/guides/agent-demo/)
 
 ## When Camtasia is the better choice
 
 - **You build e-learning with quizzes.** Camtasia adds quiz questions to a Smart Player video and reports the results to a SCORM-compliant LMS.
-- **You deliver caption files.** Camtasia imports and exports VTT files. OpenScreen burns captions into the video.
 - **You publish from the editor.** Camtasia uploads to YouTube and hosts videos on Screencast. OpenScreen gives you a file to upload wherever you share.
 - **You buy for an organization.** Every Camtasia plan includes chat and email support, transferable team subscriptions go through TechSmith's sales team or a reseller, and a deployment tool lets administrators turn transcription off.
 
 ## Getting started
 
-1. Download OpenScreen from the [download page](/download/). On Windows, the Microsoft Store is the recommended route.
+1. [Download OpenScreen](/download/)
 2. Follow [Installation](/docs/installation/). On macOS, grant permissions from the window that opens on first launch.
 3. Bring over finished work as video files. OpenScreen does not open Camtasia projects, so export them to MP4 first, then import the files from the [media library](/docs/media-library/).
 4. Make a first recording with the [quick start](/docs/quick-start/). It opens in the editor with automatic zooms already placed. Then add [captions](/docs/captions/).
@@ -101,7 +100,5 @@ Camtasia facts, checked September 2026:
 - Quizzes and SCORM reporting: [www.techsmith.com/learn/tutorials/camtasia/quizzing](https://www.techsmith.com/learn/tutorials/camtasia/quizzing/)
 - SmartFocus on Rev media, VTT, WebM export, curved arrow callouts and background removal: [support.techsmith.com/hc/en-us/articles/41261973472269](https://support.techsmith.com/hc/en-us/articles/41261973472269-Camtasia-Windows-2026-Version-History) (dated August 18, 2026)
 - Command-line switches for Camtasia Recorder: [support.techsmith.com/hc/en-us/articles/203728678](https://support.techsmith.com/hc/en-us/articles/203728678-Camtasia-Windows-Command-line-switches-and-options-for-automation-with-Camtasia-Recorder) (dated August 8, 2025)
-
-OpenScreen facts describe version 2.1.0 and link to its documentation above.
 
 Camtasia, TechSmith and the other product names on this page are trademarks of their respective owners. OpenScreen is an independent project and is not affiliated with or endorsed by TechSmith.

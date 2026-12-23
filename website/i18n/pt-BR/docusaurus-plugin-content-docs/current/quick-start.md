@@ -20,22 +20,22 @@ Este início rápido mostra como gravar, recortar e exportar seu primeiro vídeo
 
 Ao abrir o OpenScreen, aparece uma pequena cápsula flutuante (o HUD) fixada na parte de baixo da tela. Ela fica acima de tudo e não intercepta cliques até você interagir com ela.
 
+![Barra de gravação no Linux com microfone, webcam e áudio do sistema desativados](/img/guides/recording-bar.webp)
+
 ## 2. Escolha o que gravar {#2-pick-what-to-record}
 
-Clique no seletor de fonte (ícone de tela) para abrir a seleção de fontes. Ela lista suas **Telas** e **Janelas** em duas abas — escolha uma miniatura e clique em **Compartilhar**. No macOS 15.2 e posterior, em vez disso, você escolhe a tela ou a janela no seletor do sistema da Apple.
-
-No Linux, o HUD não tem seletor de fonte. Ele mostra *O sistema perguntará o que compartilhar*: quando você aperta gravar, a própria caixa de diálogo de compartilhamento do seu ambiente de desktop pergunta qual tela ou janela usar, antes da contagem regressiva e de novo a cada tomada.
+Escolha uma janela para mostrar um aplicativo ou uma tela para alternar entre aplicativos. No macOS, use o seletor do sistema quando aparecer. No Wayland, clique em Gravar e escolha o que compartilhar na caixa de diálogo do sistema.
 
 ## 3. Ative o áudio e a webcam (opcional) {#3-turn-on-audio-and-webcam-optional}
 
-No grupo de áudio do HUD, ative:
 - **Áudio do sistema** — captura o que está tocando no seu computador.
 - **Microfone** — grava a sua voz; a engrenagem (*Configurações de dispositivos*) escolhe o microfone e mostra o nível dele.
 - **Webcam** — é gravada como uma faixa separada, que você posiciona depois no editor; a mesma engrenagem escolhe a câmera.
 
 ## 4. Grave {#4-record}
 
-Clique no botão de gravar. Uma contagem regressiva 3‑2‑1 aparece sobre a área de trabalho, e então a gravação começa. Durante a gravação, você pode:
+Clique em **Gravar**. Se a contagem regressiva de três segundos estiver ativada, espere o cronômetro começar antes de falar.
+
 - **Pausar / Retomar**
 - **Reiniciar** — descarta a tomada atual e começa de novo
 - **Cancelar** — descarta sem salvar
@@ -46,18 +46,15 @@ Clique em **Parar** quando terminar.
 
 Clique em **Abrir Studio** (ou ele abre sozinho quando você encerra a gravação) para carregar sua gravação no editor.
 
+Faça um teste curto. Ouça sua voz, confira o enquadramento da câmera e verifique se nenhuma nota ou notificação particular aparece.
+
 ## 6. Recorte e exporte {#6-trim-and-export}
 
-- Posicione o cursor de reprodução onde quer um corte e pressione `T` (ou o botão de tesoura) — uma região de recorte de dois segundos aparece ali. Arraste as bordas dela para ajustar o que será removido.
+Posicione o indicador no início da pausa, pressione `T` e arraste as bordas do corte até cobrir a pausa. Ouça a transição.
+
 - Clique em **Exportar** na barra superior, confira o formato e a qualidade e clique em **Exportar**.
 - Quando terminar, clique em **Mostrar na pasta** para encontrar o arquivo.
 
-Esse é o ciclo básico. Para o conjunto completo de ferramentas de edição — zooms, mudanças de velocidade, anotações, estilo do cursor, layout da webcam —, veja [Edição e linha do tempo](./editing-timeline.md). Para juntar várias tomadas em um só vídeo, veja [Biblioteca de mídia](./media-library.md).
+Guarde o arquivo `.openscreen` junto com as mídias originais. O projeto é salvo automaticamente. Exporte uma cópia para compartilhar.
 
-:::note
-A barra superior alterna o editor entre três modos: **Mídia** (seus clipes), **Editar** (tudo o que foi descrito acima) e **Gravar** (para preparar a próxima gravação sem sair do app).
-:::
-
-:::tip
-Salve seu trabalho como projeto (`⌘/Ctrl S`) antes de exportar se quiser voltar e continuar editando depois — os arquivos de projeto `.openscreen` mantêm todas as camadas editáveis, ao contrário do vídeo exportado.
-:::
+[Edição e linha do tempo](./editing-timeline.md) · [Edição da transcrição](./captions.md#transcript-editing) · [Voz e avatar](./voice-and-avatar.md) · [Exportação](./export.md)

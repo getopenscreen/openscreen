@@ -35,10 +35,12 @@
 
 import Head from "@docusaurus/Head";
 import { translate } from "@docusaurus/Translate";
+import useDocusaurusContext from "@docusaurus/useDocusaurusContext";
 import { Pause, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
+	editorCapture,
 	type LoopHeight,
 	type LoopName,
 	loopPoster,
@@ -49,18 +51,22 @@ import { jsonLd, videoObjectLd } from "../../lib/structured-data";
 import { loopLabel, loopTitle } from "./labels";
 import styles from "./styles.module.css";
 
-type Props = {
-	name: LoopName;
+// Some loops open on a frame that does not show the feature. These stills
+// work with reduced motion and while the clip is loading (see media/README.md).
+const localStills = new Set<LoopName>(["classic-zoom", "every-layout", "caption-styles"]);
+
+type LocalVideo = { src: string; poster: string; label: string };
+
+type Props = (
+	| { name: LoopName; file?: never; schema?: boolean }
+	| { file: LocalVideo; name?: never; schema?: never }
+) & {
 	/** Off when the loop is one of several taking turns on a stage: it plays
 	 *  once, then `onEnded` hands over to the next. */
 	loop?: boolean;
 	onEnded?: () => void;
 	/** Called every frame while playing, with the share of the clip played. */
 	onProgress?: (fraction: number) => void;
-	/** Called once the first frame is decoded, so a stage can fade to it. */
-	onReady?: () => void;
-	/** Off on a stage, which declares all of its tabs' loops itself. */
-	schema?: boolean;
 };
 
 /**
@@ -68,10 +74,13 @@ type Props = {
  * One <script> for the lot, as an @graph.
  */
 export function LoopSchema({ names }: { names: LoopName[] }) {
+	const {
+		i18n: { currentLocale },
+	} = useDocusaurusContext();
 	return (
 		<Head>
 			<script type="application/ld+json">
-				{jsonLd(...names.map((n) => videoObjectLd(n, loopTitle(n), loopLabel(n))))}
+				{jsonLd(...names.map((n) => videoObjectLd(n, loopTitle(n), loopLabel(n), currentLocale)))}
 			</script>
 		</Head>
 	);
@@ -90,12 +99,15 @@ function motionAllowed(): boolean {
 
 export default function DemoLoop({
 	name,
+	file,
 	loop = true,
 	onEnded,
 	onProgress,
-	onReady,
 	schema = true,
 }: Props) {
+	const {
+		i18n: { currentLocale },
+	} = useDocusaurusContext();
 	const box = useRef<HTMLDivElement>(null);
 	const video = useRef<HTMLVideoElement>(null);
 	const [height, setHeight] = useState<LoopHeight | null>(null);
@@ -197,24 +209,36 @@ export default function DemoLoop({
 		return () => cancelAnimationFrame(raf);
 	}, [playing, onProgress]);
 
-	const label = loopLabel(name);
+	const label = file ? file.label : loopLabel(name);
+	const capture = name && editorCapture(name, currentLocale);
+	const posterBase =
+		capture?.posterBase ?? (name && localStills.has(name) ? `/img/walkthrough/film-${name}` : null);
 	const toggle = playing
 		? translate({ id: "demoLoop.pause", message: "Pause video" })
 		: translate({ id: "demoLoop.play", message: "Play video" });
 
 	return (
 		<figure className={styles.figure}>
-			{schema && <LoopSchema names={[name]} />}
+			{name && schema && <LoopSchema names={[name]} />}
 			<div ref={box} className={styles.box}>
-				<img
-					className={styles.poster}
-					src={loopPoster(name)}
-					alt=""
-					width={1280}
-					height={720}
-					loading="lazy"
-					decoding="async"
-				/>
+				<picture>
+					{posterBase && <source type="image/avif" srcSet={`${posterBase}.avif`} />}
+					<img
+						className={styles.poster}
+						src={
+							file
+								? file.poster
+								: posterBase
+									? `${posterBase}.jpg`
+									: loopPoster(name, currentLocale)
+						}
+						alt=""
+						width={1280}
+						height={720}
+						loading="lazy"
+						decoding="async"
+					/>
+				</picture>
 				<video
 					ref={video}
 					className={styles.video}
@@ -228,7 +252,6 @@ export default function DemoLoop({
 					onPlay={() => setPlaying(true)}
 					onPause={() => setPlaying(false)}
 					onEnded={onEnded}
-					onLoadedData={onReady}
 				>
 					{/* Without autoplay (reduced motion, Save-Data) the sources wait for
 					    the play button: `preload="none"` is only a hint, and some engines
@@ -236,7 +259,13 @@ export default function DemoLoop({
 					{height &&
 						pageLoaded &&
 						(auto || wanted === true) &&
-						loopSources(name, height).map((s) => <source key={s.src} src={s.src} type={s.type} />)}
+						(file ? (
+							<source src={file.src} type="video/mp4" />
+						) : (
+							loopSources(name, height, currentLocale).map((s) => (
+								<source key={s.src} src={s.src} type={s.type} />
+							))
+						))}
 				</video>
 				{height && (
 					<button

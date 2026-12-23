@@ -16,22 +16,14 @@ keywords:
 
 Click **Export** in the top bar to open the export dialog.
 
-One settings panel: pick the **Format**, then the quality and frame rate, plus the GIF size and loop controls. Nothing here changes the project's aspect ratio.
-
 ## Formats
 
 - **MP4** — quality **720p**, **1080p**, or **Source**; frame rate 24 / 30 / 60 fps; codec **H.264**.
 - **GIF** — frame rate 15 / 20 / 25 / 30 fps, size Small / Medium / Large / Original, and a **Loop** toggle.
 
-:::note
-VP9 was removed. There's no hardware VP9 encoder on the GPUs the native pipeline targets, and the software fallback was far too slow to ship as an option that looks like the others.
-:::
-
 ## Resolution
 
-The dialog shows the exact pixel size each quality tier will produce, given your timeline's aspect ratio.
-
-**Source** sizes to the *smallest* clip's true post-crop footprint, which makes it upscale-proof by construction: no clip on the timeline ever gets stretched past its real resolution. The fixed 720p and 1080p tiers target a short side regardless, so they can still upscale a small clip — the dialog badges the tier when that would happen.
+Start with 1080p for a product demo. Check the output dimensions after cropping or changing the layout. Choose **Source** if you want to base the resolution on your clips.
 
 ## Exporting
 
@@ -40,18 +32,22 @@ The dialog shows the exact pixel size each quality tier will produce, given your
 3. The dialog reports real progress from the encoder: rendered frames out of total, plus an ETA, then a writing phase.
 4. On success, **Show in folder** jumps straight to the file.
 
-If something fails during render or write, the dialog shows the error so you can retry.
+Play the exported file. Check the framing, the last subtitle and the transitions between recorded and generated speech. For a scripted export, use the [command line](./cli.md#native-cli).
+
+## Separate subtitle files {#subtitle-files}
+
+To let viewers switch subtitles on and off, use **Export SRT** or **Export VTT** in the caption controls. Turn off visible captions before exporting the video to avoid showing the text twice. An agent can save the same formats with `exportCaptions`.
+
+[Captions](./captions.md#captions)
 
 ## How MP4 is rendered
 
-MP4 export runs through the same native Rust compositor that draws the live preview — Direct3D 11 on Windows, Metal on macOS, wgpu/WGSL on Linux — one clip at a time, on a single GPU device: demux → decode → composite → encode → mux. On Windows, the AMD (AMF) and NVIDIA (NVENC) encoders take the composed frame straight off the GPU, with no CPU readback in between; Intel Quick Sync, Media Foundation, and the software fallback get a copy in system memory. On macOS, VideoToolbox encodes: an H.264 export is rendered straight into the encoder's own buffer when VideoToolbox allows it, while the H.264 retry path and the software fallback get a copy in system memory. On Linux, an H.264 export goes to the GPU encoder through VAAPI, also without a CPU copy, when the driver stack allows it; otherwise the frame is read back and encoded in software. The preview pauses itself for the duration so the two aren't fighting over the GPU.
+OpenScreen uses native capture and renders the preview and export on the GPU. The encoder depends on your hardware and drivers.
 
-Because preview and export consume the same scene description, the frame you're looking at is the frame you get — there is no separate export renderer that could drift.
-
-:::note Platform support
 MP4 and GIF export both work on Windows, macOS, and Linux. What differs is speed on Linux: H.264 uses the GPU only when VAAPI and the Vulkan device support it, and falls back to a software encoder otherwise. The [MP4 export on Linux](./installation.md#platform-differences) note lists what the GPU path needs.
-:::
 
 ## Exported file vs. project file
 
-Exporting produces a finished, flattened video (or GIF) — it isn't editable afterward. If you want to keep editing later, save a `.openscreen` **project** instead (see [Editing & timeline](./editing-timeline.md#saving-your-work)); project files keep every clip, zoom, trim, annotation, and setting intact.
+Keep the `.openscreen` file and all its source media together. The project saves automatically. Export a separate copy to share.
+
+[Saving your work](./editing-timeline.md#saving-your-work)

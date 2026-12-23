@@ -38,19 +38,47 @@ export type AppLanguage = { lang: string; name: string };
  * docusaurus.config.ts now fails the build when a kind matches nothing.
  */
 export const ASSET_PATTERNS = {
-	macArm: /mac.*(arm64|apple-silicon).*\.dmg$/i,
+	macArm: /mac.*(arm64|apple-silicon|native).*\.dmg$/i,
 	macIntel: /mac.*(x64|intel).*\.dmg$/i,
-	// The x64 installer. A release also carries an -arm64.exe, which an x64 PC cannot run.
+	// Never offer an ARM installer on x64.
 	windows: /^(?!.*arm64).*\.exe$/i,
 	windowsArm: /arm64\.exe$/i,
 	deb: /\.deb$/i,
 	rpm: /\.rpm$/i,
 	pacman: /\.pacman$/i,
 	appImage: /\.AppImage$/i,
+	macZip: /macos.*arm64.*\.zip$/i,
+	windowsZip: /windows.*x64.*\.zip$/i,
+	linuxTar: /linux.*x86_64.*\.tar\.gz$/i,
 } as const;
 
 export type AssetKind = keyof typeof ASSET_PATTERNS;
 
 export function findAsset(release: LatestRelease, kind: AssetKind): ReleaseAsset | null {
 	return release?.assets.find((a) => ASSET_PATTERNS[kind].test(a.name)) ?? null;
+}
+
+// Native installers ship alongside portable archives. Keep the existing package
+// checks for releases built with the previous packager until the public tag changes.
+export const LEGACY_INSTALLERS = [
+	"macArm",
+	"macIntel",
+	"windows",
+	"windowsArm",
+	"deb",
+	"rpm",
+	"pacman",
+	"appImage",
+] as const;
+const NATIVE_INSTALLERS = ["macArm", "windows", "deb", "appImage"] as const;
+
+export function hasNativePackages(release: LatestRelease): boolean {
+	if (!release) return false;
+	const major = Number(release.tag.match(/^v?(\d+)\./)?.[1]);
+	return major >= 3 || release.assets.some(({ name }) => name === "latest-v3.json");
+}
+
+export function missingInstallers(release: NonNullable<LatestRelease>): AssetKind[] {
+	const kinds = hasNativePackages(release) ? NATIVE_INSTALLERS : LEGACY_INSTALLERS;
+	return kinds.filter((kind) => !findAsset(release, kind));
 }

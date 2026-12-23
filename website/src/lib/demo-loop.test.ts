@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 
-import { LOOP_BASE, loopPoster, loopSources, pickHeight } from "./demo-loop.ts";
+import { editorCapture, LOOP_BASE, loopPoster, loopSources, pickHeight } from "./demo-loop.ts";
 
 test("a phone column gets the 720p file, even on a 3x screen", () => {
 	assert.equal(pickHeight(343, 3), 720);
@@ -32,4 +33,26 @@ test("HEVC comes first, H.264 second, with the size in both names", () => {
 
 test("the poster sits beside the clips", () => {
 	assert.equal(loopPoster("every-format"), `${LOOP_BASE}/every-format-poster.webp`);
+});
+
+test("the editor recordings, their posters and the localised transcript use the same cut", () => {
+	for (const [locale, name, slug] of [
+		["fr", "edit-by-transcript", "edit-by-transcript-fr"],
+		["en", "edit-by-transcript", "edit-by-transcript-en"],
+		["ja", "edit-by-transcript", "edit-by-transcript-en"],
+		["fr", "background-picker", "background-picker-editor"],
+	] as const) {
+		const capture = editorCapture(name, locale);
+		assert.ok(capture);
+		assert.equal(capture.src, `/video/${slug}.mp4`);
+		assert.equal(loopPoster(name, locale), `/img/walkthrough/film-${slug}.jpg`);
+		for (const height of [720, 1080] as const) {
+			assert.deepEqual(loopSources(name, height, locale), [
+				{ src: capture.src, type: "video/mp4" },
+			]);
+		}
+		for (const asset of [capture.src, capture.posterBase + ".jpg", capture.posterBase + ".avif"]) {
+			assert.ok(existsSync(new URL("../../static" + asset, import.meta.url)), asset);
+		}
+	}
 });

@@ -27,8 +27,8 @@ Screen Studio 4.0 は 2026 年 10 月 2 日にリリースされ、11 月 1 日�
 | Screen Studio 4 | OpenScreen では |
 | --- | --- |
 | Camera Cutout | **カメラ背景 → 切り抜き** で、グリーンスクリーンなしに背後の背景を取り除けます。**ぼかし** と **カスタム** では背景をぼかしたり置き換えたりできます |
-| Edit by Transcript | **文字起こし** ファセットで単語を選んで `Delete` を押すと、その範囲が再生とエクスポートからカットされます |
-| 画面分割レイアウト | **カメラレイアウト → デュアルフレーム** はカメラを画面の横に、**縦並び** は画面の上または下に配置します |
+| Edit by Transcript | 字幕の修正にはテキストを編集します。再生と書き出しから除くには区間を選んで **Cut video** を使います。 |
+| 画面分割レイアウト | 目的の位置で `C` を押し、区間のレイアウトを選びます。画面とカメラを横に並べたり、カメラ映像を重ねたり、片方だけを表示したりできます。両端をドラッグして長さを調整します。 |
 
 OpenScreen は無料で、Windows・macOS・Linux で動作します。Screen Studio 4 は今も macOS 専用で、エクスポートには有料プランが必要です。
 
@@ -44,14 +44,14 @@ OpenScreen は無料で、Windows・macOS・Linux で動作します。Screen St
 | 価格 | 商用利用を含めて無料 | 月額 29 ドル、または年額 108 ドル。無料トライアルはなく、新規購入者向けの買い切りライセンスもありません（2026 年 10 月時点） |
 | 支払いなしでのエクスポート | 可能。アカウントも不要 | 不可。プランが有効でない場合、動画ファイルのエクスポート以外のすべての機能が使える |
 | ソースコード | オープンソース、MIT ライセンス | 非公開 |
-| 対応プラットフォーム | Windows 10（1903 以降）と 11、x64 と ARM64。macOS 13 以降、Apple Silicon と Intel。Linux、x64 | macOS のみ、Ventura 13.1 以降（2026 年 9 月時点）。バージョン 4 でも macOS のみ |
+| 対応プラットフォーム | Windows x64、Apple シリコン搭載の Mac、Linux x86-64 | macOS のみ、Ventura 13.1 以降（2026 年 9 月時点）。バージョン 4 でも macOS のみ |
 | カメラ背景 | 切り抜き、ぼかし、カスタム背景 | Camera Cutout（バージョン 4.0 以降） |
 | 文字起こしによる編集 | あり | あり（バージョン 4.0 以降） |
 | 画面分割レイアウト | デュアルフレーム（横並び）と縦並び | あり（バージョン 4.0 以降） |
 | 録画対象 | ディスプレイまたはウィンドウ 1 つ。エディターで後からクロップ可能 | ディスプレイ、ウィンドウ 1 つ、または選択した範囲 |
 | 自動ズーム | あり。記録したクリックに配置 | あり |
-| 字幕 | 端末上の Whisper、約 264 MB のモデル 1 つを一度だけダウンロード。動画に焼き込み | 端末上の Whisper（Base、Small、Medium）、または macOS 26 以降では Apple の音声認識。文字起こしをファイルとしてエクスポート可能 |
-| 字幕の翻訳 | 接続した AI プロバイダーを通じて 15 言語 | 字幕ガイドに翻訳の手順なし |
+| 字幕 | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | 端末上の Whisper（Base、Small、Medium）、または macOS 26 以降では Apple の音声認識。文字起こしをファイルとしてエクスポート可能 |
+| 字幕の翻訳 | [翻訳先の言語を選んで**翻訳**を押します](/docs/captions/#translation) | 字幕ガイドに翻訳の手順なし |
 | マルチクリップのタイムライン | あり | ロードマップに「マルチクリップ録画」が計画中として掲載 |
 | テキスト・矢印・画像の注釈 | あり | ロードマップに「注釈」が保留中として掲載 |
 | エクスポート | MP4（H.264）または GIF、最大 60 fps、透かしなし | MP4 または GIF、フレームレート・出力サイズ・画質の設定あり |
@@ -72,7 +72,7 @@ OpenScreen は無料で、Windows・macOS・Linux で動作します。Screen St
 - **自分のマシンでの文字起こし。** どちらもローカルで Whisper を実行し、動画の上に字幕を表示し、文字起こしを修正できます。詳しくは[字幕](/features/captions/)を参照してください。
 - **機密情報を隠す。** Screen Studio はマスクで機密データにぼかしをかけます。OpenScreen にはガウスまたはモザイクのぼかし領域があります。
 - **録画中のメモ。** どちらもスピーカーノートを備えています。Windows と macOS では、OpenScreen のノートウィンドウにテレプロンプターモードもあります。
-- **ローカル処理。** Screen Studio は、録画に関するデータを自社サーバーに送信することはないとしています。OpenScreen にはアカウントも独自サーバーもありません。送信するのはアクティブなインストール数の 1 日 1 回の匿名カウントだけで、これも無効にできます。それでも行われるわずかな通信は[よくある質問](/docs/faq/#does-openscreen-work-offline)に一覧しています。
+- 録画、編集、書き出しはアカウントなしでローカルで行えます。Whisper はモデルのダウンロード後、端末上で文字起こしを行います。任意のチャット、翻訳、音声生成、リップシンクのオンラインサービスには料金がかかる場合があります。
 
 <DemoLoopPair>
   <DemoLoop name="background-picker" />
@@ -85,7 +85,7 @@ OpenScreen は無料で、Windows・macOS・Linux で動作します。Screen St
 
 - **制限なしで無料。** プランもアカウントもロックされたエクスポートもなく、商用利用も認められています。
 - **MIT ライセンスのソース。** コードは [GitHub](https://github.com/getopenscreen/openscreen) にあります。Screen Studio は非公開です。
-- **macOS だけでなく Windows と Linux にも対応。** Screen Studio 4 は今も Mac 用アプリで、その FAQ は、Windows 版について近い将来の計画はないとしています。OpenScreen は Windows インストーラーと Microsoft Store での配布、Apple Silicon と Intel Mac 向けの `.dmg`、Linux 向けの AppImage・`.deb`・`.rpm`・`.pacman`、さらに Nix flake を提供しています。[Windows](/screen-recorder-windows/)、[macOS](/screen-recorder-mac/)、[Linux](/screen-recorder-linux/) の各ページを参照してください。
+- Windows x64、Apple シリコン搭載の Mac、Linux x86-64 · [インストール](/docs/installation/)
 
 ### 編集 {#editing}
 
@@ -96,18 +96,17 @@ OpenScreen は無料で、Windows・macOS・Linux で動作します。Screen St
 
 ### エクスポートと自動化 {#export-and-automation}
 
-- **コマンドラインインターフェース。** スクリプト、CI、コーディングエージェントが[コマンドライン](/docs/cli/)から OpenScreen を操作できます。Screen Studio のガイドにコマンドラインの項目はありません。
-- **自分の API キーによる任意のチャット編集。** Claude、OpenAI、Gemini、Mistral、OpenRouter、MiniMax、または任意の OpenAI 互換エンドポイントを接続し、カット、ズーム、速度変更、注釈を普段の言葉で指示できます。変更はすべて元に戻せる通常の編集として反映されます。プロバイダーを接続するまではオフで、同じプロバイダーが字幕を 15 言語に翻訳します。[AI 編集](/docs/ai-editing/)を参照してください。
+- [CLI](/docs/cli/) · openscreen-cli でプロジェクトの一覧表示、ファイル検証、シーンの確認、MP4 や GIF の書き出しを行います。
+- [AI 編集](/docs/ai-editing/) · [音声とアバター](/docs/voice-and-avatar/) · [エージェントでデモを作成](/docs/guides/agent-demo/)
 
 ## Screen Studio のほうが適している場合 {#when-screen-studio-is-the-better-choice}
 
 - **リンクで共有したい場合。** Screen Studio は最大 30 分の録画に対応するホスティングされたリンクを生成し、視聴者はタイムスタンプ付きのコメントを残せます。OpenScreen が出力するのはファイルなので、共有したい場所に自分でアップロードします。
 - **iPhone や iPad を録画したい場合。** Screen Studio は USB 経由でそれらを録画し、デバイスフレームを追加します。OpenScreen が録画するのは Windows・macOS・Linux の画面です。
-- **文字起こしをファイルとして必要とする場合。** Screen Studio はそれをエクスポートできます。OpenScreen は字幕を動画に焼き込みます。
 
 ## はじめかた {#getting-started}
 
-1. [ダウンロードページ](/download/)から OpenScreen を入手します。Windows では Microsoft Store の利用がおすすめです。
+1. [OpenScreen をダウンロード](/download/)
 2. [インストール](/docs/installation/)の手順に従います。macOS では、初回起動時に開くウィンドウから権限を許可してください。
 3. [クイックスタート](/docs/quick-start/)で最初の録画を行います。録画は自動ズームが配置された状態でエディターに開きます。
 
@@ -137,7 +136,5 @@ Screen Studio に関する情報、特に日付の記載がない限り 2026 年
 - Product Hunt でのローンチ（2026 年 11 月 1 日、その日の 1 位）：[producthunt.com/products/screen-studio/launches](https://www.producthunt.com/products/screen-studio/launches)
 - 価格、無料トライアルと新規購入者向け買い切りライセンスがないこと（2026 年 10 月 27 日確認）：[cursorclip.com/blog/cursorclip-vs-screenstudio](https://cursorclip.com/blog/cursorclip-vs-screenstudio/)
 - カーソルのスムージング、ズーム、背景、録画ソース、編集ツール：[screen.studio/llms.txt](https://screen.studio/llms.txt)（2025 年 10 月 21 日付）
-
-OpenScreen に関する情報はバージョン 2.1.0 のもので、上記のドキュメントにリンクしています。
 
 Screen Studio はその所有者の商標です。OpenScreen は独立したプロジェクトであり、Screen Studio と提携または承認された関係にはありません。

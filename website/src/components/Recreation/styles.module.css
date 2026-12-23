@@ -28,10 +28,7 @@
  * preference, gets a still, complete editor rather than something stranded at
  * opacity 0.
  *
- * Two things in that frame are not custom properties and so cannot be declared
- * here: the selected wallpaper, which is an attribute the markup renders and the
- * driver overwrites, and the transcript's struck words, which are a class and
- * are therefore the one part of the closing frame the still cannot show.
+ * The selected wallpaper comes from the data-bg attribute on the stage.
  */
 
 /* ═══ TOKENS ═══════════════════════════════════════════════════════════════
@@ -77,8 +74,6 @@
 	--ost-accent: #10b981;
 	--ost-accent-soft: rgba(16, 185, 129, 0.14);
 	--ost-accent-ring: rgba(16, 185, 129, 0.32);
-	--ost-danger: #f87171;
-	--ost-danger-soft: rgba(248, 113, 113, 0.14);
 	--ost-speed: #fbbf24;
 	--ost-speed-soft: rgba(245, 158, 11, 0.13);
 	--ost-speed-border: #b45309;
@@ -90,7 +85,6 @@
 	   own values in both themes; only the glow under them changes. */
 	--ost-clip: #10b981;
 	--ost-zoom: #3b82f6;
-	--ost-trim: #f87171;
 	--ost-ramp: #fb923c;
 	--ost-ink: #0b1220;
 	--ost-candy-glow: 35%;
@@ -117,7 +111,7 @@
 	   --nav reads Docusaurus's own navbar height instead of copying it: the copy
 	   said 72px where the bar measures 60, and that 12px was exactly the
 	   top-versus-bottom asymmetry in BOTH layouts. --cap-h is what the captions
-	   actually measure — 95px at every one of the five beats — plus the air that
+	   actually measure — 95px across all four beats — plus the air that
 	   separates them from the pane below. One number, because everything that
 	   places the pair subtracts it: the pane's ceiling, and portrait's picture
 	   and its top. Widen the air here and the group keeps its height, so it
@@ -162,8 +156,6 @@
 	--ost-accent: #097251;
 	--ost-accent-soft: rgba(9, 114, 81, 0.11);
 	--ost-accent-ring: rgba(9, 114, 81, 0.28);
-	--ost-danger: #c81f1f;
-	--ost-danger-soft: rgba(200, 31, 31, 0.1);
 	--ost-speed: #b73c0b;
 	--ost-speed-soft: rgba(183, 60, 11, 0.11);
 	--ost-speed-border: #b73c0b;
@@ -171,7 +163,6 @@
 	   declared once, in the light root, and the dark theme keeps it. */
 	--ost-playhead: #6c55ff;
 	--ost-playhead-glow: rgba(108, 85, 255, 0.3);
-	--ost-trim: #ef4444;
 	--ost-ramp: #f97316;
 	--ost-candy-glow: 12%;
 	--ost-elev-pop: 0 24px 70px -28px rgba(15, 23, 42, 0.28);
@@ -184,19 +175,11 @@
 }
 
 /* ═══ THE BAND ═════════════════════════════════════════════════════════════
-   Nine viewports, plus the opening dock. The ride is paced against this, plus
-   one more viewport of overflow, so changing it re-paces the scene and breaks
-   nothing. */
+   The stage sticks for six viewport heights. The opening film lives
+   above this section and has its own playback controls. */
 .band {
 	position: relative;
-	height: calc(900vh + var(--dock-height) - var(--hero-offset, 0px));
-}
-
-.editorStart {
-	position: absolute;
-	top: calc(var(--dock-height) - var(--hero-offset, 0px) + 78px);
-	width: 1px;
-	height: 1px;
+	height: 700vh;
 }
 
 .stage {
@@ -206,17 +189,10 @@
 	   on .band, because the driver writes --cap-content on the stage and a custom
 	   property resolves where it is declared. */
 	--cap-h: max(118px, calc(var(--cap-content, 0px) + 23px));
-	--dock: 1;
-	--card-scale: 1;
-	--editor-reveal: clamp(0, (var(--dock) - 0.85) * 6.66667, 1);
 	/* THE RESTING STATE — the closing frame, not a half-built one. */
-	--t: 26;
-	--tf: 28.4;
+	--t: 19.6;
+	--tf: 20.8;
 	--tl: 1;
-	/* The resting frame has the interface up, so a reader who never gets a
-	   driver — no JS, reduced motion — sees the captions rather than an
-	   invalid declaration falling back to whatever opacity happens to be. */
-	--intro: 1;
 	--fit: 0.88;
 	--pad-pct: 30;
 	--frame-scale: 1;
@@ -232,14 +208,14 @@
 	   bytes — a quarter of the site's only render-blocking resource, carried
 	   by every docs page, none of which has a .stage on it. The driver rewrites
 	   --ui-cursor there per frame; --shot-cursor keeps the default arrow. */
-	--shot-x: 48;
-	--shot-y: 56;
+	--shot-x: 45.18;
+	--shot-y: 53.09;
 	--shot-bounce: 1;
 	/* The default arrow's hotspot, CURSORS.themes[0] as a percentage: the
 	   recorded pointer wears no other pack. */
 	--shot-hx: 12.05;
 	--shot-hy: 8.81;
-	--page-y: -8;
+	--page-y: -62;
 	--ui-x: 20;
 	--ui-y: 45;
 	--ui-bounce: 1;
@@ -248,17 +224,10 @@
 	--ui-hy: 8.81;
 	--zooms-placed: 3;
 	--speed-placed: 1;
-	--panel: 1;
-	--palette: 0;
+	--panel: 0;
+	--palette: 1;
 	--wand: 0;
 	--comment: 0;
-	/* The trims, for a reader with no driver. Each pill's own opacity is written
-	   inline once there is one — the order they are placed in is not the order
-	   they sit in, so no count can express it, which is what --zooms-placed can
-	   do and this cannot. The one thing the still cannot show is the transcript's
-	   five struck words: striking is a class, and nothing applies it without the
-	   driver. */
-	--trims-shown: 1;
 
 	/* ── the grid, once ── */
 	/* Centre the inspector and footage as one bounded group on wide screens. */
@@ -271,7 +240,7 @@
 	   The floor is the only thing that separates the two-part layout from the
 	   three-part one, so it is the only thing --tl interpolates: the box's
 	   bottom bound. Everything else falls out of the box.
-	   
+
 	   This replaces twenty derived variables that described the two layouts
 	   separately and had to be kept in step by hand — which is how they came to
 	   use different gutters, and how the picture came to be sized against a
@@ -298,12 +267,8 @@
 	--dock-h: max(calc(var(--dock-w) * 0.5625), var(--column-h, var(--box-h)));
 	--dock-l: calc(var(--c2x) + (var(--c2w) - var(--dock-w)) / 2);
 	--dock-t: calc(var(--box-top) + (var(--box-h) - var(--dock-h)) / 2);
-	--hero-w: 91vw;
-	--hero-l: 4.5vw;
-	--v-w: calc(var(--hero-w) * (1 - var(--dock)) + var(--dock-w) * var(--dock));
-	--v-h: calc(var(--hero-w) * 0.5625 * (1 - var(--dock)) + var(--dock-h) * var(--dock));
-	--v-l: calc(var(--hero-l) * (1 - var(--dock)) + var(--dock-l) * var(--dock));
-	--v-t: calc(var(--dock-t) * var(--dock));
+	--still-w: min(89.8vw, 1240px);
+	--still-l: calc((100vw - var(--still-w)) / 2);
 
 	position: sticky;
 	top: 0;
@@ -313,83 +278,9 @@
 	isolation: isolate;
 }
 
-/* The first scroll pixels move the picture on one smoothed clock. A fixed
-   stage avoids compositor scroll moving it before the next animation frame.
-   It hands back to sticky only when both origins are exactly at the top. */
-.band[data-driven] .stage[data-floating="true"] {
-	position: fixed;
-	left: 0;
-	width: 100%;
-	transform: translateY(calc(var(--stage-y, 0) * 1px));
-}
-
 .scene {
 	position: absolute;
 	inset: 0;
-}
-
-/* These controls operate the real preview, outside the decorative editor. */
-.previewControls {
-	display: none;
-	position: absolute;
-	left: calc(var(--v-l) + 16px);
-	top: calc(var(--v-t) + 16px);
-	z-index: 12;
-	align-items: center;
-	gap: 10px;
-}
-
-.band[data-driven] .stage[data-phase="preview"] .previewControls {
-	display: flex;
-}
-
-.pause,
-.scrollCue {
-	background: var(--os-bg);
-	color: var(--os-fg-emphasis);
-	border: 1px solid var(--os-border-soft);
-	box-shadow: var(--os-elev-pop);
-}
-
-.pause {
-	display: grid;
-	place-items: center;
-	width: 36px;
-	height: 36px;
-	padding: 0;
-	border-radius: 50%;
-	cursor: pointer;
-}
-
-.pause:focus-visible,
-.scrollCue:focus-visible {
-	outline: 2px solid var(--os-accent);
-	outline-offset: 3px;
-}
-
-.pause [data-icon="play"],
-.pause[data-paused="true"] [data-icon="pause"] {
-	display: none;
-}
-
-.pause[data-paused="true"] [data-icon="play"] {
-	display: block;
-}
-
-.scrollCue {
-	display: inline-flex;
-	align-items: center;
-	gap: 8px;
-	padding: 7px 12px;
-	border-radius: 999px;
-	font-size: 12px;
-	line-height: 20px;
-	text-decoration: none;
-}
-
-.scrollCue:hover {
-	color: var(--os-accent);
-	text-decoration: none;
 }
 
 /* ═══ THE CAPTIONS ═════════════════════════════════════════════════════════ */
@@ -401,7 +292,7 @@
 	left: var(--editor-l);
 	width: var(--pnl-w);
 	height: var(--column-h, var(--box-h));
-	top: calc(var(--v-t) + var(--v-h) / 2);
+	top: calc(var(--dock-t) + var(--dock-h) / 2);
 	transform: translateY(-50%);
 	z-index: 11;
 	pointer-events: none;
@@ -412,11 +303,6 @@
 	width: calc(var(--pnl-w) - 8px);
 	/* Its absolute children take turns within one reserved caption height. */
 	height: var(--cap-h);
-	/* Gated with the inspector, on the inspector's own threshold and the
-	   inspector's own timing, so the title does not announce a panel that is not
-	   there yet. The per-beat cross-fade inside carries on independently. */
-	opacity: calc(var(--intro) * var(--editor-reveal));
-	transition: opacity 0.45s var(--ease);
 }
 
 .cap {
@@ -434,8 +320,7 @@
 .stage[data-beat="style"] .cap[data-cap="style"],
 .stage[data-beat="effects"] .cap[data-cap="effects"],
 .stage[data-beat="cursor"] .cap[data-cap="cursor"],
-.stage[data-beat="timeline"] .cap[data-cap="timeline"],
-.stage[data-beat="transcript"] .cap[data-cap="transcript"] {
+.stage[data-beat="timeline"] .cap[data-cap="timeline"] {
 	opacity: 1;
 	transform: none;
 	transition:
@@ -446,17 +331,15 @@
 .capKicker {
 	margin: 0;
 	font-family: var(--ost-font-mono);
-	font-size: 10px;
+	font-size: 12px;
 	font-weight: 600;
-	letter-spacing: 0.14em;
-	text-transform: uppercase;
-	color: var(--ost-accent);
+	color: var(--os-accent);
 }
 
 .capTitle {
 	margin: 6px 0 0;
 	font-size: clamp(19px, 1.6vw, 25px);
-	font-weight: 750;
+	font-weight: 600;
 	letter-spacing: -0.025em;
 	line-height: 1.1;
 	color: var(--os-fg-emphasis);
@@ -514,7 +397,7 @@
 	background: color-mix(in srgb, var(--ost-surface) 92%, transparent);
 	box-shadow: var(--ost-elev-pop), inset 0 1px 0 var(--ost-lip);
 	pointer-events: none;
-	opacity: calc(var(--panel) * var(--editor-reveal));
+	opacity: var(--panel);
 	transform: translateY(calc((1 - var(--panel)) * 12px));
 }
 
@@ -552,22 +435,17 @@
 
 .stage[data-beat="style"] .pane[data-pane="style"],
 .stage[data-beat="effects"] .pane[data-pane="effects"],
-.stage[data-beat="cursor"] .pane[data-pane="cursor"],
-.stage[data-beat="transcript"] .pane[data-pane="transcript"],
-.stage:not([data-beat]) .pane[data-pane="transcript"] {
+.stage[data-beat="cursor"] .pane[data-pane="cursor"] {
 	display: block;
 }
 
 .stage[data-beat="style"] .panelTitle[data-pane="style"],
 .stage[data-beat="effects"] .panelTitle[data-pane="effects"],
-.stage[data-beat="cursor"] .panelTitle[data-pane="cursor"],
-.stage[data-beat="transcript"] .panelTitle[data-pane="transcript"],
-.stage:not([data-beat]) .panelTitle[data-pane="transcript"] {
+.stage[data-beat="cursor"] .panelTitle[data-pane="cursor"] {
 	opacity: 1;
 }
 
-/* The floor's two beats hand the column to the palette, so the panel keeps its
-   last pane rather than emptying. */
+/* Keep the outgoing cursor controls visible as the palette fades in. */
 .stage[data-beat="timeline"] .pane[data-pane="cursor"],
 .stage[data-beat="timeline"] .panelTitle[data-pane="cursor"] {
 	display: block;
@@ -828,95 +706,6 @@
 	background: var(--ost-thumb-on);
 }
 
-/* ── transcript pane ── */
-
-/* The transcript is the one pane that can fill its panel, so it is a column
-   too and its mask takes what is left. Both used to be a subtraction — the
-   panel's height less 120px on the desktop and less 134 in portrait — for a
-   head and paddings that measure about 73. The difference was dead space above
-   the floor, and the number had to be re-guessed every time the chrome moved. */
-.stage[data-beat="transcript"] .pane[data-pane="transcript"] {
-	display: flex;
-	flex-direction: column;
-	flex: 1;
-	min-height: 0;
-}
-
-.flowMask {
-	display: block;
-	position: relative;
-	flex: 1;
-	min-height: 0;
-	/* Off the box, like everything else. This was sized against the panel's old
-	   SLOT variable, which tracked 100vh with no floor: at 1280x640 it left the
-	   window 98px while the fifth strike lands at 117, so on a short screen the
-	   last cut of the demo played below the fade where nobody could see it. */
-	overflow: hidden;
-	-webkit-mask-image: linear-gradient(180deg, #000 88%, transparent);
-	mask-image: linear-gradient(180deg, #000 88%, transparent);
-}
-
-.flow {
-	margin: 0;
-	font-size: 12.5px;
-	line-height: 1.9;
-	color: var(--ost-fg);
-}
-
-/* The tail, bound to viewport height because that is what the window's own
-   max-height is derived from: 214px of transcript at 1280x640 against 417px at
-   1440x900. Hidden by default and revealed upward, so the short screen is the
-   one that is correct by construction rather than the one left to overflow. */
-.word[data-tier] {
-	display: none;
-}
-
-@media (min-height: 820px) {
-	.word[data-tier="2"] {
-		display: inline;
-	}
-}
-
-@media (min-height: 960px) {
-	.word[data-tier="3"] {
-		display: inline;
-	}
-}
-
-.word,
-.sil {
-	transition:
-		color 0.2s var(--ease),
-		border-color 0.25s var(--ease),
-		background-color 0.25s var(--ease);
-}
-
-.sil {
-	display: inline-flex;
-	align-items: center;
-	margin: 0 4px 2px 0;
-	padding: 0 6px;
-	border: 1px dashed var(--ost-border-hi);
-	border-radius: 999px;
-	font-family: var(--ost-font-mono);
-	font-size: 10.5px;
-	line-height: 1.6;
-	color: var(--ost-muted);
-}
-
-.struck {
-	color: var(--ost-danger);
-	font-weight: 600;
-	text-decoration: line-through;
-	opacity: 0.9;
-}
-
-.sil.struck {
-	border-style: solid;
-	border-color: var(--ost-danger);
-	background: var(--ost-danger-soft);
-}
-
 /* ═══ THE TOOL PALETTE ═════════════════════════════════════════════════════
    Centred in the left column, between the caption and the floor. */
 
@@ -944,7 +733,7 @@
 	max-height: calc(var(--palette) * 220px);
 	overflow: hidden;
 	transform: translateX(-50%) translateY(calc((1 - var(--palette)) * -16px));
-	opacity: calc(var(--palette) * var(--editor-reveal));
+	opacity: var(--palette);
 	pointer-events: none;
 	transition:
 		opacity 0.45s var(--ease),
@@ -986,7 +775,7 @@
 	top: 0;
 	width: var(--dock-w);
 	height: var(--card-height, var(--dock-h));
-	transform: translate(var(--v-l), var(--v-t)) scale(var(--card-scale));
+	transform: translate(var(--dock-l), var(--dock-t));
 	transform-origin: top left;
 	will-change: transform;
 	/* 18px, matching .cardClip, which is inset:0 on this same box — so the
@@ -995,9 +784,7 @@
 	   quadrant: a dark crescent opens between the ring and the picture, widest
 	   at 45 degrees. Reproduced at 6x before changing it. */
 	border-radius: 18px;
-	box-shadow:
-		0 0 0 1px rgba(16, 185, 129, 0.5),
-		0 34px 70px -30px rgba(0, 0, 0, 0.65);
+	box-shadow: 0 0 0 1px var(--os-border);
 	z-index: 5;
 }
 
@@ -1764,8 +1551,7 @@
 }
 
 .pillZoom,
-.pillSpeed,
-.pillTrim {
+.pillSpeed {
 	position: absolute;
 	height: 22px;
 	box-sizing: border-box;
@@ -1802,20 +1588,6 @@
 	--_c: var(--ost-ramp);
 	opacity: var(--speed-placed);
 	transform: translateY(calc((1 - var(--speed-placed)) * -8px));
-}
-
-.pillTrim {
-	top: 92px;
-	--_c: var(--ost-trim);
-}
-
-/* Each trim's opacity is written straight onto the element by the driver, over
-   this. `:nth-of-type` looked tidier and is wrong: it counts siblings of the same
-   *element* — and the rail is full of spans for ticks and other pills — so the
-   five rules matched five arbitrary nodes and every trim showed from the first
-   frame. */
-.pillTrim {
-	opacity: var(--trims-shown);
 }
 
 .playhead {
@@ -1881,14 +1653,14 @@
    The same scene, stacked instead of side by side.
 
    Nothing below repositions an element. The desktop layout is already driven by
-   a handful of grid variables — --v-l/--v-t/--v-w place the composite, --pnl-*
+   a handful of grid variables — --dock-l/--dock-t/--dock-w place the composite, --pnl-*
    the inspector, --cap-h the caption, --tl-h the floor — so portrait only has
    to answer them differently and every rule downstream follows.
 
    One real difference in the choreography: on desktop the act change shrinks
    the video to make room for the floor, because they share the height. Here
    they do not — the floor takes the bottom, the composite keeps its size, and
-   what gives way is the inspector's ceiling. So --v-* resolve to the same value
+   what gives way is the inspector's ceiling. So --dock-* resolve to the same value
    in both phases and the picture holds still while the timeline arrives under
    it, which is the calmer reading of the same beat. */
 @media (max-width: 900px) {
@@ -1904,25 +1676,13 @@
 		   which on a short screen is the thing with none to spare. */
 		--cap-h: max(96px, calc(var(--cap-content, 0px) + 1px));
 		--pnl-w: calc(100vw - 2 * var(--gut-h));
-		/* What the pane below the picture needs at its smallest: the palette is
-		   168 tall and the transcript wants a few lines under its header. A
-		   formula and not a constant, for the same reason as --gut: on a 667-tall
-		   phone the floor takes 210 of the box and 190 held here left the picture
-		   57px of height — a sliver — for the two beats the floor is up. It gives
-		   way before the picture does, and stops at the palette's own 168 plus a
-		   little air on each side — a toolbar touching the picture above it and
-		   the floor below it reads as a mistake. */
+		/* Reserve room for the tool palette above the timeline on short phones. */
 		--pane-min: clamp(184px, 24vh, 198px);
 		--timeline-content-h: calc(
 			var(--cap-h) + (100vw - 2 * var(--gut-h)) * 0.5625 + var(--pane-min)
 		);
 
-		/* Full width, but never more height than the box has left once the
-		   caption, the pane and the floor have taken theirs. Taking the width
-		   unconditionally is what broke a 574px window: the picture grew to 302
-		   tall in a box with 512, the pane was left 114 for a palette of 160 —
-		   so it lay over the picture — and the transcript's mask came out at
-		   -20px, which is why that panel was empty. */
+		/* Fit the picture between the caption and the tools. */
 		--dock-w: min(
 			calc(100vw - 2 * var(--gut-h)),
 			calc((var(--box-h) - var(--cap-h) - var(--pane-min)) * 1.77778)
@@ -1930,8 +1690,6 @@
 		--dock-l: calc((100vw - var(--dock-w)) / 2);
 		--dock-h: calc(var(--dock-w) * 0.5625);
 		--dock-t: calc(var(--box-top) + var(--cap-h));
-		--hero-w: calc(100vw - 2 * var(--gut-h));
-		--hero-l: var(--gut-h);
 	}
 
 	/* The pair is not a pair here — the picture sits between them — so the
@@ -1959,10 +1717,10 @@
 	.panel {
 		position: absolute;
 		left: var(--gut-h);
-		top: calc(var(--v-t) + var(--v-h) + 14px);
+		top: calc(var(--dock-t) + var(--dock-h) + 14px);
 		width: calc(100vw - 2 * var(--gut-h));
 		height: auto;
-		max-height: calc(var(--box-bot) - var(--v-t) - var(--v-h) - 14px);
+		max-height: calc(var(--box-bot) - var(--dock-t) - var(--dock-h) - 14px);
 		transform: translateY(calc((1 - var(--panel)) * 12px));
 	}
 
@@ -1975,21 +1733,11 @@
 		gap: 10px;
 		position: absolute;
 		left: 50%;
-		top: calc((var(--v-t) + var(--v-h) + var(--box-bot)) / 2);
+		top: calc((var(--dock-t) + var(--dock-h) + var(--box-bot)) / 2);
 		margin: 0;
 		max-height: none;
 		transform: translateX(-50%) translateY(-50%)
 			translateY(calc((1 - var(--palette)) * -16px));
-	}
-
-	/* At this scale a 0.5s trim is twelve pixels wide, and a label clipped to
-	   "0" is noise pretending to be information. The trims keep their colour and
-	   their position and give up their text; the zooms and the speed ramp span
-	   seconds, so they keep theirs. */
-	.pillTrim {
-		font-size: 0;
-		padding: 0;
-		border-radius: 5px;
 	}
 
 	.pillZoom,
@@ -1998,7 +1746,6 @@
 		padding: 0 5px;
 		gap: 3px;
 	}
-
 }
 
 /* Under 360px there is no honest layout left: the composite would be narrower
@@ -2131,14 +1878,10 @@
 	}
 }
 
-/* A static, full-width picture and all five captions when the driver cannot
+/* A static, full-width picture and all four captions when the driver cannot
    run (including no JavaScript). The hero still shows the result first. */
 .band:not([data-driven]) {
 	height: auto;
-}
-
-.band:not([data-driven]) .editorStart {
-	top: 0;
 }
 
 .band:not([data-driven]) .stage {
@@ -2151,16 +1894,23 @@
 	transform: none;
 }
 
+@media (max-width: 700px) {
+	.band:not([data-driven]) .stage {
+		--still-w: calc(100vw - 32px);
+		--still-l: 16px;
+	}
+}
+
 .band:not([data-driven]) .scene {
 	order: -1;
 	position: relative;
-	height: calc(var(--hero-w) * 0.5625 + var(--tl-h) + 40px);
+	height: calc(var(--still-w) * 0.5625 + var(--tl-h) + 40px);
 }
 
 .band:not([data-driven]) .card {
-	left: var(--hero-l);
+	left: var(--still-l);
 	top: 0;
-	width: var(--hero-w);
+	width: var(--still-w);
 	height: auto;
 	aspect-ratio: 16 / 9;
 	transform: none;

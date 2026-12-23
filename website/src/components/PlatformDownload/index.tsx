@@ -1,17 +1,22 @@
 import Link from "@docusaurus/Link";
-import { translate } from "@docusaurus/Translate";
+import Translate, { translate } from "@docusaurus/Translate";
 import useDocusaurusContext from "@docusaurus/useDocusaurusContext";
 import clsx from "clsx";
 import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { directDownloadUrl } from "../../lib/download-target";
+import { directDownloadUrl, targetForRelease } from "../../lib/download-target";
 import { type AssetKind, findAsset, type LatestRelease } from "../../lib/release";
 import PlatformIcon from "./PlatformIcon";
 import styles from "./styles.module.css";
 import useDownloadTarget from "./useDownloadTarget";
 
-export default function PlatformDownload({ className }: { className: string }) {
+type Props = {
+	className: string;
+	onDownload?: () => void;
+};
+
+export default function PlatformDownload({ className, onDownload }: Props) {
 	const { siteConfig } = useDocusaurusContext();
 	const release = (siteConfig.customFields?.latestRelease ?? null) as LatestRelease;
 	const target = useDownloadTarget();
@@ -57,7 +62,16 @@ export default function PlatformDownload({ className }: { className: string }) {
 		</>
 	);
 	const needsChoice = macChoice && available.length > 0;
-	const hasSplit = !needsChoice && available.length > 0;
+	const hasSplit = !needsChoice && Boolean(url);
+
+	// Keep native link navigation for the installer and release assets.
+	function handleDownload() {
+		if (open) {
+			setOpen(false);
+			chooser.current?.focus({ preventScroll: true });
+		}
+		onDownload?.();
+	}
 
 	useEffect(() => {
 		if (!open) return;
@@ -93,7 +107,7 @@ export default function PlatformDownload({ className }: { className: string }) {
 					className={clsx(className, styles.main)}
 					data-platform-download={target.os}
 					aria-expanded={open}
-					aria-controls={optionsId}
+					aria-controls={open ? optionsId : undefined}
 					onClick={() => setOpen(!open)}
 				>
 					{content}
@@ -103,8 +117,9 @@ export default function PlatformDownload({ className }: { className: string }) {
 				<a
 					className={clsx(className, styles.main, hasSplit && styles.split)}
 					href={url}
+					onClick={handleDownload}
 					data-platform-download={target.os}
-					data-download-kind={target.kind ?? "store"}
+					data-download-kind={targetForRelease(target, release).kind ?? "store"}
 				>
 					{content}
 				</a>
@@ -124,7 +139,7 @@ export default function PlatformDownload({ className }: { className: string }) {
 					className={clsx(className, styles.chooser)}
 					aria-label={chooserLabel}
 					aria-expanded={open}
-					aria-controls={optionsId}
+					aria-controls={open ? optionsId : undefined}
 					onClick={() => setOpen(!open)}
 				>
 					<ChevronDown size={15} aria-hidden="true" />
@@ -136,15 +151,16 @@ export default function PlatformDownload({ className }: { className: string }) {
 					<ul>
 						{available.map((option) => (
 							<li key={option.kind}>
-								<a
-									href={option.url}
-									onClick={() => setOpen(false)}
-									data-download-kind={option.kind}
-								>
+								<a href={option.url} onClick={handleDownload} data-download-kind={option.kind}>
 									{option.label}
 								</a>
 							</li>
 						))}
+						<li>
+							<Link to="/download" onClick={() => setOpen(false)}>
+								<Translate id="home.download.all">All platforms</Translate>
+							</Link>
+						</li>
 					</ul>
 				</div>
 			) : null}

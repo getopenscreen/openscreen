@@ -1,6 +1,6 @@
 ---
 title: Free, open-source screen recorder for Mac
-description: OpenScreen is a free, open-source screen recorder for Mac, on Apple Silicon and Intel with macOS 13 or later, with automatic zooms and no watermark.
+description: "Record a window or a display on an Apple silicon Mac with ScreenCaptureKit and edit the result locally in OpenScreen."
 keywords:
   - screen recorder for mac
   - free screen recorder mac no watermark
@@ -10,7 +10,7 @@ keywords:
 
 # A free, open-source screen recorder for Mac
 
-OpenScreen is a free, MIT-licensed screen recorder for Mac, with builds for Apple Silicon and Intel on macOS 13 or later. It records a display or one window through ScreenCaptureKit, then opens the take in an editor for automatic zooms, cursor styling, backgrounds and on-device captions, and exports MP4 or GIF with no watermark. If you share by hosted link or record an iPhone or iPad, another app fits better.
+Record a window or a display on an Apple silicon Mac with ScreenCaptureKit and edit the result locally in OpenScreen.
 
 This page is published by the OpenScreen project. The details about Screen Studio, Loom and Cap come from their own sites and were checked in September 2026. The sources are listed at the end.
 
@@ -20,14 +20,12 @@ This page is published by the OpenScreen project. The details about Screen Studi
 | --- | --- |
 | Price | Free, including commercial use. MIT license, no account |
 | macOS version | macOS 13 Ventura or later |
-| Macs | Apple Silicon and Intel, one `.dmg` for each |
-| Signing | Signed with a Developer ID and notarized since version 1.9.0 |
+| Macs | Apple Silicon · `.dmg`, `.zip` |
 | What it records | A display or one window, at 60 fps, up to 4K. Crop afterward in the editor |
 | Capture | ScreenCaptureKit, written as H.264 in a fragmented MP4 |
-| Audio | System audio. Microphone on macOS 15 and later |
 | Webcam | Recorded to a separate file, then placed in the editor |
 | Cursor | Recorded as data and editable after the take. Shape and clicks need the Accessibility permission |
-| Captions | On-device Whisper, on Metal with Apple Silicon and on the CPU with Intel. Burned into the video |
+| Captions | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) |
 | Export | MP4 (H.264) through VideoToolbox, or GIF. Up to 60 fps, no watermark |
 
 ## How OpenScreen records on a Mac
@@ -41,18 +39,15 @@ Screen capture goes through a native helper written in Swift on top of ScreenCap
 - **An editable cursor.** By default the system pointer is left out of the pixels and recorded as data. After the take you can change its size, smoothing and theme, and add a click bounce. A toggle switches to the system cursor, burned into the image.
 - **Webcam.** The camera is recorded into its own file during the take. The editor places it as picture-in-picture, a vertical stack or a dual frame, and can remove, blur or replace its background without a green screen. The app opts in to Continuity Camera, Apple's feature for using an iPhone as a webcam.
 - **Notes and a teleprompter.** A notes window keeps your script next to the capture. Its teleprompter mode scrolls the text at a set speed and can mirror it.
-- **Take controls.** Pause and resume, restart, cancel or stop. A 3-2-1 countdown starts each take.
 
-## Editing and export on Apple Silicon and Intel
-
-The editor is the same on macOS, Windows and Linux. What changes on a Mac is the hardware it uses.
+## Editing & timeline · macOS {#editing-and-export-on-macos}
 
 - **Rendering on Metal.** The live preview and the MP4 export share one native compositor, which runs on Metal on macOS.
 - **Encoding with VideoToolbox.** H.264 exports go to Apple's VideoToolbox encoder, trying a zero-copy path first, where the composed frame never goes back to the CPU. A software encoder takes over if VideoToolbox is unavailable. MP4 exports run at 24, 30 or 60 fps, from 720p up to the source size. GIF export is also there. See [Export](/docs/export/).
-- **Captions on the Mac's own chip.** Transcription runs whisper.cpp with one Whisper Small model of about 264 MB, downloaded once. It uses Metal on Apple Silicon and the CPU on Intel Macs. Captions are burned into the video. More on [captions](/features/captions/).
+- Add captions to a recording with local Whisper transcription. Export visible captions or a separate SRT or WebVTT file.
 - **The rest of the editor.** [Automatic zooms](/features/auto-zoom/) placed from the recorded cursor, backgrounds, a multi-clip timeline, text and arrow annotations, blur regions, and voice-over and music tracks. See [Editing & timeline](/docs/editing-timeline/).
 - **Optional chat editing.** Connect a provider with your own key and describe cuts, zooms or speed changes in plain language. It is off until you connect a provider, and each change lands as an ordinary undoable edit. See [AI editing](/docs/ai-editing/).
-- **A command-line interface.** The [CLI](/docs/cli/) records, exports, captions and packs projects, with JSON output. On a Mac, it runs from `/Applications/Openscreen.app/Contents/MacOS/Openscreen`.
+- [CLI](/docs/cli/) · List projects, validate a project file, inspect a scene and export an MP4 or GIF with openscreen-cli.
 
 How OpenScreen's export speed was measured against other tools is in [An export benchmark built to be hard to fake](/blog/2026/09/09/an-export-benchmark-hard-to-fake/).
 
@@ -64,7 +59,7 @@ How OpenScreen's export speed was measured against other tools is in [An export 
 
 ## Getting started
 
-1. Download the Apple Silicon or Intel `.dmg` from the [download page](/download/), about 140 MB, and drag OpenScreen into Applications. The build is signed and notarized, so no terminal step is needed.
+1. [Download OpenScreen](/download/)
 2. Grant permissions from the window that opens on first launch. The [installation guide](/docs/installation/#macos) explains what each macOS version asks for.
 3. Make a first recording with the [quick start](/docs/quick-start/). It opens in the editor with automatic zooms already placed. [Screen recording](/docs/recording/) covers the recorder's options.
 
@@ -79,7 +74,5 @@ Third-party facts, checked September 2026:
 - Cap share links: [cap.so/docs/recording/instant-mode](https://cap.so/docs/recording/instant-mode)
 - Screen Studio shareable links: [screen.studio/guide/shareable-links](https://screen.studio/guide/shareable-links)
 - Screen Studio iPhone and iPad recording: [screen.studio/guide/recording-iphone-ipad](https://screen.studio/guide/recording-iphone-ipad)
-
-OpenScreen facts describe version 2.1.0 and link to its documentation above.
 
 Apple, Mac, macOS, Screen Studio, Loom and Cap are trademarks of their respective owners. OpenScreen is an independent project and is not affiliated with or endorsed by any of them.

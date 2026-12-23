@@ -5,9 +5,11 @@ description: "Ce que l'application de bureau, le site web, le serveur MCP et le 
 
 # Politique de confidentialité
 
-Dernière mise à jour : 22 novembre 2026.
+Dernière mise à jour : 23 décembre 2026.
 
-OpenScreen est un enregistreur d'écran et éditeur vidéo gratuit et open source. Il n'a ni compte ni serveur à lui : vos enregistrements, projets et transcriptions sont stockés sur votre ordinateur, et aucune fonction ne met un enregistrement en ligne. Cette page liste tout ce qui quitte bel et bien votre machine, depuis l'application de bureau, ce site web, le serveur MCP et le plugin pour agents, y compris les données de projet que les fonctions d'IA envoient au fournisseur que vous choisissez.
+OpenScreen stocke vos enregistrements, projets et transcriptions sur votre ordinateur. Vous pouvez enregistrer l’écran, faire le montage en local et exporter la vidéo sans compte OpenScreen.
+
+La génération facultative de voix peut envoyer à fal votre texte et, pour le clonage, un échantillon de voix. La synchronisation labiale envoie le son et un extrait vidéo. Ces services peuvent être payants. Avec un agent, vérifiez les demandes via `reviewNarration` avant d’autoriser une génération payante via `generateNarration`. Le serveur MCP natif peut communiquer du contenu du projet à l’agent connecté. Celui-ci peut le transmettre au fournisseur de son modèle.
 
 ## Qui est responsable {#who-is-responsible}
 
@@ -17,14 +19,15 @@ OpenScreen est maintenu par Etienne Lescot, responsable du traitement des donné
 
 ### Un comptage quotidien anonyme {#an-anonymous-daily-count}
 
-Une fois par jour au plus, l'application signale à PostHog, sur ses serveurs dans l'UE, qu'une installation a été active. Le comptage contient :
+Quand le décompte anonyme est activé, l’application envoie les données suivantes à PostHog sur ses serveurs européens au plus une fois par jour.
 
 - la version de l'application, le système d'exploitation et l'architecture du processeur ;
 - le mode d'installation de l'application (programme d'installation, Microsoft Store, AppImage, Flatpak, etc.) ;
 - si l'application a servi directement ou à un agent IA via son serveur MCP ;
 - s'il s'agit du premier comptage de la semaine et du mois pour cette installation ;
 - la semaine d'installation de l'application, par exemple `2026-W44`, ou `unknown` quand elle ne peut pas être datée. Toutes les installations de cette semaine envoient la même valeur : c'est la semaine d'installation, pas un identifiant ;
-- quand un agent IA a utilisé le serveur MCP, le nombre d'appels de chacun de ses outils depuis le comptage précédent : le nom de l'outil, par exemple `getFrames`, et un nombre. Jamais ce qui a été passé à un outil ni ce qu'il a renvoyé.
+- quand un agent IA a utilisé le serveur MCP, le nombre d'appels de chacun de ses outils depuis le comptage précédent : le nom de l'outil, par exemple `getProjectSummary`, et un nombre. Jamais ce qui a été passé à un outil ni ce qu'il a renvoyé.
+- Si le comptage anonyme est activé, le premier export vidéo ou GIF réussi observé dans l’éditeur est signalé une seule fois lors du comptage suivant. Seule la réussite est transmise, sans heure, format, nom, chemin ni contenu. Un marqueur local évite les doublons.
 
 Il ne contient rien d'autre : aucun identifiant d'installation (chaque comptage reçoit un nouvel identifiant aléatoire), aucun nom, aucun nom de fichier, rien sur vos enregistrements. La géolocalisation est désactivée, et le projet PostHog est configuré pour ne pas conserver les adresses IP. L'objectif est de savoir combien de personnes utilisent OpenScreen, sur quels systèmes, combien l'utilisent encore des semaines après l'avoir installé, et quels outils les agents appellent, ce qui relève de l'intérêt légitime du projet.
 
@@ -32,16 +35,13 @@ Pour le désactiver, décochez **Envoyer le comptage d'utilisation anonyme** dan
 
 ### Connexions établies par l'application {#connections-the-app-makes}
 
-- **GitHub.** Les versions qui se mettent à jour d'elles-mêmes vérifient la présence d'une nouvelle version toutes les 24 heures, et quand vous le demandez. GitHub reçoit la requête, y compris votre adresse IP, selon [sa déclaration de confidentialité](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
-- **Hugging Face et GitHub, une fois.** La première transcription télécharge le modèle de reconnaissance vocale Whisper depuis huggingface.co et, sur une machine dotée d'un GPU, un modèle de recalage des mots dans le temps depuis github.com. La transcription elle-même s'exécute sur votre ordinateur.
-- **Google Fonts, seulement pour une police ajoutée en 1.x.** Une police personnalisée ajoutée dans une version précédente est encore téléchargée au lancement.
+- **GitHub.** Les versions qui se mettent à jour d'elles-mêmes vérifient la présence d'une nouvelle version toutes les 6 heures, et quand vous le demandez. GitHub reçoit la requête, y compris votre adresse IP, selon [sa déclaration de confidentialité](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- La reconnaissance vocale s’effectue sur votre ordinateur. Le téléchargement d’un modèle manquant nécessite une connexion au site qui l’héberge, par exemple Hugging Face.
 - **Votre fournisseur d'IA, seulement si vous en connectez un.** Le montage par chat envoie vos messages et les données du projet que l'agent lit, comme la timeline et la transcription. La traduction des sous-titres envoie le texte des sous-titres. Rien n'est envoyé tant que vous n'avez pas choisi de fournisseur et fourni votre propre clé d'API. Le fournisseur (Anthropic, OpenAI, Google, Mistral, OpenRouter, MiniMax ou un serveur que vous définissez) traite ces données selon ses propres conditions. Les clés sont stockées chiffrées sur votre ordinateur.
-
-L'application ne contient aucun rapport de plantage. **Enregistrer les diagnostics** écrit un fichier sur votre disque et n'envoie rien.
 
 ## Le serveur MCP et le plugin pour agents {#the-mcp-server-and-the-agent-plugin}
 
-Le serveur MCP d'OpenScreen s'exécute sur votre ordinateur : `openscreen mcp` communique avec l'agent qui l'a lancé, et le serveur intégré à l'application n'écoute que sur 127.0.0.1, derrière un jeton. Ce qu'ils échangent avec l'agent reste sur votre machine. La seule chose que l'un ou l'autre en fait sortir est le comptage quotidien anonyme décrit plus haut, que `openscreen mcp` envoie comme l'application. L'agent que vous connectez, comme Claude Code ou Codex, en reçoit des données de projet et des images fixes, et peut les transmettre à son propre fournisseur de modèle selon les conditions de cet agent.
+Le serveur local `openscreen-mcp` communique en mode stdio avec l’agent qui le lance. L’agent peut lire les données du projet, dont la transcription, et les transmettre à son fournisseur de modèle. Les demandes de voix et de synchronisation labiale peuvent envoyer à fal les éléments décrits plus haut.
 
 Le skill `openscreen-demo` et le plugin OpenScreen pour agents de code n'envoient des données que lorsque vous le demandez :
 

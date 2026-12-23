@@ -1,33 +1,4 @@
-/**
- * Everything the page says after the editor has finished demonstrating itself.
- *
- * The scroll-driven editor above this section is where the product is argued:
- * six settings, shown working, on a real project file. That leaves this section
- * a narrower job — the parts of the app the editor is not — and there are four
- * of them: the recorder in front of it, the encoder behind it, and the two
- * features that are easier to show than to describe.
- *
- * All four now get a picture, which reverses the split this file used to carry.
- * The old argument was that a screenshot of a format dropdown proves nothing a
- * sentence does not and costs a request to say it. That argument was about
- * screenshots. These four panels are drawn in DOM: they cost no photograph and
- * no second request, they re-render in the page's own typeface and swap with
- * the theme, and they cannot go stale against a repaint of the application the
- * way a plate shot on one build does. The reason to withhold a picture was its
- * price; the price is gone.
- *
- * What has not changed is that the copy has to stand on its own. Every panel
- * here is a drawing, it is labelled as one, and nothing in this section asks to
- * be believed on the strength of it. The specification line under each claim is
- * still doing the work.
- *
- * Two of the four are no longer drawn. Captions and the agent are filmed:
- * loops exported from the app itself, lazy and served from R2 (see DemoLoop),
- * which the films section above this one already pays the set-up cost for. A
- * film shows what a drawing could only quote — the captions changing language,
- * the agent's edits landing on the timeline. The recorder and the encoder have
- * no film yet and keep their drawings.
- */
+/** The recorder and export panels sit alongside clips of captions and agent editing. */
 
 import { translate } from "@docusaurus/Translate";
 
@@ -73,7 +44,7 @@ export function getFeatures(): Feature[] {
 			body: translate({
 				id: "showcase.record.body",
 				message:
-					"Pick a window or a display. macOS goes through ScreenCaptureKit, Windows through Windows Graphics Capture, Linux through PipeWire and the ScreenCast portal — on each, the capture path the system itself provides. The pointer is recorded as data rather than burned into the pixels, which is the only reason you could restyle it further up this page.",
+					"Choose a window or a screen. OpenScreen uses ScreenCaptureKit on macOS, Windows Graphics Capture on Windows, and PipeWire with the ScreenCast portal on Linux. It records the cursor separately so you can change its appearance after recording.",
 			}),
 			fact: translate({
 				id: "showcase.record.fact",
@@ -167,13 +138,12 @@ export function getFeatures(): Feature[] {
 			body: translate({
 				id: "showcase.agent.body",
 				message:
-					"The wizard further up this page places zooms by watching where your cursor went. The agent goes further: it reads the actual transcript and the actual timeline, so it answers with timecodes you can go and check — which spans it will cut, and how much that saves. Every edit it makes is an ordinary undoable one, and it needs a provider key you supply. Nothing runs until you connect one.",
+					"Automatic zooms follow your clicks. The agent reads the transcript and timeline to show you which passages it would cut, their timecodes and how much time you’d save. You can undo every edit. The agent stays off until you provide your own API key.",
 			}),
 			fact: translate({
 				id: "showcase.agent.fact",
 				message: "bring your own key · off by default · every edit is undoable",
 			}),
-			// The body opens on the zoom wizard, so its page is the second link.
 			links: [
 				{
 					to: "/docs/ai-editing/",

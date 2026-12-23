@@ -20,13 +20,13 @@ Esta página la publica el proyecto OpenScreen. Los datos sobre Cap vienen de ca
 | --- | --- | --- |
 | Precio | Gratis, incluido el uso comercial | Gratis para uso personal. El uso comercial necesita una licencia de escritorio a 29 USD al año o 58 USD de por vida, o Cap Pro a 12 USD por usuario al mes con pago mensual (a septiembre de 2026) |
 | Código fuente | Licencia MIT | AGPLv3, salvo los crates de cámara y captura, que son MIT |
-| Plataformas | Windows 10 (1903 o posterior) y 11, x64 y ARM64. macOS 13 o posterior, Apple Silicon e Intel. Linux, x64 | macOS, se recomienda 13.1 o posterior, Apple Silicon e Intel. Windows de 64 bits, listado como "Windows (Beta)" entre sus opciones de descarga. Paquetes .deb, AppImage, RPM y Arch para Linux (a septiembre de 2026) |
+| Plataformas | Windows x64, macOS con chip de Apple, Linux x86-64 | macOS, se recomienda 13.1 o posterior, Apple Silicon e Intel. Windows de 64 bits, listado como "Windows (Beta)" entre sus opciones de descarga. Paquetes .deb, AppImage, RPM y Arch para Linux (a septiembre de 2026) |
 | Qué graba | Una pantalla o una ventana. Recorte posterior en el editor | Una pantalla, una ventana, un área o solo la cámara |
 | Enlaces alojados para compartir | No | Sí. Hasta 5 minutos por enlace en Free y en la licencia de escritorio, sin límite en Cap Pro (a septiembre de 2026) |
 | Inicio de sesión | Nunca hace falta | Necesario para los enlaces para compartir y el modo Instant |
 | Zooms automáticos | Sí, planificados a partir de los clics grabados | Sí, generados a partir de los clics grabados |
-| Subtítulos | Whisper en el equipo, un modelo de unos 264 MB, descargado una vez. Incrustados en el video | Whisper o Parakeet en el equipo, en beta. Incrustados en el video, o guardados como SRT o WebVTT |
-| Funciones de IA | Edición por chat opcional y traducción de subtítulos a 15 idiomas, con la clave de tu propio proveedor | Alojadas en Cap Pro: títulos, resúmenes, capítulos, transcripciones y traducción de subtítulos. Sin necesidad de clave |
+| Subtítulos | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | Whisper o Parakeet en el equipo, en beta. Incrustados en el video, o guardados como SRT o WebVTT |
+| Funciones de IA | Chat, traducción, voz y avatar | Alojadas en Cap Pro: títulos, resúmenes, capítulos, transcripciones y traducción de subtítulos. Sin necesidad de clave |
 | Exportación | MP4 (H.264) a 720p, 1080p o tamaño de origen, 24, 30 o 60 fps. GIF de 15 a 30 fps. Sin marca de agua | MP4 a 720p, 1080p o 4K, 15, 30 o 60 fps. GIF de 10 a 30 fps. MOV transparente solo con cursor. Sin marca de agua |
 | Equipos y cumplimiento | Ninguno | Espacios de trabajo en equipo. Complemento SAML SSO a 199 USD/mes. SOC 2 tipo II, ISO 27001 y HIPAA, con BAA firmado a 99 USD/mes (a septiembre de 2026) |
 | Interfaz de línea de comandos | Sí, con salida JSON | Sí, con salida JSON |
@@ -42,9 +42,9 @@ Los dos editores se solapan bastante. Nada de lo siguiente es exclusivo de una s
 - **Varios clips en un proyecto.** Las dos importan archivos MP4 existentes junto a nuevas grabaciones, reordenan clips y cambian la velocidad de una sección.
 - **Texto, imágenes, máscaras de desenfoque y música.** Las dos ponen texto e imágenes sobre el video, ocultan áreas sensibles con una máscara de desenfoque o mosaico, y agregan pistas de música.
 - **Transcripción en tu equipo.** Las dos ejecutan Whisper localmente, te dejan corregir la transcripción, dar estilo a los subtítulos e incrustarlos en el video. Más en [subtítulos](/features/captions/).
-- **Corte por texto.** En el editor de escritorio de OpenScreen, seleccionas palabras en la transcripción y las eliminas para cortar ese tramo. Cap agregó el mismo tipo de corte a su editor web en julio de 2026.
+- Edita el texto para corregir un subtítulo. Selecciona un tramo y elige **Cortar vídeo** para quitarlo de la reproducción y la exportación.
 - **Un teleprompter** para leer un guion mientras grabas. El de OpenScreen está disponible en Windows y macOS.
-- **Edición local.** El modo Studio de Cap mantiene el proyecto en tu equipo hasta que eliges exportar un enlace para compartir. OpenScreen no tiene cuenta ni servidor propio. Su único informe es un recuento diario anónimo de instalaciones activas, que puedes desactivar. Las [preguntas frecuentes](/docs/faq/#does-openscreen-work-offline) enumeran las pocas conexiones que sigue haciendo.
+- Graba, edita y exporta en local sin cuenta. Whisper transcribe en tu equipo después de descargar el modelo. Los servicios opcionales de chat, traducción, voz y sincronización labial pueden tener coste.
 - **Una interfaz de línea de comandos para scripts y agentes de código.** Las dos imprimen JSON para que lo lean máquinas. Consulta la [referencia de la CLI de OpenScreen](/docs/cli/).
 
 ## En qué se diferencia OpenScreen {#where-openscreen-differs}
@@ -59,7 +59,7 @@ Si estás eligiendo entre las dos, revisa primero la licencia. Las demás difere
 ### Una app de escritorio, no un servicio {#a-desktop-app-not-a-service}
 
 - **Sin inicio de sesión.** OpenScreen graba y edita en tu equipo y te entrega un archivo. No hay enlace alojado, ni cuenta, ni plan. Cap combina su modo Studio local con el modo Instant, que sube mientras grabas, y sus enlaces para compartir exigen iniciar sesión.
-- **Edición por chat con tu propia clave.** Es opcional: conecta Claude, OpenAI, Gemini, Mistral, OpenRouter, MiniMax o cualquier endpoint compatible con OpenAI, y describe cortes, zooms, cambios de velocidad o anotaciones en lenguaje natural. Está desactivada hasta que conectas un proveedor, y cada cambio se aplica como una edición común que se puede deshacer. Ese mismo proveedor traduce los subtítulos a 15 idiomas. Las funciones de IA alojadas de Cap, como títulos, resúmenes y capítulos, vienen con Cap Pro. Consulta [Edición con IA](/docs/ai-editing/).
+- [Edición con IA](/docs/ai-editing/) · [Voz y avatar](/docs/voice-and-avatar/) · [Demo con un agente](/docs/guides/agent-demo/)
 
 ### Edición y exportación {#editing-and-export}
 
@@ -68,18 +68,16 @@ Si estás eligiendo entre las dos, revisa primero la licencia. Las demás difere
 
 ### Plataformas {#platforms}
 
-- **Una compilación de Windows sin etiqueta beta.** OpenScreen ofrece un instalador de Windows y una ficha en la Microsoft Store. La página de descargas de Cap enumera su enlace de Windows como "Windows (Beta)" entre sus otras opciones de descarga.
-- **Los mismos paquetes de Linux, más Nix.** Las dos ofrecen paquetes .deb, AppImage, RPM y Arch. Cap agregó sus paquetes por distribución en la versión 0.6.0, con fecha del 31 de agosto de 2026. OpenScreen también tiene un flake de Nix. Consulta las páginas de [Linux](/screen-recorder-linux/), [Windows](/screen-recorder-windows/) y [macOS](/screen-recorder-mac/).
+- Windows x64, macOS con chip de Apple, Linux x86-64 · [Instalación](/docs/installation/)
 
 ## Cuándo Cap es la mejor opción {#when-cap-is-the-better-choice}
 
 - **Compartes por enlace.** El modo Instant de Cap sube mientras grabas, y los espectadores de un enlace público lo ven en el navegador sin cuenta. Los espectadores con sesión iniciada pueden dejar comentarios, y Cap Pro agrega analíticas de espectadores, protección con contraseña y un dominio propio. OpenScreen te da un archivo para que lo subas donde quieras compartirlo.
 - **Tu organización necesita SSO o cumplimiento.** Cap ofrece espacios de trabajo en equipo, un complemento SAML SSO, certificación SOC 2 tipo II e ISO 27001, y cumplimiento HIPAA con BAA firmado.
-- **Entregas archivos de subtítulos.** Cap guarda los subtítulos como SRT o WebVTT. OpenScreen incrusta los subtítulos en el video.
 
 ## Primeros pasos {#getting-started}
 
-1. Descarga OpenScreen desde la [página de descargas](/download/). En Windows, la Microsoft Store es la vía recomendada.
+1. [Descargar OpenScreen](/download/)
 2. Sigue la [instalación](/docs/installation/). En macOS, concede los permisos desde la ventana que se abre en el primer inicio.
 3. Haz una primera grabación con el [inicio rápido](/docs/quick-start/). Se abre en el editor con los zooms automáticos ya colocados.
 4. Para reutilizar videos hechos en Cap, expórtalos primero como MP4. La [biblioteca multimedia](/docs/media-library/) importa archivos MP4, MOV, MKV y otros formatos de video a un proyecto.
@@ -99,7 +97,5 @@ Datos de Cap, verificados en septiembre de 2026:
 - Modo Instant, páginas para compartir e inicio de sesión para comentarios: [cap.so/docs/recording/instant-mode](https://cap.so/docs/recording/instant-mode)
 - Historial de versiones, versión 0.6.0 (paquetes de Linux, eliminación de fondo de cámara en macOS, pistas de imagen), el teleprompter de la 0.5.7, corte por transcripción en el editor web, SOC 2 tipo II, ISO 27001 y HIPAA: [cap.so/changelog](https://cap.so/changelog)
 - Inicio de sesión para el modo Instant, funciones de IA alojadas y traducción de subtítulos, sin marca de agua, salida JSON de la CLI: [cap.so/llms-full.txt](https://cap.so/llms-full.txt)
-
-Los datos de OpenScreen describen la versión 2.1.0 y enlazan con su documentación arriba.
 
 Cap es una marca comercial de su propietario. OpenScreen es un proyecto independiente y no está afiliado a Cap ni cuenta con su respaldo.

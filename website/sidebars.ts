@@ -17,6 +17,7 @@ const sidebars: SidebarsConfig = {
 				"media-library",
 				"editing-timeline",
 				"captions",
+				"voice-and-avatar",
 				"ai-editing",
 				"effects",
 				"export",
@@ -27,7 +28,7 @@ const sidebars: SidebarsConfig = {
 			type: "category",
 			label: "Guides",
 			collapsible: false,
-			items: ["guides/product-demo-video"],
+			items: ["guides/product-demo-video", "guides/agent-demo"],
 		},
 		{
 			type: "category",

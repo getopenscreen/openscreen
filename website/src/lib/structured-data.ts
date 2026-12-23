@@ -11,6 +11,7 @@
  */
 
 import {
+	editorCapture,
 	LOOP_DURATIONS,
 	LOOP_PUBLISHED,
 	type LoopName,
@@ -69,9 +70,11 @@ const SOFTWARE_APPLICATION_LD = {
 	featureList: [
 		"Native screen capture (ScreenCaptureKit, Windows Graphics Capture, PipeWire)",
 		"Multi-track timeline editing with zoom, trim, and speed regions",
-		"On-device Whisper transcription and burned-in captions",
+		"On-device Whisper transcription, burned-in captions and SRT or WebVTT export",
 		"Webcam picture-in-picture and cursor smoothing",
 		"MP4 (H.264) and animated GIF export",
+		"Voice and avatar generation with lip-sync",
+		"Local MCP server for editing with an agent",
 	],
 	publisher: { "@id": ORGANIZATION_ID },
 };
@@ -127,17 +130,18 @@ export function jsonLd(...nodes: object[]): string {
  * the video being understood and indexed with the page, under a name and a
  * description in the page's language.
  *
- * contentUrl is the 1080p H.264 file, the one every engine can play.
+ * Use the H.264 source for both the local recordings and the CDN clips.
  */
-export function videoObjectLd(name: LoopName, title: string, description: string) {
-	const seconds = LOOP_DURATIONS[name];
+export function videoObjectLd(name: LoopName, title: string, description: string, locale = "en") {
+	const capture = editorCapture(name, locale);
+	const seconds = capture?.seconds ?? LOOP_DURATIONS[name];
 	return {
 		"@type": "VideoObject",
 		name: `OpenScreen: ${title}`,
 		description,
-		thumbnailUrl: loopPoster(name),
-		contentUrl: loopSources(name, 1080)[1].src,
-		uploadDate: `${LOOP_PUBLISHED}T00:00:00Z`,
+		thumbnailUrl: new URL(loopPoster(name, locale), SITE_URL).href,
+		contentUrl: new URL(capture?.src ?? loopSources(name, 1080)[1].src, SITE_URL).href,
+		uploadDate: `${capture?.date ?? LOOP_PUBLISHED}T00:00:00Z`,
 		...(seconds ? { duration: `PT${seconds}S` } : {}),
 		isFamilyFriendly: true,
 		publisher: { "@id": ORGANIZATION_ID },

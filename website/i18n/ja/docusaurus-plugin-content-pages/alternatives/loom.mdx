@@ -22,12 +22,12 @@ OpenScreen は、Linux・Windows・macOS 向けの無料の MIT ライセンス�
 | 価格 | 商用利用を含めて無料 | Starter は無料。Business は 1 ユーザーあたり月額 18 ドル、年払いなら月額 15 ドル。Business + AI は月額 24 ドル、年払いなら月額 20 ドル。Enterprise は営業チームに問い合わせ（2026 年 9 月時点） |
 | 無料プランの上限 | なし。録画時間にも動画の本数にも上限なし | Starter：1 人あたり 25 本、録画 1 本あたり 5 分、最大 720p、動画のダウンロード不可（2026 年 9 月時点） |
 | ソースコード | オープンソース、MIT ライセンス | 非公開 |
-| 対応デスクトッププラットフォーム | Windows 10（1903 以降）と 11、x64 と ARM64。macOS 13 以降、Apple Silicon と Intel。Linux、x64 | Windows 10 以降と macOS 12.3 以降。Linux・ChromeOS アプリなし（2026 年 9 月時点） |
-| ほかの録画方法 | デスクトップアプリに加えてコマンドラインインターフェース | Chrome 拡張機能、iOS・Android アプリ（2026 年 9 月時点） |
+| 対応デスクトッププラットフォーム | Windows x64、Apple シリコン搭載の Mac、Linux x86-64 | Windows 10 以降と macOS 12.3 以降。Linux・ChromeOS アプリなし（2026 年 9 月時点） |
+| ほかの録画方法 | OpenScreen · Windows / macOS / Linux | Chrome 拡張機能、iOS・Android アプリ（2026 年 9 月時点） |
 | 動画の保存先 | 自分のディスク上のファイル | Loom のクラウド。有料プランは MP4 としてダウンロード可能（2026 年 9 月時点） |
 | アップロード速度 | 影響なし。キャプチャとエクスポートは自分のマシンで完結 | トラブルシューティングガイドでは、録画を成功させるために最低 5 Mbps のアップロード速度を求めている |
-| 文字起こし | 端末上の Whisper、約 264 MB のモデル 1 つを一度だけダウンロード。言語の自動検出または 100 言語から選択 | Loom 側で処理。セルフホストの Whisper と Speechmatics などのプロバイダーを使用。すべてのプランで 50 以上の言語に対応（2026 年 9 月時点） |
-| 字幕 | 動画に焼き込み | Loom プレイヤー内のクローズドキャプション。ダウンロードした MP4 には含まれない |
+| 文字起こし | Whisper | Loom 側で処理。セルフホストの Whisper と Speechmatics などのプロバイダーを使用。すべてのプランで 50 以上の言語に対応（2026 年 9 月時点） |
+| 字幕 | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) | Loom プレイヤー内のクローズドキャプション。ダウンロードした MP4 には含まれない |
 | 自動ズーム | あり。記録したクリックに配置 | 編集ガイドに自動ズームの記載なし |
 | 編集 | マルチクリップのタイムライン、カット、速度変更、ズーム、注釈、文字起こしからの編集、すべて無料 | Business でトリムと結合。Business + AI で文字起こしからの編集とオーバーレイ（2026 年 9 月時点） |
 | エクスポート | MP4（H.264）720p・1080p・元のサイズ、または GIF。透かしなし | 有料プランで MP4 ダウンロード。Business 以上で最大 4K の録画（2026 年 9 月時点） |
@@ -40,7 +40,7 @@ OpenScreen は、Linux・Windows・macOS 向けの無料の MIT ライセンス�
 - **カメラの背景。** Loom はすべてのプランでバーチャル背景を挙げています。OpenScreen は、グリーンスクリーンなしにウェブカメラの背景を削除・ぼかし・置き換えできます。
 - **スピーカーノート。** どちらも録画中にノートを表示できます。Windows と macOS では、OpenScreen のノートウィンドウにテレプロンプターモードもあります。
 - **文字起こしと字幕。** どちらも録画を文字起こしし、そこから字幕を表示します。
-- **編集。** どちらも録画をトリムし、クリップを結合し、文字起こしから単語を削除すると動画がカットされます。無音区間も扱います。Loom はそれを取り除き、OpenScreen はマークしてカットできるようにします。Loom では、これらはすべて有料プランの機能です。
+- 字幕の修正にはテキストを編集します。再生と書き出しから除くには区間を選んで **Cut video** を使います。
 - **動画上のテキストと矢印。** Loom のオーバーレイはテキスト、ボックス、矢印です。OpenScreen の注釈はテキスト、矢印、画像、ぼかし領域です。
 
 ## OpenScreen が異なる点 {#where-openscreen-differs}
@@ -49,14 +49,14 @@ OpenScreen は、Linux・Windows・macOS 向けの無料の MIT ライセンス�
 
 - **プランも上限もなし。** 録画時間にも動画の本数にも上限がなく、ロックされたエクスポートもアカウントもありません。商用利用も認められています。2026 年 9 月時点で、Loom の無料 Starter プランは 1 人あたり 25 本、録画 1 本あたり 5 分で止まり、最大 720p まで、動画のダウンロードはできません。
 - **MIT ライセンスのソース。** コードは [GitHub](https://github.com/getopenscreen/openscreen) にあります。Atlassian が所有する Loom は非公開です。
-- **Linux 向けのデスクトップアプリ。** Linux と ChromeOS に対応しているかという問いに対し、Loom の互換性に関する FAQ は「残念ながら非対応」と答えています。OpenScreen は x64 Linux 向けに AppImage・`.deb`・`.rpm`・`.pacman` を提供するほか Nix flake も用意し、PipeWire と ScreenCast ポータル経由で録画します。詳しくは [Linux 向け OpenScreen](/screen-recorder-linux/) を参照してください。
+- **Linux x86-64** · AppImage、`.deb`、`.tar.gz` · [インストール](/docs/installation/)
 
 ### 既定でローカル {#local-by-default}
 
 - **最初からファイルは自分のもの。** 録画は自分のディスクに残り、エクスポートは 720p・1080p・元のサイズで最大 60 fps の H.264 の MP4、あるいは GIF を、透かしなしで書き出します。Loom は動画をクラウドに保持します。ダウンロードした MP4 にはトリムは反映されますが、クローズドキャプション、チャプター、行動喚起、フィラーワードや無音の除去は含まれません。[エクスポート](/docs/export/)を参照してください。
-- **アップロード速度は関係ない。** Loom のトラブルシューティングガイドは、録画を成功させるために最低 5 Mbps のアップロード速度を求めています。OpenScreen にはアカウントも独自サーバーもありません。送信するのはアクティブなインストール数の 1 日 1 回の匿名カウントだけで、これも無効にできます。それでも行われるわずかな通信は[よくある質問](/docs/faq/#does-openscreen-work-offline)に一覧しています。
-- **自分のマシンでの文字起こし。** Whisper は約 264 MB のモデル 1 つを一度だけダウンロードすればローカルで動作し、以降はオフラインで使えます。言語は自動検出するか、100 言語から選べます。字幕は動画に焼き込まれます。詳しくは[字幕](/features/captions/)を参照してください。
-- **接続した場合のみの AI。** チャット編集は任意で、Claude、OpenAI、Gemini、Mistral、OpenRouter、MiniMax、または任意の OpenAI 互換エンドポイントを自分の API キーで使えます。プロバイダーを接続するまではオフで、変更はすべて元に戻せる通常の編集として反映されます。Loom の AI 機能は文字起こしをテキストとして OpenAI に送信し、Google Gemini は AI エージェント向けの行動計画を作るために映像と音声を受け取ります。[AI 編集](/docs/ai-editing/)を参照してください。
+- 録画、編集、書き出しはアカウントなしでローカルで行えます。Whisper はモデルのダウンロード後、端末上で文字起こしを行います。任意のチャット、翻訳、音声生成、リップシンクのオンラインサービスには料金がかかる場合があります。
+- Whisper でローカルに字幕を作成します。動画に焼き込むか、SRT または WebVTT ファイルを別に書き出せます。
+- [AI 編集](/docs/ai-editing/) · [音声とアバター](/docs/voice-and-avatar/) · [エージェントでデモを作成](/docs/guides/agent-demo/)
 
 ### デモの仕上げ {#demo-polish}
 
@@ -75,7 +75,7 @@ OpenScreen は、Linux・Windows・macOS 向けの無料の MIT ライセンス�
 
 ## はじめかた {#getting-started}
 
-1. [ダウンロードページ](/download/)から OpenScreen を入手します。Linux では、AppImage・`.deb`・`.rpm`・`.pacman` から選ぶか、Nix flake を使います。
+1. [OpenScreen をダウンロード](/download/)
 2. [インストール](/docs/installation/)の手順に従います。macOS では、初回起動時に開くウィンドウから権限を許可してください。Linux では、録画に PipeWire と `xdg-desktop-portal` が必要で、[Wayland でのマウスクリック](/docs/installation/#mouse-clicks-on-wayland)には、udev ルール（推奨）か `input` グループで、マウスを読み取れるようにする必要があります。
 3. [クイックスタート](/docs/quick-start/)で最初の録画を行い、MP4 としてエクスポートして、すでにチームが使っている場所でファイルを共有します。
 
@@ -94,7 +94,5 @@ Loom に関する情報、2026 年 9 月確認：
 - 編集ガイド（自動ズームの記載なし）：[support.atlassian.com/loom/docs/edit-your-loom-video](https://support.atlassian.com/loom/docs/edit-your-loom-video/)
 - 公開リポジトリ（アプリ本体は含まれない）：[github.com/loomhq](https://github.com/loomhq)
 - Atlassian による買収：[atlassian.com/blog/announcements/atlassian-acquires-loom](https://www.atlassian.com/blog/announcements/atlassian-acquires-loom)（2023 年 10 月 12 日付）
-
-OpenScreen に関する情報はバージョン 2.1.0 のもので、上記のドキュメントにリンクしています。
 
 Loom はその所有者の商標です。OpenScreen は独立したプロジェクトであり、Loom または Atlassian と提携または承認された関係にはありません。

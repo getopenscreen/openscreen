@@ -20,22 +20,22 @@ Ce démarrage rapide vous guide pour enregistrer, couper et exporter votre premi
 
 Au lancement, OpenScreen affiche une petite pastille flottante (le HUD) ancrée en bas de votre écran. Elle reste au-dessus de tout et n'intercepte pas les clics tant que vous n'interagissez pas avec elle.
 
+![Barre d’enregistrement d’OpenScreen sous Linux avec le micro, la webcam et le son système désactivés](/img/guides/recording-bar.webp)
+
 ## 2. Choisir ce qu'il faut enregistrer {#2-pick-what-to-record}
 
-Cliquez sur le sélecteur de source (icône d'écran) pour ouvrir le choix de la source. Il liste vos **Écrans** et vos **Fenêtres** dans deux onglets : choisissez une vignette et cliquez sur **Partager**. Sous macOS 15.2 et ultérieur, vous choisissez plutôt l'écran ou la fenêtre dans le sélecteur du système d'Apple.
-
-Sous Linux, le HUD n'a pas de sélecteur de source. Il affiche *Le système vous demandera quoi partager* : quand vous lancez l'enregistrement, la boîte de dialogue de partage de votre bureau demande l'écran ou la fenêtre, avant le compte à rebours et de nouveau à chaque prise.
+Choisissez une fenêtre pour montrer une application ou un écran pour passer de l’une à l’autre. Sur Mac, utilisez le sélecteur système quand il s’ouvre. Sous Wayland, cliquez sur Enregistrer puis choisissez ce que vous souhaitez partager dans la boîte de dialogue du bureau.
 
 ## 3. Activer l'audio et la webcam (facultatif) {#3-turn-on-audio-and-webcam-optional}
 
-Dans le groupe audio du HUD, activez :
 - **Audio système** : capture ce qui est lu sur votre machine.
 - **Microphone** : enregistre votre voix ; l'engrenage (*Paramètres des périphériques*) choisit le micro et affiche son niveau.
 - **Webcam** : enregistrée sur une piste séparée, que vous placerez ensuite dans l'éditeur ; le même engrenage choisit la caméra.
 
 ## 4. Enregistrer {#4-record}
 
-Cliquez sur le bouton d'enregistrement. Un compte à rebours 3‑2‑1 apparaît sur votre bureau, puis l'enregistrement démarre. Pendant l'enregistrement, vous pouvez :
+Cliquez sur **Enregistrer**. Si le compte à rebours de trois secondes est activé, attendez que le chronomètre démarre avant de parler.
+
 - **Mettre en pause / Reprendre**
 - **Redémarrer** : abandonner la prise en cours et recommencer
 - **Annuler** : abandonner sans sauvegarder
@@ -46,18 +46,15 @@ Cliquez sur **Arrêter** quand vous avez terminé.
 
 Cliquez sur **Ouvrir le Studio** (ou attendez qu'il s'ouvre automatiquement après l'arrêt) pour charger votre enregistrement dans l'éditeur.
 
+Faites une courte prise d’essai. Écoutez votre voix, vérifiez le cadrage de la webcam et assurez-vous qu’aucune note ni notification privée n’apparaît à l’écran.
+
 ## 6. Couper et exporter {#6-trim-and-export}
 
-- Placez la tête de lecture là où vous voulez couper et appuyez sur `T` (ou sur le bouton ciseaux) : une région de coupe de deux secondes est ajoutée à cet endroit. Faites glisser ses bords pour ajuster ce qui est retiré.
+Placez la tête de lecture au début du silence, appuyez sur `T` et faites glisser les bords de la coupe pour couvrir le passage. Réécoutez le raccord.
+
 - Cliquez sur **Exporter** dans la barre supérieure, vérifiez le format et la qualité, puis cliquez sur **Exporter**.
 - Une fois l'export terminé, cliquez sur **Afficher dans le dossier** pour retrouver votre fichier.
 
-Voilà l'essentiel. Pour tous les outils de montage (zooms, changements de vitesse, annotations, style du curseur, disposition de la webcam), consultez [Montage et timeline](./editing-timeline.md). Pour assembler plusieurs prises en une seule vidéo, consultez [Médiathèque et clips](./media-library.md).
+Gardez le fichier `.openscreen` avec tous ses médias sources. Le projet s’enregistre automatiquement. Exportez une copie à partager.
 
-:::note
-La barre supérieure bascule l'éditeur entre trois modes : **Médias** (vos clips), **Édition** (tout ce qui précède) et **Enregistrement** (préparer le prochain enregistrement sans quitter l'application).
-:::
-
-:::tip
-Enregistrez votre travail sous forme de projet (`⌘/Ctrl S`) avant d'exporter si vous voulez reprendre le montage plus tard : les fichiers de projet `.openscreen` gardent chaque couche modifiable, contrairement à la vidéo exportée.
-:::
+[Montage et timeline](./editing-timeline.md) · [Montage par la transcription](./captions.md#transcript-editing) · [Voix et avatar](./voice-and-avatar.md) · [Export](./export.md)

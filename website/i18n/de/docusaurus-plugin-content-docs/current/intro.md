@@ -3,7 +3,7 @@ id: intro
 title: "OpenScreen-Doku: installieren, aufnehmen, bearbeiten, exportieren"
 sidebar_label: Einführung
 sidebar_position: 1
-description: "Doku zu OpenScreen 2.1.0, Bildschirmrekorder und Editor unter MIT-Lizenz: installieren, aufnehmen, bearbeiten, untertiteln, exportieren (Windows, macOS, Linux)."
+description: "Doku zu OpenScreen, Bildschirmrekorder und Editor unter MIT-Lizenz: installieren, aufnehmen, bearbeiten, untertiteln, exportieren (Windows, macOS, Linux)."
 keywords:
   - Bildschirmrekorder
   - Open-Source-Bildschirmrekorder
@@ -17,38 +17,29 @@ keywords:
 
 # OpenScreen-Dokumentation: installieren, aufnehmen, bearbeiten, exportieren
 
-OpenScreen ist ein **kostenloser Open-Source-Bildschirmrekorder mit Editor**. OpenScreen nimmt über die native Aufnahme-API jeder Plattform auf (ScreenCaptureKit unter macOS, Windows Graphics Capture unter Windows, PipeWire über das ScreenCast-Portal unter Linux) und setzt sowohl die Live-Vorschau als auch den finalen Export auf der GPU zusammen, mit einem nativen Renderer in Rust (Direct3D 11 unter Windows, Metal unter macOS, wgpu unter Linux). Beides läuft über denselben Weg: Was du im Editor siehst, kommt auch beim Export heraus.
+OpenScreen ist ein kostenloser, quelloffener Bildschirmrekorder und Videoeditor für Windows, macOS und Linux. Nimm eine Demo selbst auf oder beauftrage deinen Agenten damit. Im selben Projekt kannst du anschließend Schnitt, Stimme und Kamerabild anpassen.
 
-Diese Seiten beschreiben **OpenScreen 2.1.0**, die stabile Version vom 17. Oktober 2026. Was sich in jeder Version geändert hat und warum, steht im [Entwicklungstagebuch (auf Englisch)](/blog/).
-
-:::note
-OpenScreen erscheint häufig in neuen Versionen. Zwischen zwei Versionen können sich das Projektformat `.openscreen` und die [CLI](/docs/cli/) noch ändern.
-:::
+[Installation](./installation.md) · [Schnellstart](./quick-start.md) · [Demo mit Agent](./guides/agent-demo.md)
 
 ## Was du damit machen kannst {#what-you-can-do}
 
 - Ein bestimmtes Fenster oder den ganzen Bildschirm [aufnehmen](./recording.md), mit Systemaudio, Mikrofon und Webcam, über ein schwebendes HUD oder direkt im Editor.
 - Ein Projekt aus mehreren Quellen aufbauen: [Clips importieren, kürzen, zuschneiden und umsortieren](./media-library.md), alles auf einer Zeitleiste.
-- [Bearbeiten](./editing-timeline.md) mit Zooms, Schnitten, Geschwindigkeit pro Bereich, Full-Camera-Segmenten, Annotationen (Text, Bild, Pfeil, Unschärfe), Cursor-Effekten, Webcam-Layouts sowie Hintergründen und Effekten.
-- Lokal mit Whisper transkribieren, dann [Untertitel einbrennen](./captions.md), live gestaltet und über deinen eigenen LLM-Anbieter in 15 Sprachen übersetzbar, oder die Aufnahme schneiden, indem du Wörter aus dem Transkript löschst.
+- [Layout ändern](./editing-timeline.md#layout-regions)
+- [Bearbeite das Transkript](./captions.md#transcript-editing), um einen Untertitel zu korrigieren, einen Satz herauszuschneiden oder das Bild für eine Erklärung anzuhalten.
+- [Stimme und Avatar](./voice-and-avatar.md)
 - Optional deinen eigenen LLM-Schlüssel verbinden, um [per Chat zu bearbeiten](./ai-editing.md). Das ist standardmäßig aus und nie erforderlich.
-- Deinen eigenen Coding-Agenten über den MCP-Server von OpenScreen [das ganze Video machen lassen](./ai-editing.md#letting-an-agent-make-the-whole-video): aufnehmen, bearbeiten, exportieren.
+- [Erstelle eine Demo mit deinem Agenten](./guides/agent-demo.md), vom Skript bis zum Export mit deiner Stimme und deinem Avatar.
 - Als MP4 (720p/1080p/Quellauflösung, H.264) oder animiertes GIF [exportieren](./export.md).
 
-Fragen zu Lizenz, Wasserzeichen oder dazu, was über das Netzwerk geht, beantwortet die [FAQ](/docs/faq/). Wie OpenScreen im Vergleich zu anderen Rekordern abschneidet, steht auf den Seiten zu [Screen Studio](/alternatives/screen-studio/), [Cap](/compare/openscreen-vs-cap/) und [OBS Studio](/compare/openscreen-vs-obs/).
-
-:::note
-Aufnahme, Bearbeitung, Transkription, Untertitel und Export brauchen kein Konto und funktionieren auch ohne Netzwerkverbindung weiter. Die Transkription braucht vorher einen Download: ihre Modelle, die beim ersten Durchlauf geladen werden (das Whisper-Modell hat ca. 264 MB). Wenn eine Verbindung besteht, fragen über GitHub Releases installierte Versionen bei GitHub nach Updates. Die Chat-Bearbeitung mit KI und die Untertitelübersetzung gehen erst online, wenn du selbst einen Anbieter verbindest, und dann nur zu diesem Anbieter.
-:::
+Aufnahme, Schnitt und Export funktionieren lokal und ohne Konto. Nach dem Modelldownload läuft Whisper auf deinem Computer. Optionale Onlinedienste für Chat, Übersetzung, Stimme und Lippensynchronisation können Kosten verursachen.
 
 ## Das Projekt in Kürze {#project-facts}
 
 | | |
 |---|---|
 | **Lizenz** | MIT: kostenlos für private und kommerzielle Nutzung |
-| **Dokumentierte Version** | 2.1.0 ([alle Versionen](https://github.com/getopenscreen/openscreen/releases)) |
-| **Plattformen** | Windows 10 Version 1903 oder neuer (x64 und ARM64), macOS 13 oder neuer (Apple Silicon und Intel), Linux (x64-Pakete; aarch64 über den Nix-Flake), siehe [Installation](./installation.md) |
-| **Herkunft** | Ursprünglich entwickelt von Siddharth Vaddem, der das [ursprüngliche Repository](https://github.com/siddharthvaddem/openscreen) nach v1.5.0 archiviert hat. Die Entwicklung geht hier mit seiner Zustimmung weiter, unter demselben Namen und derselben MIT-Lizenz. |
+| **Plattformen** | Windows x64, macOS mit Apple-Chip, Linux x86-64 · [OpenScreen installieren](./installation.md) |
 
 ## Offizielle Links {#official-links}
 
@@ -56,14 +47,6 @@ Aufnahme, Bearbeitung, Transkription, Untertitel und Export brauchen kein Konto 
 |---|---|
 | **Website** | [getopenscreen.com](https://getopenscreen.com/) |
 | **Quellcode, Releases, Issues** | [github.com/getopenscreen/openscreen](https://github.com/getopenscreen/openscreen) |
-| **Microsoft Store** | [apps.microsoft.com/detail/9MXQ1HQJL5G5](https://apps.microsoft.com/detail/9MXQ1HQJL5G5?cid=website) |
 | **Discord** | [getopenscreen.com/discord](https://getopenscreen.com/discord/) |
 
-## Stand dieser Website {#status-of-this-site}
-
-Alles unter **Funktionen** in der Seitenleiste dokumentiert, was heute tatsächlich in der App steckt, nicht die Roadmap. Die ausführlicheren internen Spezifikationen, aus denen diese Website entstanden ist (Architekturnotizen, technische Dokumentation, Testpläne), liegen noch auf Englisch im Repository und sind noch nicht hierher übertragen:
-
-- [`README.md`](https://github.com/getopenscreen/openscreen/blob/main/README.md)
-- [`CONTRIBUTING.md`](https://github.com/getopenscreen/openscreen/blob/main/CONTRIBUTING.md)
-- [`AGENTS.md`](https://github.com/getopenscreen/openscreen/blob/main/AGENTS.md)
-- [`docs/`](https://github.com/getopenscreen/openscreen/tree/main/docs)
+[FAQ](./faq.md) · [CLI](./cli.md) · [GitHub](https://github.com/getopenscreen/openscreen/issues)

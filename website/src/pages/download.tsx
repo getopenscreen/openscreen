@@ -10,7 +10,7 @@ import {
 	AppWindow,
 	Download,
 	ExternalLink,
-	FlaskConical,
+	History,
 	Star,
 	TerminalSquare,
 } from "lucide-react";
@@ -19,7 +19,13 @@ import { type ReactNode, useState } from "react";
 import AppLanguages from "../components/AppLanguages";
 import useDownloadTarget from "../components/PlatformDownload/useDownloadTarget";
 import { STORE_INSTALLER_URL, STORE_URL } from "../lib/download-target";
-import { type AppLanguage, type AssetKind, findAsset, type LatestRelease } from "../lib/release";
+import {
+	type AppLanguage,
+	type AssetKind,
+	findAsset,
+	hasNativePackages,
+	type LatestRelease,
+} from "../lib/release";
 import { jsonLd, SOFTWARE_ID, softwareApplicationLd, WEBSITE_ID } from "../lib/structured-data";
 import styles from "./download.module.css";
 
@@ -229,7 +235,24 @@ export default function DownloadPage() {
 	const { siteConfig, i18n } = useDocusaurusContext();
 	const release = (siteConfig.customFields?.latestRelease ?? null) as LatestRelease;
 	const target = useDownloadTarget();
+	const native = hasNativePackages(release);
 	const platforms = getPlatforms(target.os === "windows" ? STORE_INSTALLER_URL : STORE_URL);
+	if (native) {
+		for (const platform of platforms) {
+			if (platform.id === "windows") {
+				platform.footnote = null;
+				platform.options = [
+					{ kind: "windows", label: "Windows x64", sublabel: ".exe" },
+					{ kind: "windowsZip", label: "Windows x64", sublabel: ".zip" },
+				];
+			} else if (platform.id === "macos") {
+				platform.footnote = null;
+				platform.options.push({ kind: "macZip", label: "Apple Silicon", sublabel: ".zip" });
+			} else {
+				platform.options.push({ kind: "linuxTar", label: "Linux x86-64", sublabel: ".tar.gz" });
+			}
+		}
+	}
 	const languages = (siteConfig.customFields?.appLanguages ?? []) as AppLanguage[];
 	const starCount = (siteConfig.customFields?.starCount ?? null) as number | null;
 	// Which platform card has had a file option clicked. One at a time: the prompt belongs to
@@ -245,7 +268,7 @@ export default function DownloadPage() {
 		description: translate({
 			id: "download.meta.description",
 			message:
-				"Download OpenScreen free for Windows, macOS, and Linux: Microsoft Store, .exe, .dmg, .deb, .rpm, .pacman, AppImage, Nix flake. Open source, no account.",
+				"Download OpenScreen for Windows, macOS or Linux. Free and open source, with no account required.",
 		}),
 		inLanguage: i18n.localeConfigs[i18n.currentLocale]?.htmlLang ?? i18n.currentLocale,
 	};
@@ -258,19 +281,7 @@ export default function DownloadPage() {
 			<header className={styles.hero}>
 				<div className={styles.heroInner}>
 					<span className={styles.badge}>
-						{release
-							? translate(
-									{
-										id: "download.hero.badge.release",
-										message: "{tag} · MIT licensed",
-										description: "{tag} is the release tag, e.g. v1.11.0",
-									},
-									{ tag: release.tag },
-								)
-							: translate({
-									id: "download.hero.badge.noRelease",
-									message: "MIT licensed · free forever",
-								})}
+						<Translate id="download.hero.badge.noRelease">MIT licensed · free forever</Translate>
 					</span>
 					<Heading as="h1" className={styles.title}>
 						<Translate id="download.hero.title">Download OpenScreen</Translate>
@@ -308,6 +319,7 @@ export default function DownloadPage() {
 								<div className={styles.cardBody}>
 									{options.map(({ kind, href, label, sublabel }) => {
 										const asset = kind ? findAsset(release, kind) : null;
+										if (release && kind && !asset) return null;
 										// No build-time asset data (rate-limited runner) degrades
 										// to the releases list rather than rendering a dead link.
 										// A renamed artifact does not: the build fails on it.
@@ -351,93 +363,88 @@ export default function DownloadPage() {
 						))}
 					</div>
 
-					<div className={styles.panels}>
-						<div className={styles.panel}>
-							<div className={styles.panelHeader}>
-								<AppWindow size={14} />
-								<span>
-									<Translate id="download.panels.winget.title">
-										Windows: the Store build from a terminal
+					{!native && (
+						<div className={styles.panels}>
+							<div className={styles.panel}>
+								<div className={styles.panelHeader}>
+									<AppWindow size={14} />
+									<span>
+										<Translate id="download.panels.winget.title">
+											Windows: the Store build from a terminal
+										</Translate>
+									</span>
+								</div>
+								<pre className={styles.code}>
+									<span className={styles.accentText}>winget</span> install --source msstore
+									OpenScreen
+								</pre>
+								<p className={styles.panelFoot}>
+									<Translate
+										id="download.panels.winget.foot"
+										description="Windows protected your PC, More info and Run anyway are SmartScreen's own words: use the ones Windows shows in your language."
+										values={{
+											releasesPage: (
+												<a href={LATEST_URL}>
+													<Translate id="download.panels.winget.foot.releasesPage">
+														Releases page
+													</Translate>
+												</a>
+											),
+										}}
+									>
+										{
+											"The .exe is not code-signed, so SmartScreen shows “Windows protected your PC”: choose More info, then Run anyway. Download it only from the {releasesPage}."
+										}
 									</Translate>
-								</span>
+								</p>
 							</div>
-							<pre className={styles.code}>
-								<span className={styles.accentText}>winget</span> install --source msstore
-								OpenScreen
-							</pre>
-							<p className={styles.panelFoot}>
-								<Translate
-									id="download.panels.winget.foot"
-									description="Windows protected your PC, More info and Run anyway are SmartScreen's own words: use the ones Windows shows in your language."
-									values={{
-										releasesPage: (
-											<a href={LATEST_URL}>
-												<Translate id="download.panels.winget.foot.releasesPage">
-													Releases page
-												</Translate>
-											</a>
-										),
-									}}
-								>
-									{
-										"The .exe is not code-signed, so SmartScreen shows “Windows protected your PC”: choose More info, then Run anyway. Download it only from the {releasesPage}."
-									}
-								</Translate>
-							</p>
-						</div>
 
-						<div className={styles.panel}>
-							<div className={styles.panelHeader}>
-								<TerminalSquare size={14} />
-								<span>
-									<Translate id="download.panels.nix.title">
-										Nix: run it without installing
+							<div className={styles.panel}>
+								<div className={styles.panelHeader}>
+									<TerminalSquare size={14} />
+									<span>
+										<Translate id="download.panels.nix.title">
+											Nix: run it without installing
+										</Translate>
+									</span>
+								</div>
+								<pre className={styles.code}>
+									<span className={styles.accentText}>nix</span> run github:getopenscreen/openscreen
+								</pre>
+								<p className={styles.panelFoot}>
+									<Translate
+										id="download.panels.nix.foot"
+										values={{
+											installationGuide: (
+												<Link to="/docs/installation">
+													<Translate id="download.panels.nix.foot.installationGuide">
+														installation guide
+													</Translate>
+												</Link>
+											),
+										}}
+									>
+										{"Per-distribution steps are in the {installationGuide}."}
 									</Translate>
-								</span>
+								</p>
 							</div>
-							<pre className={styles.code}>
-								<span className={styles.accentText}>nix</span> run github:getopenscreen/openscreen
-							</pre>
-							<p className={styles.panelFoot}>
-								<Translate
-									id="download.panels.nix.foot"
-									values={{
-										installationGuide: (
-											<Link to="/docs/installation">
-												<Translate id="download.panels.nix.foot.installationGuide">
-													installation guide
-												</Translate>
-											</Link>
-										),
-									}}
-								>
-									{"Per-distribution steps are in the {installationGuide}."}
-								</Translate>
-							</p>
 						</div>
-					</div>
+					)}
 
-					{/* Release candidates ship between stable versions and are genuinely
-					    ahead of what the cards above serve, so this is a real path and not
-					    a footer link — kept visually quiet so it cannot be mistaken for
-					    the recommended download. */}
-					<aside className={styles.preRelease}>
-						<FlaskConical size={16} className={styles.preReleaseIcon} />
-						<div className={styles.preReleaseText}>
-							<p className={styles.preReleaseTitle}>
-								<Translate id="download.preRelease.title">
-									Want to test what is coming next?
-								</Translate>
+					<aside className={styles.history}>
+						<History size={16} className={styles.historyIcon} />
+						<div className={styles.historyText}>
+							<p className={styles.historyTitle}>
+								<Translate id="download.history.title">Version history</Translate>
 							</p>
-							<p className={styles.preReleaseBody}>
-								<Translate id="download.preRelease.body">
-									Release candidates ship between stable versions, alongside older releases,
-									checksums, and full release notes.
+							<p className={styles.historyBody}>
+								<Translate id="download.history.body">
+									Find older versions, checksums and release notes on GitHub.
 								</Translate>
 							</p>
 						</div>
-						<a className={styles.preReleaseCta} href={RELEASES_URL}>
-							<Translate id="download.preRelease.cta">Browse all releases</Translate>
+						<a className={styles.historyCta} href={RELEASES_URL}>
+							<Translate id="download.history.cta">Browse all releases</Translate>
 						</a>
 					</aside>
 				</div>

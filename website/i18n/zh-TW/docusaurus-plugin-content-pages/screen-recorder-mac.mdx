@@ -1,6 +1,6 @@
 ---
 title: 免費開源的 Mac 螢幕錄影軟體
-description: OpenScreen 是免費、開源的 Mac 螢幕錄影軟體，支援 macOS 13 或更新版本的 Apple Silicon 與 Intel，具備自動縮放，不含浮水印。
+description: "在搭載 Apple 晶片的 Mac 上用 ScreenCaptureKit 錄製視窗或螢幕，再用 OpenScreen 在本機剪輯。"
 keywords:
   - Mac 螢幕錄影軟體
   - 免費螢幕錄影 Mac 無浮水印
@@ -10,7 +10,7 @@ keywords:
 
 # 免費、開源的 Mac 螢幕錄影軟體
 
-OpenScreen 是免費、MIT 授權的 Mac 螢幕錄影軟體，在 macOS 13 或更新版本上提供 Apple Silicon 與 Intel 兩種版本。它透過 ScreenCaptureKit 錄製螢幕畫面或單一視窗，接著在編輯器中開啟錄影，進行自動縮放、游標樣式設計、加上背景與裝置端字幕，並匯出不含浮水印的 MP4 或 GIF。如果你需要以託管連結分享，或需要錄製 iPhone 或 iPad，其他應用程式會更適合。
+在搭載 Apple 晶片的 Mac 上用 ScreenCaptureKit 錄製視窗或螢幕，再用 OpenScreen 在本機剪輯。
 
 本頁由 OpenScreen 專案發布。Screen Studio、Loom 與 Cap 的資訊來自各自的官方網站，於 2026 年 9 月確認。資料來源列於文末。
 
@@ -20,14 +20,12 @@ OpenScreen 是免費、MIT 授權的 Mac 螢幕錄影軟體，在 macOS 13 或�
 | --- | --- |
 | 價格 | 免費，包含商業使用。MIT 授權，不需要帳號 |
 | macOS 版本 | macOS 13 Ventura 或更新版本 |
-| Mac 機型 | Apple Silicon 與 Intel，各有一個 `.dmg` |
-| 簽署 | 自 1.9.0 版起以 Developer ID 簽署並經過公證 |
+| Mac 機型 | Apple Silicon · `.dmg`, `.zip` |
 | 錄製內容 | 螢幕畫面或單一視窗，60 fps，最高 4K。之後可在編輯器中裁切 |
 | 擷取方式 | ScreenCaptureKit，以 H.264 寫入分段的 MP4 |
-| 音訊 | 系統音訊。麥克風需要 macOS 15 或更新版本 |
 | 攝影機 | 錄成獨立檔案，再於編輯器中放置 |
 | 游標 | 錄成資料，錄完後可編輯。形狀與點擊需要「輔助使用」權限 |
-| 字幕 | 裝置端 Whisper，Apple Silicon 上使用 Metal，Intel 上使用 CPU。燒錄進影片 |
+| 字幕 | Whisper · [SRT / WebVTT](/docs/captions/#subtitle-files) |
 | 匯出 | 透過 VideoToolbox 輸出 MP4（H.264），或 GIF。最高 60 fps，無浮水印 |
 
 ## OpenScreen 在 Mac 上的錄製方式 {#how-openscreen-records-on-a-mac}
@@ -41,18 +39,15 @@ OpenScreen 是免費、MIT 授權的 Mac 螢幕錄影軟體，在 macOS 13 或�
 - **可編輯的游標。** 預設情況下，系統游標不會出現在畫面像素中，而是以資料形式錄下。錄完後可以更改大小、平滑度與主題，並加上點擊彈跳效果。也可以切換為系統游標，直接燒錄進畫面中。
 - **攝影機。** 攝影機畫面會在錄製時錄成獨立檔案。編輯器可將其放置為子母畫面、直向堆疊或雙畫面，並可在不使用綠幕的情況下移除、模糊或替換背景。應用程式支援 Apple 用來把 iPhone 當作攝影機使用的 Continuity Camera（接續互通相機）功能。
 - **筆記與提詞機。** 筆記視窗可以在擷取畫面旁保留你的講稿。其提詞機模式會以固定速度捲動文字，也能將文字鏡像顯示。
-- **錄製控制。** 暫停與繼續、重新開始、取消或停止。每次錄製開始前都會有 3-2-1 倒數計時。
 
-## 在 Apple Silicon 與 Intel 上剪輯與匯出 {#editing-and-export-on-apple-silicon-and-intel}
-
-編輯器在 macOS、Windows 與 Linux 上都是同一套。在 Mac 上改變的是它所使用的硬體。
+## 剪輯與時間軸 · macOS {#editing-and-export-on-macos}
 
 - **以 Metal 算繪。** 即時預覽與 MP4 匯出共用同一個原生合成器，在 macOS 上以 Metal 執行。
 - **以 VideoToolbox 編碼。** H.264 匯出都交由 Apple 的 VideoToolbox 編碼器處理，並會先嘗試零拷貝路徑，讓合成完成的影格不需要再回傳到 CPU。如果 VideoToolbox 無法使用，則改用軟體編碼器。MP4 匯出支援 24、30 或 60 fps，解析度從 720p 到原始尺寸皆可。GIF 匯出也可使用。詳見[匯出](/docs/export/)。
-- **在 Mac 自己的晶片上產生字幕。** 轉錄由 whisper.cpp 執行，使用一個約 264 MB 的 Whisper Small 模型，下載一次即可。Apple Silicon 上使用 Metal，Intel Mac 上使用 CPU。字幕會燒錄進影片。詳見[字幕](/features/captions/)。
+- 使用 Whisper 在本機建立字幕。可將字幕嵌入影片或另外匯出 SRT 或 WebVTT 檔案。
 - **編輯器的其他功能。** 根據錄下的游標放置的[自動縮放](/features/auto-zoom/)、背景、多片段時間軸、文字與箭頭標註、模糊區域，以及旁白與音樂軌道。詳見[剪輯與時間軸](/docs/editing-timeline/)。
 - **可選用的聊天剪輯。** 使用你自己的金鑰連接提供者，並用一般語言描述剪切、縮放或變速。在你連接提供者之前，這項功能是關閉的，而每項變更都會成為一般可復原的編輯。詳見 [AI 剪輯](/docs/ai-editing/)。
-- **命令列介面。** [CLI](/docs/cli/) 可錄製、匯出、加字幕並打包專案，並支援 JSON 輸出。在 Mac 上，可從 `/Applications/Openscreen.app/Contents/MacOS/Openscreen` 執行。
+- [CLI](/docs/cli/) · 用 openscreen-cli 列出專案、驗證專案檔、檢查場景並匯出 MP4 或 GIF。
 
 OpenScreen 的匯出速度是如何與其他工具比較的，請見[打造難以造假的匯出效能評測（英文）](/blog/2026/09/09/an-export-benchmark-hard-to-fake/)。
 
@@ -64,7 +59,7 @@ OpenScreen 的匯出速度是如何與其他工具比較的，請見[打造難�
 
 ## 開始使用 {#getting-started}
 
-1. 從[下載頁面](/download/)下載 Apple Silicon 或 Intel 版的 `.dmg`（約 140 MB），並將 OpenScreen 拖曳到「應用程式」資料夾。此版本已簽署並經過公證，不需要任何終端機操作。
+1. [下載 OpenScreen](/download/)
 2. 在首次啟動時開啟的視窗中授予權限。[安裝指南](/docs/installation/#macos)說明了各個 macOS 版本需要哪些權限。
 3. 依照[快速入門](/docs/quick-start/)錄下第一段影片。影片會在編輯器中開啟，自動縮放已經放好。[螢幕錄影](/docs/recording/)頁面說明了錄影器的各項選項。
 
@@ -79,7 +74,5 @@ OpenScreen 的匯出速度是如何與其他工具比較的，請見[打造難�
 - Cap 的分享連結：[cap.so/docs/recording/instant-mode](https://cap.so/docs/recording/instant-mode)
 - Screen Studio 的可分享連結：[screen.studio/guide/shareable-links](https://screen.studio/guide/shareable-links)
 - Screen Studio 的 iPhone 與 iPad 錄製：[screen.studio/guide/recording-iphone-ipad](https://screen.studio/guide/recording-iphone-ipad)
-
-OpenScreen 的資訊描述的是 2.1.0 版，並連結至上方的說明文件。
 
 Apple、Mac、macOS、Screen Studio、Loom 與 Cap 為其各自所有者的商標。OpenScreen 是獨立專案，與上述任一產品皆無關聯，亦未獲其認可或贊助。

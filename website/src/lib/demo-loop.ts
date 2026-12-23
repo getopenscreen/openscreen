@@ -1,7 +1,8 @@
 /**
  * Where the demo loops live and which file a reader gets.
  *
- * The loops are served from Cloudflare R2, not from website/static/. Everything
+ * Most loops are served from Cloudflare R2. The short editor recordings live
+ * with the guides so a documentation update can ship them in the same commit. Everything
  * under static/ is committed to git for good (scripts/check-media-budget.mjs
  * says why), and eighteen 1080p60 clips in two codecs and two sizes are about
  * 75 MB per cut. The bucket holds them outside the repository; the folder name
@@ -64,6 +65,28 @@ export type LoopName = (typeof LOOP_NAMES)[number];
 
 export type LoopHeight = 720 | 1080;
 
+// Keep the picture, clip and structured data together. The recordings below
+// supersede the corresponding cuts in the historical R2 manifest.
+export function editorCapture(name: LoopName, locale: string) {
+	let slug: string;
+	let seconds: number;
+	if (name === "edit-by-transcript") {
+		slug = locale === "fr" ? "edit-by-transcript-fr" : "edit-by-transcript-en";
+		seconds = 7;
+	} else if (name === "background-picker") {
+		slug = "background-picker-editor";
+		seconds = 10;
+	} else {
+		return null;
+	}
+	return {
+		src: `/video/${slug}.mp4`,
+		posterBase: `/img/walkthrough/film-${slug}`,
+		seconds,
+		date: "2026-12-23",
+	};
+}
+
 /**
  * The smaller file whenever it is sharp enough. Every loop is 16:9, so the
  * height a box needs is its width × 9/16 in device pixels. The ratio is capped
@@ -84,7 +107,9 @@ export function pickHeight(cssWidth: number, devicePixelRatio: number): LoopHeig
  * VMAF against the masters: 23% lighter at equal quality on every-layout, and
  * 97.8 against 96.0 at equal size on 3d-cursors.
  */
-export function loopSources(name: LoopName, height: LoopHeight) {
+export function loopSources(name: LoopName, height: LoopHeight, locale = "en") {
+	const capture = editorCapture(name, locale);
+	if (capture) return [{ src: capture.src, type: "video/mp4" }];
 	return [
 		{
 			src: `${LOOP_BASE}/${name}-${height}-hevc.mp4`,
@@ -97,6 +122,8 @@ export function loopSources(name: LoopName, height: LoopHeight) {
 	];
 }
 
-export function loopPoster(name: LoopName): string {
+export function loopPoster(name: LoopName, locale = "en"): string {
+	const capture = editorCapture(name, locale);
+	if (capture) return `${capture.posterBase}.jpg`;
 	return `${LOOP_BASE}/${name}-poster.webp`;
 }

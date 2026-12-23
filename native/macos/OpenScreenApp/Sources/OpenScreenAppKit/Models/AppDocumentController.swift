@@ -371,8 +371,14 @@ public final class AppDocumentController: ObservableObject {
     @Published public var mode: EditorMode = .edit
     @Published public var selectedFacet: InspectorFacet = .effects
     @Published public var inspectorOpen: Bool = true
-    /// The timeline shows the level lines and the pointer edits them.
-    @Published public var volumeMode: Bool = false
+    /// Selected stretch on a timeline level line (`Mute` / `Lower` / `Restore` bar).
+    @Published public var levelStretch: LevelStretchSelection?
+    /// Contextual help sentence beside the timeline tools for the hovered or active level line.
+    @Published public var levelHelp: String?
+    /// Incremented by Escape to cancel an active level drag without dropping selection.
+    @Published public var levelCancelNonce: Int = 0
+    /// True while a timeline level drag is active so Escape cancels it first.
+    public var isLevelDragging: Bool = false
     @Published public var chatOpen: Bool = false
     @Published public var selection: TimelineSelection?
     @Published public var livePillPreview: LiveTimelineSpanPreview?

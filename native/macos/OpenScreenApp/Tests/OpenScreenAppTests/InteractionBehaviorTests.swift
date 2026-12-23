@@ -7,14 +7,13 @@ import XCTest
 
 @MainActor
 final class InteractionBehaviorTests: XCTestCase {
-    /// Volume mode: the gestures made on a card end up in the document, and undo takes them back.
+    /// Every sound has a level line: gestures, stretch mute/lower/restore, Audio tab, and undo.
     func testLevelLineGesturesEditTheClipAndTheAudioTabShowsItsVolume() throws {
         let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
         let clipId = try XCTUnwrap(controller.document.timeline.clips.first?.id)
         controller.mode = .edit
         controller.selection = .clip(id: clipId)
-        controller.toggleVolumeMode()
-        XCTAssertTrue(controller.volumeMode)
+        controller.selectedFacet = .audio
         XCTAssertEqual(controller.clipSoundPanel, clipId)
 
         let lanes = { () -> [LevelLane] in
@@ -25,17 +24,47 @@ final class InteractionBehaviorTests: XCTestCase {
             return (answer as? [Any] ?? []).compactMap { LevelLane($0) }
         }
         let lane = try XCTUnwrap(lanes().first)
-        XCTAssertEqual(lane.keys.count, 2)
+        XCTAssertEqual(lane.rings(hovered: true).count, 2)
+        XCTAssertEqual(lane.rings(hovered: false).count, 0)
+        // Pressing on the top strip returns nil so the clip keeps its drag/click strip.
+        XCTAssertNil(controller.askLevels("press", ["lane": lane.raw, "x": 500.0, "y": 8.0]) as? [String: Any])
+
+        // Dragging the line lowers the clip, and undo restores it.
         var held = try XCTUnwrap(
-            controller.askLevels("press", ["lane": lane.raw, "x": 500.0, "y": 50.0, "presses": 1]) as? [String: Any])
+            controller.askLevels("press", ["lane": lane.raw, "x": 500.0, "y": 59.0]) as? [String: Any])
         held = try XCTUnwrap(
-            controller.askLevels("move", ["drag": held["drag"] as Any, "x": 520.0, "y": 96.0]) as? [String: Any])
+            controller.askLevels("move", ["drag": held["drag"] as Any, "x": 520.0, "y": 90.0]) as? [String: Any])
         let edit = try XCTUnwrap(controller.askLevels("release", ["drag": held["drag"] as Any]) as? [String: Any])
         XCTAssertNotNil(controller.applyCoreCommand(edit))
-        XCTAssertEqual(lanes().first?.keys.count, 3)
         XCTAssertNotNil(controller.document.timeline.clips.first?.sound)
         controller.undo()
-        XCTAssertEqual(lanes().first?.keys.count, 2)
+
+        // Dragging beside the line selects a stretch; MuteStretch mutes only that stretch.
+        let fresh = try XCTUnwrap(lanes().first)
+        var sHeld = try XCTUnwrap(
+            controller.askLevels("press", ["lane": fresh.raw, "x": 400.0, "y": 24.0]) as? [String: Any])
+        sHeld = try XCTUnwrap(
+            controller.askLevels("move", ["drag": sHeld["drag"] as Any, "x": 600.0, "y": 24.0]) as? [String: Any])
+        let stretch = try XCTUnwrap(LevelStretchSelection(raw: sHeld["stretch"]))
+        XCTAssertTrue(stretch.matchesCard(id: clipId, isClip: true))
+        let muteCmd = try XCTUnwrap(
+            controller.askLevels("edit", ["lane": fresh.raw, "edit": ["edit": "muteStretch", "secs": stretch.secs]]) as? [String: Any]
+        )
+        XCTAssertNotNil(controller.applyCoreCommand(muteCmd))
+        let afterMute = try XCTUnwrap(lanes().first)
+        XCTAssertGreaterThan(afterMute.rings(hovered: false).count, 0)
+        controller.undo()
+
+        // Open-ring segment clipping leaves the inside of each ring empty.
+        let segments = LevelLane.segmentsOutsideRings(
+            [CGPoint(x: 0, y: 5), CGPoint(x: 20, y: 5), CGPoint(x: 40, y: 5)],
+            rings: [(CGPoint(x: 0, y: 5), 4), (CGPoint(x: 20, y: 5), 6)]
+        )
+        XCTAssertEqual(segments.count, 2)
+        XCTAssertEqual(segments[0].0.x, 4, accuracy: 0.001)
+        XCTAssertEqual(segments[0].1.x, 14, accuracy: 0.001)
+        XCTAssertEqual(segments[1].0.x, 26, accuracy: 0.001)
+        XCTAssertEqual(segments[1].1.x, 40, accuracy: 0.001)
 
         controller.setClipGain(clipId, curve: "voice", gainDb: -6)
         XCTAssertEqual(try XCTUnwrap(controller.clipVolumes(clipId).first).gainDb, -6, accuracy: 0.001)

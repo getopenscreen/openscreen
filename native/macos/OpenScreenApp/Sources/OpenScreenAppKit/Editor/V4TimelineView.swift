@@ -46,8 +46,8 @@ public struct TimelineToolbarLayout: Equatable, Sendable {
         let zoomSliderW: CGFloat = isCompact ? 50 : 68
         let zoomSpacing: CGFloat = isCompact ? 4 : 5
 
-        // Left: Wand + Div + 9 edit tools (Trim, Split, Annotation, Audio, Volume, Speed, Zoom, AutoFocus, Layout) + optional (Div + Eraser)
-        let buttonCount: CGFloat = hasEditRegions ? 11 : 10
+        // Left: Wand + Div + 8 edit tools (Trim, Split, Annotation, Audio, Speed, Zoom, AutoFocus, Layout) + optional (Div + Eraser)
+        let buttonCount: CGFloat = hasEditRegions ? 10 : 9
         let dividerCount: CGFloat = hasEditRegions ? 2 : 1
         let voiceoverChipW: CGFloat = isRecordingVoiceover
             ? (showVoiceoverStopLabel ? 136 : 92) + spacing
@@ -130,6 +130,9 @@ public struct V4TimelineView: View {
     @State private var clipShift: CGFloat = 0
     @State private var clipDidDrag: Bool = false
     @State private var lastClipTap: (id: String, time: Date)?
+    @State private var hoveredClipId: String?
+    @State private var hoveredAudioTrackId: String?
+    @State private var lastStripHelp: String?
     @State private var canSplitAtPlayhead: Bool = false
     @State private var hasActiveLayoutAtPlayhead: Bool = false
     @State private var hasSyncedPlayheadFlags: Bool = false
@@ -240,19 +243,23 @@ public struct V4TimelineView: View {
             || !(controller.document.layoutRegions ?? []).isEmpty
     }
 
-    private var volumeMode: Bool {
-        controller.volumeMode && controller.mode == .edit
+    private func laneHeights(total: CGFloat, isCompact: Bool) -> (lane: CGFloat, audio: CGFloat, clip: CGFloat) {
+        isCompact ? (lane: 20, audio: 26, clip: 62) : (lane: 22, audio: 32, clip: 76)
     }
 
-    /// In volume mode the lanes without sound give their height to the level lines.
-    private func laneHeights(total: CGFloat, isCompact: Bool) -> (lane: CGFloat, audio: CGFloat, clip: CGFloat) {
-        guard volumeMode else {
-            return isCompact ? (lane: 22, audio: 24, clip: 54) : (lane: 24, audio: 28, clip: 66)
+    private func setStripMoveHelp(_ active: Bool) {
+        if active && controller.mode == .edit {
+            let msg = controller.levelHelpSentence(key: "move", laneName: "", i18n: i18n)
+            lastStripHelp = msg
+            if controller.levelHelp != msg {
+                controller.levelHelp = msg
+            }
+        } else if let last = lastStripHelp {
+            lastStripHelp = nil
+            if controller.levelHelp == last {
+                controller.levelHelp = nil
+            }
         }
-        let lane: CGFloat = 12
-        let around: CGFloat = 73 + (isCompact ? 8 : 12) + navigatorBottomPadding(isCompact: isCompact)
-        let room: CGFloat = total - around - lane * 5
-        return (lane: lane, audio: min(60, max(28, room * 0.34)), clip: min(150, max(66, room * 0.66)))
     }
 
     /// The part of a card on screen, from 0 to 1.
@@ -460,6 +467,7 @@ public struct V4TimelineView: View {
             resignTextFocus()
             if clearSelection {
                 controller.selection = nil
+                controller.levelStretch = nil
             }
         }
         let sec = Self.scrubTimeSec(
@@ -508,6 +516,8 @@ public struct V4TimelineView: View {
                 .osDefaultCursor()
                 .gesture(timelineScrubGesture(clearSelection: true))
 
+            let audioOverlayActive = hoveredAudioTrackId != nil || controller.levelStretch?.targetKind == "track"
+            let clipOverlayActive = hoveredClipId != nil || controller.levelStretch?.targetKind == "clip"
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 3) {
                     annotationsLane(height: laneH, palette: p)
@@ -516,9 +526,12 @@ public struct V4TimelineView: View {
                     zoomLane(height: laneH, palette: p)
                     layoutLane(height: laneH, palette: p)
                     audioTracksLane(height: audioH, palette: p)
+                        .zIndex(audioOverlayActive ? 2 : 0)
                 }
                 .padding(.bottom, 4)
+                .zIndex(audioOverlayActive ? 4 : 1)
                 clipsLane(height: clipH, palette: p)
+                    .zIndex(clipOverlayActive ? 3 : 2)
             }
             .frame(width: usableTrackWidth, alignment: .leading)
             .clipped()
@@ -700,21 +713,6 @@ public struct V4TimelineView: View {
                 importAudioFileFromPanel()
             }
 
-            // Volume mode (`volume-2`, L)
-            toolIconButton(
-                "volume-2",
-                fallback: "speaker.wave.2",
-                size: btnSize,
-                tint: controller.volumeMode ? p.brand : nil,
-                bg: controller.volumeMode ? p.accentSoft : Color.clear,
-                help: i18n.string("timeline.buttons.volumeMode", fallback: "Adjust volume on the timeline") + " (L)",
-                palette: p
-            ) {
-                resignTextFocus()
-                controller.toggleVolumeMode()
-            }
-            .accessibilityValue(controller.volumeMode ? "On" : "Off")
-
             // 6. Speed (`clock`, S)
             toolIconButton("clock", fallback: "gauge.with.needle", size: btnSize, help: i18n.string("timeline.addSpeed"), palette: p) {
                 resignTextFocus()
@@ -794,9 +792,15 @@ public struct V4TimelineView: View {
         palette p: ResolvedThemePalette,
         isFrench fr: Bool
     ) -> some View {
-        // Right pan/zoom hints (on wide windows) + interactive timeline zoom controls
+        // Right contextual level help (when hovering/editing a level line) or pan/zoom hints + zoom controls
         HStack(spacing: 10) {
-            if tbLayout.showShortcutHints {
+            if let levelHelp = controller.levelHelp, !levelHelp.isEmpty {
+                Text(levelHelp)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else if tbLayout.showShortcutHints {
                 HStack(spacing: 10) {
                     HStack(spacing: 4) {
                         Text("Shift+Scroll")
@@ -1798,10 +1802,13 @@ public struct V4TimelineView: View {
                         : (isVoiceover ? Color(hex: "#14b8a6") : p.audioPill)
                     let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
+                    let isPillOverlayActive = hoveredAudioTrackId == track.id
+                        || (controller.levelStretch?.matchesCard(id: track.id, isClip: false) ?? false)
+
                     candyPill(
                         icon: isVoiceover ? "mic" : "music",
                         fallback: isVoiceover ? "mic.fill" : "music.note",
-                        title: volumeMode ? nil : track.label,
+                        title: controller.mode == .edit ? nil : track.label,
                         topColor: topColor,
                         bottomColor: bottomColor,
                         selected: controller.selection == .audioTrack(id: track.id),
@@ -1812,6 +1819,15 @@ public struct V4TimelineView: View {
                     .clipped()
                     .contentShape(RoundedRectangle(cornerRadius: 7))
                     .osCursor(isDraggingMove ? .grabActive : .interactive)
+                    .onHover { hovering in
+                        if hovering {
+                            hoveredAudioTrackId = track.id
+                            setStripMoveHelp(true)
+                        } else if hoveredAudioTrackId == track.id {
+                            hoveredAudioTrackId = nil
+                            setStripMoveHelp(false)
+                        }
+                    }
                     .gesture(
                         pillBodyGesture(
                             target: target,
@@ -1865,12 +1881,25 @@ public struct V4TimelineView: View {
                             }
                         )
                     }
-                    .overlay {
-                        if volumeMode {
+                    .overlay(alignment: .topLeading) {
+                        if controller.mode == .edit {
                             LevelLines(
-                                controller: controller, narration: controller.narration, id: track.id, isClip: false,
-                                title: track.label, size: CGSize(width: w, height: pillH),
-                                showing: shownPart(x: x, width: w)
+                                controller: controller,
+                                narration: controller.narration,
+                                i18n: i18n,
+                                id: track.id,
+                                isClip: false,
+                                title: track.label,
+                                isVoiceover: isVoiceover,
+                                size: CGSize(width: w, height: pillH),
+                                cornerRadius: 7,
+                                showing: shownPart(x: x, width: w),
+                                interactive: true,
+                                cardHovered: hoveredAudioTrackId == track.id,
+                                onFallbackTap: {
+                                    resignTextFocus()
+                                    controller.selection = .audioTrack(id: track.id)
+                                }
                             )
                         }
                     }
@@ -1887,6 +1916,7 @@ public struct V4TimelineView: View {
                         }
                     }
                     .offset(x: x)
+                    .zIndex(isPillOverlayActive ? 3 : 0)
                 }
             }
         }
@@ -1905,136 +1935,141 @@ public struct V4TimelineView: View {
                 let lifted = draggedClip == clip.id && clipDidDrag
                 let x = trackX(forSec: clip.timelineStartSec)
                 let hold = clip.insertedSpeech != nil
-                let showDeleteButton = (selected || hold) && w >= 68
-                let showDuration = w >= (showDeleteButton ? 124 : 96)
+                let isEditing = controller.mode == .edit
+                let stripH = LevelLane.clipGrip(height)
+                let showEditButton = w > 40
+                let showDeleteButton = w >= 76
                 let cornerRadius = min(12, w / 3)
                 let color = hold ? Color(hex: "#b789f4") : Color(hex: "#58d4a2")
                 let base = hold ? Color(hex: "#9361e3") : Color(hex: "#34b883")
+                let hasOthers = !(controller.narration.waves.first { $0.clipId == clip.id }?.others.isEmpty ?? true)
+                let voiceLaneH = hasOthers ? ((height - stripH) * 0.5).rounded() : (height - stripH)
+                let isClipOverlayActive = hoveredClipId == clip.id
+                    || (controller.levelStretch?.matchesCard(id: clip.id, isClip: true) ?? false)
 
-                ZStack(alignment: .leading) {
-                    // Back sibling: clip card surface + duration + unified click / double-click / reorder-drag
-                    HStack(spacing: 0) {
-                        if showDuration && !volumeMode {
-                            Text(formatDetailedTimecode(dur))
-                                .font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                                .foregroundStyle(Color(hex: "#0b1220"))
-                                .lineLimit(1)
-                                .padding(.leading, w >= 44 ? 42 : 34)
-                                .padding(.trailing, showDeleteButton ? 42 : 8)
-                        }
-                        Spacer(minLength: 0)
+                let selectClipAction = {
+                    resignTextFocus()
+                    controller.selection = .clip(id: clip.id)
+                }
+                let doubleTapClipAction = {
+                    resignTextFocus()
+                    controller.selection = .clip(id: clip.id)
+                    if !hold {
+                        onEditClip(clip.id)
                     }
-                    .frame(width: w, height: height, alignment: .leading)
-                    .background(alignment: .bottom) {
-                        if !volumeMode {
-                            ClipWaveform(narration: controller.narration, clipID: clip.id)
-                                .frame(height: height * 0.58)
-                                .accessibilityHidden(true)
+                }
+                let clipReorderGesture = DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { value in
+                        if clips.count > 1 && (clipDidDrag || abs(value.translation.width) >= 4) {
+                            clipDidDrag = true
+                            draggedClip = clip.id
+                            clipShift = value.translation.width
                         }
                     }
-                    .background(LinearGradient(colors: [color, base], startPoint: .top, endPoint: .bottom))
-                    .overlay(alignment: .bottomLeading) {
-                        ClipSpeechGuide(
-                            narration: controller.narration, start: clip.timelineStartSec,
-                            end: clip.timelineEndSec, pixelsPerSecond: pixelsPerSecond
-                        )
-                        .frame(height: max(8, height / 2 - 16))
-                        .padding(.bottom, 4)
+                    .onEnded { value in
+                        let wasReorderDrag = clipDidDrag && draggedClip == clip.id
+                        draggedClip = nil
+                        clipShift = 0
+                        clipDidDrag = false
+                        if wasReorderDrag {
+                            let mid = clip.timelineStartSec + dur / 2 + Double(value.translation.width) / max(1.0, pixelsPerSecond)
+                            let destination = clips.filter { $0.id != clip.id && ($0.timelineStartSec + $0.timelineEndSec) / 2 <= mid }.count
+                            if destination != idx {
+                                _ = controller.applyCoreCommand(["type": "reorderClip", "clipId": clip.id, "toIndex": destination])
+                            }
+                        } else {
+                            resignTextFocus()
+                            controller.selection = .clip(id: clip.id)
+                            let now = Date()
+                            if !hold, let prev = lastClipTap, prev.id == clip.id, now.timeIntervalSince(prev.time) < 0.35 {
+                                lastClipTap = nil
+                                onEditClip(clip.id)
+                            } else {
+                                lastClipTap = (clip.id, now)
+                            }
+                        }
+                    }
+
+                ZStack(alignment: .topLeading) {
+                    // 1. Card gradient surface + prospective speech dots inside voice lane
+                    LinearGradient(colors: [color, base], startPoint: .top, endPoint: .bottom)
+                        .frame(width: w, height: height)
+                        .overlay(alignment: .topLeading) {
+                            ClipSpeechGuide(
+                                narration: controller.narration, start: clip.timelineStartSec,
+                                end: clip.timelineEndSec, pixelsPerSecond: pixelsPerSecond
+                            )
+                            .frame(width: w, height: max(8, voiceLaneH - 4))
+                            .offset(y: stripH + 2)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+                        .shadow(color: .black.opacity(lifted ? 0.35 : 0), radius: 8, y: 6)
+                        .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
+                        .osCursor(lifted ? .grabActive : .interactive)
+                        .gesture(clipReorderGesture, including: isEditing ? .none : .all)
+
+                    // 2. Live-scaled clip waveforms (clipped) + hover level lines, open rings, dB readout & stretch bar (unclipped)
+                    LevelLines(
+                        controller: controller,
+                        narration: controller.narration,
+                        i18n: i18n,
+                        id: clip.id,
+                        isClip: true,
+                        size: CGSize(width: w, height: height),
+                        cornerRadius: cornerRadius,
+                        showing: shownPart(x: x, width: w),
+                        interactive: isEditing,
+                        cardHovered: hoveredClipId == clip.id,
+                        onFallbackTap: selectClipAction,
+                        onFallbackDoubleTap: doubleTapClipAction
+                    )
+
+                    // 3. Top strip: translucent dark bar, duration, 2x5 handle dots, Pencil & Trash buttons.
+                    // Dragging the strip reorders the clip; clicking selects or double-clicks it.
+                    clipTopStrip(
+                        width: w,
+                        stripH: stripH,
+                        cornerRadius: cornerRadius,
+                        durationText: formatDetailedTimecode(dur),
+                        hold: hold,
+                        showEditButton: showEditButton,
+                        showDeleteButton: showDeleteButton,
+                        lifted: lifted,
+                        fr: fr,
+                        palette: p,
+                        onEdit: {
+                            resignTextFocus()
+                            controller.selection = .clip(id: clip.id)
+                            if !hold {
+                                onEditClip(clip.id)
+                            }
+                        },
+                        onDelete: {
+                            resignTextFocus()
+                            _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
+                            if controller.selection == .clip(id: clip.id) {
+                                controller.selection = nil
+                            }
+                        },
+                        onHoverChange: { hovering in
+                            if hovering {
+                                hoveredClipId = clip.id
+                                setStripMoveHelp(true)
+                            } else if hoveredClipId == clip.id {
+                                hoveredClipId = nil
+                                setStripMoveHelp(false)
+                            }
+                        },
+                        reorderGesture: clipReorderGesture
+                    )
+
+                    // 4. Crisp card outline on top of strip & waves
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .stroke(selected || lifted ? Color.white : Color.black.opacity(0.16), lineWidth: selected || lifted ? 2 : 1)
+                        .frame(width: w, height: height)
                         .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .stroke(selected || lifted ? Color.white : Color.black.opacity(0.16), lineWidth: selected || lifted ? 2 : 1)
-                    )
-                    .shadow(color: .black.opacity(lifted ? 0.35 : 0), radius: 8, y: 6)
-                    .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
-                    .osCursor(lifted ? .grabActive : .interactive)
-                    .gesture(
-                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                            .onChanged { value in
-                                if clips.count > 1 && (clipDidDrag || abs(value.translation.width) >= 4) {
-                                    clipDidDrag = true
-                                    draggedClip = clip.id
-                                    clipShift = value.translation.width
-                                }
-                            }
-                            .onEnded { value in
-                                let wasReorderDrag = clipDidDrag && draggedClip == clip.id
-                                draggedClip = nil
-                                clipShift = 0
-                                clipDidDrag = false
-                                if wasReorderDrag {
-                                    let mid = clip.timelineStartSec + dur / 2 + Double(value.translation.width) / max(1.0, pixelsPerSecond)
-                                    let destination = clips.filter { $0.id != clip.id && ($0.timelineStartSec + $0.timelineEndSec) / 2 <= mid }.count
-                                    if destination != idx {
-                                        _ = controller.applyCoreCommand(["type": "reorderClip", "clipId": clip.id, "toIndex": destination])
-                                    }
-                                } else {
-                                    resignTextFocus()
-                                    controller.selection = .clip(id: clip.id)
-                                    let now = Date()
-                                    if !hold, let prev = lastClipTap, prev.id == clip.id, now.timeIntervalSince(prev.time) < 0.35 {
-                                        lastClipTap = nil
-                                        onEditClip(clip.id)
-                                    } else {
-                                        lastClipTap = (clip.id, now)
-                                    }
-                                }
-                            }
-                    )
-
-                    if volumeMode {
-                        LevelLines(
-                            controller: controller, narration: controller.narration, id: clip.id, isClip: true,
-                            size: CGSize(width: w, height: height), showing: shownPart(x: x, width: w)
-                        )
-                    }
-
-                    // Front sibling: inline Edit (pencil) and Delete (trash) action buttons
-                    if !volumeMode { HStack(spacing: 0) {
-                        if w >= 38 {
-                            ClipActionCircleButton(
-                                icon: hold ? "sparkles" : "pencil",
-                                fallback: hold ? "sparkles" : "pencil",
-                                isDanger: false,
-                                palette: p,
-                                help: hold
-                                    ? (fr ? "Modifier le discours inséré" : "Edit inserted speech")
-                                    : i18n.string("inspector.editClip")
-                            ) {
-                                resignTextFocus()
-                                controller.selection = .clip(id: clip.id)
-                                if !hold {
-                                    onEditClip(clip.id)
-                                }
-                            }
-                            .padding(.leading, w >= 44 ? 8 : 3)
-                        }
-
-                        Spacer(minLength: 0)
-
-                        if showDeleteButton {
-                            ClipActionCircleButton(
-                                icon: "trash-2",
-                                fallback: "trash",
-                                isDanger: true,
-                                palette: p,
-                                help: hold
-                                    ? (fr ? "Supprimer le discours inséré et réunir le clip" : "Delete inserted speech & rejoin clip")
-                                    : (fr ? "Supprimer le clip" : "Delete clip")
-                            ) {
-                                resignTextFocus()
-                                _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
-                                if controller.selection == .clip(id: clip.id) {
-                                    controller.selection = nil
-                                }
-                            }
-                            .padding(.trailing, 8)
-                        }
-                    }
-                    .frame(width: w, height: height) }
                 }
                 .contextMenu {
                     Button(fr ? "Modifier le clip…" : "Edit clip…") {
@@ -2065,10 +2100,111 @@ public struct V4TimelineView: View {
                 }
                 .help(osNative: "#\(idx + 1) · \(formatDetailedTimecode(dur))")
                 .offset(x: x + (lifted ? clipShift : 0), y: lifted ? -7 : 0)
-                .zIndex(lifted ? 2 : 0)
+                .zIndex(lifted ? 5 : (isClipOverlayActive ? 3 : 0))
             }
         }
         .frame(width: usableTrackWidth, height: height, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func clipTopStrip<G: Gesture>(
+        width: CGFloat,
+        stripH: CGFloat,
+        cornerRadius: CGFloat,
+        durationText: String,
+        hold: Bool,
+        showEditButton: Bool,
+        showDeleteButton: Bool,
+        lifted: Bool,
+        fr: Bool,
+        palette p: ResolvedThemePalette,
+        onEdit: @escaping () -> Void,
+        onDelete: @escaping () -> Void,
+        onHoverChange: @escaping (Bool) -> Void,
+        reorderGesture: G
+    ) -> some View {
+        let ink = Color(hex: "#0b1220")
+        let buttonsCount = (showEditButton ? 1 : 0) + (showDeleteButton ? 1 : 0)
+        let buttonsSpan: CGFloat = buttonsCount > 0
+            ? 5.0 + CGFloat(buttonsCount) * stripH + CGFloat(max(0, buttonsCount - 1)) * 4.0
+            : 0.0
+        let buttonsStart = width - buttonsSpan
+        let estLabelW = CGFloat(durationText.count) * 6.8
+        let showLabel = (9.0 + estLabelW + 4.0) <= buttonsStart
+        let midX = width * 0.5
+        let showDots = (midX - 16.0) >= (showLabel ? (9.0 + estLabelW) : 9.0) && (midX + 16.0) <= buttonsStart
+
+        ZStack(alignment: .topLeading) {
+            // Translucent dark strip matching top corners of the clip card
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .fill(ink.opacity(0.22))
+                .frame(width: width, height: stripH + cornerRadius * 2.0)
+                .frame(width: width, height: stripH, alignment: .top)
+                .clipped()
+                .contentShape(Rectangle())
+                .osCursor(lifted ? .grabActive : .interactive)
+                .onHover(perform: onHoverChange)
+                .gesture(reorderGesture)
+
+            // Center 2x5 grip dots
+            if showDots {
+                Canvas { context, size in
+                    let cy = size.height * 0.5
+                    let cx = size.width * 0.5
+                    for row in [-2.0, 2.0] {
+                        for col in -2...2 {
+                            let dot = CGRect(x: cx + CGFloat(col) * 5.0 - 1.2, y: cy + CGFloat(row) - 1.2, width: 2.4, height: 2.4)
+                            context.fill(Path(ellipseIn: dot), with: .color(ink.opacity(0.65)))
+                        }
+                    }
+                }
+                .frame(width: width, height: stripH)
+                .allowsHitTesting(false)
+            }
+
+            // Left duration + right Pencil & Trash strip buttons
+            HStack(spacing: 4) {
+                if showLabel {
+                    Text(durationText)
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(hold ? Color(hex: "#f8fafc") : ink)
+                        .lineLimit(1)
+                        .padding(.leading, 9)
+                        .allowsHitTesting(false)
+                }
+                Spacer(minLength: 0)
+                if showEditButton {
+                    ClipStripIconButton(
+                        icon: hold ? "sparkles" : "pencil",
+                        fallback: hold ? "sparkles" : "pencil",
+                        size: stripH,
+                        normalColor: ink,
+                        hoverColor: ink,
+                        help: hold
+                            ? (fr ? "Modifier le discours inséré" : "Edit inserted speech")
+                            : i18n.string("editor.editClipDialog.title", fallback: i18n.string("inspector.editClip")),
+                        action: onEdit
+                    )
+                }
+                if showDeleteButton {
+                    ClipStripIconButton(
+                        icon: "trash-2",
+                        fallback: "trash",
+                        size: stripH,
+                        normalColor: ink,
+                        hoverColor: p.danger,
+                        help: hold
+                            ? (fr ? "Supprimer le discours inséré et réunir le clip" : "Delete inserted speech & rejoin clip")
+                            : (fr ? "Supprimer le clip" : "Delete clip"),
+                        action: onDelete
+                    )
+                }
+            }
+            .padding(.trailing, buttonsCount > 0 ? 5 : 0)
+            .frame(width: width, height: stripH, alignment: .leading)
+        }
+        .frame(width: width, height: stripH, alignment: .topLeading)
     }
 
     // MARK: - Interactive Bottom Pan / Zoom Navigator Bar (`tl.zoom_and_navigator`)
@@ -2411,11 +2547,12 @@ struct TimelinePillDragState: Equatable, Sendable {
     }
 }
 
-private struct ClipActionCircleButton: View {
+private struct ClipStripIconButton: View {
     let icon: String
     let fallback: String
-    let isDanger: Bool
-    let palette: ResolvedThemePalette
+    let size: CGFloat
+    let normalColor: Color
+    let hoverColor: Color
     let help: String
     let action: () -> Void
 
@@ -2423,27 +2560,12 @@ private struct ClipActionCircleButton: View {
 
     var body: some View {
         Button(action: action) {
-            LucideIconView(icon, size: 12.5, strokeWidth: 2.0, fallback: fallback)
-                .foregroundStyle(
-                    isHovered
-                        ? (isDanger ? Color.white : palette.brand)
-                        : Color.white
-                )
-                .frame(width: 28, height: 28)
+            LucideIconView(icon, size: 11.5, strokeWidth: 2.0, fallback: fallback)
+                .foregroundStyle(isHovered ? hoverColor : normalColor)
+                .frame(width: size, height: size)
                 .background(
-                    isHovered
-                        ? (isDanger ? palette.danger : Color.white)
-                        : Color.black.opacity(0.65),
-                    in: Circle()
-                )
-                .overlay(
-                    Circle()
-                        .stroke(
-                            isHovered
-                                ? (isDanger ? palette.danger : Color.white)
-                                : Color.white.opacity(0.22),
-                            lineWidth: 1
-                        )
+                    isHovered ? Color.white.opacity(0.45) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5)
                 )
         }
         .buttonStyle(.osPlain)

@@ -325,7 +325,7 @@ public struct ShortcutsModalView: View {
 
     public static let configurableActions: [ShortcutActionIdDTO] = [
         .toggleRecording, .addZoom, .addTrim, .addSpeed, .splitClip,
-        .addAnnotation, .addAudio, .volumeMode, .recordVoiceover, .duplicate,
+        .addAnnotation, .addAudio, .recordVoiceover, .duplicate,
         .playPause, .copy, .paste,
     ]
 
@@ -338,7 +338,6 @@ public struct ShortcutsModalView: View {
         case .splitClip: return ShortcutBindingDTO(vk: 0x43)
         case .addAnnotation: return ShortcutBindingDTO(vk: 0x41)
         case .addAudio: return ShortcutBindingDTO(vk: 0x4D)
-        case .volumeMode: return ShortcutBindingDTO(vk: 0x4C)
         case .recordVoiceover: return ShortcutBindingDTO(vk: 0x56)
         case .duplicate: return ShortcutBindingDTO(vk: 0x44, ctrl: true)
         case .playPause: return ShortcutBindingDTO(vk: 0x20)
@@ -412,8 +411,6 @@ public struct ShortcutsModalView: View {
         switch action {
         case .addAudio:
             return isFr ? "Importer musique ou effets sonores" : "Import music or sound effects"
-        case .volumeMode:
-            return isFr ? "Régler le volume sur la timeline" : action.displayLabel
         case .recordVoiceover:
             return isFr ? "Ouvrir la transcription" : "Open Transcript"
         case .duplicate:

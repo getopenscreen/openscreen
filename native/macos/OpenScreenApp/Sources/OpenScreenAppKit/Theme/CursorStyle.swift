@@ -15,6 +15,7 @@ public enum OSCursorKind: Equatable, Hashable, Sendable {
     case rowResize
     case grabIdle
     case grabActive
+    case crosshair
 
     static func resolved(
         _ kind: OSCursorKind,
@@ -45,6 +46,8 @@ public enum OSCursorKind: Equatable, Hashable, Sendable {
             return .grabIdle
         case .grabActive:
             return .grabActive
+        case .crosshair:
+            return .rectSelection
         }
     }
     #endif
@@ -66,6 +69,8 @@ public enum OSCursorKind: Equatable, Hashable, Sendable {
             return .openHand
         case .grabActive:
             return .closedHand
+        case .crosshair:
+            return .crosshair
         }
     }
 }

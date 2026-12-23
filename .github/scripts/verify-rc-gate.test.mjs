@@ -304,7 +304,7 @@ test("supports Rusuban Cloud RcCampaignRecord shape when PROMOTE_READY and all e
 		assert.equal(res.evaluation.sha256Verified, true);
 		const md = readFileSync(file, "utf8");
 		assert.match(md, /\| 25 \| 2 \| 1 \| 0 \|/);
-		assert.match(md, /`win-sha`/);
+		assert.match(md, /\| windows \| PASS \| `win-sha` \| `win-sha` \|/);
 		assert.match(md, /os_p0_hud_launch_single_instance/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

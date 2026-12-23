@@ -1528,12 +1528,12 @@ describe("V4Timeline ruler markers", () => {
 		);
 		const markers = [...document.querySelectorAll<HTMLElement>("[class*=tlMarker]")];
 		expect(markers.map((el) => el.title)).toEqual([
-			"Marker at 0:00",
-			"Marker at 0:59",
-			"Marker at 1:00",
-			"Marker at 59:59",
-			"Marker at 1:00:00",
-			"Marker at 1:00:01",
+			"Recording: Marker at 0:00",
+			"Recording: Marker at 0:59",
+			"Recording: Marker at 1:00",
+			"Recording: Marker at 59:59",
+			"Recording: Marker at 1:00:00",
+			"Recording: Marker at 1:00:01",
 		]);
 	});
 

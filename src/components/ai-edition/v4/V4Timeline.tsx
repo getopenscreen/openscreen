@@ -2443,7 +2443,7 @@ export function V4Timeline({
 									key={`marker-${marker.assetId}-${marker.clipId}-${marker.tMs}`}
 									className={styles.tlMarker}
 									style={{ left: `${pctAt(marker.rawSec)}%` }}
-									title={t("markerTitle", { time: fmtTick(Math.round(marker.tMs / 1000), 1) })}
+									title={`${t("audio.recording")}: ${t("markerTitle", { time: fmtTick(Math.round(marker.tMs / 1000), 1) })}`}
 								/>
 							))}
 						</div>

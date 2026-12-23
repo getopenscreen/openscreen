@@ -93,14 +93,18 @@ export function buildWebcamFiltergraph({
 	const totalFrames = Math.round(durationSec * fps);
 	const markerSize = 48;
 	const maxTravelX = width - markerSize - 80;
-	return [
+	const baseChain = [
 		`[0:v]drawgrid=width=80:height=80:thickness=1:color=#1e3a5f`,
 		`drawbox=x=20:y=20:w=${width - 40}:h=${height - 40}:color=#14b8a6:t=4`,
 		`drawtext=text='WEBCAM SYNCED FEED  ${width}x${height}@${fps}':x=60:y=60:fontsize=32:fontcolor=#ccfbf1`,
 		`drawtext=text='CAM FRAME %{eif\\:n\\:d\\:4} / ${String(totalFrames).padStart(4, "0")}':x=60:y=120:fontsize=48:fontcolor=#ffffff`,
-		`drawtext=text='CAM TC %{pts\\:hms}':x=60:y=190:fontsize=42:fontcolor=#5eead4[cam_bg]`,
-		`[cam_bg][1:v]overlay=x='40+${maxTravelX}*(t/${durationSec})':y=${height - 120}:shortest=1[v]`,
+		`drawtext=text='CAM TC %{pts\\:hms}':x=60:y=190:fontsize=42:fontcolor=#5eead4`,
 	].join(",");
+
+	return [
+		`${baseChain}[cam_bg]`,
+		`[cam_bg][1:v]overlay=x='40+${maxTravelX}*(t/${durationSec})':y=${height - 120}:shortest=1[v]`,
+	].join(";");
 }
 
 /**

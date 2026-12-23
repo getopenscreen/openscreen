@@ -239,3 +239,128 @@ test("helpers build headers, evaluate payload, and format summary", () => {
 	assert.match(md, /NEEDS_OWNER_DECISION/);
 	assert.match(md, /\| 20 \|/);
 });
+
+test("supports Rusuban Cloud RcCampaignRecord shape when PROMOTE_READY and all evaluated cells verified", async () => {
+	const { dir, file } = makeTempSummaryPath();
+	try {
+		const res = await runVerifyRcGate({
+			env: {
+				RUSUBAN_CLOUD_URL: "https://cloud.example.invalid",
+				RC_TAG: "v2.5.0-rc.3",
+				GITHUB_STEP_SUMMARY: file,
+			},
+			fetchImpl: async () =>
+				new Response(
+					JSON.stringify({
+						tag: "v2.5.0-rc.3",
+						project: "openscreen",
+						commitSha: "deadbeef",
+						verdict: "PROMOTE_READY",
+						blockingReasons: [],
+						expectedSha256: { windows: "win-sha", macos: "mac-sha" },
+						counts: {
+							p0Passed: 25,
+							p0Total: 25,
+							carriedOver: 2,
+							stale: 0,
+							waived: 1,
+							failed: 0,
+						},
+						scenarios: [
+							{
+								id: "os_p0_hud_launch_single_instance",
+								priority: "P0",
+								gate: "smoke-core",
+								cells: {
+									windows: {
+										status: "PASS",
+										binarySha256: "win-sha",
+										sha256Verified: true,
+										summary: "OK",
+									},
+									macos: {
+										status: "WAIVED",
+										binarySha256: "",
+										sha256Verified: false,
+										summary: "Waived",
+									},
+									linux: {
+										status: "SKIP_ENV",
+										binarySha256: "",
+										sha256Verified: false,
+										summary: "Skipped",
+									},
+								},
+							},
+						],
+					}),
+					{ status: 200 },
+				),
+			log: () => {},
+			errorLog: () => {},
+		});
+
+		assert.equal(res.exitCode, 0);
+		assert.equal(res.evaluation.sha256Verified, true);
+		const md = readFileSync(file, "utf8");
+		assert.match(md, /\| 25 \| 2 \| 1 \| 0 \|/);
+		assert.match(md, /`win-sha`/);
+		assert.match(md, /os_p0_hud_launch_single_instance/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("blocks RcCampaignRecord when an evaluated cell has sha256Verified: false and renders blockingReasons", async () => {
+	const { dir, file } = makeTempSummaryPath();
+	try {
+		const errors = [];
+		const res = await runVerifyRcGate({
+			env: {
+				RUSUBAN_CLOUD_URL: "https://cloud.example.invalid",
+				RC_TAG: "v2.5.0-rc.3",
+				GITHUB_STEP_SUMMARY: file,
+			},
+			fetchImpl: async () =>
+				new Response(
+					JSON.stringify({
+						tag: "v2.5.0-rc.3",
+						project: "openscreen",
+						commitSha: "deadbeef",
+						verdict: "BLOCKED_CUT_NEXT_RC",
+						blockingReasons: ["windows/seq_export_preview_parity binary SHA-256 mismatch"],
+						expectedSha256: { windows: "expected-sha" },
+						counts: { p0Passed: 24, p0Total: 25, carriedOver: 0, stale: 0, waived: 0, failed: 1 },
+						scenarios: [
+							{
+								id: "seq_export_preview_parity",
+								priority: "P0",
+								gate: "smoke-core",
+								cells: {
+									windows: {
+										status: "FAIL",
+										binarySha256: "wrong-sha",
+										sha256Verified: false,
+										summary: "SHA mismatch",
+									},
+								},
+							},
+						],
+					}),
+					{ status: 200 },
+				),
+			log: () => {},
+			errorLog: (m) => errors.push(m),
+		});
+
+		assert.equal(res.exitCode, 1);
+		assert.equal(res.evaluation.sha256Verified, false);
+		assert.ok(errors.some((e) => e.includes("binary SHA-256 mismatch")));
+		const md = readFileSync(file, "utf8");
+		assert.match(md, /BLOCKED_CUT_NEXT_RC/);
+		assert.match(md, /windows\/seq_export_preview_parity binary SHA-256 mismatch/);
+		assert.match(md, /\| windows \| FAIL \| `expected-sha` \| `wrong-sha` \|/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

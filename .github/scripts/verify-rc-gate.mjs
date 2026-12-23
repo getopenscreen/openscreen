@@ -26,10 +26,99 @@ export function buildGateHeaders(env) {
 	return headers;
 }
 
+const NON_EVALUATED_CELL_STATUSES = new Set(["NOT_RUN", "SKIP_ENV", "WAIVED"]);
+
+function resolveSha256Verified(payload) {
+	if (typeof payload?.sha256Verified === "boolean") {
+		return payload.sha256Verified;
+	}
+	const scenarios = Array.isArray(payload?.scenarios) ? payload.scenarios : [];
+	const evaluatedCells = [];
+	for (const scenario of scenarios) {
+		const cells = scenario?.cells;
+		if (!cells || typeof cells !== "object") continue;
+		for (const cell of Object.values(cells)) {
+			if (!cell || typeof cell !== "object") continue;
+			if (!NON_EVALUATED_CELL_STATUSES.has(cell.status)) {
+				evaluatedCells.push(cell);
+			}
+		}
+	}
+	return evaluatedCells.length > 0 && evaluatedCells.every((cell) => cell.sha256Verified === true);
+}
+
+function deriveSha256Checks(payload) {
+	if (payload?.sha256Checks && typeof payload.sha256Checks === "object") {
+		return payload.sha256Checks;
+	}
+	const expectedMap =
+		payload?.expectedSha256 && typeof payload.expectedSha256 === "object"
+			? payload.expectedSha256
+			: {};
+	const scenarios = Array.isArray(payload?.scenarios) ? payload.scenarios : [];
+	const derived = {};
+
+	for (const [platform, expected] of Object.entries(expectedMap)) {
+		if (typeof expected === "string" && expected.trim()) {
+			derived[platform] = { expected: expected.trim(), actual: null, match: false };
+		}
+	}
+
+	for (const scenario of scenarios) {
+		const cells = scenario?.cells;
+		if (!cells || typeof cells !== "object") continue;
+		for (const [platform, cell] of Object.entries(cells)) {
+			if (!cell || typeof cell !== "object" || NON_EVALUATED_CELL_STATUSES.has(cell.status)) {
+				continue;
+			}
+			const existing = derived[platform] || {
+				expected: expectedMap[platform] || "-",
+				actual: null,
+				match: true,
+			};
+			if (cell.binarySha256 && !existing.actual) {
+				existing.actual = cell.binarySha256;
+			}
+			existing.match = existing.match && cell.sha256Verified === true;
+			derived[platform] = existing;
+		}
+	}
+
+	return derived;
+}
+
+function deriveMatrixRows(payload) {
+	if (Array.isArray(payload?.matrix)) {
+		return payload.matrix;
+	}
+	const scenarios = Array.isArray(payload?.scenarios) ? payload.scenarios : [];
+	const rows = [];
+	for (const scenario of scenarios) {
+		const cells = scenario?.cells;
+		if (!cells || typeof cells !== "object") continue;
+		for (const [platform, cell] of Object.entries(cells)) {
+			if (!cell || typeof cell !== "object") continue;
+			rows.push({
+				platform,
+				scenarioId: scenario.id,
+				priority: scenario.priority,
+				gate: scenario.gate,
+				status: cell.status,
+				reason: cell.summary || "",
+			});
+		}
+	}
+	return rows;
+}
+
 export function evaluateGatePayload(payload, { overrideReason = "" } = {}) {
 	const verdict = typeof payload?.verdict === "string" ? payload.verdict.trim() : "UNKNOWN";
-	const sha256Verified = payload?.sha256Verified === true;
-	const rawBlockers = Array.isArray(payload?.blockers) ? payload.blockers : [];
+	const sha256Verified = resolveSha256Verified(payload);
+	const rawBlockers = Array.isArray(payload?.blockers)
+		? payload.blockers
+		: Array.isArray(payload?.blockingReasons)
+			? payload.blockingReasons
+			: [];
 	const blockers = rawBlockers.map(formatBlocker);
 
 	if (verdict !== "PROMOTE_READY" && blockers.length === 0) {
@@ -102,18 +191,20 @@ export function formatGateSummaryMarkdown({
 
 	const counts = payload?.counts;
 	if (counts && typeof counts === "object") {
+		const passCount = counts.pass ?? counts.p0Passed ?? 0;
+		const failCount = counts.fail ?? counts.failed ?? 0;
 		lines.push("");
 		lines.push("### Gate Counts");
 		lines.push("");
 		lines.push("| Pass | Carried over | Waived | Fail | Stale | Missing | Unreviewed |");
 		lines.push("| --- | --- | --- | --- | --- | --- | --- |");
 		lines.push(
-			`| ${counts.pass ?? 0} | ${counts.carriedOver ?? 0} | ${counts.waived ?? 0} | ${counts.fail ?? 0} | ${counts.stale ?? 0} | ${counts.missing ?? 0} | ${counts.unreviewed ?? 0} |`,
+			`| ${passCount} | ${counts.carriedOver ?? 0} | ${counts.waived ?? 0} | ${failCount} | ${counts.stale ?? 0} | ${counts.missing ?? 0} | ${counts.unreviewed ?? 0} |`,
 		);
 	}
 
-	const shaChecks = payload?.sha256Checks;
-	if (shaChecks && typeof shaChecks === "object" && Object.keys(shaChecks).length > 0) {
+	const shaChecks = deriveSha256Checks(payload);
+	if (Object.keys(shaChecks).length > 0) {
 		lines.push("");
 		lines.push("### Binary SHA-256 Matrix");
 		lines.push("");
@@ -127,7 +218,7 @@ export function formatGateSummaryMarkdown({
 		}
 	}
 
-	const matrix = Array.isArray(payload?.matrix) ? payload.matrix : [];
+	const matrix = deriveMatrixRows(payload);
 	if (matrix.length > 0) {
 		lines.push("");
 		lines.push("### Scenario Matrix");

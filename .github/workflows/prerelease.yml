@@ -202,12 +202,12 @@ jobs:
           RUSUBAN_CLOUD_URL: ${{ vars.RUSUBAN_CLOUD_URL }}
           RUSUBAN_PROJECT_ID: openscreen
           RC_TAG: ${{ steps.version.outputs.rc_tag }}
-          TARGET_VERSION: ${{ steps.version.outputs.next }}
-          RELEASE_BRANCH: release/v${{ steps.version.outputs.next }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           RUSUBAN_CI_TOKEN: ${{ secrets.RUSUBAN_CI_TOKEN }}
         run: |
+          RC_COMMIT_SHA=$(git rev-parse "${RC_TAG}^{commit}" 2>/dev/null || echo "${GITHUB_SHA}")
+          export RC_COMMIT_SHA
           node --input-type=module - <<'EOF'
           const baseUrl = (process.env.RUSUBAN_CLOUD_URL || "").trim().replace(/\/+$/, "");
           if (!baseUrl) {
@@ -216,6 +216,7 @@ jobs:
           }
           const projectId = (process.env.RUSUBAN_PROJECT_ID || "openscreen").trim() || "openscreen";
           const rcTag = (process.env.RC_TAG || "").trim();
+          const commitSha = (process.env.RC_COMMIT_SHA || process.env.GITHUB_SHA || "").trim();
           const url = `${baseUrl}/api/v1/projects/${encodeURIComponent(projectId)}/rc/campaigns`;
           const headers = {
             "Content-Type": "application/json",
@@ -228,14 +229,10 @@ jobs:
           if (cfSecret) headers["CF-Access-Client-Secret"] = cfSecret;
           if (token) headers.Authorization = `Bearer ${token}`;
           const payload = {
-            projectId,
-            rcTag,
-            targetVersion: (process.env.TARGET_VERSION || "").trim(),
-            branch: (process.env.RELEASE_BRANCH || "").trim(),
-            commitSha: (process.env.GITHUB_SHA || "").trim(),
-            repository: (process.env.GITHUB_REPOSITORY || "").trim(),
-            workflowRunId: (process.env.GITHUB_RUN_ID || "").trim(),
-            status: "cutting",
+            tag: rcTag,
+            commitSha,
+            expectedSha256: {},
+            changedFiles: [],
           };
           const res = await fetch(url, {
             method: "POST",
@@ -247,5 +244,5 @@ jobs:
             console.log(`::warning::Rusuban Cloud RC campaign initialization failed (HTTP ${res.status}): ${body.slice(0, 300)}`);
             process.exit(1);
           }
-          console.log(`Initialized Rusuban Cloud RC campaign for ${rcTag} (HTTP ${res.status}).`);
+          console.log(`Initialized Rusuban Cloud RC campaign for ${rcTag} (${commitSha}, HTTP ${res.status}).`);
           EOF

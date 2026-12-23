@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 use openscreen_app::scene_assets::click_sound_for_document;
 use openscreen_app::settings_store::resolve_ffmpeg_executable;
+use openscreen_core::take_sounds;
 use openscreen_core::audio_dsp::{
     VoiceEnhanceDsp as CoreVoiceEnhanceDsp,
     VOICE_ENHANCE_BOOST as CORE_VOICE_ENHANCE_BOOST,
@@ -972,9 +973,16 @@ impl PcmCache {
             if clip.timeline_start_sec <= at + 1. && clip.timeline_end_sec >= at {
                 if let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) {
                     let t = clip.source_start_sec + (at - clip.timeline_start_sec).max(0.);
-                    self.request(asset.effective_audio_source_path(), t);
-                    if t + 1. < clip.resolved_source_end_sec() {
-                        self.request(asset.effective_audio_source_path(), t + 1.);
+                    let mix = asset.effective_audio_source_path();
+                    let paths = match &clip.sound {
+                        Some(sound) if sound.apart => take_sounds::played_apart(mix).into(),
+                        _ => vec![Some(mix.to_owned())],
+                    };
+                    for path in paths.into_iter().flatten() {
+                        self.request(&path, t);
+                        if t + 1. < clip.resolved_source_end_sec() {
+                            self.request(&path, t + 1.);
+                        }
                     }
                 }
             }
@@ -1000,10 +1008,10 @@ impl PcmCache {
                           sec: f64,
                           rate: f64,
                           gain: f32| {
-            let Some(asset) = doc.assets.iter().find(|a| a.id == asset_id) else {
+            let Some((path, _)) = take_sounds::planned(doc, asset_id) else {
                 return;
             };
-            let path = asset.effective_audio_source_path();
+            let path = path.as_str();
             let clamped_rate = if rate.is_finite() {
                 rate.clamp(0.1, 16.0)
             } else {

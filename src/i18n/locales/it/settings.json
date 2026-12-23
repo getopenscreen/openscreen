@@ -396,7 +396,11 @@
 		"muteRecording": "Disattiva audio della registrazione",
 		"help": "Le voci vengono livellate automaticamente a un volume percepito standard. Regola il livello di uscita a partire da lì; si applica allo stesso modo nell’anteprima e nell’esportazione.",
 		"reset": "Reimposta audio",
-		"title": "Audio"
+		"title": "Audio",
+		"selectedClip": "Clip selezionata",
+		"voice": "Voce",
+		"otherSounds": "Altri suoni",
+		"clipSound": "Audio della clip"
 	},
 	"language": {
 		"title": "Lingua"

@@ -396,7 +396,11 @@
 		"muteRecording": "Wycisz nagranie",
 		"help": "Głosy są automatycznie wyrównywane do standardowej głośności. Dalej dostosuj poziom wyjściowy; działa on identycznie w podglądzie i w eksporcie.",
 		"reset": "Resetuj dźwięk",
-		"title": "Dźwięk"
+		"title": "Dźwięk",
+		"selectedClip": "Wybrany klip",
+		"voice": "Głos",
+		"otherSounds": "Inne dźwięki",
+		"clipSound": "Dźwięk klipu"
 	},
 	"language": {
 		"title": "Język"

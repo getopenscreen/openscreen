@@ -64,6 +64,11 @@ pub fn decibels(level: f64) -> Option<f32> {
     (gain > 1e-3).then(|| 20. * gain.log10())
 }
 
+/// Height of the line for a gain in dB, the inverse of [`decibels`].
+pub fn level_of(db: f64) -> f64 {
+    (UNITY * 10_f64.powf(db / 40.)).clamp(0., 1.)
+}
+
 impl LevelLine {
     pub fn is_neutral(&self) -> bool {
         !self.muted && self.keys.iter().map(|k| k.level).chain(self.keys.is_empty().then_some(self.level))
@@ -95,6 +100,20 @@ impl LevelLine {
             key.level = (key.level + by).clamp(0., 1.);
         }
         self.muted = false;
+    }
+
+    /// The loudest point of the line, which is what a volume slider shows.
+    pub fn top(&self) -> f64 {
+        self.keys.iter().map(|k| k.level).reduce(f64::max).unwrap_or(self.level)
+    }
+
+    /// A volume slider: the loudest point goes to `top` and the rest keeps its shape.
+    pub fn scale_to(&mut self, top: f64) {
+        let (from, top) = (self.top(), top.clamp(0., 1.));
+        self.level = top;
+        for key in &mut self.keys {
+            key.level = if from > 0. { key.level * top / from } else { top };
+        }
     }
 
     /// Press and drag: takes hold of the keyframe near `source_sec`, or adds one. `edges`
@@ -232,7 +251,7 @@ pub fn track_line(track: &AxcutAudioTrack) -> LevelLine {
 pub fn set_track_line(track: &mut AxcutAudioTrack, mut line: LevelLine) {
     line.sane();
     track.muted = line.muted;
-    let top = line.keys.iter().map(|k| k.level).reduce(f64::max).unwrap_or(line.level);
+    let top = line.top();
     track.gain_db = (40. * (top / UNITY).log10()).clamp(-60., 12.);
     if track.gain_db.abs() < 1e-9 {
         track.gain_db = 0.;

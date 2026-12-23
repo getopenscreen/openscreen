@@ -7,7 +7,8 @@
 		"addTrim": "Přidat oříznutí: odstraní část videa v aktuálním čase",
 		"addAnnotation": "Přidat text, šipku, obrázek nebo rozmazání v aktuálním čase",
 		"addSpeed": "Přidat změnu rychlosti v aktuálním čase",
-		"addCameraFullscreen": "Změnit rozvržení zde"
+		"addCameraFullscreen": "Změnit rozvržení zde",
+		"volumeMode": "Upravit hlasitost na časové ose: kliknutím na křivku nastavíte úroveň, tažením přidáte klíčový snímek"
 	},
 	"hints": {
 		"pressZoom": "Stiskněte {{key}} pro přidání přiblížení",

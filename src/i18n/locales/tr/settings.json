@@ -396,7 +396,11 @@
 		"muteRecording": "Kaydın sesini kapat",
 		"help": "Sesler otomatik olarak standart bir ses yüksekliğine getirilir. Çıkış seviyesini buradan ayarlayın; önizlemede ve dışa aktarmada aynı şekilde uygulanır.",
 		"reset": "Sesi sıfırla",
-		"title": "Ses"
+		"title": "Ses",
+		"selectedClip": "Seçili klip",
+		"voice": "Ses",
+		"otherSounds": "Diğer sesler",
+		"clipSound": "Klip sesi"
 	},
 	"language": {
 		"title": "Dil"

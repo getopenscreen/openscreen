@@ -530,6 +530,67 @@ pub(crate) fn push_transcript_status(
     y
 }
 
+/// The volumes of the selected clip, above those of the whole video.
+fn push_clip_volumes(
+    state: &EditorPilotState,
+    ix: f32,
+    iw: f32,
+    mut y: f32,
+    controls: &mut Vec<PanelControl>,
+) -> f32 {
+    use openscreen_core::{clip_sound::Curve, level_lane::{clip_volumes, MAX_DB, MIN_DB}};
+    let volumes = state.selected_id.as_deref().filter(|_| state.clip_sound_panel())
+        .map(|id| clip_volumes(&state.doc, id)).unwrap_or_default();
+    if volumes.is_empty() {
+        return y;
+    }
+    let mut row = |id: String, height: f32, kind, label: String, value_label: String, active, slider_frac, visual, action| {
+        controls.push(PanelControl {
+            id,
+            rect: RectF { x: ix, y, width: iw, height },
+            kind,
+            label,
+            value_label,
+            active,
+            slider_frac,
+            swatch_colors: None,
+            visual,
+            action,
+        });
+        y += height + 6.0;
+    };
+    row(
+        "aud.clip".into(), 18.0, PanelControlKind::SectionHeader,
+        state.tr("settings.audio.selectedClip", "Selected clip").to_string(), String::new(),
+        false, 0.0, ControlVisual::Default, InspectorControlAction::None,
+    );
+    for volume in volumes {
+        let (id, name) = match (volume.curve, volume.apart) {
+            (Curve::Others, _) => ("others", state.tr("settings.audio.otherSounds", "Other sounds")),
+            (Curve::Voice, true) => ("voice", state.tr("settings.audio.voice", "Voice")),
+            (Curve::Voice, false) => ("voice", state.tr("settings.audio.clipSound", "Clip sound")),
+        };
+        let gain = volume.gain_db as f32;
+        let value = if gain.abs() < 0.05 { "0.0 dB".to_string() } else { format!("{gain:+.1} dB") };
+        let frac = ((volume.gain_db - MIN_DB) / (MAX_DB - MIN_DB)).clamp(0.0, 1.0) as f32;
+        row(
+            format!("aud.clip.{id}"), 38.0, PanelControlKind::Slider, name.to_string(), value,
+            false, frac, ControlVisual::Default, InspectorControlAction::SetClipGainDb(volume.curve, gain),
+        );
+        row(
+            format!("aud.clip.{id}.mute"), 28.0, PanelControlKind::ToggleRow,
+            state.tr("settings.audioTrack.mute", "Mute").to_string(),
+            if volume.muted { state.tr("editor.rec.on", "On") } else { state.tr("editor.rec.off", "Off") }.to_string(),
+            volume.muted, 0.0, ControlVisual::Default, InspectorControlAction::ToggleClipMute(volume.curve),
+        );
+    }
+    row(
+        "aud.clip.div".into(), 1.0, PanelControlKind::SectionHeader, String::new(), String::new(),
+        false, 0.0, ControlVisual::DividerLine, InspectorControlAction::None,
+    );
+    y + 8.0
+}
+
 pub(crate) fn build_inspector_controls(
     state: &EditorPilotState,
     panel: RectF,
@@ -544,7 +605,7 @@ pub(crate) fn build_inspector_controls(
     let start_y = body_rect.y + 4.0;
     let mut y = start_y;
 
-    if let Some(sel_id) = state.selected_id.as_deref() {
+    if let Some(sel_id) = state.selected_id.as_deref().filter(|_| !state.clip_sound_panel()) {
         // Contextual SelectionPane (`17_selection_zoom.png` — exact Legacy x=[1056..1306], y_top=155)
         let ix = panel.x + 20.0;
         let iw = (panel.width - 54.0).max(160.0);
@@ -3565,6 +3626,7 @@ pub(crate) fn build_inspector_controls(
             };
             let compact = body_rect.height < 260.0;
             y = body_rect.y + if compact { 8.0 } else { 28.0 };
+            y = push_clip_volumes(state, ix, iw, y, &mut controls);
             controls.push(PanelControl {
                 id: "aud.gain".into(),
                 rect: RectF {

@@ -13,6 +13,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_core::document::AxcutDocument;
+use openscreen_core::level_lane::{LevelDrag, LevelTarget};
 
 use crate::i18n::LocaleCatalog;
 use crate::icons::{lucide_image, svg_to_texture};
@@ -27,6 +28,7 @@ use crate::ui_state::{
 mod edit;
 mod speech;
 mod tools;
+mod volume;
 pub use edit::TimelineEdit;
 pub(super) use tools::attach_audio;
 pub use tools::{tool_callback, Tool, ToolCallback};
@@ -38,6 +40,8 @@ const NAV_MARGIN_X: f64 = 20.0;
 thread_local! {
     static ACTIVE_TIMELINE_LOCALE: RefCell<String> = const { RefCell::new(String::new()) };
     static TIMELINE_FIT_BUTTONS: RefCell<Vec<gtk4::glib::WeakRef<gtk4::Button>>> =
+        const { RefCell::new(Vec::new()) };
+    static VOLUME_BUTTONS: RefCell<Vec<gtk4::glib::WeakRef<gtk4::ToggleButton>>> =
         const { RefCell::new(Vec::new()) };
 }
 
@@ -70,6 +74,15 @@ pub(super) fn sync_locale_from_catalog(catalog: &LocaleCatalog) {
         btn.set_label(label);
         btn.set_tooltip_text(Some(tip));
     }
+    VOLUME_BUTTONS.with(|slot| {
+        slot.borrow_mut().retain(|weak| {
+            let button = weak.upgrade();
+            if let Some(button) = &button {
+                button.set_tooltip_text(Some(&volume::tooltip(catalog)));
+            }
+            button.is_some()
+        });
+    });
 }
 
 pub struct TimelineCallbacks {
@@ -106,6 +119,7 @@ enum TimelineDragMode {
     Idle,
     PlayheadScrub,
     PillEdit,
+    Level,
     Ignored,
 }
 
@@ -145,6 +159,7 @@ pub struct TimelineModelCacheKey {
     pub height_px: i32,
     pub rtl: bool,
     pub zoom_milli: i64,
+    pub volume: bool,
 }
 
 fn doc_structural_sig(doc: &AxcutDocument) -> u64 {
@@ -178,6 +193,8 @@ pub struct TimelineModelCache {
     waves: openscreen_app::clip_wave::ClipWaves,
     hits: u64,
     misses: u64,
+    /// Volume mode: the cards and the added sounds grow and show their level lines.
+    pub volume: bool,
 }
 
 impl TimelineModelCache {
@@ -198,6 +215,7 @@ impl TimelineModelCache {
             height_px: height.round() as i32,
             rtl,
             zoom_milli: (zoom * 1000.0).round() as i64,
+            volume: self.volume,
         };
         if self.key != Some(key) {
             self.model = None;
@@ -207,8 +225,12 @@ impl TimelineModelCache {
         let model = self.model.get_or_insert_with(|| {
             hit = false;
             let mut built = V4TimelineModel::build(doc, timeline_sec, width, rtl, zoom);
-            fit_lanes(&mut built, height);
             built.waves = self.waves.shown();
+            built.levels = self.volume.then(Vec::new);
+            fit_lanes(&mut built, height);
+            if self.volume {
+                built.levels = Some(volume::lanes(doc, &built));
+            }
             built
         });
         if hit {
@@ -250,6 +272,8 @@ pub struct V4TimelineWidget {
     pub timecode_label: gtk4::Label,
     pub play_btn: gtk4::Button,
     pub mute_btn: gtk4::ToggleButton,
+    /// Volume mode, on while pressed.
+    pub volume_btn: gtk4::ToggleButton,
     pub auto_enhance_btn: gtk4::MenuButton,
     pub auto_zoom_item: gtk4::Button,
     pub smart_cuts_item: gtk4::Button,
@@ -529,6 +553,16 @@ impl V4TimelineWidget {
             mute_btn.connect_clicked(move |_| cb());
         }
 
+        let volume_btn = gtk4::ToggleButton::new();
+        volume_btn.add_css_class("openscreen-timeline-btn");
+        set_interactive_cursor(&volume_btn);
+        volume_btn.set_child(Some(&lucide_image(
+            VectorIcon::Volume2,
+            16,
+            "#8b95a3",
+            "audio-volume-high-symbolic",
+        )));
+
         let sep1 = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         sep1.add_css_class("openscreen-hud-divider");
         let sep2 = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -539,6 +573,7 @@ impl V4TimelineWidget {
         left_tools.append(&trim_btn);
         left_tools.append(&annotate_btn);
         left_tools.append(&add_audio_btn);
+        left_tools.append(&volume_btn);
         left_tools.append(&speed_btn);
         left_tools.append(&zoom_btn);
         left_tools.append(&focus_btn);
@@ -615,6 +650,8 @@ impl V4TimelineWidget {
         TIMELINE_FIT_BUTTONS.with(|slot| {
             slot.borrow_mut().push(zoom_fit_btn.downgrade());
         });
+        volume_btn.set_tooltip_text(Some(&volume::tooltip(&LocaleCatalog::load_default(&init_locale))));
+        VOLUME_BUTTONS.with(|slot| slot.borrow_mut().push(volume_btn.downgrade()));
 
         zoom_controls.append(&zoom_out_btn);
         zoom_controls.append(&zoom_scale);
@@ -873,6 +910,18 @@ impl V4TimelineWidget {
         let backdrop_cache: Rc<RefCell<Option<StaticTimelineBackdrop>>> =
             Rc::new(RefCell::new(None));
 
+        let level_drag = Rc::new(RefCell::new(None::<LevelDrag>));
+        {
+            let cache = Rc::clone(&model_cache);
+            let level = Rc::clone(&level_drag);
+            let area = drawing_area.clone();
+            volume_btn.connect_toggled(move |button| {
+                cache.borrow_mut().volume = button.is_active();
+                level.replace(None);
+                area.queue_draw();
+            });
+        }
+
         let apply_area_cursor: Rc<dyn Fn(&'static str)> = {
             let cur_slot = Rc::clone(&last_area_cursor);
             let area_c = drawing_area.clone();
@@ -947,6 +996,8 @@ impl V4TimelineWidget {
             let tok_ref = Rc::clone(&tokens);
             let zoom_ref = Rc::clone(&zoom_level);
             let movement = Rc::clone(&movement);
+            let level_ref = Rc::clone(&level_drag);
+            let hover_ref = Rc::clone(&last_hover);
             drawing_area.set_draw_func(move |area, cr, width, height| {
                 let w = width as f64;
                 let h = height as f64;
@@ -1004,6 +1055,7 @@ impl V4TimelineWidget {
                     draw_timeline_static_lanes_fitted(cr, w, h, model, &tok);
                 }
 
+                volume::draw(cr, model, level_ref.borrow().as_ref(), hover_ref.get());
                 draw_timeline_playhead(cr, w, h, model, &tok);
                 if let Some(drag) = movement.borrow().as_ref() {
                     drag.draw(model, cr, w, is_light);
@@ -1019,7 +1071,33 @@ impl V4TimelineWidget {
         let drag = gtk4::GestureDrag::new();
         drag.set_button(1);
         let drag_start_x = Rc::new(RefCell::new(0.0_f64));
+        // In volume mode a press on a level line belongs to it, whatever is under.
+        let press_level: Rc<dyn Fn(f64, f64, i32) -> bool> = {
+            let cache_ref = Rc::clone(&model_cache);
+            let level_ref = Rc::clone(&level_drag);
+            let mode_ref = Rc::clone(&drag_mode);
+            let selected = Rc::clone(&clip_selection);
+            let select_cb = Rc::clone(&on_select);
+            let area_ref = drawing_area.clone();
+            Rc::new(move |x, y, presses| {
+                let lane = cache_ref.borrow().model.as_ref().and_then(|m| volume::lane_at(m, x, y)).cloned();
+                let Some(lane) = lane else { return false };
+                let (clip, selection) = match &lane.target {
+                    LevelTarget::Clip { clip_id, .. } => {
+                        (Some(clip_id.clone()), TimelineSelection::Clip(clip_id.clone()))
+                    }
+                    LevelTarget::Track { track_id } => (None, TimelineSelection::AudioTrack(track_id.clone())),
+                };
+                level_ref.replace(Some(LevelDrag::press(lane, x, y, presses.max(1) as u32)));
+                mode_ref.set(TimelineDragMode::Level);
+                selected.replace(clip);
+                select_cb(Some(selection));
+                area_ref.queue_draw();
+                true
+            })
+        };
         {
+            let press_level = Rc::clone(&press_level);
             let doc_ref = Rc::clone(&doc);
             let rev_ref = Rc::clone(&doc_rev);
             let cache_ref = Rc::clone(&model_cache);
@@ -1041,6 +1119,10 @@ impl V4TimelineWidget {
             click.connect_pressed(move |_gesture, n_press, x, y| {
                 area_ref.grab_focus();
                 *sx_ref.borrow_mut() = x;
+                if press_level(x, y, n_press) {
+                    movement_ref.replace(None);
+                    return;
+                }
                 let width = f64::from(area_ref.width().max(1));
                 let height = f64::from(area_ref.height().max(1));
                 let target = {
@@ -1236,7 +1318,7 @@ impl V4TimelineWidget {
                 }
                 // Claim the grouped click+drag pair so ScrolledWindow/Paned never steal scrubs.
                 g.set_state(gtk4::EventSequenceState::Claimed);
-                if mode_ref.get() == TimelineDragMode::Idle {
+                if mode_ref.get() == TimelineDragMode::Idle && !press_level(start_x, start_y, 1) {
                     let width = f64::from(area.width().max(1));
                     let height = f64::from(area.height().max(1));
                     let target = {
@@ -1289,11 +1371,14 @@ impl V4TimelineWidget {
                             movement_ref.borrow().as_ref().is_some_and(edit::Drag::is_resize);
                         set_cur(if is_resize { "ew-resize" } else { "pointer" });
                     }
+                    TimelineDragMode::Level => set_cur("grabbing"),
                     TimelineDragMode::Idle | TimelineDragMode::Ignored => {}
                 }
             });
         }
         {
+            let level_ref = Rc::clone(&level_drag);
+            let hover_ref = Rc::clone(&last_hover);
             let sx = Rc::clone(&drag_start_x);
             let doc_ref = Rc::clone(&doc);
             let sec_ref = Rc::clone(&timeline_sec);
@@ -1303,8 +1388,17 @@ impl V4TimelineWidget {
             let movement_ref = Rc::clone(&movement);
             let mode_ref = Rc::clone(&drag_mode);
             let set_cur = Rc::clone(&apply_area_cursor);
-            drag.connect_drag_update(move |_g, offset_x, _offset_y| {
+            drag.connect_drag_update(move |g, offset_x, offset_y| {
                 match mode_ref.get() {
+                    TimelineDragMode::Level => {
+                        let Some((x, y)) = g.start_point() else { return };
+                        let at = (x + offset_x, y + offset_y);
+                        if let Some(level) = level_ref.borrow_mut().as_mut() {
+                            level.moved(at.0, at.1);
+                        }
+                        hover_ref.set(Some(at));
+                        area_ref.queue_draw();
+                    }
                     TimelineDragMode::PillEdit => {
                         let mut dragging_body = false;
                         if let Some(target) = movement_ref.borrow_mut().as_mut() {
@@ -1354,10 +1448,18 @@ impl V4TimelineWidget {
             let movement_ref = Rc::clone(&movement);
             let mode_ref = Rc::clone(&drag_mode);
             let restore_cur = Rc::clone(&sync_hover_cursor);
+            let level_ref = Rc::clone(&level_drag);
             drag.connect_drag_end(move |_g, ox, _oy| {
                 let finished = mode_ref.replace(TimelineDragMode::Idle);
                 if finished == TimelineDragMode::PlayheadScrub {
                     scrub_cb(false);
+                }
+                if let Some(level) = level_ref.take() {
+                    let command = level.release(&doc.borrow());
+                    if let Some(command) = command {
+                        on_edit(TimelineEdit::Command(command));
+                    }
+                    area.queue_draw();
                 }
                 if finished == TimelineDragMode::PillEdit {
                     if let Some(mut action) = movement_ref.take() {
@@ -1394,7 +1496,9 @@ impl V4TimelineWidget {
             let movement_ref = Rc::clone(&movement);
             let mode_ref = Rc::clone(&drag_mode);
             let restore_cur = Rc::clone(&sync_hover_cursor);
+            let level_ref = Rc::clone(&level_drag);
             drag.connect_cancel(move |_g, _seq| {
+                level_ref.replace(None);
                 let cancelled = mode_ref.replace(TimelineDragMode::Idle);
                 movement_ref.replace(None);
                 if cancelled == TimelineDragMode::PlayheadScrub {
@@ -1416,8 +1520,13 @@ impl V4TimelineWidget {
                 let hover_ref = Rc::clone(&last_hover);
                 let mode_ref = Rc::clone(&drag_mode);
                 let sync_cur = Rc::clone(&sync_hover_cursor);
+                let cache_ref = Rc::clone(&model_cache);
+                let area_ref = drawing_area.clone();
                 motion.connect_motion(move |_ctrl, x, y| {
                     hover_ref.set(Some((x, y)));
+                    if cache_ref.borrow().volume {
+                        area_ref.queue_draw();
+                    }
                     if matches!(mode_ref.get(), TimelineDragMode::Idle | TimelineDragMode::Ignored) {
                         sync_cur();
                     }
@@ -1427,8 +1536,10 @@ impl V4TimelineWidget {
                 let hover_ref = Rc::clone(&last_hover);
                 let mode_ref = Rc::clone(&drag_mode);
                 let set_cur = Rc::clone(&apply_area_cursor);
+                let area_ref = drawing_area.clone();
                 motion.connect_leave(move |_ctrl| {
                     hover_ref.set(None);
+                    area_ref.queue_draw();
                     if matches!(mode_ref.get(), TimelineDragMode::Idle | TimelineDragMode::Ignored) {
                         set_cur("default");
                     }
@@ -1463,6 +1574,9 @@ impl V4TimelineWidget {
                 });
                 let xf = f64::from(x);
                 let yf = f64::from(y);
+                if volume::lane_at(model, xf, yf).is_some() {
+                    return false;
+                }
                 if let Some(pill) = model.hit_test_pill(xf, yf) {
                     if clip_trash_badge_hit(pill, xf, yf) {
                         tip.set_text(Some(if fr { "Supprimer le clip" } else { "Delete clip" }));
@@ -1688,6 +1802,7 @@ impl V4TimelineWidget {
             timecode_label,
             play_btn,
             mute_btn,
+            volume_btn,
             auto_enhance_btn,
             auto_zoom_item,
             smart_cuts_item,
@@ -1886,7 +2001,9 @@ pub fn timeline_hover_cursor_name(
     x: f64,
     y: f64,
 ) -> &'static str {
-    if let Some(pill) = model.hit_test_pill(x, y) {
+    if volume::lane_at(model, x, y).is_some() {
+        "pointer"
+    } else if let Some(pill) = model.hit_test_pill(x, y) {
         if edit::is_resizable_edge_in_model(model, pill, x) {
             "ew-resize"
         } else {
@@ -2103,21 +2220,51 @@ fn lane_count(model: &V4TimelineModel) -> u32 {
     5 + u32::from(has_layout) + u32::from(has_fx)
 }
 
+struct LaneLayout {
+    top: f64,
+    step: f64,
+    pill_h: f64,
+    /// Height the audio lane gets on top of `step`, in volume mode.
+    audio_extra: f64,
+    clip_y: f64,
+    clip_h: f64,
+}
+
+impl LaneLayout {
+    fn lane(&self, lane: f64) -> (f64, f64) {
+        let extra = |on: bool| if on { self.audio_extra } else { 0. };
+        (self.top + lane * self.step + extra(lane > 4.), self.step + extra(lane == 4.))
+    }
+}
+
 // Compute crisp vertical geometry for lanes + clip track with reserved bottom margin
 // so the navigator bar below never overlaps or clips the bottom of clip pills.
-fn lane_layout_metrics(model: &V4TimelineModel, height: f64) -> (f64, f64, f64, f64, f64) {
+fn lane_layout_metrics(model: &V4TimelineModel, height: f64) -> LaneLayout {
     let scale = ((height - 172.) / (318. - 172.)).clamp(0., 1.);
     let count = f64::from(lane_count(model));
     let top = 36. + 20. * scale;
     let bottom_pad = 10. + 4. * scale;
     let clip_gap = 6. + 4. * scale;
     let inner_h = (height - top - bottom_pad).max(60.);
-    let clip_h = (28. + 24. * scale).min((inner_h * 0.34).max(22.));
+    let mut clip_h = (28. + 24. * scale).min((inner_h * 0.34).max(22.));
     let avail_lanes = (inner_h - clip_gap - clip_h).max(count * 8.);
-    let step = (avail_lanes / count).min(30.);
-    let pill_h = (step - (3.5 + 2.5 * scale)).clamp(7.0, 22.0);
-    let clip_y = top + step * count + clip_gap;
-    (top, step, pill_h, clip_y, clip_h)
+    let mut step = (avail_lanes / count).min(30.);
+    let mut audio_extra = 0.;
+    if model.levels.is_some() {
+        // The lanes without sound give their height to the level lines.
+        step = step.min(9. + 5. * scale);
+        let room = (inner_h - clip_gap - step * count).max(clip_h);
+        audio_extra = (room * 0.32 - step).max(0.);
+        clip_h = room - audio_extra;
+    }
+    LaneLayout {
+        top,
+        step,
+        pill_h: (step - (3.5 + 2.5 * scale)).clamp(7.0, 22.0),
+        audio_extra,
+        clip_y: top + step * count + audio_extra + clip_gap,
+        clip_h,
+    }
 }
 
 pub fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
@@ -2125,12 +2272,12 @@ pub fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
         .pills
         .iter()
         .any(|p| p.lane == TimelineTrackLane::Layout);
-    let (top, step, pill_h, clip_y, clip_h) = lane_layout_metrics(model, height);
-    let lane_pad = ((step - pill_h) * 0.5).max(1.0);
+    let layout = lane_layout_metrics(model, height);
+    let lane_pad = ((layout.step - layout.pill_h) * 0.5).max(1.0);
     for pill in &mut model.pills {
         if pill.lane == TimelineTrackLane::Clip {
-            pill.y = clip_y;
-            pill.height = clip_h;
+            pill.y = layout.clip_y;
+            pill.height = layout.clip_h;
         } else {
             let lane = if pill.lane == TimelineTrackLane::ShaderEffect && !has_layout {
                 5.0
@@ -2146,11 +2293,12 @@ pub fn fit_lanes(model: &mut V4TimelineModel, height: f64) -> (f64, f64) {
                     TimelineTrackLane::Clip => 0.0,
                 }
             };
-            pill.y = top + lane * step + lane_pad;
-            pill.height = pill_h;
+            let (y, step) = layout.lane(lane);
+            pill.y = y + lane_pad;
+            pill.height = layout.pill_h + step - layout.step;
         }
     }
-    (top, step)
+    (layout.top, layout.step)
 }
 
 pub fn draw_timeline_cairo(
@@ -2164,11 +2312,6 @@ pub fn draw_timeline_cairo(
     fit_lanes(&mut fitted, height);
     draw_timeline_static_lanes_fitted(cr, width, height, &fitted, tok);
     draw_timeline_playhead(cr, width, height, &fitted, tok);
-}
-
-fn lane_geometry_for_height(model: &V4TimelineModel, height: f64) -> (f64, f64) {
-    let (top, step, _, _, _) = lane_layout_metrics(model, height);
-    (top, step)
 }
 
 fn draw_timeline_static_lanes_fitted(
@@ -2261,9 +2404,9 @@ fn draw_timeline_static_lanes_fitted(
     }
 
     // Subtle track lane strips behind Annotations / Speed / Trim / Zoom / Audio
-    let (top, step) = lane_geometry_for_height(model, height);
+    let layout = lane_layout_metrics(model, height);
     for lane in 0..lane_count(model) {
-        let ly = top + f64::from(lane) * step;
+        let (ly, step) = layout.lane(f64::from(lane));
         if is_light {
             cr.set_source_rgba(0.945, 0.955, 0.972, 1.0);
         } else {
@@ -2288,7 +2431,7 @@ fn draw_timeline_static_lanes_fitted(
         cr.set_source_rgba(mr, mg, mb, ma * 0.72);
         let prompt = "Audio";
         if let Ok(ext) = cr.text_extents(prompt) {
-            cr.move_to((width - ext.width()) * 0.5, top + step * 4.5 + 2.0);
+            cr.move_to((width - ext.width()) * 0.5, layout.lane(4.).0 + layout.lane(4.).1 * 0.5 + 2.0);
             let _ = cr.show_text(prompt);
         }
     }
@@ -2346,7 +2489,12 @@ fn draw_timeline_static_lanes_fitted(
             cr.set_source_rgba(edge.0, edge.1, edge.2, 0.55);
             cr.set_line_width(1.0);
             let _ = cr.stroke();
-            if let Some(wave) = model.waves.iter().find(|w| w.clip_id == pill.id) {
+            let wave = model.waves.iter().find(|w| w.clip_id == pill.id);
+            if model.levels.is_some() {
+                volume::waves(cr, pill, wave, model);
+                continue;
+            }
+            if let Some(wave) = wave {
                 speech::wave(cr, pill, wave, model.rtl);
             }
 
@@ -2458,7 +2606,9 @@ fn draw_timeline_static_lanes_fitted(
 
         // Crisp pure-Cairo lane icon on the left of each pill matching v2.5
         let cy = pill.y + pill.height * 0.5;
-        let show_icon = pill.width >= 20.0 && pill.height >= 9.0;
+        // The speaker of the level line takes the place of the note.
+        let with_level = model.levels.is_some() && pill.lane == TimelineTrackLane::AudioTrack;
+        let show_icon = pill.width >= 20.0 && pill.height >= 9.0 && !with_level;
         let icon_fg = if pill.lane == TimelineTrackLane::Layout && !is_light {
             (0.86, 0.96, 0.92, 0.92)
         } else {
@@ -2554,7 +2704,11 @@ fn draw_timeline_static_lanes_fitted(
                 gtk4::cairo::FontWeight::Bold,
             );
             cr.set_font_size((pill.height * 0.68).clamp(8.5, 11.0));
-            let text_left = if show_icon { pill.x + 19.0 } else { pill.x + 10.0 };
+            let text_left = pill.x + if with_level { 30. } else if show_icon { 19. } else { 10. };
+            let baseline = if with_level { pill.y + 9. } else { cy + 3.5 };
+            if with_level {
+                cr.set_font_size(9.);
+            }
             let _ = cr.save();
             cr.rectangle(
                 text_left,
@@ -2563,7 +2717,7 @@ fn draw_timeline_static_lanes_fitted(
                 pill.height,
             );
             cr.clip();
-            cr.move_to(text_left, cy + 3.5);
+            cr.move_to(text_left, baseline);
             let _ = cr.show_text(&pill.label);
             let _ = cr.restore();
         }

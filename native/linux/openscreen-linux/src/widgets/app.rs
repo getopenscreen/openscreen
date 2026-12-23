@@ -1782,6 +1782,15 @@ impl OpenScreenAppWindow {
             },
         ));
         *timeline_slot.borrow_mut() = Some(Rc::clone(&timeline));
+        // Volume mode comes with the tab that shows the volumes of the selected clip.
+        {
+            let inspector = Rc::clone(&inspector_slot);
+            timeline.volume_btn.connect_toggled(move |button| {
+                if let Some(inspector) = inspector.borrow().as_ref().filter(|_| button.is_active()) {
+                    inspector.open_facet(InspectorFacet::Audio);
+                }
+            });
+        }
 
         let chat = Rc::new(ChatStripPanelWidget::new(
             Rc::clone(&doc),
@@ -2364,6 +2373,7 @@ impl OpenScreenAppWindow {
             let zoom_cb = Rc::clone(&do_add_zoom);
             let trim_cb = Rc::clone(&do_add_trim);
             let ann_cb = Rc::clone(&do_add_annotation);
+            let volume_btn = timeline.volume_btn.clone();
             let sec_ref = Rc::clone(&timeline_sec);
             let sc_ref = Rc::clone(&shortcuts);
             let open_cb = Rc::clone(&do_open_project);
@@ -2410,6 +2420,9 @@ impl OpenScreenAppWindow {
                             ShortcutActionId::ChangeLayout => on_tool(Tool::Layout, t),
                             ShortcutActionId::AddTrim => trim_cb(t),
                             ShortcutActionId::AddAnnotation => ann_cb(t),
+                            ShortcutActionId::VolumeMode => {
+                                volume_btn.set_active(!volume_btn.is_active());
+                            }
                             ShortcutActionId::Copy => {
                                 let copied = insp_ref.selection().and_then(|sel| {
                                     region_clipboard::copy(&doc_ref.borrow(), &sel.region_id())

@@ -93,7 +93,7 @@ pub(super) fn wave(cr: &cairo::Context, clip: &TimelinePill, wave: &ClipWave, rt
 }
 
 /// `height` is negative for a curve that stands up from `base`.
-fn curve(
+pub(super) fn curve(
     cr: &cairo::Context,
     clip: &TimelinePill,
     levels: &[f32],

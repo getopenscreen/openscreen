@@ -13,6 +13,7 @@ pub mod audio_live;
 pub mod camera;
 pub mod captions;
 pub mod clip_sound;
+pub mod level_lane;
 pub mod clip_wave;
 pub mod commands;
 pub mod document;

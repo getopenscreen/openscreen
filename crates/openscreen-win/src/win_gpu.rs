@@ -4967,7 +4967,7 @@ impl ZeroCopyGpuPipeline {
             false,
         )?;
         for &(facet, rect) in &layout.inspector_facet_btns {
-            let active = state.inspector_open && (state.selected_id.is_none() || state.narration_panel()) && state.facet == facet;
+            let active = state.inspector_open && !state.selection_pane() && state.facet == facet;
             if active {
                 self.fill_round(rect, r_rail_btn, &accent_soft_b);
             } else if is_hov(rect) {
@@ -5029,7 +5029,7 @@ impl ZeroCopyGpuPipeline {
             )?;
 
             let (hdr_icon, hdr_title): (VectorIcon, std::borrow::Cow<'_, str>) =
-                if let Some(sel) = state.selected_id.as_deref().filter(|_| !state.narration_panel()) {
+                if let Some(sel) = state.selected_id.as_deref().filter(|_| state.selection_pane()) {
                 let is_layout_seg = openscreen_core::layout_regions::layout_runs(&state.doc)
                     .iter()
                     .any(|r| r.ids.iter().any(|x| x == sel));

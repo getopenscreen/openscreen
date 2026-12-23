@@ -1007,6 +1007,16 @@
           ]
         },
         {
+          "id": "tl.volume_mode",
+          "group": "Toolbar",
+          "label": "Adjust volume on the timeline (level lines)",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
           "id": "tl.add_speed",
           "group": "Toolbar",
           "label": "Add speed range",

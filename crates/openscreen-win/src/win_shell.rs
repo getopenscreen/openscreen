@@ -4347,6 +4347,14 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
             if layout.timeline_dock.contains(cur_x, cur_y) {
                 add_library_clip(ctx, &asset_id);
             }
+        } else if let ActiveDrag::Level(level) = drag {
+            // Capture loss, cancellation and Escape leave the line as it was.
+            if let Some(edit) = release_x.and_then(|_| level.release(&ctx.state.doc)) {
+                if let Err(err) = ctx.state.apply_command(edit) {
+                    eprintln!("[win_shell] level line failed: {err:#}");
+                }
+                sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+            }
         } else if let ActiveDrag::ClipReorder(mut reorder) = drag {
             // Capture loss, cancellation and Escape discard the visual preview.
             if let Some(x) = release_x {
@@ -6271,6 +6279,10 @@ unsafe extern "system" fn editor_wnd_proc(
                                 import_audio_track_dialog(ctx);
                                 return LRESULT(0);
                             }
+                            ShortcutActionId::VolumeMode => {
+                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::VolumeMode));
+                                return LRESULT(0);
+                            }
                             ShortcutActionId::ChangeLayout => {
                                 handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::ChangeLayout));
                                 return LRESULT(0);
@@ -6419,7 +6431,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     ctx.uia_deferred = true;
                     return LRESULT(0);
                 } else if vk == VK_ESCAPE.0 {
-                    if matches!(ctx.state.active_drag, Some(ActiveDrag::ClipReorder(_))) {
+                    if matches!(ctx.state.active_drag, Some(ActiveDrag::ClipReorder(_) | ActiveDrag::Level(_))) {
                         finish_active_drag(ctx, hwnd, true, None);
                         return LRESULT(0);
                     }
@@ -6796,6 +6808,15 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     }
                     return LRESULT(0);
+                }
+                if let Some(ActiveDrag::Level(level)) = &mut ctx.state.active_drag {
+                    level.moved(x.into(), y.into());
+                    ctx.needs_render = true;
+                    return LRESULT(0);
+                }
+                if ctx.state.volume_mode {
+                    // The point follows the pointer along the line.
+                    ctx.needs_render = true;
                 }
                 if let Some(ActiveDrag::ClipReorder(reorder)) = &mut ctx.state.active_drag {
                     reorder.update(x, Instant::now());
@@ -7193,7 +7214,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.layout_dirty = true;
                             }
                         }
-                        ActiveDrag::ClipReorder(_) => unreachable!("handled before layout cloning"),
+                        ActiveDrag::ClipReorder(_) | ActiveDrag::Level(_) => unreachable!("handled before layout cloning"),
                     }
                     ctx.needs_render = true;
                 } else if ctx.state.mode == EditorWorkspaceMode::Edit
@@ -7545,6 +7566,9 @@ unsafe extern "system" fn editor_wnd_proc(
                     && !ctx.state.layout_change_popover_open
                     && !ctx.state.clip_picker_open
                 {
+                    if press_level(hwnd, ctx, &layout, x, y, 2) {
+                        return LRESULT(0);
+                    }
                     // 1. Transcript double-click:
                     //    - Inside active `InlineInsertDraft` -> selects the clicked word!
                     //    - On normal transcript word -> inline spelling edit (`TranscriptWordEdit`).
@@ -7837,6 +7861,27 @@ fn update_inspector_slider(
             mixer.output_gain_linear = ctx.state.output_gain_linear();
         }
     }
+}
+
+/// In volume mode a press on a level line belongs to it, whatever is under.
+fn press_level(
+    hwnd: HWND,
+    ctx: &mut EditorWindowCtx,
+    layout: &crate::ui_model::EditorLayout,
+    x: f32,
+    y: f32,
+    presses: u32,
+) -> bool {
+    let Some(lane) = layout.level_at(x, y).cloned() else { return false };
+    ctx.state.selected_id = Some(crate::ui_model::level_pill(&lane.target).0.to_owned());
+    ctx.state.inspector_open = true;
+    let drag = openscreen_core::level_lane::LevelDrag::press(lane, x.into(), y.into(), presses);
+    ctx.state.active_drag = Some(ActiveDrag::Level(Box::new(drag)));
+    ctx.state.hover_point = Some((x, y));
+    ctx.layout_dirty = true;
+    ctx.needs_render = true;
+    unsafe { SetCapture(hwnd) };
+    true
 }
 
 fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPARAM) -> LRESULT {
@@ -8389,6 +8434,9 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 ctx.uia_deferred = true;
             }
         } else if !started_direct_drag {
+            if press_level(hwnd, ctx, &layout, x, y, 1) {
+                return LRESULT(0);
+            }
             if layout.track_viewport.contains(x, y) {
                 // LayoutLane draggable boundary handles take priority over pill hits
                 if let Some((seg_id, orig_start_sec)) = layout.layout_segments.iter().find_map(|s| {
@@ -10193,6 +10241,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 InspectorControlAction::SetAudioTrackGainDb(_)
+                | InspectorControlAction::SetClipGainDb(..)
+                | InspectorControlAction::ToggleClipMute(_)
                 | InspectorControlAction::SetAudioTrackFadeInMs(_)
                 | InspectorControlAction::SetAudioTrackFadeOutMs(_)
                 | InspectorControlAction::ToggleAudioTrackMute
@@ -11103,6 +11153,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::TimelineTool(tool) => {
             let t_ms = (ctx.state.timeline_sec * 1000.0).max(0.0);
             match tool {
+                TimelineToolKind::VolumeMode => {
+                    ctx.state.toggle_volume_mode();
+                    ctx.uia_deferred = true;
+                }
                 TimelineToolKind::AutoEnhance => {
                     ctx.state.auto_enhance_popover_open = !ctx.state.auto_enhance_popover_open;
                     ctx.state.add_audio_popover_open = false;
@@ -14404,6 +14458,10 @@ fn sync_audio_settings_to_mixer(
     } else {
         false
     };
+    // A clip that just got its own volumes plays the two sounds of its take.
+    if state.doc.timeline.clips.iter().any(|c| c.sound.as_ref().is_some_and(|s| s.apart)) {
+        spawn_decode_audio_for_doc_opts(&state.doc, audio, false);
+    }
     if should_warm {
         crate::audio_wasapi::warm_up_voice_enhance_async(audio);
     }

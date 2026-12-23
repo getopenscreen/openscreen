@@ -108,6 +108,7 @@ fn desaturate(c: RgbaColor, sat: f32) -> RgbaColor {
     }
 }
 
+mod level_lines;
 mod speech_dots;
 
 impl ZeroCopyGpuPipeline {
@@ -205,6 +206,7 @@ impl ZeroCopyGpuPipeline {
                 let active = (kind == TimelineToolKind::AutoFocusAll && state.doc.auto_focus_all())
                     || (kind == TimelineToolKind::AutoEnhance && state.auto_enhance_popover_open)
                     || (kind == TimelineToolKind::AddAudio && state.add_audio_popover_open)
+                    || (kind == TimelineToolKind::VolumeMode && state.volume_mode)
                     || (kind == TimelineToolKind::ChangeLayout && state.layout_change_popover_open);
                 if voiceover_rec {
                     let rec_soft = self.make_brush(RgbaColor::from_hex(0xef4444, 0.20))?;
@@ -261,6 +263,7 @@ impl ZeroCopyGpuPipeline {
                                 VectorIcon::AudioLines
                             }
                         }
+                        TimelineToolKind::VolumeMode => VectorIcon::Volume2,
                         TimelineToolKind::AddSpeed => VectorIcon::Clock,
                         TimelineToolKind::AddZoom => VectorIcon::ZoomIn,
                         TimelineToolKind::AutoFocusAll => VectorIcon::Crosshair,
@@ -938,6 +941,7 @@ impl ZeroCopyGpuPipeline {
             duration: vis_span,
             rtl: layout.rtl,
         };
+        let volume_mode = state.volume_mode && state.mode == EditorWorkspaceMode::Edit;
         for pill in pills {
             if layout.visible_track_rect(pill.rect).is_none() {
                 continue;
@@ -1093,6 +1097,10 @@ impl ZeroCopyGpuPipeline {
                 );
             }
 
+            if volume_mode && pill.kind == TimelinePillKind::Clip {
+                self.draw_level_waves(state, layout, pill, radius, output_gain)?;
+                continue;
+            }
             if pill.kind == TimelinePillKind::Clip {
                 // The bottom 58% of the card: the voice stands up, the other sounds hang below it.
                 if let Some(wave) = state.clip_waves.get(&pill.id).filter(|_| pill.rect.width > 36.0) {
@@ -1371,6 +1379,25 @@ impl ZeroCopyGpuPipeline {
                         )?;
                     }
                 }
+                if volume_mode {
+                    // The speaker of the level line takes the place of the note.
+                    self.draw_text_ellipsized(
+                        &pill.label,
+                        RectF {
+                            x: pill.rect.x + if layout.rtl { 6.0 } else { 30.0 },
+                            y: pill.rect.y + 1.0,
+                            width: (pill.rect.width - 36.0).max(0.0),
+                            height: 12.0,
+                        },
+                        9.0,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        dark_ink,
+                        &state.locale,
+                    )?;
+                    continue;
+                }
                 if pill.rect.width >= 34.0 {
                     let icon = VectorIcon::Music;
                     self.draw_vec_icon(
@@ -1528,6 +1555,7 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
+        self.draw_level_lines(state, layout)?;
         drop(track_clip);
 
         // ── Violet Playhead (`#6c55ff`) + 16×18 Map-Pin Head Overshooting Toolbar ─

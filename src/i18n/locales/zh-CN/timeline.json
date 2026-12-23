@@ -7,7 +7,8 @@
 		"addTrim": "在当前时间添加删减区间，移除这段视频",
 		"addAnnotation": "在当前时间添加文字、箭头、图片或模糊效果",
 		"addSpeed": "在当前时间添加变速效果",
-		"addCameraFullscreen": "在此更改布局"
+		"addCameraFullscreen": "在此更改布局",
+		"volumeMode": "在时间轴上调节音量：点击曲线设定音量，拖动添加关键帧"
 	},
 	"hints": {
 		"pressZoom": "按 {{key}} 添加缩放",

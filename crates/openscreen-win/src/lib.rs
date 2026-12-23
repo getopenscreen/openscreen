@@ -779,7 +779,7 @@ mod tests {
         state.apply_panel_action(InspectorControlAction::EditClipSetEnd(14.0));
         state.apply_panel_action(InspectorControlAction::EditClipSetCropX(0.1));
         state.apply_panel_action(InspectorControlAction::EditClipSetCropW(0.75));
-        state.apply_panel_action(InspectorControlAction::EditClipSetRotation(90));
+        state.apply_panel_action(InspectorControlAction::EditClipSetRotation(180));
         state.apply_panel_action(InspectorControlAction::EditClipApply);
 
         assert_eq!(state.dialog, ActiveDialog::None);
@@ -787,7 +787,7 @@ mod tests {
         assert!((c.source_start_sec - 2.0).abs() < 1e-6);
         assert_eq!(c.source_end_sec, Some(14.0));
         assert!((c.timeline_end_sec - c.timeline_start_sec - 12.0).abs() < 1e-6);
-        assert_eq!(c.rotation, Some(90));
+        assert_eq!(c.rotation, Some(180));
         assert!(c.crop_region.is_some());
 
         assert!(state.undo().is_some());

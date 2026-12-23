@@ -10895,29 +10895,23 @@ impl EditorPilotState {
             }
             InspectorControlAction::EditClipApply => {
                 if let Some(clip_id) = self.editing_clip_id.clone() {
-                    let prev_doc = self.doc.clone();
-                    pills::prepare_clip_edit(&mut self.doc);
-                    if let Some(i) = self.doc.timeline.clips.iter().position(|c| c.id == clip_id) {
-                        let crop = self.edit_clip_source_crop(&self.doc.timeline.clips[i]);
-                        let clip = &mut self.doc.timeline.clips[i];
-                        let start = self.edit_clip_source_start_sec.max(0.0);
-                        let end = self.edit_clip_source_end_sec.max(start + 0.2);
-                        clip.source_start_sec = start;
-                        clip.source_end_sec = Some(end);
-                        clip.timeline_end_sec = clip.timeline_start_sec + (end - start);
-                        clip.crop_region = crop;
-                        clip.rotation = (self.edit_clip_rotation_deg != 0)
-                            .then_some(self.edit_clip_rotation_deg);
+                    if let Some(clip) = self.doc.timeline.clips.iter().find(|c| c.id == clip_id) {
+                        let edit = DocumentCommand::EditClip {
+                            crop_region: self.edit_clip_source_crop(clip),
+                            clip_id,
+                            source_start_sec: self.edit_clip_source_start_sec,
+                            source_end_sec: self.edit_clip_source_end_sec,
+                            rotation: (self.edit_clip_rotation_deg != 0)
+                                .then_some(self.edit_clip_rotation_deg),
+                        };
+                        if let Err(err) = self.apply_command(edit) {
+                            self.status_banner = Some(err.to_string());
+                            return;
+                        }
                     }
-                    // F6-1: Ripple-recompute subsequent clips' timeline bounds & clamp/re-derive anchored regions!
-                    self.doc.timeline.clips = resequence_clips(&self.doc.timeline.clips);
-                    pills::reanchor_clip_links(&mut self.doc, &prev_doc.timeline.clips);
                     let total_dur = raw_timeline_duration_sec(&self.doc);
                     self.timeline_sec = self.timeline_sec.clamp(0.0, total_dur);
                     self.edit_clip_playing = false;
-                    self.history.push_snapshot("Edit clip", prev_doc);
-                    self.dirty = true;
-                    self.scene_dirty = true;
                     self.dialog = ActiveDialog::None;
                     self.status_banner = Some(
                         self.tr_bi("editor.editClipDialog.applied", "Clip updated", "Clip mis à jour")

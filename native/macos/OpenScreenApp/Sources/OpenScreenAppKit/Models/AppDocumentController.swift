@@ -2458,17 +2458,17 @@ public final class AppDocumentController: ObservableObject {
         cropRegion: AxcutClipCropRegionModel?,
         rotation: UInt16?
     ) {
-        guard let idx = document.timeline.clips.firstIndex(where: { $0.id == clipId }) else { return }
-        mutate { doc in
-            let s = max(0, sourceStartSec)
-            let e = max(s + 0.1, sourceEndSec)
-            doc.timeline.clips[idx].sourceStartSec = s
-            doc.timeline.clips[idx].sourceEndSec = e
-            doc.timeline.clips[idx].cropRegion = cropRegion
-            doc.timeline.clips[idx].rotation = (rotation == 180 ? 180 : nil)
-            let dur = e - s
-            doc.timeline.clips[idx].timelineEndSec = doc.timeline.clips[idx].timelineStartSec + dur
+        var edit: [String: Any] = [
+            "type": "editClip",
+            "clipId": clipId,
+            "sourceStartSec": sourceStartSec,
+            "sourceEndSec": sourceEndSec,
+        ]
+        if let c = cropRegion {
+            edit["cropRegion"] = ["x": c.x, "y": c.y, "width": c.width, "height": c.height]
         }
+        if rotation == 180 { edit["rotation"] = 180 }
+        applyCoreCommand(edit)
     }
 
     public func cursorSample(at timelineSec: Double) -> (x: Double, y: Double, clickPulse: Float, visible: Bool, cursorType: String) {

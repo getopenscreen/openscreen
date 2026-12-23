@@ -835,13 +835,18 @@ pub fn apply_clip_edit_with_history(
         return false;
     }
     if let Some((start_sec, end_sec)) = trim_range {
-        if let Some(clip) = doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
-            let s = start_sec.max(0.0);
-            let e = end_sec.max(s + 0.1);
-            clip.source_start_sec = s;
-            clip.source_end_sec = Some(e);
+        let clip = doc.timeline.clips.iter().find(|c| c.id == clip_id);
+        let edit = clip.map(|clip| DocumentCommand::EditClip {
+            clip_id: clip_id.to_owned(),
+            source_start_sec: start_sec,
+            source_end_sec: end_sec,
+            crop_region: clip.crop_region,
+            rotation: clip.rotation,
+        });
+        if edit.is_none_or(|edit| CommandHistory::default().apply(doc, edit).is_err()) {
+            *doc = before;
+            return false;
         }
-        doc.timeline.clips = openscreen_core::timeline::resequence_clips(&doc.timeline.clips);
     }
     if *doc == before {
         return false;

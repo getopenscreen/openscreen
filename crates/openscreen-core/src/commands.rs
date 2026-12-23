@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
+    AxcutClipCropRegion,
     validate_document, AnnotationStyle, AnnotationType, ArrowDirection, AudioTrackKind,
     AxcutAnnotationRegion, AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange,
     AxcutShaderEffect, AxcutShaderEffectRange, AxcutTrimRange, AxcutWord, AxcutZoomRegion,
@@ -141,6 +142,17 @@ pub enum DocumentCommand {
     },
     #[serde(rename_all = "camelCase")]
     DeleteClip { clip_id: String },
+    /// Change the part, crop and rotation of one clip, moving everything after it.
+    #[serde(rename_all = "camelCase")]
+    EditClip {
+        clip_id: String,
+        source_start_sec: f64,
+        source_end_sec: f64,
+        #[serde(default)]
+        crop_region: Option<AxcutClipCropRegion>,
+        #[serde(default)]
+        rotation: Option<u16>,
+    },
     #[serde(rename_all = "camelCase")]
     ReorderClip { clip_id: String, to_index: usize },
     #[serde(rename_all = "camelCase")]
@@ -790,6 +802,35 @@ pub fn apply_command_raw(
             let previous = std::mem::replace(&mut doc.timeline.clips, packed);
             pills::reanchor_clip_links(doc, &previous);
             Ok(("Reorder clip".to_string(), Some(clip_id)))
+        }
+
+        DocumentCommand::EditClip {
+            clip_id,
+            source_start_sec,
+            source_end_sec,
+            crop_region,
+            rotation,
+        } => {
+            if !source_start_sec.is_finite() || !source_end_sec.is_finite() {
+                bail!("invalid clip range [{source_start_sec}, {source_end_sec}]");
+            }
+            let Some(idx) = doc.timeline.clips.iter().position(|c| c.id == clip_id) else {
+                bail!("clip `{clip_id}` not found");
+            };
+            pills::prepare_clip_edit(doc);
+            let previous = doc.timeline.clips.clone();
+            let clip = &mut doc.timeline.clips[idx];
+            let start = source_start_sec.max(0.0);
+            let end = source_end_sec.max(start + 0.2);
+            // Resequencing keeps the ruler length, so set it from the new source range.
+            clip.source_start_sec = start;
+            clip.source_end_sec = Some(end);
+            clip.timeline_end_sec = clip.timeline_start_sec + (end - start);
+            clip.crop_region = crop_region;
+            clip.rotation = rotation;
+            doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+            pills::reanchor_clip_links(doc, &previous);
+            Ok(("Edit clip".to_string(), Some(clip_id)))
         }
 
         DocumentCommand::AddZoomRegion {
@@ -2658,6 +2699,18 @@ mod tests {
             )
             .unwrap();
         let z_id = z_out.created_id.unwrap();
+
+        // Shortening the clip clamps its zoom and pulls the next clip back.
+        let mut edited = doc.clone();
+        let shorten = r#"{"type":"editClip","clipId":"c1","sourceStartSec":2.5,"sourceEndSec":3.5}"#;
+        CommandHistory::default()
+            .apply(&mut edited, serde_json::from_str(shorten).unwrap())
+            .unwrap();
+        let (c1, c2) = (&edited.timeline.clips[0], &edited.timeline.clips[1]);
+        assert_eq!((c1.timeline_end_sec, c2.timeline_start_sec), (1.0, 1.0));
+        let zoom = &edited.zoom_ranges[0];
+        assert_eq!((zoom.start_ms, zoom.end_ms), (0.0, 500.0));
+
         hist.apply(
             &mut doc,
             DocumentCommand::AddAnnotation {

@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import test from "node:test";
+import { test } from "vitest";
 import {
 	buildCursorTelemetry,
 	buildFixturePlan,
 	buildSampleProject,
 	buildScreenFiltergraph,
 	buildWebcamFiltergraph,
-	generateGoldenTimecode,
 	GOLDEN_CLICKS,
+	generateGoldenTimecode,
 } from "./generate-golden-timecode.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");

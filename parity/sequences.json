@@ -89,7 +89,11 @@
 				{ "type": "drag", "target": "hud-drag-handle", "dx": 280, "dy": -120, "durationMs": 900 },
 				{ "type": "wait", "ms": 400, "expect": "hud-position-stable" },
 				{ "type": "click", "target": "launch-tray-layout-button" },
-				{ "type": "hover", "target": "launch-device-settings-button", "expect": "single-tooltip-visible" }
+				{
+					"type": "hover",
+					"target": "launch-device-settings-button",
+					"expect": "single-tooltip-visible"
+				}
 			],
 			"assertions": {
 				"minDurationSec": 2.0,

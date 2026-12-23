@@ -473,7 +473,11 @@ export function generateGoldenTimecode(options = {}) {
 		stdio: options.quiet ? "pipe" : "inherit",
 	});
 
-	writeFileSync(plan.files.cursorPath, `${JSON.stringify(plan.cursorTelemetry, null, 2)}\n`, "utf8");
+	writeFileSync(
+		plan.files.cursorPath,
+		`${JSON.stringify(plan.cursorTelemetry, null, 2)}\n`,
+		"utf8",
+	);
 	writeFileSync(plan.files.projectPath, `${JSON.stringify(plan.project, null, 2)}\n`, "utf8");
 
 	const manifest = {

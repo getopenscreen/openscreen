@@ -9,7 +9,11 @@
 			"watchPaths": ["electron/main.ts", "electron/windows.ts", "src/components/launch/**"],
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "appState": "cold-launch" },
 			"requiredControls": [
-				{ "id": "single_instance_lock", "cardinality": 1, "labels": { "en": "Single Instance Lock" } }
+				{
+					"id": "single_instance_lock",
+					"cardinality": 1,
+					"labels": { "en": "Single Instance Lock" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -29,7 +33,11 @@
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "hudVisible": true },
 			"requiredControls": [
 				{ "id": "hud_drag_handle", "cardinality": 1, "labels": { "en": "Drag HUD" } },
-				{ "id": "hud_layout_toggle", "cardinality": 1, "labels": { "en": "Horizontal/Vertical Layout" } }
+				{
+					"id": "hud_layout_toggle",
+					"cardinality": 1,
+					"labels": { "en": "Horizontal/Vertical Layout" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -68,9 +76,16 @@
 				"src/components/launch/LaunchWindow.tsx",
 				"src/components/launch/HudControls.tsx"
 			],
-			"preconditions": { "platforms": ["windows", "macos", "linux"], "inputMethod": "real-os-pointer" },
+			"preconditions": {
+				"platforms": ["windows", "macos", "linux"],
+				"inputMethod": "real-os-pointer"
+			},
 			"requiredControls": [
-				{ "id": "hud_cursor_poll", "cardinality": 1, "labels": { "en": "Click-through Cursor Poll" } }
+				{
+					"id": "hud_cursor_poll",
+					"cardinality": 1,
+					"labels": { "en": "Click-through Cursor Poll" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -82,7 +97,11 @@
 			"surface": "HUD Overlay / System Tray",
 			"priority": "P0",
 			"gate": "smoke-core",
-			"watchPaths": ["electron/main.ts", "electron/windows.ts", "src/components/launch/LaunchWindow.tsx"],
+			"watchPaths": [
+				"electron/main.ts",
+				"electron/windows.ts",
+				"src/components/launch/LaunchWindow.tsx"
+			],
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "appState": "idle" },
 			"requiredControls": [
 				{ "id": "tray_show_main_window", "cardinality": 1, "labels": { "en": "Open from Tray" } }
@@ -249,7 +268,11 @@
 			],
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectLoaded": true },
 			"requiredControls": [
-				{ "id": "editor_preview_playing_attr", "cardinality": 1, "labels": { "en": "Playing State" } }
+				{
+					"id": "editor_preview_playing_attr",
+					"cardinality": 1,
+					"labels": { "en": "Playing State" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -267,7 +290,11 @@
 			],
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "clipCountGte": 2 },
 			"requiredControls": [
-				{ "id": "editor_preview_surface", "cardinality": 1, "labels": { "en": "Multi-Clip Preview" } }
+				{
+					"id": "editor_preview_surface",
+					"cardinality": 1,
+					"labels": { "en": "Multi-Clip Preview" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -282,7 +309,11 @@
 			"watchPaths": ["src/components/ai-edition/**", "src/components/video-editor/**"],
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectLoaded": true },
 			"requiredControls": [
-				{ "id": "editor_preview_surface", "cardinality": 1, "labels": { "en": "Timeline Scrub Target" } }
+				{
+					"id": "editor_preview_surface",
+					"cardinality": 1,
+					"labels": { "en": "Timeline Scrub Target" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -304,7 +335,11 @@
 				"hasFullCameraAndZoomAndCursor": true
 			},
 			"requiredControls": [
-				{ "id": "project_region_persistence", "cardinality": 1, "labels": { "en": "Project Regions" } }
+				{
+					"id": "project_region_persistence",
+					"cardinality": 1,
+					"labels": { "en": "Project Regions" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -323,7 +358,11 @@
 			],
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectSaved": true },
 			"requiredControls": [
-				{ "id": "project_region_persistence", "cardinality": 1, "labels": { "en": "Project Roundtrip" } }
+				{
+					"id": "project_region_persistence",
+					"cardinality": 1,
+					"labels": { "en": "Project Roundtrip" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -377,7 +416,10 @@
 				"src/components/ai-edition/ExportDialog.tsx",
 				"crates/compositor/**"
 			],
-			"preconditions": { "platforms": ["windows", "macos", "linux"], "hasTrimAndSpeedRegions": true },
+			"preconditions": {
+				"platforms": ["windows", "macos", "linux"],
+				"hasTrimAndSpeedRegions": true
+			},
 			"requiredControls": [
 				{ "id": "native_export_mp4", "cardinality": 1, "labels": { "en": "Export Timing" } }
 			],
@@ -394,7 +436,11 @@
 			"watchPaths": ["electron/auto-updater.ts", "electron/background-update.ts"],
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "packaged": true },
 			"requiredControls": [
-				{ "id": "updater_no_auto_install", "cardinality": 1, "labels": { "en": "Explicit Update Install" } }
+				{
+					"id": "updater_no_auto_install",
+					"cardinality": 1,
+					"labels": { "en": "Explicit Update Install" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -409,7 +455,11 @@
 			"watchPaths": ["electron/auto-updater.ts", "electron/install-channel.ts"],
 			"preconditions": { "platforms": ["windows", "macos", "linux"], "recordingActive": true },
 			"requiredControls": [
-				{ "id": "updater_install_readiness_guard", "cardinality": 1, "labels": { "en": "Install Readiness Guard" } }
+				{
+					"id": "updater_install_readiness_guard",
+					"cardinality": 1,
+					"labels": { "en": "Install Readiness Guard" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
@@ -424,7 +474,11 @@
 			"watchPaths": ["electron/native/wgc-capture/src/**", "electron/windows.ts"],
 			"preconditions": { "platforms": ["windows"], "packaged": true },
 			"requiredControls": [
-				{ "id": "native_capture_engine", "cardinality": 1, "labels": { "en": "Windows WGC Capture" } }
+				{
+					"id": "native_capture_engine",
+					"cardinality": 1,
+					"labels": { "en": "Windows WGC Capture" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [
@@ -448,7 +502,11 @@
 			"watchPaths": ["electron/native/screencapturekit/Sources/**", "electron/windows.ts"],
 			"preconditions": { "platforms": ["macos"], "packaged": true },
 			"requiredControls": [
-				{ "id": "native_capture_engine", "cardinality": 1, "labels": { "en": "macOS ScreenCaptureKit" } }
+				{
+					"id": "native_capture_engine",
+					"cardinality": 1,
+					"labels": { "en": "macOS ScreenCaptureKit" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [
@@ -475,7 +533,11 @@
 			],
 			"preconditions": { "platforms": ["linux"], "packaged": true },
 			"requiredControls": [
-				{ "id": "native_capture_engine", "cardinality": 1, "labels": { "en": "Linux PipeWire Capture" } }
+				{
+					"id": "native_capture_engine",
+					"cardinality": 1,
+					"labels": { "en": "Linux PipeWire Capture" }
+				}
 			],
 			"visibilityRules": [],
 			"platformExceptions": [

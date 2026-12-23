@@ -2121,6 +2121,7 @@ impl OpenScreenAppWindow {
                 on_open_project: Rc::clone(&do_open_project),
                 on_open_recordings: {
                     let win_ref = window.clone();
+                    let proj_root = projects_root.clone();
                     let cfg_dir = config_dir.clone();
                     let s_ref = Rc::clone(&settings);
                     let doc_ref = Rc::clone(&doc);
@@ -2142,6 +2143,7 @@ impl OpenScreenAppWindow {
                         let auto_tr_open_rec = Rc::clone(&auto_tr_rec);
                         let dlg = build_recordings_manager_dialog(
                             RecordingsDialogDeps {
+                                projects_root: proj_root.clone(),
                                 config_dir: cfg_dir.clone(),
                                 settings: Rc::clone(&s_ref),
                                 doc: Rc::clone(&doc_ref),

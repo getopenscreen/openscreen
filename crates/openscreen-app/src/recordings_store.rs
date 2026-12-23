@@ -195,19 +195,11 @@ pub fn collect_recording_sidecars(primary: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn collect_document_referenced_keys(doc: &AxcutDocument) -> HashSet<String> {
-    let mut keys = HashSet::new();
-    for asset in &doc.assets {
-        if !asset.original_path.trim().is_empty() {
-            keys.insert(normalize_path_key(Path::new(&asset.original_path)));
-        }
-        if let Some(ref cam) = asset.camera_track {
-            if !cam.source_path.trim().is_empty() {
-                keys.insert(normalize_path_key(Path::new(&cam.source_path)));
-            }
-        }
-    }
-    keys
+/// Keys of every media file a project uses, see [`referenced_media`].
+fn referenced_keys(project: &Value, recordings_dir: &Path) -> HashSet<String> {
+    let mut media = Vec::new();
+    referenced_media(project, recordings_dir, &mut media);
+    media.iter().map(|p| normalize_path_key(p)).collect()
 }
 
 /// A recorded media clip bundled with its sidecars and project usage metadata (`F10-2`, `F10-3`).
@@ -231,9 +223,12 @@ pub struct ManagedRecordingsScan {
     pub error: Option<String>,
 }
 
-/// Scan a recordings folder for media bundles, sidecars, and `.openscreen` project cross-references.
+/// Scan a recordings folder for media bundles and sidecars, and find which projects use them:
+/// those saved in `dir`, in `projects_dir`, and the recently opened ones.
 pub fn scan_managed_recordings(
     dir: &Path,
+    projects_dir: &Path,
+    recent_paths: &[PathBuf],
     open_doc: Option<&AxcutDocument>,
 ) -> ManagedRecordingsScan {
     let rd = match fs::read_dir(dir) {
@@ -248,11 +243,11 @@ pub fn scan_managed_recordings(
     };
 
     let open_refs: HashSet<String> = open_doc
-        .map(collect_document_referenced_keys)
+        .and_then(|doc| serde_json::to_value(doc).ok())
+        .map(|json| referenced_keys(&json, dir))
         .unwrap_or_default();
 
     let mut media_files: Vec<(PathBuf, String, u64, u64)> = Vec::new();
-    let mut project_files: Vec<PathBuf> = Vec::new();
 
     for item in rd.flatten() {
         let path = item.path();
@@ -263,10 +258,6 @@ pub fn scan_managed_recordings(
             continue;
         };
         let ext_low = ext.to_ascii_lowercase();
-        if ext_low == "openscreen" {
-            project_files.push(path);
-            continue;
-        }
         if !matches!(ext_low.as_str(), "mp4" | "mov" | "mkv" | "webm" | "wav") {
             continue;
         }
@@ -287,40 +278,21 @@ pub fn scan_managed_recordings(
         media_files.push((path, name, meta.len(), modified));
     }
 
-    // Parse every `.openscreen` project in the folder to compute `used_by` and corrupt JSON warnings.
+    // Read every known project to compute `used_by` and the unreadable-file warning.
     let mut used_by_map: HashMap<String, Vec<String>> = HashMap::new();
     let mut corrupt_projects = Vec::new();
-    for proj_path in &project_files {
-        let fallback_name = proj_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("project")
-            .to_owned();
-        match fs::read_to_string(proj_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<AxcutDocument>(&raw).ok())
-        {
-            Some(doc) => {
-                let title = if doc.project.title.trim().is_empty() {
-                    fallback_name
-                } else {
-                    doc.project.title.clone()
-                };
-                for key in collect_document_referenced_keys(&doc) {
-                    let list = used_by_map.entry(key).or_default();
-                    if !list.contains(&title) {
-                        list.push(title.clone());
-                    }
-                }
-            }
-            None => {
-                corrupt_projects.push(
-                    proj_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("project.openscreen")
-                        .to_owned(),
-                );
+    for path in project_files(&[dir, projects_dir], recent_paths) {
+        let Some(json) = read_project_json(&path) else {
+            corrupt_projects.push(
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("project.openscreen").to_owned(),
+            );
+            continue;
+        };
+        let title = project_field(&json, "title", &["title", "name"]).unwrap_or_else(|| file_title(&path));
+        for key in referenced_keys(&json, dir) {
+            let list = used_by_map.entry(key).or_default();
+            if !list.contains(&title) {
+                list.push(title.clone());
             }
         }
     }
@@ -433,6 +405,20 @@ fn read_project_json(path: &Path) -> Option<Value> {
         .filter(Value::is_object)
 }
 
+fn project_field(project: &Value, key: &str, legacy_keys: &[&str]) -> Option<String> {
+    std::iter::once(project.get("project").and_then(|p| p.get(key)))
+        .chain(legacy_keys.iter().map(|k| project.get(*k)))
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn file_title(path: &Path) -> String {
+    path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned()
+}
+
 /// Every media file named anywhere in a project: screen, camera, the camera an avatar replaced,
 /// and the originals kept for "Restore originals". A file that moved resolves into `recordings_dir`.
 fn referenced_media(value: &Value, recordings_dir: &Path, out: &mut Vec<PathBuf>) {
@@ -523,16 +509,6 @@ pub fn scan_open_projects(
         .zip(&takes)
         .map(|((path, json), takes)| {
             let is_currently_open = open_proj_key.as_deref() == Some(normalize_path_key(path).as_str());
-            let field = |key: &str, legacy: &[&str]| {
-                let json = json.as_ref()?;
-                std::iter::once(json.get("project").and_then(|p| p.get(key)))
-                    .chain(legacy.iter().map(|k| json.get(*k)))
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .find(|s| !s.is_empty())
-                    .map(str::to_owned)
-            };
             let mut owned = Vec::new();
             let mut shared_recordings_count = 0;
             for (id, files) in takes {
@@ -551,10 +527,11 @@ pub fn scan_open_projects(
             let meta = fs::metadata(path).ok();
             OpenProjectEntry {
                 path: path.clone(),
-                project_id: field("id", &["id"]),
-                title: field("title", &["title", "name"]).unwrap_or_else(|| {
-                    path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned()
-                }),
+                project_id: json.as_ref().and_then(|j| project_field(j, "id", &["id"])),
+                title: json
+                    .as_ref()
+                    .and_then(|j| project_field(j, "title", &["title", "name"]))
+                    .unwrap_or_else(|| file_title(path)),
                 modified_epoch_secs: meta
                     .as_ref()
                     .and_then(|m| m.modified().ok())
@@ -830,7 +807,7 @@ mod tests {
         fs::write(&proj_path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
         fs::write(dir.join("broken.openscreen"), b"{not valid json").unwrap();
 
-        let scan = scan_managed_recordings(&dir, Some(&doc));
+        let scan = scan_managed_recordings(&dir, &dir, &[], Some(&doc));
         assert!(scan.error.is_none());
         assert_eq!(scan.corrupt_projects, vec!["broken.openscreen".to_string()]);
         // take1-webcam.mp4 must be bundled inside take1.mp4, leaving 2 bundles total!
@@ -962,7 +939,14 @@ mod tests {
         };
         assert_eq!(owned(), (vec![PathBuf::from(&camera), PathBuf::from(&own)], 1));
 
+        let scan = scan_managed_recordings(&recs, &projects, &[], None);
+        let used_by = |name: &str| scan.bundles.iter().find(|b| b.name == name).unwrap().used_by.clone();
+        assert_eq!(used_by("recording-1.mp4"), ["A"]);
+        assert_eq!(used_by("recording-12.mp4"), ["A", "b"]);
+
         fs::write(projects.join("broken.openscreen"), b"{").unwrap();
+        let scan = scan_managed_recordings(&recs, &projects, &[], None);
+        assert_eq!(scan.corrupt_projects, ["broken.openscreen"]);
         assert!(owned().0.is_empty());
         let _ = fs::remove_dir_all(&root);
     }

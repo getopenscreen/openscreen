@@ -794,6 +794,7 @@ public struct ManageRecordingsModalView: View {
     @State private var openProjectFilePaths: Set<String> = []
     @State private var usedProjectFileNames: Set<String> = []
     @State private var usedProjectPaths: Set<String> = []
+    @State private var unreadableProjects: [String] = []
     @State private var showDeleteConfirmation: Bool = false
     @State private var pendingOpenProjectURL: URL?
 
@@ -956,6 +957,15 @@ public struct ManageRecordingsModalView: View {
                 .padding(.vertical, 10)
 
                 Divider().overlay(p.border)
+
+                if !unreadableProjects.isEmpty {
+                    Text((isFr ? "Projets illisibles : " : "Unreadable projects: ") + unreadableProjects.joined(separator: ", "))
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 10)
+                }
 
                 if services.recordings.isEmpty {
                     VStack(spacing: 10) {
@@ -1158,9 +1168,14 @@ public struct ManageRecordingsModalView: View {
         for entry in services.recordings where entry.isProject {
             projectFiles.insert(URL(fileURLWithPath: entry.path).standardizedFileURL)
         }
+        var unreadable: [String] = []
         for projURL in projectFiles {
             guard let data = try? Data(contentsOf: projURL),
-                  let rawText = String(data: data, encoding: .utf8) else { continue }
+                  let rawText = String(data: data, encoding: .utf8),
+                  (try? JSONSerialization.jsonObject(with: data)) != nil else {
+                unreadable.append(projURL.lastPathComponent)
+                continue
+            }
             for entry in services.recordings where !entry.isProject {
                 if rawText.contains(entry.name) {
                     allPaths.insert(normalizedPath(entry.path))
@@ -1172,6 +1187,7 @@ public struct ManageRecordingsModalView: View {
         openProjectFilePaths = openSet
         usedProjectPaths = allPaths
         usedProjectFileNames = allNames
+        unreadableProjects = unreadable.sorted()
         selectedPaths = selectedPaths.filter { !openSet.contains(normalizedPath($0)) }
     }
 }

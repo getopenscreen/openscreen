@@ -5438,6 +5438,7 @@ pub fn build_shortcuts_dialog(
 
 /// Dependencies for the Manage Recordings dialog (`dlg.recordings.full`).
 pub struct RecordingsDialogDeps {
+    pub projects_root: PathBuf,
     pub config_dir: PathBuf,
     pub settings: Rc<RefCell<PersistedNativeSettings>>,
     pub doc: Rc<RefCell<AxcutDocument>>,
@@ -5659,7 +5660,10 @@ pub fn build_recordings_manager_dialog(
                         format_bytes_human(total_bytes)
                     )
                 };
-                let detail = if sidecar_count > 0 {
+                let mut users: Vec<_> = targets.iter().flat_map(|b| b.used_by.clone()).collect();
+                users.sort();
+                users.dedup();
+                let mut detail = if sidecar_count > 0 {
                     if fr {
                         format!("Inclut {sidecar_count} fichier(s) associés (webcam / curseur).")
                     } else {
@@ -5670,6 +5674,13 @@ pub fn build_recordings_manager_dialog(
                 } else {
                     "Files will be moved to the system Trash.".to_string()
                 };
+                if !users.is_empty() {
+                    detail.push_str(&format!(
+                        "\n{} {}",
+                        if fr { "Utilisé par" } else { "Used by" },
+                        users.join(", ")
+                    ));
+                }
                 let confirm = gtk4::AlertDialog::builder()
                     .message(&msg)
                     .detail(&detail)
@@ -5734,6 +5745,7 @@ pub fn build_recordings_manager_dialog(
 
     let rebuild_list: Rc<dyn Fn()> = {
         let dir_fn = Rc::clone(&resolve_dir);
+        let projects_root = deps.projects_root.clone();
         let dir_l = dir_lbl.clone();
         let lb = list_box.clone();
         let doc_ref = Rc::clone(&deps.doc);
@@ -5750,7 +5762,12 @@ pub fn build_recordings_manager_dialog(
         Rc::new(move || {
             let rec_dir = dir_fn();
             dir_l.set_text(&format!("{f_prefix}: {}", rec_dir.display()));
-            let scan = scan_managed_recordings(&rec_dir, Some(&doc_ref.borrow()));
+            let scan = scan_managed_recordings(
+                &rec_dir,
+                &projects_root,
+                &[],
+                Some(&doc_ref.borrow()),
+            );
             let valid_paths: HashSet<PathBuf> = scan
                 .bundles
                 .iter()

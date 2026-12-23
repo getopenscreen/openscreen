@@ -1701,7 +1701,12 @@ fn save_project_atomic(ctx: &mut EditorWindowCtx, save_as: bool) -> bool {
 
 fn refresh_managed_recordings_state(ctx: &mut EditorWindowCtx) {
     let dir = ctx.state.effective_recordings_dir();
-    let scan = crate::recordings_store::scan_managed_recordings(&dir, Some(&ctx.state.doc));
+    let scan = crate::recordings_store::scan_managed_recordings(
+        &dir,
+        &ctx.state.effective_projects_dir(),
+        &ctx.state.recent_project_paths,
+        Some(&ctx.state.doc),
+    );
     let valid_paths: std::collections::HashSet<PathBuf> = scan
         .bundles
         .iter()

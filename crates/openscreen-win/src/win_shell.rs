@@ -6939,6 +6939,8 @@ unsafe extern "system" fn editor_wnd_proc(
                             ctx.state.edit_clip_crop_w = next[2];
                             ctx.state.edit_clip_crop_h = next[3];
                             ctx.state.sync_edit_clip_crop_px_drafts();
+                            // The frame and its handles are drawn from the layout.
+                            ctx.layout_dirty = true;
                         }
                         ActiveDrag::EditClipTrim { handle, track_rect } => {
                             let orig = ctx.state.edit_clip_orig_dur_sec.max(0.5);

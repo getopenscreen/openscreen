@@ -72,7 +72,7 @@ speech. A silent audio track is a different case. Confirm the stream layout with
   “too”, the caret after the new letter, captions updated during typing, the recorded voice
   unchanged and the word in D still “two”.
 - [ ] **TS-03 Type in time.** Type a word shorter than the pause in A. The next word stays.
-  The pause shows as a blank as wide as its length. Erase the last letter of a word said fast,
+  The pause shows as a blank as wide as its length, also after « Restore originals ». Erase the last letter of a word said fast,
   type it again: the word, its curve and the clips are exactly as before.
   Continue past the pause: a clip opens there by itself, the typing goes on in it, and no
   following word is lost. Delete a letter then type it again: nothing changes, punctuation
@@ -108,7 +108,7 @@ speech. A silent audio track is a different case. Confirm the stream layout with
   own words, cuts and sound.
 - [ ] **TS-12 Audio curve.** A, B and a passage with a generated voice show their real waveform.
   Type in the silence of C. Dots replace the curve under the new words only, never under a
-  blank. Undo. The real curve is back. Dots are absent from the exported video.
+  silence. Erase a recorded word: flat dots replace its curve. Undo. The real curve is back. Dots are absent from the exported video.
 
 ## Prepare and review
 

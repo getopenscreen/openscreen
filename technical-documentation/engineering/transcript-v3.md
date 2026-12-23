@@ -32,7 +32,7 @@ Le texte se lit et se modifie en continu. Aucune bascule de mode. Le curseur tra
 
 **Durée d’une lettre.** Chaque lettre a sa durée, la ponctuation n’en a pas. Effacer une lettre raccourcit le mot et laisse sa durée libre juste après. La retaper rend au mot son calage d’origine. Un mot n’est jamais partagé entre la vidéo et un clip inséré : il se resserre jusqu’à environ 1,25 fois un débit normal, puis passe en entier dans le clip.
 
-**Pauses.** Le temps d’un mot s’arrête où la voix s’arrête : une pause n’est jamais comptée dans le mot qui la suit. Les projets transcrits avant cette règle sont corrigés d’après le son à l’ouverture. Un blanc est large comme le texte qui y tient.
+**Pauses.** Est libre tout moment sans voix, ou dont la voix est effacée dans le texte. C’est le son qui dit où est le silence, jamais la transcription. Les plages de voix sont gardées avec le projet et s’appliquent aussi aux originaux restaurés. Sans fichier de voix séparé, tout le son de la vidéo est écouté : une musique forte peut y cacher une pause. Un blanc est large comme le texte qui y tient.
 
 **Retaper.** Effacer des lettres puis taper les mêmes rend l’état de départ, quel que soit le débit du mot. Seul un texte plus long que l’original peut demander un clip.
 
@@ -173,7 +173,7 @@ Les interrupteurs et les trois boutons avancés appellent le même calcul. Le r�
 | T10 | Modifier un passage après préparation avancée | Seuls les choix devenus obsolètes disparaissent |
 | T11 | Insérer « Salut », cliquer ailleurs, revenir à la fin, écrire « tout va bien » puis effacer un mot | Une insertion qui grandit et rétrécit, texte des voisins intact |
 | T12 | Ctrl+Retour arrière sur une parole, puis Ctrl+Suppr | Effacement de mots, aucune coupe ni suppression de prise |
-| T13 | Insérer du texte dans un silence puis annuler | Pointillés à la place de la courbe sur la seule plage du texte, puis retour de la courbe réelle |
+| T13 | Insérer du texte dans un silence puis annuler | Pointillés à la place de la courbe sur la seule plage du texte, puis retour de la courbe réelle. Une voix effacée donne des pointillés plats jusqu’à la génération |
 | T14 | Parler pendant qu’une vidéo joue sur l’ordinateur, puis importer une musique | Le transcript ne contient que les mots de l’utilisateur |
 
 Ces cas sont des critères de recette. Leur présence dans ce tableau ne constitue pas un résultat de test.

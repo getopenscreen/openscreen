@@ -5,7 +5,7 @@
 //! `src/lib/ai-edition/document/migrate.ts`, and
 //! `technical-documentation/architecture/document-model.md`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -51,6 +51,10 @@ pub struct AxcutDocument {
     /// that copying or loading a project never has to read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_narration: Option<std::sync::Arc<str>>,
+    /// Where the voice is in each recording, by the path of its sound, in seconds.
+    /// Everything else is silence. See [`crate::stt::follow_voice`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voice_spans: BTreeMap<String, Vec<(f64, f64)>>,
 }
 
 impl AxcutDocument {
@@ -1308,6 +1312,7 @@ pub fn create_empty_document(
         layout_regions: None,
         legacy_editor: None,
         original_narration: None,
+        voice_spans: BTreeMap::new(),
     }
 }
 

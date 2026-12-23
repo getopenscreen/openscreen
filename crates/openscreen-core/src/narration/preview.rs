@@ -20,6 +20,14 @@ impl Sheet {
         self.pieces
             .iter()
             .filter_map(|piece| {
+                if piece.gap() && piece.erased.is_some() && piece.audible {
+                    // The voice under erased text still plays. The next generation silences it.
+                    return Some(SpeechSpan {
+                        start_sec: piece.time.start,
+                        end_sec: piece.time.end,
+                        levels: vec![0.; 2],
+                    });
+                }
                 if !piece.has_text || piece.has_voice {
                     return None;
                 }

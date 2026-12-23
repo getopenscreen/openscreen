@@ -496,6 +496,7 @@ pub fn restore(doc: &mut AxcutDocument) -> Result<()> {
     );
     next.transcripts.clone_from(&original.transcripts);
     next.transcript.clone_from(&original.transcript);
+    crate::stt::follow_voice(&mut next);
     *doc = next;
     Ok(())
 }

@@ -2456,15 +2456,35 @@ mod tests {
     fn a_pause_inside_a_recorded_word_becomes_free_time() {
         let words: &[WordSpec<'_>] = &[("fin.", 0., 1.1), ("Donc", 1.1, 3.6), ("après", 3.6, 4.)];
         let mut doc = make_narrated_doc(&[("host", 4., words)]);
-        let speech: Vec<crate::stt::SttVadSegment> =
-            serde_json::from_str(r#"[{"start":0.0,"end":1.16},{"start":3.3,"end":4.0}]"#).unwrap();
-        let asset = doc.timeline.clips[0].asset_id.clone();
         for w in &mut doc.transcripts[0].words {
             w.source = Some(WordSource::Asr);
         }
-        assert!(crate::stt::trim_pauses(&mut doc, &asset, &speech));
-        assert!(!crate::stt::trim_pauses(&mut doc, &asset, &speech), "nothing left to do");
-        assert_eq!(said(&doc)[1], (0, "Donc".into(), 3300, 3600));
+        // Edited before its silences were known, so its originals still cover them.
+        let mut history = crate::commands::CommandHistory::new(10);
+        let mut old = doc.clone();
+        old.original_narration = serde_json::to_string(&doc).ok().map(Into::into);
+        history.push_snapshot("edit", old.clone());
+        let path = doc.assets.iter().find(|a| a.id == doc.timeline.clips[0].asset_id).unwrap();
+        doc.voice_spans = [(path.effective_audio_source_path().to_owned(), vec![(0., 1.16), (3.3, 4.)])].into();
+        old.voice_spans.clone_from(&doc.voice_spans);
+        assert!(crate::stt::follow_voice(&mut doc));
+        assert!(!crate::stt::follow_voice(&mut doc), "nothing left to do");
+        let donc = (0, "Donc".to_owned(), 3300, 3600);
+        assert_eq!(said(&doc)[..2], [(0, "fin.".into(), 0, 1160), donc.clone()]);
+        // Nothing brings the pause back into the word.
+        review::restore(&mut old).unwrap();
+        assert_eq!(said(&old)[1], donc);
+        let mut undone = doc.clone();
+        history.undo(&mut undone).unwrap();
+        assert_eq!(said(&undone)[1], donc);
+        let reopened: AxcutDocument = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+        assert_eq!(reopened, doc);
+        // Before the full stop, a word uses the pause behind it too.
+        let (mut end, mut editor) = (doc.clone(), Editor::<Option<()>>::default());
+        let mut sec = editor.place(&Sheet::new(&end), 3, false);
+        keys(&mut end, &mut editor, &mut sec, " bonjour");
+        assert!(Sheet::new(&end).writing_text().starts_with("fin bonjour."), "{}", Sheet::new(&end).writing_text());
+        assert_eq!((end.timeline.clips.len(), said(&end)[2].clone()), (1, donc));
         // Typing there fills the pause. It opens no clip.
         let mut editor = Editor::<Option<()>>::default();
         let mut sec = editor.place(&Sheet::new(&doc), 4, false);
@@ -2500,8 +2520,19 @@ mod tests {
         let (doc, _) = typed(words, 1., "bon", "<<<beau");
         assert_eq!(said(&doc)[1..], [(0, "beau".into(), 200, 600), (0, "tout".into(), 600, 1000)]);
         assert_eq!(doc.timeline.clips.len(), 1);
+        // Erased voice shows as a coming silence, a flat guide, until something takes its place.
+        let (gone, _) = typed(words, 1., "bon", "<<<");
+        let guide = speech_preview(&gone);
+        assert_eq!(guide.len(), 1, "{guide:?}");
+        assert!(guide[0].levels.iter().all(|v| *v == 0.) && (guide[0].start_sec - 0.2).abs() < 0.01, "{guide:?}");
         // The same word again is the recording again, whatever its pace.
         let (again, _) = typed(words, 1., "bon", "<<<bon");
+        assert!(speech_preview(&again).is_empty());
+        // Letters typed in a silence and removed again leave nothing behind.
+        let pause: &[WordSpec<'_>] = &[("bon", 0., 0.4), ("tout", 2.4, 2.8)];
+        let (none, _) = typed(pause, 2.8, "bon", " oui<<<");
+        assert_eq!(none.timeline.clips.len(), 1);
+        assert_eq!(none.timeline.erased_narration, [], "{:?}", speech_preview(&none));
         assert_eq!(said(&again), said(&make_narrated_doc(&[("host", 1., words)])));
         let (doc, _) = typed(words, 1., "bon", "<<<beau chocolat");
         assert_eq!(said(&doc)[..2], [(0, "un".into(), 0, 200), (0, "beau".into(), 200, 520)]);

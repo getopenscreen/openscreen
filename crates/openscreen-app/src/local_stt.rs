@@ -489,6 +489,7 @@ pub fn apply_recognition(
     }
     doc.transcripts.retain(|t| t.asset_id != tr.asset_id);
     doc.transcripts.push(tr);
+    openscreen_core::stt::follow_voice(doc);
     Ok(())
 }
 
@@ -587,23 +588,21 @@ pub fn transcribe_clip(
     Ok(json!({"clipId":clip_id,"assetId":clip.asset_id,"language":language,"wordCount":clip.word_refs.len()}))
 }
 
-/// Where the voice is in each recording whose words may still cover its pauses.
-/// Reading the sound takes time: call it off the interface thread.
-pub fn pauses(doc: &openscreen_core::document::AxcutDocument) -> Vec<(String, Vec<openscreen_core::stt::SttVadSegment>)> {
-    use openscreen_core::document::WordSource;
-    // Nobody says a word that slowly.
-    let long = |w: &openscreen_core::document::AxcutWord| {
-        w.source == Some(WordSource::Asr) && w.end_sec - w.start_sec > 0.3 + 0.1 * w.text.chars().count() as f64
-    };
-    doc.transcripts
-        .iter()
-        .filter(|t| t.words.iter().any(long))
-        .filter_map(|t| {
-            let asset = doc.assets.iter().find(|a| a.id == t.asset_id)?;
-            let voice = crate::take_sounds::speech_source(Path::new(asset.effective_audio_source_path())).ok()?;
-            Some((t.asset_id.clone(), openscreen_core::stt::speech_in(&voice_pcm(&voice).ok()?)))
-        })
-        .collect()
+/// Where the voice is in each transcribed recording the project knows nothing of yet, for
+/// its `voice_spans`. Reading the sound takes time: call it off the interface thread.
+pub fn voice_spans(doc: &openscreen_core::document::AxcutDocument) -> std::collections::BTreeMap<String, Vec<(f64, f64)>> {
+    let spoken = |id: &str| doc.transcripts.iter().any(|t| t.asset_id == id && !t.words.is_empty());
+    let mut found = std::collections::BTreeMap::new();
+    for asset in doc.assets.iter().filter(|a| spoken(&a.id)) {
+        let path = asset.effective_audio_source_path();
+        if doc.voice_spans.contains_key(path) || found.contains_key(path) {
+            continue;
+        }
+        if let Ok(pcm) = crate::take_sounds::speech_source(Path::new(path)).and_then(|voice| voice_pcm(&voice)) {
+            found.insert(path.to_owned(), openscreen_core::stt::speech_in(&pcm));
+        }
+    }
+    found
 }
 
 /// A sound as the recognition reads it: one channel, 16 kHz.

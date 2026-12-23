@@ -4,7 +4,7 @@ use crate::{
     audio_live::{is_generated_narration, is_narration, GENERATED_NARRATION, NARRATION as LANE},
     document::{
         AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack, AxcutClip, AxcutDocument,
-        AxcutRange, AxcutWord, ErasedNarration, RegionOrigin,
+        AxcutRange, AxcutWord, ErasedNarration, RegionOrigin, WordSource,
     },
     store::next_unique_id,
 };
@@ -142,7 +142,9 @@ pub(super) fn remember_audio_span(
         takes,
         previous_mutes,
     };
-    if is_original(clip, &entry) {
+    // Text typed in a silence never had a voice to bring back.
+    let typed = entry.word.source == Some(WordSource::Script) && entry.word.original_text.as_deref() == Some("");
+    if is_original(clip, &entry) && !(typed && entry.takes.is_empty()) {
         doc.timeline.erased_narration.push(entry);
     }
 }

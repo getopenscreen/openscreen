@@ -317,6 +317,9 @@ fn change(
         }
         Input::Type(data) => data,
     };
+    // In front of the punctuation that closes a sentence, a word starts with it: it takes no
+    // time, so the word may use the silence behind it.
+    joined |= !exact && !cells[i].text.is_empty() && !cells[i].text.iter().any(|c| c.is_alphanumeric());
     // `free` is set while the caret stands in free time instead of in a word.
     let mut free = (!cells[i].elastic && (cells[i].text.is_empty() || (k == 0 && !joined)))
         .then_some(start);

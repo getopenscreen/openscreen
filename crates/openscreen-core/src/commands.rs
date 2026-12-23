@@ -471,6 +471,7 @@ impl CommandHistory {
     pub fn undo(&mut self, doc: &mut AxcutDocument) -> Option<String> {
         let frame = self.undo_stack.pop_back()?;
         let current = std::mem::replace(doc, frame.snapshot);
+        keep_voice_spans(doc, &current);
         let label = frame.label;
         self.redo_stack.push(HistoryFrame {
             label: label.clone(),
@@ -483,12 +484,21 @@ impl CommandHistory {
     pub fn redo(&mut self, doc: &mut AxcutDocument) -> Option<String> {
         let frame = self.redo_stack.pop()?;
         let current = std::mem::replace(doc, frame.snapshot);
+        keep_voice_spans(doc, &current);
         let label = frame.label;
         self.undo_stack.push_back(HistoryFrame {
             label: label.clone(),
             snapshot: current,
         });
         Some(label)
+    }
+}
+
+/// What was heard in the recordings is not an edit: no undo forgets it.
+fn keep_voice_spans(doc: &mut AxcutDocument, current: &AxcutDocument) {
+    if doc.voice_spans != current.voice_spans {
+        doc.voice_spans.clone_from(&current.voice_spans);
+        crate::stt::follow_voice(doc);
     }
 }
 

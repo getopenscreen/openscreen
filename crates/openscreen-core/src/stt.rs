@@ -633,18 +633,26 @@ fn anchor_words(mut words: Vec<SttWordSegment>, anchors: &[f64], speech: &[SttVa
     own_words(words, None)
 }
 
-/// Where a 16 kHz mono recording is not silent. Pauses are at least 0.3 s long and
-/// 25 dB under the voice, so background noise or music never counts as one.
-pub fn speech_in(pcm: &[f32]) -> Vec<SttVadSegment> {
+/// Where the voice is in a 16 kHz mono recording. Pauses are at least 0.3 s long. A steady
+/// room noise or a hiss under the voice does not hide them, music as loud as the voice does.
+pub fn speech_in(pcm: &[f32]) -> Vec<(f64, f64)> {
     const HOP: usize = 320;
     const PAUSE: usize = 15;
-    let level: Vec<f32> = pcm.chunks(HOP).map(|b| b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).collect();
+    let level: Vec<f32> = pcm
+        .chunks(HOP)
+        .map(|b| 10. * (b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).max(1e-12).log10())
+        .collect();
     let mut sorted = level.clone();
     sorted.sort_by(f32::total_cmp);
-    let Some(voice) = sorted.get(sorted.len() * 9 / 10).filter(|v| **v > 0.) else { return Vec::new() };
-    let time = |i: usize| i as f64 * HOP as f64 / 16_000.;
+    let at = |percent: usize| sorted.get(sorted.len() * percent / 100).copied().unwrap_or(-120.);
+    // 27 dB under the voice, or just over the noise of the room when it is louder than that.
+    let (noise, voice) = (at(10), at(98));
+    if voice < -80. {
+        return Vec::new();
+    }
+    let heard = (noise + 8.).min(voice - 14.).max(voice - 27.);
     let mut out: Vec<(usize, usize)> = Vec::new();
-    for i in (0..level.len()).filter(|i| level[*i] > voice * 0.003) {
+    for i in (0..level.len()).filter(|i| level[*i] > heard) {
         match out.last_mut() {
             Some(run) if i < run.1 + PAUSE => run.1 = i + 1,
             _ => out.push((i, i + 1)),
@@ -652,50 +660,66 @@ pub fn speech_in(pcm: &[f32]) -> Vec<SttVadSegment> {
     }
     // A click in a pause is not a word.
     out.retain(|(a, b)| b - a >= 3);
-    out.into_iter().map(|(a, b)| SttVadSegment { start_sec: time(a), end_sec: time(b) }).collect()
+    let time = |i: usize| i as f64 * HOP as f64 / 16_000.;
+    out.into_iter().map(|(a, b)| (time(a), time(b))).collect()
 }
 
-/// Take the pauses out of the words of a project transcribed before
-/// [`anchor_words_on_speech`] did it. Words only get shorter, and a word that was
-/// written or corrected keeps its time.
-pub fn trim_pauses(doc: &mut AxcutDocument, asset_id: &str, speech: &[SttVadSegment]) -> bool {
-    let mut changed = false;
-    let mut trim = |word: &mut AxcutWord| {
-        // A word covering a pause was said on the side that has more of it.
-        let said = speech
-            .iter()
-            .map(|v| (word.start_sec.max(v.start_sec), word.end_sec.min(v.end_sec)))
-            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
-            .filter(|(start, end)| end - start >= MIN_WORD_SEC);
-        if let Some(said) = said.filter(|s| *s != (word.start_sec, word.end_sec)) {
-            (word.start_sec, word.end_sec) = said;
-            changed = true;
+/// The sound says where the silence is, never the transcription: take the pauses of
+/// `voice_spans` out of the recorded words, and leave no voice in the free time after them.
+/// A word that was written or corrected keeps its time. Call it whenever words come from elsewhere.
+pub fn follow_voice(doc: &mut AxcutDocument) -> bool {
+    let mut any = false;
+    for tr in &mut doc.transcripts {
+        let Some(asset) = doc.assets.iter().find(|a| a.id == tr.asset_id) else { continue };
+        let Some(voice) = doc.voice_spans.get(asset.effective_audio_source_path()) else { continue };
+        let mut changed = false;
+        let mut trim = |word: &mut AxcutWord| {
+            // A word covering a pause was said on the side that has more of it.
+            let said = voice
+                .iter()
+                .map(|v| (word.start_sec.max(v.0), word.end_sec.min(v.1)))
+                .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+                .filter(|(start, end)| end - start >= MIN_WORD_SEC);
+            if let Some(said) = said.filter(|s| *s != (word.start_sec, word.end_sec)) {
+                (word.start_sec, word.end_sec) = said;
+                changed = true;
+            }
+        };
+        tr.words.iter_mut().filter(|w| w.source == Some(WordSource::Asr)).for_each(&mut trim);
+        let clips = &mut doc.timeline.clips;
+        for erased in &mut doc.timeline.erased_narration {
+            if clips.iter().any(|c| c.id == erased.clip_id && c.asset_id == tr.asset_id) {
+                trim(&mut erased.word);
+            }
         }
-    };
-    let Some(tr) = doc.transcripts.iter_mut().find(|t| t.asset_id == asset_id) else { return false };
-    tr.words.iter_mut().filter(|w| w.source == Some(WordSource::Asr)).for_each(&mut trim);
-    let clips = &mut doc.timeline.clips;
-    for erased in &mut doc.timeline.erased_narration {
-        if clips.iter().any(|c| c.id == erased.clip_id && c.asset_id == asset_id) {
-            trim(&mut erased.word);
+        // The last word before a pause goes on until the voice stops.
+        for i in 0..tr.words.len() {
+            let next = tr.words.get(i + 1).map_or(f64::MAX, |w| w.start_sec);
+            let word = &mut tr.words[i];
+            let rest = voice.iter().find(|v| v.0 < word.end_sec && word.end_sec < v.1);
+            if let Some(v) = rest.filter(|v| word.source == Some(WordSource::Asr) && v.1 <= next && v.1 - word.end_sec <= 0.3) {
+                word.end_sec = v.1;
+                changed = true;
+            }
+        }
+        if !changed {
+            continue;
+        }
+        any = true;
+        for seg in &mut tr.segments {
+            let mut said = tr.words.iter().filter(|w| w.segment_id == seg.id);
+            if let Some(first) = said.next() {
+                (seg.start_sec, seg.end_sec) = (first.start_sec, said.next_back().unwrap_or(first).end_sec);
+            }
+        }
+        for clip in clips.iter_mut().filter(|c| c.asset_id == tr.asset_id) {
+            crate::timeline::sync_clip_words(clip, tr);
+        }
+        if doc.transcript.as_ref().is_some_and(|t| t.asset_id == tr.asset_id) {
+            doc.transcript = Some(tr.clone());
         }
     }
-    if !changed {
-        return false;
-    }
-    for seg in &mut tr.segments {
-        let mut said = tr.words.iter().filter(|w| w.segment_id == seg.id);
-        if let Some(first) = said.next() {
-            (seg.start_sec, seg.end_sec) = (first.start_sec, said.next_back().unwrap_or(first).end_sec);
-        }
-    }
-    for clip in clips.iter_mut().filter(|c| c.asset_id == asset_id) {
-        crate::timeline::sync_clip_words(clip, tr);
-    }
-    if doc.transcript.as_ref().is_some_and(|t| t.asset_id == asset_id) {
-        doc.transcript = Some(tr.clone());
-    }
-    true
+    any
 }
 
 fn round_ms(sec: f64) -> f64 {
@@ -1440,7 +1464,7 @@ mod tests {
         assert_eq!((at(2), at(3)), ((9.55, 10.33), (12.0, 12.1)));
         assert_eq!((at(4), at(5)), ((15.58, 15.71), (16.1, 17.21)));
 
-        // The sound alone finds the same pause, and never one under a constant noise.
+        // The sound alone finds the same pause, also over the noise of a room. Not under loud music.
         let tone = |quiet: f32| -> Vec<f32> {
             (0..48_000)
                 .map(|i| if (16_000..32_000).contains(&i) { quiet } else { 0.2 } * (i as f32 * 0.3).sin())
@@ -1448,8 +1472,9 @@ mod tests {
         };
         let found = speech_in(&tone(0.0005));
         assert_eq!(found.len(), 2);
-        assert!((found[0].end_sec - 1.).abs() < 0.03 && (found[1].start_sec - 2.).abs() < 0.03, "{found:?}");
-        assert_eq!(speech_in(&tone(0.02)).len(), 1);
+        assert!((found[0].1 - 1.).abs() < 0.03 && (found[1].0 - 2.).abs() < 0.03, "{found:?}");
+        assert_eq!(speech_in(&tone(0.02)).len(), 2);
+        assert_eq!(speech_in(&tone(0.1)).len(), 1);
         assert!(speech_in(&[0.; 16_000]).is_empty());
     }
 

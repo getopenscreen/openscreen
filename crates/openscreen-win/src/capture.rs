@@ -1520,6 +1520,7 @@ pub fn import_capture_into_store(
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     store.save_project(updated)
 }

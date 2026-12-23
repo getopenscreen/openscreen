@@ -56,6 +56,7 @@ fn make_clip(
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     }
 }
 

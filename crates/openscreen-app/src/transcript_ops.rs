@@ -651,6 +651,7 @@ pub fn splice_inserted_speech_clip(
             muted: false,
             label: format!("AI Speech: {}", short_speech_label(&clean_text)),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         doc.audio_tracks.extend(split_right);
         doc.audio_tracks
@@ -790,6 +791,7 @@ pub fn splice_inserted_speech_clip(
             split_source_sec: t_src,
             animated_webcam_path: clean_webcam_path,
         }),
+        sound: None,
     };
 
     let c_s0 = host_clip.source_start_sec;
@@ -1218,6 +1220,7 @@ pub fn attach_generated_avatar_clip_to_doc(
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     };
 
     match placement {
@@ -1876,6 +1879,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "a1".into(),
@@ -2335,6 +2339,7 @@ mod tests {
             muted: false,
             label: "Voiceover 1".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         let vo_out = splice_inserted_speech_clip(
             &mut doc,
@@ -2392,6 +2397,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "a1".into(),

@@ -2753,6 +2753,7 @@ mod zoom_navigator_tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.zoom_ranges.push(AxcutZoomRegion {
             id: "z1".into(),
@@ -2900,6 +2901,7 @@ mod zoom_navigator_tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         let mut cache = TimelineModelCache::default();

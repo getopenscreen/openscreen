@@ -2507,6 +2507,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc
     }

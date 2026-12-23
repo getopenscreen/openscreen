@@ -12436,6 +12436,7 @@ mod perf_regression_tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         let state = EditorPilotState::new(doc, crate::theme::ThemeMode::Dark, "en");
         let _ = gpu

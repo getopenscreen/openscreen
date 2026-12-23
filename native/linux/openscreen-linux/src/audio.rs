@@ -1179,6 +1179,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.mute_ranges.push(AxcutRange {
             start_sec: 2.0,
@@ -1205,6 +1206,7 @@ mod tests {
             muted: false,
             label: "VO".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
 
         let mut engine = LiveAudioEngine::new(Box::new(CaptureRingSink::default()));
@@ -1261,6 +1263,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         let worker = LiveAudioWorker::spawn(doc, false);
@@ -1395,6 +1398,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         let f0 = 440.0_f64;

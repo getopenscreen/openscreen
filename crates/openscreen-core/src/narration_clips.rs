@@ -282,6 +282,7 @@ pub fn insert_hold(
             split_source_sec: at,
             animated_webcam_path: None,
         }),
+        sound: None,
     };
     let tr = doc.transcripts.iter().find(|t| t.asset_id == host.asset_id);
     let transcript = empty_transcript(&asset_id, tr.map_or("en", |t| &t.language));

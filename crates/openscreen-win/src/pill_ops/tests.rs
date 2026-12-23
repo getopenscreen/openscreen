@@ -576,6 +576,7 @@ fn audio_pill_left_and_right_edge_trim_updates_offset_and_preserves_source_durat
         source_start_sec: Some(1.0),
         source_end_sec: None,
         origin: RegionOrigin::User,
+        level_keys: Vec::new(),
     });
     st.selected_id = Some("aud_1".into());
     st.inspector_open = true;

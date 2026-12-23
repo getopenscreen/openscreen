@@ -3006,6 +3006,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         let win = OpenScreenAppWindow::build(&app, Some(doc.clone()), projects_root.clone());

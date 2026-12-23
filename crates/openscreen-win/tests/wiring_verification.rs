@@ -932,6 +932,7 @@ fn p1_wasapi_loudness_gain_scales_primary_and_voiceover_not_music() {
         end_overflow_ms: None,
         label: "VO".into(),
         origin: openscreen_core::document::RegionOrigin::User,
+        level_keys: Vec::new(),
     });
     doc.audio_tracks.push(AxcutAudioTrack {
         id: "tr_mus".into(),
@@ -953,6 +954,7 @@ fn p1_wasapi_loudness_gain_scales_primary_and_voiceover_not_music() {
         end_overflow_ms: None,
         label: "Music".into(),
         origin: openscreen_core::document::RegionOrigin::User,
+        level_keys: Vec::new(),
     });
 
     let const_pcm = Arc::new(DecodedAssetPcm::from_mono(vec![0.1_f32; 48_000], 48_000));

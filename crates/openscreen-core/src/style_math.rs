@@ -779,6 +779,7 @@ mod tests {
                 crop_region: crop,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
         }
         doc

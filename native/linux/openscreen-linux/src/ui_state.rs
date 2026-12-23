@@ -1583,6 +1583,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.zoom_ranges.push(AxcutZoomRegion {
             id: "z1".into(),
@@ -1712,6 +1713,7 @@ mod tests {
                 muted: false,
                 label: lane.into(),
                 origin: RegionOrigin::User,
+                level_keys: Vec::new(),
             });
         }
         let model = V4TimelineModel::build(&doc, 0., 1000., false, 1.);

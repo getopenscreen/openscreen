@@ -14630,6 +14630,7 @@ fn import_media_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
                 muted: false,
                 label: label.clone(),
                 origin: RegionOrigin::User,
+                level_keys: Vec::new(),
             });
         ctx.state.selected_id = Some(track_id);
         ctx.state.inspector_open = true;

@@ -1263,6 +1263,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         // Pure resolver succeeds without calling `stat()` on the GTK main thread.

@@ -1961,6 +1961,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                         split_source_sec: split_src,
                         animated_webcam_path: None,
                     }),
+                    sound: None,
                 });
                 doc.timeline.clips = resequence_clips(&doc.timeline.clips);
                 Ok(serde_json::to_value(McpInsertSpeechOutcome {
@@ -2408,6 +2409,7 @@ mod tests {
                         split_source_sec: 0.0,
                         animated_webcam_path: None,
                     }),
+                    sound: None,
                 });
                 Ok(McpInsertSpeechOutcome {
                     clip_id: cid,
@@ -2536,6 +2538,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         store.save_project(doc).unwrap();
         let mut ctx = McpCoreContext::new(ProjectStore::new(&dir), true);
@@ -2644,6 +2647,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         let custom_path = dir.join("my-demo-project.openscreen");
         openscreen_core::store::write_file_atomic(

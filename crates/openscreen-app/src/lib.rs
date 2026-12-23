@@ -20,7 +20,7 @@ pub mod avatar_store;
 pub mod catalogs;
 pub mod chat_store;
 pub mod clip_wave;
-pub mod take_sounds;
+pub use openscreen_core::take_sounds;
 pub mod ffi;
 pub mod local_stt;
 pub mod lucide_data;

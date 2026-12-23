@@ -7872,6 +7872,7 @@ impl EditorPilotState {
                 muted: false,
                 label: label.clone(),
                 origin: RegionOrigin::User,
+                level_keys: Vec::new(),
             });
         self.selected_id = Some(track_id.clone());
         self.selected_inserted_clip_id = None;
@@ -12322,6 +12323,7 @@ pub fn create_demo_project_document() -> AxcutDocument {
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     doc.zoom_ranges.push(AxcutZoomRegion {
         id: "zoom_1".into(),

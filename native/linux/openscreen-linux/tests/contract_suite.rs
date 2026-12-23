@@ -96,6 +96,7 @@ fn end_to_end_linux_headless_contracts() {
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     });
     doc.transcript = Some(AxcutTranscript {
         asset_id: "a1".into(),

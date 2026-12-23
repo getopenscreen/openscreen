@@ -1984,6 +1984,8 @@ unsafe fn run_multi_inner(
                 // Décodage et étirement audio lancés dès le début du clip pour recouvrir
                 // tout son rendu vidéo, y compris sur un export mono-clip.
                 let path = clip.screen.clone();
+                let sounds = scene.as_ref().and_then(|s| s.clips.get(clip_index))
+                    .map(|c| c.sounds.clone()).unwrap_or_default();
                 let source_start_sec = clip.source_start_sec;
                 let segments = speed_segments.to_vec();
                 let audio_control = control.clone();
@@ -1991,6 +1993,7 @@ unsafe fn run_multi_inner(
                     decode_and_stretch_clip_audio(
                         clip_index,
                         &path,
+                        &sounds,
                         source_start_sec,
                         source_end_sec,
                         &segments,

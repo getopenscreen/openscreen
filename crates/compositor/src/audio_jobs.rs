@@ -22,11 +22,12 @@
 //! sur le même chemin, en lecture seule lui aussi.
 
 use crate::audio::{
-    apply_gain_db, conform_owned_clip_pcm, decode_clip_audio_cancellable,
-    loudness_gain_db_cancellable, PlanarPcm,
+    apply_gain_db, apply_line, conform_owned_clip_pcm, decode_clip_audio_cancellable,
+    loudness_gain_db_cancellable, PlanarPcm, AUDIO_OUTPUT_CHANNELS, AUDIO_OUTPUT_SAMPLE_RATE,
 };
 use crate::export_control::{ExportCancelled, ExportControl};
 use crate::regions::SpeedSegment;
+use crate::scene::SceneClipSound;
 use std::collections::VecDeque;
 use std::thread::JoinHandle;
 
@@ -49,6 +50,7 @@ const MAX_INFLIGHT_AUDIO_JOBS: usize = 4;
 pub fn decode_and_stretch_clip_audio(
     clip_index: usize,
     screen_path: &str,
+    sounds: &[SceneClipSound],
     source_start_sec: f64,
     source_end_sec: f64,
     speed_segments: &[SpeedSegment],
@@ -58,7 +60,7 @@ pub fn decode_and_stretch_clip_audio(
     if control.check().is_err() {
         return None;
     }
-    match decode_clip_audio_cancellable(screen_path, source_start_sec, source_end_sec, control) {
+    match decode_clip_sounds(screen_path, sounds, source_start_sec, source_end_sec, control) {
         Ok(Some(pcm)) => {
             if control.check().is_err() {
                 return None;
@@ -89,6 +91,45 @@ pub fn decode_and_stretch_clip_audio(
             None
         }
     }
+}
+
+/// Le mixage du clip, ou la somme de ses sons quand leur volume a été réglé : chacun suit sa
+/// ligne de niveau en temps source, donc avant l'étirement.
+fn decode_clip_sounds(
+    screen_path: &str,
+    sounds: &[SceneClipSound],
+    source_start_sec: f64,
+    source_end_sec: f64,
+    control: &ExportControl,
+) -> anyhow::Result<Option<PlanarPcm>> {
+    if sounds.is_empty() {
+        return decode_clip_audio_cancellable(screen_path, source_start_sec, source_end_sec, control);
+    }
+    let mut mixed: Option<PlanarPcm> = None;
+    // Un chemin vide est une source qui n'a rien enregistré.
+    for sound in sounds.iter().filter(|s| !s.path.is_empty() && s.line.iter().any(|p| p[1] > 0.0)) {
+        let Some(mut pcm) =
+            decode_clip_audio_cancellable(&sound.path, source_start_sec, source_end_sec, control)?
+        else {
+            continue;
+        };
+        apply_line(&mut pcm, &sound.line, source_start_sec);
+        let Some(sum) = &mut mixed else {
+            mixed = Some(pcm);
+            continue;
+        };
+        for (into, from) in sum.iter_mut().zip(pcm) {
+            if into.len() < from.len() {
+                into.resize(from.len(), 0.0);
+            }
+            into.iter_mut().zip(from).for_each(|(a, b)| *a += b);
+        }
+    }
+    // Tout est coupé : du silence voulu, pas un flux manquant.
+    Ok(Some(mixed.unwrap_or_else(|| {
+        let len = (source_end_sec - source_start_sec).max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64;
+        vec![vec![0.0; len.round() as usize]; AUDIO_OUTPUT_CHANNELS]
+    })))
 }
 
 /// Collecte les résultats de jobs indexés lancés au fil du parcours, en bornant le nombre
@@ -286,6 +327,7 @@ mod tests {
         let pcm = decode_and_stretch_clip_audio(
             0,
             "/nonexistent/cancelled-clip.mp4",
+            &[],
             0.0,
             60.0,
             &[],
@@ -293,6 +335,54 @@ mod tests {
             &control,
         );
         assert!(pcm.is_none());
+    }
+
+    /// Une seconde à niveau constant, en stéréo 16 bits.
+    fn wav(name: &str, level: f32) -> String {
+        let path = std::env::temp_dir().join(format!("openscreen-clip-sounds-{}-{name}.wav", std::process::id()));
+        let data = (0..AUDIO_OUTPUT_SAMPLE_RATE * 2)
+            .flat_map(|_| ((level * 32768.0) as i16).to_le_bytes())
+            .collect::<Vec<u8>>();
+        let mut out = Vec::from(*b"RIFF");
+        out.extend((36 + data.len() as u32).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(16u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(2u16.to_le_bytes());
+        out.extend((AUDIO_OUTPUT_SAMPLE_RATE as u32).to_le_bytes());
+        out.extend((AUDIO_OUTPUT_SAMPLE_RATE as u32 * 4).to_le_bytes());
+        out.extend(4u16.to_le_bytes());
+        out.extend(16u16.to_le_bytes());
+        out.extend(b"data");
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        std::fs::write(&path, out).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn each_sound_of_a_clip_follows_its_own_line() {
+        let (voice, system) = (wav("voice", 0.1), wav("system", 0.2));
+        let sound = |path: &str, line: Vec<[f64; 2]>| SceneClipSound { path: path.to_owned(), line };
+        let decode = |sounds: &[SceneClipSound]| {
+            decode_clip_sounds(&voice, sounds, 0.0, 1.0, &ExportControl::default()).unwrap().unwrap()
+        };
+        // La voix descend jusqu'au silence au milieu, le son système reste tel quel.
+        let mixed = decode(&[
+            sound(&voice, vec![[0.0, 0.5], [0.5, 0.0], [1.0, 0.5]]),
+            sound(&system, vec![[0.0, 0.5], [1.0, 0.5]]),
+        ]);
+        let at = |sec: f64| mixed[1][(sec * AUDIO_OUTPUT_SAMPLE_RATE as f64) as usize];
+        assert!((at(0.02) - 0.292).abs() < 0.003, "{}", at(0.02));
+        assert!((at(0.25) - 0.225).abs() < 0.003, "{}", at(0.25));
+        assert!((at(0.5) - 0.2).abs() < 0.003, "{}", at(0.5));
+
+        let silent = decode(&[sound(&voice, vec![[0.0, 0.0], [1.0, 0.0]]), sound("", vec![[0.0, 0.5]])]);
+        assert_eq!(silent[0].len(), AUDIO_OUTPUT_SAMPLE_RATE as usize);
+        assert!(silent[0].iter().all(|s| *s == 0.0));
+        for path in [voice, system] {
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

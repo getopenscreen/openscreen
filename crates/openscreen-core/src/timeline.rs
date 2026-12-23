@@ -314,6 +314,7 @@ pub fn append_video_asset(doc: &mut AxcutDocument, asset_id: &str) -> Option<Str
         crop_region: None,
         rotation: None,
         inserted_speech: None,
+        sound: None,
     };
     if let Some(tr) = doc
         .transcripts

@@ -160,6 +160,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.zoom_ranges.push(AxcutZoomRegion {
             id: "zoom_1".into(),
@@ -450,6 +451,7 @@ mod tests {
             muted: false,
             label: "Voiceover".into(),
             origin: openscreen_core::document::RegionOrigin::Agent,
+            level_keys: Vec::new(),
         });
         let lay_after = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(!lay_after
@@ -2910,6 +2912,7 @@ mod tests {
             muted: false,
             label: "BGM.mp3".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         state.doc.audio_tracks.push(AxcutAudioTrack {
             id: "vo_track_1".into(),
@@ -2931,6 +2934,7 @@ mod tests {
             muted: false,
             label: "Mic voiceover".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         let audio_layout = compute_editor_layout(&state, 1440.0, 900.0);
         let original = audio_layout.inspector_controls.iter()
@@ -3044,6 +3048,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.zoom_ranges.clear();
         let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
@@ -3347,6 +3352,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
             mdoc.timeline.clips.push(AxcutClip {
                 id: "c1".into(),
@@ -3361,6 +3367,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
             mdoc.transcripts.push(AxcutTranscript {
                 asset_id: "a_fr".into(),
@@ -3481,6 +3488,7 @@ mod tests {
             end_overflow_ms: None,
             origin: RegionOrigin::User,
             label: "BGM".into(),
+            level_keys: Vec::new(),
         });
         state.selected_id = Some("aud_fit_1".into());
         let lay_aud = compute_editor_layout(&state, 1440.0, 900.0);
@@ -6089,6 +6097,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             },
             AxcutClip {
                 id: "c2".into(),
@@ -6103,6 +6112,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             },
         ];
         // Trim on clip 2 at SOURCE [1.0..2.5] -> RAW ruler [5.0..6.5] (NOT [1.0..2.5]!)
@@ -6790,6 +6800,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "a1".into(),
@@ -7069,6 +7080,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         let mut st_ec = EditorPilotState::new(multi_doc, ThemeMode::Dark, "en");
         st_ec.open_edit_clip(Some("clip_1"));

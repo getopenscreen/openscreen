@@ -713,6 +713,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.legacy_editor = Some(serde_json::json!({
             "webcamLayoutPreset": default_preset

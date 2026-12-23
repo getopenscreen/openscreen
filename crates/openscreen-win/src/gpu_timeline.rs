@@ -1934,6 +1934,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         let mut state =
             crate::ui_model::EditorPilotState::new(doc, crate::theme::ThemeMode::Dark, "en");

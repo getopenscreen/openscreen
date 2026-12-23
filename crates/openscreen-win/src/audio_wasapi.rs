@@ -2464,6 +2464,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.mute_ranges.push(AxcutRange {
             start_sec: 1.0,
@@ -2533,6 +2534,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         bind_take(&mut doc, "host", 2.125, 2.5, std::path::Path::new("take.wav"), 125).unwrap();
         silence(&mut doc, "host", 2.5, 2.625);
@@ -2614,6 +2616,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         // Build deterministic decoded PCM where sample[i] == i / 48000.0 so we can prove
@@ -2714,6 +2717,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.clips.push(AxcutClip {
             id: "clip2".into(),
@@ -2728,6 +2732,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.audio_tracks.push(AxcutAudioTrack {
             id: "vo1".into(),
@@ -2749,6 +2754,7 @@ mod tests {
             muted: false,
             label: "Voiceover".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
 
         // Mix into a 44.1 kHz output device (like Logitech PRO X) from 48 kHz asset buffers!
@@ -2841,6 +2847,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         // 1 kHz sine tone at 0.25 amplitude
         let sr = 48_000usize;
@@ -2966,6 +2973,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.audio_tracks.push(openscreen_core::document::AxcutAudioTrack {
             id: "aud_music".into(),
@@ -2987,6 +2995,7 @@ mod tests {
             muted: false,
             label: "BGM".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
 
         let tone = vec![0.5_f32; sr * 4];
@@ -3026,6 +3035,7 @@ mod tests {
             muted: false,
             label: "VO".into(),
             origin: RegionOrigin::User,
+            level_keys: Vec::new(),
         });
         let mut mixer_duck = SharedAudioMixerState::new(doc, sr as u32);
         mixer_duck.clock.mute_recording = true;
@@ -3081,6 +3091,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
         doc.timeline.trim_ranges.push(AxcutTrimRange {
             id: "tr1".into(),
@@ -3212,6 +3223,7 @@ mod tests {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
 
         let audio = Arc::new(Mutex::new(SharedAudioMixerState::new(doc.clone(), 16_000)));
@@ -3327,6 +3339,7 @@ mod tests {
                 crop_region: None,
                 rotation: None,
                 inserted_speech: None,
+                sound: None,
             });
             if (rate - 1.0).abs() > 0.01 {
                 doc.timeline.speed_ranges.push(AxcutRange {

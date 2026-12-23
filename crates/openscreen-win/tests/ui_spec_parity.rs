@@ -592,6 +592,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
             crop_region: None,
             rotation: None,
             inserted_speech: None,
+            sound: None,
         });
     }
     let first_clip_id = state.doc.timeline.clips[0].id.clone();

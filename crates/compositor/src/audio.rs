@@ -2078,6 +2078,36 @@ pub(crate) fn assemble_export_audio(
     finish_audio(mix_click_hits(with_tracks, &scene.click_sound), scene.audio)
 }
 
+/// Follow a level line drawn in the timeline: `[second, level]` points, straight from one
+/// to the next and flat outside them. `from_sec` is the moment of the first sample. Level 0
+/// is silence, 0.5 the sound untouched and 1 is +12 dB: `openscreen_core::clip_sound::gain`.
+pub(crate) fn apply_line(pcm: &mut PlanarPcm, line: &[[f64; 2]], from_sec: f64) {
+    let (Some(first), Some(last)) = (line.first(), line.last()) else { return };
+    let rate = AUDIO_OUTPUT_SAMPLE_RATE as f64;
+    let gain = |level: f64| (level.clamp(0.0, 1.0) * 2.0).powi(2) as f32;
+    let len = pcm.first().map_or(0, Vec::len);
+    let mut next = 0;
+    for i in 0..len {
+        let at = from_sec + i as f64 / rate;
+        while next < line.len() && line[next][0] <= at {
+            next += 1;
+        }
+        let level = match next {
+            0 => first[1],
+            n if n == line.len() => last[1],
+            n => {
+                let ([a, from], [b, to]) = (line[n - 1], line[n]);
+                from + (to - from) * (at - a) / (b - a)
+            }
+        };
+        for plane in pcm.iter_mut() {
+            if let Some(sample) = plane.get_mut(i) {
+                *sample *= gain(level);
+            }
+        }
+    }
+}
+
 /// Reuse the clip allocation when one segment covers the whole programme.
 pub(crate) fn assemble_owned_pcm(
     mut clips: Vec<Option<PlanarPcm>>,
@@ -2236,7 +2266,7 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     if trim_end <= trim_start {
         return;
     }
-    let decoded = match decode_clip_audio(&track.path, trim_start, trim_end) {
+    let mut decoded = match decode_clip_audio(&track.path, trim_start, trim_end) {
         Ok(Some(pcm)) if rate != 1.0 => {
             let samples = ((trim_end - trim_start) / rate * AUDIO_OUTPUT_SAMPLE_RATE as f64)
                 .round() as usize;
@@ -2245,6 +2275,9 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
         Ok(Some(pcm)) => pcm,
         _ => return,
     };
+    for line in &track.lines {
+        apply_line(&mut decoded, line, 0.0);
+    }
     // The app's own range is -60..+12 dB (the inspector slider); clamping at
     // -12 here floored every quiet bed at a tenth of the attenuation asked for.
     // A voiceover is voice, levelled like the recording (see `loudness_gain_db`); its

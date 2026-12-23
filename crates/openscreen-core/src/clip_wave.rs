@@ -46,6 +46,29 @@ fn level(waves: &mut [ClipWave], of: fn(&mut ClipWave) -> &mut Vec<f32>) -> bool
 /// Quiet sounds stay legible: each curve has its own full scale.
 pub fn clip_waves(
     doc: &AxcutDocument,
+    peaks: impl FnMut(&AxcutAsset) -> Sounds,
+) -> Vec<ClipWave> {
+    // Each curve is scaled as recorded, then follows its level line: lowering the only
+    // clip of a project must lower its curve too.
+    let mut recorded = doc.clone();
+    recorded.timeline.clips.iter_mut().for_each(|c| c.sound = None);
+    let mut waves = recorded_waves(&recorded, peaks);
+    for wave in &mut waves {
+        let Some(clip) = doc.timeline.clips.iter().find(|c| c.id == wave.clip_id) else { continue };
+        let Some(sound) = &clip.sound else { continue };
+        let [from, to] = crate::clip_sound::edges(clip);
+        for (curve, line) in [(&mut wave.levels, &sound.voice), (&mut wave.others, &sound.others)] {
+            let step = (to - from) / curve.len().max(1) as f64;
+            for (i, v) in curve.iter_mut().enumerate() {
+                *v = (*v * line.gain_at(from + (i as f64 + 0.5) * step)).min(1.);
+            }
+        }
+    }
+    waves
+}
+
+fn recorded_waves(
+    doc: &AxcutDocument,
     mut peaks: impl FnMut(&AxcutAsset) -> Sounds,
 ) -> Vec<ClipWave> {
     let mut of = |id: &str| doc.assets.iter().find(|a| a.id == id).map(&mut peaks).unwrap_or_default();

@@ -2445,7 +2445,9 @@ impl FalProgress {
     }
 }
 
-/// Submit a request to `https://queue.fal.run/{model_path}`, poll `status_url` every 1.5 s
+const FAL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// Submit a request to `https://queue.fal.run/{model_path}`, poll `status_url` every 0.6 s
 /// (cancellable) until `COMPLETED`, and return the final JSON result from `response_url` (or
 /// return immediately if `fal.ai` responds synchronously).
 pub fn fal_queue_run(
@@ -2517,17 +2519,28 @@ fn fal_queue_run_with_base(
     let body_bytes = serde_json::to_vec(payload)?;
 
     on_progress(FalProgress::Submitting);
-    let (status, resp) = http_request_bytes(
-        "POST",
-        &submit_url,
-        &[
-            ("Authorization", auth_hdr.as_str()),
-            ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
-        ],
-        Some(&body_bytes),
-        Duration::from_secs(120),
-    )?;
+    // A 429 was refused before being accepted or billed, so sending it again
+    // cannot pay twice. Simultaneous passages make it more likely.
+    let mut retries = [1, 2, 4, 8].into_iter();
+    let (status, resp) = loop {
+        let reply = http_request_bytes(
+            "POST",
+            &submit_url,
+            &[
+                ("Authorization", auth_hdr.as_str()),
+                ("Content-Type", "application/json"),
+                ("Accept", "application/json"),
+            ],
+            Some(&body_bytes),
+            Duration::from_secs(120),
+        )?;
+        let Some(wait) = retries.next().filter(|_| reply.0 == 429) else {
+            break reply;
+        };
+        if sleep_cancellable(cancel, Duration::from_secs(wait)) {
+            anyhow::bail!("fal.ai request cancelled");
+        }
+    };
     if !(200..300).contains(&status) {
         anyhow::bail!("{}", format_fal_http_error(clean_path, status, &resp));
     }
@@ -2600,6 +2613,11 @@ fn fal_queue_run_with_base(
             None,
             Duration::from_secs(30),
         )?;
+        if pst == 429 {
+            // Only the status check was refused. The accepted job continues.
+            sleep_cancellable(cancel, Duration::from_secs(2));
+            continue;
+        }
         if !(200..300).contains(&pst) {
             anyhow::bail!("{}", format_fal_http_error(clean_path, pst, &presp));
         }
@@ -2620,7 +2638,7 @@ fn fal_queue_run_with_base(
             anyhow::bail!("fal.ai `{clean_path}` failed: {detail}");
         }
         on_progress(FalProgress::from_status(&sv));
-        sleep_cancellable(cancel, Duration::from_millis(1500));
+        sleep_cancellable(cancel, FAL_POLL_INTERVAL);
     }
 
     on_progress(FalProgress::Downloading);
@@ -4371,10 +4389,19 @@ pub fn generate_webcam_continuity_clip_with_progress(
     let job_id = openscreen_core::store::next_unique_id("cam_bridge");
     let start_png = out_dir.join(format!("{job_id}_start.png"));
     let end_png = out_dir.join(format!("{job_id}_end.png"));
-    extract_video_frame_png(&ffmpeg, host_webcam_path, (cut_source_sec - 0.04).max(0.0), &start_png)?;
-    let _ = extract_video_frame_png(&ffmpeg, host_webcam_path, cut_source_sec + 0.04, &end_png);
-    let start_bytes = fs::read(&start_png)?;
-    let end_bytes = fs::read(&end_png).unwrap_or_else(|_| start_bytes.clone());
+    // fal.ai receives a video or its own JPEG. Only a legacy bridge ends on a still.
+    let (start_bytes, end_bytes) = if provider_id == "fal" {
+        if reference == WebcamReference::Insertion {
+            let _ = extract_video_frame_png(&ffmpeg, host_webcam_path, cut_source_sec + 0.04, &end_png);
+        }
+        (Vec::new(), Vec::new())
+    } else {
+        extract_video_frame_png(&ffmpeg, host_webcam_path, (cut_source_sec - 0.04).max(0.0), &start_png)?;
+        let _ = extract_video_frame_png(&ffmpeg, host_webcam_path, cut_source_sec + 0.04, &end_png);
+        let start = fs::read(&start_png)?;
+        let end = fs::read(&end_png).unwrap_or_else(|_| start.clone());
+        (start, end)
+    };
 
     let raw_mp4 = out_dir.join(format!("{job_id}_raw.mp4"));
     let final_mp4 = out_dir.join(format!("{job_id}.mp4"));
@@ -6376,6 +6403,31 @@ mod tests {
         ]);
         assert_eq!(FalProgress::from_status(&serde_json::json!({"status":"IN_QUEUE"})),
             FalProgress::Queued(None));
+    }
+
+    #[test]
+    fn a_refused_submission_is_sent_again_but_an_accepted_one_never_is() {
+        use std::sync::atomic::AtomicBool;
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            [
+                ("429 Too Many Requests", "{}"),
+                ("200 OK", r#"{"request_id":"test","status":"IN_QUEUE"}"#),
+                ("429 Too Many Requests", "{}"),
+                ("200 OK", r#"{"status":"COMPLETED"}"#),
+                ("200 OK", r#"{"ok":true}"#),
+            ]
+            .map(|(status, body)| reply_to_fal_client(&server, status, body))
+        });
+        let result = fal_queue_run_with_base(
+            &base, "local-test", "example", &serde_json::json!({}),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        assert_eq!(result["ok"], true);
+        let methods = worker.join().unwrap().map(|r| r.split(' ').next().unwrap().to_owned());
+        assert_eq!(methods, ["POST", "POST", "GET", "GET", "GET"]);
     }
 
     #[test]

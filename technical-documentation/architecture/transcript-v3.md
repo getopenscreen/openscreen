@@ -121,6 +121,11 @@ The [worker](../../crates/openscreen-app/src/narration_generate.rs) reports
 [progress](../../crates/openscreen-win/src/narration/progress.rs) through preparation, voice,
 lip-sync and assembly. The panel shows activity, elapsed time and passage progress. Transcript
 mutations are locked during a job. Navigation, playback and other editor work remain available.
+Independent passages run at the same time, up to six, and each lip-sync starts as soon as its own
+voice is ready. fal.ai queues whatever exceeds the account's concurrency limit. Passages that
+share a paid file run one after the other, so it is requested once. Untouched webcam footage is
+extracted during the wait. After a failure no further passage starts, and those already sent
+finish into the cache.
 Use **Cancel** to stop. Leaving the panel keeps the job running.
 On the frozen rc.1 build cancellation stops local polling. The subsequent
 integration build also sends one stop request to the [fal queue](https://fal.ai/docs/documentation/model-apis/inference/queue)

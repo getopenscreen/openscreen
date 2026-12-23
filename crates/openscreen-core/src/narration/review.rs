@@ -451,6 +451,17 @@ pub fn restore(doc: &mut AxcutDocument) -> Result<()> {
             clip.rotation = current.rotation;
         }
     }
+    // Sounds moved with the footage when clips were inserted: they move back with it.
+    for t in next.audio_tracks.iter_mut().filter(|t| !is_narration(t)) {
+        let inserted = next.timeline.clips.iter().filter(|c| clips.iter().all(|d| d.id != c.id));
+        let shift: f64 = inserted
+            .filter(|c| c.is_synth_speech())
+            .map(|c| (t.start_ms / 1000.).min(c.timeline_end_sec) - c.timeline_start_sec)
+            .map(|sec| sec.max(0.) * 1000.)
+            .sum();
+        t.start_ms -= shift;
+        t.end_ms -= shift;
+    }
     next.timeline.clips = clips;
     next.timeline
         .erased_narration

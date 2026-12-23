@@ -303,11 +303,17 @@ pub fn fan_out_and_rederive_regions(
         ranges.extend(tails);
     }
     crate::timeline::pills::sync_speed_cache(doc);
-    // A clip-anchored voiceover belongs to the frames after the insertion.
+    // A sound placed after the insertion keeps the frames it was placed on. One that
+    // already plays there goes on, as a single bed even when stored in fragments.
+    let before = |t: &AxcutAudioTrack| t.start_ms < insert_ruler_sec * 1000. - 1e-4;
+    let playing: Vec<_> = doc
+        .audio_tracks
+        .iter()
+        .filter(|t| t.kind != AudioTrackKind::Voiceover && before(t))
+        .filter_map(|t| t.track_id.clone())
+        .collect();
     for take in &mut doc.audio_tracks {
-        if take.kind == AudioTrackKind::Voiceover
-            && take.start_ms >= insert_ruler_sec * 1000. - 1e-4
-        {
+        if !before(take) && !take.track_id.as_ref().is_some_and(|id| playing.contains(id)) {
             take.start_ms = (take.start_ms + delta_sec * 1000.).max(0.);
             take.end_ms = (take.end_ms + delta_sec * 1000.).max(take.start_ms);
         }

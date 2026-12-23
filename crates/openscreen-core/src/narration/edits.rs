@@ -2050,12 +2050,20 @@ mod tests {
         assert_eq!(doc, original);
 
         // On a word it gets its own clip, and a second take there replaces the first.
+        // Music placed later on the video follows it, there and back.
         editor.blur();
+        doc.audio_tracks = serde_json::from_value(serde_json::json!([
+            {"id": "m", "assetId": "a", "kind": "music", "startMs": 9500.0, "endMs": 9900.0,
+             "sourceStartSec": 0.0, "sourceEndSec": 0.4, "durationSec": 0.4},
+        ]))
+        .unwrap();
+        let music = |d: &AxcutDocument| d.audio_tracks.iter().find(|t| t.id == "m").unwrap().start_ms;
         let t = target(&doc, &editor, 9.5).unwrap();
         assert_eq!((t.at, &t.place), (9., &Place::Insert));
         assert_eq!(t.playhead(1.), 9.);
         Session::new(&mut doc, &mut editor, "en").record_voice(&t, 2., &[heard("new", 0.2)], wav).unwrap();
         assert_eq!(words(&doc), [("hello".into(), 0.), ("new".into(), 9.2), ("end".into(), 11.)]);
+        assert_eq!(music(&doc), 11500.);
         editor.blur();
         let t = target(&doc, &editor, 9.5).unwrap();
         assert!(matches!(t.place, Place::Hold(_)));
@@ -2063,8 +2071,10 @@ mod tests {
             .record_voice(&t, 1., &[], Path::new("again.wav"))
             .unwrap();
         assert_eq!(words(&doc), [("hello".into(), 0.), ("end".into(), 10.)]);
-        assert_eq!(doc.audio_tracks.len(), 1);
+        assert_eq!((doc.audio_tracks.len(), music(&doc)), (2, 10500.));
         crate::document::validate_document(&doc).unwrap();
+        crate::narration::review::restore(&mut doc).unwrap();
+        assert_eq!(music(&doc), 9500.);
     }
 
     type ClipSpec<'a> = (&'a str, f64, &'a [WordSpec<'a>]);

@@ -477,15 +477,6 @@ public final class AppServicesStore: ObservableObject {
         recordings = (try? OpenScreenAppServices.scanRecordings(in: dir)) ?? []
     }
 
-    public func trashRecording(at url: URL) {
-        do {
-            try OpenScreenAppServices.trashRecording(at: url)
-            refreshRecordings()
-        } catch {
-            lastStatusMessage = error.localizedDescription
-        }
-    }
-
     public func buildDiagnosticsZip(for controller: AppDocumentController?) throws -> Data {
         let doc = controller?.document
         let tokenPresent = ((try? secretStore.getSecret(account: OpenScreenSecretAccounts.mcpBearerToken)) ?? "").isEmpty == false

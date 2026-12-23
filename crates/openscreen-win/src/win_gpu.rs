@@ -1054,6 +1054,14 @@ impl ZeroCopyGpuPipeline {
         })
     }
 
+    /// Close every video the preview keeps open, so Windows lets the user delete them.
+    pub fn release_media(&self) {
+        #[cfg(feature = "compositor-bridge")]
+        if let Some(worker) = self.async_video_worker.borrow().as_ref() {
+            worker.release_media();
+        }
+    }
+
     /// Release any cached live compositor decoders so a newly opened or recorded project starts clean.
     pub fn reset_compositor_session(&self) {
         #[cfg(feature = "compositor-bridge")]

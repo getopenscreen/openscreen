@@ -2894,7 +2894,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     kind: PanelControlKind::SectionHeader,
                     label: err_msg.clone(),
                     value_label: String::new(),
-                    active: true,
+                    active: false,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::DangerOutline,
@@ -2913,7 +2913,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         state.managed_recordings_corrupt.join(", ")
                     ),
                     value_label: String::new(),
-                    active: true,
+                    active: false,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::DangerOutline,
@@ -2922,6 +2922,31 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 y += 32.0;
             }
 
+            if state.managed_recordings_confirm_delete {
+                let mut users: Vec<&str> = state
+                    .managed_recordings
+                    .iter()
+                    .filter(|b| state.managed_recordings_selected.contains(&b.primary_path))
+                    .flat_map(|b| b.used_by.iter().map(String::as_str))
+                    .collect();
+                users.sort_unstable();
+                users.dedup();
+                if !users.is_empty() {
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.mr.users".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: format!("Selection used by {}", users.join(", ")),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DangerOutline,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 34.0;
+                }
+            }
             if state.managed_recordings.is_empty() && state.managed_recordings_error.is_none() {
                 body_ctrls.push(PanelControl {
                     id: "dlg.mr.empty".into(),
@@ -3887,6 +3912,21 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let mut body_ctrls = Vec::new();
             let start_y = body_rect.y + 4.0;
             let mut y = start_y;
+            if let Some(err) = &state.open_project_error {
+                body_ctrls.push(PanelControl {
+                    id: "dlg.op.err".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: err.clone(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::None,
+                });
+                y += 34.0;
+            }
             if filtered.is_empty() {
                 body_ctrls.push(PanelControl {
                     id: "dlg.op.empty".into(),

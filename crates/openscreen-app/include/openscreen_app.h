@@ -190,9 +190,6 @@ struct OsStatus os_app_recordings_scan_json(
     const char *dir_ptr,
     size_t dir_len,
     struct OsOwnedStr *out_json);
-struct OsStatus os_app_recordings_trash(
-    const char *path_ptr,
-    size_t path_len);
 struct OsStatus os_app_diagnostics_zip(
     const char *snapshot_json_ptr,
     size_t snapshot_json_len,

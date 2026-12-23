@@ -591,13 +591,6 @@ public enum OpenScreenAppServices {
         return try bridgeDecoder.decode([RecordingFolderEntryDTO].self, from: data)
     }
 
-    public static func trashRecording(at url: URL) throws {
-        let path = url.path
-        try path.withCString { ptr in
-            try checkStatus(os_app_recordings_trash(ptr, path.utf8.count))
-        }
-    }
-
     public static func buildDiagnosticsZip(snapshot: DiagnosticsSnapshotDTO) throws -> Data {
         let payload = try bridgeEncoder.encode(snapshot)
         guard let raw = String(data: payload, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }

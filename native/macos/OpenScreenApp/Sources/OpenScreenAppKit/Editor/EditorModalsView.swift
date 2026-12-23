@@ -779,7 +779,7 @@ public struct ShortcutsModalView: View {
     }
 }
 
-// MARK: - Manage Recordings Modal (backed by `os_app_recordings_scan_json` & `os_app_recordings_trash`)
+// MARK: - Manage Recordings Modal (backed by `os_app_recordings_scan_json`)
 
 @MainActor
 public struct ManageRecordingsModalView: View {
@@ -795,6 +795,7 @@ public struct ManageRecordingsModalView: View {
     @State private var usedProjectFileNames: Set<String> = []
     @State private var usedProjectPaths: Set<String> = []
     @State private var unreadableProjects: [String] = []
+    @State private var trashError: String?
     @State private var showDeleteConfirmation: Bool = false
     @State private var pendingOpenProjectURL: URL?
 
@@ -958,6 +959,14 @@ public struct ManageRecordingsModalView: View {
 
                 Divider().overlay(p.border)
 
+                if let trashError {
+                    Text(trashError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 10)
+                }
                 if !unreadableProjects.isEmpty {
                     Text((isFr ? "Projets illisibles : " : "Unreadable projects: ") + unreadableProjects.joined(separator: ", "))
                         .font(.system(size: 12))
@@ -1092,9 +1101,15 @@ public struct ManageRecordingsModalView: View {
                 let toTrash = selectedPaths.filter { path in
                     !openProjectFilePaths.contains(normalizedPath(path))
                 }
+                trashError = nil
                 for path in toTrash {
-                    services.trashRecording(at: URL(fileURLWithPath: path))
+                    do {
+                        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                    } catch {
+                        trashError = error.localizedDescription
+                    }
                 }
+                services.refreshRecordings()
                 selectedPaths.removeAll()
                 recomputeReferencedFiles()
             }

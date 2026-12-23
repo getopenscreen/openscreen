@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use anyhow::Result;
 use openscreen_core::document::AxcutDocument;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -568,38 +567,6 @@ pub fn delete_project_chat_file(config_dir: &Path, project_id: &str) {
             let _ = fs::remove_file(cand);
         }
     }
-}
-
-/// Move a recording or project file to the OS trash on macOS/Linux (falls back to `fs::remove_file`).
-/// Windows builds with Win32 shell integration can call `SHFileOperationW` directly.
-pub fn move_to_trash(path: &Path) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let escaped = path.to_string_lossy().replace('"', "\\\"");
-        let script = format!("tell application \"Finder\" to delete POSIX file \"{escaped}\"");
-        if let Ok(status) = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .status()
-        {
-            if status.success() {
-                return Ok(());
-            }
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(status) = std::process::Command::new("gio")
-            .arg("trash")
-            .arg(path)
-            .status()
-        {
-            if status.success() {
-                return Ok(());
-            }
-        }
-    }
-    fs::remove_file(path)?;
-    Ok(())
 }
 
 fn crc32_ieee(data: &[u8]) -> u32 {

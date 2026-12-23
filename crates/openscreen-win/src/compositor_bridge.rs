@@ -518,6 +518,7 @@ pub struct LatestTargetMailbox {
     cvar: Condvar,
     stop: AtomicBool,
     paused: AtomicBool,
+    release: Mutex<Vec<std::sync::mpsc::Sender<()>>>,
 }
 
 impl LatestTargetMailbox {
@@ -555,6 +556,21 @@ impl LatestTargetMailbox {
         self.paused.load(Ordering::Acquire)
     }
 
+    /// Ask the worker to close every video it keeps open, and wait until it has.
+    fn release_media(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let _g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            self.release.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
+            self.cvar.notify_all();
+        }
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+
+    fn take_releases(&self) -> Vec<std::sync::mpsc::Sender<()>> {
+        std::mem::take(&mut *self.release.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// Wake a paused worker to re-compose the latest submitted target (e.g. immediately after
     /// `SegmentationWorker` lands a new webcam cutout mask while the editor is paused, `#196`).
     pub fn wake_for_recompose(&self) {
@@ -585,7 +601,9 @@ impl LatestTargetMailbox {
     ) -> Option<(u64, VideoWorkerRequest, Option<Arc<AxcutDocument>>)> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if self.stop.load(Ordering::Acquire) {
+            if self.stop.load(Ordering::Acquire)
+                || !self.release.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+            {
                 return None;
             }
             if self.paused.load(Ordering::Acquire) {
@@ -1914,6 +1932,11 @@ impl AsyncVideoWorker {
         self.mailbox.is_paused()
     }
 
+    /// Close the videos the preview keeps open: Windows refuses to delete an open file.
+    pub fn release_media(&self) {
+        self.mailbox.release_media();
+    }
+
     pub fn published_generation(&self) -> u64 {
         self.published_gen
             .load(Ordering::Acquire)
@@ -2084,6 +2107,12 @@ impl AsyncVideoWorker {
             let next_item = mailbox.wait_for_next(last_gen, timeout);
             if mailbox.is_stopped() {
                 break;
+            }
+            for released in mailbox.take_releases() {
+                screen_pool = DecoderPool::new(5);
+                webcam_pool = DecoderPool::new(3);
+                webcam_worker = None;
+                let _ = released.send(());
             }
 
             let (req, is_refine_pass) = match next_item {

@@ -49,9 +49,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, SHFileOperationW, ShellExecuteW,
-    Shell_NotifyIconW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, HDROP, NIF_ICON,
-    NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, SHFILEOPSTRUCTW,
+    DragAcceptFiles, DragFinish, DragQueryFileW, ShellExecuteW, Shell_NotifyIconW, HDROP, NIF_ICON,
+    NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
@@ -1543,29 +1542,20 @@ fn open_url_in_browser(hwnd: HWND, url: &str) -> bool {
     (rc.0 as isize) > 32
 }
 
-fn move_path_to_recycle_bin(path: &std::path::Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
+/// Move `files` to the Recycle Bin, stopping at the first that refuses. The preview lets go of its
+/// videos first: Windows does not delete a file the app itself holds open.
+fn recycle_media<'a>(
+    ctx: &EditorWindowCtx,
+    files: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<(), String> {
+    ctx.gpu.release_media();
+    for file in files {
+        crate::recordings_store::move_to_recycle_bin(file).map_err(|err| {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            format!("Could not delete {name}: {err}")
+        })?;
     }
-    let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
-    wide.push(0);
-    wide.push(0);
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: HWND::default(),
-        wFunc: FO_DELETE,
-        pFrom: PCWSTR(wide.as_ptr()),
-        pTo: PCWSTR::null(),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
-        fAnyOperationsAborted: BOOL(0),
-        hNameMappings: std::ptr::null_mut(),
-        lpszProgressTitle: PCWSTR::null(),
-    };
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc == 0 && !op.fAnyOperationsAborted.as_bool() {
-        Ok(())
-    } else {
-        crate::recordings_store::move_to_trash(path).map_err(|e| format!("{e:#}"))
-    }
+    Ok(())
 }
 
 /// Pre-flight reachability & >= 500 MiB free disk space check before recording (`F3-2`).
@@ -1734,6 +1724,7 @@ fn refresh_open_projects_state(ctx: &mut EditorWindowCtx) {
     ctx.state.open_project_search.clear();
     ctx.state.open_project_selected_idx = 0;
     ctx.state.open_project_confirm_delete_path = None;
+    ctx.state.open_project_error = None;
     ctx.state.open_project_delete_recordings = false;
 }
 
@@ -10298,56 +10289,43 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             Some("Cannot delete a recording used by the open project".into());
                     } else {
                         let sidecars = crate::recordings_store::collect_recording_sidecars(&path);
-                        match move_path_to_recycle_bin(&path) {
+                        let result = recycle_media(ctx, std::iter::once(&path).chain(&sidecars));
+                        refresh_managed_recordings_state(ctx);
+                        match result {
                             Ok(()) => {
-                                for sc in sidecars {
-                                    let _ = move_path_to_recycle_bin(&sc);
-                                }
-                                refresh_managed_recordings_state(ctx);
                                 ctx.state.status_banner =
                                     Some("Moved recording and sidecars to Recycle Bin".into());
                             }
-                            Err(err) => {
-                                ctx.state.status_banner = Some(format!("Delete failed: {err:#}"));
-                            }
+                            Err(err) => ctx.state.managed_recordings_error = Some(err),
                         }
                     }
                 }
                 InspectorControlAction::ManageRecConfirmDelete => {
-                    let selected: Vec<PathBuf> =
-                        ctx.state.managed_recordings_selected.iter().cloned().collect();
-                    let mut deleted = 0usize;
-                    let mut failed = 0usize;
-                    for primary in selected {
-                        let Some(bundle) = ctx
-                            .state
-                            .managed_recordings
-                            .iter()
-                            .find(|b| b.primary_path == primary)
-                            .cloned()
-                        else {
-                            continue;
-                        };
-                        if bundle.in_open_project {
-                            continue;
-                        }
-                        if move_path_to_recycle_bin(&bundle.primary_path).is_ok() {
-                            for sc in &bundle.sidecars {
-                                let _ = move_path_to_recycle_bin(sc);
-                            }
-                            deleted += 1;
-                        } else {
-                            failed += 1;
-                        }
-                    }
+                    let bundles: Vec<_> = ctx
+                        .state
+                        .managed_recordings
+                        .iter()
+                        .filter(|b| {
+                            !b.in_open_project
+                                && ctx.state.managed_recordings_selected.contains(&b.primary_path)
+                        })
+                        .cloned()
+                        .collect();
+                    let errors: Vec<String> = bundles
+                        .iter()
+                        .filter_map(|b| {
+                            recycle_media(ctx, std::iter::once(&b.primary_path).chain(&b.sidecars)).err()
+                        })
+                        .collect();
                     ctx.state.managed_recordings_selected.clear();
-                    ctx.state.managed_recordings_confirm_delete = false;
                     refresh_managed_recordings_state(ctx);
-                    ctx.state.status_banner = Some(if failed > 0 {
-                        format!("Moved {deleted} recording(s) to Recycle Bin ({failed} failed)")
-                    } else {
-                        format!("Moved {deleted} recording(s) to Recycle Bin")
-                    });
+                    ctx.state.status_banner = Some(format!(
+                        "Moved {} recording(s) to Recycle Bin",
+                        bundles.len() - errors.len()
+                    ));
+                    if !errors.is_empty() {
+                        ctx.state.managed_recordings_error = Some(errors.join(" · "));
+                    }
                 }
                 InspectorControlAction::UnsavedDiscard => {
                     if ctx.state.export_is_busy() {
@@ -10396,21 +10374,19 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.state.status_banner =
                             Some("Cannot delete the currently open project".into());
                     } else {
-                        let del_recs = ctx.state.open_project_delete_recordings;
-                        match move_path_to_recycle_bin(&path) {
+                        let recordings = entry
+                            .as_ref()
+                            .filter(|_| ctx.state.open_project_delete_recordings)
+                            .map(|e| e.owned_recordings.clone())
+                            .unwrap_or_default();
+                        // The project goes last, so a recording that cannot move leaves it usable.
+                        match recycle_media(ctx, recordings.iter().chain([&path])) {
                             Ok(()) => {
-                                if let Some(ref e) = entry {
-                                    if let Some(ref pid) = e.project_id {
-                                        crate::recordings_store::delete_project_chat_file(
-                                            &ctx.state.settings_dir,
-                                            pid,
-                                        );
-                                    }
-                                    if del_recs {
-                                        for rec in &e.owned_recordings {
-                                            let _ = move_path_to_recycle_bin(rec);
-                                        }
-                                    }
+                                if let Some(pid) = entry.as_ref().and_then(|e| e.project_id.as_ref()) {
+                                    crate::recordings_store::delete_project_chat_file(
+                                        &ctx.state.settings_dir,
+                                        pid,
+                                    );
                                 }
                                 let key = crate::recordings_store::normalize_path_key(&path);
                                 ctx.state.recent_project_paths.retain(|p| {
@@ -10422,8 +10398,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                     Some("Moved project to Recycle Bin".into());
                             }
                             Err(err) => {
-                                ctx.state.status_banner =
-                                    Some(format!("Failed to delete project: {err:#}"));
+                                refresh_open_projects_state(ctx);
+                                ctx.state.open_project_error = Some(err);
                             }
                         }
                     }

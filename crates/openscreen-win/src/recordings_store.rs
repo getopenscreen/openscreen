@@ -7,17 +7,20 @@ use anyhow::Result;
 
 pub use openscreen_app::recordings_store::*;
 
-/// Move a recording or project file to the Windows Recycle Bin (`SHFileOperationW`).
+/// Move a file to the Windows Recycle Bin. A refusal is an error, never a permanent deletion.
 #[cfg(windows)]
 pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
     use anyhow::bail;
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
-        SHFILEOPSTRUCTW,
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
     };
 
+    if !path.exists() {
+        return Ok(());
+    }
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     wide.push(0);
     wide.push(0); // double-NUL required by SHFileOperationW
@@ -25,22 +28,19 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(wide.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
+        fFlags: (FOF_ALLOWUNDO
+            | FOF_NOCONFIRMATION
+            | FOF_NOERRORUI
+            | FOF_SILENT
+            | FOF_WANTNUKEWARNING)
+            .0 as u16,
         ..Default::default()
     };
     let rc = unsafe { SHFileOperationW(&mut op) };
     if rc != 0 || op.fAnyOperationsAborted.as_bool() {
-        bail!(
-            "SHFileOperationW failed with code {rc} for {}",
-            path.display()
-        );
+        bail!("it is in use, or cannot go to the Recycle Bin (code {rc})");
     }
     Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
-    openscreen_app::recordings_store::move_to_trash(path)
 }
 
 /// Pack `diagnostics.json`, `settings-redacted.json`, and `project-summary.json` into a ZIP

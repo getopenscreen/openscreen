@@ -21,7 +21,7 @@ use crate::lucide_data::{icon_by_name, icon_shapes};
 use crate::mcp_runtime::McpRuntimeController;
 use crate::presets_store::{StylePresetAppearance, StylePresetStore};
 use crate::recordings_store::{
-    build_diagnostics_zip_from_snapshot, default_recordings_dir, move_to_trash,
+    build_diagnostics_zip_from_snapshot, default_recordings_dir,
     scan_recordings_dir, DiagnosticsSnapshot,
 };
 use crate::scene_assets::resolve_scene_assets_in_place;
@@ -955,24 +955,6 @@ pub unsafe extern "C" fn os_app_recordings_scan_json(
         return OsStatus::err(OsStatusCode::InvalidArgument, "invalid recordings dir");
     };
     write_json_out(&scan_recordings_dir(Path::new(dir)), out_json)
-}
-
-/// Move a recording or project file to the OS trash (or delete if trash is unavailable).
-///
-/// # Safety
-/// `path_ptr` must be a valid UTF-8 slice.
-#[no_mangle]
-pub unsafe extern "C" fn os_app_recordings_trash(
-    path_ptr: *const c_char,
-    path_len: usize,
-) -> OsStatus {
-    let Some(path) = (unsafe { optional_utf8(path_ptr, path_len) }) else {
-        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid path");
-    };
-    match move_to_trash(Path::new(path)) {
-        Ok(()) => OsStatus::ok(),
-        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
-    }
 }
 
 /// Build an uncompressed diagnostics `.zip` archive from a [`DiagnosticsSnapshot`] JSON payload.

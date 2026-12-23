@@ -6,15 +6,15 @@
 //! - **Unsaved Changes Confirmation Modal**: Cancel, Discard, Save & continue.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk4::gdk;
+use gtk4::{gdk, gio, glib};
 use libadwaita as adw;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::recordings_store::{
-    delete_project_chat_file, format_bytes_human, move_to_trash, scan_open_projects,
+    delete_project_chat_file, format_bytes_human, scan_open_projects,
     OpenProjectEntry,
 };
 use openscreen_core::document::AxcutDocument;
@@ -24,6 +24,14 @@ use crate::icons::lucide_image;
 
 type VoidCallback = Rc<dyn Fn()>;
 type RebuildSlot = Rc<RefCell<Option<VoidCallback>>>;
+
+/// Move files to the trash, stopping at the first that refuses. Never deletes for good.
+pub fn move_to_trash<'a>(files: impl IntoIterator<Item = &'a PathBuf>) -> Result<(), glib::Error> {
+    files
+        .into_iter()
+        .filter(|file| file.exists())
+        .try_for_each(|file| gio::File::for_path(file).trash(gio::Cancellable::NONE))
+}
 
 fn attach_escape_close(widget: &impl IsA<gtk4::Widget>, dialog: &adw::Dialog) {
     let key_ctrl = gtk4::EventControllerKey::new();
@@ -688,15 +696,14 @@ pub fn build_open_project_dialog(
                         let sl = st_lbl.clone();
                         let slot = Rc::clone(&self_slot);
                         c_confirm.connect_clicked(move |_| {
-                            match move_to_trash(&target_path) {
+                            let recordings = owned
+                                .iter()
+                                .filter(|_| chk_opt.as_ref().is_some_and(|c| c.is_active()));
+                            // The project goes last, so a recording that cannot move leaves it usable.
+                            match move_to_trash(recordings.chain([&target_path])) {
                                 Ok(()) => {
                                     if let Some(ref pid) = target_id {
                                         delete_project_chat_file(&cfg, pid);
-                                    }
-                                    if chk_opt.as_ref().is_some_and(|c| c.is_active()) {
-                                        for rec in &owned {
-                                            let _ = move_to_trash(rec);
-                                        }
                                     }
                                     sl.set_text(&if fr {
                                         format!("Projet « {target_title} » déplacé vers la corbeille.")

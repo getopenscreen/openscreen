@@ -39,7 +39,7 @@ use openscreen_app::mcp_runtime::{
     McpRuntimeController,
 };
 use openscreen_app::recordings_store::{
-    build_diagnostics_zip_from_snapshot, default_recordings_dir, format_bytes_human, move_to_trash,
+    build_diagnostics_zip_from_snapshot, default_recordings_dir, format_bytes_human,
     scan_managed_recordings, DiagnosticsSnapshot, ManagedRecordingBundle,
 };
 use openscreen_app::settings_store::{
@@ -82,6 +82,7 @@ use crate::ui_state::{
     FULL_FRAME,
 };
 use crate::video_player::{AsyncVideoDecodeWorker, DecodedFrame};
+use crate::widgets::project_dialogs::move_to_trash;
 
 type VoidCallback = Rc<dyn Fn()>;
 type RebuildSlot = Rc<RefCell<Option<VoidCallback>>>;
@@ -5708,12 +5709,9 @@ pub fn build_recordings_manager_dialog(
                         let mut moved = 0usize;
                         let mut first_err: Option<String> = None;
                         for b in &targets {
-                            match move_to_trash(&b.primary_path) {
+                            match move_to_trash(std::iter::once(&b.primary_path).chain(&b.sidecars)) {
                                 Ok(()) => {
                                     moved += 1;
-                                    for sc in &b.sidecars {
-                                        let _ = move_to_trash(sc);
-                                    }
                                     sel_c.borrow_mut().remove(&b.primary_path);
                                 }
                                 Err(err) => {

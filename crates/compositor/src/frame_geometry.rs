@@ -3119,19 +3119,22 @@ impl FrameGeometry {
             let dst = pad_rect(rect, render_px, PRIVACY_MASK_PAD_PX * zoom_k);
             // Sous le masque d'un layout en bloc, rien n'est dessiné hors du slot : rien à y
             // cacher, et un masque y flouterait la caméra.
-            let (dst, clipped) = match self.screen_mask {
-                Some(m) => {
-                    let c = m.clip(dst)?;
-                    (c, c != dst)
-                }
-                None => (dst, false),
+            let shown = match self.screen_mask {
+                Some(m) => m.clip(dst)?,
+                None => dst,
             };
-            let mut mask = PrivacyMask::upright(dst, render_px, zoom_k);
+            let mut mask = PrivacyMask::upright(shown, render_px, zoom_k);
+            // Rogné, il garde le repère de sa boîte entière, comme l'écran incliné plus bas :
+            // l'ovale reste où il est et le slot en coupe ce qui dépasse.
+            if shown != dst {
+                let (x0, y0) = ((dst[0] - shown[0]) * rw, (dst[1] - shown[1]) * rh);
+                let (x1, y1) = (x0 + dst[2] * rw, y0 + dst[3] * rh);
+                mask.warp = Some([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+            }
             // Un ovale inscrit dans la boîte ÉLARGIE ne contient plus l'ovale courant dès que
             // les deux centres diffèrent : son bord laisserait passer une frange du secret. On
-            // retombe alors sur le rectangle, comme le tracé libre. Même chose dans la boîte
-            // ROGNÉE par le slot.
-            mask.oval_ok = !trail && !clipped;
+            // retombe alors sur le rectangle, comme le tracé libre.
+            mask.oval_ok = !trail;
             return Some(mask);
         }
 
@@ -7680,7 +7683,13 @@ mod tests {
         for k in 0..4 {
             assert!((m.dst[k] - want[k]).abs() < 1e-5, "rogné, pas déplacé : {:?} au lieu de {want:?}", m.dst);
         }
-        assert!(!m.oval_ok, "rogné, l'ovale inscrit ne couvrirait plus le secret");
+        assert!(m.oval_ok, "rogné, l'ovale reste celui de la boîte entière");
+        let [tl, _, br, _] = m.warp.expect("repère de la boîte entière");
+        for (corner, at) in [(tl, [f.dst[0], f.dst[1]]), (br, [f.dst[0] + f.dst[2], f.dst[1] + f.dst[3]])] {
+            for k in 0..2 {
+                assert!((m.dst[k] + corner[k] / RENDER[k] - at[k]).abs() < 1e-5, "{corner:?} au lieu de {at:?}");
+            }
+        }
         // Hors de la vue.
         (a.x, a.y) = (0.62, 0.18);
         assert!(g.privacy_mask(&a, RENDER).is_none(), "hors du slot : rien à masquer");

@@ -1,0 +1,172 @@
+# yaml-language-server: $schema=../../refract/schema/invariants.schema.json
+invariants:
+  - id: os_inv_single_instance_and_tray
+    domain: hud
+    description: Single-instance lock and tray refocus must remain wired so closing or hiding the HUD never strands the app.
+    priority: P0
+    gate: smoke-core
+    states:
+      - os_p0_hud_launch_single_instance
+      - os_p0_hud_hide_tray_quit
+    files:
+      - electron/main.ts
+      - electron/windows.ts
+    watchPaths:
+      - electron/main.ts
+      - electron/windows.ts
+    checks:
+      - kind: contract
+        id: os_contract_single_instance
+      - kind: contract
+        id: os_contract_tray_show_main_window
+
+  - id: os_inv_hud_click_through_and_controls
+    domain: hud
+    description: Click-through HUD controls keep their stable testids and cursor-poll lift mechanism.
+    priority: P0
+    gate: smoke-core
+    states:
+      - os_p0_hud_layout_and_drag
+      - os_p0_hud_device_toggles_and_settings
+      - os_p0_hud_tooltips_click_through
+      - os_p0_source_selection_and_start
+      - os_p0_recording_pause_resume_restart_cancel
+    files:
+      - src/components/launch/HudControls.tsx
+      - electron/windows.ts
+    watchPaths:
+      - src/components/launch/**
+      - electron/windows.ts
+    checks:
+      - kind: contract
+        id: os_contract_hud_drag_handle
+      - kind: contract
+        id: os_contract_hud_layout_toggle
+      - kind: contract
+        id: os_contract_hud_webcam_toggle
+      - kind: contract
+        id: os_contract_hud_microphone_toggle
+      - kind: contract
+        id: os_contract_hud_device_settings
+      - kind: contract
+        id: os_contract_hud_cursor_poll
+      - kind: contract
+        id: os_contract_hud_source_selector
+      - kind: contract
+        id: os_contract_hud_record_button
+      - kind: contract
+        id: os_contract_hud_system_audio_toggle
+
+  - id: os_inv_recording_preflight_and_sidecar
+    domain: recording
+    description: Low-disk preflight refuses unsafe starts and cursor sidecar loading preserves click telemetry.
+    priority: P0
+    gate: release-blocker
+    states:
+      - os_p0_recording_stop_opens_editor
+      - os_p0_recording_low_disk_and_folder
+    files:
+      - electron/recording/diskSpaceCheck.ts
+      - electron/media/cursorSidecar.ts
+    watchPaths:
+      - electron/recording/**
+      - electron/media/**
+    checks:
+      - kind: contract
+        id: os_contract_low_disk_preflight
+      - kind: contract
+        id: os_contract_cursor_sidecar_reader
+
+  - id: os_inv_preview_timeline_and_persistence
+    domain: preview
+    description: Preview surface exposes deterministic playback state and project persistence preserves all region layers.
+    priority: P0
+    gate: smoke-core
+    states:
+      - os_p0_editor_project_load_and_tabs
+      - os_p0_transport_play_pause_seek_step
+      - os_p0_playback_cross_clip_boundary
+      - os_p0_timeline_scrub_zoom_pan_ruler
+      - os_p0_preview_effects_full_camera_cursor
+      - os_p0_project_persistence_roundtrip
+      - seq_timeline_scrub_full_camera_zoom
+      - seq_playback_cross_clip_seek
+    files:
+      - src/components/ai-edition/Preview.tsx
+      - src/components/video-editor/projectPersistence.ts
+    watchPaths:
+      - src/components/ai-edition/**
+      - src/components/video-editor/**
+    checks:
+      - kind: contract
+        id: os_contract_editor_preview_surface
+      - kind: contract
+        id: os_contract_editor_preview_playing
+      - kind: contract
+        id: os_contract_project_region_persistence
+
+  - id: os_inv_native_export_parity
+    domain: export
+    description: MP4 and GIF exports invoke the native compositor pipeline with preview parity.
+    priority: P0
+    gate: smoke-core
+    states:
+      - os_p0_export_mp4_preview_parity
+      - os_p0_export_gif_and_audio
+      - os_p0_export_cancel_and_trimmed_timing
+      - seq_export_preview_parity
+    files:
+      - src/native/compositorViewClient.ts
+    watchPaths:
+      - src/native/**
+      - crates/compositor/**
+    checks:
+      - kind: contract
+        id: os_contract_native_export_mp4
+      - kind: contract
+        id: os_contract_native_export_gif
+
+  - id: os_inv_updater_explicit_install
+    domain: updater
+    description: Self-update never installs automatically on quit or while recording.
+    priority: P0
+    gate: release-blocker
+    states:
+      - os_p0_updater_explicit_install_only
+      - os_p0_updater_in_place_blocked_while_recording
+    files:
+      - electron/auto-updater.ts
+    watchPaths:
+      - electron/auto-updater.ts
+      - electron/background-update.ts
+    checks:
+      - kind: contract
+        id: os_contract_updater_no_auto_install
+      - kind: contract
+        id: os_contract_updater_readiness_guard
+      - kind: interaction
+        id: os_interaction_no_auto_install_on_quit
+      - kind: interaction
+        id: os_interaction_no_auto_download
+
+  - id: os_inv_native_capture_backends
+    domain: capture
+    description: Windows WGC, macOS ScreenCaptureKit, and Linux PipeWire backends maintain parity contracts.
+    priority: P0
+    gate: release-blocker
+    states:
+      - os_p0_platform_windows_wgc_parity
+      - os_p0_platform_macos_sck_parity
+      - os_p0_platform_linux_pipewire_parity
+      - seq_live_capture_pause_resume_stop
+    files:
+      - electron/native/wgc-capture/src/main.cpp
+      - electron/native/screencapturekit/Sources/OpenScreenScreenCaptureKitHelper/ScreenCaptureRecorder.swift
+      - electron/native/pipewire-capture/src/portal.rs
+    watchPaths:
+      - electron/native/**
+    checks:
+      - kind: contract
+        id: os_contract_native_capture_engine
+      - kind: interaction
+        id: os_interaction_linux_portal_cursor

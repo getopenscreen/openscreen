@@ -1,0 +1,494 @@
+{
+	"states": [
+		{
+			"id": "os_p0_hud_launch_single_instance",
+			"group": "Launch / HUD",
+			"surface": "HUD Overlay",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": ["electron/main.ts", "electron/windows.ts", "src/components/launch/**"],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "appState": "cold-launch" },
+			"requiredControls": [
+				{ "id": "single_instance_lock", "cardinality": 1, "labels": { "en": "Single Instance Lock" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_startup_crash_or_duplicate"]
+		},
+		{
+			"id": "os_p0_hud_layout_and_drag",
+			"group": "Launch / HUD",
+			"surface": "HUD Overlay",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"src/components/launch/HudControls.tsx",
+				"src/components/launch/LaunchWindow.tsx",
+				"electron/hudWindowBounds.ts"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "hudVisible": true },
+			"requiredControls": [
+				{ "id": "hud_drag_handle", "cardinality": 1, "labels": { "en": "Drag HUD" } },
+				{ "id": "hud_layout_toggle", "cardinality": 1, "labels": { "en": "Horizontal/Vertical Layout" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_unclickable_or_clipped_hud"]
+		},
+		{
+			"id": "os_p0_hud_device_toggles_and_settings",
+			"group": "Launch / HUD",
+			"surface": "HUD Overlay / Device Settings",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"src/components/launch/HudControls.tsx",
+				"src/components/launch/HudDeviceSettings.tsx"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "hudVisible": true },
+			"requiredControls": [
+				{ "id": "hud_webcam_toggle", "cardinality": 1, "labels": { "en": "Camera" } },
+				{ "id": "hud_microphone_toggle", "cardinality": 1, "labels": { "en": "Microphone" } },
+				{ "id": "hud_device_settings", "cardinality": 1, "labels": { "en": "Device settings" } }
+			],
+			"visibilityRules": [
+				{ "control": "hud_microphone_toggle", "when": "macOS 13 or 14", "status": "hidden" }
+			],
+			"platformExceptions": [],
+			"rubric": ["os_adapt_macos13_14_no_mic", "os_red_unclickable_or_clipped_hud"]
+		},
+		{
+			"id": "os_p0_hud_tooltips_click_through",
+			"group": "Launch / HUD",
+			"surface": "HUD Overlay",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"electron/windows.ts",
+				"src/components/launch/LaunchWindow.tsx",
+				"src/components/launch/HudControls.tsx"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "inputMethod": "real-os-pointer" },
+			"requiredControls": [
+				{ "id": "hud_cursor_poll", "cardinality": 1, "labels": { "en": "Click-through Cursor Poll" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_adapt_hud_click_through_mechanism", "os_red_unclickable_or_clipped_hud"]
+		},
+		{
+			"id": "os_p0_hud_hide_tray_quit",
+			"group": "Launch / HUD",
+			"surface": "HUD Overlay / System Tray",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": ["electron/main.ts", "electron/windows.ts", "src/components/launch/LaunchWindow.tsx"],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "appState": "idle" },
+			"requiredControls": [
+				{ "id": "tray_show_main_window", "cardinality": 1, "labels": { "en": "Open from Tray" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_adapt_native_dialog_chrome", "os_red_startup_crash_or_duplicate"]
+		},
+		{
+			"id": "os_p0_source_selection_and_start",
+			"group": "Recording / Capture",
+			"surface": "HUD Overlay / Source Selector",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"src/components/launch/SourceSelector.tsx",
+				"src/components/launch/HudControls.tsx",
+				"electron/ipc/handlers.ts"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "appState": "idle" },
+			"requiredControls": [
+				{ "id": "hud_source_selector", "cardinality": 1, "labels": { "en": "Screen" } },
+				{ "id": "hud_record_button", "cardinality": 1, "labels": { "en": "Record" } }
+			],
+			"visibilityRules": [
+				{ "control": "hud_source_selector", "when": "linux", "status": "hidden" }
+			],
+			"platformExceptions": [
+				{
+					"platform": "linux",
+					"reason": "Linux delegates source picking to the xdg-desktop-portal dialog when Record is pressed."
+				}
+			],
+			"rubric": ["os_adapt_source_picker_by_os", "os_red_silent_recording_or_data_loss"]
+		},
+		{
+			"id": "os_p0_recording_pause_resume_restart_cancel",
+			"group": "Recording / Capture",
+			"surface": "HUD Overlay (Recording)",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"src/components/launch/LaunchWindow.tsx",
+				"src/components/launch/HudControls.tsx",
+				"electron/ipc/handlers.ts"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "recordingActive": true },
+			"requiredControls": [
+				{ "id": "hud_system_audio_toggle", "cardinality": 1, "labels": { "en": "System audio" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_silent_recording_or_data_loss"]
+		},
+		{
+			"id": "os_p0_recording_stop_opens_editor",
+			"group": "Recording / Capture",
+			"surface": "Recording -> Editor Handoff",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"electron/main.ts",
+				"electron/ipc/handlers.ts",
+				"electron/media/cursorSidecar.ts"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "recordingActive": true },
+			"requiredControls": [
+				{ "id": "cursor_sidecar_reader", "cardinality": 1, "labels": { "en": "Cursor Sidecar" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_silent_recording_or_data_loss"]
+		},
+		{
+			"id": "os_p0_recording_audio_mic_and_system",
+			"group": "Recording / Capture",
+			"surface": "Audio Capture Pipeline",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"electron/native/wgc-capture/src/**",
+				"electron/native/screencapturekit/Sources/**",
+				"electron/native/pipewire-capture/src/**"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "audioDevicesPresent": true },
+			"requiredControls": [
+				{ "id": "hud_system_audio_toggle", "cardinality": 1, "labels": { "en": "System audio" } },
+				{ "id": "hud_microphone_toggle", "cardinality": 1, "labels": { "en": "Microphone" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_silent_recording_or_data_loss"]
+		},
+		{
+			"id": "os_p0_record_mode_auto_zoom_and_icons",
+			"group": "Recording / Capture",
+			"surface": "Editor Record Mode",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"src/components/ai-edition/NewEditorShell.tsx",
+				"electron/native/wgc-capture/src/desktop_icon_cover.cpp"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "editorTab": "record" },
+			"requiredControls": [
+				{ "id": "hud_record_button", "cardinality": 1, "labels": { "en": "Start recording" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [
+				{
+					"platform": "linux",
+					"reason": "Linux omits the Hide desktop icons toggle."
+				}
+			],
+			"rubric": ["os_adapt_linux_desktop_icons_and_notes", "os_red_silent_recording_or_data_loss"]
+		},
+		{
+			"id": "os_p0_recording_low_disk_and_folder",
+			"group": "Recording / Capture",
+			"surface": "Recordings Folder & Preflight",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"electron/recording/diskSpaceCheck.ts",
+				"electron/recording/recordingsDirManager.ts",
+				"electron/recording/recordingsLocationStore.ts"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "freeDiskMbLt": 500 },
+			"requiredControls": [
+				{ "id": "low_disk_preflight", "cardinality": 1, "labels": { "en": "Low Disk Check" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_silent_recording_or_data_loss"]
+		},
+		{
+			"id": "os_p0_editor_project_load_and_tabs",
+			"group": "Timeline / Preview",
+			"surface": "Editor Shell",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"src/components/ai-edition/Preview.tsx",
+				"src/components/ai-edition/NewEditorShell.tsx"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectLoaded": true },
+			"requiredControls": [
+				{ "id": "editor_preview_surface", "cardinality": 1, "labels": { "en": "Video Preview" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_frozen_or_desynced_playback"]
+		},
+		{
+			"id": "os_p0_transport_play_pause_seek_step",
+			"group": "Timeline / Preview",
+			"surface": "Transport & Preview",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"src/components/ai-edition/Preview.tsx",
+				"src/components/ai-edition/TransportBar.tsx",
+				"src/components/ai-edition/VirtualPreview.tsx"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectLoaded": true },
+			"requiredControls": [
+				{ "id": "editor_preview_playing_attr", "cardinality": 1, "labels": { "en": "Playing State" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_frozen_or_desynced_playback"]
+		},
+		{
+			"id": "os_p0_playback_cross_clip_boundary",
+			"group": "Timeline / Preview",
+			"surface": "Multi-Clip Playback & Seek",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"src/components/ai-edition/VirtualPreview.tsx",
+				"src/components/ai-edition/PreviewCanvas.tsx"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "clipCountGte": 2 },
+			"requiredControls": [
+				{ "id": "editor_preview_surface", "cardinality": 1, "labels": { "en": "Multi-Clip Preview" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_frozen_or_desynced_playback"]
+		},
+		{
+			"id": "os_p0_timeline_scrub_zoom_pan_ruler",
+			"group": "Timeline / Preview",
+			"surface": "Timeline & Ruler",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": ["src/components/ai-edition/**", "src/components/video-editor/**"],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectLoaded": true },
+			"requiredControls": [
+				{ "id": "editor_preview_surface", "cardinality": 1, "labels": { "en": "Timeline Scrub Target" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_frozen_or_desynced_playback"]
+		},
+		{
+			"id": "os_p0_preview_effects_full_camera_cursor",
+			"group": "Timeline / Preview",
+			"surface": "Preview Compositor & Regions",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"src/components/ai-edition/Preview.tsx",
+				"src/components/ai-edition/NativeCompositorOverlay.tsx",
+				"src/components/video-editor/projectPersistence.ts"
+			],
+			"preconditions": {
+				"platforms": ["windows", "macos", "linux"],
+				"hasFullCameraAndZoomAndCursor": true
+			},
+			"requiredControls": [
+				{ "id": "project_region_persistence", "cardinality": 1, "labels": { "en": "Project Regions" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_frozen_or_desynced_playback"]
+		},
+		{
+			"id": "os_p0_project_persistence_roundtrip",
+			"group": "Timeline / Preview",
+			"surface": "Project Save / Reopen",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"src/components/video-editor/projectPersistence.ts",
+				"src/lib/ai-edition/document/migrate.ts",
+				"src/lib/ai-edition/schema/index.ts"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectSaved": true },
+			"requiredControls": [
+				{ "id": "project_region_persistence", "cardinality": 1, "labels": { "en": "Project Roundtrip" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_silent_recording_or_data_loss"]
+		},
+		{
+			"id": "os_p0_export_mp4_preview_parity",
+			"group": "Export",
+			"surface": "Export Dialog (MP4)",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"src/native/compositorViewClient.ts",
+				"src/components/ai-edition/ExportDialog.tsx",
+				"crates/compositor/**"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectLoaded": true },
+			"requiredControls": [
+				{ "id": "native_export_mp4", "cardinality": 1, "labels": { "en": "Export MP4" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_preview_export_divergence"]
+		},
+		{
+			"id": "os_p0_export_gif_and_audio",
+			"group": "Export",
+			"surface": "Export Dialog (GIF & Audio)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"src/native/compositorViewClient.ts",
+				"src/components/ai-edition/ExportDialog.tsx"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "projectLoaded": true },
+			"requiredControls": [
+				{ "id": "native_export_gif", "cardinality": 1, "labels": { "en": "Export GIF" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_preview_export_divergence"]
+		},
+		{
+			"id": "os_p0_export_cancel_and_trimmed_timing",
+			"group": "Export",
+			"surface": "Export Cancellation & Speed/Trim",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"src/native/compositorViewClient.ts",
+				"src/components/ai-edition/ExportDialog.tsx",
+				"crates/compositor/**"
+			],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "hasTrimAndSpeedRegions": true },
+			"requiredControls": [
+				{ "id": "native_export_mp4", "cardinality": 1, "labels": { "en": "Export Timing" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_preview_export_divergence"]
+		},
+		{
+			"id": "os_p0_updater_explicit_install_only",
+			"group": "Updater",
+			"surface": "Auto-Updater",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": ["electron/auto-updater.ts", "electron/background-update.ts"],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "packaged": true },
+			"requiredControls": [
+				{ "id": "updater_no_auto_install", "cardinality": 1, "labels": { "en": "Explicit Update Install" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_unrequested_update_install"]
+		},
+		{
+			"id": "os_p0_updater_in_place_blocked_while_recording",
+			"group": "Updater",
+			"surface": "Auto-Updater Guard",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": ["electron/auto-updater.ts", "electron/install-channel.ts"],
+			"preconditions": { "platforms": ["windows", "macos", "linux"], "recordingActive": true },
+			"requiredControls": [
+				{ "id": "updater_install_readiness_guard", "cardinality": 1, "labels": { "en": "Install Readiness Guard" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os_red_unrequested_update_install"]
+		},
+		{
+			"id": "os_p0_platform_windows_wgc_parity",
+			"group": "Platform Parity",
+			"surface": "Windows Native Capture (WGC / MF)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": ["electron/native/wgc-capture/src/**", "electron/windows.ts"],
+			"preconditions": { "platforms": ["windows"], "packaged": true },
+			"requiredControls": [
+				{ "id": "native_capture_engine", "cardinality": 1, "labels": { "en": "Windows WGC Capture" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [
+				{
+					"platform": "macos",
+					"reason": "Windows WGC parity check applies only to Windows."
+				},
+				{
+					"platform": "linux",
+					"reason": "Windows WGC parity check applies only to Windows."
+				}
+			],
+			"rubric": ["os_adapt_content_protection_os_floor", "os_red_black_or_wrong_dimension_capture"]
+		},
+		{
+			"id": "os_p0_platform_macos_sck_parity",
+			"group": "Platform Parity",
+			"surface": "macOS Native Capture (ScreenCaptureKit)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": ["electron/native/screencapturekit/Sources/**", "electron/windows.ts"],
+			"preconditions": { "platforms": ["macos"], "packaged": true },
+			"requiredControls": [
+				{ "id": "native_capture_engine", "cardinality": 1, "labels": { "en": "macOS ScreenCaptureKit" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [
+				{
+					"platform": "windows",
+					"reason": "macOS ScreenCaptureKit parity check applies only to macOS."
+				},
+				{
+					"platform": "linux",
+					"reason": "macOS ScreenCaptureKit parity check applies only to macOS."
+				}
+			],
+			"rubric": ["os_adapt_source_picker_by_os", "os_red_black_or_wrong_dimension_capture"]
+		},
+		{
+			"id": "os_p0_platform_linux_pipewire_parity",
+			"group": "Platform Parity",
+			"surface": "Linux Native Capture (PipeWire / Portal)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"electron/native/pipewire-capture/src/**",
+				"electron/recording/linuxCaptureBackend.ts"
+			],
+			"preconditions": { "platforms": ["linux"], "packaged": true },
+			"requiredControls": [
+				{ "id": "native_capture_engine", "cardinality": 1, "labels": { "en": "Linux PipeWire Capture" } }
+			],
+			"visibilityRules": [],
+			"platformExceptions": [
+				{
+					"platform": "windows",
+					"reason": "Linux PipeWire parity check applies only to Linux."
+				},
+				{
+					"platform": "macos",
+					"reason": "Linux PipeWire parity check applies only to Linux."
+				}
+			],
+			"rubric": ["os_adapt_source_picker_by_os", "os_red_black_or_wrong_dimension_capture"]
+		}
+	]
+}

@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ""
+      force_override_reason:
+        description: "Optional audit reason to override a blocked Rusuban Cloud RC gate"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -23,8 +28,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-rc-gate:
+    name: Verify Rusuban Cloud RC gate
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Verify RC qualification gate
+        env:
+          RUSUBAN_CLOUD_URL: ${{ vars.RUSUBAN_CLOUD_URL }}
+          RUSUBAN_PROJECT_ID: openscreen
+          RC_TAG: ${{ inputs.rc_tag }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          RUSUBAN_CI_TOKEN: ${{ secrets.RUSUBAN_CI_TOKEN }}
+          FORCE_OVERRIDE_REASON: ${{ inputs.force_override_reason }}
+        run: node .github/scripts/verify-rc-gate.mjs
+
   promote:
     name: Promote RC to stable
+    needs: [verify-rc-gate]
     runs-on: ubuntu-latest
     environment: release
     steps:

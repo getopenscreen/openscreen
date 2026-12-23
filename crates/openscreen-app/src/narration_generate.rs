@@ -13,9 +13,18 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Mutex,
+    },
+    time::Duration,
 };
+
+/// Passages sent to the provider at the same time. fal.ai queues whatever
+/// exceeds the account's own limit. The bound keeps the last request well
+/// inside the queue deadline and limits simultaneous local conversions.
+const PARALLEL_PASSAGES: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stage {
@@ -308,47 +317,347 @@ fn voice_job(
     fit_voice(paths.exe, paths.dir, voice)
 }
 
-// Outside a retake the original webcam continues playing. In an inserted
-// clip or without a webcam the existing idle loop fills the pauses for free.
-fn compose_camera(exe: &Path, dir: &Path, cam: &Camera) -> Result<()> {
-    let mut cues = Vec::new();
-    let original = |at: f64, end: f64| -> Result<Option<(f64, f64, PathBuf)>> {
-        if !cam.recorded || end - at < 0.02 {
-            return Ok(None);
-        }
-        let out = temporary(dir, "mp4");
-        let len = end - at;
-        render(
-            ffmpeg(exe)
-                .args(["-ss", &format!("{at:.6}"), "-i"])
-                .arg(&cam.reference)
-                .args([
-                    "-t",
-                    &format!("{len:.6}"),
-                    "-an",
-                    "-c:v",
-                    "mpeg4",
-                    "-q:v",
-                    "2",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-g",
-                    "12",
-                ]),
-            &out,
-        )?;
-        Ok(Some((at, len, out)))
-    };
+/// Recorded footage between the replaced passages of a camera.
+fn original_spans(cam: &Camera) -> Vec<(f64, f64)> {
+    if !cam.recorded {
+        return Vec::new();
+    }
+    let mut spans = Vec::new();
     let mut cursor = 0.;
     for frame in &cam.frames {
-        cues.extend(original(cursor, frame.at)?);
-        cues.push((frame.at, frame.duration, frame.file.clone()));
+        spans.push((cursor, frame.at));
         cursor = frame.at + frame.duration;
     }
-    cues.extend(original(cursor, cam.duration)?);
+    spans.push((cursor, cam.duration));
+    spans.retain(|(at, end)| end - at >= 0.02);
+    spans
+}
+
+fn original_command(exe: &Path, cam: &Camera, at: f64, end: f64) -> Command {
+    let mut cmd = ffmpeg(exe);
+    cmd.args(["-ss", &format!("{at:.6}"), "-i"])
+        .arg(&cam.reference)
+        .args([
+            "-t",
+            &format!("{:.6}", end - at),
+            "-an",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "2",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "12",
+        ]);
+    cmd
+}
+
+/// Extract the untouched footage while fal.ai works. Best effort: assembly
+/// extracts whatever is missing and reports the actual error. The process is
+/// stopped on request so cancelling never waits for a long conversion.
+fn prefetch_originals(
+    exe: &Path,
+    dir: &Path,
+    cameras: &[&Camera],
+    stop: &dyn Fn() -> bool,
+) -> HashMap<(usize, usize), PathBuf> {
+    let mut found = HashMap::new();
+    for (c, cam) in cameras.iter().enumerate() {
+        for (i, (at, end)) in original_spans(cam).into_iter().enumerate() {
+            if stop() {
+                return found;
+            }
+            let out = temporary(dir, "mp4");
+            let Ok(mut child) = original_command(exe, cam, at, end)
+                .arg(&out)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return found;
+            };
+            let status = loop {
+                match child.try_wait() {
+                    Ok(None) if !stop() => std::thread::sleep(Duration::from_millis(50)),
+                    Ok(Some(status)) => break Some(status),
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                }
+            };
+            if status.is_some_and(|s| s.success()) && media::ready(&out) {
+                found.insert((c, i), out);
+            }
+        }
+    }
+    found
+}
+
+// Outside a retake the original webcam continues playing. In an inserted
+// clip or without a webcam the existing idle loop fills the pauses for free.
+fn compose_camera(
+    exe: &Path,
+    dir: &Path,
+    cam: &Camera,
+    mut prefetched: impl FnMut(usize) -> Option<PathBuf>,
+) -> Result<()> {
+    let mut cues = Vec::new();
+    for (i, (at, end)) in original_spans(cam).into_iter().enumerate() {
+        let out = match prefetched(i) {
+            Some(ready) => ready,
+            None => {
+                let out = temporary(dir, "mp4");
+                render(&mut original_command(exe, cam, at, end), &out)?;
+                out
+            }
+        };
+        cues.push((at, end - at, out));
+    }
+    cues.extend(
+        cam.frames
+            .iter()
+            .map(|f| (f.at, f.duration, f.file.clone())),
+    );
+    cues.sort_by(|a, b| a.0.total_cmp(&b.0));
     let out = temporary(dir, "mp4");
     avatar_store::compose_multi_cue_avatar_video(&cues, cam.idle.as_deref(), cam.duration, &out)?;
     publish(&out, &cam.output)
+}
+
+/// One chain of dependent requests. Everything that could reuse the same
+/// paid file stays in a single unit, so it is never requested twice.
+#[derive(Default)]
+struct Passage<'a> {
+    voices: Vec<&'a Voice>,
+    shots: Vec<(&'a Camera, &'a Shot)>,
+}
+
+fn passages(plan: &Plan) -> Vec<Passage<'_>> {
+    let mut all: Vec<Passage<'_>> = Vec::new();
+    for voice in &plan.voices {
+        let same = |p: &&mut Passage<'_>| p.voices.iter().any(|v| v.raw == voice.raw);
+        match all.iter_mut().find(same) {
+            Some(p) => p.voices.push(voice),
+            None => all.push(Passage {
+                voices: vec![voice],
+                shots: Vec::new(),
+            }),
+        }
+    }
+    for cam in plan.cameras.iter().filter(|c| !media::ready(&c.output)) {
+        for shot in &cam.frames {
+            let same = |p: &&mut Passage<'_>| {
+                p.voices.iter().any(|v| v.fitted == shot.sound.path)
+                    || p.shots.iter().any(|(_, s)| s.file == shot.file)
+            };
+            match all.iter_mut().find(same) {
+                Some(p) => p.shots.push((cam, shot)),
+                None => all.push(Passage {
+                    voices: Vec::new(),
+                    shots: vec![(cam, shot)],
+                }),
+            }
+        }
+    }
+    all
+}
+
+/// Run every job on a few threads. The first failure prevents further jobs
+/// from starting. Those already sent finish, because their paid result stays
+/// useful in the cache.
+fn run_parallel<T: Sync>(
+    jobs: &[T],
+    workers: usize,
+    work: impl Fn(&T) -> Result<()> + Sync,
+) -> Result<()> {
+    let next = AtomicUsize::new(0);
+    let failure = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(jobs.len()) {
+            scope.spawn(|| {
+                while failure.lock().unwrap().is_none() {
+                    let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                        break;
+                    };
+                    if let Err(e) = work(job) {
+                        failure.lock().unwrap().get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    failure.into_inner().unwrap().map_or(Ok(()), Err)
+}
+
+enum Signal {
+    Remote(Stage, usize, FalProgress),
+    Voice(usize),
+    Sync(usize),
+}
+
+/// Merge the events of simultaneous requests into the single line of progress
+/// the panels show: speech until it is complete, then lip-sync.
+struct Merged {
+    voice_task: Task,
+    voices: (usize, usize),
+    syncs: (usize, usize),
+    active: HashMap<(usize, bool), FalProgress>,
+}
+
+impl Merged {
+    fn stage(&self) -> Option<Stage> {
+        if self.voices.0 < self.voices.1 {
+            Some(Stage::Voice)
+        } else {
+            (self.syncs.0 < self.syncs.1).then_some(Stage::Sync)
+        }
+    }
+
+    fn task(&self) -> Option<Update> {
+        Some(match self.stage()? {
+            Stage::Voice => Update::Task(self.voice_task, self.voices.0, self.voices.1),
+            _ => Update::Task(Task::Sync, self.syncs.0, self.syncs.1),
+        })
+    }
+
+    /// The most advanced request of the visible stage.
+    fn remote(&self) -> Option<Update> {
+        let sync = self.stage()? == Stage::Sync;
+        let rank = |p: &FalProgress| match p {
+            FalProgress::Processing => (4, 0),
+            FalProgress::Queued(n) => (3, u64::MAX - n.unwrap_or(u64::MAX)),
+            FalProgress::Waiting => (2, 0),
+            FalProgress::Submitting => (1, 0),
+            _ => (0, 0),
+        };
+        self.active
+            .iter()
+            .filter(|((_, s), _)| *s == sync)
+            .map(|(_, p)| *p)
+            .max_by_key(rank)
+            .map(Update::Remote)
+    }
+
+    fn receive(&mut self, signal: Signal) -> Vec<Update> {
+        match signal {
+            Signal::Remote(stage, job, event) => {
+                self.active.insert((job, stage == Stage::Sync), event);
+                self.remote().into_iter().collect()
+            }
+            Signal::Voice(job) => {
+                self.voices.0 += 1;
+                self.active.remove(&(job, false));
+                self.task().into_iter().chain(self.remote()).collect()
+            }
+            Signal::Sync(job) => {
+                self.syncs.0 += 1;
+                self.active.remove(&(job, true));
+                // Speech is still on screen. Its own count did not change.
+                if self.stage() == Some(Stage::Voice) {
+                    return Vec::new();
+                }
+                self.task().into_iter().chain(self.remote()).collect()
+            }
+        }
+    }
+}
+
+struct Worker<'a> {
+    paths: WorkDirs<'a>,
+    plan: &'a Plan,
+    api_key: &'a str,
+    sounds: &'a HashMap<PathBuf, PathBuf>,
+    cancel: &'a AtomicBool,
+}
+
+impl Worker<'_> {
+    fn passage(&self, id: usize, job: &Passage<'_>, signals: &mpsc::Sender<Signal>) -> Result<()> {
+        let send = |signal| {
+            let _ = signals.send(signal);
+        };
+        // Spend each confirmed request at most once, even if a duplicate's cache
+        // entry is removed by another process in the middle of this batch.
+        let mut charged = HashSet::new();
+        for voice in &job.voices {
+            check(self.cancel)?;
+            let approved = !media::ready(&voice.fitted)
+                && self.plan.allows_voice(&voice.raw)
+                && charged.insert(&voice.raw);
+            voice_job(
+                &self.paths,
+                self.plan,
+                voice,
+                approved.then_some(self.api_key),
+                self.cancel,
+                &mut |event| send(Signal::Remote(Stage::Voice, id, event)),
+            )?;
+            send(Signal::Voice(id));
+        }
+        for (cam, shot) in &job.shots {
+            check(self.cancel)?;
+            if media::ready(&shot.file) {
+                continue;
+            }
+            ensure!(
+                self.plan.allows_camera(&shot.file) && charged.insert(&shot.file),
+                "Le cache caméra a changé. Vérifie le bilan."
+            );
+            self.sync(cam, shot, &mut |event| {
+                send(Signal::Remote(Stage::Sync, id, event))
+            })?;
+            send(Signal::Sync(id));
+        }
+        Ok(())
+    }
+
+    fn sync(&self, cam: &Camera, shot: &Shot, remote: &mut dyn FnMut(FalProgress)) -> Result<()> {
+        let wav = match self.sounds.get(&shot.file) {
+            Some(audio) => audio,
+            None => {
+                ensure!(
+                    audible_pcm(&fs::read(&shot.sound.path)?),
+                    "Aucune voix audible pour la synchronisation labiale."
+                );
+                &shot.sound.path
+            }
+        };
+        ensure!(media::ready(wav), "Fichier de voix introuvable.");
+        // Only the video-to-video lip-sync route is selectable here.
+        let out = settings::generate_webcam_continuity_clip_with_progress(
+            self.paths.config,
+            "fal",
+            self.api_key,
+            "",
+            &cam.reference,
+            shot.reference_sec,
+            Some(wav),
+            shot.duration,
+            cam.width,
+            cam.height,
+            25.,
+            Some(self.plan.video_model),
+            Some(self.plan.resolution),
+            Some(&self.plan.sync_mode),
+            self.cancel,
+            if cam.recorded {
+                settings::WebcamReference::FilmedPassage
+            } else {
+                settings::WebcamReference::Presenter
+            },
+            remote,
+        )?;
+        match out {
+            settings::ContinuityVideoOutcome::Ready {
+                webcam_mp4_path, ..
+            } => publish(&webcam_mp4_path, &shot.file),
+            settings::ContinuityVideoOutcome::FallbackToHideWebcam { reason } => {
+                bail!("Synchronisation labiale interrompue. {reason}")
+            }
+        }
+    }
 }
 
 pub fn run(
@@ -424,112 +733,64 @@ pub fn run(
         progress(Task::Clone, 0, 1);
         prepare_speaker(config, dir, &mut plan, api_key, cancel, &mut remote)?;
     }
-    // Spend each confirmed request at most once, even if a duplicate's cache
-    // entry is removed by another process in the middle of this batch.
-    let mut charged = HashSet::new();
-    for (i, voice) in plan.voices.iter().enumerate() {
-        check(cancel)?;
-        let cached = media::ready(&voice.fitted) || media::ready(&voice.raw);
-        progress(
-            if cached {
-                Task::CachedVoice
-            } else {
-                Task::Speech
-            },
-            i,
-            plan.voices.len(),
-        );
-        let approved = !media::ready(&voice.fitted)
-            && plan.allows_voice(&voice.raw)
-            && charged.insert(&voice.raw);
-        voice_job(
-            &WorkDirs {
-                config,
-                exe: &exe,
-                dir,
-            },
-            &plan,
-            voice,
-            approved.then_some(api_key),
-            cancel,
-            &mut remote,
-        )?;
-    }
-    let mut synced = 0;
-    for cam in &plan.cameras {
-        if media::ready(&cam.output) {
-            continue;
-        }
-        for shot in &cam.frames {
-            check(cancel)?;
-            if media::ready(&shot.file) {
-                continue;
-            }
-            ensure!(
-                plan.allows_camera(&shot.file) && charged.insert(&shot.file),
-                "Le cache caméra a changé. Vérifie le bilan."
-            );
-            progress(Task::Sync, synced, plan.pending_camera_count());
-            let wav = match sounds.get(&shot.file) {
-                Some(audio) => audio,
-                None => {
-                    ensure!(
-                        audible_pcm(&fs::read(&shot.sound.path)?),
-                        "Aucune voix audible pour la synchronisation labiale."
-                    );
-                    &shot.sound.path
-                }
-            };
-            ensure!(media::ready(wav), "Fichier de voix introuvable.");
-            // Only the video-to-video lip-sync route is selectable here.
-            let out = settings::generate_webcam_continuity_clip_with_progress(
-                config,
-                "fal",
-                api_key,
-                "",
-                &cam.reference,
-                shot.reference_sec,
-                Some(wav),
-                shot.duration,
-                cam.width,
-                cam.height,
-                25.,
-                Some(plan.video_model),
-                Some(plan.resolution),
-                Some(&plan.sync_mode),
-                cancel,
-                if cam.recorded {
-                    settings::WebcamReference::FilmedPassage
-                } else {
-                    settings::WebcamReference::Presenter
-                },
-                &mut remote,
-            )?;
-            match out {
-                settings::ContinuityVideoOutcome::Ready {
-                    webcam_mp4_path, ..
-                } => {
-                    publish(&webcam_mp4_path, &shot.file)?;
-                    synced += 1;
-                }
-                settings::ContinuityVideoOutcome::FallbackToHideWebcam { reason } => {
-                    bail!("Synchronisation labiale interrompue. {reason}");
-                }
-            }
-        }
-    }
+    let plan = plan;
     let pending: Vec<_> = plan
         .cameras
         .iter()
         .filter(|cam| !media::ready(&cam.output))
         .collect();
+    let jobs: Vec<_> = passages(&plan).into_iter().enumerate().collect();
+    let mut merged = Merged {
+        voice_task: if plan.pending_voice_count() == 0 {
+            Task::CachedVoice
+        } else {
+            Task::Speech
+        },
+        voices: (0, plan.voices.len()),
+        syncs: (0, plan.pending_camera_count()),
+        active: HashMap::new(),
+    };
+    merged.task().into_iter().for_each(&report);
+    let worker = Worker {
+        paths: WorkDirs {
+            config,
+            exe: &exe,
+            dir,
+        },
+        plan: &plan,
+        api_key,
+        sounds: &sounds,
+        cancel,
+    };
+    let failed = AtomicBool::new(false);
+    let stop = || cancel.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed);
+    let originals = std::thread::scope(|scope| {
+        let local = scope.spawn(|| prefetch_originals(&exe, dir, &pending, &stop));
+        let (signals, events) = mpsc::channel();
+        let (jobs, worker, failed) = (&jobs, &worker, &failed);
+        let remote = scope.spawn(move || {
+            // Each thread sends through this one channel. Dropping it at the
+            // end closes the event loop below.
+            let result = run_parallel(jobs, PARALLEL_PASSAGES, |(id, job)| {
+                worker.passage(*id, job, &signals)
+            });
+            failed.store(result.is_err(), Ordering::Relaxed);
+            result
+        });
+        for signal in events {
+            merged.receive(signal).into_iter().for_each(&report);
+        }
+        let result = remote.join().expect("narration worker panicked");
+        let originals = local.join().unwrap_or_default();
+        result.map(|()| originals)
+    })?;
     for (i, cam) in pending.iter().enumerate() {
         check(cancel)?;
         if media::ready(&cam.output) {
             continue;
         }
         progress(Task::Compose, i, pending.len());
-        compose_camera(&exe, dir, cam)?;
+        compose_camera(&exe, dir, cam, |span| originals.get(&(i, span)).cloned())?;
     }
     check(cancel)?;
     progress(Task::Apply, 0, 1);
@@ -734,7 +995,7 @@ mod tests {
             }],
             output: dir.0.join("out.mp4"),
         };
-        compose_camera(&exe, &dir.0, &camera)?;
+        compose_camera(&exe, &dir.0, &camera, |_| None)?;
         let result = ffmpeg(&exe)
             .arg("-i")
             .arg(&camera.output)
@@ -745,5 +1006,117 @@ mod tests {
         assert_eq!(frames.len(), 50);
         assert!(frames[5][0] > 200 && frames[25][2] > 200 && frames[45][0] > 200);
         Ok(())
+    }
+
+    #[test]
+    fn simultaneous_passages_never_share_a_paid_file_and_stop_after_a_failure() -> Result<()> {
+        let dir = scratch();
+        let mut doc = migrate_v2_project_to_axcut_document(
+            r#"{"version":2,"videoPath":"screen.mp4"}"#,
+            "test",
+            "Narration",
+            "2026-01-01T00:00:00Z",
+        )?;
+        doc.timeline.clips[0].timeline_end_sec = 10.;
+        doc.timeline.clips[0].source_end_sec = Some(10.);
+        doc.assets[0].duration_sec = Some(10.);
+        let webcam = dir.0.join("webcam.mp4");
+        fs::write(&webcam, [1; 64])?;
+        let profile = avatar_store::AvatarProfile {
+            video_sample_path: Some(webcam.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let state = Inputs {
+            doc: &doc,
+            settings_dir: &dir.0,
+            avatar_profile: &profile,
+            audio: settings::NativeTtsAudioConfig {
+                fal_voice_model: "elevenlabs-v4-turbo".into(),
+                ..Default::default()
+            },
+        };
+        let request = |start: f64, text: &str, voice| Request {
+            clip_id: "clip_1".into(),
+            start,
+            end: start + 1.,
+            text: text.into(),
+            voice,
+            camera: true,
+            has_voice: true,
+            missing_camera: false,
+            missing_voice: false,
+        };
+        let plan = media::make_plan(
+            &state,
+            vec![
+                request(0., "Bonjour", true),
+                request(2., "Merci", true),
+                request(4., "Bonjour", true),
+                request(6., "Original", false),
+            ],
+        )?;
+        let jobs = passages(&plan);
+        let sizes: Vec<_> = jobs
+            .iter()
+            .map(|p| (p.voices.len(), p.shots.len()))
+            .collect();
+        // The repeated sentence stays with its first occurrence, and every
+        // lip-sync follows the voice it needs.
+        assert_eq!(sizes, [(2, 2), (1, 1), (0, 1)]);
+
+        // Both jobs must be running at once to get past the barrier.
+        let barrier = std::sync::Barrier::new(2);
+        let started = AtomicUsize::new(0);
+        let error = run_parallel(&[0, 1, 2, 3], 2, |job| {
+            started.fetch_add(1, Ordering::Relaxed);
+            if *job < 2 {
+                barrier.wait();
+            }
+            bail!("refused")
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "refused");
+        assert!(started.load(Ordering::Relaxed) < 4);
+        Ok(())
+    }
+
+    #[test]
+    fn merged_progress_counts_finished_passages_and_shows_the_most_advanced_request() {
+        let mut p = Merged {
+            voice_task: Task::Speech,
+            voices: (0, 2),
+            syncs: (0, 2),
+            active: HashMap::new(),
+        };
+        let queued = FalProgress::Queued(Some(4));
+        assert_eq!(p.task(), Some(Update::Task(Task::Speech, 0, 2)));
+        assert_eq!(
+            p.receive(Signal::Voice(0)),
+            [Update::Task(Task::Speech, 1, 2)]
+        );
+        // Lip-sync already started for the first passage. Speech stays visible.
+        assert!(p
+            .receive(Signal::Remote(Stage::Sync, 0, FalProgress::Processing))
+            .is_empty());
+        assert_eq!(
+            p.receive(Signal::Remote(Stage::Voice, 1, queued)),
+            [Update::Remote(queued)]
+        );
+        assert_eq!(
+            p.receive(Signal::Voice(1)),
+            [
+                Update::Task(Task::Sync, 0, 2),
+                Update::Remote(FalProgress::Processing)
+            ]
+        );
+        assert_eq!(
+            p.receive(Signal::Remote(Stage::Sync, 1, queued)),
+            [Update::Remote(FalProgress::Processing)]
+        );
+        assert_eq!(
+            p.receive(Signal::Sync(0)),
+            [Update::Task(Task::Sync, 1, 2), Update::Remote(queued)]
+        );
+        assert!(p.receive(Signal::Sync(1)).is_empty());
     }
 }

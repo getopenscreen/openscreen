@@ -1719,9 +1719,9 @@ fn refresh_managed_recordings_state(ctx: &mut EditorWindowCtx) {
 }
 
 fn refresh_open_projects_state(ctx: &mut EditorWindowCtx) {
-    let dir = ctx.state.effective_projects_dir();
     ctx.state.open_project_entries = crate::recordings_store::scan_open_projects(
-        &dir,
+        &ctx.state.effective_recordings_dir(),
+        &ctx.state.effective_projects_dir(),
         &ctx.state.recent_project_paths,
         ctx.state.project_path.as_deref(),
         Some(&ctx.state.doc),

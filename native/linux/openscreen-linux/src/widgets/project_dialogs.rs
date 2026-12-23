@@ -6,7 +6,6 @@
 //! - **Unsaved Changes Confirmation Modal**: Cancel, Discard, Save & continue.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -15,8 +14,8 @@ use gtk4::gdk;
 use libadwaita as adw;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::recordings_store::{
-    delete_project_chat_file, format_bytes_human, move_to_trash, normalize_path_key,
-    scan_open_projects, OpenProjectEntry,
+    delete_project_chat_file, format_bytes_human, move_to_trash, scan_open_projects,
+    OpenProjectEntry,
 };
 use openscreen_core::document::AxcutDocument;
 
@@ -47,32 +46,6 @@ pub enum NewProjectStartMode {
     Empty,
     ImportMedia,
     ScreenRecording,
-}
-
-/// Scan both `projects_root` and `recordings_dir`, deduplicating by normalized file path
-/// and sorting newest-modified first.
-pub fn collect_open_project_entries(
-    projects_root: &Path,
-    recordings_dir: &Path,
-    open_project_path: Option<&Path>,
-    open_doc: Option<&AxcutDocument>,
-) -> Vec<OpenProjectEntry> {
-    let mut seen = HashSet::new();
-    let mut merged = Vec::new();
-    for dir in [projects_root, recordings_dir] {
-        for entry in scan_open_projects(dir, &[], open_project_path, open_doc) {
-            let key = normalize_path_key(&entry.path);
-            if seen.insert(key) {
-                merged.push(entry);
-            }
-        }
-    }
-    merged.sort_by(|a, b| {
-        b.modified_epoch_secs
-            .cmp(&a.modified_epoch_secs)
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-    });
-    merged
 }
 
 /// Case-insensitive filter for Open Project search queries (matches project title or path).
@@ -489,9 +462,10 @@ pub fn build_open_project_dialog(
     root.append(&status_lbl);
 
     let entries_state: Rc<RefCell<Vec<OpenProjectEntry>>> = Rc::new(RefCell::new(
-        collect_open_project_entries(
-            &deps.projects_root,
+        scan_open_projects(
             &deps.recordings_dir,
+            &deps.projects_root,
+            &[],
             deps.open_project_path.borrow().as_deref(),
             Some(&deps.doc.borrow()),
         ),
@@ -737,9 +711,10 @@ pub fn build_open_project_dialog(
                                 }
                             }
                             *cf.borrow_mut() = None;
-                            *entries_c.borrow_mut() = collect_open_project_entries(
-                                &pr,
+                            *entries_c.borrow_mut() = scan_open_projects(
                                 &rd,
+                                &pr,
+                                &[],
                                 op.borrow().as_deref(),
                                 Some(&dc.borrow()),
                             );
@@ -844,7 +819,7 @@ mod tests {
         std::fs::write(&path_a, serde_json::to_string_pretty(&doc_a).unwrap()).unwrap();
         std::fs::write(&path_b, serde_json::to_string_pretty(&doc_b).unwrap()).unwrap();
 
-        let entries = collect_open_project_entries(&root, &rec_dir, Some(&path_a), Some(&doc_a));
+        let entries = scan_open_projects(&rec_dir, &root, &[], Some(&path_a), Some(&doc_a));
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().any(|e| e.title == "Product Launch Demo" && e.is_currently_open));
         assert!(entries.iter().any(|e| e.title == "Onboarding Walkthrough" && !e.is_currently_open));

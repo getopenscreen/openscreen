@@ -9,6 +9,7 @@ use std::time::UNIX_EPOCH;
 use anyhow::Result;
 use openscreen_core::document::AxcutDocument;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -408,240 +409,161 @@ pub struct OpenProjectEntry {
     pub shared_recordings_count: usize,
 }
 
-/// Scan the recordings folder + recent project paths for `.openscreen` projects (`F5-3`),
-/// computing owned (exclusively referenced) vs shared recording media for safe deletion.
+/// Every `.openscreen` file in `dirs`, then in `recent_paths`, without duplicates.
+fn project_files(dirs: &[&Path], recent_paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    dirs.iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flat_map(|rd| rd.flatten().map(|item| item.path()))
+        .chain(recent_paths.iter().cloned())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("openscreen"))
+                && seen.insert(normalize_path_key(p))
+        })
+        .collect()
+}
+
+/// A project file as JSON, whatever its version. `None` when it cannot be read.
+fn read_project_json(path: &Path) -> Option<Value> {
+    serde_json::from_str::<Value>(&fs::read_to_string(path).ok()?)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// Every media file named anywhere in a project: screen, camera, the camera an avatar replaced,
+/// and the originals kept for "Restore originals". A file that moved resolves into `recordings_dir`.
+fn referenced_media(value: &Value, recordings_dir: &Path, out: &mut Vec<PathBuf>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|v| referenced_media(v, recordings_dir, out)),
+        Value::Object(map) => map.values().for_each(|v| referenced_media(v, recordings_dir, out)),
+        Value::String(s) if s.starts_with('{') => {
+            if let Ok(nested) = serde_json::from_str::<Value>(s) {
+                referenced_media(&nested, recordings_dir, out);
+            }
+        }
+        Value::String(s) => {
+            let path = Path::new(s.trim());
+            let is_media = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(e.to_ascii_lowercase().as_str(), "mp4" | "mov" | "mkv" | "webm" | "wav")
+            });
+            if is_media {
+                let moved = portable_file_name(path)
+                    .map(|name| recordings_dir.join(name))
+                    .filter(|p| !path.is_file() && p.is_file());
+                out.push(moved.unwrap_or_else(|| path.to_path_buf()));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The take a file belongs to (`recording-123` for `recording-123-webcam.mp4`), or `None` for
+/// anything OpenScreen did not record into `recordings_dir`, such as an imported video.
+fn take_id(path: &Path, recordings_dir: &Path) -> Option<String> {
+    if normalize_path_key(path.parent()?) != normalize_path_key(recordings_dir) {
+        return None;
+    }
+    let digits = path.file_name()?.to_str()?.strip_prefix("recording-")?;
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    (end > 0).then(|| format!("recording-{}", &digits[..end]))
+}
+
+/// Scan the recordings and projects folders + recent project paths for `.openscreen` projects
+/// (`F5-3`), computing owned vs shared recordings for safe deletion.
+///
+/// A project owns the takes no other project uses. An imported video is never its to delete, and
+/// while any project file is unreadable nothing is owned: that file may use the same takes.
 pub fn scan_open_projects(
-    dir: &Path,
+    recordings_dir: &Path,
+    projects_dir: &Path,
     recent_paths: &[PathBuf],
     open_project_path: Option<&Path>,
     open_doc: Option<&AxcutDocument>,
 ) -> Vec<OpenProjectEntry> {
     let open_proj_key = open_project_path.map(normalize_path_key);
-    let open_doc_refs: HashSet<String> = open_doc
-        .map(collect_document_referenced_keys)
+    let takes_of = |json: &Value| {
+        let mut media = Vec::new();
+        referenced_media(json, recordings_dir, &mut media);
+        let mut takes: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for path in media {
+            if let Some(id) = take_id(&path, recordings_dir) {
+                takes.entry(id).or_default().push(path);
+            }
+        }
+        takes
+    };
+    let open_takes = open_doc
+        .and_then(|doc| serde_json::to_value(doc).ok())
+        .map(|json| takes_of(&json))
         .unwrap_or_default();
 
-    let mut seen_proj_keys = HashSet::new();
-    let mut candidate_paths = Vec::new();
-    if let Ok(rd) = fs::read_dir(dir) {
-        for item in rd.flatten() {
-            let p = item.path();
-            if p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("openscreen"))
-                && seen_proj_keys.insert(normalize_path_key(&p))
-            {
-                candidate_paths.push(p);
-            }
-        }
-    }
-    for p in recent_paths {
-        if p.is_file()
-            && p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("openscreen"))
-            && seen_proj_keys.insert(normalize_path_key(p))
-        {
-            candidate_paths.push(p.clone());
-        }
-    }
-
-    struct ParsedProj {
-        path: PathBuf,
-        key: String,
-        project_id: Option<String>,
-        title: String,
-        modified: u64,
-        size: u64,
-        ref_paths: Vec<PathBuf>,
-        ref_keys: HashSet<String>,
-    }
-
-    let mut parsed = Vec::new();
-    let mut ref_count: HashMap<String, usize> = HashMap::new();
-
-    for path in candidate_paths {
-        let key = normalize_path_key(&path);
-        let meta = fs::metadata(&path).ok();
-        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        let modified = meta
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let fallback_title = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Untitled")
-            .to_owned();
-
-        let raw_opt = fs::read_to_string(&path).ok();
-        let (project_id, title, ref_paths, ref_keys) = match raw_opt
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<AxcutDocument>(raw).ok())
-        {
-            Some(doc) => {
-                let mut r_paths = Vec::new();
-                let mut r_keys = HashSet::new();
-                for asset in &doc.assets {
-                    if !asset.original_path.trim().is_empty() {
-                        let p = PathBuf::from(&asset.original_path);
-                        let k = normalize_path_key(&p);
-                        if r_keys.insert(k) {
-                            r_paths.push(p);
-                        }
-                    }
-                    if let Some(ref cam) = asset.camera_track {
-                        if !cam.source_path.trim().is_empty() {
-                            let p = PathBuf::from(&cam.source_path);
-                            let k = normalize_path_key(&p);
-                            if r_keys.insert(k) {
-                                r_paths.push(p);
-                            }
-                        }
-                    }
-                }
-                for rk in &r_keys {
-                    *ref_count.entry(rk.clone()).or_insert(0) += 1;
-                }
-                let t = if doc.project.title.trim().is_empty() {
-                    fallback_title
-                } else {
-                    doc.project.title
-                };
-                (Some(doc.project.id), t, r_paths, r_keys)
-            }
-            None => {
-                // Legacy v2 `.openscreen` JSON fallback (`DEF-8a`) so media paths & owned recordings resolve too.
-                let mut r_paths = Vec::new();
-                let mut r_keys = HashSet::new();
-                let mut legacy_title = fallback_title;
-                let mut legacy_id = None;
-                if let Some(val) = raw_opt
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-                {
-                    if let Some(id) = val
-                        .get("project")
-                        .and_then(|p| p.get("id"))
-                        .or_else(|| val.get("id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        legacy_id = Some(id.to_owned());
-                    }
-                    if let Some(t) = val
-                        .get("project")
-                        .and_then(|p| p.get("title"))
-                        .or_else(|| val.get("title"))
-                        .or_else(|| val.get("name"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        legacy_title = t.to_owned();
-                    }
-                    let mut push_path = |s: &str| {
-                        let trimmed = s.trim();
-                        if !trimmed.is_empty() {
-                            let p = PathBuf::from(trimmed);
-                            let k = normalize_path_key(&p);
-                            if r_keys.insert(k) {
-                                r_paths.push(p);
-                            }
-                        }
-                    };
-                    if let Some(media) = val.get("media") {
-                        for key in ["screenVideoPath", "webcamVideoPath", "videoPath"] {
-                            if let Some(s) = media.get(key).and_then(|v| v.as_str()) {
-                                push_path(s);
-                            }
-                        }
-                    }
-                    if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
-                        for a in assets {
-                            if let Some(s) = a.get("originalPath").and_then(|v| v.as_str()) {
-                                push_path(s);
-                            }
-                            if let Some(s) = a
-                                .get("cameraTrack")
-                                .and_then(|c| c.get("sourcePath"))
-                                .and_then(|v| v.as_str())
-                            {
-                                push_path(s);
-                            }
-                        }
-                    }
-                    for rk in &r_keys {
-                        *ref_count.entry(rk.clone()).or_insert(0) += 1;
-                    }
-                }
-                (legacy_id, legacy_title, r_paths, r_keys)
-            }
-        };
-
-        parsed.push(ParsedProj {
-            path,
-            key,
-            project_id,
-            title,
-            modified,
-            size,
-            ref_paths,
-            ref_keys,
-        });
+    let parsed: Vec<(PathBuf, Option<Value>)> =
+        project_files(&[recordings_dir, projects_dir], recent_paths)
+            .into_iter()
+            .map(|path| {
+                let json = read_project_json(&path);
+                (path, json)
+            })
+            .collect();
+    let any_unreadable = parsed.iter().any(|(_, json)| json.is_none());
+    let takes: Vec<_> = parsed
+        .iter()
+        .map(|(_, json)| json.as_ref().map(&takes_of).unwrap_or_default())
+        .collect();
+    let mut users: HashMap<&str, usize> = HashMap::new();
+    for id in takes.iter().flat_map(|t| t.keys()) {
+        *users.entry(id).or_default() += 1;
     }
 
     let mut entries: Vec<OpenProjectEntry> = parsed
-        .into_iter()
-        .map(|p| {
-            let is_currently_open = open_proj_key.as_deref() == Some(p.key.as_str());
-            let mut owned_recordings = Vec::new();
-            let mut owned_recordings_bytes = 0u64;
-            let mut shared_recordings_count = 0usize;
-            for media in &p.ref_paths {
-                let resolved_media = if media.is_file() {
-                    Some(media.clone())
-                } else {
-                    portable_file_name(media)
-                        .map(|f| dir.join(f))
-                        .filter(|cand| cand.is_file())
-                };
-                let mk = normalize_path_key(media);
-                let resolved_mk = resolved_media.as_deref().map(normalize_path_key);
-                let shared_with_other = ref_count.get(&mk).copied().unwrap_or(0) > 1
-                    || resolved_mk
-                        .as_ref()
-                        .is_some_and(|rk| ref_count.get(rk).copied().unwrap_or(0) > 1)
-                    || (!is_currently_open
-                        && (open_doc_refs.contains(&mk)
-                            || resolved_mk
-                                .as_ref()
-                                .is_some_and(|rk| open_doc_refs.contains(rk))));
-                if shared_with_other {
+        .iter()
+        .zip(&takes)
+        .map(|((path, json), takes)| {
+            let is_currently_open = open_proj_key.as_deref() == Some(normalize_path_key(path).as_str());
+            let field = |key: &str, legacy: &[&str]| {
+                let json = json.as_ref()?;
+                std::iter::once(json.get("project").and_then(|p| p.get(key)))
+                    .chain(legacy.iter().map(|k| json.get(*k)))
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            let mut owned = Vec::new();
+            let mut shared_recordings_count = 0;
+            for (id, files) in takes {
+                if users[id.as_str()] > 1 || (!is_currently_open && open_takes.contains_key(id)) {
                     shared_recordings_count += 1;
-                } else if let Some(ref on_disk) = resolved_media {
-                    owned_recordings_bytes = owned_recordings_bytes
-                        .saturating_add(fs::metadata(on_disk).map(|m| m.len()).unwrap_or(0));
-                    owned_recordings.push(on_disk.clone());
-                    for sc in collect_recording_sidecars(on_disk) {
-                        owned_recordings_bytes = owned_recordings_bytes
-                            .saturating_add(fs::metadata(&sc).map(|m| m.len()).unwrap_or(0));
-                        owned_recordings.push(sc);
+                } else if !any_unreadable {
+                    for file in files.iter().filter(|f| f.is_file()) {
+                        owned.push(file.clone());
+                        owned.extend(collect_recording_sidecars(file));
                     }
                 }
             }
-            let _ = p.ref_keys;
+            let mut seen = HashSet::new();
+            owned.retain(|p| seen.insert(normalize_path_key(p)));
+            owned.sort();
+            let meta = fs::metadata(path).ok();
             OpenProjectEntry {
-                path: p.path,
-                project_id: p.project_id,
-                title: p.title,
-                modified_epoch_secs: p.modified,
-                size_bytes: p.size,
+                path: path.clone(),
+                project_id: field("id", &["id"]),
+                title: field("title", &["title", "name"]).unwrap_or_else(|| {
+                    path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_owned()
+                }),
+                modified_epoch_secs: meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs()),
+                size_bytes: meta.map_or(0, |m| m.len()),
                 is_currently_open,
-                owned_recordings,
-                owned_recordings_bytes,
+                owned_recordings_bytes: owned.iter().filter_map(|p| fs::metadata(p).ok()).map(|m| m.len()).sum(),
+                owned_recordings: owned,
                 shared_recordings_count,
             }
         })
@@ -931,11 +853,12 @@ mod tests {
         assert!(!b_b.in_open_project);
         assert!(b_b.used_by.is_empty());
 
-        let projects = scan_open_projects(&dir, &[], Some(&proj_path), Some(&doc));
+        let projects = scan_open_projects(&dir, &dir, &[], Some(&proj_path), Some(&doc));
         let active = projects.iter().find(|p| p.path == proj_path).unwrap();
         assert!(active.is_currently_open);
         assert_eq!(active.title, "Active Demo");
-        assert!(!active.owned_recordings.is_empty());
+        // broken.openscreen may use the same take, so nothing is offered for deletion.
+        assert!(active.owned_recordings.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -948,8 +871,8 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
 
-        let rec_v3 = dir.join("moved_take.mp4");
-        let rec_v2 = dir.join("legacy_take.mp4");
+        let rec_v3 = dir.join("recording-1.mp4");
+        let rec_v2 = dir.join("recording-2.mp4");
         fs::write(&rec_v3, vec![0u8; 2048]).unwrap();
         fs::write(&rec_v2, vec![0u8; 3072]).unwrap();
 
@@ -963,7 +886,7 @@ mod tests {
             id: "a1".into(),
             kind: openscreen_core::document::AssetKind::Video,
             label: "Moved".into(),
-            original_path: r"C:\old-machine\captures\moved_take.mp4".into(),
+            original_path: r"C:\old-machine\captures\recording-1.mp4".into(),
             proxy_path: None,
             waveform_path: None,
             duration_sec: Some(4.0),
@@ -989,7 +912,7 @@ mod tests {
         )
         .unwrap();
 
-        let entries = scan_open_projects(&dir, &[], None, None);
+        let entries = scan_open_projects(&dir, &dir, &[], None, None);
         let e3 = entries.iter().find(|e| e.path == p_v3).unwrap();
         assert_eq!(e3.owned_recordings, vec![rec_v3]);
         assert_eq!(e3.owned_recordings_bytes, 2048);
@@ -1000,5 +923,47 @@ mod tests {
         assert_eq!(e2.owned_recordings_bytes, 3072);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_owns_only_the_takes_no_other_project_uses() {
+        let root = std::env::temp_dir().join(format!(
+            "openscreen_owned_{}",
+            openscreen_core::store::next_unique_id("ow")
+        ));
+        let (recs, projects) = (root.join("recordings"), root.join("projects"));
+        fs::create_dir_all(&recs).unwrap();
+        fs::create_dir_all(&projects).unwrap();
+        let file = |path: PathBuf| {
+            fs::write(&path, b"video").unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let imported = file(root.join("holiday.mp4"));
+        let outside = file(root.join("recording-9.mp4"));
+        let imported_inside = file(recs.join("holiday.mp4"));
+        let own = file(recs.join("recording-1.mp4"));
+        let camera = file(recs.join("recording-1-webcam.mp4"));
+        let shared = file(recs.join("recording-12.mp4"));
+        let project = |path: PathBuf, title: &str, media: &[&String]| {
+            let assets: Vec<_> = media.iter().map(|m| serde_json::json!({"originalPath": m})).collect();
+            let json = serde_json::json!({"project": {"id": title, "title": title}, "assets": assets});
+            fs::write(&path, json.to_string()).unwrap();
+            path
+        };
+        let a = project(projects.join("a.openscreen"), "A", &[&imported, &outside, &imported_inside, &own, &shared]);
+        // Saved in the other folder, and uses the take only through its preserved originals.
+        let originals = serde_json::json!({"assets": [{"originalPath": shared}]}).to_string();
+        fs::write(recs.join("b.openscreen"), serde_json::json!({"originalNarration": originals}).to_string()).unwrap();
+
+        let owned = || {
+            let entries = scan_open_projects(&recs, &projects, &[], None, None);
+            let entry = entries.into_iter().find(|e| e.path == a).unwrap();
+            (entry.owned_recordings, entry.shared_recordings_count)
+        };
+        assert_eq!(owned(), (vec![PathBuf::from(&camera), PathBuf::from(&own)], 1));
+
+        fs::write(projects.join("broken.openscreen"), b"{").unwrap();
+        assert!(owned().0.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -6596,6 +6596,7 @@ mod tests {
         assert_eq!(state.effective_projects_dir(), tmp_dir);
         let entries = crate::recordings_store::scan_open_projects(
             &state.effective_projects_dir(),
+            &state.effective_projects_dir(),
             &[],
             None,
             None,

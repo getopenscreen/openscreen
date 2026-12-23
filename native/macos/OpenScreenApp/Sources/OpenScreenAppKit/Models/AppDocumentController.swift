@@ -1103,7 +1103,12 @@ public final class AppDocumentController: ObservableObject {
         legacy["voiceEnhance"] = .bool(comp.voiceEnhance)
         let rawGainDb = outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(outputGain))
         let clampedGainDb = outputGain <= 0.001 ? -60.0 : min(12.0, max(-12.0, rawGainDb))
-        legacy["audioGainDb"] = .double(abs(clampedGainDb) < 0.05 ? 0.0 : clampedGainDb)
+        if abs(clampedGainDb) < 0.05 {
+            legacy.removeValue(forKey: "audioGainDb")
+            legacy.removeValue(forKey: "outputGainDb")
+        } else {
+            legacy["audioGainDb"] = .double(clampedGainDb)
+        }
 
         if document.legacyEditor != legacy {
             document.legacyEditor = legacy

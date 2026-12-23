@@ -1095,7 +1095,7 @@ impl V4TimelineWidget {
             let area_ref = drawing_area.clone();
             Rc::new(move |x, y| {
                 let lane = cache_ref.borrow().model.as_ref().and_then(|m| volume::lane_at(m, x, y)).cloned();
-                let Some(level) = lane.and_then(|lane| LevelDrag::press(lane, x, y)) else { return false };
+                let Some(level) = lane.and_then(|lane| LevelDrag::press(lane, None, x, y)) else { return false };
                 let (clip, selection) = match &level.lane.target {
                     LevelTarget::Clip { clip_id, .. } => {
                         (Some(clip_id.clone()), TimelineSelection::Clip(clip_id.clone()))

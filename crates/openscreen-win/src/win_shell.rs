@@ -7874,7 +7874,7 @@ fn press_level(
     y: f32,
 ) -> bool {
     let Some(drag) = layout.level_at(x, y).cloned()
-        .and_then(|lane| openscreen_core::level_lane::LevelDrag::press(lane, x.into(), y.into())) else { return false };
+        .and_then(|lane| openscreen_core::level_lane::LevelDrag::press(lane, None, x.into(), y.into())) else { return false };
     let lane = &drag.lane;
     ctx.state.selected_id = Some(crate::ui_model::level_pill(&lane.target).0.to_owned());
     ctx.state.inspector_open = true;

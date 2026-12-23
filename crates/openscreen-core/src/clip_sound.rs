@@ -5,6 +5,8 @@
 use crate::document::{AxcutAudioTrack, AxcutClip, AxcutDocument};
 use serde::{Deserialize, Serialize};
 
+/// How long the sound takes to go down and up again around a stretch.
+const RAMP_SEC: f64 = 0.08;
 /// The middle of the curve: the sound as recorded.
 pub const UNITY: f64 = 0.5;
 /// Two keyframes closer than this are the same moment.
@@ -160,6 +162,46 @@ impl LevelLine {
             return;
         }
         self.keys.remove(index);
+        self.flatten();
+    }
+
+    /// Changes the level between two moments only. Around them, a very short ramp avoids a
+    /// click in the sound. `edges` are the ends of the clip, which need no ramp.
+    pub fn change_stretch(&mut self, [from, to]: [f64; 2], edges: [f64; 2], level: impl Fn(f64) -> f64) {
+        let ramp = RAMP_SEC.min((to - from) / 4.);
+        let start = if from <= edges[0] + 1e-6 { from } else { from + ramp };
+        let end = if to >= edges[1] - 1e-6 { to } else { to - ramp };
+        let changed = |sec: f64, old: f64| LevelKey { source_sec: sec, level: level(old).clamp(0., 1.) };
+        let key = |sec: f64| LevelKey { source_sec: sec, level: self.level_at(sec) };
+        let mut keys = vec![key(edges[0]), key(from), key(to), key(edges[1])];
+        keys.retain(|k| k.source_sec < start - 1e-6 || k.source_sec > end + 1e-6);
+        keys.extend(self.keys.iter().filter(|k| k.source_sec < from - 1e-6 || k.source_sec > to + 1e-6));
+        keys.extend(self.keys.iter()
+            .filter(|k| k.source_sec > start + 1e-6 && k.source_sec < end - 1e-6)
+            .map(|k| changed(k.source_sec, k.level)));
+        keys.extend([start, end].map(|sec| changed(sec, self.level_at(sec))));
+        self.keys = keys;
+        self.sane();
+    }
+
+    /// Removes the keyframes of a stretch, which goes back to the level around it.
+    pub fn restore_stretch(&mut self, [from, to]: [f64; 2], edges: [f64; 2]) {
+        self.keys.retain(|k| k.source_sec < from - 1e-6 || k.source_sec > to + 1e-6);
+        let Some((first, last)) = self.keys.first().copied().zip(self.keys.last().copied()) else {
+            self.level = UNITY;
+            return;
+        };
+        if from <= edges[0] + 1e-6 {
+            self.put(LevelKey { source_sec: edges[0], level: first.level });
+        }
+        if to >= edges[1] - 1e-6 {
+            self.put(LevelKey { source_sec: edges[1], level: last.level });
+        }
+        self.flatten();
+    }
+
+    /// With nothing but two ends at the same level, there are no keyframes left.
+    fn flatten(&mut self) {
         if let [first, rest @ ..] = &self.keys[..] {
             if rest.len() < 2 && rest.iter().all(|k| (k.level - first.level).abs() < 1e-6) {
                 self.level = first.level;

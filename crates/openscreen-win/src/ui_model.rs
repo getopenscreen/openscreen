@@ -12154,7 +12154,9 @@ impl EditorPilotState {
     pub fn open_level_context_menu(&mut self, layout: &EditorLayout, px: f32, py: f32) -> bool {
         use openscreen_core::level_lane::LevelEdit;
         let Some(lane) = layout.level_at(px, py) else { return false };
-        let edits = lane.menu(px.into(), py.into());
+        let mut edits = lane.menu(px.into(), py.into());
+        // Stretches are not on screen yet.
+        edits.retain(|e| !matches!(e, LevelEdit::SelectStretch { .. }));
         if edits.is_empty() {
             return false;
         }
@@ -12164,6 +12166,7 @@ impl EditorPilotState {
                 LevelEdit::AddPoint { .. } => ("ctx.levelAdd", "volumePointAdd", "Add a volume point here"),
                 LevelEdit::RemovePoint { .. } => ("ctx.levelDelete", "volumePointDelete", "Delete this volume point"),
                 LevelEdit::RemoveAllPoints => ("ctx.levelClear", "volumePointsClear", "Delete all volume points"),
+                _ => unreachable!("stretches are not on screen yet"),
             };
             DropdownOption {
                 id: id.into(),
@@ -16683,6 +16686,7 @@ fn level_cursor(spot: openscreen_core::level_lane::LevelSpot) -> NativeCursorKin
         LevelSpot::Speaker => NativeCursorKind::Hand,
         LevelSpot::Line | LevelSpot::End => NativeCursorKind::ResizeNs,
         LevelSpot::Key => NativeCursorKind::GrabMove,
+        LevelSpot::Side => NativeCursorKind::ResizeEw,
         // A small plus is drawn beside it.
         LevelSpot::Add => NativeCursorKind::Arrow,
     }

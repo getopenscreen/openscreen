@@ -50,6 +50,7 @@ pub(super) fn cursor(spot: LevelSpot) -> &'static str {
         LevelSpot::Speaker => "pointer",
         LevelSpot::Line | LevelSpot::End => "ns-resize",
         LevelSpot::Key => "move",
+        LevelSpot::Side => "ew-resize",
         // A small plus is drawn beside it.
         LevelSpot::Add => "default",
     }
@@ -63,7 +64,9 @@ pub(super) fn menu(
     doc: &Rc<RefCell<AxcutDocument>>,
     edit: &Rc<dyn Fn(super::TimelineEdit)>,
 ) -> bool {
-    let entries = lane.menu(x, y);
+    let mut entries = lane.menu(x, y);
+    // Stretches are not on screen yet.
+    entries.retain(|e| !matches!(e, LevelEdit::SelectStretch { .. }));
     if entries.is_empty() {
         return false;
     }
@@ -78,6 +81,7 @@ pub(super) fn menu(
             LevelEdit::AddPoint { .. } => ("volumePointAdd", "Add a volume point here"),
             LevelEdit::RemovePoint { .. } => ("volumePointDelete", "Delete this volume point"),
             LevelEdit::RemoveAllPoints => ("volumePointsClear", "Delete all volume points"),
+            _ => unreachable!("stretches are not on screen yet"),
         };
         let button = gtk4::Button::with_label(&catalog.t_or(&format!("timeline.buttons.{key}"), fallback));
         button.add_css_class("flat");

@@ -64,8 +64,15 @@ describe("after an interrupted run", () => {
 });
 
 describe("status tag", () => {
-	it("keeps requested changes over a later approval", () => {
-		expect(reviewStateOf([{ state: "CHANGES_REQUESTED" }, { state: "APPROVED" }])).toBe(
+	const by = (login, state) => ({ user: { login }, state });
+
+	it("follows a reviewer's latest verdict and ignores their comments", () => {
+		const reviews = [by("a", "CHANGES_REQUESTED"), by("a", "APPROVED"), by("a", "COMMENTED")];
+		expect(reviewStateOf(reviews)).toBe("APPROVED");
+	});
+
+	it("keeps one reviewer's requested changes over another's approval", () => {
+		expect(reviewStateOf([by("a", "CHANGES_REQUESTED"), by("b", "APPROVED")])).toBe(
 			"CHANGES_REQUESTED",
 		);
 	});

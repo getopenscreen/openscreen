@@ -75,8 +75,16 @@ export function tagIdsFromLabels(labels) {
 	return out;
 }
 
+/** Each reviewer's latest verdict counts; a comment leaves their verdict as it was. */
 export function reviewStateOf(reviews) {
-	const states = new Set(reviews.map((review) => (review.state || "").toUpperCase()));
+	const verdicts = new Map();
+	for (const review of reviews) {
+		const state = (review.state || "").toUpperCase();
+		if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state)) {
+			verdicts.set(review.user?.login, state);
+		}
+	}
+	const states = new Set(verdicts.values());
 	if (states.has("CHANGES_REQUESTED")) return "CHANGES_REQUESTED";
 	if (states.has("APPROVED")) return "APPROVED";
 	return "NONE";

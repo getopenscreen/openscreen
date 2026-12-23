@@ -37,13 +37,13 @@ async function getPullRequest(octokit) {
 }
 
 async function getReviewState(octokit, owner, repo, pullNumber) {
-	const { data } = await octokit.rest.pulls.listReviews({
+	const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
 		owner,
 		repo,
 		pull_number: pullNumber,
 		per_page: 100,
 	});
-	return reviewStateOf(data);
+	return reviewStateOf(reviews);
 }
 
 async function main() {

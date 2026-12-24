@@ -304,6 +304,20 @@ pub fn parse_wgc_stdout_events(lines: &[String]) -> Option<WgcStopResult> {
     None
 }
 
+/// Removes a take's video and every file recorded next to it.
+pub fn delete_take(screen_path: &Path, webcam_path: Option<&Path>) {
+    let _ = std::fs::remove_file(screen_path);
+    for sidecar in ["cursor.json", "session.json"] {
+        let _ = std::fs::remove_file(format!("{}.{sidecar}", screen_path.display()));
+    }
+    for sound in openscreen_app::take_sounds::files(screen_path) {
+        let _ = std::fs::remove_file(sound);
+    }
+    if let Some(cam) = webcam_path {
+        let _ = std::fs::remove_file(cam);
+    }
+}
+
 /// Check whether a recording output file exceeds the 64 KiB salvageable fragmented-MP4 floor.
 pub fn is_salvageable_output(path: &Path) -> bool {
     std::fs::metadata(path)
@@ -610,17 +624,7 @@ impl WgcCaptureProcess {
     /// and remove partial/0-byte output files (`F3-1`, `F3-3`).
     pub fn cancel(mut self) {
         self.shutdown_child_gracefully(Duration::from_secs(2));
-        let _ = std::fs::remove_file(&self.config.screen_path);
-        let cursor_sidecar = format!("{}.cursor.json", self.config.screen_path.display());
-        let _ = std::fs::remove_file(cursor_sidecar);
-        let session_sidecar = format!("{}.session.json", self.config.screen_path.display());
-        let _ = std::fs::remove_file(session_sidecar);
-        for sound in openscreen_app::take_sounds::files(&self.config.screen_path) {
-            let _ = std::fs::remove_file(sound);
-        }
-        if let Some(cam) = &self.config.webcam_path {
-            let _ = std::fs::remove_file(cam);
-        }
+        delete_take(&self.config.screen_path, self.config.webcam_path.as_deref());
     }
 
     /// Gracefully request `stop` (+ close stdin EOF backstop) and wait up to 60s for

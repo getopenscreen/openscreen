@@ -968,17 +968,7 @@ impl PipeWireCaptureProcess {
         self.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if !self.output_path.as_os_str().is_empty() {
-            let _ = std::fs::remove_file(&self.output_path);
-            let sidecar = cursor_sidecar_path_for(&self.output_path);
-            let _ = std::fs::remove_file(sidecar);
-            for sound in openscreen_app::take_sounds::files(&self.output_path) {
-                let _ = std::fs::remove_file(sound);
-            }
-        }
-        if let Some(cam) = &self.webcam_path {
-            let _ = std::fs::remove_file(cam);
-        }
+        delete_take(&self.output_path, self.webcam_path.as_deref());
     }
 
     pub fn stop(&mut self) -> Result<()> {
@@ -1093,6 +1083,20 @@ impl PipeWireCaptureProcess {
 impl Drop for PipeWireCaptureProcess {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+/// Removes a take's video and every file recorded next to it.
+pub fn delete_take(screen_path: &Path, webcam_path: Option<&Path>) {
+    if !screen_path.as_os_str().is_empty() {
+        let _ = std::fs::remove_file(screen_path);
+        let _ = std::fs::remove_file(cursor_sidecar_path_for(screen_path));
+        for sound in openscreen_app::take_sounds::files(screen_path) {
+            let _ = std::fs::remove_file(sound);
+        }
+    }
+    if let Some(cam) = webcam_path {
+        let _ = std::fs::remove_file(cam);
     }
 }
 

@@ -903,6 +903,8 @@ struct CompletedCaptureStop {
     elapsed: f64,
     target_mode: RecTargetMode,
     launched_from_editor: bool,
+    /// Stopped by Restart: a new take replaces this one.
+    restart: bool,
 }
 
 type DeviceRefreshPayload = (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>);
@@ -1117,6 +1119,8 @@ struct EditorWindowCtx {
     cam_sidebar_running: Arc<AtomicBool>,
     cam_sidebar_out: Arc<Mutex<Option<crate::bitmap_cache::WebcamSidebarAssets>>>,
     pending_stop_out: Arc<Mutex<Option<CompletedCaptureStop>>>,
+    /// The take Restart replaces, kept until the new one has an image.
+    replaced_take: Option<CompletedCaptureStop>,
     drag_undo_snapshot: Option<(&'static str, AxcutDocument)>,
     input_all_selected: bool,
     last_synth_word_click: Option<(String, f32, f32, Instant)>,
@@ -1449,6 +1453,7 @@ fn cancel_countdown(ctx: &mut EditorWindowCtx) {
         }
         ctx.hud_needs_paint = true;
         ctx.needs_render = true;
+        settle_replaced_take(ctx);
     }
 }
 
@@ -1557,7 +1562,7 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
         let _ = PostMessageW(ctx.editor_hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         match cmd {
-            101 => finish_wgc_recording(ctx.editor_hwnd, ctx),
+            101 => finish_wgc_recording(ctx.editor_hwnd, ctx, false),
             102 => execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::PauseResume),
             103 => cancel_wgc_recording(ctx.hud_hwnd, ctx),
             201 => show_main_window(ctx),
@@ -2455,6 +2460,7 @@ impl Win32PilotSession {
             cam_sidebar_running: Arc::new(AtomicBool::new(false)),
             cam_sidebar_out: Arc::new(Mutex::new(None)),
             pending_stop_out: Arc::new(Mutex::new(None)),
+            replaced_take: None,
             drag_undo_snapshot: None,
             input_all_selected: false,
             last_synth_word_click: None,
@@ -3476,7 +3482,11 @@ impl Win32PilotSession {
             .ok()
             .and_then(|mut g| g.take())
         {
-            complete_wgc_recording_stop(self.editor_hwnd, &mut self.ctx, completed);
+            if completed.restart {
+                start_replacement_take(&mut self.ctx, completed);
+            } else {
+                complete_wgc_recording_stop(self.editor_hwnd, &mut self.ctx, completed);
+            }
         }
 
         // Advance playback clock smoothly when playing & update floating countdown, mic meter & live camera.
@@ -3491,6 +3501,7 @@ impl Win32PilotSession {
                 }
                 self.ctx.needs_render = true;
                 start_wgc_recording_now(self.editor_hwnd, &mut self.ctx, target_mode, from_editor);
+                settle_replaced_take(&mut self.ctx);
             } else {
                 let rem_secs_f = deadline.saturating_duration_since(now).as_secs_f32();
                 let rem = rem_secs_f.ceil().clamp(1.0, 9.0) as u8;
@@ -6357,7 +6368,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         match matched {
                             ShortcutActionId::ToggleRecording => {
                                 if ctx.capture.is_some() {
-                                    finish_wgc_recording(hwnd, ctx);
+                                    finish_wgc_recording(hwnd, ctx, false);
                                 } else {
                                     start_wgc_recording(hwnd, ctx, RecTargetMode::AddToCurrentProject, true);
                                 }
@@ -13453,7 +13464,7 @@ fn start_wgc_recording_now(
 
 /// Non-blocking async recording stop: immediately switches HUD to `"Saving"` and finalizes
 /// `wgc-capture.exe` + `cursor-sampler.exe` on a worker thread so the Win32 UI pump stays 100% live!
-fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
+fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx, restart: bool) {
     let Some(cap) = ctx.capture.take() else {
         return;
     };
@@ -13495,6 +13506,7 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
                     elapsed,
                     target_mode: cap.target_mode,
                     launched_from_editor: cap.launched_from_editor,
+                    restart,
                 });
             }
             unsafe {
@@ -13740,21 +13752,43 @@ fn restart_wgc_recording(ctx: &mut EditorWindowCtx) {
     if ctx.hud.saving {
         return;
     }
-    let Some(cap) = ctx.capture.take() else {
-        return;
-    };
-    let target_mode = cap.target_mode;
-    let launched_from_editor = cap.launched_from_editor;
+    finish_wgc_recording(ctx.editor_hwnd, ctx, true);
+}
+
+/// The stopped take has released the camera, so the one replacing it can start.
+fn start_replacement_take(ctx: &mut EditorWindowCtx, replaced: CompletedCaptureStop) {
     ctx.cam_shm = None;
     ctx.last_cam_frame_seq = 0;
-    if let Some(cs) = cap.cursor_sampler {
-        cs.cancel();
-    }
-    cap.process.cancel();
     ctx.hud.recording = false;
+    ctx.hud.saving = false;
     ctx.hud.paused = false;
     ctx.hud.elapsed_sec = 0.0;
+    ctx.hud.status_notice = None;
+    let (target_mode, launched_from_editor) = (replaced.target_mode, replaced.launched_from_editor);
+    ctx.replaced_take = Some(replaced);
     start_wgc_recording(ctx.editor_hwnd, ctx, target_mode, launched_from_editor);
+    settle_replaced_take(ctx);
+}
+
+/// Deletes the replaced take once the new one records, or opens it when there is no new one.
+fn settle_replaced_take(ctx: &mut EditorWindowCtx) {
+    if ctx.rec_countdown_pending.is_some() {
+        return;
+    }
+    let Some(replaced) = ctx.replaced_take.take() else {
+        return;
+    };
+    if ctx.capture.is_some() {
+        if let Ok(res) = &replaced.stop_res {
+            crate::capture::delete_take(&res.screen_path, res.webcam_path.as_deref());
+        }
+        return;
+    }
+    let failure = ctx.hud.status_notice.take();
+    complete_wgc_recording_stop(ctx.editor_hwnd, ctx, replaced);
+    if failure.is_some() {
+        ctx.state.status_banner = failure;
+    }
 }
 
 fn map_hud_uia_action(hud: &HudPilotState, automation_id: &str) -> Option<HudHitAction> {
@@ -13910,7 +13944,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             if ctx.rec_countdown_pending.is_some() {
                 cancel_countdown(ctx);
             } else if ctx.capture.is_some() {
-                finish_wgc_recording(ctx.editor_hwnd, ctx);
+                finish_wgc_recording(ctx.editor_hwnd, ctx, false);
             } else if !ctx.hud.source_chosen {
                 // v2.5.0 parity: clicking Record with no source opens the Source Picker and
                 // starts recording immediately once the user picks a screen or window!

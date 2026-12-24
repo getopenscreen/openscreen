@@ -24,7 +24,7 @@ use openscreen_app::settings_store::{
 };
 
 use crate::capture::{
-    derive_webcam_output_path, discover_pipewire_helper, enumerate_linux_microphones,
+    delete_take, derive_webcam_output_path, discover_pipewire_helper, enumerate_linux_microphones,
     is_portal_cancelled_error, resolve_effective_recordings_dir, unmute_linux_microphone,
     AudioCaptureConfig, AudioInputDevice, CursorCaptureMode, FinishedRecording, LiveMicLevelMeter,
     MicCaptureConfig, NativeLinuxRecordingRequest, PipeWireCaptureProcess, PipeWireHelperEvent,
@@ -2622,12 +2622,46 @@ impl HudWindowWidget {
             let pol_ref = Rc::clone(&policy);
             let rt_ref = Rc::clone(&runtime);
             let start_fn = Rc::clone(&begin_recording_session);
+            let vis_fn = Rc::clone(&apply_recording_visuals);
+            let toggle_cb = Rc::clone(&opts.on_toggle_record);
+            let finish_cb = Rc::clone(&opts.on_recording_finished);
+            let win_ref = window.clone();
             restart_btn.connect_clicked(move |_| {
-                if let Some(mut cap) = rt_ref.borrow_mut().capture.take() {
-                    cap.cancel_and_cleanup();
-                }
+                let (cap, auto_zoom, add_to_proj) = {
+                    let mut st = rt_ref.borrow_mut();
+                    (st.capture.take(), st.auto_zoom, st.add_to_current_project)
+                };
+                // Finished rather than deleted: it is all there is if the new take cannot start.
+                let mut replaced = cap.and_then(|mut cap| cap.stop_and_finalize(auto_zoom).ok());
                 pol_ref.borrow_mut().recording = false;
                 start_fn();
+
+                let rt_ref = Rc::clone(&rt_ref);
+                let vis_fn = Rc::clone(&vis_fn);
+                let toggle_cb = Rc::clone(&toggle_cb);
+                let finish_cb = Rc::clone(&finish_cb);
+                let win_ref = win_ref.clone();
+                glib::timeout_add_local(Duration::from_millis(100), move || {
+                    let started = rt_ref
+                        .borrow()
+                        .capture
+                        .as_ref()
+                        .map(|c| c.is_capture_started());
+                    if started == Some(false) {
+                        return glib::ControlFlow::Continue;
+                    }
+                    if let Some(take) = replaced.take() {
+                        if started.is_some() {
+                            delete_take(&take.screen_path, take.webcam_path.as_deref());
+                        } else {
+                            vis_fn(false, false);
+                            toggle_cb(false);
+                            win_ref.set_visible(false);
+                            finish_cb(take, add_to_proj);
+                        }
+                    }
+                    glib::ControlFlow::Break
+                });
             });
         }
 

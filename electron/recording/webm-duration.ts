@@ -7,10 +7,18 @@ import { renameWithRetry } from "../atomic-rename";
 
 export type DurationPatchResult =
 	| { patched: true }
-	| { patched: false; reason: "no-section" | "already-valid" | "io-error" | "internal" };
+	| {
+			patched: false;
+			reason: "no-section" | "already-valid" | "io-error" | "internal" | "too-large";
+	  };
 
 // Read 2MB from the start of the file. Headers for WebM recordings are typically well under 100KB.
 const HEADER_CHUNK_SIZE = 2 * 1024 * 1024;
+
+// Above this the whole-file fallback is refused. It holds the recording twice in the main
+// process (the bytes readFile returns and the Uint8Array built from them), which is the crash
+// this module's header describes; a take that cannot be patched is better than a dead app.
+const MAX_IN_MEMORY_PATCH_BYTES = 512 * 1024 * 1024;
 
 /**
  * Patch the WebM Duration header on a finalized recording file.
@@ -160,6 +168,18 @@ async function patchWebmDurationInMemory(
 ): Promise<DurationPatchResult> {
 	const tmpPath = `${filePath}.duration-patch.tmp`;
 	try {
+		// Every caller of this route is a header splice that could not find what it needed,
+		// and a long recording is exactly where that happens. Check the size before reading,
+		// not after: fs.readFile also refuses anything past 2 GiB, where this would have
+		// failed with an io-error and lost the Duration anyway.
+		const stats = await fs.stat(filePath);
+		if (stats.size > MAX_IN_MEMORY_PATCH_BYTES) {
+			console.warn(
+				`[webm-duration] ${filePath} is ${Math.round(stats.size / (1024 * 1024))} MB; ` +
+					"too large to patch in memory, leaving the Duration unpatched",
+			);
+			return { patched: false, reason: "too-large" };
+		}
 		const fileBytes = await fs.readFile(filePath);
 		const webm = new WebmFile(new Uint8Array(fileBytes));
 

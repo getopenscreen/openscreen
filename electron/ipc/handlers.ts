@@ -387,7 +387,11 @@ function parseAfinfoAudioTrackBitrates(output: string): number[] {
 }
 
 async function prepareSupplementalPreviewAudioTrack(videoPath: string) {
-	const normalizedPath = await approveReadableVideoPath(videoPath);
+	// Read-only gate, not the picker-grade approver: this handler takes whatever path the
+	// renderer names, and `approveReadableVideoPath` would grant that path a standing read
+	// approval for every media handler (CWE-200). What this serves was already approved by
+	// the picker, the recordings dir, or the assets the loaded project declares.
+	const normalizedPath = readableApprovedPath(videoPath);
 	if (!normalizedPath) {
 		return {
 			success: false,

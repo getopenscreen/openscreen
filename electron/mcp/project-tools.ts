@@ -195,13 +195,15 @@ export async function prepareImportMedia(
 	const sizeBytes = (await fs.stat(filePath)).size;
 	// Not fatal, as in the editor: a file Chromium cannot decode may still be one the
 	// compositor plays, and the editor probes it again once it opens the project.
-	const probed = await deps.openVideo?.(filePath).then(
-		(video) => {
-			video.close();
-			return video;
-		},
-		() => null,
-	);
+	const probed = deps.openVideo
+		? await deps.openVideo(filePath).then(
+				(video) => {
+					video.close();
+					return video;
+				},
+				() => null,
+			)
+		: null;
 	const durationSec =
 		probed && Number.isFinite(probed.durationSec) && probed.durationSec > 0
 			? probed.durationSec

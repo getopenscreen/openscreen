@@ -71,10 +71,18 @@ describe("buildPluginMirror", () => {
 	});
 
 	it("refuses music generation, even when a line wraps between the words", () => {
-		for (const text of ["Generate\nmusic from the prompt.\n", "Music: compose a track.\n"]) {
+		for (const text of [
+			"Generate\nmusic from the prompt.\n",
+			"Music: compose a track.\n",
+			"Generate\n**music** from the prompt.\n",
+			"Music:\n**compose** a track.\n",
+			"> Generate\n> music from the prompt.\n",
+			"> Music from the prompt,\n> generated.\n",
+			"- Generate\n  music from the prompt.\n",
+		]) {
 			write("skills/demo/SKILL.md", text);
 			expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
-				/still mentions/,
+				/making music/,
 			);
 		}
 	});
@@ -85,6 +93,9 @@ describe("buildPluginMirror", () => {
 			"- Generate narration\n- Use music from a file\n",
 			"- Use music from a file\n- Generate narration\n",
 			"Music: composite the video over it.\n",
+			"> Generate the narration.\n>\n> Music comes from a file.\n",
+			"Generate the narration.\n> Music comes from a file.\n",
+			"## Generate narration\nMusic comes from a file.\n",
 		]) {
 			write("skills/demo/SKILL.md", text);
 			expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).not.toThrow();

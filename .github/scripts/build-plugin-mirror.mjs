@@ -65,12 +65,37 @@ const DANGLING = [
 	/\bopenscreen(\.exe)?\s+mcp\b/i,
 	/\bfull\s+(OpenScreen\s+)?plugin\b/i,
 	/\bconnect\s+OpenScreen\b/i,
-	// The directory refuses plugins that generate music from a prompt.
-	// The gap may wrap onto the next line, but never into a blank line, a
-	// list item, a quote, a heading or a table row. "Composite" is not music.
-	/\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b(?:[^.\n]|\n(?![ \t]*(?:\n|[-*+>#|]|\d+[.)]))){0,40}\bmusic\b/i,
-	/\bmusic\b(?:[^.\n]|\n(?![ \t]*(?:\n|[-*+>#|]|\d+[.)]))){0,40}\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b/i,
 ];
+
+// The directory refuses plugins that generate music from a prompt. These are
+// checked on each prose block, so a sentence that wraps still counts but two
+// list items or paragraphs never join. "Composite" is not music.
+const MUSIC_MAKING = [
+	/\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b[^.]{0,40}\bmusic\b/i,
+	/\bmusic\b[^.]{0,40}\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b/i,
+];
+const BLOCK_START = /^(?:[-*+][ \t]|\d+[.)][ \t]|#|\|)/;
+
+// Splits Markdown into prose blocks (paragraphs, list items, headings, table
+// rows), each joined onto one line, with quote markers and emphasis removed.
+export function proseBlocks(markdown) {
+	const blocks = [];
+	let current = null;
+	for (const raw of markdown.split("\n")) {
+		const quoted = /^[ \t]*>/.test(raw);
+		const line = raw.replace(/^[ \t]*(?:>[ \t]?)*/, "").trim();
+		if (!line || BLOCK_START.test(line) || !current || current.quoted !== quoted) {
+			if (current) blocks.push(current.text);
+			// A heading or a table row is one line long.
+			current = line ? { quoted, text: line, closed: /^[#|]/.test(line) } : null;
+		} else if (current.closed) {
+			blocks.push(current.text);
+			current = { quoted, text: line, closed: false };
+		} else current.text += ` ${line}`;
+	}
+	if (current) blocks.push(current.text);
+	return blocks.map((b) => b.replace(/[*_`]+/g, ""));
+}
 
 function walk(dir, root = dir) {
 	return readdirSync(dir).flatMap((name) => {
@@ -138,6 +163,10 @@ export function buildPluginMirror(pluginDir, outDir, { edition = "directory", li
 			for (const word of DANGLING) {
 				if (word.test(text))
 					problems.push(`${file}: still mentions ${word.source}, which this edition does not ship`);
+			}
+			for (const block of proseBlocks(text)) {
+				if (MUSIC_MAKING.some((rule) => rule.test(block)))
+					problems.push(`${file}: describes making music, which the directory refuses: ${block}`);
 			}
 		}
 	}

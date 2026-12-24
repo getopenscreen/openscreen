@@ -152,6 +152,10 @@ Everything in this section is free until the green button of the summary is pres
   Confirm once. Progress stays visible, the text is locked and the rest of the editor remains
   usable. Afterwards the voice says the text, the lips follow, the curve is real and the passage
   has no underline. A second **Generate…** has nothing left for them.
+- [ ] **TS-34 [Live] Camera in a pause.** In one filmed clip erase a word between two corrected
+  phrases, leaving less than 5 s. The summary counts one camera request, pause included. Afterwards
+  the face stays, at rest, without a jump. With more than 5 s, or before a clip without a camera,
+  it leaves right after the last word with the layout transition, in preview and export.
 - [ ] **TS-23 [Live] Cancel and fail.** Cancel one job and break the connection during another.
   Expect a readable message, an untouched project and a working retry. Check the bill with
   the provider, never from the editor. Before using an account run
@@ -196,7 +200,8 @@ Everything in this section is free until the green button of the summary is pres
 - [ ] **TS-30 Record an inserted clip or a selection.** Right-click a spoken word, choose **Insert
   clip**, record and choose **Finish**. Only then does the voice get its own clip on a still frame,
   no filmed word is lost and imported music placed later moves with the picture. Record over a
-  selection: only that passage is replaced.
+  selection: only that passage is replaced. Then record at the caret inside a clip that already
+  has text: as when typing, the text around it stays and the clip grows.
 - [ ] **TS-31 Shortcut and cancel.** From another tab press `V` with the timeline focused. The
   Transcript tab opens and records. `Esc` cancels and leaves no file or edit. In the text, `V`
   types a letter. Deny the microphone, then unplug it during a take: the panel says what happened.

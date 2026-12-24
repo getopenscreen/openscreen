@@ -2683,7 +2683,7 @@ pub fn extract_webcam_segment_mp4_with_resolution(
     if let Some(parent) = out_mp4.parent() {
         fs::create_dir_all(parent)?;
     }
-    let seg_dur = lipsync_segment_duration(target_dur_sec);
+    let seg_dur = target_dur_sec;
     let start_sec = (cut_source_sec - seg_dur).max(0.0);
     let h_cap = max_height.clamp(240, 2160) & !1;
     let vf = format!("scale=-2:'min({h_cap},trunc(ih/2)*2)',format=yuv420p");
@@ -4328,10 +4328,15 @@ pub enum WebcamReference {
 }
 
 impl WebcamReference {
+    /// A filmed passage is sent whole: it must end on the picture that follows it.
+    fn sample_length(self, duration: f64) -> f64 {
+        if self == Self::FilmedPassage { duration.max(2.5) } else { lipsync_segment_duration(duration) }
+    }
+
     fn sample_end(self, at: f64, duration: f64) -> f64 {
         // The extractor takes a window ending at its input position.
         if self == Self::FilmedPassage {
-            at + lipsync_segment_duration(duration)
+            at + self.sample_length(duration)
         } else {
             at
         }
@@ -4443,7 +4448,7 @@ pub fn generate_webcam_continuity_clip_with_progress(
                     &ffmpeg,
                     host_webcam_path,
                     reference.sample_end(cut_source_sec, duration_sec),
-                    duration_sec,
+                    reference.sample_length(duration_sec),
                     max_h,
                     &seg_mp4,
                 ) {
@@ -6331,7 +6336,7 @@ mod tests {
     fn filmed_lipsync_uses_the_current_motion_instead_of_the_previous_phrase() {
         for duration in [1.0, 7.04, 12.0] {
             let end = WebcamReference::FilmedPassage.sample_end(4.0, duration);
-            assert!((end - lipsync_segment_duration(duration) - 4.0).abs() < 1e-6);
+            assert!((end - duration.max(2.5) - 4.0).abs() < 1e-6);
             assert_eq!(WebcamReference::Presenter.sample_end(4.0, duration), 4.0);
             assert_eq!(WebcamReference::Insertion.sample_end(4.0, duration), 4.0);
         }

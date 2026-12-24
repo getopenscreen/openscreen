@@ -1833,6 +1833,84 @@ mod tests {
     }
 
     #[test]
+    fn a_short_pause_keeps_the_camera_and_a_long_one_loses_it() {
+        use crate::narration::{hide_long_pauses, resting_pauses};
+        // "beta" is erased between two corrected words. It leaves a pause of `length`.
+        let planned = |length: f64, edit: &dyn Fn(&mut AxcutDocument)| {
+            let b = 1. + length;
+            let mut doc = filmed(&[("alpha", 0., 1.), ("beta", 1., b), ("gamma", b, b + 1.)]);
+            // From the end, since a blank is several pieces.
+            for (i, text) in [(2, "delta"), (1, ""), (0, "omega")] {
+                retype(&mut doc, i, text);
+            }
+            edit(&mut doc);
+            Plan::with_strategy(&doc, true, true).unwrap().into_document()
+        };
+        let ms = |r: &Range<f64>| ((r.start * 1000.).round() / 1000., (r.end * 1000.).round() / 1000.);
+        let kept = |doc: &AxcutDocument| resting_pauses(doc).iter().map(|(_, r)| ms(r)).collect::<Vec<_>>();
+        let hidden = |asset: &AxcutAsset| {
+            asset.camera_track.as_ref().unwrap().excluded_camera.iter().map(ms).collect::<Vec<_>>()
+        };
+        let short = planned(3., &|_| {});
+        assert_eq!(kept(&short), [(1., 4.)]);
+        // Until the lip-sync exists, the camera is hidden there.
+        assert_eq!(hidden(&short.assets[0]), [(1., 4.)]);
+        assert_eq!(kept(&planned(6., &|_| {})), []);
+        // What counts is the time that is seen.
+        let fast = |doc: &mut AxcutDocument| {
+            doc.timeline.speed_ranges = serde_json::from_value(serde_json::json!([
+                {"id": "s", "startSec": 1.0, "endSec": 7.0, "speed": 2.0, "origin": "user", "reason": ""}
+            ])).unwrap();
+        };
+        assert_eq!(kept(&planned(6., &fast)), [(1., 7.)]);
+        // A camera the user removed stays away.
+        let mut removed = short.clone();
+        removed.assets[0].camera_track.as_mut().unwrap().exclude_camera(1.0..4.0);
+        assert_eq!(kept(&removed), []);
+        // The end of a clip, followed by one with a camera, then without, then by nothing.
+        let ends = |next: Option<bool>| {
+            let mut doc = filmed(&[("alpha", 0., 1.), ("beta", 1., 3.)]);
+            if let Some(camera) = next {
+                let mut other = filmed(&[("delta", 0., 1.)]);
+                (other.assets[0].id, other.timeline.clips[0].id) = ("b".into(), "second".into());
+                other.timeline.clips[0].asset_id = "b".into();
+                (other.timeline.clips[0].timeline_start_sec, other.timeline.clips[0].timeline_end_sec) = (3., 4.);
+                other.transcripts[0].asset_id = "b".into();
+                if !camera { other.assets[0].camera_track = None; }
+                doc.assets.append(&mut other.assets);
+                doc.timeline.clips.append(&mut other.timeline.clips);
+                doc.transcripts.append(&mut other.transcripts);
+            }
+            retype(&mut doc, 1, "");
+            retype(&mut doc, 0, "omega");
+            // The next clip is left as it is: the strategy would give it a camera.
+            let range = Sheet::new(&doc).pieces.iter().filter(|p| p.clip == 0).map(|p| p.range.clone())
+                .reduce(|a, b| a.start..b.end).unwrap();
+            let mut plan = Plan::new(&doc, None).unwrap();
+            plan.choose(range, Some(Choice::Generate), Some(Choice::Generate)).unwrap();
+            kept(&plan.into_document())
+        };
+        assert_eq!(ends(Some(true)), [(1., 3.)]);
+        assert_eq!(ends(Some(false)), []);
+        assert_eq!(ends(None), [(1., 3.)]);
+        // An inserted clip that just got its camera: only its long pause loses it.
+        let mut doc = filmed(&[("alpha", 0., 1.), ("beta", 1., 2.)]);
+        let id = insert_hold(&mut doc, "host", 1., 12.).unwrap();
+        for (a, b) in [(0., 1.), (3., 4.), (10., 12.)] {
+            write(&mut doc, &id, a..b, "mot", WordSource::Script, None).unwrap();
+        }
+        let hold = clip(&doc, &id).unwrap();
+        let asset = doc.assets.iter_mut().find(|a| a.id == hold.asset_id).unwrap();
+        asset.camera_track = Some(AxcutCameraTrack { visible: true, source_path: "sync.mp4".into(), ..Default::default() });
+        assert_eq!(kept(&doc), [(1., 3.)]);
+        hide_long_pauses(&mut doc, &id).unwrap();
+        let hold = clip(&doc, &id).unwrap();
+        let asset = doc.assets.iter().find(|a| a.id == hold.asset_id).unwrap();
+        assert_eq!(hidden(asset), [(4., 10.)]);
+        crate::document::validate_document(&doc).unwrap();
+    }
+
+    #[test]
     fn a_blank_keeps_its_media_until_the_batch_is_applied() {
         let mut doc = filmed(&[("alpha", 0., 1.), ("beta", 1., 2.)]);
         retype(&mut doc, 1, "");

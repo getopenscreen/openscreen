@@ -775,6 +775,39 @@ mod tests {
     }
 
     #[test]
+    fn a_short_pause_is_generated_with_the_voices_around_it() {
+        let s = &mut Fixture::new().0;
+        s.doc.timeline.trim_ranges.clear();
+        let webcam = s.settings_dir.join("camera.mp4");
+        cached(&webcam);
+        let mut camera = AxcutCameraTrack { source_path: webcam.to_string_lossy().into(), ..Default::default() };
+        let spoken = |start, end| Request { voice: false, camera: true, has_voice: true, ..speech(&s.doc.timeline.clips[0].id, start, end) };
+        let requests = vec![spoken(0., 0.5), spoken(1.5, 2.)];
+        // Removed by hand, the pause splits the passage in two requests, as before.
+        camera.exclude_camera(0.5..1.5);
+        s.doc.assets[0].camera_track = Some(camera.clone());
+        let words = &mut s.doc.transcripts[0].words;
+        words.truncate(2);
+        for (w, start) in words.iter_mut().zip([0., 1.5]) {
+            (w.start_sec, w.end_sec) = (start, start + 0.5);
+        }
+        assert_eq!(make_plan(s, requests.clone()).unwrap().cameras[0].frames.len(), 2);
+        // Left to the camera at rest, it is one request, and one picture.
+        camera.rest_camera(0.5..1.5);
+        s.doc.assets[0].camera_track = Some(camera);
+        let p = make_plan(s, requests).unwrap();
+        let shots = &p.cameras[0].frames;
+        assert_eq!((shots.len(), shots[0].at, shots[0].duration, shots[0].parts.len()), (1, 0., 2., 2));
+        assert_eq!(p.pending_camera_count(), 1);
+        cached(&p.cameras[0].output);
+        let doc = apply(s.doc.clone(), &p).unwrap();
+        let track = host(&doc, &doc.timeline.clips[0]).unwrap().camera_track.as_ref().unwrap();
+        assert!(track.excluded_camera.is_empty() && track.resting_camera.is_empty());
+        assert!([0.2, 1., 1.8].iter().all(|t| Path::new(track.camera_at(*t).unwrap().path) == p.cameras[0].output));
+        fs::remove_file(webcam).unwrap();
+    }
+
+    #[test]
     fn camera_on_a_duplicate_detaches_only_its_host_and_reuses_the_render() {
         let s = &mut Fixture::new().0;
         let webcam = s.settings_dir.join("camera.mp4");
@@ -795,11 +828,11 @@ mod tests {
         let filmed = make_plan(s, vec![edited.clone()]).unwrap();
         assert_eq!(filmed.cameras.len(), 1);
         assert!(filmed.voices.is_empty());
-        assert_eq!(filmed.cameras[0].frames[0].sound.offset, 1.);
+        assert_eq!(filmed.cameras[0].frames[0].parts[0].sound.offset, 1.);
         bind_take(&mut s.doc, "copy", 1., 2., Path::new("mic.wav"), 1750).unwrap();
         let p = make_plan(s, vec![edited.clone()]).unwrap();
         assert_eq!(p.pending_camera_count(), 1);
-        assert_eq!(p.cameras[0].frames[0].sound.offset, 1.75);
+        assert_eq!(p.cameras[0].frames[0].parts[0].sound.offset, 1.75);
         cached(&p.cameras[0].output);
         s.doc = apply(s.doc.clone(), &p).unwrap();
         assert_eq!(s.doc.assets[0], original);

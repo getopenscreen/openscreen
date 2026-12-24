@@ -7,7 +7,7 @@ use openscreen_core::{
         AxcutAsset, AxcutAudioTrack, AxcutCameraTrack, AxcutClip, AxcutDocument, AxcutWord,
         InsertedSpeechMode, InsertedWebcamMode, WordSource,
     },
-    narration::{attach, on_clip, raw_span, recording::{follow_generated_voice, Spoken}, requests, Request},
+    narration::{attach, hide_long_pauses, on_clip, raw_span, resting_pauses, recording::{follow_generated_voice, Spoken}, requests, Request},
     timeline::trim_applies_to_clip,
 };
 use std::{
@@ -148,12 +148,54 @@ pub struct Sound {
     pub offset: f64,
 }
 
+/// One voice of a lip-sync, in camera time.
+pub struct Part {
+    pub at: f64,
+    pub duration: f64,
+    pub sound: Sound,
+}
+
+/// One lip-sync request. Its voices, and the short pauses around them, are a single picture.
 pub struct Shot {
     pub at: f64,
     pub duration: f64,
     pub reference_sec: f64,
-    pub sound: Sound,
+    pub parts: Vec<Part>,
     pub file: PathBuf,
+}
+
+impl Shot {
+    /// One voice from start to end, without a pause.
+    pub fn lone(&self) -> bool {
+        self.parts.len() == 1 && self.duration - self.parts[0].duration < EPS
+    }
+}
+
+/// Voices with a resting pause in between are said in one go. A pause at either end of the clip
+/// goes with the voice next to it.
+fn group(parts: Vec<Part>, pauses: &[(f64, f64)]) -> Vec<Shot> {
+    let near = |a: f64, b: f64| (a - b).abs() < openscreen_core::narration::PAUSE_SEC;
+    let mut shots: Vec<Shot> = Vec::new();
+    for part in parts {
+        let (at, end) = (part.at, part.at + part.duration);
+        let joined = shots.last_mut().filter(|s| {
+            let from = s.at + s.duration;
+            pauses.iter().any(|p| from <= p.1 + EPS && near(p.1, at) && p.0 <= from + EPS)
+        });
+        if let Some(shot) = joined {
+            shot.duration = end - shot.at;
+            shot.parts.push(part);
+        } else {
+            let lead = pauses.iter().find(|p| p.0 < at - EPS && near(p.1, at));
+            let at = lead.map_or(at, |p| p.0);
+            shots.push(Shot { at, duration: end - at, reference_sec: 0., parts: vec![part], file: PathBuf::new() });
+        }
+        let shot = shots.last_mut().unwrap();
+        if let Some(rest) = pauses.iter().find(|p| p.1 > end + EPS && near(p.0, end)) {
+            shot.duration = rest.1 - shot.at;
+        }
+    }
+    shots
 }
 
 pub struct Camera {
@@ -507,15 +549,10 @@ impl Plan {
     ) -> Result<()> {
         let doc = state.doc;
         let media = asset(doc, &clip.asset_id).context("Source du clip manquante.")?;
-        let mut camera = None;
+        let mut parts = Vec::new();
         let mut prev = clip.source_start_sec;
         spans.sort_by(|a, b| a.start.total_cmp(&b.start));
         let full_presenter = spans.iter().all(|r| r.camera && (r.has_voice || r.voice));
-        let longest_segment = spans
-            .iter()
-            .filter(|r| r.camera)
-            .map(|r| settings::lipsync_segment_duration(r.end - r.start))
-            .fold(0., f64::max);
         for r in spans {
             if !r.voice && !r.camera {
                 continue;
@@ -588,12 +625,30 @@ impl Plan {
                     offset: r.start,
                 }
             };
-            if camera.is_none() {
-                camera = Some(Camera::new(state, clip, r.start, longest_segment)?);
+            parts.push(Part { at: r.start, duration, sound });
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let first = parts[0].at;
+        let pauses: Vec<_> = resting_pauses(doc)
+            .into_iter()
+            .filter(|(id, _)| *id == clip.id)
+            .map(|(_, r)| (r.start, r.end))
+            .collect();
+        let shots = group(parts, &pauses);
+        let longest = shots.iter().map(|s| settings::lipsync_segment_duration(s.duration)).fold(0., f64::max);
+        let mut cam = Camera::new(state, clip, first, longest)?;
+        for mut shot in shots {
+            let offset = cam.offset_ms as f64 / 1000.;
+            ensure!(shot.parts[0].at - offset >= -EPS, "Le passage commence avant la caméra.");
+            let end = shot.at + shot.duration - offset;
+            shot.at = (shot.at - offset).max(0.);
+            shot.duration = end - shot.at;
+            for part in &mut shot.parts {
+                part.at -= offset;
             }
-            let cam = camera.as_mut().unwrap();
-            let at = r.start - cam.offset_ms as f64 / 1000.;
-            ensure!(at >= -EPS, "Le passage commence avant la caméra.");
+            let (at, duration) = (shot.at, shot.duration);
             let reference_sec = if cam.recorded {
                 at
             } else if let Some((_, start)) = cam.timeline_reference {
@@ -611,7 +666,7 @@ impl Plan {
             };
             // Synthesised WAVs use immutable, dependency-derived names. Imported
             // sources additionally include their revision so a replaced file is new.
-            let audio_key = if sound.path.starts_with(&self.dir) {
+            let audio_key = |sound: &Sound| if sound.path.starts_with(&self.dir) {
                 key(&sound.path)
             } else {
                 file_key(&sound.path)
@@ -619,28 +674,31 @@ impl Plan {
             let reference_key = self.reference.as_ref()
                 .filter(|reference| reference.supplies_video(&cam.reference))
                 .map_or_else(|| file_key(&cam.reference), |reference| reference.video_key.clone());
-            let id = key((
+            let sound = &shot.parts[0].sound;
+            let mut id = key((
                 reference_key,
                 ms(reference_sec),
                 cam.width,
                 cam.height,
-                audio_key,
+                audio_key(sound),
                 ms(sound.offset),
                 ms(duration),
                 self.video_model,
                 self.resolution,
                 &self.sync_mode,
             ));
-            let file = self.dir.join(format!("sync-{id}.mp4"));
-            cam.frames.push(Shot {
-                at,
-                duration,
-                reference_sec,
-                sound,
-                file,
-            });
+            // A lone voice keeps the name it always had: what is already paid stays free.
+            if !shot.lone() {
+                let layout: Vec<_> = shot.parts.iter()
+                    .map(|p| (ms(p.at - at), ms(p.duration), audio_key(&p.sound), ms(p.sound.offset)))
+                    .collect();
+                id = key((id, layout));
+            }
+            shot.file = self.dir.join(format!("sync-{id}.mp4"));
+            shot.reference_sec = reference_sec;
+            cam.frames.push(shot);
         }
-        if let Some(mut cam) = camera {
+        {
             cam.full_presenter = full_presenter && !cam.recorded;
             let frames = cam
                 .frames
@@ -988,36 +1046,35 @@ pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
             });
             Some(take.map_or(String::new(), |t| t.asset_id.clone()))
         };
-        let voices: Vec<_> = c
-            .frames
-            .iter()
-            .map(|f| voice_at(offset + f.at + f.duration * 0.5))
-            .collect();
-        let replacements = c
-            .frames
+        // Each voice answers for its own words, and for the pause that follows them.
+        let mut frames = Vec::new();
+        for shot in &c.frames {
+            for (i, part) in shot.parts.iter().enumerate() {
+                let start = if i == 0 { shot.at } else { part.at };
+                let end = shot.parts.get(i + 1).map_or(shot.at + shot.duration, |next| next.at);
+                frames.push((start, end, voice_at(offset + part.at + part.duration * 0.5)));
+            }
+        }
+        let replacements = frames
             .iter()
             .enumerate()
-            .map(|(i, f)| {
-                let at = offset + f.at;
-                let mut span = at..at + f.duration;
+            .map(|(i, (start, end, voice))| {
+                let mut span = offset + start..offset + end;
                 // Where a presenter supplies the full clip, restore its adjacent
                 // idle footage with the corresponding speech, never as an orphan.
                 if c.full_presenter {
                     span.start = if i == 0 {
                         bounds.start
                     } else {
-                        let prev = &c.frames[i - 1];
-                        (offset + prev.at + prev.duration + at) * 0.5
+                        offset + (frames[i - 1].1 + start) * 0.5
                     };
-                    span.end = c.frames.get(i + 1).map_or(bounds.end, |next| {
-                        (at + f.duration + offset + next.at) * 0.5
-                    });
+                    span.end = frames.get(i + 1).map_or(bounds.end, |next| offset + (end + next.0) * 0.5);
                 }
                 openscreen_core::camera::CameraPassage {
                     span,
                     path: path.clone(),
                     offset_ms: c.offset_ms,
-                    voice: voices[i].clone(),
+                    voice: voice.clone(),
                 }
             })
             .collect();
@@ -1048,6 +1105,9 @@ pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
             meta.animated_webcam_path = Some(path);
         }
     }
+    for c in &plan.cameras {
+        hide_long_pauses(&mut doc, &c.clip_id)?;
+    }
     if plan.needs_clone() && plan.reference.is_none() && !plan.speaker.from_profile && !plan.speaker.id.is_empty() {
         let editor = doc
             .legacy_editor
@@ -1063,4 +1123,28 @@ pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
     }
     openscreen_core::document::validate_document(&doc)?;
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voices_around_a_short_pause_are_one_lip_sync() {
+        let voice = |at: f64, duration: f64| Part { at, duration, sound: Sound { path: "v.wav".into(), offset: 0. } };
+        let shots = |parts, pauses: &[(f64, f64)]| -> Vec<(f64, f64, usize)> {
+            group(parts, pauses).iter().map(|s| (s.at, s.at + s.duration, s.parts.len())).collect()
+        };
+        let three = || vec![voice(1., 2.), voice(5., 1.), voice(12., 1.)];
+        // Without a pause to keep, each voice stays on its own.
+        assert_eq!(shots(three(), &[]), [(1., 3., 1), (5., 6., 1), (12., 13., 1)]);
+        // The short one joins its neighbours. The long one, 6 to 12, is not in the list.
+        assert_eq!(shots(three(), &[(3., 5.)]), [(1., 6., 2), (12., 13., 1)]);
+        // The ends of the clip go with the voice next to them.
+        assert_eq!(shots(three(), &[(0., 1.), (3., 5.), (13., 14.)]), [(0., 6., 2), (12., 14., 1)]);
+        // A pause before footage that keeps its own camera.
+        assert_eq!(shots(vec![voice(1., 2.)], &[(3., 5.)]), [(1., 5., 1)]);
+        assert!(group(vec![voice(1., 2.)], &[])[0].lone());
+        assert!(!group(vec![voice(1., 2.)], &[(3., 5.)])[0].lone());
+    }
 }

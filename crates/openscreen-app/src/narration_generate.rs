@@ -2,7 +2,7 @@
 //! The plan bounds all chargeable calls even if a cached file disappears during execution.
 use crate::{
     avatar_store,
-    narration_media::{self as media, Camera, Plan, Shot, Voice},
+    narration_media::{self as media, Camera, Part, Plan, Shot, Voice},
     settings_store::{self as settings, FalProgress},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -250,15 +250,15 @@ fn audible_pcm(bytes: &[u8]) -> bool {
         .any(|sample| i16::from_le_bytes(*sample).unsigned_abs() > 32)
 }
 
-fn prepare_sound(exe: &Path, dir: &Path, shot: &Shot) -> Result<PathBuf> {
+fn prepare_sound(exe: &Path, dir: &Path, part: &Part) -> Result<PathBuf> {
     let out = temporary(dir, "wav");
     render(
         ffmpeg(exe)
-            .args(["-ss", &format!("{:.6}", shot.sound.offset), "-i"])
-            .arg(&shot.sound.path)
+            .args(["-ss", &format!("{:.6}", part.sound.offset), "-i"])
+            .arg(&part.sound.path)
             .args([
                 "-t",
-                &format!("{:.6}", shot.duration),
+                &format!("{:.6}", part.duration),
                 "-vn",
                 "-ac",
                 "1",
@@ -273,9 +273,33 @@ fn prepare_sound(exe: &Path, dir: &Path, shot: &Shot) -> Result<PathBuf> {
     let bytes = fs::read(&out)?;
     let duration = settings::measure_wav_duration_sec(&bytes).unwrap_or_default();
     ensure!(
-        audible_pcm(&bytes) && duration + 0.02 >= shot.duration,
+        audible_pcm(&bytes) && duration + 0.02 >= part.duration,
         "Le passage est silencieux ou incomplet. Sélectionne une voix avant de générer la caméra."
     );
+    Ok(out)
+}
+
+/// The voices of a passage at their own time, with silence in between.
+fn join_sounds(exe: &Path, dir: &Path, shot: &Shot, sounds: &[&Path]) -> Result<PathBuf> {
+    let out = temporary(dir, "wav");
+    let mut cmd = ffmpeg(exe);
+    // The silence lasts the whole passage, and the voices are laid over it.
+    cmd.args(["-f", "lavfi", "-t", &format!("{:.6}", shot.duration), "-i", "anullsrc=r=48000:cl=mono"]);
+    let mut filter = String::new();
+    for (i, (part, path)) in (1..).zip(shot.parts.iter().zip(sounds)) {
+        cmd.arg("-i").arg(path);
+        filter.push_str(&format!(
+            "[{i}:a]aformat=sample_rates=48000:channel_layouts=mono,atrim=0:{:.6},adelay={}[a{i}];",
+            part.duration,
+            ((part.at - shot.at) * 1000.).round().max(0.)
+        ));
+    }
+    let inputs: String = (1..=sounds.len()).map(|i| format!("[a{i}]")).collect();
+    filter.push_str(&format!(
+        "[0:a]{inputs}amix=inputs={}:duration=first:normalize=0[out]",
+        sounds.len() + 1
+    ));
+    render(cmd.args(["-filter_complex", &filter, "-map", "[out]", "-c:a", "pcm_s16le"]), &out)?;
     Ok(out)
 }
 
@@ -487,17 +511,19 @@ fn passages(plan: &Plan) -> Vec<Passage<'_>> {
     }
     for cam in plan.cameras.iter().filter(|c| !media::ready(&c.output)) {
         for shot in &cam.frames {
-            let same = |p: &&mut Passage<'_>| {
-                p.voices.iter().any(|v| v.fitted == shot.sound.path)
+            let same = |p: &mut Passage<'_>| {
+                p.voices.iter().any(|v| shot.parts.iter().any(|part| v.fitted == part.sound.path))
                     || p.shots.iter().any(|(_, s)| s.file == shot.file)
             };
-            match all.iter_mut().find(same) {
-                Some(p) => p.shots.push((cam, shot)),
-                None => all.push(Passage {
-                    voices: Vec::new(),
-                    shots: vec![(cam, shot)],
-                }),
+            // A passage waits for every voice it says, so their chains become one.
+            let mut chain = Passage::default();
+            let place = all.iter_mut().position(same).unwrap_or(all.len());
+            for p in all.extract_if(.., same) {
+                chain.voices.extend(p.voices);
+                chain.shots.extend(p.shots);
             }
+            chain.shots.push((cam, shot));
+            all.insert(place, chain);
         }
     }
     all
@@ -607,7 +633,7 @@ struct Worker<'a> {
     paths: WorkDirs<'a>,
     plan: &'a Plan,
     api_key: &'a str,
-    sounds: &'a HashMap<PathBuf, PathBuf>,
+    sounds: &'a HashMap<(PathBuf, usize), PathBuf>,
     cancel: &'a AtomicBool,
 }
 
@@ -652,15 +678,25 @@ impl Worker<'_> {
     }
 
     fn sync(&self, cam: &Camera, shot: &Shot, remote: &mut dyn FnMut(FalProgress)) -> Result<()> {
-        let wav = match self.sounds.get(&shot.file) {
-            Some(audio) => audio,
-            None => {
-                ensure!(
-                    audible_pcm(&fs::read(&shot.sound.path)?),
-                    "Aucune voix audible pour la synchronisation labiale."
-                );
-                &shot.sound.path
-            }
+        let mut voices = Vec::new();
+        for (i, part) in shot.parts.iter().enumerate() {
+            voices.push(match self.sounds.get(&(shot.file.clone(), i)) {
+                Some(audio) => audio.as_path(),
+                None => {
+                    ensure!(
+                        audible_pcm(&fs::read(&part.sound.path)?),
+                        "Aucune voix audible pour la synchronisation labiale."
+                    );
+                    &part.sound.path
+                }
+            });
+        }
+        let joined;
+        let wav = if shot.lone() {
+            voices[0]
+        } else {
+            joined = join_sounds(self.paths.exe, self.paths.dir, shot, &voices)?;
+            &joined
         };
         ensure!(media::ready(wav), "Fichier de voix introuvable.");
         // Only the video-to-video lip-sync route is selectable here.
@@ -762,8 +798,10 @@ pub fn run(
                 probe.status.success() && !probe.stdout.is_empty(),
                 media::Setup::Video
             );
-            if !plan.voices.iter().any(|v| v.fitted == shot.sound.path) {
-                sounds.insert(shot.file.clone(), prepare_sound(&exe, dir, shot)?);
+            for (i, part) in shot.parts.iter().enumerate() {
+                if !plan.voices.iter().any(|v| v.fitted == part.sound.path) {
+                    sounds.insert((shot.file.clone(), i), prepare_sound(&exe, dir, part)?);
+                }
             }
         }
     }
@@ -973,19 +1011,28 @@ mod tests {
             fit_voice(&exe, &dir.0, &voice)?;
             let actual = settings::measure_wav_duration_sec(&fs::read(&voice.fitted)?).unwrap();
             assert!((actual - duration).abs() < 0.001);
-            let mut shot = Shot {
-                at: 0.,
-                duration: 0.2,
+            let mut part = Part { at: 0., duration: 0.2, sound: Sound { path: voice.fitted, offset: 0.05 } };
+            let sound = prepare_sound(&exe, &dir.0, &part)?;
+            // Voice, pause and voice become one sound, each voice at its own time.
+            let voice = |at| Part { at, duration: 0.2, sound: Sound { path: sound.clone(), offset: 0. } };
+            let shot = Shot {
+                at: 1.,
+                duration: 1.5,
                 reference_sec: 0.,
-                sound: Sound {
-                    path: voice.fitted,
-                    offset: 0.05,
-                },
+                parts: vec![voice(1.), voice(2.)],
                 file: dir.0.join("unused.mp4"),
             };
-            assert!(prepare_sound(&exe, &dir.0, &shot).is_ok());
-            shot.sound.offset = 1.2;
-            assert!(prepare_sound(&exe, &dir.0, &shot).is_err());
+            let joined = fs::read(join_sounds(&exe, &dir.0, &shot, &[&sound, &sound])?)?;
+            let length = settings::measure_wav_duration_sec(&joined).unwrap();
+            assert!((length - 1.5).abs() < 0.001, "{length}");
+            let pcm = &joined[joined.len() - 1.5f64.mul_add(48_000., 0.) as usize * 2..];
+            let loud = |from: f64, to: f64| {
+                pcm[(from * 48_000.) as usize * 2..(to * 48_000.) as usize * 2].chunks_exact(2)
+                    .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 300)
+            };
+            assert_eq!([loud(0.02, 0.18), loud(0.25, 0.95), loud(1.02, 1.18), loud(1.25, 1.49)], [true, false, true, false]);
+            part.sound.offset = 1.2;
+            assert!(prepare_sound(&exe, &dir.0, &part).is_err());
         }
         Ok(())
     }
@@ -1081,10 +1128,7 @@ mod tests {
                 at: 0.6,
                 duration: 0.8,
                 reference_sec: 0.,
-                sound: Sound {
-                    path: dir.0.join("unused.wav"),
-                    offset: 0.,
-                },
+                parts: Vec::new(),
                 file: solid("blue")?,
             }],
             output: dir.0.join("out.mp4"),

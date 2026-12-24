@@ -32,6 +32,8 @@ Le texte se lit et se modifie en continu. Aucune bascule de mode. Le curseur tra
 
 **Durée d’une lettre.** Chaque lettre a sa durée, la ponctuation n’en a pas. Effacer une lettre raccourcit le mot et laisse sa durée libre juste après. La retaper rend au mot son calage d’origine. Un mot n’est jamais partagé entre la vidéo et un clip inséré : il se resserre jusqu’à environ 1,25 fois un débit normal, puis passe en entier dans le clip.
 
+**Caméra d’une pause.** Pas de voix, pas de caméra, sauf dans une pause courte. À la génération, une pause vue moins de 5 s entre deux images avec caméra la garde : voix, pause et voix d’un même clip partent en une seule synchro labiale. Le début et la fin du montage comptent comme une image avec caméra. Une pause plus longue, ou suivie d’un clip sans caméra, la perd juste après le dernier mot, avec la transition des layouts. Déplacer ou couper un clip ne relance rien. Une pause d’une prise non modifiée garde toujours sa caméra.
+
 **Pauses.** Est libre tout moment sans voix, ou dont la voix est effacée dans le texte. C’est le son qui dit où est le silence, jamais la transcription. Les plages de voix sont gardées avec le projet et s’appliquent aussi aux originaux restaurés. Sans fichier de voix séparé, tout le son de la vidéo est écouté : une musique forte peut y cacher une pause. Un blanc est large comme le texte qui y tient, et offre une position de curseur par lettre (0,08 s) au clic, aux flèches et à la sélection.
 
 **Retaper.** Effacer des lettres puis taper les mêmes rend l’état de départ, quel que soit le débit du mot. Seul un texte plus long que l’original peut demander un clip.

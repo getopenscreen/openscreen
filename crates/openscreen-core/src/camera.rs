@@ -39,8 +39,24 @@ pub struct CameraView<'a> {
     pub height: Option<u32>,
 }
 
+/// What is left of these spans without this one.
+fn without(spans: &[Range<f64>], cut: &Range<f64>) -> Vec<Range<f64>> {
+    spans
+        .iter()
+        .flat_map(|r| [r.start..r.end.min(cut.start), r.start.max(cut.end)..r.end])
+        .filter(|r| r.start < r.end)
+        .collect()
+}
+
 impl AxcutCameraTrack {
+    /// Remove the camera from a blank until a lip-sync gives it a face at rest.
+    pub fn rest_camera(&mut self, span: Range<f64>) {
+        self.exclude_camera(span.clone());
+        self.resting_camera.push(span);
+    }
+
     pub fn exclude_camera(&mut self, mut span: Range<f64>) {
+        self.resting_camera = without(&self.resting_camera, &span);
         self.excluded_camera.retain(|r| {
             if r.end < span.start || span.end < r.start { return true; }
             span.start = span.start.min(r.start);
@@ -162,9 +178,8 @@ impl AxcutCameraTrack {
         self.set_avatar_source(last.path.clone(), audio, Some(width), Some(height));
         self.offset_ms = last.offset_ms;
         for p in replacements {
-            self.excluded_camera = self.excluded_camera.iter().flat_map(|r| {
-                [r.start..r.end.min(p.span.start), r.start.max(p.span.end)..r.end]
-            }).filter(|r| r.start < r.end).collect();
+            self.excluded_camera = without(&self.excluded_camera, &p.span);
+            self.resting_camera = without(&self.resting_camera, &p.span);
             layer.remove(&p.span);
             layer.passages.push(p);
         }
@@ -178,11 +193,12 @@ impl AxcutCameraTrack {
     /// Move what comes after `at` by `delta`. The picture before it goes on in the new room.
     pub fn stretch(&mut self, at: f64, delta: f64) {
         let after = |t: f64| t >= at - EPS;
-        for span in &mut self.excluded_camera {
+        for span in self.excluded_camera.iter_mut().chain(&mut self.resting_camera) {
             span.end += if span.end > at + EPS { delta } else { 0. };
             span.start += if after(span.start) { delta } else { 0. };
         }
         self.excluded_camera.retain(|r| r.end > r.start + EPS);
+        self.resting_camera.retain(|r| r.end > r.start + EPS);
         let Some(layer) = &mut self.narration_camera else { return };
         let mut moved = Vec::new();
         for mut p in layer.passages.drain(..) {

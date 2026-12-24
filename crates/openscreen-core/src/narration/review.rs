@@ -346,8 +346,7 @@ fn apply(source_doc: &AxcutDocument, sheet: &Sheet, choices: &[Choices]) -> Resu
         if voice == Remove || (voice == Generate && !p.has_text) {
             silence(&mut next, &clip.id, a, b);
         }
-        // ponytail: no provider renders a resting face yet, so a blank loses its
-        // camera. Queue a silent lip-sync here once one does.
+        // A blank loses its camera, unless the lip-sync around it goes on through the pause.
         if camera == Remove || (camera == Generate && p.emptied.is_some()) {
             let asset = crate::narration_clips::isolate_clip(&mut next, &clip.id)?;
             if let Some(track) = next
@@ -357,7 +356,8 @@ fn apply(source_doc: &AxcutDocument, sheet: &Sheet, choices: &[Choices]) -> Resu
                 .and_then(|a| a.camera_track.as_mut())
             {
                 let span = p.emptied.as_ref().unwrap_or(&p.time);
-                track.exclude_camera(source(clip, span.start)..source(clip, span.end));
+                let span = source(clip, span.start)..source(clip, span.end);
+                if camera == Generate { track.rest_camera(span) } else { track.exclude_camera(span) }
             }
         }
         let Some(id) = p.word.as_ref().filter(|_| p.has_text) else {

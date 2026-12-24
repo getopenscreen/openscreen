@@ -13,16 +13,18 @@ pub mod review;
 
 mod dispatch;
 mod media;
+mod pauses;
 pub mod recording;
 pub use dispatch::{edit, inspect};
 pub(crate) use edits::rejoin_word_fragments;
 pub use edits::{requests, requests_for_sheet, shortage, Session};
 pub use media::*;
+pub use pauses::{hide_long_pauses, resting_pauses};
 pub const EPS: f64 = 1e-6;
 /// A letter typed over a silence takes this long, about two and a half words per second.
 const LETTER_SEC: f64 = 0.08;
 /// A shorter time without voice is the end of a word, not a pause.
-pub(crate) const PAUSE_SEC: f64 = 0.30;
+pub const PAUSE_SEC: f64 = 0.30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {

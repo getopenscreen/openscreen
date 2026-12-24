@@ -268,6 +268,9 @@ pub struct AxcutCameraTrack {
     /// Non-destructive transcript exclusions on the source clock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_camera: Vec<std::ops::Range<f64>>,
+    /// Exclusions the next lip-sync may fill with a face at rest, when the pause is short.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resting_camera: Vec<std::ops::Range<f64>>,
 }
 
 impl Default for AxcutCameraTrack {
@@ -288,6 +291,7 @@ impl Default for AxcutCameraTrack {
             avatar_cues: Vec::new(),
             narration_camera: None,
             excluded_camera: Vec::new(),
+            resting_camera: Vec::new(),
         }
     }
 }

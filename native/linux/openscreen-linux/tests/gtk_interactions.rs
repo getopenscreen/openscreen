@@ -412,6 +412,104 @@ fn gtk4_interactive_behaviors_under_xvfb() {
     check_transcript_selection_and_writing_surface(&app);
     check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(&app);
     check_responsive_window_resize_and_dialogs_across_resolutions(&app);
+    check_restart_keeps_the_take_until_the_next_one_records(&app);
+}
+
+/// Drives the real HUD against a stand-in for the capture helper.
+fn check_restart_keeps_the_take_until_the_next_one_records(app: &adw::Application) {
+    use openscreen_linux::widgets::hud::HudOptions;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("os_gtk_restart_{}", next_unique_id("r")));
+    let recordings = root.join("recordings");
+    std::fs::create_dir_all(&recordings).unwrap();
+    std::fs::write(
+        root.join("recording-settings.json"),
+        serde_json::json!({ "recordingsDir": recordings, "recCountdownSec": 0 }).to_string(),
+    )
+    .unwrap();
+    let helper = root.join("helper.sh");
+    std::fs::write(
+        &helper,
+        r#"#!/bin/bash
+if [ -e "$(dirname "$0")/refuse" ]; then
+  echo '{"event":"error","code":"portal-cancelled","message":"cancelled"}'
+  exit 1
+fi
+out=$(grep -oE '"outputPath":"[^"]+"' <<<"$1" | cut -d'"' -f4)
+echo '{"event":"source-selected","timestampMs":1,"nodeId":1}'
+while read -r command; do
+  case $command in
+    record) echo take > "$out"; echo '{"event":"capture-started","timestampMs":2}' ;;
+    stop) exit 0 ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("OPENSCREEN_PIPEWIRE_HELPER", &helper);
+
+    let finished = Rc::new(RefCell::new(Vec::new()));
+    let finished_cb = Rc::clone(&finished);
+    let hud = HudWindowWidget::build(
+        app,
+        &LocaleCatalog::load_default("en"),
+        HudOptions {
+            config_dir: root.clone(),
+            add_to_current_project: false,
+            on_open_studio: Rc::new(|| {}),
+            on_toggle_record: Rc::new(|_| {}),
+            on_recording_finished: Rc::new(move |take, _| {
+                finished_cb.borrow_mut().push(take.screen_path);
+            }),
+            on_locale_changed: Rc::new(|_| {}),
+            on_update_ready: Rc::new(|_| {}),
+            on_quit: Rc::new(|close_hud| close_hud()),
+        },
+    );
+    let takes = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&recordings)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mp4"))
+            .collect()
+    };
+    let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out: {what} ({})",
+                hud.status_notice.text()
+            );
+            gtk4::glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+
+    hud.record_btn.emit_clicked();
+    wait_for("first take", &|| takes().len() == 1 && hud.policy.borrow().recording);
+    let first = takes().remove(0);
+
+    // A second take that records replaces the first one.
+    hud.restart_btn.emit_clicked();
+    assert!(first.exists(), "deleted before the next take recorded");
+    wait_for("second take", &|| !first.exists() && takes().len() == 1);
+    let second = takes().remove(0);
+    assert!(finished.borrow().is_empty());
+
+    // No second take: the one already recorded is kept and opened.
+    wait_for("second take live", &|| hud.policy.borrow().recording);
+    std::fs::write(root.join("refuse"), "").unwrap();
+    hud.restart_btn.emit_clicked();
+    wait_for("kept take opened", &|| !finished.borrow().is_empty());
+    assert_eq!(*finished.borrow(), [second.clone()]);
+    assert!(second.exists());
+
+    std::env::remove_var("OPENSCREEN_PIPEWIRE_HELPER");
+    hud.window.close();
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn check_cursor_consistency_across_app_window_hud_and_dialogs(app: &adw::Application) {

@@ -20230,6 +20230,42 @@ mod zoom_3d_parity_tests {
         assert!(lay_restored.zoom_focus_box_rect.is_some());
     }
 
+    /// Next to the presets, text, background and arrow open the colour picker, in one undo step.
+    #[test]
+    fn an_annotation_takes_any_color() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        let id = st.doc.annotations.iter().find(|a| a.kind == AnnotationType::Text).unwrap().id.clone();
+        st.selected_id = Some(id.clone());
+        st.inspector_open = true;
+        for target in [
+            ColorPickerTarget::AnnotationText,
+            ColorPickerTarget::AnnotationPlate,
+            ColorPickerTarget::AnnotationArrow,
+        ] {
+            let kind = if target == ColorPickerTarget::AnnotationArrow {
+                AnnotationType::Figure
+            } else {
+                AnnotationType::Text
+            };
+            st.doc.annotations.iter_mut().find(|a| a.id == id).unwrap().kind = kind;
+            let layout = compute_editor_layout(&st, 1440.0, 2400.0);
+            let swatch = layout
+                .inspector_controls
+                .iter()
+                .find(|c| c.action == InspectorControlAction::OpenColorPicker(target))
+                .unwrap_or_else(|| panic!("no custom color for {target:?}"));
+            let undo_steps = st.history.undo_labels().len();
+            st.open_color_picker(target, swatch.rect);
+            for hex in ["#123456", "#ff66cc"] {
+                st.color_picker.as_mut().unwrap().hex_draft = hex.into();
+                st.apply_color_picker_hex_draft();
+            }
+            st.commit_and_close_color_picker();
+            assert_eq!(st.annotation_color(target).as_deref(), Some("#ff66cc"));
+            assert_eq!(st.history.undo_labels().len(), undo_steps + 1);
+        }
+    }
+
     #[test]
     fn annotation_gimbal_resize_scales_text_font_size_proportionally() {
         let mut doc = create_demo_project_document();

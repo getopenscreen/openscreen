@@ -27,9 +27,7 @@ pub(super) fn install(p: &Rc<Pane>) {
         let (x, y) =
             p.view
                 .window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
-        let Some(iter) = p.view.iter_at_location(x, y) else {
-            return;
-        };
+        let iter = p.iter_at(x, y);
         gesture.set_state(gtk4::EventSequenceState::Claimed);
         let offset = iter.offset() as usize;
         if p.displayed.borrow().inside(offset).is_some() {
@@ -108,9 +106,7 @@ pub(super) fn surface() -> gtk4::TextView {
     let inserted = gtk4::TextTag::builder().name("inserted").build();
     inserted.set_background_rgba(Some(&gdk::RGBA::new(0.52, 0.63, 0.95, 0.17)));
     tags.add(&inserted);
-    let pause = gtk4::TextTag::builder().name("pause").build();
-    pause.set_letter_spacing(7 * gtk4::pango::SCALE);
-    tags.add(&pause);
+    tags.add(&gtk4::TextTag::builder().name("pause").build());
     let cut = gtk4::TextTag::builder()
         .name("cut")
         .strikethrough(true)
@@ -221,6 +217,11 @@ pub(super) fn render(
         );
     }
     *previous = projection;
+    // A silence is about as wide as the text that fits in it: 85 px per second.
+    if let Some(pause) = buffer.tag_table().lookup("pause") {
+        let blank = view.create_pango_layout(Some("\u{a0}")).size().0;
+        pause.set_letter_spacing((6.8 * f64::from(gtk4::pango::SCALE)) as i32 - blank);
+    }
     buffer.remove_all_tags(&buffer.start_iter(), &buffer.end_iter());
     for cut in &previous.cuts {
         buffer.apply_tag_by_name("cut", &iter(cut.shown.start), &iter(cut.shown.end));
@@ -228,13 +229,9 @@ pub(super) fn render(
     }
     for (index, piece) in sheet.pieces.iter().enumerate() {
         let start = piece.range.start;
-        // A silent piece can have zero characters. The shared separator
-        // belongs to its blank, keeping every GTK offset aligned with the core.
-        let end = if piece.gap() && previous.text.get(previous.visual(start)) == Some(&' ') {
-            piece.range.end.max(start + 1)
-        } else {
-            piece.range.end
-        };
+        // The separator after a silence is its last position.
+        let end = start + piece.letters;
+        let end = if piece.gap() && previous.text.get(previous.before(end - 1)) != Some(&'\n') { end } else { piece.range.end };
         if end <= start {
             continue;
         }
@@ -302,7 +299,7 @@ pub(super) fn paint(p: &Pane, cr: &gtk4::cairo::Context, width: i32) {
         return;
     };
     let piece = &sheet.pieces[index];
-    let span = piece.range.len().max(1);
+    let span = piece.letters.max(1);
     let position = fraction * span as f64;
     let offset = (piece.range.start + position.floor() as usize).min(sheet.text.len());
     let (x, y, h) = p.position(offset);

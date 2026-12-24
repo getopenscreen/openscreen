@@ -1,14 +1,12 @@
 //! Transcribe a clip locally without altering unrelated occurrences.
 use anyhow::{ensure, Context, Result};
 use openscreen_app::{
-    narration_clips::isolate_clip, settings_store::find_ffmpeg_binary,
-    transcript_ops::spawn_managed_whisper_server,
+    settings_store::find_ffmpeg_binary, transcript_ops::spawn_managed_whisper_server,
 };
 use openscreen_core::{
     document::AxcutTranscript,
     store::next_unique_id,
-    stt::{merge_preserved_word_edits, TcpWhisperTransport},
-    timeline::sync_clip_words,
+    stt::TcpWhisperTransport,
 };
 use std::{
     fs,
@@ -160,19 +158,9 @@ fn accept(p: &Rc<Pane>, src: Source, mut tr: AxcutTranscript) -> Result<()> {
         openscreen_app::narration_media::same_target(&before, &d, &id),
         "Clip changed while transcribing."
     );
-    let asset = isolate_clip(&mut d, &id)?;
-    tr.asset_id = asset.clone();
-    if let Some(prev) = d.transcripts.iter().find(|t| t.asset_id == asset) {
-        merge_preserved_word_edits(prev, &mut tr);
-    }
-    if let Some(c) = d.timeline.clips.iter_mut().find(|c| c.id == id) {
-        sync_clip_words(c, &tr);
-    }
-    d.transcripts.retain(|t| t.asset_id != asset);
-    if d.transcript.as_ref().is_some_and(|t| t.asset_id == asset) {
-        d.transcript = Some(tr.clone());
-    }
-    d.transcripts.push(tr);
+    let clip = d.timeline.clips.iter().find(|c| c.id == id).context("Clip removed")?;
+    tr.asset_id.clone_from(&clip.asset_id);
+    openscreen_app::local_stt::apply_recognition(&mut d, tr, Some(&id))?;
     let prev = p.doc.replace(d);
     p.history.borrow_mut().push_snapshot("Transcribe", prev);
     p.commit();

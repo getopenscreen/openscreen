@@ -104,6 +104,8 @@ struct Pane {
     insert: gtk4::Button,
     remove: gtk4::Button,
     playhead: Cell<Option<f64>>,
+    /// The recordings whose silences were looked for.
+    listened: RefCell<Vec<String>>,
     captions: gtk4::ToggleButton,
     status: gtk4::Label,
     status_box: gtk4::Box,
@@ -146,19 +148,6 @@ fn changed_span(old: &[char], new: &[char]) -> (usize, usize, usize) {
         .take_while(|(a, b)| a == b)
         .count();
     (prefix, old.len() - suffix, new.len() - suffix)
-}
-
-// A pointer beyond the last glyph lands at EOF. Target a trailing pause
-// when present, preserving selections and keyboard navigation.
-fn clicked_trailing_pause(sheet: &Sheet, caret: usize, selected: bool) -> Option<usize> {
-    if selected || caret != sheet.text.len() {
-        return None;
-    }
-    sheet
-        .pieces
-        .last()
-        .filter(|p| p.gap())
-        .map(|p| p.range.start)
 }
 
 fn button(label: &str) -> gtk4::Button {
@@ -375,6 +364,7 @@ impl TranscriptPaneWidget {
             insert,
             remove,
             playhead: Cell::new(None),
+            listened: RefCell::default(),
             captions,
             status,
             status_box,
@@ -896,6 +886,29 @@ impl Pane {
         (self.seek)(at);
         self.show_menu();
     }
+    /// Where a click lands. To the right of a line, its last position.
+    fn iter_at(&self, x: i32, y: i32) -> gtk4::TextIter {
+        self.view.iter_at_location(x, y).unwrap_or_else(|| {
+            let mut end = self.view.iter_at_location(0, y).unwrap_or_else(|| self.view.buffer().end_iter());
+            if !self.view.starts_display_line(&end) || !end.ends_line() {
+                self.view.forward_display_line_end(&mut end);
+            }
+            end
+        })
+    }
+    fn move_to(&self, to: usize, extend: bool) {
+        let b = self.view.buffer();
+        let iter = b.iter_at_offset(self.displayed.borrow().visual(to) as i32);
+        let was = self.programmatic.replace(true);
+        if extend {
+            b.move_mark(&b.get_insert(), &iter);
+        } else {
+            b.place_cursor(&iter);
+        }
+        self.programmatic.set(was);
+        self.place_from_buffer();
+        self.view.scroll_mark_onscreen(&b.get_insert());
+    }
     fn queue_place(self: &Rc<Self>) {
         if self.programmatic.get() || self.placement_queued.replace(true) {
             return;
@@ -916,7 +929,45 @@ impl Pane {
         self.own_change.set(false);
         self.schedule_holds();
     }
+    /// The sound says where the silences are. Look once per recording, off the interface thread.
+    fn find_silences(self: &Rc<Self>) {
+        let doc = self.doc.borrow().clone();
+        let mut spoken = vec![doc.project.id.clone()];
+        spoken.extend(doc.transcripts.iter().filter(|t| !t.words.is_empty()).map(|t| t.asset_id.clone()));
+        if self.listened.replace(spoken.clone()) == spoken {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(openscreen_app::local_stt::voice_spans(&doc));
+        });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(80), move || {
+            let Some(p) = weak.upgrade().filter(|p| p.doc.borrow().project.id == spoken[0]) else {
+                return glib::ControlFlow::Break;
+            };
+            // A take only fits the text it started in.
+            if p.locked() {
+                return glib::ControlFlow::Continue;
+            }
+            match rx.try_recv() {
+                Ok(found) => {
+                    let mut doc = p.doc.borrow_mut();
+                    doc.voice_spans.extend(found);
+                    let moved = openscreen_core::stt::follow_voice(&mut doc);
+                    drop(doc);
+                    if moved {
+                        p.commit();
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Err(_) => {}
+            }
+            glib::ControlFlow::Break
+        });
+    }
     fn schedule_holds(self: &Rc<Self>) {
+        self.find_silences();
         let rev = self.rendered.get().wrapping_add(1);
         self.rendered.set(rev);
         let weak = Rc::downgrade(self);
@@ -977,7 +1028,7 @@ impl Pane {
             let mut h = self.history.borrow_mut();
             let locale = self.catalog.borrow();
             let mut tx = Session::new(&mut d, &mut n, &locale.locale);
-            tx.timeline_sec = sheet.at(tx.narration.caret);
+            tx.timeline_sec = self.playhead.get().unwrap_or_else(|| sheet.at(tx.narration.caret));
             tx.history = Some(&mut h);
             let result = run(&mut tx, &sheet);
             (
@@ -1094,7 +1145,7 @@ impl Pane {
         let gesture = gtk4::GestureClick::new();
         gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        gesture.connect_pressed(move |g, _, x, y| {
+        gesture.connect_pressed(move |g, presses, x, y| {
             if let Some(p) = weak.upgrade() {
                 if let Some(m) = p.marker(x, y) {
                     g.set_state(gtk4::EventSequenceState::Claimed);
@@ -1104,6 +1155,14 @@ impl Pane {
                 } else {
                     p.cursor.borrow_mut().menu_dismissed = false;
                     p.menu.set_visible(false);
+                    if presses == 2 && !p.locked() {
+                        g.set_state(gtk4::EventSequenceState::Claimed);
+                        let (x, y) = p.view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+                        let at = p.displayed.borrow().logical(p.iter_at(x, y).offset() as usize);
+                        let unit = p.snapshot().unit(at);
+                        p.move_to(unit.start, false);
+                        p.move_to(unit.end, true);
+                    }
                 }
             }
         });
@@ -1111,15 +1170,6 @@ impl Pane {
         gesture.connect_released(move |g, _, x, _| {
             if let Some(p) = weak.upgrade() {
                 if x >= f64::from(p.view.left_margin()) && g.current_button() == 1 {
-                    let b = p.view.buffer();
-                    let caret = b.iter_at_mark(&b.get_insert()).offset() as usize;
-                    if let Some(at) = clicked_trailing_pause(
-                        &p.snapshot(),
-                        p.displayed.borrow().logical(caret),
-                        b.selection_bounds().is_some(),
-                    ) {
-                        b.place_cursor(&b.iter_at_offset(p.displayed.borrow().visual(at) as i32));
-                    }
                     {
                         let mut n = p.cursor.borrow_mut();
                         n.focused = true;
@@ -1220,23 +1270,42 @@ impl Pane {
                 return Proceed;
             };
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
             match k {
                 // The app delegates undo to focused text inputs. Our buffer is a
                 // projection, so undo the document command, never the displayed text.
-                Key::z | Key::Z if ctrl && !p.locked() => {
+                Key::z | Key::Z | Key::y | Key::Y if ctrl && !p.locked() => {
                     let changed = {
                         let mut doc = p.doc.borrow_mut();
                         let mut history = p.history.borrow_mut();
-                        if mods.contains(gdk::ModifierType::SHIFT_MASK) {
+                        if shift || matches!(k, Key::y | Key::Y) {
                             history.redo(&mut doc)
                         } else {
                             history.undo(&mut doc)
                         }
                     };
                     if changed.is_some() {
+                        let sheet = Sheet::new(&p.doc.borrow());
+                        let at = p.playhead.get().unwrap_or_default();
                         p.cursor.borrow_mut().after_history();
+                        p.cursor.borrow_mut().place(&sheet, sheet.at_time(at), false);
                         p.commit();
                     }
+                }
+                Key::Return | Key::KP_Enter if ctrl && !p.locked() => review::open(&p),
+                Key::Return | Key::KP_Enter => p.type_text("\n"),
+                Key::Left | Key::KP_Left | Key::Right | Key::KP_Right if ctrl && !p.locked() => {
+                    let back = matches!(k, Key::Left | Key::KP_Left);
+                    let (caret, r) = {
+                        let n = p.cursor.borrow();
+                        (n.caret, n.selection())
+                    };
+                    let to = match (shift || r.is_empty(), back) {
+                        (true, _) => p.snapshot().jump(caret, back),
+                        (_, true) => r.start,
+                        (_, false) => r.end,
+                    };
+                    p.move_to(to, shift);
                 }
                 Key::BackSpace | Key::Delete | Key::KP_Delete => p.edit(|tx, sheet| {
                     let back = k == Key::BackSpace;
@@ -1250,7 +1319,13 @@ impl Pane {
                     }
                     tx.erase_script(back)
                 }),
+                Key::Insert if !ctrl && p.cursor.borrow().mode == Mode::Insert => {
+                    p.cursor.borrow_mut().switch(Mode::Overtype);
+                    p.message("");
+                    p.ink.queue_draw();
+                }
                 Key::Insert if !ctrl => writing::insert_clip(&p),
+                Key::i | Key::I if ctrl => writing::insert_clip(&p),
                 Key::v | Key::V if ctrl => {
                     let weak = Rc::downgrade(&p);
                     p.view
@@ -1264,34 +1339,30 @@ impl Pane {
                 Key::x | Key::X | Key::c | Key::C if ctrl => {
                     let r = p.cursor.borrow().selection();
                     if !r.is_empty() {
-                        p.view.clipboard().set_text(
-                            &p.snapshot()
-                                .writing_text()
-                                .chars()
-                                .skip(r.start)
-                                .take(r.len())
-                                .collect::<String>(),
-                        );
+                        p.view.clipboard().set_text(&p.snapshot().copied(r));
                         if matches!(k, Key::x | Key::X) {
                             p.edit(|tx, _| tx.erase_script(true));
                         }
                     }
                 }
                 Key::space if ctrl && !p.locked() => {
-                    let (at, playing) = p.audio.read_heard_state();
-                    p.audio.set_playing(!playing, at);
+                    let (heard, playing) = p.audio.read_heard_state();
+                    p.audio.set_playing(!playing, if playing { heard } else { p.playhead.get().unwrap_or(heard) });
                 }
                 Key::Escape if p.transcribing() => transcribe::cancel(&p),
-                Key::Escape => {
-                    let mut n = p.cursor.borrow_mut();
-                    let was_insert = n.mode == Mode::Insert;
-                    n.mode = Mode::Overtype;
-                    n.menu_dismissed = true;
-                    drop(n);
+                Key::Escape if p.menu.is_visible() => {
+                    p.cursor.borrow_mut().menu_dismissed = true;
                     p.menu.set_visible(false);
-                    if was_insert {
+                }
+                Key::Escape => {
+                    if p.cursor.borrow().mode == Mode::Insert {
                         p.message("");
                     }
+                    p.cursor.borrow_mut().blur();
+                    if let Some(root) = p.view.root() {
+                        root.set_focus(gtk4::Widget::NONE);
+                    }
+                    p.ink.queue_draw();
                 }
                 _ => return Proceed,
             }
@@ -1303,7 +1374,7 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_span, clicked_trailing_pause, Editor, Mode, Sheet};
+    use super::{changed_span, Editor, Mode, Sheet};
     use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
 
     #[test]
@@ -1324,21 +1395,19 @@ mod tests {
             inserted_speech: None,
             sound: None,
         });
-        let mut sheet = Sheet::new(&doc);
+        let sheet = Sheet::new(&doc);
         let end = sheet.text.len();
         let writing = sheet.writing_text();
         assert_eq!(writing.chars().count(), end);
-        assert!(writing.chars().all(|c| c == ' '));
-        let start = clicked_trailing_pause(&sheet, end, false).unwrap();
+        // Lines wrap between the seconds of a silence, never inside one.
+        assert_eq!(writing.chars().filter(|c| *c == ' ').count(), sheet.pieces.len());
+        assert!(writing.chars().all(|c| c == ' ' || c == '\u{a0}'));
+        let start = sheet.pieces.last().unwrap().range.start;
         let mut editor: Editor = Editor::default();
         assert_eq!(editor.place(&sheet, start, false), 3.0);
         assert_eq!(editor.mode, Mode::Overtype);
         assert_eq!(editor.place(&sheet, end, false), 4.0);
         assert_eq!(editor.mode, Mode::Overtype);
-        assert_eq!(clicked_trailing_pause(&sheet, end, true), None);
-        assert_eq!(clicked_trailing_pause(&sheet, start, false), None);
-        sheet.pieces.last_mut().unwrap().word = Some("end".into());
-        assert_eq!(clicked_trailing_pause(&sheet, end, false), None);
     }
 
     #[test]

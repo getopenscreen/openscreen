@@ -84,7 +84,7 @@ pub(super) fn toggle(p: &Rc<Pane>) {
 fn start(p: &Rc<Pane>) -> Result<()> {
     let target = {
         let doc = p.doc.borrow();
-        target(&doc, &p.cursor.borrow(), p.audio.read_heard_state().0).context(
+        target(&doc, &p.cursor.borrow(), p.playhead.get().unwrap_or_else(|| p.audio.read_heard_state().0)).context(
             if doc.timeline.clips.is_empty() {
                 if p.fr() {
                     "Ajoutez d’abord un clip."
@@ -157,7 +157,7 @@ fn start(p: &Rc<Pane>) -> Result<()> {
             (heard, !matches!(t.child.try_wait(), Ok(None)), at)
         };
         let silent = heard.is_none();
-        if silent && (ended || started.elapsed().as_secs() >= 4) {
+        if silent && (ended || started.elapsed().as_secs() >= 3) {
             cancel(&p);
             p.message(if p.fr() {
                 "Micro indisponible. Vérifiez le périphérique et ses autorisations."
@@ -171,7 +171,7 @@ fn start(p: &Rc<Pane>) -> Result<()> {
             return glib::ControlFlow::Break;
         }
         // Catch a disconnected device even if it just stops sending sound.
-        let stalled = started.elapsed().as_secs_f64() > heard.map_or(0., |h| h.0) + 4.;
+        let stalled = started.elapsed().as_secs_f64() > heard.map_or(0., |h| h.0) + 3.;
         if ended || stalled || !p.view.is_mapped() {
             finish(&p);
             return glib::ControlFlow::Break;

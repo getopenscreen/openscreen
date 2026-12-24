@@ -1175,6 +1175,10 @@ window.osd.openscreen-camera-bubble,
     background: transparent;
 }}
 
+/* Our own line is the caret. GTK stops the arrow keys when it hides its caret. */
+#transcript-writing {{
+    caret-color: transparent;
+}}
 .openscreen-transcript-menu {{
     background-color: {surface_1};
     border: {panel_border_w} solid {panel_border_color};

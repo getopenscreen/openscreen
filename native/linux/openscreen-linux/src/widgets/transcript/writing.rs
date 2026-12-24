@@ -1,5 +1,5 @@
 //! Plain writing surface. The shared editor owns insertion, timing and selection.
-//! One painted line is both the caret and the playhead. GTK's own caret is hidden.
+//! One painted line is both the caret and the playhead. GTK's own caret is transparent.
 use super::*;
 
 pub(super) fn install(p: &Rc<Pane>) {

@@ -229,8 +229,6 @@ impl TranscriptPaneWidget {
         let view = writing::surface();
         mark_custom_cursor(&view);
         view.set_cursor_from_name(Some("text"));
-        // writing::paint draws the one line that is both the caret and the playhead.
-        view.set_cursor_visible(false);
         let buf = view.buffer();
         buf.set_enable_undo(false);
         let scroll = gtk4::ScrolledWindow::builder()

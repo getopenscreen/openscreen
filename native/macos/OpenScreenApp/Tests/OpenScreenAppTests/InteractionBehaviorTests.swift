@@ -321,7 +321,7 @@ final class InteractionBehaviorTests: XCTestCase {
         harness.textView.setSelectedRange(NSRange(location: 0, length: 0))
         harness.textView.setSelectedRange(NarrationIndices(sheet.text).range(word))
         XCTAssertFalse(button.isHidden)
-        _ = harness.textView.resignFirstResponder()
+        XCTAssertTrue(harness.window.makeFirstResponder(nil))
         XCTAssertTrue(button.isHidden)
         harness.textView.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertTrue(button.isHidden)

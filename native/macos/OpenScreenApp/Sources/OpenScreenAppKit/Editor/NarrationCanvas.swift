@@ -441,7 +441,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         switch key {
         case "a":
             selectAll(nil)
-            choosePosition()
+            choosePosition(selection.upperBound)
         case "c", "x":
             guard range.length > 0 else { return true }
             guard !selection.isEmpty,
@@ -475,13 +475,6 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         }
         if model?.busy == true { return }
         if flags.contains(.control), event.keyCode == 49 { model?.controller?.togglePlay(); return }
-        if flags.contains(.control), event.keyCode == 115 || event.keyCode == 119 {
-            let location = event.keyCode == 115 ? 0 : string.utf16.count
-            setSelectedRange(NSRange(location: location, length: 0))
-            scrollRangeToVisible(selectedRange())
-            choosePosition()
-            return
-        }
         if flags.contains(.control), event.keyCode == 34 { return startInsertedClip() }
         if flags.contains(.control), event.keyCode == 36 || event.keyCode == 76 { return model?.generate() ?? () }
         if event.keyCode == 114 { return insertMode ? clearInsertMode() : startInsertedClip() }
@@ -525,7 +518,18 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         }
         if handleHistory(event) { return }
         let kept = selection
-        super.keyDown(with: event)
+        switch (event.keyCode, flags.contains(.control), flags.contains(.shift)) {
+        // AppKit only scrolls on Home and End.
+        case (115, false, false): moveToBeginningOfLine(nil)
+        case (115, false, true): moveToBeginningOfLineAndModifySelection(nil)
+        case (115, true, false): moveToBeginningOfDocument(nil)
+        case (115, true, true): moveToBeginningOfDocumentAndModifySelection(nil)
+        case (119, false, false): moveToEndOfLine(nil)
+        case (119, false, true): moveToEndOfLineAndModifySelection(nil)
+        case (119, true, false): moveToEndOfDocument(nil)
+        case (119, true, true): moveToEndOfDocumentAndModifySelection(nil)
+        default: super.keyDown(with: event)
+        }
         if [123, 124, 125, 126, 115, 119].contains(event.keyCode) {
             // The end that moved leads. The other one is where the selection started.
             choosePosition(selection.lowerBound == kept.lowerBound ? selection.upperBound : selection.lowerBound)
@@ -599,7 +603,8 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         }
         super.mouseDown(with: event)
         // Follow the end under the pointer.
-        let mouse = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? point
+        let up = NSApp.currentEvent.flatMap { $0.type == .leftMouseUp && $0.window === window ? $0 : nil }
+        let mouse = convert((up ?? event).locationInWindow, from: nil)
         let at = indices.scalar(min(characterIndexForInsertion(at: mouse), string.utf16.count))
         let (first, last) = (selection.lowerBound, selection.upperBound)
         choosePosition(abs(at - first) < abs(at - last) ? first : last)

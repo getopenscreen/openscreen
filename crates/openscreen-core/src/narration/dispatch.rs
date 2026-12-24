@@ -29,6 +29,7 @@ pub fn inspect(doc: &AxcutDocument) -> Result<Value> {
     Ok(json!({
         "text":sheet.text.iter().collect::<String>(), "pieces":pieces, "cuts":cuts,
         "writingText": sheet.writing_text(),
+        "untranscribed": sheet.untranscribed(doc).map(|c| &c.id),
         "speechPreview": sheet.speech_preview(),
         "cameraPassages": crate::narration_dsl::camera_passages(doc),
         "requests": requests_for_sheet(doc,&sheet)

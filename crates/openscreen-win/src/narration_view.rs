@@ -110,11 +110,9 @@ pub fn controls(state: &EditorPilotState, body: RectF) -> (Vec<PanelControl>, f3
     };
     let mut y =
         crate::inspector_layout::push_transcript_status(state, x, width, body.y + 3., &mut list);
-    let has_words = s.pieces.iter().any(|p| !p.gap());
-    let empty_untranscribed = !s.pieces.is_empty() && !has_words && s.cuts.is_empty();
     if !n.generating()
         && matches!(state.stt_phase, SttPhase::Idle | SttPhase::Error)
-        && empty_untranscribed
+        && s.untranscribed(&state.doc).is_some()
     {
         list.push(control(
             "tr.transcribe",

@@ -111,7 +111,6 @@ struct Pane {
     status_box: gtk4::Box,
     progress_box: gtk4::Box,
     progress_bar: gtk4::ProgressBar,
-    empty_lbl: gtk4::Label,
     spinner: gtk4::Spinner,
     mic: gtk4::Button,
     mic_icon: gtk4::Image,
@@ -193,6 +192,11 @@ impl TranscriptPaneWidget {
         let captions = new_toggle("");
         header.append(&captions);
         let transcribe = button("");
+        transcribe.set_widget_name("transcript-transcribe");
+        transcribe.remove_css_class("flat");
+        transcribe.add_css_class("openscreen-seg-btn");
+        transcribe.set_margin_start(12);
+        transcribe.set_margin_end(12);
         let (help_tip, help_title, help_body) =
             transcript_help_strings(catalog.borrow().locale.starts_with("fr"));
         let help = build_help_popover_button(help_tip, help_title, help_body);
@@ -212,7 +216,6 @@ impl TranscriptPaneWidget {
         let options = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         popup.set_child(Some(&options));
         more.set_popover(Some(&popup));
-        options.append(&transcribe);
         options.append(&preferences);
         let restore = button("");
         restore.set_widget_name("transcript-restore");
@@ -220,6 +223,7 @@ impl TranscriptPaneWidget {
         let voices = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         options.append(&voices);
         root.append(&header);
+        root.append(&transcribe);
         let overlay = gtk4::Overlay::new();
         overlay.set_vexpand(true);
         let view = writing::surface();
@@ -266,18 +270,6 @@ impl TranscriptPaneWidget {
         menu.append(&remove);
         menu.append(&cut);
         overlay.add_overlay(&menu);
-        let empty_lbl = gtk4::Label::new(Some("Start typing or click Transcribe."));
-        empty_lbl.add_css_class("caption");
-        empty_lbl.add_css_class("openscreen-muted");
-        empty_lbl.set_wrap(true);
-        empty_lbl.set_justify(gtk4::Justification::Center);
-        empty_lbl.set_halign(gtk4::Align::Center);
-        empty_lbl.set_valign(gtk4::Align::Center);
-        empty_lbl.set_can_target(false);
-        empty_lbl.set_margin_start(16);
-        empty_lbl.set_margin_end(16);
-        empty_lbl.set_visible(false);
-        overlay.add_overlay(&empty_lbl);
         root.append(&overlay);
         let status_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         status_box.add_css_class("openscreen-card");
@@ -313,7 +305,7 @@ impl TranscriptPaneWidget {
         generate.remove_css_class("flat");
         generate.add_css_class("openscreen-export-btn");
         header.append(&more);
-        for action in [&preferences, &transcribe, &restore] {
+        for action in [&preferences, &restore] {
             let popup = popup.downgrade();
             action.connect_clicked(move |_| {
                 if let Some(popup) = popup.upgrade() {
@@ -370,7 +362,6 @@ impl TranscriptPaneWidget {
             status_box,
             progress_box,
             progress_bar,
-            empty_lbl,
             spinner,
             mic,
             mic_icon,
@@ -583,7 +574,10 @@ impl TranscriptPaneWidget {
             "Afficher les sous-titres dans la vidéo",
             "Show captions on video",
         )));
-        p.transcribe.set_label(choose("Transcrire", "Transcribe"));
+        p.transcribe.set_label(choose(
+            "Transcrire avec Whisper en local",
+            "Transcribe with local Whisper",
+        ));
         p.insert.set_label(choose("Insérer un clip", "Insert clip"));
         p.cut.set_label(choose("Couper la vidéo", "Cut video"));
         p.insert.set_tooltip_text(Some(choose(
@@ -594,17 +588,13 @@ impl TranscriptPaneWidget {
         p.mic_label.set_text(p.mic_text());
         p.remove
             .set_label(choose("Supprimer le clip inséré", "Delete inserted clip"));
-        p.empty_lbl.set_text(choose(
-            "Saisissez du texte ou cliquez sur Transcrire.",
-            "Start typing or click Transcribe.",
-        ));
         p.progress_bar
             .set_text(Some(choose("Transcription…", "Transcribing…")));
         for (button, french, english) in [
             (
                 &p.transcribe,
-                "Transcrire le clip au curseur",
-                "Transcribe clip at caret",
+                "Transcrire avec Whisper en local",
+                "Transcribe with local Whisper",
             ),
             (
                 &p.preferences,
@@ -724,7 +714,7 @@ impl Pane {
         b.select_range(&to_iter(n.caret), &to_iter(n.anchor));
         drop(n);
         self.sheet.replace(s);
-        self.update_empty_state();
+        self.offer_transcription();
         self.generate.set_label(&self.generate_label());
         self.ink.queue_draw();
         if !local || self.locked() {
@@ -771,11 +761,9 @@ impl Pane {
     fn transcribing(&self) -> bool {
         self.locked() && !self.cursor.borrow().generating() && !self.cursor.borrow().taking()
     }
-    fn update_empty_state(&self) {
-        let s = self.snapshot();
-        let has_words = s.pieces.iter().any(|p| !p.gap());
-        self.empty_lbl
-            .set_visible(!has_words && s.cuts.is_empty() && !self.transcribing());
+    fn offer_transcription(&self) {
+        let offered = self.snapshot().untranscribed(&self.doc.borrow()).is_some();
+        self.transcribe.set_visible(offered && !self.locked());
     }
     fn update_controls(&self) {
         let (busy, transcribing) = (self.locked(), self.transcribing());
@@ -800,12 +788,11 @@ impl Pane {
             }));
             self.progress_bar.pulse();
         }
-        self.transcribe.set_sensitive(!busy);
         self.captions.set_sensitive(!generating);
         self.generate.set_sensitive(!transcribing);
         self.view.set_sensitive(!generating);
         self.menu.set_visible(false);
-        self.update_empty_state();
+        self.offer_transcription();
         self.generate.set_label(&self.generate_label());
     }
     fn show_menu(&self) {

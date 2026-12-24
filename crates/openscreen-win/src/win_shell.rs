@@ -10197,7 +10197,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.state.stt_language = ctx.state.media_transcript_lang.clone();
                         ctx.state.media_selected_asset_id.clone()
                     } else {
-                        None
+                        let doc = &ctx.state.doc;
+                        openscreen_core::narration::Sheet::new(doc).untranscribed(doc).map(|c| c.asset_id.clone())
                     };
                     spawn_stt_transcription(ctx, target_asset.as_deref(), false);
                 }

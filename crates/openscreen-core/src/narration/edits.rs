@@ -2509,6 +2509,39 @@ mod tests {
     }
 
     #[test]
+    fn a_transcription_is_offered_once() {
+        let offered = |doc: &AxcutDocument| Sheet::new(doc).untranscribed(doc).is_some();
+        let edit = |doc: &mut AxcutDocument, op: serde_json::Value| {
+            crate::narration::edit(doc, serde_json::from_value(op).unwrap()).unwrap();
+        };
+        let erase = |doc: &mut AxcutDocument| {
+            let end = Sheet::new(doc).text.len();
+            edit(doc, serde_json::json!({ "op": "erase", "target": { "start": 0, "end": end } }));
+            assert!(Sheet::new(doc).pieces.iter().all(|p| p.gap()));
+            // As the project reopens.
+            *doc = serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap();
+        };
+        for language in ["fr", "auto"] {
+            let mut doc = make_narrated_doc(&[("host", 4., &[("Bonjour", 0., 1.), ("Marie", 2., 3.)])]);
+            doc.transcripts[0].language = language.into();
+            for w in &mut doc.transcripts[0].words {
+                w.source = Some(WordSource::Asr);
+            }
+            assert!(!offered(&doc));
+            erase(&mut doc);
+            assert!(!offered(&doc), "{language}: the text was erased on purpose");
+        }
+        // Text typed over a recording nobody transcribed does not count.
+        let mut doc = make_narrated_doc(&[("host", 4., &[])]);
+        (doc.transcript, doc.transcripts) = (None, vec![]);
+        assert!(offered(&doc));
+        edit(&mut doc, serde_json::json!({ "op": "write", "target": { "start": 0, "end": 0 }, "mode": "overtype", "text": "essai" }));
+        assert!(!offered(&doc));
+        erase(&mut doc);
+        assert!(offered(&doc));
+    }
+
+    #[test]
     fn an_erased_passage_leaves_neither_voice_nor_camera_behind() {
         // The recognition starts the first word late, and leaves holes between the others.
         let words: &[WordSpec<'_>] = &[

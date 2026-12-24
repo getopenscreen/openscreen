@@ -629,6 +629,18 @@ impl Sheet {
         out
     }
 
+    /// The first recording to offer a transcription for, on a blank sheet. Erasing every
+    /// word does not make a recording one that was never transcribed.
+    pub fn untranscribed<'a>(&self, doc: &'a AxcutDocument) -> Option<&'a AxcutClip> {
+        if !self.cuts.is_empty() || self.pieces.iter().any(|p| !p.gap()) {
+            return None;
+        }
+        // Typing alone leaves an "auto" transcript behind. Older transcriptions can say so too.
+        let known = |c: &AxcutClip| doc.transcripts.iter().any(|t| t.asset_id == c.asset_id && t.language != "auto")
+            || doc.timeline.erased_narration.iter().any(|e| e.clip_id == c.id && e.word.source == Some(WordSource::Asr));
+        doc.timeline.clips.iter().find(|c| c.inserted_speech.is_none() && !known(c))
+    }
+
     pub fn cut_text(&self, index: usize) -> &str {
         self.cut_labels.get(index).map_or("", String::as_str)
     }

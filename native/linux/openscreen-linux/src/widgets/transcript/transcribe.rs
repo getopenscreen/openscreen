@@ -47,15 +47,7 @@ pub(super) fn start(p: &Rc<Pane>) {
     }
     let s = p.snapshot();
     let d = p.doc.borrow();
-    let Some(c) = s
-        .piece(p.cursor.borrow().caret)
-        .and_then(|piece| d.timeline.clips.get(piece.clip))
-    else {
-        p.message(if p.fr() {
-            "Choisis un clip."
-        } else {
-            "Choose a clip."
-        });
+    let Some(c) = s.untranscribed(&d) else {
         return;
     };
     let Some(asset) = d.assets.iter().find(|a| a.id == c.asset_id) else {

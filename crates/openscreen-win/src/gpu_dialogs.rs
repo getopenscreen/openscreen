@@ -129,7 +129,9 @@ impl ZeroCopyGpuPipeline {
                     ActiveDialog::TranscriptReview => (
                         crate::transcript_review::title(state), None, None,
                     ),
-                    ActiveDialog::UnsavedChanges => ("Unsaved changes", None, None),
+                    ActiveDialog::UnsavedChanges => (
+                        state.tr("dialogs.unsavedChanges.title", "Unsaved changes"), None, None,
+                    ),
                     ActiveDialog::OpenProject => ("Open project", None, Some(VectorIcon::FolderOpen)),
                     ActiveDialog::NewProject => ("New project", None, None),
                     ActiveDialog::ElevenLabsSetupGuide => (

@@ -17927,7 +17927,9 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                     state.tr("editor.rec.selectSource", "Choose what to record").into()
                 }
                 ActiveDialog::ChatHistory => "Chat history".into(),
-                ActiveDialog::UnsavedChanges => "Unsaved changes".into(),
+                ActiveDialog::UnsavedChanges => {
+                    state.tr("dialogs.unsavedChanges.title", "Unsaved changes").into()
+                }
                 ActiveDialog::TranscriptReview => crate::transcript_review::title(state).into(),
                 ActiveDialog::OpenProject => "Open project".into(),
                 ActiveDialog::NewProject => "New project".into(),

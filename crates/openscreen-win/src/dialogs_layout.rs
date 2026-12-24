@@ -3798,7 +3798,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let body_msg = if state.export_is_busy() {
                 "An export is still running. Discarding now will cancel it and lose unsaved edits."
             } else {
-                "You have unsaved changes in this project. Save before continuing?"
+                state.tr("dialogs.unsavedChanges.message", "You have unsaved changes.")
             };
             ctrls.push(PanelControl {
                 id: "dlg.unsaved.msg".into(),
@@ -3827,9 +3827,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             });
             ctrls.push(PanelControl {
                 id: "dlg.unsaved.discard".into(),
-                rect: RectF { x: ix + iw - 238.0, y: fy, width: 92.0, height: 34.0 },
+                rect: RectF { x: ix + iw - 292.0, y: fy, width: 100.0, height: 34.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Discard".into(),
+                label: state.tr("dialogs.unsavedChanges.modal.discard", "Discard").into(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
@@ -3839,9 +3839,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             });
             ctrls.push(PanelControl {
                 id: "dlg.unsaved.save".into(),
-                rect: RectF { x: ix + iw - 138.0, y: fy, width: 138.0, height: 34.0 },
+                rect: RectF { x: ix + iw - 184.0, y: fy, width: 184.0, height: 34.0 },
                 kind: PanelControlKind::ActionButton,
-                label: "Save & continue".into(),
+                label: state.tr("dialogs.unsavedChanges.modal.saveAndContinue", "Save & continue").into(),
                 value_label: String::new(),
                 active: true,
                 slider_frac: 0.0,

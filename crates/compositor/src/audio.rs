@@ -3918,13 +3918,23 @@ mod tests {
     }
 
     #[test]
-    fn voice_enhance_attenuates_dc_rumble_and_boosts_vocal_band_in_export() {
-        // 1 s signal: constant DC offset (0.2) + 440 Hz vocal tone (0.15 amplitude).
-        let n = AUDIO_OUTPUT_SAMPLE_RATE as usize;
+    fn voice_enhance_strips_dc_and_keeps_a_voice_in_export() {
+        // 2 s signal: constant DC offset (0.2) + a voice-like sound, harmonics of a gliding
+        // pitch in syllables. A steady tone would not do: the denoiser takes it for a hum
+        // and removes it, as it should.
+        let n = 2 * AUDIO_OUTPUT_SAMPLE_RATE as usize;
         let mut raw = vec![Vec::with_capacity(n); AUDIO_OUTPUT_CHANNELS];
         for i in 0..n {
             let t = i as f32 / AUDIO_OUTPUT_SAMPLE_RATE as f32;
-            let sample = 0.20 + 0.15 * (2.0 * PI * 440.0 * t).sin();
+            let syllable = (2.0 * PI * 3.5 * t).sin().max(0.0);
+            let glide = 2.5 * (2.0 * PI * 2.2 * t).sin();
+            let voice: f32 = (1..=16)
+                .map(|h| {
+                    let h = h as f32;
+                    (h * (2.0 * PI * 150.0 * t + glide)).sin() / h
+                })
+                .sum();
+            let sample = 0.20 + 0.15 * syllable * voice;
             for ch in &mut raw {
                 ch.push(sample);
             }
@@ -3943,7 +3953,7 @@ mod tests {
                 voice_enhance: true,
             },
         );
-        // Inspect steady-state tail (second half of the 1 s clip, well past HPF settling).
+        // Inspect steady-state tail (second half of the 2 s clip, well past HPF settling).
         let tail_plain = &plain[0][n / 2..];
         let tail_enh = &enhanced[0][n / 2..];
         let dc_plain = tail_plain.iter().copied().sum::<f32>() / tail_plain.len() as f32;
@@ -3956,10 +3966,10 @@ mod tests {
         };
         let ac_plain = ac_rms(tail_plain, dc_plain);
         let ac_enh = ac_rms(tail_enh, dc_enh);
-        // Steady-state tail check: DC is stripped and vocal band stays clean & bounded.
+        // Steady-state tail check: DC is stripped and the voice stays clean & bounded.
         assert!(
             ac_enh > ac_plain * 0.5 && ac_enh < 1.0,
-            "voice_enhance should preserve vocal band cleanly: plain={ac_plain} enhanced={ac_enh}"
+            "voice_enhance should keep the voice: plain={ac_plain} enhanced={ac_enh}"
         );
     }
 

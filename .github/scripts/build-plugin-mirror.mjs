@@ -65,6 +65,9 @@ const DANGLING = [
 	/\bopenscreen(\.exe)?\s+mcp\b/i,
 	/\bfull\s+(OpenScreen\s+)?plugin\b/i,
 	/\bconnect\s+OpenScreen\b/i,
+	// The directory refuses plugins that generate music from a prompt.
+	/\b(generat\w*|compos\w*)\b[^.\n]{0,40}\bmusic\b/i,
+	/\bmusic\b[^.\n]{0,40}\b(generat\w*|composed)\b/i,
 ];
 
 function walk(dir, root = dir) {

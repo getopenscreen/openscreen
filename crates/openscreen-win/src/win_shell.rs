@@ -3673,23 +3673,6 @@ impl Win32PilotSession {
         if self.ctx.state.clip_waves.poll(&self.ctx.state.doc) {
             self.ctx.needs_render = true;
         }
-        // Grab per-asset waveform peaks non-blockingly when newly decoded (`AUD-4`).
-        if let Ok(guard) = self.ctx.audio.try_lock() {
-            for (aid, peaks) in &guard.asset_waveform_peaks {
-                let needs_update = match self.ctx.state.asset_waveform_peaks.get(aid) {
-                    Some(existing) => existing.len() != peaks.len(),
-                    None => true,
-                };
-                if needs_update {
-                    self.ctx
-                        .state
-                        .asset_waveform_peaks
-                        .insert(aid.clone(), peaks.clone());
-                    self.ctx.needs_render = true;
-                }
-            }
-        }
-
         // Single authoritative 1.000× master playback clock:
         // - When WASAPI render thread is active, it alone advances `clock.timeline_sec` at exact
         //   hardware sample rate and publishes hardware-padding-compensated heard time atomically.
@@ -7514,6 +7497,8 @@ unsafe extern "system" fn editor_wnd_proc(
                     } else {
                         ctx.state.open_dropdown = None;
                     }
+                    // The menu selects what it is about.
+                    ctx.layout_dirty = true;
                     ctx.needs_render = true;
                 }
                 return LRESULT(0);
@@ -11267,34 +11252,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 TimelineToolKind::SplitClip => {
-                    let at = ctx.state.timeline_sec;
-                    let target_id = ctx
-                        .state
-                        .doc
-                        .timeline
-                        .clips
-                        .iter()
-                        .find(|c| at > c.timeline_start_sec + 0.15 && at < c.timeline_end_sec - 0.15)
-                        .map(|c| c.id.clone());
-                    if let Some(clip_id) = target_id {
-                        match ctx.state.apply_command(DocumentCommand::SplitClip {
-                            clip_id,
-                            at_timeline_sec: at,
-                        }) {
-                            Ok(outcome) => {
-                                if let Some(new_id) = outcome.created_id {
-                                    ctx.state.selected_id = Some(new_id);
-                                    ctx.state.inspector_open = true;
-                                }
-                                ctx.gpu.reset_compositor_session();
-                                sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-                                spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
-                                ctx.uia_deferred = true;
-                            }
-                            Err(err) => {
-                                eprintln!("[win_shell] SplitClip failed: {err:#}");
-                            }
-                        }
+                    if let Some(id) = ctx.state.split_target().map(str::to_owned) {
+                        split_at_playhead(ctx, id);
                     }
                 }
                 TimelineToolKind::AddAnnotation => {
@@ -11729,25 +11688,7 @@ fn execute_dropdown_action(
                 spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
             }
         }
-        DropdownOptionAction::ContextSplitClipAtPlayhead(id) => {
-            if let Some(clip) = ctx.state.doc.timeline.clips.iter().find(|c| c.id == id).cloned() {
-                let at = if ctx.state.timeline_sec > clip.timeline_start_sec + 0.05
-                    && ctx.state.timeline_sec < clip.timeline_end_sec - 0.05
-                {
-                    ctx.state.timeline_sec
-                } else {
-                    (clip.timeline_start_sec + clip.timeline_end_sec) * 0.5
-                };
-                if let Err(err) = ctx.state.apply_command(DocumentCommand::SplitClip {
-                    clip_id: id,
-                    at_timeline_sec: at,
-                }) {
-                    eprintln!("[win_shell] ContextSplitClipAtPlayhead failed: {err:#}");
-                } else {
-                    sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
-                }
-            }
-        }
+        DropdownOptionAction::ContextSplitClipAtPlayhead(id) => split_at_playhead(ctx, id),
         DropdownOptionAction::Title => {}
         DropdownOptionAction::ContextLevel(lane, openscreen_core::level_lane::LevelEdit::SelectStretch { secs }) => {
             ctx.state.level_stretch = Some(openscreen_core::level_lane::LevelStretch { target: lane.target, secs });
@@ -12601,7 +12542,7 @@ fn find_silences(ctx: &EditorWindowCtx) {
     let (doc, job) = (ctx.state.doc.clone(), Arc::clone(&ctx.stt_job));
     std::thread::spawn(move || {
         let found = openscreen_app::local_stt::voice_spans(&doc);
-        if let (false, Ok(mut job)) = (found.is_empty(), job.lock()) {
+        if let Ok(mut job) = job.lock() {
             job.pending_voice = Some((doc.project.id, found));
         }
     });
@@ -14530,6 +14471,24 @@ fn read_imm_wide_string(himc: windows::Win32::UI::Input::Ime::HIMC, flag_val: u3
         );
     }
     String::from_utf16_lossy(&buf)
+}
+
+/// Cut a clip or an added sound in two; the second half ends up selected.
+fn split_at_playhead(ctx: &mut EditorWindowCtx, id: String) {
+    let at_timeline_sec = ctx.state.timeline_sec;
+    match ctx.state.apply_command(DocumentCommand::SplitClip { clip_id: id, at_timeline_sec }) {
+        Ok(outcome) => {
+            if outcome.created_id.is_some() {
+                ctx.state.selected_id = outcome.created_id;
+                ctx.state.inspector_open = true;
+            }
+            ctx.gpu.reset_compositor_session();
+            sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+            spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
+            ctx.uia_deferred = true;
+        }
+        Err(err) => eprintln!("[win_shell] SplitClip failed: {err:#}"),
+    }
 }
 
 fn sync_audio_settings_to_mixer(

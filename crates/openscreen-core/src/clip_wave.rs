@@ -111,16 +111,12 @@ pub fn added_waves(doc: &AxcutDocument, mut peaks: impl FnMut(&AxcutAsset) -> So
         if !duration.is_finite() || duration <= 0. || crest <= 1e-4 {
             return None;
         }
-        let from = crate::clip_sound::track_source_start(track);
         let count = ((duration * 8.).round() as usize).clamp(20, 400);
         let step = duration / count as f64;
         let file = Some(file);
         let levels = (0..count).map(|i| {
-            let mut sec = from + i as f64 * step;
-            if track.loop_enabled && track.duration_sec > 0.01 {
-                sec = sec.rem_euclid(track.duration_sec);
-            }
-            (peak(&file, sec, sec + step) / crest).min(1.)
+            crate::clip_sound::track_source_at(track, duration, i as f64 * step)
+                .map_or(0., |sec| (peak(&file, sec, sec + step) / crest).min(1.))
         }).collect();
         Some(ClipWave { clip_id: track.id.clone(), levels, others: Vec::new() })
     }).collect()
@@ -220,7 +216,10 @@ mod tests {
         let half = wave.levels.len() / 2;
         assert!(wave.levels[..half].iter().all(|v| *v == 1.), "{:?}", wave.levels);
         assert!(wave.levels[half..].iter().all(|v| *v == 0.), "{:?}", wave.levels);
+        // As heard: a loop goes back to where the sound began, also in the second half of a cut.
         doc.audio_tracks[0].loop_enabled = true;
+        assert!(added_waves(&doc, song)[0].levels.iter().all(|v| *v == 1.));
+        doc.audio_tracks[0].loop_start_sec = Some(0.);
         let wave = &added_waves(&doc, song)[0];
         assert!(wave.levels[half + 1..].iter().all(|v| (*v - 0.25).abs() < 1e-6), "{:?}", wave.levels);
     }

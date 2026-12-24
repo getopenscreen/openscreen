@@ -279,6 +279,29 @@ pub fn track_source_start(track: &AxcutAudioTrack) -> f64 {
     track.source_start_sec.unwrap_or(track.offset_ms as f64 / 1000.).max(0.)
 }
 
+/// The part of its file that a track loops over, or plays once. A loop goes back to where the
+/// sound began, which is before the start of its second half once it is cut in two.
+pub fn track_window(track: &AxcutAudioTrack, span_sec: f64) -> (f64, f64) {
+    let start = track_source_start(track);
+    let from = track.loop_start_sec.filter(|_| track.loop_enabled).unwrap_or(start);
+    let end = track.source_end_sec.filter(|e| e.is_finite() && *e > from)
+        .or((track.duration_sec > 0.).then_some(track.duration_sec))
+        .unwrap_or(start + span_sec);
+    (from, end)
+}
+
+/// The moment of the file heard `local_sec` after a track starts, or nothing past its end.
+pub fn track_source_at(track: &AxcutAudioTrack, span_sec: f64, local_sec: f64) -> Option<f64> {
+    let start = track_source_start(track);
+    let (from, end) = track_window(track, span_sec);
+    let window = (end - from).max(0.);
+    if track.loop_enabled && window > 1e-6 {
+        return Some(from + (start - from + local_sec) % window);
+    }
+    let bounded = track.source_end_sec.is_some() || track.duration_sec > 0.;
+    (!bounded || local_sec < window).then(|| (start + local_sec).clamp(start, end.max(start)))
+}
+
 /// The line of an added track, as drawn on its pill. `gain_db` is its volume in the
 /// inspector: the whole line when it is flat, its loudest point when it has keyframes.
 pub fn track_line(track: &AxcutAudioTrack) -> LevelLine {

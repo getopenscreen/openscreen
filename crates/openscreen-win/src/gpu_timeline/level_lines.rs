@@ -89,7 +89,11 @@ impl ZeroCopyGpuPipeline {
         let wave = state.clip_waves.get(&pill.id);
         for lane in levels.iter().filter(|l| level_pill(&l.target) == (&pill.id, pill.kind)) {
             let system = lane.sound == LevelSound::System;
-            let (ink, area, line) = if system { (0xffffff, 0.38, 0.60) } else { (0x0b1220, 0.16, 0.40) };
+            let (ink, area, line) = match lane.sound {
+                LevelSound::System => (0xffffff, 0.38, 0.60),
+                LevelSound::Added => (0x0b1220, 0.28, 0.62),
+                _ => (0x0b1220, 0.16, 0.40),
+            };
             if system {
                 let shade = self.make_brush(RgbaColor::from_hex(0x0b1220, 0.12))?;
                 self.fill_round(RectF { y: lane.rect.y as f32, height: lane.rect.height as f32, ..pill.rect }, radius, &shade);

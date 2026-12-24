@@ -240,8 +240,6 @@ pub fn spawn_decode_audio_for_doc(
         g.asset_pcm.retain(|id, _| valid_ids.contains(id));
         g.asset_pcm_source
             .retain(|id, _| valid_ids.contains(id));
-        g.asset_waveform_peaks
-            .retain(|id, _| valid_ids.contains(id));
         g.asset_loudness_gain
             .retain(|id, _| valid_ids.contains(id));
         // Invalidate any cached asset whose SSOT effective audio source changed (e.g. toggling
@@ -251,7 +249,6 @@ pub fn spawn_decode_audio_for_doc(
                 let resolved = crate::settings_store::resolve_bundled_asset_path(&path);
                 if g.asset_pcm_source.get(aid).map(String::as_str) != Some(resolved.as_str()) {
                     g.asset_pcm.remove(aid);
-                    g.asset_waveform_peaks.remove(aid);
                     g.asset_pcm_source.remove(aid);
                     g.asset_loudness_gain.remove(aid);
                 }
@@ -325,14 +322,10 @@ pub fn spawn_decode_audio_for_doc(
 
             let job = (asset_id.clone(), resolved.clone());
             if let Some(pcm) = decoded_opt {
-                let peaks = compute_waveform_peaks(&pcm.left, 120);
                 // Measure `-16 LUFS` voice loudness normalization gain on this background thread
                 // via `compositor::audio::loudness_gain_db` (shares process cache with Export!).
                 let loudness_lin = measure_voice_loudness_linear(&heard_as, is_voice);
                 if let Ok(mut guard) = audio_clone.lock() {
-                    if !peaks.is_empty() {
-                        guard.asset_waveform_peaks.insert(asset_id.clone(), peaks);
-                    }
                     guard.asset_loudness_gain.insert(asset_id.clone(), loudness_lin);
                     guard.asset_pcm_source.insert(asset_id.clone(), resolved);
                     guard.asset_pcm.insert(asset_id, Arc::new(pcm));
@@ -788,8 +781,6 @@ pub struct SharedAudioMixerState {
     pub asset_pcm_source: HashMap<String, String>,
     /// Sounds being decoded, by id and file, so that a drag does not start one twice.
     pub decoding: HashSet<(String, String)>,
-    /// Per-asset normalized waveform peaks (`AUD-4`: enables waveforms on every audio/voiceover pill).
-    pub asset_waveform_peaks: HashMap<String, Vec<f32>>,
     /// Per-asset `-16 LUFS` voice loudness normalization linear gain (measured via
     /// `compositor::audio::loudness_gain_db` for primary & voiceover assets, matching Export).
     pub asset_loudness_gain: HashMap<String, f32>,
@@ -804,39 +795,6 @@ pub struct SharedAudioMixerState {
     pub click_down_pcm: Option<Arc<DecodedAssetPcm>>,
     pub click_up_pcm: Option<Arc<DecodedAssetPcm>>,
     pub click_hits: Vec<openscreen_core::scene::SceneClickHit>,
-}
-
-pub fn compute_waveform_peaks(pcm: &[f32], buckets: usize) -> Vec<f32> {
-    if pcm.is_empty() || buckets == 0 {
-        return Vec::new();
-    }
-    let chunk = (pcm.len() / buckets).max(1);
-    let mut peaks = Vec::with_capacity(buckets);
-    let mut global_max = 0.0_f32;
-    for b in 0..buckets {
-        let start = b * chunk;
-        if start >= pcm.len() {
-            peaks.push(0.0);
-            continue;
-        }
-        let end = ((b + 1) * chunk).min(pcm.len());
-        let mut amp = 0.0_f32;
-        for &s in &pcm[start..end] {
-            amp = amp.max(s.abs());
-        }
-        global_max = global_max.max(amp);
-        peaks.push(amp.clamp(0.0, 1.0));
-    }
-    if global_max <= 1e-4 {
-        return Vec::new();
-    }
-    // Normalize peaks to the track's own crest so quiet mic voiceovers and attenuated
-    // music beds always render a crisp, legible envelope inside timeline pills (`DEF-4d`).
-    let inv = 1.0 / global_max;
-    for p in &mut peaks {
-        *p = (*p * inv).clamp(0.0, 1.0);
-    }
-    peaks
 }
 
 impl SharedAudioMixerState {
@@ -859,7 +817,6 @@ impl SharedAudioMixerState {
             asset_pcm: HashMap::new(),
             asset_pcm_source: HashMap::new(),
             decoding: HashSet::new(),
-            asset_waveform_peaks: HashMap::new(),
             asset_loudness_gain: HashMap::new(),
             decoded_pcm: None,
             synthesize_test_tone: false,

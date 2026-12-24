@@ -4313,7 +4313,6 @@ pub struct EditorPilotState {
     pub successful_exports: u32,
     pub star_prompt_dismissed: bool,
     pub export_star_prompt_visible: bool,
-    pub asset_waveform_peaks: HashMap<String, Vec<f32>>,
     // Wave 2 — Data-Safety Guards, Autosave, Open/New Project, EditClip, Shortcuts Draft, ManageRecordings
     pub pending_unsaved_action: Option<PendingUnsavedAction>,
     pub last_edit_instant: Option<std::time::Instant>,
@@ -4846,7 +4845,7 @@ impl EditorPilotState {
             timeline_zoom: 1.0,
             timeline_scroll_x: 0.0,
             timeline_scroll_y: 0.0,
-            clip_waves: Default::default(),
+            clip_waves: openscreen_app::clip_wave::ClipWaves::with_added_sounds(),
             cam_pip_enabled,
             cam_corner,
             cam_size_pct,
@@ -5019,7 +5018,6 @@ impl EditorPilotState {
             successful_exports: 0,
             star_prompt_dismissed: false,
             export_star_prompt_visible: false,
-            asset_waveform_peaks: HashMap::new(),
             pending_unsaved_action: None,
             last_edit_instant: None,
             recent_project_paths: Vec::new(),
@@ -11987,6 +11985,11 @@ impl EditorPilotState {
         }
     }
 
+    /// What the split button cuts at the playhead.
+    pub fn split_target(&self) -> Option<&str> {
+        openscreen_core::commands::split_target(&self.doc, self.selected_id.as_deref(), self.timeline_sec)
+    }
+
     /// Open a native right-click context menu on a timeline pill (`D-12`).
     pub fn open_timeline_context_menu(&mut self, id: String, kind: TimelinePillKind, px: f32, py: f32) {
         self.selected_id = Some(id.clone());
@@ -12000,10 +12003,12 @@ impl EditorPilotState {
                 danger: false,
                 action: DropdownOptionAction::ContextEditClip(id.clone()),
             });
+        }
+        if self.split_target() == Some(id.as_str()) {
             items.push(DropdownOption {
                 id: "ctx.splitClip".into(),
                 label: self.tr("timeline.toolbar.splitAtPlayhead", "Split at playhead").to_string(),
-                badge: Some("S".into()),
+                badge: None,
                 checked: false,
                 danger: false,
                 action: DropdownOptionAction::ContextSplitClipAtPlayhead(id.clone()),
@@ -17154,11 +17159,7 @@ pub fn resolve_editor_cursor(
             }
         }
         Some(UiControlHit::TimelineTool(TimelineToolKind::SplitClip)) => {
-            let can_split = state.doc.timeline.clips.iter().any(|c| {
-                state.timeline_sec > c.timeline_start_sec + 0.15
-                    && state.timeline_sec < c.timeline_end_sec - 0.15
-            });
-            if can_split {
+            if state.split_target().is_some() {
                 NativeCursorKind::Hand
             } else {
                 NativeCursorKind::Arrow

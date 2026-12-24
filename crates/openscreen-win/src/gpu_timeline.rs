@@ -196,10 +196,7 @@ impl ZeroCopyGpuPipeline {
                     state.timeline_sec >= c.timeline_start_sec
                         && state.timeline_sec <= c.timeline_end_sec + 0.05
                 });
-                let can_split = state.doc.timeline.clips.iter().any(|c| {
-                    state.timeline_sec > c.timeline_start_sec + 0.15
-                        && state.timeline_sec < c.timeline_end_sec - 0.15
-                });
+                let can_split = state.split_target().is_some();
                 let disabled = (kind == TimelineToolKind::ChangeLayout && !over_clip)
                     || (kind == TimelineToolKind::SplitClip && !can_split);
                 let active = (kind == TimelineToolKind::AutoFocusAll && state.doc.auto_focus_all())
@@ -1078,8 +1075,10 @@ impl ZeroCopyGpuPipeline {
                 );
             }
 
-            if pill.kind == TimelinePillKind::Clip {
+            if matches!(pill.kind, TimelinePillKind::Clip | TimelinePillKind::Audio) {
                 self.draw_level_waves(state, &levels, pill, radius, output_gain)?;
+            }
+            if pill.kind == TimelinePillKind::Clip {
                 // Speech still waiting for its voice, where that voice will be.
                 let voice = levels.iter().find(|l| {
                     level_pill(&l.target) == (&pill.id, pill.kind) && l.sound != openscreen_core::level_lane::LevelSound::System
@@ -1097,38 +1096,12 @@ impl ZeroCopyGpuPipeline {
             } else if pill.kind == TimelinePillKind::Audio {
                 let track_opt = state.doc.audio_tracks.iter().find(|a| a.id == pill.id);
                 if let Some(track) = track_opt {
-                    // Per-track Catmull-Rom waveform scaled perceptually by track gain & mute state (`AUD-4`, `DEF-4d`)
-                    if let Some(peaks) = state.asset_waveform_peaks.get(&track.asset_id) {
-                        if peaks.len() >= 2 && pill.rect.width > 24.0 {
-                            let aud_wave_area_b = self.make_brush(dark_ink.with_alpha(0.28))?;
-                            let aud_wave_line_b = self.make_brush(dark_ink.with_alpha(0.62))?;
-                            let sliced_peaks = crate::pill_ops::slice_audio_waveform_peaks(
-                                peaks,
-                                track.offset_ms,
-                                (track.end_ms - track.start_ms).max(10.0),
-                                track.duration_sec,
-                                track.loop_enabled,
-                            );
-                            if let Some(lane) = lane_of(pill) {
-                                self.draw_catmull_rom_waveform(
-                                    pill.rect,
-                                    radius,
-                                    level_lines::wave_rect(lane, pill.rect),
-                                    &lane.wave(&sliced_peaks),
-                                    output_gain,
-                                    &aud_wave_area_b,
-                                    &aud_wave_line_b,
-                                );
-                            }
-                        }
-                    }
-
                     // Loop repeat tick marks (`audio-loop-mark`) when `loop_enabled` exceeds source duration
                     if track.loop_enabled && track.duration_sec > 0.25 {
-                        let src_dur = track.duration_sec;
                         let span_s = ((track.end_ms - track.start_ms) / 1000.0).max(0.05);
-                        let offset_s = (track.offset_ms as f64) / 1000.0;
-                        let mut rep_s = src_dur - (offset_s % src_dur);
+                        let (from, end) = openscreen_core::clip_sound::track_window(track, span_s);
+                        let window = (end - from).max(0.25);
+                        let mut rep_s = end - openscreen_core::clip_sound::track_source_start(track);
                         let tick_b = self.make_brush(dark_ink.with_alpha(0.55))?;
                         while rep_s < span_s - 0.05 {
                             let frac = (rep_s / span_s) as f32;
@@ -1140,7 +1113,7 @@ impl ZeroCopyGpuPipeline {
                                 1.2,
                                 None,
                             );
-                            rep_s += src_dur;
+                            rep_s += window;
                         }
                     }
 
@@ -1155,7 +1128,7 @@ impl ZeroCopyGpuPipeline {
                     if dragging_this && track.duration_sec > 0.1 {
                         let src_dur = track.duration_sec;
                         let px_per_sec = (layout.scrub_track.width as f64 / vis_span.max(0.1)) as f32;
-                        let off_s = (track.offset_ms as f64) / 1000.0;
+                        let off_s = openscreen_core::clip_sound::track_source_start(track);
                         let ghost_x = pill.rect.x - (off_s as f32) * px_per_sec;
                         let ghost_w = ((src_dur as f32) * px_per_sec).max(pill.rect.width);
                         let ghost_r = RectF {
@@ -1205,16 +1178,16 @@ impl ZeroCopyGpuPipeline {
                 }
                 if pill.rect.width >= 34.0 {
                     let (top, muted) = lane_of(pill).map_or((pill.rect.y, false), |l| (l.rect.y as f32, l.line.muted));
+                    let middle = (top + pill.rect.y + pill.rect.height) * 0.5;
                     // The speaker of the line takes the place of the note.
                     if !muted && !state.levels_shown(pill) {
-                        let middle = (top + pill.rect.y + pill.rect.height) * 0.5;
                         self.draw_vec_icon(VectorIcon::Music, pill.rect.x + 15.0, middle, 12.0, dark_ink);
                     }
                     self.draw_text_ellipsized(
                         &pill.label,
                         RectF {
                             x: pill.rect.x + 28.0,
-                            y: top,
+                            y: middle - 7.5,
                             width: (pill.rect.width - 36.0).max(0.0),
                             height: 15.0,
                         },

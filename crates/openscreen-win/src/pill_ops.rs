@@ -553,48 +553,5 @@ pub(crate) fn move_pill(
     state.dirty = true;
 }
 
-/// Slice & resample an audio asset's waveform `peaks` according to the active pill's
-/// `offset_ms`, visible `span_ms`, source `duration_sec`, and `loop_enabled` flag (`WIN-07`).
-/// Ensures non-destructive left/right edge trimming and Alt+slip visually lock the waveform
-/// to source media time instead of squashing or shifting the entire asset across the pill.
-pub fn slice_audio_waveform_peaks(
-    peaks: &[f32],
-    offset_ms: u64,
-    span_ms: f64,
-    duration_sec: f64,
-    loop_enabled: bool,
-) -> Vec<f32> {
-    let n = peaks.len();
-    if n < 2 || duration_sec <= 0.01 {
-        return peaks.to_vec();
-    }
-    let src_dur_ms = duration_sec * 1000.0;
-    let span_ms = span_ms.max(10.0);
-    let offset = offset_ms as f64;
-    if !loop_enabled && offset <= 0.5 && (span_ms - src_dur_ms).abs() <= 1.0 {
-        return peaks.to_vec();
-    }
-    let out_len = n.clamp(32, 256);
-    let max_idx = (n - 1) as f64;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let t_ms = offset + (i as f64 / (out_len - 1) as f64) * span_ms;
-        let sample_t = if loop_enabled {
-            t_ms.rem_euclid(src_dur_ms)
-        } else if t_ms < 0.0 || t_ms > src_dur_ms {
-            out.push(0.0);
-            continue;
-        } else {
-            t_ms
-        };
-        let pos = (sample_t / src_dur_ms).clamp(0.0, 1.0) * max_idx;
-        let idx0 = (pos.floor() as usize).min(n - 1);
-        let idx1 = (idx0 + 1).min(n - 1);
-        let frac = (pos - idx0 as f64) as f32;
-        out.push(peaks[idx0] * (1.0 - frac) + peaks[idx1] * frac);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests;

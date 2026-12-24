@@ -658,24 +658,6 @@ fn audio_pill_left_and_right_edge_trim_updates_offset_and_preserves_source_durat
     assert!((tr.end_ms - 8000.0).abs() < 1e-3);
     assert_eq!(tr.offset_ms, 1000);
     assert!((tr.duration_sec - 8.0).abs() < 1e-6);
-
-    // 6. Waveform peak slicing follows offset_ms & span_ms (`WIN-07`):
-    //    loud 0..2s burst followed by quiet 2..5s tail.
-    let peaks = vec![0.95_f32, 0.95, 0.95, 0.95, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
-    let left_trimmed = super::slice_audio_waveform_peaks(&peaks, 2500, 2500.0, 5.0, false);
-    assert!(
-        left_trimmed.iter().all(|&p| p < 0.2),
-        "Left-trimmed waveform must omit initial 0..2s burst: {:?}",
-        &left_trimmed[..4.min(left_trimmed.len())]
-    );
-    let right_trimmed = super::slice_audio_waveform_peaks(&peaks, 0, 1500.0, 5.0, false);
-    assert!(
-        right_trimmed.iter().all(|&p| p > 0.8),
-        "Right-trimmed waveform must keep initial 0..1.5s burst: {:?}",
-        &right_trimmed[..4.min(right_trimmed.len())]
-    );
-    let looped = super::slice_audio_waveform_peaks(&peaks, 4500, 1500.0, 5.0, true);
-    assert!(looped[0] < 0.2 && looped[looped.len() - 1] > 0.8, "Looped slice must wrap back into burst");
 }
 
 #[test]

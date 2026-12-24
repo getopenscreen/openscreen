@@ -531,7 +531,6 @@ fn sync_asset_words(doc: &mut AxcutDocument, asset_id: &str) {
     }
 }
 
-/// Apply one command directly without history tracking (used inside `CommandHistory::apply`).
 /// Two halves that play what the track played. Volume keyframes are in file time, so both keep them.
 fn split_audio_track(doc: &mut AxcutDocument, i: usize, at_sec: f64) -> Result<String> {
     let track = doc.audio_tracks[i].clone();
@@ -587,6 +586,18 @@ fn split_audio_track(doc: &mut AxcutDocument, i: usize, at_sec: f64) -> Result<S
     Ok(id)
 }
 
+/// What a split at `at_sec` cuts: the selected sound when the playhead is in it, or the clip there.
+pub fn split_target<'a>(doc: &'a AxcutDocument, selected: Option<&str>, at_sec: f64) -> Option<&'a str> {
+    let inside = |from: f64, to: f64| at_sec > from + 0.05 && at_sec < to - 0.05;
+    let sound = doc.audio_tracks.iter()
+        .find(|t| Some(t.id.as_str()) == selected && inside(t.start_ms / 1000., t.end_ms / 1000.));
+    sound.map(|t| t.id.as_str()).or_else(|| {
+        let clip = doc.timeline.clips.iter().find(|c| inside(c.timeline_start_sec, c.timeline_end_sec));
+        clip.map(|c| c.id.as_str())
+    })
+}
+
+/// Apply one command directly without history tracking (used inside `CommandHistory::apply`).
 pub fn apply_command_raw(
     doc: &mut AxcutDocument,
     cmd: DocumentCommand,
@@ -3256,6 +3267,9 @@ mod tests {
                 "levelKeys": [{"sourceSec": 1.0, "level": 0.2}, {"sourceSec": 6.0, "level": 0.8}]}]
         }))
         .unwrap();
+        let target = |selected, at| split_target(&doc, selected, at);
+        assert_eq!([target(Some("a"), 2.), target(Some("a"), 9.5), target(None, 2.), target(None, 20.)],
+            [Some("a"), Some("c"), Some("c"), None]);
         for looped in [false, true] {
             let mut whole = doc.clone();
             if looped {

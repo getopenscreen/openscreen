@@ -3249,7 +3249,6 @@ mod tests {
 
     #[test]
     fn round13c_def1_through_def8_regressions() {
-        use crate::audio_wasapi::compute_waveform_peaks;
         use crate::settings_store::APP_VERSION;
         use crate::ui_model::{
             build_uia_tree, compute_editor_layout, ActiveDialog, ControlVisual, EditorPilotState,
@@ -3515,12 +3514,6 @@ mod tests {
             "AudioTrackPane Remove button must not clip at 1440x900 (bottom={} > body_bottom={})",
             del_ctrl.rect.y + del_ctrl.rect.height,
             lay_aud.inspector_body_rect.y + lay_aud.inspector_body_rect.height
-        );
-        let quiet_pcm: Vec<f32> = (0..400).map(|i| if i % 40 < 20 { 0.03 } else { 0.005 }).collect();
-        let norm_peaks = compute_waveform_peaks(&quiet_pcm, 20);
-        assert!(
-            norm_peaks.iter().copied().fold(0.0_f32, f32::max) > 0.99,
-            "compute_waveform_peaks must normalize quiet tracks to crest 1.0"
         );
         state.selected_id = None;
 

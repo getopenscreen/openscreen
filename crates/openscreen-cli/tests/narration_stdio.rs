@@ -352,7 +352,7 @@ fn legacy_voiceover_captions_keep_the_take_clock_when_recording_is_muted() -> Re
     }]))?;
     doc.transcripts = serde_json::from_value(json!([{
         "assetId":"a","language":"fr","segments":[],
-        "words":[{"id":"w","segmentId":"s","text":"Ancienne","startSec":1.25,"endSec":2.25}]
+        "words":[{"id":"w","segmentId":"s","text":"Ancienne","startSec":1.25,"endSec":2.25,"source":"asr"}]
     }]))?;
     let saved = f.store.save_project(doc)?;
     for (standalone, ext) in [(true, "srt"), (false, "vtt")] {
@@ -1795,7 +1795,7 @@ fn explicit_avatar_reference_is_ephemeral_and_bound_to_sample_content() -> Resul
     )?;
     assert_eq!(view["reviewId"], plan.review_id());
     assert_eq!(plan.cameras[0].reference, video);
-    assert_eq!(plan.cameras[0].frames[0].sound.path, microphone);
+    assert_eq!(plan.cameras[0].frames[0].parts[0].sound.path, microphone);
     fs::create_dir_all(&plan.dir)?;
     ffmpeg(
         &exe,

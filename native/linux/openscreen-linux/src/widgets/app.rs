@@ -68,6 +68,7 @@ use crate::widgets::project_dialogs::{
     NewProjectStartMode, OpenProjectDialogDeps,
 };
 use crate::widgets::timeline::{
+    OnSplitAt,
     tool_callback, TimelineCallbacks, TimelineEdit, Tool, V4TimelineWidget,
 };
 use crate::widgets::transcript::TranscriptPaneWidget;
@@ -1017,7 +1018,7 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let do_split_at: Rc<dyn Fn(Option<&str>, f64) -> Option<String>> = {
+        let do_split_at: OnSplitAt = {
             let doc_ref = Rc::clone(&doc);
             let hist_ref = Rc::clone(&history);
             let changed_cb = Rc::clone(&on_doc_changed);

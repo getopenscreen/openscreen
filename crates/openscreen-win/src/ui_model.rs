@@ -2,7 +2,6 @@
 //! aligned with OpenScreen v4 (`EditorTopBar`, `ChatStripPanel`, `FloatingInspector`, `V4Timeline`,
 //! `MediaStage`, `RecStage`, `ExportDialog`, and `SettingsDialog`).
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::Result;

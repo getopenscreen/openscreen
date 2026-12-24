@@ -593,6 +593,7 @@ impl<G> Session<'_, G> {
 
     /// `heard` times the words of `text`, one for one. Without it they are
     /// spread over the take. `skip` is what an earlier part of `path` already plays.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn accept_take(
         &mut self,
         at: f64,

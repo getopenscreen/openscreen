@@ -504,7 +504,7 @@ done
     std::fs::write(root.join("refuse"), "").unwrap();
     hud.restart_btn.emit_clicked();
     wait_for("kept take opened", &|| !finished.borrow().is_empty());
-    assert_eq!(*finished.borrow(), [second.clone()]);
+    assert_eq!(*finished.borrow(), std::slice::from_ref(&second));
     assert!(second.exists());
 
     std::env::remove_var("OPENSCREEN_PIPEWIRE_HELPER");

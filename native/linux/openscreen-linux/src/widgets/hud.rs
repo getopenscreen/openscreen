@@ -51,6 +51,7 @@ fn capture_delay(session: DesktopSessionKind) -> Duration {
 
 /// Callback fired when a real recording finishes and is ready to open or append (T-001).
 pub type OnRecordingFinished = Rc<dyn Fn(FinishedRecording, bool)>;
+pub type OnQuit = Rc<dyn Fn(Rc<dyn Fn()>)>;
 
 pub struct HudOptions {
     pub config_dir: PathBuf,
@@ -61,7 +62,7 @@ pub struct HudOptions {
     pub on_locale_changed: Rc<dyn Fn(String)>,
     pub on_update_ready: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)>,
     /// Gets what closes the HUD, to run once nothing keeps the app open.
-    pub on_quit: Rc<dyn Fn(Rc<dyn Fn()>)>,
+    pub on_quit: OnQuit,
 }
 
 const CAMERA_BUBBLE_SIZES: [(i32, i32); 4] = [(176, 99), (240, 135), (320, 180), (400, 225)];

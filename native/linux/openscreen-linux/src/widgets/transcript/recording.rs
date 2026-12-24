@@ -58,8 +58,10 @@ fn measure(path: &Path) -> Option<(f64, f64)> {
     file.seek(SeekFrom::Start(HEADER + (size & !1) - tail.len() as u64)).ok()?;
     file.read_exact(&mut tail).ok()?;
     let peak = tail
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b).unsigned_abs())
         .max()?;
     Some((size as f64 / (f64::from(RATE) * 2.), f64::from(peak) / 32768.))
 }

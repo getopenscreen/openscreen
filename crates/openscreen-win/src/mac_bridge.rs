@@ -790,9 +790,11 @@ pub unsafe extern "C" fn os_mac_presenter(
                 "Recording too short"
             );
             ensure!(
-                wav.chunks_exact(2)
+                wav.as_chunks::<2>()
+                    .0
+                    .iter()
                     .skip(128)
-                    .any(|p| i16::from_le_bytes([p[0], p[1]]).unsigned_abs() > 260),
+                    .any(|p| i16::from_le_bytes(*p).unsigned_abs() > 260),
                 "Microphone is silent"
             );
             avatar::save_avatar_capture_bundle(

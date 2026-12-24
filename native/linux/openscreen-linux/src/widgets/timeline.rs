@@ -88,6 +88,9 @@ pub(super) fn sync_locale_from_catalog(catalog: &LocaleCatalog) {
     }
 }
 
+/// Returns the second half.
+pub type OnSplitAt = Rc<dyn Fn(Option<&str>, f64) -> Option<String>>;
+
 pub struct TimelineCallbacks {
     pub on_tool: ToolCallback,
     pub on_edit: Rc<dyn Fn(TimelineEdit)>,
@@ -98,7 +101,7 @@ pub struct TimelineCallbacks {
     pub on_toggle_play: Rc<dyn Fn()>,
     pub on_toggle_mute: Rc<dyn Fn()>,
     /// Splits the selected sound, or the clip under the playhead. Returns the second half.
-    pub on_split_at: Rc<dyn Fn(Option<&str>, f64) -> Option<String>>,
+    pub on_split_at: OnSplitAt,
     pub on_add_trim: Rc<dyn Fn(f64)>,
     pub on_add_zoom: Rc<dyn Fn(f64)>,
     pub on_add_annotation: Rc<dyn Fn(f64)>,

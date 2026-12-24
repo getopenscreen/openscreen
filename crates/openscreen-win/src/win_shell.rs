@@ -2800,12 +2800,10 @@ impl Win32PilotSession {
             }
             if let Some((project, found)) = stt.pending_voice.take() {
                 let state = &mut self.ctx.state;
-                if state.doc.project.id == project {
-                    if openscreen_core::stt::learn(&mut state.doc, found) {
-                        state.scene_dirty = true;
-                        self.ctx.layout_dirty = true;
-                        self.ctx.needs_render = true;
-                    }
+                if state.doc.project.id == project && openscreen_core::stt::learn(&mut state.doc, found) {
+                    state.scene_dirty = true;
+                    self.ctx.layout_dirty = true;
+                    self.ctx.needs_render = true;
                 }
             }
             if stt.finished {

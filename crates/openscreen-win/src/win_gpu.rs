@@ -3693,7 +3693,7 @@ impl ZeroCopyGpuPipeline {
                 width: card.width - 24.0,
                 height,
             };
-            let mut write = |text: &str, rect: RectF, size: f32, weight, color| {
+            let write = |text: &str, rect: RectF, size: f32, weight, color| {
                 self.draw_text(
                     text, rect, size, weight, FontFamilyKind::Ui, TextAlignKind::Center, color, &state.locale,
                 )

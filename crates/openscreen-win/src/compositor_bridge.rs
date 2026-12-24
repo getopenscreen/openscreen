@@ -4382,7 +4382,9 @@ mod tests {
 
         // 1. Assert non-blank rendered image.
         let non_dark = exp_rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|px| px[0] > 30 || px[1] > 30 || px[2] > 30)
             .count();
         assert!(

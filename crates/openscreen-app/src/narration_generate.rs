@@ -1030,8 +1030,8 @@ mod tests {
             assert!((length - 1.5).abs() < 0.001, "{length}");
             let pcm = &joined[joined.len() - 1.5f64.mul_add(48_000., 0.) as usize * 2..];
             let loud = |from: f64, to: f64| {
-                pcm[(from * 48_000.) as usize * 2..(to * 48_000.) as usize * 2].chunks_exact(2)
-                    .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 300)
+                pcm[(from * 48_000.) as usize * 2..(to * 48_000.) as usize * 2].as_chunks::<2>().0.iter()
+                    .any(|s| i16::from_le_bytes(*s).unsigned_abs() > 300)
             };
             assert_eq!([loud(0.02, 0.18), loud(0.25, 0.95), loud(1.02, 1.18), loud(1.25, 1.49)], [true, false, true, false]);
             part.sound.offset = 1.2;

@@ -629,7 +629,7 @@ fn voice_pcm(sound: &Path) -> Result<Vec<f32>> {
         .args(["-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
         .output()?;
     ensure!(out.status.success(), "No usable audio in this recording");
-    Ok(out.stdout.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.).collect())
+    Ok(out.stdout.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.).collect())
 }
 
 /// The words of a take from the microphone, timed from its start. The language

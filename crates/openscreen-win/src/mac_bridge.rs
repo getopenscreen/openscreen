@@ -182,15 +182,56 @@ pub unsafe extern "C" fn os_mac_live_mix(
     })())
 }
 
+/// What the trims hide, so that a playhead parked in a cut shows the frame under it.
+fn cut_segments(
+    doc: &openscreen_core::document::AxcutDocument,
+    kept: &[(openscreen_core::timeline::Interval, openscreen_core::document::AxcutClip)],
+) -> Vec<(openscreen_core::timeline::Interval, openscreen_core::document::AxcutClip)> {
+    use openscreen_core::timeline::Interval;
+    const EPS: f64 = 1e-4;
+    let mut kept: Vec<_> = kept.iter().map(|(span, _)| *span).collect();
+    kept.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    let mut cuts = Vec::new();
+    for clip in &doc.timeline.clips {
+        let has_file =
+            |a: &openscreen_core::document::AxcutAsset| a.id == clip.asset_id && !a.original_path.is_empty();
+        if !doc.assets.iter().any(has_file) {
+            continue;
+        }
+        let mut add = |from: f64, to: f64| {
+            if to > from + EPS {
+                let mut cut = clip.clone();
+                cut.source_start_sec += from - clip.timeline_start_sec;
+                cut.source_end_sec = Some(cut.source_start_sec + to - from);
+                cuts.push((Interval { start_sec: from, end_sec: to }, cut));
+            }
+        };
+        let mut from = clip.timeline_start_sec;
+        for span in &kept {
+            if span.end_sec > from && span.start_sec < clip.timeline_end_sec {
+                add(from, span.start_sec);
+                from = span.end_sec;
+            }
+        }
+        add(from, clip.timeline_end_sec);
+    }
+    cuts
+}
+
 /// Preview and export share the core's visible segments, camera layers and
 /// caption cues. The Swift shell caches this projection until a document edit.
 fn preview_plan(doc: &openscreen_core::document::AxcutDocument) -> Value {
     use openscreen_core::{captions, scene, timeline::segment_raw_span_sec};
-    let segments = scene::resolve_visible_clips(doc);
+    let mut segments: Vec<_> = scene::resolve_visible_clips(doc)
+        .into_iter()
+        .map(|clip| (segment_raw_span_sec(&clip, &doc.timeline.clips), clip))
+        .collect();
+    let cuts = cut_segments(doc, &segments);
+    segments.extend(cuts);
+    segments.sort_by(|a, b| a.0.start_sec.total_cmp(&b.0.start_sec));
     let clips: Vec<_> = segments
         .iter()
-        .map(|clip| {
-            let span = segment_raw_span_sec(clip, &doc.timeline.clips);
+        .map(|(span, clip)| {
             let asset = doc.assets.iter().find(|a| a.id == clip.asset_id);
             let camera = asset.and_then(|a| scene::clip_camera(a, clip));
             // A typing burst may precede the local freeze-file render.
@@ -1975,6 +2016,28 @@ pub unsafe extern "C" fn os_mac_preview_free_bytes(ptr: *mut u8, len: usize) {
 mod tests {
     use super::*;
     use openscreen_core::document::*;
+
+    #[test]
+    fn a_playhead_in_a_cut_previews_the_frame_under_it() {
+        let mut doc = fixture();
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "t".into(),
+            asset_id: "a".into(),
+            clip_id: Some("clip0".into()),
+            start_sec: 2.,
+            end_sec: 5.,
+            reason: String::new(),
+            origin: RegionOrigin::User,
+        });
+        let plan = preview_plan(&doc);
+        let spans: Vec<_> = plan["clips"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| ["startSec", "endSec", "sourceSec"].map(|k| c[k].as_f64().unwrap()))
+            .collect();
+        assert_eq!(spans, [[0., 2., 0.], [2., 5., 2.], [5., 10., 5.], [10., 20., 0.]]);
+    }
 
     fn fixture() -> AxcutDocument {
         let mut doc = create_empty_document("mac", "Editing", "2026-01-01T00:00:00Z");

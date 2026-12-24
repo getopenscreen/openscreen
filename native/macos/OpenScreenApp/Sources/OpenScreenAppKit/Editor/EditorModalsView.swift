@@ -323,13 +323,13 @@ public struct ShortcutsModalView: View {
         self._draftShortcuts = State(initialValue: normalized)
     }
 
-    public static let configurableActions: [ShortcutActionIdDTO] = [
+    public nonisolated static let configurableActions: [ShortcutActionIdDTO] = [
         .toggleRecording, .addZoom, .addTrim, .addSpeed, .splitClip,
         .addAnnotation, .addAudio, .recordVoiceover, .duplicate,
         .playPause, .copy, .paste,
     ]
 
-    public static func defaultBinding(for action: ShortcutActionIdDTO) -> ShortcutBindingDTO {
+    public nonisolated static func defaultBinding(for action: ShortcutActionIdDTO) -> ShortcutBindingDTO {
         switch action {
         case .toggleRecording: return ShortcutBindingDTO(vk: 0x4F, ctrl: true, shift: true)
         case .addZoom: return ShortcutBindingDTO(vk: 0x5A)
@@ -358,7 +358,7 @@ public struct ShortcutsModalView: View {
         return map
     }
 
-    public static func binding(in map: ShortcutMapDTO, for action: ShortcutActionIdDTO) -> ShortcutBindingDTO? {
+    public nonisolated static func binding(in map: ShortcutMapDTO, for action: ShortcutActionIdDTO) -> ShortcutBindingDTO? {
         if action == .splitClip {
             return map.bindings["changeLayout"] ?? map.bindings["splitClip"]
         }
@@ -746,7 +746,26 @@ public struct ShortcutsModalView: View {
     }
 
     private static func mapEventToVirtualKey(_ event: NSEvent) -> UInt16 {
-        switch event.keyCode {
+        virtualKey(keyCode: event.keyCode, character: event.charactersIgnoringModifiers)
+    }
+
+    /// The action that a key runs, with the shortcuts the user saved.
+    nonisolated static func action(
+        keyCode: UInt16, character: String?, modifiers: NSEvent.ModifierFlags, in map: ShortcutMapDTO
+    ) -> ShortcutActionIdDTO? {
+        let vk = virtualKey(keyCode: keyCode, character: character)
+        guard vk != 0 else { return nil }
+        let pressed = ShortcutBindingDTO(
+            vk: vk,
+            ctrl: !modifiers.isDisjoint(with: [.command, .control]),
+            shift: modifiers.contains(.shift),
+            alt: modifiers.contains(.option)
+        )
+        return configurableActions.first { (binding(in: map, for: $0) ?? defaultBinding(for: $0)) == pressed }
+    }
+
+    private nonisolated static func virtualKey(keyCode: UInt16, character: String?) -> UInt16 {
+        switch keyCode {
         case 49: return 0x20 // Space
         case 51: return 0x08 // Backspace
         case 117: return 0x2E // Forward Delete
@@ -768,7 +787,7 @@ public struct ShortcutsModalView: View {
         case 103: return 0x7A // F11
         case 111: return 0x7B // F12
         default:
-            if let ch = event.charactersIgnoringModifiers?.uppercased().unicodeScalars.first {
+            if let ch = character?.uppercased().unicodeScalars.first {
                 let v = ch.value
                 if (0x30...0x39).contains(v) || (0x41...0x5A).contains(v) {
                     return UInt16(v)

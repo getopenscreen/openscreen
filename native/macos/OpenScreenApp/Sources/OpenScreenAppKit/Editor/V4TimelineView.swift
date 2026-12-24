@@ -601,7 +601,6 @@ public struct V4TimelineView: View {
                     .background(p.fg, in: Circle())
             }
             .buttonStyle(.osPlain)
-            .keyboardShortcut(.space, modifiers: [])
             .help(osNative: controller.playing ? (fr ? "Pause (Espace)" : "Pause (Space)") : (fr ? "Lire (Espace)" : "Play (Space)"))
 
             TimelineTimecodeReadoutView(

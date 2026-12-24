@@ -844,13 +844,15 @@ final class OpenScreenAppTests: XCTestCase {
         let store = InMemorySecretStore()
         let isolatedServices = AppServicesStore(configDir: tmpChatDir, secretStore: store)
         let chat = ChatAgentViewModel(secretStore: store, services: isolatedServices)
+        let zoomsBeforeChat = controller.document.zoomRanges.count
         chat.draftPrompt = "Add a zoom here"
         await chat.sendPrompt(controller: controller)
         XCTAssertEqual(controller.document.zoomRanges.count, beforeZooms + 2)
         XCTAssertEqual(chat.messages.count, 3)
 
-        chat.rewind(toMessageId: chat.messages[1].id)
+        chat.rewind(toMessageId: chat.messages[1].id, controller: controller)
         XCTAssertEqual(chat.messages.count, 2)
+        XCTAssertEqual(controller.document.zoomRanges.count, zoomsBeforeChat, "the forgotten reply's edit is undone")
     }
 
     @MainActor

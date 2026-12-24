@@ -32,6 +32,9 @@ public enum EditorTimelineHotkey: Equatable, Sendable {
     case addTrim
     case addAnnotation
     case recordVoice
+    case copy
+    case paste
+    case playPause
     case deleteSelection
 }
 
@@ -78,7 +81,8 @@ public enum EditorKeyboardRouter {
     public static func routeSingleKeyHotkey(
         character: String?,
         keyCode: UInt16,
-        hasModifiers: Bool,
+        modifiers: NSEvent.ModifierFlags = [],
+        shortcuts: ShortcutMapDTO = ShortcutMapDTO(),
         isTextResponderFocused: Bool,
         mode: EditorMode,
         activeModal: EditorModalKind,
@@ -87,19 +91,23 @@ public enum EditorKeyboardRouter {
         guard mode == .edit,
               activeModal == .none,
               openMenu == .none,
-              !hasModifiers,
               !isTextResponderFocused else {
             return nil
         }
-        if keyCode == 51 || keyCode == 117 {
+        if keyCode == 51 || keyCode == 117, modifiers.isDisjoint(with: [.command, .control, .option]) {
             return .deleteSelection
         }
-        switch character?.lowercased() {
-        case "z": return .addZoom
-        case "s": return .addSpeed
-        case "t": return .addTrim
-        case "a": return .addAnnotation
-        case "v": return .recordVoice
+        switch ShortcutsModalView.action(
+            keyCode: keyCode, character: character, modifiers: modifiers, in: shortcuts
+        ) {
+        case .addZoom: return .addZoom
+        case .addSpeed: return .addSpeed
+        case .addTrim: return .addTrim
+        case .addAnnotation: return .addAnnotation
+        case .recordVoiceover: return .recordVoice
+        case .copy: return .copy
+        case .paste: return .paste
+        case .playPause: return .playPause
         default: return nil
         }
     }
@@ -830,7 +838,10 @@ public struct EditorShellView: View {
                 if event.keyCode == 53 {
                     controller.narration.cancelTake()
                 } else if !event.isARepeat, controller.narration.recording,
-                          [36, 49, 76].contains(event.keyCode) || event.charactersIgnoringModifiers == "v" {
+                          [36, 49, 76].contains(event.keyCode) || ShortcutsModalView.action(
+                              keyCode: event.keyCode, character: event.charactersIgnoringModifiers,
+                              modifiers: event.modifierFlags, in: services.shortcuts
+                          ) == .recordVoiceover {
                     controller.narration.finishTake()
                 }
                 return nil
@@ -904,20 +915,13 @@ public struct EditorShellView: View {
                 }
             }
 
-            let mods = event.modifierFlags.intersection([.command, .control, .option])
             let responder = event.window?.firstResponder ?? NSApp.keyWindow?.firstResponder
             let isTextFocused = (responder is NSText) || (responder is NSTextView) || (responder is NSTextField)
-            if mods == .command, !isTextFocused, controller.mode == .edit, activeModal == .none, openMenu == .none {
-                switch event.charactersIgnoringModifiers {
-                case "c" where controller.copySelection(): return nil
-                case "v" where controller.pasteRegion(): return nil
-                default: break
-                }
-            }
             if let hotkey = EditorKeyboardRouter.routeSingleKeyHotkey(
                 character: event.charactersIgnoringModifiers,
                 keyCode: event.keyCode,
-                hasModifiers: !mods.isEmpty,
+                modifiers: event.modifierFlags,
+                shortcuts: services.shortcuts,
                 isTextResponderFocused: isTextFocused,
                 mode: controller.mode,
                 activeModal: activeModal,
@@ -944,6 +948,13 @@ public struct EditorShellView: View {
                         controller.narration.editor?.clearInsertMode()
                         controller.narration.toggleTake()
                     }
+                    return nil
+                case .copy:
+                    if controller.copySelection() { return nil }
+                case .paste:
+                    if controller.pasteRegion() { return nil }
+                case .playPause:
+                    if !event.isARepeat { controller.togglePlay() }
                     return nil
                 case .deleteSelection:
                     if controller.selection != nil {

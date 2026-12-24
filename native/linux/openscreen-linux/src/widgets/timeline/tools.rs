@@ -212,6 +212,11 @@ fn end_at(doc: &AxcutDocument, sec: f64, duration: f64) -> Result<f64> {
     Ok((sec + duration).min(last.timeline_end_sec))
 }
 
+/// The part of a sound past the end of the film, when there is one.
+pub(super) fn overflow_ms(ms: f64) -> Option<u64> {
+    (ms >= 1.).then(|| ms.round() as u64)
+}
+
 pub(super) fn import_audio(doc: &mut AxcutDocument, sec: f64, asset: AxcutAsset) -> Result<()> {
     attach_audio(doc, sec, &asset)?;
     doc.assets.push(asset);
@@ -235,6 +240,12 @@ pub(crate) fn attach_audio(doc: &mut AxcutDocument, sec: f64, asset: &AxcutAsset
             label: Some(asset.label.clone()),
         },
     )?;
+    // The film may end before the sound: keep the rest, so that its fade-out stays at its own end.
+    if let Some(track) = doc.audio_tracks.last_mut() {
+        track.duration_sec = duration;
+        track.source_end_sec = Some(duration);
+        track.end_overflow_ms = overflow_ms((sec + duration - end) * 1000.);
+    }
     Ok(())
 }
 

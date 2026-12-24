@@ -634,12 +634,15 @@ public final class ChatAgentViewModel: ObservableObject {
         persistMessagesToRustStore()
     }
 
-    public func rewind(toMessageId id: String) {
+    /// Forget what follows a message, and undo the edits that the forgotten replies made.
+    public func rewind(toMessageId id: String, controller: AppDocumentController) {
         stopStreaming()
         guard let idx = messages.firstIndex(where: { $0.id == id }) else { return }
         messages = Array(messages.prefix(idx + 1))
         let remainingIds = Set(messages.map(\.id))
+        let undone = aiEditUndoStack.first { !remainingIds.contains($0.messageId) }
         aiEditUndoStack.removeAll { !remainingIds.contains($0.messageId) }
+        if let undone { restoreSnapshot(undone.snapshot, onto: controller) }
         persistMessagesToRustStore()
     }
 
@@ -780,6 +783,7 @@ public struct ChatStripView: View {
 
     @State private var showHistoryPopover = false
     @State private var sessionPendingDelete: ChatSessionRecordDTO?
+    @State private var messagePendingRewind: ChatMessageModel?
     @State private var copiedMessageId: String?
 
     public init(
@@ -896,6 +900,21 @@ public struct ChatStripView: View {
                     Button(i18n.string("presets.delete"), role: .destructive) {
                         viewModel.deleteSession(id: sess.id)
                     }
+                }
+                .alert(
+                    i18n.string("editor.chat.rewindConfirmTitle"),
+                    isPresented: Binding(
+                        get: { messagePendingRewind != nil },
+                        set: { if !$0 { messagePendingRewind = nil } }
+                    ),
+                    presenting: messagePendingRewind
+                ) { msg in
+                    Button(i18n.string("settings.cancel"), role: .cancel) {}
+                    Button(i18n.string("editor.chat.rewindConfirm"), role: .destructive) {
+                        viewModel.rewind(toMessageId: msg.id, controller: controller)
+                    }
+                } message: { _ in
+                    Text(i18n.string("editor.chat.rewindConfirmBody"))
                 }
 
                 // New chat session
@@ -1219,7 +1238,7 @@ public struct ChatStripView: View {
 
                 if msg.role == .user {
                     Button {
-                        viewModel.rewind(toMessageId: msg.id)
+                        messagePendingRewind = msg
                     } label: {
                         Image(systemName: "arrow.uturn.backward")
                             .font(.caption2)

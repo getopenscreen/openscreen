@@ -1490,7 +1490,7 @@ fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
             let ctx_rw = ctx.clone();
             let target_idx = entry.source_index;
             let prompt_restore = entry.content.clone();
-            rewind_btn.connect_clicked(move |_| {
+            let rewind: Rc<dyn Fn()> = Rc::new(move || {
                 (ctx_rw.on_cancel_active)();
                 {
                     let mut guard = ctx_rw.messages.borrow_mut();
@@ -1520,6 +1520,25 @@ fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
                     .status_label
                     .set_text("Rewound to before this message.");
                 refresh_chat_view(&ctx_rw, &ctx_rw.catalog.borrow());
+            });
+            let confirm = gtk4::AlertDialog::builder()
+                .message(catalog.t_or("editor.chat.rewindConfirmTitle", "Rewind here?"))
+                .detail(catalog.t("editor.chat.rewindConfirmBody"))
+                .buttons([
+                    catalog.t_or("common.actions.cancel", "Cancel"),
+                    catalog.t_or("editor.chat.rewindConfirm", "Rewind"),
+                ])
+                .cancel_button(0)
+                .default_button(0)
+                .build();
+            rewind_btn.connect_clicked(move |btn| {
+                let owner = btn.root().and_downcast::<gtk4::Window>();
+                let rewind = Rc::clone(&rewind);
+                confirm.choose(owner.as_ref(), gtk4::gio::Cancellable::NONE, move |choice| {
+                    if choice == Ok(1) {
+                        rewind();
+                    }
+                });
             });
             header.append(&rewind_btn);
         }

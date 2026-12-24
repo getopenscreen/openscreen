@@ -26,7 +26,7 @@ struct TranscriptWritingView: View {
                     Text(fr ? "Transcrire avec Whisper en local" : "Transcribe with local Whisper")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.osBordered)
                 .osInteractiveCursor()
                 .padding(.horizontal, 11)
             }
@@ -70,7 +70,7 @@ struct TranscriptWritingView: View {
                 Button { narration.toggleTake() } label: {
                     Label(fr ? "Enregistrer" : "Record", systemImage: "mic").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.osBordered)
                 .osInteractiveCursor()
                 .help(osNative: fr ? "Enregistrer votre voix" : "Record your voice")
                 .disabled(narration.busy || narration.sheet == nil)
@@ -124,7 +124,7 @@ struct TranscriptWritingView: View {
             HStack(spacing: 8) {
                 Button { narration.cancelTake() } label: {
                     Text(fr ? "Annuler" : "Cancel").frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered)
+                }.buttonStyle(.osBordered)
                 Button { narration.finishTake() } label: {
                     Text(fr ? "Terminer" : "Done").frame(maxWidth: .infinity)
                 }.buttonStyle(.osBorderedProminent).tint(p.brand)

@@ -2420,6 +2420,21 @@ impl FloatingInspectorWidget {
         let custom_spin = gtk4::SpinButton::with_range(0.25, 16.0, 0.25);
         custom_spin.set_digits(2);
         custom_spin.set_value(cur_speed);
+        custom_spin.connect_input(|spin| typed_number(&spin.text()).map(Ok));
+        {
+            // Escape forgets what was typed.
+            let keys = gtk4::EventControllerKey::new();
+            keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let spin = custom_spin.downgrade();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                let Some(spin) = spin.upgrade().filter(|_| key == gtk4::gdk::Key::Escape) else {
+                    return gtk4::glib::Propagation::Proceed;
+                };
+                spin.set_text(&format!("{:.2}", spin.value()));
+                gtk4::glib::Propagation::Stop
+            });
+            custom_spin.add_controller(keys);
+        }
 
         let preset_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let mut first_sp: Option<gtk4::ToggleButton> = None;
@@ -3830,6 +3845,11 @@ impl FloatingInspectorWidget {
         }
         self.selection_body.append(&del_btn);
     }
+}
+
+/// A number typed with a decimal point or, as in French, a comma.
+fn typed_number(text: &str) -> Option<f64> {
+    text.trim().replace(',', ".").parse().ok().filter(|n: &f64| n.is_finite())
 }
 
 fn parse_speed_multiplier(reason: &str) -> f64 {
@@ -9033,6 +9053,13 @@ pub(crate) fn unit_scalar_to_pct(raw: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_number_takes_a_comma_or_a_point() {
+        assert_eq!(typed_number(" 1,125 "), Some(1.125));
+        assert_eq!(typed_number("2.5"), Some(2.5));
+        assert_eq!(typed_number("fast"), None);
+    }
     use openscreen_core::document::{create_empty_document, AxcutZoomRegion, ZoomFocus};
 
     #[test]

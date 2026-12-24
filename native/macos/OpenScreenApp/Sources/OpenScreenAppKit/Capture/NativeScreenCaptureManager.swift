@@ -1493,6 +1493,9 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 restoreHUD()
                 onSelected?(source)
             }
+            // Restart picks a source while the current take still runs. With the default of one
+            // stream, macOS then shows nothing and never calls back.
+            picker.maximumStreamCount = 2
             picker.isActive = true
             picker.present()
         } else {
@@ -2687,7 +2690,7 @@ public final class CaptureWriterSink: @unchecked Sendable {
             let errMsg = writer.error.map { "\($0)" }
                 ?? "AVAssetWriter.startWriting() returned false (status=\(writer.status.rawValue))"
             logCaptureError("AVAssetWriter.startWriting() failed for \(configuration.outputURL.lastPathComponent): \(errMsg)")
-            throw CaptureError.writerSetupFailed(errMsg)
+            throw CaptureError.writerSetupFailed(writer.error?.localizedDescription ?? errMsg)
         }
 
         pauseLock.lock()

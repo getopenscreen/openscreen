@@ -51,6 +51,7 @@
 		"errorReading": "Dosya okunurken bir hata oluştu."
 	},
 	"annotation": {
+		"animation": "Animasyon",
 		"blurShapeRectangle": "Dikdörtgen",
 		"size": "Boyut",
 		"customSize": "Özel boyut",

@@ -51,6 +51,7 @@
 		"errorReading": "Произошла ошибка при чтении файла."
 	},
 	"annotation": {
+		"animation": "Анимация",
 		"blurShapeRectangle": "Прямоугольник",
 		"size": "Размер",
 		"customSize": "Свой размер",

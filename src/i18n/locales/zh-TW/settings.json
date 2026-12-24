@@ -51,6 +51,7 @@
 		"errorReading": "讀取檔案時出錯。"
 	},
 	"annotation": {
+		"animation": "動畫",
 		"blurShapeRectangle": "矩形",
 		"size": "大小",
 		"customSize": "自訂大小",

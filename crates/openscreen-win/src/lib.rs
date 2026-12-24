@@ -6335,8 +6335,11 @@ mod tests {
             "sel.ann.plate.light",
             "sel.ann.anim.none",
             "sel.ann.anim.fade",
+            "sel.ann.anim.rise",
             "sel.ann.anim.pop",
             "sel.ann.anim.slide",
+            "sel.ann.anim.typewriter",
+            "sel.ann.anim.pulse",
             "sel.delete",
         ] {
             assert!(
@@ -6431,6 +6434,16 @@ mod tests {
         let bd = state.doc.annotations[0].blur_data.as_ref().unwrap();
         assert_eq!(bd.kind, BlurType::Blur);
         assert_eq!(bd.shape, BlurShape::Oval);
+
+        // Every type can be animated; a blur only fades.
+        let animations = |lay: &crate::ui_model::EditorLayout| -> Vec<String> {
+            lay.inspector_controls
+                .iter()
+                .filter_map(|c| c.id.strip_prefix("sel.ann.anim.").map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(animations(&lay_arrow), ["none", "fade", "rise", "pop", "slide", "pulse"]);
+        assert_eq!(animations(&lay_blur), ["none", "fade"]);
 
         // Image type + Scene projection
         state.apply_panel_action(InspectorControlAction::SetAnnotationType(

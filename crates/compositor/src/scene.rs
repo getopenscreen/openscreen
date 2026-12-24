@@ -480,6 +480,10 @@ pub struct SceneAnnotation {
     /// Ordre de peinture ; l'app envoie déjà la liste triée croissante.
     #[serde(default)]
     pub z_index: i32,
+    /// Apparition et disparition d'une image, d'une flèche ou d'un flou. Un texte a la sienne,
+    /// dans `text`.
+    #[serde(default)]
+    pub animation: Option<String>,
     #[serde(default)]
     pub text: Option<SceneAnnotationText>,
     #[serde(default)]
@@ -491,6 +495,43 @@ pub struct SceneAnnotation {
 }
 
 impl SceneAnnotation {
+    /// L'état de l'annotation au temps source `t` (s), `None` quand elle n'est pas à l'image.
+    ///
+    /// Un flou cache quelque chose : son fondu se joue AVANT son début et APRÈS sa fin, pour que
+    /// la zone soit entièrement masquée pendant toute la durée choisie.
+    pub fn animation_at(&self, t: f32) -> Option<crate::text_anim::TextAnimationState> {
+        use crate::text_anim::{
+            text_animation_state, TextAnimationState, TEXT_ANIMATION_DURATION_MS,
+            TEXT_EXIT_DURATION_MS,
+        };
+        let (start, end) = (self.start_sec as f32, self.end_sec as f32);
+        let inside = t >= start && t < end;
+        if self.kind == "blur" {
+            if inside {
+                return Some(TextAnimationState::IDLE);
+            }
+            if self.animation.as_deref() != Some("fade") || end <= start {
+                return None;
+            }
+            let elapsed = (t - start) * 1000.0 + TEXT_ANIMATION_DURATION_MS;
+            let region = (end - start) * 1000.0 + TEXT_ANIMATION_DURATION_MS + TEXT_EXIT_DURATION_MS;
+            return (elapsed > 0.0 && elapsed < region)
+                .then(|| text_animation_state(Some("fade"), elapsed, region));
+        }
+        if !inside {
+            return None;
+        }
+        let name = match self.text.as_ref() {
+            Some(text) => text.animation.as_deref(),
+            None => self.animation.as_deref(),
+        };
+        Some(text_animation_state(
+            name,
+            (t - start) * 1000.0,
+            ((self.end_sec - self.start_sec) * 1000.0) as f32,
+        ))
+    }
+
     /// La boîte que `x`/`y`/`w`/`h` — **et** `text.font_size_rel` — mesurent, en fractions de
     /// sortie. Le cadre de sortie est la cible de rendu, donc `[0, 0, 1, 1]` par construction.
     ///

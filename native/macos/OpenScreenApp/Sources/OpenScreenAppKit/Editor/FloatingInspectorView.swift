@@ -2732,6 +2732,55 @@ public struct FloatingInspectorView: View {
         }
     }
 
+    /// How the annotation appears and disappears. The tags are the core's `TextAnimationKind` names,
+    /// and each type offers the core's `TextAnimationKind::choices`: the typewriter needs letters,
+    /// and a blur may only fade.
+    private func annotationAnimationPicker(
+        _ ann: AxcutAnnotationRegionModel,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let all: [(tag: String, label: String)] = [
+            ("none", i18n.string("settings.textAnimation.none", fallback: "None")),
+            ("fade", i18n.string("settings.textAnimation.fade", fallback: "Fade")),
+            ("rise", i18n.string("settings.textAnimation.rise", fallback: "Rise")),
+            ("pop", i18n.string("settings.textAnimation.pop", fallback: "Pop")),
+            ("slide-left", i18n.string("settings.textAnimation.slideLeft", fallback: "Slide")),
+            ("typewriter", i18n.string("settings.textAnimation.typewriter", fallback: "Typewriter")),
+            ("pulse", i18n.string("settings.textAnimation.pulse", fallback: "Pulse")),
+        ]
+        let choices = all.filter { choice in
+            switch ann.type {
+            case .text: return true
+            case .image, .figure: return choice.tag != "typewriter"
+            case .blur: return choice.tag == "none" || choice.tag == "fade"
+            }
+        }
+        let stored = (ann.style.textAnimation ?? "none").lowercased()
+        let current = choices.contains { $0.tag == stored } ? stored : "none"
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(i18n.string("inspector.animation")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
+                ForEach(choices, id: \.tag) { choice in
+                    let active = current == choice.tag
+                    Button {
+                        controller.updateAnnotationRegion(id: ann.id) { $0.style.textAnimation = choice.tag }
+                    } label: {
+                        Text(choice.label)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.osPlain)
+                }
+            }
+        }
+    }
+
     /// Any colour for an annotation: a hex field and the system colour picker.
     private func customAnnotationColorRow(
         hex css: String,
@@ -2933,38 +2982,6 @@ public struct FloatingInspectorView: View {
                             controller.updateAnnotationRegion(id: ann.id) { $0.style.backgroundColor = hex }
                         }
                     }
-
-                    // Text animation (canonical `TextAnimationKind` kebab-case values)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(i18n.string("inspector.textAnimation")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                        let currentAnim = (ann.style.textAnimation ?? "none").lowercased()
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
-                            ForEach([
-                                ("none", i18n.string("inspector.levelNone")),
-                                ("fade", "Fade"),
-                                ("rise", "Rise"),
-                                ("pop", "Pop"),
-                                ("slide-left", "Slide"),
-                                ("typewriter", "Type"),
-                                ("pulse", "Pulse"),
-                            ], id: \.0) { animTag, label in
-                                let active = currentAnim == animTag
-                                    || (animTag == "slide-left" && currentAnim == "slide")
-                                Button {
-                                    controller.mutate { $0.annotations[idx].style.textAnimation = animTag }
-                                } label: {
-                                    Text(label)
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                        .frame(maxWidth: .infinity, minHeight: 28)
-                                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.osPlain)
-                            }
-                        }
-                    }
                 }
 
             case .figure:
@@ -3134,6 +3151,8 @@ public struct FloatingInspectorView: View {
                     .buttonStyle(.osPlain)
                 }
             }
+
+            annotationAnimationPicker(ann, palette: p)
 
             Divider().overlay(p.borderSoft)
 

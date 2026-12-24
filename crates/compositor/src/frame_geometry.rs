@@ -4239,7 +4239,7 @@ fn click_impact_at(
 ) -> ([f32; 3], f32) {
     let Some(clip) = scene.clips.get(scene.active_clip_index) else { return ([0.0; 3], 0.0) };
     let masked = scene.annotations.iter().any(|a| {
-        a.kind == "blur" && a.blur.is_some() && t >= a.start_sec as f32 && t < a.end_sec as f32
+        a.kind == "blur" && a.blur.is_some() && a.animation_at(t).is_some()
     });
     if masked {
         return ([0.0; 3], 0.0);

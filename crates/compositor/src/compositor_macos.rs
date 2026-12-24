@@ -2276,7 +2276,7 @@ impl Compositor {
         let Some(scene) = scene else { return Ok(()) };
         let (rw, rh) = (self.render_w as f32, self.render_h as f32);
         let visible = |a: &crate::scene::SceneAnnotation| {
-            t >= a.start_sec as f32 && t < a.end_sec as f32 && (a.kind == "blur") == privacy
+            (a.kind == "blur") == privacy && a.animation_at(t).is_some()
         };
         if !scene.annotations.iter().any(visible) {
             return Ok(());
@@ -2295,6 +2295,7 @@ impl Compositor {
             if !visible(a) {
                 continue;
             }
+            let Some(anim) = a.animation_at(t) else { continue };
             // `anchor` et non `s_ann` : un sous-titre (`space: "frame"`) se mesure sur le
             // cadre de sortie. Le dénominateur de la police plus bas lit le MÊME `anchor`.
             let anchor = a.anchor_rect(s_ann);
@@ -2306,6 +2307,8 @@ impl Compositor {
             match a.kind.as_str() {
                 "figure" => {
                     let Some(figure) = a.figure.as_ref() else { continue };
+                    let dst = anim.place(dst, [rw, rh]);
+                    let quad_px = [dst[2] * rw, dst[3] * rh];
                     let (segments, half_stroke) = crate::regions::arrow_local_geometry(
                         &figure.direction,
                         figure.stroke_width,
@@ -2315,7 +2318,7 @@ impl Compositor {
                         dst,
                         quad_px,
                         mode: 9.0,
-                        color: parse_hex(&figure.color).unwrap_or([1.0, 1.0, 1.0, 1.0]),
+                        color: anim.fade(parse_hex(&figure.color).unwrap_or([1.0, 1.0, 1.0, 1.0])),
                         fx: segments[0],
                         src_prev: segments[1],
                         dst_prev: segments[2],
@@ -2352,7 +2355,7 @@ impl Compositor {
                         dst: mask.dst,
                         quad_px: mask.quad_px,
                         mode: 10.0,
-                        color: tint,
+                        color: anim.fade(tint),
                         fx: [is_blur, amount.max(1.0) * mask.strength, is_oval, tinted],
                         src_prev,
                         dst_prev,
@@ -2386,6 +2389,7 @@ impl Compositor {
                     if iw == 0 || ih == 0 {
                         continue;
                     }
+                    let dst = anim.place(dst, [rw, rh]);
                     let box_aspect = quad_px[0] / quad_px[1];
                     let img_aspect = iw as f32 / ih as f32;
                     let (fit_w, fit_h) = if img_aspect > box_aspect {
@@ -2404,7 +2408,7 @@ impl Compositor {
                         src: [0.0, 0.0, 1.0, 1.0],
                         quad_px: [fit_w * rw, fit_h * rh],
                         mode: 7.0,
-                        color: [1.0, 1.0, 1.0, 1.0],
+                        color: [1.0, 1.0, 1.0, anim.opacity],
                         fx: [0.0, 0.0, 1.0, 1.0],
                         ..Default::default()
                     });
@@ -2448,25 +2452,7 @@ impl Compositor {
                     }) else {
                         continue;
                     };
-                    let anim = crate::text_anim::text_animation_state(
-                        text.animation.as_deref(),
-                        (t - a.start_sec as f32) * 1000.0,
-                        ((a.end_sec - a.start_sec) * 1000.0) as f32,
-                    );
-                    let anim_px = rh / crate::text_anim::ANIMATION_REFERENCE_HEIGHT;
-                    let (mut ax, mut ay, mut aw, mut ah) = (
-                        dst[0] + anim.translate_x * anim_px / rw,
-                        dst[1] + anim.translate_y * anim_px / rh,
-                        dst[2],
-                        dst[3],
-                    );
-                    if (anim.scale - 1.0).abs() > 1e-4 {
-                        let (cx, cy) = (ax + aw * 0.5, ay + ah * 0.5);
-                        aw *= anim.scale;
-                        ah *= anim.scale;
-                        ax = cx - aw * 0.5;
-                        ay = cy - ah * 0.5;
-                    }
+                    let [ax, ay, aw, ah] = anim.place(dst, [rw, rh]);
                     let reveal = anim.reveal.clamp(0.0, 1.0);
                     if reveal <= 0.0 {
                         continue;
@@ -6076,6 +6062,19 @@ mod tests {
         assert_eq!(text_opaque, [0, 255, 0], "le calque des textes, opaque, posé sur l'image");
         let both = corner_under(serde_json::json!([fx(INVERT, "both")])).unwrap();
         assert_eq!(both, [0, 255, 255], "`both` repeint l'image finale");
+    }
+
+    #[test]
+    fn every_annotation_type_appears_and_disappears() {
+        let Ok(gpu) = crate::d3d::Gpu::create(false) else {
+            eprintln!("pas de device Metal — test sauté");
+            return;
+        };
+        let comp = super::Compositor::new_sized(&gpu, 320, 180).expect("compositeur");
+        crate::text_anim::assert_every_type_animates(|scene, t| {
+            comp.set_scene(Some(scene));
+            compose_fx_at(&comp, t)
+        });
     }
 
     /// Avec une vraie annotation : un effet `image` passe dessous sans la toucher, un effet `text`

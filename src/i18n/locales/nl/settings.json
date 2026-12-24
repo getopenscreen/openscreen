@@ -51,6 +51,7 @@
 		"errorReading": "Er is een fout opgetreden bij het lezen van het bestand."
 	},
 	"annotation": {
+		"animation": "Animatie",
 		"blurShapeRectangle": "Rechthoek",
 		"size": "Grootte",
 		"customSize": "Aangepaste grootte",

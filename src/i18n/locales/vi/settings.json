@@ -51,6 +51,7 @@
 		"errorReading": "Đã xảy ra lỗi khi đọc tệp."
 	},
 	"annotation": {
+		"animation": "Hoạt ảnh",
 		"blurShapeRectangle": "Chữ nhật",
 		"size": "Kích thước",
 		"customSize": "Kích thước tùy chỉnh",

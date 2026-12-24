@@ -2809,75 +2809,7 @@ impl FloatingInspectorWidget {
         text_page.append(&plate_row);
         text_page.append(&custom_plate.row);
 
-        // Text animation dropdown
-        let tanim_lbl = gtk4::Label::new(Some(
-            &cat.t_or("settings.textAnimation.title", "Text animation"),
-        ));
-        tanim_lbl.add_css_class("heading");
-        tanim_lbl.set_xalign(0.0);
-        text_page.append(&tanim_lbl);
-        let anim_specs: &[(TextAnimationKind, &str, &str)] = &[
-            (
-                TextAnimationKind::None,
-                "settings.textAnimation.none",
-                "None",
-            ),
-            (
-                TextAnimationKind::Fade,
-                "settings.textAnimation.fade",
-                "Fade",
-            ),
-            (
-                TextAnimationKind::Rise,
-                "settings.textAnimation.rise",
-                "Rise",
-            ),
-            (TextAnimationKind::Pop, "settings.textAnimation.pop", "Pop"),
-            (
-                TextAnimationKind::SlideLeft,
-                "settings.textAnimation.slideLeft",
-                "Slide left",
-            ),
-            (
-                TextAnimationKind::Typewriter,
-                "settings.textAnimation.typewriter",
-                "Typewriter",
-            ),
-            (
-                TextAnimationKind::Pulse,
-                "settings.textAnimation.pulse",
-                "Pulse",
-            ),
-        ];
-        let anim_names: Vec<String> = anim_specs
-            .iter()
-            .map(|&(_, k, fb)| cat.t_or(k, fb))
-            .collect();
-        let anim_refs: Vec<&str> = anim_names.iter().map(String::as_str).collect();
-        let anim_dd = gtk4::DropDown::from_strings(&anim_refs);
-        let cur_anim = ann.style.text_animation.unwrap_or(TextAnimationKind::None);
-        if let Some(pos) = anim_specs.iter().position(|&(k, _, _)| k == cur_anim) {
-            anim_dd.set_selected(pos as u32);
-        }
-        {
-            let sess = self.session.clone();
-            let aid = ann_id.to_string();
-            anim_dd.connect_selected_notify(move |dd| {
-                let kind = anim_specs
-                    .get(dd.selected() as usize)
-                    .map(|&(k, _, _)| k)
-                    .unwrap_or(TextAnimationKind::None);
-                sess.commit("Annotation text animation", |d| {
-                    if let Some(a) = d.annotations.iter_mut().find(|a| a.id == aid) {
-                        a.style.text_animation = Some(kind);
-                        true
-                    } else {
-                        false
-                    }
-                });
-            });
-        }
-        text_page.append(&anim_dd);
+        text_page.append(&self.animation_controls(cat, &ann, AnnotationType::Text));
         type_stack.add_named(&text_page, Some("text"));
 
         // --- Sub-panel 2: Arrow ---
@@ -3001,6 +2933,7 @@ impl FloatingInspectorWidget {
             });
         }
         arrow_page.append(&sw_row);
+        arrow_page.append(&self.animation_controls(cat, &ann, AnnotationType::Figure));
         type_stack.add_named(&arrow_page, Some("arrow"));
 
         // --- Sub-panel 3: Blur ---
@@ -3145,6 +3078,7 @@ impl FloatingInspectorWidget {
             });
         }
         blur_page.append(&bi_row);
+        blur_page.append(&self.animation_controls(cat, &ann, AnnotationType::Blur));
         type_stack.add_named(&blur_page, Some("blur"));
 
         // --- Sub-panel 4: Image ---
@@ -3208,6 +3142,7 @@ impl FloatingInspectorWidget {
         }
         img_page.append(&img_entry);
         img_page.append(&browse_btn);
+        img_page.append(&self.animation_controls(cat, &ann, AnnotationType::Image));
         type_stack.add_named(&img_page, Some("image"));
 
         type_stack.set_visible_child_name(match ann.kind {
@@ -3238,6 +3173,59 @@ impl FloatingInspectorWidget {
             });
         }
         self.selection_body.append(&del_btn);
+    }
+
+    /// How the annotation appears and disappears, from the choices its type offers.
+    fn animation_controls(
+        &self,
+        cat: &LocaleCatalog,
+        ann: &openscreen_core::document::AxcutAnnotationRegion,
+        kind: AnnotationType,
+    ) -> gtk4::Box {
+        let body = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let title = gtk4::Label::new(Some(&cat.t_or("settings.annotation.animation", "Animation")));
+        title.add_css_class("heading");
+        title.set_xalign(0.0);
+        body.append(&title);
+        let choices = TextAnimationKind::choices(kind);
+        let names: Vec<String> = choices
+            .iter()
+            .map(|choice| match choice {
+                TextAnimationKind::None => cat.t_or("settings.textAnimation.none", "None"),
+                TextAnimationKind::Fade => cat.t_or("settings.textAnimation.fade", "Fade"),
+                TextAnimationKind::Rise => cat.t_or("settings.textAnimation.rise", "Rise"),
+                TextAnimationKind::Pop => cat.t_or("settings.textAnimation.pop", "Pop"),
+                TextAnimationKind::SlideLeft => {
+                    cat.t_or("settings.textAnimation.slideLeft", "Slide left")
+                }
+                TextAnimationKind::Typewriter => {
+                    cat.t_or("settings.textAnimation.typewriter", "Typewriter")
+                }
+                TextAnimationKind::Pulse => cat.t_or("settings.textAnimation.pulse", "Pulse"),
+            })
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let dropdown = gtk4::DropDown::from_strings(&names);
+        let current = ann.style.animation_for(kind);
+        if let Some(pos) = choices.iter().position(|&c| c == current) {
+            dropdown.set_selected(pos as u32);
+        }
+        let sess = self.session.clone();
+        let aid = ann.id.clone();
+        dropdown.connect_selected_notify(move |dd| {
+            let choice =
+                choices.get(dd.selected() as usize).copied().unwrap_or(TextAnimationKind::None);
+            sess.commit("Annotation animation", |d| {
+                if let Some(a) = d.annotations.iter_mut().find(|a| a.id == aid) {
+                    a.style.text_animation = Some(choice);
+                    true
+                } else {
+                    false
+                }
+            });
+        });
+        body.append(&dropdown);
+        body
     }
 
     pub fn open_facet(&self, facet: InspectorFacet) {

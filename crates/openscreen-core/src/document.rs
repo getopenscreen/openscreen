@@ -783,6 +783,43 @@ pub enum TextAnimationKind {
     Pulse,
 }
 
+impl TextAnimationKind {
+    /// The animations an annotation of this type can play, in the order the inspectors list them.
+    /// The typewriter reveals letters, so only a text has it. A blur hides something: it may only
+    /// fade, and the fade plays outside its range (see `SceneAnnotation::animation_at`).
+    pub fn choices(kind: AnnotationType) -> &'static [TextAnimationKind] {
+        use TextAnimationKind::*;
+        match kind {
+            AnnotationType::Text => &[None, Fade, Rise, Pop, SlideLeft, Typewriter, Pulse],
+            AnnotationType::Image | AnnotationType::Figure => &[None, Fade, Rise, Pop, SlideLeft, Pulse],
+            AnnotationType::Blur => &[None, Fade],
+        }
+    }
+
+    /// The name used in the project file and in the scene.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TextAnimationKind::None => "none",
+            TextAnimationKind::Fade => "fade",
+            TextAnimationKind::Rise => "rise",
+            TextAnimationKind::Pop => "pop",
+            TextAnimationKind::SlideLeft => "slide-left",
+            TextAnimationKind::Typewriter => "typewriter",
+            TextAnimationKind::Pulse => "pulse",
+        }
+    }
+}
+
+impl AnnotationStyle {
+    /// The animation an annotation of this type plays: a choice left over from another type that
+    /// this one does not offer counts as none.
+    pub fn animation_for(&self, kind: AnnotationType) -> TextAnimationKind {
+        self.text_animation
+            .filter(|a| TextAnimationKind::choices(kind).contains(a))
+            .unwrap_or(TextAnimationKind::None)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnnotationStyle {

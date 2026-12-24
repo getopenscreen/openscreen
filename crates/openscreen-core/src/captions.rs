@@ -746,6 +746,7 @@ pub fn caption_cues_to_scene_annotations(
             w: (box_rect.width / 100.0).clamp(0.05, 1.0),
             h: (box_rect.height / 100.0).clamp(0.05, 1.0),
             z_index: CAPTION_Z_INDEX_BASE + idx as i32,
+            animation: None,
             text: Some(SceneAnnotationText {
                 content: cue.text.clone(),
                 color: settings.color.clone(),

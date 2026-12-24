@@ -1,11 +1,68 @@
 //! Inspector facet & Rec-mode control builders extracted from ui_model.rs.
 
 use openscreen_core::document::{
-    AnnotationType, ArrowDirection, BlurShape, BlurType, Rotation3DPreset, TextAnimationKind,
-    ZoomFocusMode,
+    AnnotationType, ArrowDirection, AxcutAnnotationRegion, BlurShape, BlurType, Rotation3DPreset,
+    TextAnimationKind, ZoomFocusMode,
 };
 
 use crate::ui_model::*;
+
+/// How the annotation appears and disappears, from the choices its type offers. `row` is the first
+/// row of buttons' slot; returns the `y` below the controls.
+fn push_annotation_animation(
+    controls: &mut Vec<PanelControl>,
+    state: &EditorPilotState,
+    ann: &AxcutAnnotationRegion,
+    row: RectF,
+) -> f32 {
+    controls.push(PanelControl {
+        id: "sel.ann.animHdr".into(),
+        rect: RectF { height: 18.0, ..row },
+        kind: PanelControlKind::SectionHeader,
+        label: state.tr("settings.annotation.animation", "Animation").to_string(),
+        value_label: String::new(),
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::None,
+    });
+    let y = row.y + 22.0;
+    let choices = TextAnimationKind::choices(ann.kind);
+    let current = ann.style.animation_for(ann.kind);
+    let width = (row.width - 12.0) / 4.0;
+    for (idx, &anim) in choices.iter().enumerate() {
+        let (key, label, fallback) = match anim {
+            TextAnimationKind::None => ("none", "settings.textAnimation.none", "None"),
+            TextAnimationKind::Fade => ("fade", "settings.textAnimation.fade", "Fade"),
+            TextAnimationKind::Rise => ("rise", "settings.textAnimation.rise", "Rise"),
+            TextAnimationKind::Pop => ("pop", "settings.textAnimation.pop", "Pop"),
+            TextAnimationKind::SlideLeft => ("slide", "settings.textAnimation.slideLeft", "Slide"),
+            TextAnimationKind::Typewriter => {
+                ("typewriter", "settings.textAnimation.typewriter", "Typewriter")
+            }
+            TextAnimationKind::Pulse => ("pulse", "settings.textAnimation.pulse", "Pulse"),
+        };
+        controls.push(PanelControl {
+            id: format!("sel.ann.anim.{key}"),
+            rect: RectF {
+                x: row.x + (idx % 4) as f32 * (width + 4.0),
+                y: y + (idx / 4) as f32 * (row.height + 4.0),
+                width,
+                height: row.height,
+            },
+            kind: PanelControlKind::PillButton,
+            label: state.tr(label, fallback).to_string(),
+            value_label: String::new(),
+            active: current == anim,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::SetAnnotationTextAnimation(anim),
+        });
+    }
+    y + choices.len().div_ceil(4) as f32 * (row.height + 4.0) + 8.0
+}
 
 /// A "Custom color" row for the selected annotation: its label, and a swatch that opens the colour
 /// picker. Returns the `y` under it.
@@ -1779,68 +1836,6 @@ pub(crate) fn build_inspector_controls(
                         is_preset,
                         RectF { x: ix, y, width: iw, height: 28.0 },
                     );
-
-                    controls.push(PanelControl {
-                        id: "sel.ann.animHdr".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: state
-                            .tr("settings.textAnimation.title", "Animation")
-                            .to_string(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 22.0;
-                    let cur_anim = ann.style.text_animation.unwrap_or(TextAnimationKind::None);
-                    let aw = (iw - 12.0) / 4.0;
-                    for (idx, (key, lbl, anim)) in [
-                        (
-                            "none",
-                            state.tr("settings.textAnimation.none", "None"),
-                            TextAnimationKind::None,
-                        ),
-                        (
-                            "fade",
-                            state.tr("settings.textAnimation.fade", "Fade"),
-                            TextAnimationKind::Fade,
-                        ),
-                        (
-                            "pop",
-                            state.tr("settings.textAnimation.pop", "Pop"),
-                            TextAnimationKind::Pop,
-                        ),
-                        (
-                            "slide",
-                            state.tr("settings.textAnimation.slideLeft", "Slide"),
-                            TextAnimationKind::SlideLeft,
-                        ),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        controls.push(PanelControl {
-                            id: format!("sel.ann.anim.{key}"),
-                            rect: RectF {
-                                x: ix + (idx as f32) * (aw + 4.0),
-                                y,
-                                width: aw,
-                                height: 30.0,
-                            },
-                            kind: PanelControlKind::PillButton,
-                            label: lbl.to_string(),
-                            value_label: String::new(),
-                            active: cur_anim == anim,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::SetAnnotationTextAnimation(anim),
-                        });
-                    }
-                    y += 42.0;
                 }
                 AnnotationType::Figure => {
                     let cur_dir = ann
@@ -2131,6 +2126,7 @@ pub(crate) fn build_inspector_controls(
                     y += 44.0;
                 }
             }
+            y = push_annotation_animation(&mut controls, state, ann, RectF { x: ix, y, width: iw, height: 30.0 });
         }
 
         let del_lbl = if sel_trim.is_some() {

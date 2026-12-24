@@ -51,6 +51,7 @@
 		"errorReading": "Wystąpił błąd podczas odczytu pliku."
 	},
 	"annotation": {
+		"animation": "Animacja",
 		"blurShapeRectangle": "Prostokąt",
 		"size": "Rozmiar",
 		"customSize": "Własny rozmiar",

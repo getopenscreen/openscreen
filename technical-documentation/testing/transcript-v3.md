@@ -230,6 +230,32 @@ must respect the initial visibility of the cursor. Verify that the two recorded 
 still line up with their targets after a Transcript cut. Use a hidden-cursor source
 for the initial-visibility check and record a skip if none is available.
 
+## Check the rules of 24 December
+
+None of these needs a paid generation. For a generated voice or camera, use the local media of
+the [offline rehearsal](#generate-and-restore) (TS-21). Never confirm a summary showing **Paid fal.ai**.
+
+- [ ] **TS-35 Older generated voice.** On a copy, open a project whose generated voice was made
+  and saved by RC6 or earlier. Play it with the text in view. The line follows
+  the words as they are heard, and a click after a word puts it where that word ends. No provider is called.
+  Edit, undo, save and reopen: the words keep their times.
+- [ ] **TS-36 Insert inside a generated voice.** Click right after a word in the middle of a
+  generated clip and record a sentence. The generated voice stops after that word, the take plays,
+  then the voice goes on with the next word. No word is lost or heard twice, and the clip grows by
+  the take. Undo, then type a sentence at the same place. The whole clip becomes text to generate
+  again, with a dotted curve. Undo gives its voice and word times back.
+- [ ] **TS-37 System sound stays.** Record with the microphone while the computer plays a steady
+  sound. Erase one word and record over another. The system sound keeps its level before, during
+  and after both, in the preview and the export. On an older take with a single mixed track, both
+  sounds are replaced together.
+- [ ] **TS-38 Untouched camera.** In an unedited take with a camera and a pause longer than 5 s,
+  the camera stays through the pause, in the preview and the export. Move, then cut a clip with a
+  generated voice. No generation starts.
+- [ ] **TS-39 Transcription is offered once.** A recording that was never transcribed offers it.
+  Transcribe, erase every word, save and reopen. The offer does not come back.
+- [ ] **TS-40 Keyboard in the text.** The arrows, `Home`, `End` and select all move the caret or
+  the selection the same way on the three systems, across words, blanks, a cut and an insertion.
+
 ## Headless companion checks
 
 Run these checks alongside the desktop cases. They launch both [native MCP entry points](../architecture/mcp-server.md#native-v3-transcript-and-media)

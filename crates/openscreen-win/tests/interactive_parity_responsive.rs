@@ -497,6 +497,7 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
         orig_rect: [0.2, 0.2, 0.3, 0.2],
         viewport_rect: RectF { x: 0.0, y: 0.0, width: 100.0, height: 100.0 },
         orig_doc: Box::new(state.doc.clone()),
+        start_doc: Box::new(state.doc.clone()),
     });
     assert_eq!(
         resolve_editor_cursor(&state, &lay_sel, lay_sel.stage.x + 4.0, lay_sel.stage.y + 4.0),

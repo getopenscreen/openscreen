@@ -14,24 +14,22 @@ struct TranscriptWritingView: View {
 
     private var fr: Bool { i18n.currentLocale.hasPrefix("fr") }
 
-    private var missingTranscript: (clipID: String, asset: AxcutAssetModel, number: Int)? {
-        let doc = controller.document
-        let missing = doc.timeline.clips.enumerated().compactMap { index, clip -> (String, AxcutAssetModel, Int)? in
-            guard clip.insertedSpeech == nil, clip.wordRefs.isEmpty,
-                  doc.transcript?.assetId != clip.assetId,
-                  !doc.transcripts.contains(where: { $0.assetId == clip.assetId }),
-                  let asset = doc.assets.first(where: { $0.id == clip.assetId }), asset.audio != nil else { return nil }
-            return (clip.id, asset, index + 1)
-        }
-        if case let .clip(id) = controller.selection, let selected = missing.first(where: { $0.0 == id }) {
-            return selected
-        }
-        return missing.first
-    }
-
     var body: some View {
         let p = services.palette
         VStack(spacing: 7) {
+            if let clip = narration.sheet?.untranscribed, !narration.busy {
+                Button {
+                    let language = services.settings.ttsAudioConfig.sttLanguage
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    narration.transcribe(clipID: clip, language: language.isEmpty ? "auto" : language)
+                } label: {
+                    Text(fr ? "Transcrire avec Whisper en local" : "Transcribe with local Whisper")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .osInteractiveCursor()
+                .padding(.horizontal, 11)
+            }
             NarrationCanvas(model: narration, locale: i18n.currentLocale, palette: p)
                 .frame(minHeight: 140, maxHeight: .infinity)
                 .layoutPriority(1)
@@ -59,16 +57,6 @@ struct TranscriptWritingView: View {
             if narration.recording { takeCard(p) } else {
             HStack(spacing: 8) {
                 Menu {
-                    if let target = missingTranscript {
-                        Button(fr ? "Transcrire le clip" : "Transcribe clip") {
-                            let langRaw = services.settings.ttsAudioConfig.sttLanguage
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                            let sttLang = langRaw.isEmpty ? "auto" : langRaw
-                            narration.transcribe(clipID: target.clipID, language: sttLang)
-                        }
-                        .disabled(narration.busy)
-                    }
-                    Divider()
                     Button(fr ? "Restaurer les originaux…" : "Restore originals…") {
                         confirmRestore = true
                     }.disabled(!narration.canRestore || narration.busy)
@@ -86,9 +74,7 @@ struct TranscriptWritingView: View {
                 .osInteractiveCursor()
                 .help(osNative: fr ? "Enregistrer votre voix" : "Record your voice")
                 .disabled(narration.busy || narration.sheet == nil)
-                Button {
-                    showGeneration = narration.openReview(store: services.secretStore)
-                } label: {
+                Button { narration.generate() } label: {
                     Label(fr ? "Générer…" : "Generate…", systemImage: "sparkles")
                 }
                 .buttonStyle(.osBorderedProminent).tint(p.brand)
@@ -100,7 +86,10 @@ struct TranscriptWritingView: View {
             .padding(.bottom, 10)
             }
         }
-        .onAppear { narration.reload(controller) }
+        .onAppear {
+            narration.generate = { showGeneration = narration.openReview(store: services.secretStore) }
+            narration.reload(controller)
+        }
         .onDisappear { narration.finishTake() }
         .onChange(of: controller.document) { _ in narration.reload(controller) }
         .onReceive(controller.clockStore.$timelineSec) { position in

@@ -1551,6 +1551,21 @@ public final class AppDocumentController: ObservableObject {
         syncTransportAfterEdit()
     }
 
+    /// What was measured in the sound outlives an undo, as in the shared history.
+    private func restore(_ snapshot: AxcutDocumentModel) {
+        let measured = document.voiceSpans
+        document = snapshot
+        document.voiceSpans = measured
+    }
+
+    /// Words moved onto the measured voice. Not an edit, so nothing to undo.
+    func followVoice(_ updated: AxcutDocumentModel) {
+        document = updated
+        dirty = true
+        syncCoreDocumentFromModel()
+        syncTransportAfterEdit()
+    }
+
     public func undo() {
         guard let source = undoSources.popLast() else { return }
         switch source {
@@ -1563,7 +1578,7 @@ public final class AppDocumentController: ObservableObject {
             }
         case let .localSnapshot(previous):
             redoSources.append(.localSnapshot(document))
-            document = previous
+            restore(previous)
             dirty = true
             hydrateCompositionFromLegacyEditor()
             syncCoreDocumentFromModel()
@@ -1584,7 +1599,7 @@ public final class AppDocumentController: ObservableObject {
             }
         case let .localSnapshot(next):
             undoSources.append(.localSnapshot(document))
-            document = next
+            restore(next)
             dirty = true
             hydrateCompositionFromLegacyEditor()
             syncCoreDocumentFromModel()
@@ -3144,26 +3159,6 @@ public final class AppDocumentController: ObservableObject {
             return primary
         }
         return nil
-    }
-
-    public func replaceTranscript(_ transcript: AxcutTranscriptModel, forAssetId assetId: String) {
-        mutate { doc in
-            if let idx = doc.transcripts.firstIndex(where: { $0.assetId == assetId }) {
-                doc.transcripts[idx] = transcript
-            } else {
-                doc.transcripts.append(transcript)
-            }
-            if doc.project.primaryAssetId == assetId || doc.transcript?.assetId == assetId || doc.transcript == nil {
-                doc.transcript = transcript
-            }
-            if let assetIdx = doc.assets.firstIndex(where: { $0.id == assetId }) {
-                doc.assets[assetIdx].transcriptionFailure = nil
-            }
-            let wordIds = transcript.words.map(\.id)
-            for clipIdx in doc.timeline.clips.indices where doc.timeline.clips[clipIdx].assetId == assetId {
-                doc.timeline.clips[clipIdx].wordRefs = wordIds
-            }
-        }
     }
 
     public func updateProjectVocabulary(_ raw: String) {

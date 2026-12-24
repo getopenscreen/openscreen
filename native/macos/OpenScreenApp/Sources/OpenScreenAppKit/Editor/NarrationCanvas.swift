@@ -376,7 +376,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         typing: Bool = false
     ) -> Bool {
         guard let colors, let model, !model.busy else { return false }
-        let next = model.perform(["edit": command, "continue": typing && editingRun, "forward": forward, "word": word])
+        let next = model.perform(["edit": command, "at": model.controller?.timelineSec ?? 0, "continue": typing && editingRun, "forward": forward, "word": word])
         guard let next else { return false }
         editingRun = typing
         render(next, palette: colors, force: true)
@@ -415,10 +415,10 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let shortcut = flags.subtracting(.shift)
         guard shortcut == .command || shortcut == .control,
-              event.charactersIgnoringModifiers?.lowercased() == "z" else { return false }
+              let key = event.charactersIgnoringModifiers?.lowercased(), key == "z" || key == "y" else { return false }
         if model?.busy == false {
             editingRun = false
-            let redo = flags.contains(.shift)
+            let redo = flags.contains(.shift) || key == "y"
             if !reading { model?.history(redo: redo) } else if !redo { model?.undoChoice() }
         }
         return true
@@ -444,12 +444,8 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
             choosePosition()
         case "c", "x":
             guard range.length > 0 else { return true }
-            guard !selection.isEmpty, let view else { return true }
-            let active = view.writingText ?? view.text
-            let scalars = active.unicodeScalars
-            let start = scalars.index(scalars.startIndex, offsetBy: selection.lowerBound)
-            let end = scalars.index(start, offsetBy: selection.count)
-            let text = String(scalars[start..<end])
+            guard !selection.isEmpty,
+                  let text: String = model?.ask(["copied": [selection.lowerBound, selection.upperBound]]).first else { return true }
             clipboard.clearContents()
             if clipboard.setString(text, forType: .string), key == "x" {
                 edit(payload("erase", range))
@@ -457,6 +453,10 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         case "v":
             guard let text = clipboard.string(forType: .string), !text.isEmpty else { return true }
             write(text, at: range, typing: false)
+        case "i":
+            startInsertedClip()
+        case "\r", "\u{3}":
+            model?.generate()
         default:
             return false
         }
@@ -482,10 +482,27 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
             choosePosition()
             return
         }
-        if event.keyCode == 114 { return }
+        if flags.contains(.control), event.keyCode == 34 { return startInsertedClip() }
+        if flags.contains(.control), event.keyCode == 36 || event.keyCode == 76 { return model?.generate() ?? () }
+        if event.keyCode == 114 { return insertMode ? clearInsertMode() : startInsertedClip() }
         if event.keyCode == 53 {
-            editingRun = false
-            clearInsertMode()
+            if cutButton?.isHidden == false {
+                cutButton?.isHidden = true
+            } else {
+                editingRun = false
+                window?.makeFirstResponder(nil)
+            }
+            return
+        }
+        if event.keyCode == 123 || event.keyCode == 124, flags.contains(.control) || flags.contains(.option) {
+            let (back, extend, kept) = (event.keyCode == 123, flags.contains(.shift), selection)
+            let to = extend || kept.isEmpty
+                ? model?.ask(["jump": head, "back": back]).first ?? head
+                : back ? kept.lowerBound : kept.upperBound
+            let from = extend ? (head == kept.lowerBound ? kept.upperBound : kept.lowerBound) : to
+            setSelectedRange(indices.range(min(from, to), max(from, to)))
+            choosePosition(to)
+            scrollRangeToVisible(selectedRange())
             return
         }
         if [51, 117, 123, 124].contains(event.keyCode), !flags.contains(.shift) {
@@ -503,12 +520,16 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         if event.keyCode == 51 || event.keyCode == 117 {
             let forward = event.keyCode == 117
             let word = flags.contains(.control) || flags.contains(.option)
-            if event.isARepeat, !word, view?.at(selection.lowerBound)?.silence == true { return }
             edit(payload("erase", selectedRange()), forward: forward, word: word, typing: !word)
             return
         }
         if handleHistory(event) { return }
+        let kept = selection
         super.keyDown(with: event)
+        if [123, 124, 125, 126, 115, 119].contains(event.keyCode) {
+            // The end that moved leads. The other one is where the selection started.
+            choosePosition(selection.lowerBound == kept.lowerBound ? selection.upperBound : selection.lowerBound)
+        }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -540,7 +561,8 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
 
     @objc func startInsertedClip() {
         guard !reading, model?.busy == false else { return }
-        setSelectedRange(NSRange(location: selectedRange().location, length: 0))
+        setSelectedRange(NSRange(location: indices.utf16(head), length: 0))
+        choosePosition()
         insertMode = true
         editingRun = false
         window?.makeFirstResponder(self)
@@ -567,19 +589,34 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
             edit(command)
             return
         }
+        if event.clickCount == 2, !reading {
+            let at = indices.scalar(min(characterIndexForInsertion(at: point), string.utf16.count))
+            let unit: [Int] = model?.ask(["unit": at]) ?? []
+            if unit.count == 2 {
+                setSelectedRange(indices.range(unit[0], unit[1]))
+                return choosePosition(unit[1])
+            }
+        }
         super.mouseDown(with: event)
-        choosePosition()
+        // Follow the end under the pointer.
+        let mouse = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? point
+        let at = indices.scalar(min(characterIndexForInsertion(at: mouse), string.utf16.count))
+        let (first, last) = (selection.lowerBound, selection.upperBound)
+        choosePosition(abs(at - first) < abs(at - last) ? first : last)
     }
 
-    override func keyUp(with event: NSEvent) {
-        super.keyUp(with: event)
-        if [123,124,125,126,115,119].contains(event.keyCode) { choosePosition() }
+    /// The end of the selection that moves, and where the playhead stands.
+    private var lead: Int?
+    private var head: Int {
+        guard let lead, lead == selection.lowerBound || lead == selection.upperBound else { return selection.lowerBound }
+        return lead
     }
 
-    func choosePosition() {
+    func choosePosition(_ lead: Int? = nil) {
         guard !extending, let view else { return }
+        self.lead = lead
         editingRun = false
         clearInsertMode()
-        if reading { model?.pick(selection) } else { model?.controller?.seek(to: view.position(selection.lowerBound)) }
+        if reading { model?.pick(selection) } else { model?.controller?.seek(to: view.position(head)) }
     }
 }

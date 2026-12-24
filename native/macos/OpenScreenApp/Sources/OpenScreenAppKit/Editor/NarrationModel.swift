@@ -16,6 +16,9 @@ struct NarrationSheet: Decodable, Equatable {
         let silence: Bool
         let erased: Bool
         var inserted: Bool? = nil
+        /// Positions in this piece. A silence has more of them than of characters.
+        var letters: Int? = nil
+        var count: Int { max(1, letters ?? end - start) }
     }
 
     struct Cut: Decodable, Equatable {
@@ -27,6 +30,8 @@ struct NarrationSheet: Decodable, Equatable {
 
     let text: String
     var writingText: String? = nil
+    /// The clip to offer a transcription for, on a blank sheet.
+    var untranscribed: String? = nil
     let pieces: [Piece]
     let cuts: [Cut]
     var caret: Int? = nil
@@ -46,8 +51,7 @@ struct NarrationSheet: Decodable, Equatable {
 
     func position(_ index: Int) -> Double {
         guard let piece = at(index) else { return 0 }
-        let count = max(1, piece.end - piece.start)
-        let fraction = Double(min(count, max(0, index - piece.start))) / Double(count)
+        let fraction = Double(min(piece.end - piece.start, max(0, index - piece.start))) / Double(piece.count)
         return piece.startSec + (piece.endSec - piece.startSec) * fraction
     }
 
@@ -71,15 +75,20 @@ struct NarrationSheet: Decodable, Equatable {
     /// caret holds this time, else at the exact time.
     func spot(caret: Int, at time: Double) -> (piece: Piece, fraction: Double)? {
         guard let piece = at(caret), holds(caret, at: time) else { return playhead(at: time) }
-        let count = max(1, piece.end - piece.start)
-        return (piece, Double(min(count, max(0, caret - piece.start))) / Double(count))
+        return (piece, Double(min(piece.end - piece.start, max(0, caret - piece.start))) / Double(piece.count))
     }
 
     func holds(_ caret: Int, at time: Double) -> Bool { abs(position(caret) - time) < 1e-3 }
 
+    /// Match Sheet::at_time: the nearest letter of a word, the letter reached in a silence.
     func offset(at time: Double) -> Int {
-        guard let (piece, fraction) = playhead(at: time) else { return 0 }
-        return piece.start + Int((Double(piece.end - piece.start) * fraction).rounded())
+        guard let (piece, _) = playhead(at: time + 1e-6) else { return 0 }
+        let duration = max(piece.endSec - piece.startSec, 1e-6)
+        let position = min(1, max(0, (time - piece.startSec) / duration)) * Double(piece.count)
+        if piece.silence, time < piece.endSec - 1e-6 {
+            return piece.start + min(Int(position + 1e-4), piece.count - 1)
+        }
+        return piece.start + Int(position.rounded())
     }
 }
 
@@ -170,6 +179,8 @@ final class NarrationModel: ObservableObject {
     @Published var notice: String?
     @Published var operation: String?
     weak var editor: NarrationTextView?
+    /// Opens « Générer… », also from the keyboard.
+    var generate: () -> Void = {}
     weak var controller: AppDocumentController?
     private var project: (id: String, url: URL?)?
     var canRestore: Bool { controller?.document.originalNarration != nil }
@@ -424,9 +435,42 @@ final class NarrationModel: ObservableObject {
             resetPlan()
             (voiceEnabled, cameraEnabled) = (true, true)
         }
+        findSilences(owner)
         guard source != owner.document else { return }
         cursor = NarrationCursor()
         _ = perform([:])
+    }
+
+    private var listened: [String] = []
+
+    /// The sound says where the silences are. Look once per recording, off the main thread.
+    private func findSilences(_ owner: AppDocumentController) {
+        let id = owner.document.project.id
+        let spoken = [id] + owner.document.transcripts.filter { !$0.words.isEmpty }.map(\.assetId)
+        guard listened != spoken, let snapshot = try? owner.makeSnapshot() else { return }
+        listened = spoken
+        Task { [weak self] in
+            let raw = try? await Task.detached(priority: .utility) {
+                try NarrationCursor().step(document: OpenScreenDocument(json: snapshot), request: ["voiceSpans": true])
+            }.value
+            // A take only fits the text it started in.
+            while self?.busy == true { try? await Task.sleep(nanoseconds: 80_000_000) }
+            guard let self, let raw, owner.document.project.id == id,
+                  let found = try? JSONSerialization.jsonObject(with: Data(raw.utf8)),
+                  let current = try? OpenScreenDocument(json: owner.makeSnapshot()),
+                  (try? NarrationCursor().step(document: current, request: ["followVoice": found])) != nil,
+                  let updated = try? JSONDecoder().decode(AxcutDocumentModel.self, from: Data(current.toJSON().utf8)),
+                  updated != owner.document else { return }
+            owner.followVoice(updated)
+            self.reload(owner)
+        }
+    }
+
+    /// A question about the text. Nothing changes.
+    func ask<Answer: Decodable>(_ request: [String: Any]) -> [Answer] {
+        guard let controller, let document = try? OpenScreenDocument(json: controller.makeSnapshot()),
+              let raw = try? NarrationCursor().step(document: document, request: request) else { return [] }
+        return (try? JSONDecoder().decode([Answer].self, from: Data(raw.utf8))) ?? []
     }
 
     @discardableResult
@@ -561,6 +605,7 @@ final class NarrationModel: ObservableObject {
                         $0.transcripts = updated.transcripts
                         $0.transcript = updated.transcript
                         $0.timeline.clips = updated.timeline.clips
+                        $0.voiceSpans = updated.voiceSpans
                     }
                     reload(controller)
                 } catch {
@@ -581,6 +626,7 @@ final class NarrationModel: ObservableObject {
         let project: String
         var at: Double { target["at"] as? Double ?? 0 }
         var limit: Double { target["limit"] as? Double ?? 0 }
+        var room: Double { target["room"] as? Double ?? 0 }
         var overVideo: Bool { target["place"] as? String == "Over" }
     }
 
@@ -662,9 +708,9 @@ final class NarrationModel: ObservableObject {
         guard let take else { return }
         elapsed = min(take.limit, max(elapsed, take.file.seconds))
         level = take.file.level
-        if take.overVideo { controller?.seek(to: take.at + elapsed) }
+        if take.overVideo { controller?.seek(to: take.at + min(elapsed, take.room)) }
         // Catch a disconnected device even if it just stops sending sound.
-        if take.file.ended || Date().timeIntervalSince(take.began) > elapsed + 4 { finishTake() }
+        if take.file.ended || Date().timeIntervalSince(take.began) > elapsed + 3 { finishTake() }
     }
 
     private func stopTake() -> Take? {

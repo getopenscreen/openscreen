@@ -94,7 +94,7 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
-    func testInsertAndForwardDeleteKeepARepeatedBackspaceInsideTheHold() throws {
+    func testBackspaceEmptiesThenRemovesAnInsertedClipWithoutCuttingVideo() throws {
         // Drive the key codes directly. The desktop driver maps both deletion keys
         // to Backspace and cannot set isARepeat or send Insert.
         func key(_ code: UInt16, control: Bool = false, repeating: Bool = false) throws -> NSEvent {
@@ -113,7 +113,10 @@ final class OpenScreenAppTests: XCTestCase {
         view.render(editor.sheet, palette: .loadFromRust(darkMode: true))
         XCTAssertFalse(view.insertMode)
         view.keyDown(with: try key(114))
+        XCTAssertTrue(view.insertMode)
+        view.keyDown(with: try key(114))
         XCTAssertFalse(view.insertMode)
+        let original = controller.totalDurationSec
         view.startInsertedClip()
 
         let clipboard = NSPasteboard.withUniqueName()
@@ -123,7 +126,7 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertTrue(view.handleTextCommand("v", clipboard: clipboard))
         let inserted = try XCTUnwrap(view.string.range(of: "Zébra"))
         let start = NSRange(inserted, in: view.string).location
-        let duration = controller.totalDurationSec
+        XCTAssertGreaterThan(controller.totalDurationSec, original)
         view.setSelectedRange(NSRange(location: start + 1, length: 0))
         view.keyDown(with: try key(117))
         let remaining = try XCTUnwrap(view.string.range(of: "Zbra"))
@@ -135,7 +138,7 @@ final class OpenScreenAppTests: XCTestCase {
         }
         XCTAssertFalse(view.string.hasPrefix("Z"))
         XCTAssertTrue(controller.projectedTrims().isEmpty)
-        XCTAssertEqual(controller.totalDurationSec, duration, accuracy: 0.001)
+        XCTAssertEqual(controller.totalDurationSec, original, accuracy: 0.001)
         view.setSelectedRange(NSRange(location: start, length: 0))
         view.keyDown(with: try key(117, control: true))
         XCTAssertTrue(controller.projectedTrims().isEmpty)

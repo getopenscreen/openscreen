@@ -163,6 +163,8 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
     public var legacyEditor: [String: AnyCodableValue]?
     // Written and read by Rust. Text keeps it free to carry around.
     public var originalNarration: String?
+    /// Where the voice is in each recording. Measured once by Rust, then kept.
+    public var voiceSpans: [String: [[Double]]]?
 
     public init(
         schemaVersion: UInt32 = 9,
@@ -206,6 +208,7 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         self.layoutRegions = try c.decodeIfPresent([LayoutRegionModel].self, forKey: .layoutRegions)
         self.legacyEditor = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .legacyEditor)
         self.originalNarration = try c.decodeIfPresent(String.self, forKey: .originalNarration)
+        self.voiceSpans = try c.decodeIfPresent([String: [[Double]]].self, forKey: .voiceSpans)
     }
 }
 

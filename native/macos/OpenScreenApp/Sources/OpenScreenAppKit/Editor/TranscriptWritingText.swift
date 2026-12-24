@@ -37,6 +37,11 @@ enum TranscriptWritingText {
             }
             body.addAttribute(.backgroundColor, value: NSColor(palette.muted).withAlphaComponent(0.2), range: range)
         }
+        // A silence is about as wide as the text that fits in it: 85 points per second.
+        let blank = NSAttributedString(string: "\u{00a0}", attributes: attributes).size().width
+        for part in sheet.pieces where part.silence {
+            body.addAttribute(.kern, value: 6.8 - blank, range: displayRange(part, indices: active, length: body.length))
+        }
         // Cuts and pieces arrive in timeline order. Project them once per
         // change without inserting the archived text into the live model.
         var folds: [Fold] = []
@@ -90,8 +95,10 @@ enum TranscriptWritingText {
     static func displayRange(
         _ piece: NarrationSheet.Piece, indices: NarrationIndices, length: Int
     ) -> NSRange {
-        let range = indices.range(piece)
-        guard piece.silence, range.length == 0, length > 0 else { return range }
-        return NSRange(location: min(range.location, length - 1), length: 1)
+        guard piece.silence, length > 0 else { return indices.range(piece) }
+        // The separator after a silence is its last position.
+        let range = indices.range(piece.start, piece.start + piece.count)
+        let start = min(range.location, length - 1)
+        return NSRange(location: start, length: max(1, min(range.length, length - start)))
     }
 }

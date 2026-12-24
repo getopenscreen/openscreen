@@ -321,6 +321,27 @@ fn step(
             input["duration"].as_f64(),
         );
     }
+    if input["voiceSpans"] == true {
+        return Ok(serde_json::to_value(openscreen_app::local_stt::voice_spans(doc))?);
+    }
+    if let Some(found) = input.get("followVoice") {
+        doc.voice_spans.extend(serde_json::from_value::<std::collections::BTreeMap<_, _>>(found.clone())?);
+        return Ok(json!([openscreen_core::stt::follow_voice(doc)]));
+    }
+    if let Some(transcript) = input.get("applyRecognition") {
+        openscreen_app::local_stt::apply_recognition(doc, serde_json::from_value(transcript.clone())?, None)?;
+        return Ok(Value::Null);
+    }
+    if let Some(at) = input["unit"].as_u64() {
+        let unit = Sheet::new(doc).unit(at as usize);
+        return Ok(json!([unit.start, unit.end]));
+    }
+    if let Some(at) = input["jump"].as_u64() {
+        return Ok(json!([Sheet::new(doc).jump(at as usize, input["back"] == true)]));
+    }
+    if let Some((start, end)) = serde_json::from_value::<Option<(usize, usize)>>(input["copied"].clone())? {
+        return Ok(json!([Sheet::new(doc).copied(start..end)]));
+    }
     if let Some(request) = input.get("takeTarget") {
         cursor.blur();
         if let Some((start, end)) = serde_json::from_value(request["selection"].clone())? {
@@ -436,6 +457,9 @@ fn existing_narration_edit(doc: &mut openscreen_core::document::AxcutDocument, c
                 s.narration.place(&sheet, target.start, false);
                 s.narration.caret = target.end;
             }
+            // The exact time, even inside a letter, as long as the caret stands there.
+            s.timeline_sec = input["at"].as_f64().filter(|at| sheet.at_time(*at) == target.start)
+                .unwrap_or_else(|| sheet.at(target.start));
             if let NarrationEdit::Write {
                 mode,
                 text,
@@ -2116,6 +2140,23 @@ mod tests {
         assert_eq!(view["addedVoices"]["fr"][0][0], "old");
         let view = step(&mut doc, &mut cursor, json!({"edit":{"op":"removeVoice","id":"old"}})).unwrap();
         assert_eq!(view["addedVoices"]["fr"], json!([]));
+    }
+
+    #[test]
+    fn mac_selects_crosses_and_copies_like_the_shared_sheet() {
+        let mut doc = fixture();
+        let sheet = Sheet::new(&doc);
+        let ask = |doc: &mut _, input| step(doc, &mut Editor::default(), input).unwrap();
+        for at in 0..=sheet.text.len() {
+            let unit = sheet.unit(at);
+            assert_eq!(ask(&mut doc, json!({"unit":at})), json!([unit.start, unit.end]));
+            for back in [false, true] {
+                assert_eq!(ask(&mut doc, json!({"jump":at,"back":back})), json!([sheet.jump(at, back)]));
+            }
+        }
+        assert_eq!(ask(&mut doc, json!({"copied":[0, sheet.text.len()]})), json!([sheet.copied(0..sheet.text.len())]));
+        ask(&mut doc, json!({"followVoice":{"a.mp4":[[0.5, 1.5]]}}));
+        assert_eq!(doc.voice_spans["a.mp4"], [(0.5, 1.5)]);
     }
 
     #[test]

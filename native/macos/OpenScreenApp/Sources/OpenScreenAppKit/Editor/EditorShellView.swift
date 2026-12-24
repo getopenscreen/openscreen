@@ -1218,7 +1218,11 @@ public struct EditorShellView: View {
                     assetId: assetId,
                     fallbackLanguage: language == "auto" ? "en" : language
                 )
-                controller.replaceTranscript(built, forAssetId: assetId)
+                let current = try OpenScreenDocument(json: controller.makeSnapshot())
+                let heard = try JSONSerialization.jsonObject(with: JSONEncoder().encode(built))
+                _ = try NarrationCursor().step(document: current, request: ["applyRecognition": heard])
+                let updated = try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(current.toJSON().utf8))
+                controller.mutate { $0 = updated }
             } catch {
                 mediaTranscribeError = error.localizedDescription
             }

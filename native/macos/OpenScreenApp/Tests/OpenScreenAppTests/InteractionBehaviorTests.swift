@@ -394,6 +394,46 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(view.insertionPointColor, .clear)
     }
 
+    func testNarrationSilenceIsOneUnitWithAPositionPerLetter() throws {
+        let harness = makeNarrationHarness()
+        defer { harness.tearDown() }
+        let view = harness.textView
+        let sheet = try XCTUnwrap(harness.editor.sheet)
+        let first = try XCTUnwrap(sheet.pieces.first { !$0.silence })
+        let gap = try XCTUnwrap(sheet.pieces.first { $0.silence && $0.count > 3 && $0.start > first.start }, "\(sheet.pieces)")
+        for letter in 0..<gap.count - 1 {
+            let time = sheet.position(gap.start + letter)
+            XCTAssertEqual(time, gap.startSec + (gap.endSec - gap.startSec) * Double(letter) / Double(gap.count), accuracy: 1e-6)
+            XCTAssertEqual(sheet.offset(at: time), gap.start + letter)
+        }
+        let indices = NarrationIndices(sheet.text)
+        let before = try XCTUnwrap(sheet.pieces.last { !$0.silence && $0.start < gap.start })
+        let after = sheet.pieces.first { !$0.silence && $0.start > gap.start }?.start ?? sheet.text.unicodeScalars.count
+        view.setSelectedRange(NSRange(location: indices.utf16(before.start), length: 0))
+        view.choosePosition()
+        view.keyDown(with: try makeKeyEvent(keyCode: 124, modifierFlags: .option))
+        XCTAssertEqual(view.selection, gap.start..<gap.start)
+        XCTAssertEqual(harness.controller.timelineSec, sheet.position(gap.start), accuracy: 1e-3)
+        view.keyDown(with: try makeKeyEvent(keyCode: 124, modifierFlags: [.option, .shift]))
+        XCTAssertEqual(view.selection, gap.start..<after)
+        view.keyDown(with: try makeKeyEvent(keyCode: 123, modifierFlags: [.option, .shift]))
+        XCTAssertEqual(view.selection, gap.start..<gap.start, "The end that moved comes back")
+    }
+
+    func testNarrationOffersATranscriptionOnlyOnce() throws {
+        let harness = makeNarrationHarness()
+        defer { harness.tearDown() }
+        let view = harness.textView
+        XCTAssertNil(harness.editor.sheet?.untranscribed)
+        view.selectAll(nil)
+        view.keyDown(with: try makeKeyEvent(keyCode: 51))
+        XCTAssertTrue(harness.editor.sheet?.pieces.allSatisfy(\.silence) == true)
+        XCTAssertNil(harness.editor.sheet?.untranscribed, "The text was erased on purpose")
+        harness.controller.mutate { $0.transcripts = []; $0.transcript = nil; $0.timeline.clips[0].wordRefs = [] }
+        harness.editor.reload(harness.controller)
+        XCTAssertNil(harness.editor.sheet?.untranscribed, "Erased words remember the transcription")
+    }
+
     func testNarrationWordDeleteNeverCutsVideo() throws {
         for modifier: NSEvent.ModifierFlags in [.option, .control] {
             for code: UInt16 in [51, 117] {
@@ -553,7 +593,7 @@ final class InteractionBehaviorTests: XCTestCase {
         let tags = view.markerTooltipByTag
         forceDraw(view)
         XCTAssertEqual(tags, view.markerTooltipByTag)
-        let live = try XCTUnwrap(sheet.writingText)
+        let live = sheet.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         view.selectAll(nil)

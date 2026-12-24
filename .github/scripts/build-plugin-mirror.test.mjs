@@ -96,6 +96,11 @@ describe("buildPluginMirror", () => {
 			"> Generate the narration.\n>\n> Music comes from a file.\n",
 			"Generate the narration.\n> Music comes from a file.\n",
 			"## Generate narration\nMusic comes from a file.\n",
+			"> Generate narration\n>> Music comes from a file\n",
+			"Generate narration\n---\nMusic comes from a file\n",
+			"Generate narration\n===\nMusic comes from a file\n",
+			"Generate narration\n```text\nMusic comes from a file\n```\n",
+			"```text\nGenerate narration\n```\nMusic comes from a file\n",
 		]) {
 			write("skills/demo/SKILL.md", text);
 			expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).not.toThrow();

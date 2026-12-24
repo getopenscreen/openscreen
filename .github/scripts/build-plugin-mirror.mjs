@@ -75,26 +75,49 @@ const MUSIC_MAKING = [
 	/\bmusic\b[^.]{0,40}\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b/i,
 ];
 const BLOCK_START = /^(?:[-*+][ \t]|\d+[.)][ \t]|#|\|)/;
+const SETEXT_UNDERLINE = /^(?:=+|-+)$/;
+const FENCE = /^(```|~~~)/;
 
 // Splits Markdown into prose blocks (paragraphs, list items, headings, table
-// rows), each joined onto one line, with quote markers and emphasis removed.
+// rows, fenced blocks), each joined onto one line, with quote markers and
+// emphasis removed. A change of quote depth starts a new block.
 export function proseBlocks(markdown) {
 	const blocks = [];
 	let current = null;
+	let fence = null;
+	const close = () => {
+		if (current) blocks.push(current.text);
+		current = null;
+	};
 	for (const raw of markdown.split("\n")) {
-		const quoted = /^[ \t]*>/.test(raw);
+		const depth = (raw.match(/^[ \t]*((?:>[ \t]?)*)/)[1].match(/>/g) || []).length;
 		const line = raw.replace(/^[ \t]*(?:>[ \t]?)*/, "").trim();
-		if (!line || BLOCK_START.test(line) || !current || current.quoted !== quoted) {
-			if (current) blocks.push(current.text);
+		if (fence) {
+			if (line.startsWith(fence)) {
+				fence = null;
+				close();
+			} else current.text += ` ${line}`;
+			continue;
+		}
+		const opening = line.match(FENCE);
+		if (opening) {
+			close();
+			fence = opening[1];
+			current = { depth, text: "", closed: false };
+			continue;
+		}
+		if (current && !current.closed && current.depth === depth && SETEXT_UNDERLINE.test(line)) {
+			close();
+			continue;
+		}
+		if (!line || BLOCK_START.test(line) || !current || current.closed || current.depth !== depth) {
+			close();
 			// A heading or a table row is one line long.
-			current = line ? { quoted, text: line, closed: /^[#|]/.test(line) } : null;
-		} else if (current.closed) {
-			blocks.push(current.text);
-			current = { quoted, text: line, closed: false };
+			if (line) current = { depth, text: line, closed: /^[#|]/.test(line) };
 		} else current.text += ` ${line}`;
 	}
-	if (current) blocks.push(current.text);
-	return blocks.map((b) => b.replace(/[*_`]+/g, ""));
+	close();
+	return blocks.map((b) => b.replace(/[*_`]+/g, "").trim()).filter(Boolean);
 }
 
 function walk(dir, root = dir) {

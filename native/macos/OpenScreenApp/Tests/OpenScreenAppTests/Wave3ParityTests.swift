@@ -134,55 +134,70 @@ final class Wave3ParityTests: XCTestCase {
         // Single-key hotkeys work when focus is NOT in a text control
         XCTAssertEqual(
             EditorKeyboardRouter.routeSingleKeyHotkey(
-                character: "z", keyCode: 6, hasModifiers: false, isTextResponderFocused: false,
+                character: "z", keyCode: 6, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
             ),
             .addZoom
         )
         XCTAssertEqual(
             EditorKeyboardRouter.routeSingleKeyHotkey(
-                character: "s", keyCode: 1, hasModifiers: false, isTextResponderFocused: false,
+                character: "s", keyCode: 1, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
             ),
             .addSpeed
         )
         XCTAssertEqual(
             EditorKeyboardRouter.routeSingleKeyHotkey(
-                character: "t", keyCode: 17, hasModifiers: false, isTextResponderFocused: false,
+                character: "t", keyCode: 17, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
             ),
             .addTrim
         )
         XCTAssertEqual(
             EditorKeyboardRouter.routeSingleKeyHotkey(
-                character: "a", keyCode: 0, hasModifiers: false, isTextResponderFocused: false,
+                character: "a", keyCode: 0, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
             ),
             .addAnnotation
         )
         XCTAssertEqual(
             EditorKeyboardRouter.routeSingleKeyHotkey(
-                character: "v", keyCode: 9, hasModifiers: false, isTextResponderFocused: false,
+                character: "v", keyCode: 9, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
             ),
             .recordVoice
         )
         XCTAssertNil(
             EditorKeyboardRouter.routeSingleKeyHotkey(
-                character: "l", keyCode: 37, hasModifiers: false, isTextResponderFocused: false,
+                character: "l", keyCode: 37, isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
             )
         )
+        // A saved shortcut replaces the default one, modifiers included
+        let saved = ShortcutMapDTO(bindings: [
+            "addTrim": ShortcutBindingDTO(vk: 0x4B), "addZoom": ShortcutBindingDTO(vk: 0x5A, shift: true),
+        ])
+        let route = { (character: String, modifiers: NSEvent.ModifierFlags) in
+            EditorKeyboardRouter.routeSingleKeyHotkey(
+                character: character, keyCode: 40, modifiers: modifiers, shortcuts: saved,
+                isTextResponderFocused: false, mode: .edit, activeModal: .none, openMenu: .none
+            )
+        }
+        XCTAssertEqual(route("k", []), .addTrim)
+        XCTAssertNil(route("t", []))
+        XCTAssertNil(route("z", []))
+        XCTAssertEqual(route("Z", .shift), .addZoom)
+        XCTAssertEqual(route("s", []), .addSpeed)
         // Blocked when text responder is focused or modifiers are pressed
         XCTAssertNil(
             EditorKeyboardRouter.routeSingleKeyHotkey(
-                character: "z", keyCode: 6, hasModifiers: false, isTextResponderFocused: true,
+                character: "z", keyCode: 6, isTextResponderFocused: true,
                 mode: .edit, activeModal: .none, openMenu: .none
             )
         )
         XCTAssertNil(
             EditorKeyboardRouter.routeSingleKeyHotkey(
-                character: "z", keyCode: 6, hasModifiers: true, isTextResponderFocused: false,
+                character: "z", keyCode: 6, modifiers: [.command], isTextResponderFocused: false,
                 mode: .edit, activeModal: .none, openMenu: .none
             )
         )

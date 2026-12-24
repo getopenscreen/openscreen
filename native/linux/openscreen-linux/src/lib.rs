@@ -18,4 +18,5 @@ pub mod ui_parity;
 pub mod ui_state;
 pub mod video_player;
 pub mod webcam;
+pub mod webcam_format;
 pub mod widgets;

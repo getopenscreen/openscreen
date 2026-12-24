@@ -28,6 +28,7 @@ use openscreen_core::store::{next_unique_id, now_iso8601, ProjectStore};
 use serde::{Deserialize, Serialize};
 
 use crate::webcam::LiveCameraFrame;
+use crate::webcam_format::{choose_webcam_format, webcam_formats, WebcamFormat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -454,6 +455,7 @@ fn preferred_webcam_ffmpeg_encoder() -> &'static str {
 /// camera bubble stays live from the same single V4L2 handle (avoiding `EBUSY`).
 pub fn build_webcam_capture_args(
     device_path: &Path,
+    format: Option<WebcamFormat>,
     output_path: &Path,
     quality: &str,
     encoder: &str,
@@ -467,11 +469,22 @@ pub fn build_webcam_capture_args(
         "-y".to_string(),
         "-f".to_string(),
         "v4l2".to_string(),
+    ];
+    if let Some(format) = format {
+        args.extend([
+            "-input_format".to_string(),
+            format.input_format.to_string(),
+            "-video_size".to_string(),
+            format!("{}x{}", format.width, format.height),
+        ]);
+    }
+    let fps = format.map(|f| f.fps).filter(|fps| *fps > 0).unwrap_or(30);
+    args.extend([
         "-framerate".to_string(),
-        "30".to_string(),
+        fps.to_string(),
         "-i".to_string(),
         device_path.to_string_lossy().into_owned(),
-    ];
+    ]);
 
     if emit_preview_frames {
         let fc = format!(
@@ -538,8 +551,16 @@ impl WebcamRecorderProcess {
     fn spawn(cfg: &WebcamCaptureConfig) -> Result<Self> {
         let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
         let encoder = preferred_webcam_ffmpeg_encoder();
+        let target_height = webcam_max_height_for_quality(&cfg.quality);
+        let format = choose_webcam_format(
+            &webcam_formats(&cfg.device_path),
+            target_height * 16 / 9,
+            target_height,
+            30,
+        );
         let args = build_webcam_capture_args(
             &cfg.device_path,
+            format,
             &cfg.output_path,
             &cfg.quality,
             encoder,
@@ -1968,7 +1989,7 @@ Source #52
         assert_eq!(cam, PathBuf::from("/tmp/rec/recording-1234-webcam.mp4"));
 
         let args =
-            build_webcam_capture_args(Path::new("/dev/video0"), &cam, "1080p", "libx264", true);
+            build_webcam_capture_args(Path::new("/dev/video0"), None, &cam, "1080p", "libx264", true);
         assert!(args.iter().any(|a| a == "v4l2"));
         assert!(args.iter().any(|a| a == "/dev/video0"));
         assert!(args.iter().any(|a| a == "+faststart"));
@@ -1977,6 +1998,13 @@ Source #52
 
         let no_preview = build_webcam_capture_args(
             Path::new("/dev/video2"),
+            Some(WebcamFormat {
+                input_format: "mjpeg",
+                compressed: true,
+                width: 1280,
+                height: 720,
+                fps: 30,
+            }),
             &cam,
             "1440p",
             "libopenh264",
@@ -1985,5 +2013,8 @@ Source #52
         assert!(!no_preview.iter().any(|a| a == "pipe:1"));
         assert!(no_preview.iter().any(|a| a.contains("1440")));
         assert!(no_preview.iter().any(|a| a == "libopenh264"));
+        assert!(no_preview
+            .join(" ")
+            .contains("-input_format mjpeg -video_size 1280x720 -framerate 30 -i /dev/video2"));
     }
 }

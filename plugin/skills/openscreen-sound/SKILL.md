@@ -1,6 +1,6 @@
 ---
 name: openscreen-sound
-description: Gives an OpenScreen film its sound, narration and music, and checks it by measurement. Covers recorded narration or narration synthesised by a text-to-speech tool the user already has (local, or a service with their own key), music imported or composed in code so its beat grid is known and cuts land on it, keeping the mix simple rather than layered, bringing files in with importMedia and placing them with addAudio and setAudio (lane, gain, fades, offset), ducking music 6 to 12 dB under a voice, loudness targets per destination (about -14 LUFS integrated, -1 dBTP), and measuring loudness, true peak and unintended silences with getAudioReport after every change of timing. Use when the user asks for a voiceover, narration, music, a soundtrack, background music, sound design, click sounds, ducking, a mix that sounds wrong, LUFS or loudness, or a film that should not be silent. Not for captions (openscreen-demo), visual motion (openscreen-motion) or shader effects (openscreen-effects).
+description: Gives an OpenScreen film its sound, narration and music, and checks it by measurement. Covers recorded narration or narration synthesised by a text-to-speech tool the user already has (local, or a service with their own key), music from a file the user provides, placed so cuts land on its beats, keeping the mix simple rather than layered, bringing files in with importMedia and placing them with addAudio and setAudio (lane, gain, fades, offset), ducking music 6 to 12 dB under a voice, loudness targets per destination (about -14 LUFS integrated, -1 dBTP), and measuring loudness, true peak and unintended silences with getAudioReport after every change of timing. Use when the user asks for a voiceover, narration, music, a soundtrack, background music, sound design, click sounds, ducking, a mix that sounds wrong, LUFS or loudness, or a film that should not be silent. Not for captions (openscreen-demo), visual motion (openscreen-motion) or shader effects (openscreen-effects).
 ---
 
 # Give the film its sound
@@ -48,6 +48,7 @@ Captions for a narrated take belong to the `openscreen-demo` skill: `transcribe`
 
 **Imported:** a file the user owns or has a licence for. Ask, never assume.
 
+<!-- full-plugin -->
 **Composed in code:** synthesise it yourself (a script that writes a WAV) when the user wants
 original music and has nothing to import. Its great advantage is a known beat grid:
 - At 120 BPM a beat is 0.5 s and a 4/4 bar is 2 s. Beat n falls at n × 60 / BPM seconds.
@@ -62,6 +63,12 @@ of the output. Free tiers of several music services do not.
 
 A single long generated or composed piece rarely follows the film's arc. Prefer short cues that
 change at the story's turns, or one steady bed under a calm demo.
+<!-- /full-plugin -->
+<!-- directory-plugin
+A file the user provides is the only source of music in this edition. When they have none, say so and leave the film with narration alone, or silent.
+
+Prefer short cues that change at the story's turns, or one steady bed under a calm demo.
+-->
 
 ## 4. Bring it in and place it
 
@@ -129,8 +136,8 @@ spans of at least 0.5 s with no sound.
    voice and the ducked bed under it: the bed should sit 6 to 12 LU below the voice. A track
    reported silent is muted, empty, or placed outside the film.
 3. **After every change of timing** (a cut, a speed region, a moved clip or track), measure again.
-   Imported tracks are moved by speed regions, never stretched, so the picture and a bed composed
-   on a grid drift apart; re-check that key hits still land with `getFrames` at the beat times.
+   Imported tracks are moved by speed regions, never stretched, so the picture and a bed <!-- full-plugin -->composed
+   on a grid<!-- /full-plugin --><!-- directory-plugin with a steady beat --> drift apart; re-check that key hits still land with `getFrames` at the beat times.
 
 **Without `getAudioReport`:** `exportAudio` with the `projectId` and an absolute `.wav` path
 writes the same mix (`audioId` for one track alone). Then, with `ffmpeg` if the machine has it:

@@ -165,6 +165,19 @@ impl AxcutCameraTrack {
             .passages
             .sort_by(|a, b| a.span.start.total_cmp(&b.span.start));
         self.narration_camera = Some(layer);
+        self.join_camera();
+    }
+
+    /// Between a generated passage and the next picture, a hole shorter than a pause is only the
+    /// rest of the text it replaced. Return whether there was one.
+    pub fn join_camera(&mut self) -> bool {
+        let Some(layer) = &self.narration_camera else { return false };
+        let before = self.excluded_camera.len();
+        self.excluded_camera.retain(|r| {
+            r.end - r.start >= crate::narration::PAUSE_SEC - EPS
+                || !layer.passages.iter().any(|p| (p.span.end - r.start).abs() < EPS || (r.end - p.span.start).abs() < EPS)
+        });
+        self.excluded_camera.len() < before
     }
 
     /// Return false when no camera track remains. Legacy avatar WAVs may

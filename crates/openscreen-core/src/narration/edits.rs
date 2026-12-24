@@ -1975,6 +1975,7 @@ mod tests {
                 word: Some("word".into()),
                 has_text: true,
                 erased: None,
+                emptied: None,
                 edited: false,
                 synth: false,
                 take: None,
@@ -2492,6 +2493,55 @@ mod tests {
         keys(&mut doc, &mut editor, &mut sec, " voici la suite");
         assert_eq!((doc.timeline.clips.len(), said(&doc).len()), (1, 6));
         assert_eq!(said(&doc)[4], (0, "Donc".into(), 3300, 3600));
+    }
+
+    #[test]
+    fn an_erased_passage_leaves_neither_voice_nor_camera_behind() {
+        // The recognition starts the first word late, and leaves holes between the others.
+        let words: &[WordSpec<'_>] = &[
+            ("Avant", 0., 1.), ("Salut", 2.8, 3.), ("voilà", 3.1, 3.5), ("Donc", 5., 5.6), ("fin", 5.7, 6.), ("après", 8., 9.),
+        ];
+        let voice = [(0., 1.), (2.3, 3.62), (5., 6.), (8., 9.)];
+        let mut doc = make_narrated_doc(&[("host", 9., words)]);
+        for w in &mut doc.transcripts[0].words {
+            w.source = Some(WordSource::Asr);
+        }
+        let id = doc.timeline.clips[0].asset_id.clone();
+        let asset = doc.assets.iter_mut().find(|a| a.id == id).unwrap();
+        asset.camera_track = Some(crate::document::AxcutCameraTrack {
+            source_path: "face.mp4".into(), visible: true, ..Default::default()
+        });
+        doc.voice_spans = [(asset.effective_audio_source_path().to_owned(), voice.to_vec())].into();
+        assert!(crate::stt::follow_voice(&mut doc));
+        assert!(!crate::stt::follow_voice(&mut doc), "nothing left to do");
+        // Erases the words from one to another, applies, and lists what is left every 10 ms.
+        let left = |from: &str, to: &str| {
+            let mut doc = doc.clone();
+            let sheet = Sheet::new(&doc);
+            let find = |s: &str| sheet.pieces.iter().find(|p| sheet.slice(p.range.clone()) == s).unwrap().range.clone();
+            crate::narration::edit(&mut doc, serde_json::from_value(serde_json::json!({
+                "op": "erase", "target": { "start": find(from).start, "end": find(to).end } })).unwrap()).unwrap();
+            let doc = review::Plan::with_strategy(&doc, true, true).unwrap().into_document();
+            assert!(!review::Plan::with_strategy(&doc, true, true).unwrap().needs_generation());
+            let camera = doc.assets.iter().find(|a| a.id == doc.timeline.clips[0].asset_id).unwrap().camera_track.clone().unwrap();
+            let muted = |t: f64| doc.timeline.mute_ranges.iter().any(|m| m.start_sec <= t && t < m.end_sec);
+            let times: Vec<_> = (0..900).map(|i| i as f64 / 100. + 0.005).collect();
+            let heard: Vec<_> = times.iter().filter(|t| voice.iter().any(|v| v.0 <= **t && **t < v.1) && !muted(**t)).copied().collect();
+            let seen: Vec<_> = times.iter().filter(|t| camera.camera_at(**t).is_some()).copied().collect();
+            (heard, seen)
+        };
+        let (heard, seen) = left("Salut", "fin");
+        assert!(heard.iter().chain(&seen).all(|t| *t < 1. || *t > 8.), "{heard:?} {seen:?}");
+        assert_eq!((heard.len(), seen.len()), (200, 200), "the kept words stay whole");
+        // The rest of a replaced text is shorter than a pause: the picture goes on after it.
+        let mut face = crate::document::AxcutCameraTrack { source_path: "face.mp4".into(), visible: true, ..Default::default() };
+        face.recorded_source_path = Some("face.mp4".into());
+        face.exclude_camera(4.0..4.43);
+        let passage = crate::camera::CameraPassage { span: 4.0..4.38, path: "new.mp4".into(), offset_ms: 0, voice: None };
+        face.apply_camera_passages(0.0..9., vec![passage], 640, 480);
+        assert_eq!([4.37, 4.4, 4.44].map(|t| face.camera_at(t).map(|c| c.path)), [Some("new.mp4"), Some("face.mp4"), Some("face.mp4")]);
+        // Only what was erased goes with its silence.
+        assert_eq!(left("Salut", "Salut").1.len(), 900 - 210);
     }
 
     #[test]

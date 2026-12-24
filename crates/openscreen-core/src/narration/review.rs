@@ -37,7 +37,7 @@ fn gaps(p: &Piece) -> (bool, bool) {
             p.synth || !p.camera_follows
         } else {
             // The filmed face still pronounces the words that were removed.
-            p.erased.is_some()
+            p.emptied.is_some()
         };
     (voice, camera)
 }
@@ -64,7 +64,9 @@ fn choose(p: &Piece, current: Choices, voice_on: bool, camera_on: bool) -> Choic
         (true, false) if p.audible || p.synth => Remove,
         _ => Keep,
     };
-    let needs_camera = if voice == Generate {
+    let needs_camera = if p.gap() && p.erased.is_some() && p.emptied.is_none() {
+        false
+    } else if voice == Generate {
         p.has_text || p.has_camera
     } else {
         camera_gap || p.camera || (voice_gap && p.has_camera)
@@ -346,7 +348,7 @@ fn apply(source_doc: &AxcutDocument, sheet: &Sheet, choices: &[Choices]) -> Resu
         }
         // ponytail: no provider renders a resting face yet, so a blank loses its
         // camera. Queue a silent lip-sync here once one does.
-        if camera == Remove || (camera == Generate && !p.has_text && p.erased.is_some()) {
+        if camera == Remove || (camera == Generate && p.emptied.is_some()) {
             let asset = crate::narration_clips::isolate_clip(&mut next, &clip.id)?;
             if let Some(track) = next
                 .assets
@@ -354,7 +356,8 @@ fn apply(source_doc: &AxcutDocument, sheet: &Sheet, choices: &[Choices]) -> Resu
                 .find(|a| a.id == asset)
                 .and_then(|a| a.camera_track.as_mut())
             {
-                track.exclude_camera(a..b);
+                let span = p.emptied.as_ref().unwrap_or(&p.time);
+                track.exclude_camera(source(clip, span.start)..source(clip, span.end));
             }
         }
         let Some(id) = p.word.as_ref().filter(|_| p.has_text) else {

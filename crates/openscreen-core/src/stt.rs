@@ -669,6 +669,9 @@ pub fn speech_in(pcm: &[f32]) -> Vec<(f64, f64)> {
 /// A word that was written or corrected keeps its time. Call it whenever words come from elsewhere.
 pub fn follow_voice(doc: &mut AxcutDocument) -> bool {
     let mut any = false;
+    for camera in doc.assets.iter_mut().filter_map(|a| a.camera_track.as_mut()) {
+        any |= camera.join_camera();
+    }
     for tr in &mut doc.transcripts {
         let Some(asset) = doc.assets.iter().find(|a| a.id == tr.asset_id) else { continue };
         let Some(voice) = doc.voice_spans.get(asset.effective_audio_source_path()) else { continue };
@@ -692,13 +695,26 @@ pub fn follow_voice(doc: &mut AxcutDocument) -> bool {
                 trim(&mut erased.word);
             }
         }
-        // The last word before a pause goes on until the voice stops.
-        for i in 0..tr.words.len() {
-            let next = tr.words.get(i + 1).map_or(f64::MAX, |w| w.start_sec);
-            let word = &mut tr.words[i];
-            let rest = voice.iter().find(|v| v.0 < word.end_sec && word.end_sec < v.1);
-            if let Some(v) = rest.filter(|v| word.source == Some(WordSource::Asr) && v.1 <= next && v.1 - word.end_sec <= 0.3) {
-                word.end_sec = v.1;
+        // Every sound of the voice belongs to a word: the first one starts with the voice, each
+        // goes on until the next one or the pause. Erasing the words then leaves no voice behind.
+        let gone = doc.timeline.erased_narration.iter_mut()
+            .filter(|e| clips.iter().any(|c| c.id == e.clip_id && c.asset_id == tr.asset_id));
+        let mut words: Vec<_> = tr.words.iter_mut().chain(gone.map(|e| &mut e.word)).collect();
+        let mut starts: Vec<_> = words.iter().map(|w| w.start_sec).collect();
+        let mut ends: Vec<_> = words.iter().map(|w| w.end_sec).collect();
+        starts.sort_by(f64::total_cmp);
+        ends.sort_by(f64::total_cmp);
+        for word in words.iter_mut().filter(|w| w.source == Some(WordSource::Asr)) {
+            let Some(v) = voice.iter().find(|v| v.0 < word.end_sec && word.start_sec < v.1) else { continue };
+            let before = ends.partition_point(|t| *t <= word.start_sec + 1e-6).checked_sub(1).map_or(0., |i| ends[i]);
+            let after = starts.get(starts.partition_point(|t| *t < word.end_sec - 1e-6)).map_or(v.1, |t| t.min(v.1));
+            // Further than that, a word is missing between the two.
+            if before <= v.0 && v.0 < word.start_sec && word.start_sec - v.0 <= MAX_ANCHOR_SEC {
+                word.start_sec = v.0;
+                changed = true;
+            }
+            if word.end_sec < after && after - word.end_sec <= MAX_ANCHOR_SEC {
+                word.end_sec = after;
                 changed = true;
             }
         }

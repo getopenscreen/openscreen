@@ -21,6 +21,8 @@ pub use media::*;
 pub const EPS: f64 = 1e-6;
 /// A letter typed over a silence takes this long, about two and a half words per second.
 const LETTER_SEC: f64 = 0.08;
+/// A shorter time without voice is the end of a word, not a pause.
+pub(crate) const PAUSE_SEC: f64 = 0.30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -194,6 +196,10 @@ pub struct Piece {
     pub has_text: bool,
     /// Index in the current document only. Never put archived words in the editable text.
     pub erased: Option<usize>,
+    /// The part of an erased silence this gap answers for, without the camera. Such a silence is
+    /// one passage from a word to the next, whatever part of it was erased. One too short for a
+    /// pause has none: the camera goes on through it.
+    pub emptied: Option<Range<f64>>,
     pub edited: bool,
     /// Only pending words need synthesis. A completed take remains switchable.
     pub synth: bool,
@@ -284,7 +290,7 @@ fn fill_gap(
     }
     let erasures = &erasures[erasures.partition_point(|(span, _)| span.end <= from + EPS)..];
     if !empty
-        && end - from < 0.30 - EPS
+        && end - from < PAUSE_SEC - EPS
         && erasures
             .first()
             .is_none_or(|(span, _)| span.start >= end - EPS)
@@ -322,7 +328,7 @@ fn fill_gap(
                 to = to.min(span.start);
             }
         }
-        if !empty && !silent && erased.is_none() && !erasures.is_empty() && to - at < 0.30 - EPS {
+        if !empty && !silent && erased.is_none() && !erasures.is_empty() && to - at < PAUSE_SEC - EPS {
             at = to;
             continue;
         }
@@ -339,6 +345,7 @@ fn fill_gap(
                 word: None,
                 has_text: false,
                 erased,
+                emptied: None,
                 edited: false,
                 synth: false,
                 take: None,
@@ -523,6 +530,7 @@ impl Sheet {
                         word: Some(w.word_id.clone()),
                         has_text,
                         erased: archived,
+                        emptied: None,
                         // Old holds can have a whole draft in each word's
                         // original_text. A mic snapshot above is authoritative.
                         edited: w.edited && !c.is_synth_speech(),
@@ -554,6 +562,27 @@ impl Sheet {
                 &erased,
                 (last - c.timeline_start_sec).abs() < EPS,
             );
+            let end = c.timeline_end_sec;
+            let mut busy: Vec<_> = out.pieces[first..].iter().filter(|p| !p.gap()).map(|p| p.time.clone()).collect();
+            busy.extend(cuts.iter().cloned().chain([end..end]));
+            busy.sort_by(|a, b| a.start.total_cmp(&b.start));
+            let mut from = c.timeline_start_sec;
+            for taken in busy {
+                let silence = from..taken.start;
+                from = from.max(taken.end);
+                let pieces = &mut out.pieces[first..];
+                let a = pieces.partition_point(|p| p.time.end <= silence.start + EPS);
+                let b = pieces.partition_point(|p| p.time.start < silence.end - EPS);
+                if silence.end - silence.start < PAUSE_SEC - EPS || !pieces[a..b].iter().any(|p| p.erased.is_some()) {
+                    continue;
+                }
+                let mut start = silence.start;
+                for i in a..b {
+                    let until = if i + 1 < b { pieces[i + 1].time.start } else { silence.end };
+                    pieces[i].emptied = Some(start..until);
+                    start = until;
+                }
+            }
             // Erasing words never touches the media, which may still be talking.
             let wordless = out.pieces[first..].iter().all(Piece::gap);
             for p in out.pieces[first..].iter_mut().filter(|p| p.gap()) {

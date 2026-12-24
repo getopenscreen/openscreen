@@ -2283,7 +2283,7 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     // A voiceover is voice, levelled like the recording (see `loudness_gain_db`); its
     // own gain then trims from there, exactly as the preview applies it.
     let normalisation = match track.kind {
-        SceneAudioTrackKind::Voiceover => loudness_gain_db(&track.path),
+        SceneAudioTrackKind::Voiceover => loudness_gain_db(track.heard_as.as_deref().unwrap_or(&track.path)),
         SceneAudioTrackKind::Music => 0.0,
     };
     let gain = 10.0f32.powf((track.gain_db.clamp(-60.0, 12.0) + normalisation) / 20.0);

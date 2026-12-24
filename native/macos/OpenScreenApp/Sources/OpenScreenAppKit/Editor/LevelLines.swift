@@ -280,9 +280,10 @@ extension AppDocumentController {
         }
     }
 
-    /// The two sounds of a take that has a volume for each, by the name the mix plan uses.
+    /// The sounds of a take played beside its mix, by the name the mix plan uses.
     func soundsApart() -> [String: URL] {
-        guard document.timeline.clips.contains(where: { $0.sound != nil }) else { return [:] }
+        guard document.timeline.clips.contains(where: { $0.sound != nil })
+            || !document.audioTracks.isEmpty || !document.timeline.muteRanges.isEmpty else { return [:] }
         return (askLevels("files") as? [String: String] ?? [:]).mapValues { URL(fileURLWithPath: $0) }
     }
 

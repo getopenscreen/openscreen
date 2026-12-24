@@ -975,11 +975,10 @@ impl PcmCache {
                 if let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) {
                     let t = clip.source_start_sec + (at - clip.timeline_start_sec).max(0.);
                     let mix = asset.effective_audio_source_path();
-                    let paths = match &clip.sound {
-                        Some(sound) if sound.apart => take_sounds::played_apart(mix).into(),
-                        _ => vec![Some(mix.to_owned())],
-                    };
-                    for path in paths.into_iter().flatten() {
+                    let beside = take_sounds::played_beside(doc, clip).iter()
+                        .filter_map(|source| Some(take_sounds::planned(doc, &format!("{}{source}", clip.asset_id))?.0));
+                    let own = clip.sound.as_ref().is_some_and(|s| s.apart);
+                    for path in (!own).then(|| mix.to_owned()).into_iter().chain(beside) {
                         self.request(&path, t);
                         if t + 1. < clip.resolved_source_end_sec() {
                             self.request(&path, t + 1.);

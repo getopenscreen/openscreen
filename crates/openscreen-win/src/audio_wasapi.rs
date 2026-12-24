@@ -219,8 +219,8 @@ pub fn spawn_decode_audio_for_doc(
         }
     }
 
-    for clip in doc.timeline.clips.iter().filter(|c| c.sound.as_ref().is_some_and(|s| s.apart)) {
-        for source in [take_sounds::VOICE, take_sounds::SYSTEM] {
+    for clip in &doc.timeline.clips {
+        for source in take_sounds::played_beside(doc, clip) {
             let id = format!("{}{source}", clip.asset_id);
             if seen.insert(id.clone()) {
                 needed_ids.push(id);

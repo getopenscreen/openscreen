@@ -14531,8 +14531,8 @@ fn sync_audio_settings_to_mixer(
     } else {
         false
     };
-    // A clip that just got its own volumes plays the two sounds of its take.
-    if state.doc.timeline.clips.iter().any(|c| c.sound.as_ref().is_some_and(|s| s.apart)) {
+    // A clip that just got its own volumes, or lost some of its voice, plays the sounds of its take.
+    if state.doc.timeline.clips.iter().any(|c| !openscreen_app::take_sounds::played_beside(&state.doc, c).is_empty()) {
         spawn_decode_audio_for_doc_opts(&state.doc, audio, false);
     }
     if should_warm {

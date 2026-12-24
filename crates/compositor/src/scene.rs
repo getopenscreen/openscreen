@@ -873,6 +873,9 @@ pub struct SceneAudioTrack {
     /// Level lines the entry follows, multiplied: `[second since start_sec, level]`.
     #[serde(default)]
     pub lines: Vec<Vec<[f64; 2]>>,
+    /// The file whose loudness a voiceover follows, when it is not its own.
+    #[serde(default)]
+    pub heard_as: Option<String>,
 }
 
 /// `AxcutAudioTrack["kind"]` on the app side.

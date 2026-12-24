@@ -541,6 +541,9 @@ pub struct SceneAudioTrack {
     /// clips it plays over. `[second since start_sec, level]`, straight between points.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<Vec<[f64; 2]>>,
+    /// The file whose loudness a voiceover follows, when it is not its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_as: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1076,7 +1079,7 @@ fn project_recording_audio(
         start_sec: m.start_sec,
         end_sec: m.end_sec,
     }).collect();
-    let mut emit = |part: Interval, host: Interval, wav_start: f64, track: &SceneAudioTrack| {
+    let mut emit = |part: Interval, host: Interval, wav_start: f64, curve: Curve, track: &SceneAudioTrack| {
         let mut edges = vec![part.start_sec, part.end_sec];
         for speed in &speeds {
             for edge in [speed.start_sec, speed.end_sec] {
@@ -1092,13 +1095,13 @@ fn project_recording_audio(
             let (a, b) = (pair[0], pair[1]);
             let rate = speeds.iter().find(|r| a >= r.start_sec && a < r.end_sec)
                 .map_or(1.0, |r| r.speed);
-            // A generated voice follows the voice line of its clip.
+            // A generated voice follows the voice line of its clip, the system sound its own.
             let lines = doc.timeline.clips.iter()
                 .find(|c| c.timeline_start_sec <= a + 1e-9 && a + 1e-9 < c.timeline_end_sec)
-                .and_then(|c| Some((c, c.sound.as_ref().filter(|s| !s.voice.is_neutral())?)))
+                .and_then(|c| Some((c, c.sound.as_ref().filter(|s| !s.line(curve).is_neutral())?)))
                 .map(|(c, sound)| {
                     let base = c.source_start_sec - c.timeline_start_sec;
-                    clip_sound::points(&sound.voice, [a + base, b + base]).into_iter()
+                    clip_sound::points(sound.line(curve), [a + base, b + base]).into_iter()
                         .map(|(t, level)| [(t - base - a) / rate, level]).collect()
                 });
             tracks.push(SceneAudioTrack {
@@ -1135,7 +1138,7 @@ fn project_recording_audio(
                 end_sec: window.raw.end_sec.min(seg.end_sec),
             };
             if part.end_sec > part.start_sec {
-                emit(part, window.raw, window.wav_offset_sec, &take);
+                emit(part, window.raw, window.wav_offset_sec, Curve::Voice, &take);
             }
         }
     }
@@ -1144,14 +1147,27 @@ fn project_recording_audio(
     // obey the same silences, even when an erasure leaves no replacement take.
     if !mute_recording {
         for (clip, raw) in segments {
-            let Some(path) = assets.get(clip.asset_id.as_str())
-                .and_then(|a| a.camera_track.as_ref())
-                .and_then(|c| c.active_override_audio_path())
-            else { continue };
+            let Some(asset) = assets.get(clip.asset_id.as_str()) else { continue };
             let mut kept = vec![raw];
             for mute in &mutes {
                 kept = subtract_interval(&kept, *mute);
             }
+            // The mutes silence the mix of the take. Its system sound plays on in their place.
+            let mix = asset.effective_audio_source_path();
+            if let [_, Some(path)] = crate::take_sounds::played_apart(mix) {
+                let system = SceneAudioTrack {
+                    path,
+                    heard_as: Some(mix.to_owned()),
+                    kind: SceneAudioTrackKind::Voiceover,
+                    ..Default::default()
+                };
+                let replaced = kept.iter().fold(vec![raw], |rest, k| subtract_interval(&rest, *k));
+                for part in replaced {
+                    emit(part, raw, clip.source_start_sec, Curve::Others, &system);
+                }
+            }
+            let Some(path) = asset.camera_track.as_ref().and_then(|c| c.active_override_audio_path())
+            else { continue };
             let avatar = SceneAudioTrack {
                 path: path.to_owned(),
                 fade_in_sec: 0.02,
@@ -1160,7 +1176,7 @@ fn project_recording_audio(
                 ..Default::default()
             };
             for part in kept {
-                emit(part, raw, clip.source_start_sec, &avatar);
+                emit(part, raw, clip.source_start_sec, Curve::Voice, &avatar);
             }
         }
     }
@@ -1591,6 +1607,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             kind: SceneAudioTrackKind::Voiceover,
             playback_rate: None,
             lines: keys_line(piece.track, piece.source.start_sec),
+            heard_as: None,
         });
     }
     // A voice that runs across clips also follows the line of the clip it is heard on.
@@ -2261,6 +2278,7 @@ fn build_continuous_audio_tracks(
                 fade_out_sec,
                 kind,
                 lines: keys_line(t, from_sec),
+                heard_as: None,
             });
         } else {
             let mut played = 0.0_f64;
@@ -2288,6 +2306,7 @@ fn build_continuous_audio_tracks(
                     fade_out_sec: if is_last { fade_out_sec } else { 0.0 },
                     kind,
                     lines: keys_line(t, offset_sec + head_sec + played),
+                    heard_as: None,
                 });
                 played += this_sec;
                 slices += 1;
@@ -3728,6 +3747,60 @@ mod tests {
             (8.0, 2.25, 3.25, Some(2.0)),
             (8.5, 3.25, 4.25, None),
         ]);
+    }
+
+    #[test]
+    fn the_system_sound_plays_on_under_an_erased_or_replaced_voice() {
+        use crate::audio_live::{project_doc_raw_to_programme_sec, resolve_audio_mix};
+        let dir = std::env::temp_dir().join(format!("openscreen-system-under-voice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| {
+            std::fs::write(dir.join(name), [0; 100]).unwrap();
+            dir.join(name).to_string_lossy().into_owned()
+        };
+        let mut doc = narration_fixture();
+        let film = file("film.mp4");
+        doc.assets[0].original_path = film.clone();
+        file("film-voice.wav");
+        let system = file("film-system.wav");
+        let out = SceneOutput { width: 1280, height: 720, fps: Some(30.0) };
+        for own_volume in [false, true] {
+            if own_volume {
+                let mut sound = ClipSound { apart: true, ..Default::default() };
+                sound.others.raise_to(22., 0.25);
+                doc.timeline.clips[1].sound = Some(sound);
+            }
+            let scene = build_scene_description(&doc, out);
+            assert_eq!(scene.primary_mutes, [[7.0, 9.5], [10.0, 10.5]]);
+            let exported: Vec<_> = scene.audio_tracks.iter().filter(|t| t.path == system).collect();
+            assert!(exported.iter().all(|t| t.heard_as.as_deref() == Some(film.as_str())));
+            // Replaced at 7.5, 9.5 (twice as fast) and 10.5, erased at 11.75.
+            for raw in [6.5, 7.5, 9.5, 10.5, 11.25, 11.75] {
+                let live = resolve_audio_mix(&doc, raw, false).tracks.into_iter()
+                    .find(|t| t.asset_id == "screen#system");
+                let at = project_doc_raw_to_programme_sec(&doc, raw);
+                let cover = exported.iter().find(|t| {
+                    let len = (t.trim_end_sec.unwrap() - t.trim_start_sec) / t.playback_rate.unwrap_or(1.);
+                    t.start_sec <= at && at < t.start_sec + len
+                });
+                let replaced = [7.5, 9.5, 10.5, 11.75].contains(&raw);
+                assert_eq!(cover.is_some(), replaced, "export at {raw}");
+                assert_eq!(live.is_some(), replaced || own_volume, "preview at {raw}");
+                if let (Some(live), Some(t)) = (live, cover) {
+                    let source = t.trim_start_sec + (at - t.start_sec) * t.playback_rate.unwrap_or(1.);
+                    assert!((live.source_time_sec - source).abs() < 1e-6, "source at {raw}");
+                    let gain = t.lines.first().map_or(1., |l| clip_sound::gain(l[0][1]));
+                    assert!((live.gain - gain).abs() < 1e-6, "gain at {raw}");
+                    assert_eq!(gain, if own_volume { 0.25 } else { 1. });
+                }
+            }
+        }
+        // Footage that was cut out stays silent, and muting the recording mutes both sounds.
+        assert!(resolve_audio_mix(&doc, 8.5, false).tracks.is_empty());
+        doc.legacy_editor = Some(serde_json::json!({"recordingMuted": true}));
+        assert!(build_scene_description(&doc, out).audio_tracks.iter().all(|t| t.path != system));
+        assert!(resolve_audio_mix(&doc, 7.5, false).tracks.iter().all(|t| t.asset_id != "screen#system"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

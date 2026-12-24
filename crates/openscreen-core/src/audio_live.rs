@@ -787,8 +787,8 @@ pub fn resolve_audio_mix(
         .iter()
         .any(|m| timeline_sec >= m.start_sec && timeline_sec < m.end_sec);
 
-    let mut primary_muted = mute_recording || crate::scene::recording_muted(doc)
-        || in_mute_range || !in_kept || pos.is_none();
+    let silent = mute_recording || crate::scene::recording_muted(doc) || !in_kept || pos.is_none();
+    let mut voice_muted = in_mute_range;
 
     // Independent tracks (voiceover / music) are placed in output programme time and play at
     // their natural 1.0× speed (never sped up by video speed regions, matching v2.5.0 `VirtualPreview`).
@@ -826,7 +826,7 @@ pub fn resolve_audio_mix(
     if in_kept && pos.is_some() {
         for (track, window) in audible_narration(doc, Some(timeline_sec)) {
             let raw = window.raw;
-            primary_muted = true;
+            voice_muted = true;
             let local = timeline_sec - raw.start_sec;
             tracks.push(ActiveAudioTrackGain {
                 track_id: track.id.clone(),
@@ -841,15 +841,22 @@ pub fn resolve_audio_mix(
     }
 
     // A take that keeps its two sounds apart plays both files, each on its own line. They
-    // carry speech like the recording did, so music ducks under them the same way.
-    let apart = pos.as_ref().filter(|_| !primary_muted).filter(|p| {
-        doc.timeline.clips.iter().find(|c| c.id == p.clip.id)
-            .and_then(|c| c.sound.as_ref()).is_some_and(|s| s.apart)
-    });
-    if let Some(p) = apart {
-        primary_muted = true;
+    // carry speech like the recording did, so music ducks under them the same way. Where the
+    // voice was erased or replaced, the system sound plays on alone.
+    let mut primary_muted = silent || voice_muted;
+    if let Some(p) = pos.as_ref().filter(|_| !silent) {
+        let apart = p.clip.sound.as_ref().is_some_and(|s| s.apart);
+        primary_muted |= apart;
         for (source, gain) in [(crate::take_sounds::VOICE, voice_gain), (crate::take_sounds::SYSTEM, others_gain)] {
             let id = format!("{}{source}", p.clip.asset_id);
+            let plays = if voice_muted {
+                source == crate::take_sounds::SYSTEM && crate::take_sounds::planned(doc, &id).is_some()
+            } else {
+                apart
+            };
+            if !plays {
+                continue;
+            }
             tracks.push(ActiveAudioTrackGain {
                 track_id: id.clone(),
                 asset_id: id,

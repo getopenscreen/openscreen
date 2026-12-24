@@ -33,6 +33,18 @@ pub fn apart(media: &Path) -> Option<[Option<PathBuf>; 2]> {
 pub const VOICE: &str = "#voice";
 pub const SYSTEM: &str = "#system";
 
+/// Which files of its take a clip may play besides the mix: both once they have their own
+/// volume, only the system sound where a voice was erased or replaced.
+pub fn played_beside(doc: &crate::document::AxcutDocument, clip: &crate::document::AxcutClip) -> &'static [&'static str] {
+    if clip.sound.as_ref().is_some_and(|s| s.apart) {
+        &[VOICE, SYSTEM]
+    } else if !doc.timeline.mute_ranges.is_empty() || doc.audio_tracks.iter().any(crate::audio_live::is_narration) {
+        &[SYSTEM]
+    } else {
+        &[]
+    }
+}
+
 /// The file behind an asset of the mix plan, and the file whose loudness it follows.
 /// A take that lost its two files plays its mix as the voice.
 pub fn planned(doc: &crate::document::AxcutDocument, id: &str) -> Option<(String, String)> {

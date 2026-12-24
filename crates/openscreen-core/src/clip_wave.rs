@@ -71,8 +71,7 @@ pub fn clip_waves(
                 let at = clip.timeline_start_sec + (i as f64 + 0.5) * step;
                 let around = |file: &Option<Arc<[f32]>>, sec: f64| peak(file, sec - step * 0.5, sec + step * 0.5);
                 let voice = voices.iter().find(|(w, _)| w.raw.start_sec <= at && at < w.raw.end_sec);
-                let muted = voice.is_some()
-                    || doc.timeline.mute_ranges.iter().any(|m| m.start_sec <= at && at < m.end_sec);
+                let muted = doc.timeline.mute_ranges.iter().any(|m| m.start_sec <= at && at < m.end_sec);
                 let source = clip.source_start_sec + at - clip.timeline_start_sec;
                 let waiting = guide.get(guide.partition_point(|s| s.end_sec <= at)).is_some_and(|s| s.start_sec <= at);
                 let spoken = match voice {
@@ -81,8 +80,7 @@ pub fn clip_waves(
                     None if muted => 0.,
                     None => around(&recorded.voice, source),
                 };
-                let other = if muted { 0. } else { around(&recorded.system, source) };
-                (spoken, other)
+                (spoken, around(&recorded.system, source))
             })
             .unzip();
         let silent = recorded.voice.is_none() && recorded.system.is_none() && voices.iter().all(|(_, p)| p.is_none());
@@ -191,9 +189,9 @@ mod tests {
         assert_eq!((voice.len(), others.len()), (32, 32));
         near(&voice[1..7], 0.5);
         near(&voice[9..15], 1.);
-        // The generated voice replaces the whole recording, system sound included.
+        // The generated voice replaces the voice, the system sound plays on under it.
         near(&others[1..7], 1.);
-        near(&others[9..15], 0.);
+        near(&others[9..15], 1.);
         near(&others[17..23], 1.);
         near(&others[25..31], 0.);
     }

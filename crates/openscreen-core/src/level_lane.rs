@@ -6,7 +6,7 @@ use crate::{
     commands::DocumentCommand,
     document::{AxcutClip, AxcutDocument},
 };
-use crate::take_sounds::{planned, SYSTEM, VOICE};
+use crate::take_sounds::{planned, played_beside};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -763,8 +763,7 @@ pub fn answer(doc: &AxcutDocument, ask: LevelAsk) -> serde_json::Result<Value> {
             serde_json::to_value(set_clip_volume(doc, &clip_id, curve, gain_db, muted))?
         }
         LevelAsk::Files => doc.timeline.clips.iter()
-            .filter(|c| c.sound.as_ref().is_some_and(|s| s.apart))
-            .flat_map(|c| [VOICE, SYSTEM].map(|source| format!("{}{source}", c.asset_id)))
+            .flat_map(|c| played_beside(doc, c).iter().map(|source| format!("{}{source}", c.asset_id)))
             .filter_map(|id| planned(doc, &id).map(|(path, _)| (id, Value::from(path))))
             .collect::<serde_json::Map<_, _>>().into(),
     })

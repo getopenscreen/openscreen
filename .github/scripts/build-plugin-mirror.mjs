@@ -66,9 +66,10 @@ const DANGLING = [
 	/\bfull\s+(OpenScreen\s+)?plugin\b/i,
 	/\bconnect\s+OpenScreen\b/i,
 	// The directory refuses plugins that generate music from a prompt.
-	// The gap may wrap onto the next line, but not cross a blank line.
-	/\b(generat\w*|compos\w*)\b(?:[^.\n]|\n(?![ \t]*\n)){0,40}\bmusic\b/i,
-	/\bmusic\b(?:[^.\n]|\n(?![ \t]*\n)){0,40}\b(generat\w*|compos\w*)\b/i,
+	// The gap may wrap onto the next line, but never into a blank line, a
+	// list item, a quote, a heading or a table row. "Composite" is not music.
+	/\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b(?:[^.\n]|\n(?![ \t]*(?:\n|[-*+>#|]|\d+[.)]))){0,40}\bmusic\b/i,
+	/\bmusic\b(?:[^.\n]|\n(?![ \t]*(?:\n|[-*+>#|]|\d+[.)]))){0,40}\b(generat\w*|compos(?:e[ds]?|ers?|ing|itions?))\b/i,
 ];
 
 function walk(dir, root = dir) {

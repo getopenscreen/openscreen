@@ -79,9 +79,16 @@ describe("buildPluginMirror", () => {
 		}
 	});
 
-	it("allows music from a file, apart from generated narration", () => {
-		write("skills/demo/SKILL.md", "Generate the narration.\n\nMusic comes from a file.\n");
-		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).not.toThrow();
+	it("allows music from a file next to generated narration, and compositing", () => {
+		for (const text of [
+			"Generate the narration.\n\nMusic comes from a file.\n",
+			"- Generate narration\n- Use music from a file\n",
+			"- Use music from a file\n- Generate narration\n",
+			"Music: composite the video over it.\n",
+		]) {
+			write("skills/demo/SKILL.md", text);
+			expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).not.toThrow();
+		}
 	});
 
 	it("refuses a file the directory does not accept", () => {

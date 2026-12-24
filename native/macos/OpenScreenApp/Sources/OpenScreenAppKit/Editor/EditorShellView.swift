@@ -2872,6 +2872,34 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        let isFr = LocalizationManager.shared.currentLocale.hasPrefix("fr")
+        return Self.confirmUnsavedChanges(
+            in: controller,
+            saveTitle: isFr ? "Enregistrer et fermer" : "Save & Close",
+            warning: isFr
+                ? "Vos modifications non enregistrées seront perdues si vous fermez sans enregistrer."
+                : "Your unsaved changes will be lost if you close without saving."
+        )
+    }
+
+    /// Asks before another project replaces the open one. `false` keeps the open project.
+    public func confirmReplacingProject() -> Bool {
+        let isFr = LocalizationManager.shared.currentLocale.hasPrefix("fr")
+        return Self.confirmUnsavedChanges(
+            in: controller,
+            saveTitle: isFr ? "Enregistrer et continuer" : "Save & Continue",
+            warning: isFr
+                ? "Vos modifications non enregistrées seront perdues si vous continuez sans enregistrer."
+                : "Your unsaved changes will be lost if you continue without saving."
+        )
+    }
+
+    static func confirmUnsavedChanges(
+        in controller: AppDocumentController,
+        saveTitle: String,
+        warning: String,
+        runAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+    ) -> Bool {
         guard controller.dirty else { return true }
         let i18n = LocalizationManager.shared
         let isFr = i18n.currentLocale.hasPrefix("fr")
@@ -2880,16 +2908,15 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         alert.messageText = isFr
             ? "Enregistrer les modifications de « \(controller.document.project.title) » ?"
             : "Save changes to \"\(controller.document.project.title)\"?"
-        alert.informativeText = isFr
-            ? "Vos modifications non enregistrées seront perdues si vous fermez sans enregistrer."
-            : "Your unsaved changes will be lost if you close without saving."
-        alert.addButton(withTitle: isFr ? "Enregistrer et fermer" : "Save & Close")
+        alert.informativeText = warning
+        alert.addButton(withTitle: saveTitle)
         alert.addButton(withTitle: isFr ? "Ne pas enregistrer" : "Discard")
         alert.addButton(withTitle: i18n.string("settings.cancel"))
-        switch alert.runModal() {
+        switch runAlert(alert) {
         case .alertFirstButtonReturn:
             controller.saveProject()
-            return true
+            // A save that failed keeps the project open.
+            return !controller.dirty
         case .alertSecondButtonReturn:
             return true
         default:

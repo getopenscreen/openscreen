@@ -259,7 +259,8 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         let webcam = WebcamCaptureManager.shared
         let camPreview = FloatingCameraPreviewController.shared
         let editor = EditorMainWindowController.shared
-        guard editor.controller.loadProjectFile(url: projectURL) else { return }
+        guard editor.confirmReplacingProject(),
+              editor.controller.loadProjectFile(url: projectURL) else { return }
         hud.hide()
         camPreview.hide()
         if !capture.isRecording {

@@ -82,6 +82,29 @@ final class RecordingSafetyTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(controller.managedRecordings(services: services).bundles.first).inOpenProject)
     }
 
+    func testUnsavedEditsAreAskedAboutBeforeAnotherProjectOpens() throws {
+        let (controller, _, _, _) = try makeProject()
+        var asked = 0
+        func confirm(_ answer: NSApplication.ModalResponse) -> Bool {
+            EditorMainWindowController.confirmUnsavedChanges(in: controller, saveTitle: "Save", warning: "") { _ in
+                asked += 1
+                return answer
+            }
+        }
+        controller.dirty = false
+        XCTAssertTrue(confirm(.alertThirdButtonReturn))
+        XCTAssertEqual(asked, 0)
+
+        controller.dirty = true
+        XCTAssertFalse(confirm(.alertThirdButtonReturn))
+        XCTAssertTrue(controller.dirty)
+        XCTAssertTrue(confirm(.alertSecondButtonReturn))
+        XCTAssertFalse(controller.projects.contains { $0.id == "open" })
+        XCTAssertTrue(confirm(.alertFirstButtonReturn))
+        XCTAssertFalse(controller.dirty)
+        XCTAssertTrue(controller.projects.contains { $0.id == "open" })
+    }
+
     func testARecordingDoesNotStartOnAFullDisk() async {
         let capture = NativeScreenCaptureManager()
         var refusals: [String] = []

@@ -1009,6 +1009,7 @@ pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
         finish_retake(&mut doc, r)?;
         if let Some(spoken) = &v.spoken {
             follow_generated_voice(&mut doc, &r.clip_id, r.start..r.end, spoken)?;
+            doc.voice_words.insert(v.fitted.to_string_lossy().into_owned(), spoken.clone());
         }
     }
     for c in &plan.cameras {

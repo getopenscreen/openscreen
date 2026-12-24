@@ -924,7 +924,10 @@ impl Pane {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(openscreen_app::local_stt::voice_spans(&doc));
+            let _ = tx.send(openscreen_app::local_stt::voices(
+                &openscreen_app::settings_store::default_app_config_dir(),
+                &doc,
+            ));
         });
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(80), move || {
@@ -938,8 +941,7 @@ impl Pane {
             match rx.try_recv() {
                 Ok(found) => {
                     let mut doc = p.doc.borrow_mut();
-                    doc.voice_spans.extend(found);
-                    let moved = openscreen_core::stt::follow_voice(&mut doc);
+                    let moved = openscreen_core::stt::learn(&mut doc, found);
                     drop(doc);
                     if moved {
                         p.commit();

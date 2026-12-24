@@ -808,7 +808,7 @@ struct SttJobState {
     models_disk_bytes: Option<u64>,
     pending_transcript: Option<(String, Option<String>, AxcutTranscript)>,
     /// The project, and where the voice is in its recordings.
-    pending_voice: Option<(String, std::collections::BTreeMap<String, Vec<(f64, f64)>>)>,
+    pending_voice: Option<(String, openscreen_core::stt::Voices)>,
     pending_status: Option<String>,
     pending_stt_status: Option<String>,
     pending_settings_status: Option<String>,
@@ -2799,8 +2799,7 @@ impl Win32PilotSession {
             if let Some((project, found)) = stt.pending_voice.take() {
                 let state = &mut self.ctx.state;
                 if state.doc.project.id == project {
-                    state.doc.voice_spans.extend(found);
-                    if openscreen_core::stt::follow_voice(&mut state.doc) {
+                    if openscreen_core::stt::learn(&mut state.doc, found) {
                         state.scene_dirty = true;
                         self.ctx.layout_dirty = true;
                         self.ctx.needs_render = true;
@@ -12673,7 +12672,7 @@ fn enqueue_auto_transcribe_asset(ctx: &mut EditorWindowCtx, asset_id: String) {
 fn find_silences(ctx: &EditorWindowCtx) {
     let (doc, job) = (ctx.state.doc.clone(), Arc::clone(&ctx.stt_job));
     std::thread::spawn(move || {
-        let found = openscreen_app::local_stt::voice_spans(&doc);
+        let found = openscreen_app::local_stt::voices(&openscreen_app::settings_store::default_app_config_dir(), &doc);
         if let Ok(mut job) = job.lock() {
             job.pending_voice = Some((doc.project.id, found));
         }

@@ -4,7 +4,7 @@
 //! Mirrors `electron/stt/modelManager.ts`, `electron/stt/snapWordBoundaries.ts`,
 //! `electron/stt/transcriptionContract.ts`, and `electron/stt/whisperServer.ts`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -662,6 +662,29 @@ pub fn speech_in(pcm: &[f32]) -> Vec<(f64, f64)> {
     out.retain(|(a, b)| b - a >= 3);
     let time = |i: usize| i as f64 * HOP as f64 / 16_000.;
     out.into_iter().map(|(a, b)| (time(a), time(b))).collect()
+}
+
+/// What was heard in the sounds of a project, by their path.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Voices {
+    /// For its `voice_spans`.
+    pub spans: BTreeMap<String, Vec<(f64, f64)>>,
+    /// For its `voice_words`.
+    pub words: BTreeMap<String, crate::narration::recording::Spoken>,
+}
+
+/// Keep what was heard, and put the words where they are said. A generated voice moves its
+/// words only the first time: after that they are edited like any others.
+pub fn learn(doc: &mut AxcutDocument, heard: Voices) -> bool {
+    doc.voice_spans.extend(heard.spans);
+    let mut any = follow_voice(doc);
+    for (path, spoken) in heard.words {
+        if !doc.voice_words.contains_key(&path) {
+            any |= crate::narration::recording::follow_known_voice(doc, &path, &spoken);
+            doc.voice_words.insert(path, spoken);
+        }
+    }
+    any
 }
 
 /// The sound says where the silence is, never the transcription: take the pauses of

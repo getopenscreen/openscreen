@@ -55,6 +55,10 @@ pub struct AxcutDocument {
     /// Everything else is silence. See [`crate::stt::follow_voice`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub voice_spans: BTreeMap<String, Vec<(f64, f64)>>,
+    /// What each generated voice says and when, by the path of its sound.
+    /// The words of a voice listed here already have these times.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub voice_words: BTreeMap<String, crate::narration::recording::Spoken>,
 }
 
 impl AxcutDocument {
@@ -1354,6 +1358,7 @@ pub fn create_empty_document(
         legacy_editor: None,
         original_narration: None,
         voice_spans: BTreeMap::new(),
+        voice_words: BTreeMap::new(),
     }
 }
 

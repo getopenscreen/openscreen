@@ -451,7 +451,7 @@ final class NarrationModel: ObservableObject {
         listened = spoken
         Task { [weak self] in
             let raw = try? await Task.detached(priority: .utility) {
-                try NarrationCursor().step(document: OpenScreenDocument(json: snapshot), request: ["voiceSpans": true])
+                try NarrationCursor().step(document: OpenScreenDocument(json: snapshot), request: ["voices": true])
             }.value
             // A take only fits the text it started in.
             while self?.busy == true { try? await Task.sleep(nanoseconds: 80_000_000) }
@@ -606,6 +606,7 @@ final class NarrationModel: ObservableObject {
                         $0.transcript = updated.transcript
                         $0.timeline.clips = updated.timeline.clips
                         $0.voiceSpans = updated.voiceSpans
+                        $0.voiceWords = updated.voiceWords
                     }
                     reload(controller)
                 } catch {

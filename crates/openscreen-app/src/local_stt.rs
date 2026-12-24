@@ -588,9 +588,10 @@ pub fn transcribe_clip(
     Ok(json!({"clipId":clip_id,"assetId":clip.asset_id,"language":language,"wordCount":clip.word_refs.len()}))
 }
 
-/// Where the voice is in each transcribed recording the project knows nothing of yet, for
-/// its `voice_spans`. Reading the sound takes time: call it off the interface thread.
-pub fn voice_spans(doc: &openscreen_core::document::AxcutDocument) -> std::collections::BTreeMap<String, Vec<(f64, f64)>> {
+/// Listen to the voices the project knows nothing of yet, for [`openscreen_core::stt::learn`]:
+/// where they are in the transcribed recordings, and what the generated ones say.
+/// Reading the sound takes time: call it off the interface thread.
+pub fn voices(config_dir: &Path, doc: &openscreen_core::document::AxcutDocument) -> openscreen_core::stt::Voices {
     let spoken = |id: &str| doc.transcripts.iter().any(|t| t.asset_id == id && !t.words.is_empty());
     let mut found = std::collections::BTreeMap::new();
     for asset in doc.assets.iter().filter(|a| spoken(&a.id)) {
@@ -602,7 +603,19 @@ pub fn voice_spans(doc: &openscreen_core::document::AxcutDocument) -> std::colle
             found.insert(path.to_owned(), openscreen_core::stt::speech_in(&pcm));
         }
     }
-    found
+    let generated: std::collections::BTreeSet<_> = doc
+        .audio_tracks
+        .iter()
+        .filter(|t| t.track_id.as_deref() == Some(openscreen_core::audio_live::GENERATED_NARRATION))
+        .filter_map(|t| doc.assets.iter().find(|a| a.id == t.asset_id))
+        .filter(|a| !doc.voice_words.contains_key(&a.original_path) && Path::new(&a.original_path).is_file())
+        .map(|a| PathBuf::from(&a.original_path))
+        .collect();
+    let generated: Vec<_> = generated.into_iter().collect();
+    let language = crate::settings_store::load_persisted_settings(config_dir).tts_audio_config.stt_language;
+    let spoken = listen(config_dir, &generated, &language, &AtomicBool::new(false)).unwrap_or_default();
+    let words = generated.iter().zip(spoken).filter_map(|(p, s)| Some((p.to_string_lossy().into_owned(), s?))).collect();
+    openscreen_core::stt::Voices { spans: found, words }
 }
 
 /// A sound as the recognition reads it: one channel, 16 kHz.
@@ -637,21 +650,26 @@ pub fn hear(config_dir: &Path, take: &Path, vocabulary: &str, stop: &AtomicBool)
 
 /// Where each generated voice says its words. The engine only makes it more precise: without
 /// it, or without its model, nothing is downloaded and the sound still tells where the voice is.
-pub fn listen(config_dir: &Path, voices: &mut [crate::narration_media::Voice], language: &str, stop: &AtomicBool) -> Result<()> {
+pub fn listen(config_dir: &Path, sounds: &[PathBuf], language: &str, stop: &AtomicBool) -> Result<Vec<Option<recording::Spoken>>> {
+    if sounds.is_empty() {
+        return Ok(Vec::new());
+    }
     use crate::settings_store as cfg;
     let model = cfg::load_persisted_settings(config_dir).tts_audio_config.whisper_model;
     let server = discover_local_whisper_model(config_dir, Some(model.trim()).filter(|m| !m.is_empty()))
         .and_then(|model| crate::transcript_ops::spawn_managed_whisper_server(config_dir, model.to_str(), stop).ok());
     let transport = server.as_ref().map(|s| openscreen_core::stt::TcpWhisperTransport::new("127.0.0.1", s.port));
-    for voice in voices {
+    let mut out = Vec::new();
+    for sound in sounds {
         ensure!(!stop.load(Ordering::Relaxed), "Cancelled");
-        let pcm = voice_pcm(&voice.fitted)?;
+        let pcm = voice_pcm(sound)?;
         let spans = openscreen_core::stt::speech_in(&pcm);
-        let (Some(first), Some(last)) = (spans.first(), spans.last()) else { continue };
-        let heard = transport.as_ref().and_then(|t| recording::recognize(t, &pcm, language, "", stop).ok());
-        voice.spoken = Some(recording::Spoken { voice: first.0..last.1, heard: heard.unwrap_or_default() });
+        out.push(spans.first().zip(spans.last()).map(|(first, last)| {
+            let heard = transport.as_ref().and_then(|t| recording::recognize(t, &pcm, language, "", stop).ok());
+            recording::Spoken { voice: first.0..last.1, heard: heard.unwrap_or_default() }
+        }));
     }
-    Ok(())
+    Ok(out)
 }
 
 /// JSON response used by the macOS editor bridge.

@@ -1558,9 +1558,20 @@ public final class AppDocumentController: ObservableObject {
 
     /// What was measured in the sound outlives an undo, as in the shared history.
     private func restore(_ snapshot: AxcutDocumentModel) {
-        let measured = document.voiceSpans
+        let (spans, words) = (document.voiceSpans, document.voiceWords)
         document = snapshot
-        document.voiceSpans = measured
+        guard spans != snapshot.voiceSpans || words != snapshot.voiceWords else { return }
+        struct Measured: Encodable {
+            let spans: [String: [[Double]]]
+            let words: [String: AnyCodableValue]
+        }
+        guard let data = try? JSONEncoder().encode(Measured(spans: spans ?? [:], words: words ?? [:])),
+              let measured = try? JSONSerialization.jsonObject(with: data),
+              let core = try? OpenScreenDocument(json: makeSnapshot()),
+              (try? NarrationCursor().step(document: core, request: ["followVoice": measured])) != nil,
+              let updated = try? JSONDecoder().decode(AxcutDocumentModel.self, from: Data(core.toJSON().utf8))
+        else { return }
+        document = updated
     }
 
     /// Words moved onto the measured voice. Not an edit, so nothing to undo.

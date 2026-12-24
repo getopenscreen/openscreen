@@ -870,7 +870,10 @@ pub fn run(
     }
     check(cancel)?;
     progress(Task::Apply, 0, 1);
-    crate::local_stt::listen(config, &mut plan.voices, &plan.language, cancel)?;
+    let sounds: Vec<_> = plan.voices.iter().map(|v| v.fitted.clone()).collect();
+    for (voice, spoken) in plan.voices.iter_mut().zip(crate::local_stt::listen(config, &sounds, &plan.language, cancel)?) {
+        voice.spoken = spoken;
+    }
     Ok(plan)
 }
 

@@ -362,12 +362,12 @@ fn step(
             input["duration"].as_f64(),
         );
     }
-    if input["voiceSpans"] == true {
-        return Ok(serde_json::to_value(openscreen_app::local_stt::voice_spans(doc))?);
+    if input["voices"] == true {
+        let dir = openscreen_app::settings_store::default_app_config_dir();
+        return Ok(serde_json::to_value(openscreen_app::local_stt::voices(&dir, doc))?);
     }
     if let Some(found) = input.get("followVoice") {
-        doc.voice_spans.extend(serde_json::from_value::<std::collections::BTreeMap<_, _>>(found.clone())?);
-        return Ok(json!([openscreen_core::stt::follow_voice(doc)]));
+        return Ok(json!([openscreen_core::stt::learn(doc, serde_json::from_value(found.clone())?)]));
     }
     if let Some(transcript) = input.get("applyRecognition") {
         openscreen_app::local_stt::apply_recognition(doc, serde_json::from_value(transcript.clone())?, None)?;
@@ -2218,7 +2218,7 @@ mod tests {
             }
         }
         assert_eq!(ask(&mut doc, json!({"copied":[0, sheet.text.len()]})), json!([sheet.copied(0..sheet.text.len())]));
-        ask(&mut doc, json!({"followVoice":{"a.mp4":[[0.5, 1.5]]}}));
+        ask(&mut doc, json!({"followVoice":{"spans":{"a.mp4":[[0.5, 1.5]]},"words":{}}}));
         assert_eq!(doc.voice_spans["a.mp4"], [(0.5, 1.5)]);
     }
 

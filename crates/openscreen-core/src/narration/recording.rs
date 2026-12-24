@@ -2,7 +2,7 @@
 //! module owns where a take goes and how its words land in the text.
 use super::{edits, media, Editor, Session, Sheet, EPS};
 use crate::audio_live::is_legacy_voiceover;
-use crate::document::{AxcutAudioTrack, AxcutDocument, InsertedSpeechMode};
+use crate::document::{AxcutAudioTrack, AxcutDocument, AxcutWord, InsertedSpeechMode, WordSource};
 use crate::narration_clips::{stretch_hold, PROVIDER};
 use crate::stt::{normalize_whisper_inference, plan_audio_chunks, SttBackend, SttTiming, SttTransport};
 use anyhow::{ensure, Result};
@@ -330,7 +330,7 @@ impl<G> Session<'_, G> {
 }
 
 /// A generated voice as it sounds, timed from the start of its file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spoken {
     /// Where the voice starts and ends. The rest of the file is silence.
     pub voice: Range<f64>,
@@ -394,6 +394,56 @@ pub fn follow_generated_voice(doc: &mut AxcutDocument, clip: &str, span: Range<f
     retime(doc, clip, span, 0., &time_words(&text, spoken))
 }
 
+/// The same for a voice already on the timeline, whole or in pieces: a cut or an insertion
+/// shares its sound between several places, and each word goes where its sound is.
+pub(crate) fn follow_known_voice(doc: &mut AxcutDocument, path: &str, spoken: &Spoken) -> bool {
+    let sounds: Vec<_> = doc.assets.iter().filter(|a| a.original_path == path).map(|a| a.id.clone()).collect();
+    let mut any = false;
+    for tr in &mut doc.transcripts {
+        let clips: Vec<_> = doc.timeline.clips.iter().filter(|c| c.asset_id == tr.asset_id).map(|c| c.id.clone()).collect();
+        let on_clips = |id: Option<&String>| id.is_some_and(|id| clips.contains(id));
+        // Each piece: its place in the clip, and how far the sound file is from it.
+        let mut pieces: Vec<(Range<f64>, f64)> = doc.audio_tracks.iter()
+            .filter(|t| sounds.contains(&t.asset_id) && on_clips(t.clip_id.as_ref()))
+            .filter_map(|t| Some((t.source_start_sec?..t.source_end_sec?, t.offset_ms as f64 / 1000. - t.source_start_sec?)))
+            .collect();
+        pieces.sort_by(|a, b| (a.0.start + a.1).total_cmp(&(b.0.start + b.1)));
+        pieces.dedup_by(|a, b| (a.0.start - b.0.start).abs() < EPS);
+        let gone = doc.timeline.erased_narration.iter_mut().filter(|e| on_clips(Some(&e.clip_id)));
+        // A word with the voice of the recording says nothing about this one.
+        let mut words: Vec<_> = tr.words.iter_mut().chain(gone.map(|e| &mut e.word))
+            .filter(|w| w.source != Some(WordSource::Asr))
+            .filter_map(|w| {
+                let middle = (w.start_sec + w.end_sec) / 2.;
+                let piece = pieces.iter().position(|p| p.0.contains(&middle))?;
+                Some((middle + pieces[piece].1, piece, w))
+            })
+            .collect();
+        if words.is_empty() {
+            continue;
+        }
+        words.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let text: Vec<_> = words.iter().map(|w| w.2.text.clone()).collect();
+        let mut places: Vec<Vec<_>> = pieces.iter().map(|_| Vec::new()).collect();
+        for ((_, piece, word), h) in words.into_iter().zip(time_words(&text, spoken)) {
+            // A word whose sound is gone stays in the piece where it is written.
+            let middle = (h.start + h.end) / 2.;
+            let piece = pieces.iter().position(|p| p.0.contains(&(middle - p.1))).unwrap_or(piece);
+            places[piece].push((word, h));
+        }
+        for (words, (span, shift)) in places.into_iter().zip(&pieces) {
+            pack(words, span, *shift);
+        }
+        any = true;
+    }
+    for id in doc.timeline.clips.iter().map(|c| c.id.clone()).collect::<Vec<_>>() {
+        if any && doc.audio_tracks.iter().any(|t| sounds.contains(&t.asset_id) && t.clip_id.as_ref() == Some(&id)) {
+            let _ = edits::sync(doc, &id);
+        }
+    }
+    any
+}
+
 impl<G> Session<'_, G> {
     /// Fit an inserted clip to a take. It uses the text it replaces, then the free time after it,
     /// then the clip grows. Return where the take starts.
@@ -436,19 +486,22 @@ pub(super) fn retime(
         .collect();
     words.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
     ensure!(words.len() == heard.len(), "Recognized words do not match the text");
+    pack(words.into_iter().zip(heard.iter().cloned()).collect(), &span, skip - span.start);
+    edits::sync(doc, clip)
+}
+
+/// Write the times of words inside `span`, in order. `shift` is what the sound has more than it.
+fn pack(words: Vec<(&mut AxcutWord, Heard)>, span: &Range<f64>, shift: f64) {
     let count = words.len();
     let shortest = 0.001_f64.min((span.end - span.start) / count as f64);
     let mut at = span.start;
-    for (i, (word, h)) in words.into_iter().zip(heard).enumerate() {
+    for (i, (word, h)) in words.into_iter().enumerate() {
         // Keep room for the words still to come, whatever the engine answered.
         let last = span.end - shortest * (count - i) as f64;
-        word.start_sec = (span.start + h.start - skip).min(last).max(at);
-        word.end_sec = (span.start + h.end - skip)
-            .min(last + shortest)
-            .max(word.start_sec + shortest);
+        word.start_sec = (h.start - shift).min(last).max(at);
+        word.end_sec = (h.end - shift).min(last + shortest).max(word.start_sec + shortest);
         at = word.end_sec;
     }
-    edits::sync(doc, clip)
 }
 
 #[cfg(test)]
@@ -497,6 +550,58 @@ mod tests {
         remove_voice(&mut doc, "take");
         let left: Vec<_> = doc.audio_tracks.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(left, ["alone", "clip", "song"]);
+    }
+
+    #[test]
+    fn a_voice_generated_before_puts_its_words_where_it_says_them() {
+        // Estimated times put "chaque" after 4 s, so a take inserted there cut the voice too late.
+        let mut doc = crate::document::migrate_v2_project_to_axcut_document(
+            r#"{"version":2,"videoPath":"a.mp4","duration":10}"#, "p", "P", "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+        let (clip, host) = (doc.timeline.clips[0].id.clone(), doc.timeline.clips[0].asset_id.clone());
+        let word = |text: &str, a: f64, b: f64, source: &str| {
+            serde_json::json!({"id":text,"segmentId":text,"text":text,"startSec":a,"endSec":b,"source":source})
+        };
+        doc.transcripts = serde_json::from_value(serde_json::json!([{"assetId":host,"language":"fr","segments":[],"words":[
+            word("vérifier", 0., 4., "user"), word("ben", 4., 6., "user"),
+            word("chaque", 6., 7., "user"), word("perdu", 7., 8., "user"), word("montant.", 8., 9., "user"),
+            word("asr", 9.5, 10., "asr"),
+        ]}])).unwrap();
+        let mut sound = doc.assets[0].clone();
+        (sound.id, sound.original_path) = ("v".into(), "voice.wav".into());
+        doc.assets.push(sound);
+        let track = |id: &str, a: f64, b: f64, offset: u64| {
+            serde_json::json!({"id":id,"trackId":crate::audio_live::GENERATED_NARRATION,"assetId":"v","kind":"voiceover",
+                "clipId":clip,"startMs":a * 1000.,"endMs":b * 1000.,"sourceStartSec":a,"sourceEndSec":b,"offsetMs":offset})
+        };
+        // One more second of the voice, from 4 to 5, was cut out.
+        doc.audio_tracks = serde_json::from_value(serde_json::json!([track("1", 0., 4., 0), track("2", 6., 9., 5000)])).unwrap();
+        let heard = |text: &str, start: f64, end: f64| Heard { text: text.into(), start, end };
+        let spoken = Spoken { voice: 0.2..7.5, heard: vec![
+            heard("vérifier", 0.2, 1.5), heard("chaque", 1.5, 2.5), heard("perdu", 4.2, 4.8), heard("montant", 6., 7.5),
+        ] };
+        let mut history = crate::commands::CommandHistory::new(10);
+        history.push_snapshot("edit", doc.clone());
+        let known = crate::stt::Voices { words: [("voice.wav".to_owned(), spoken)].into(), ..Default::default() };
+        assert!(crate::stt::learn(&mut doc, known.clone()));
+        let times = |doc: &AxcutDocument| -> Vec<_> {
+            doc.transcripts[0].words.iter()
+                .map(|w| (w.text.clone(), (w.start_sec * 1000.).round(), (w.end_sec * 1000.).round())).collect()
+        };
+        let want = [
+            ("vérifier", 200., 1500.), ("chaque", 1500., 2500.), ("ben", 4000., 6000.),
+            ("perdu", 6000., 6001.), ("montant.", 7000., 8500.), ("asr", 9500., 10_000.),
+        ];
+        assert_eq!(times(&doc), want.map(|(t, a, b)| (t.to_owned(), a, b)));
+        // Heard once. Later edits keep their place, and an undo does not bring the old times back.
+        let kept = doc.clone();
+        crate::stt::learn(&mut doc, known);
+        assert_eq!(doc, kept);
+        history.undo(&mut doc).unwrap();
+        assert_eq!(times(&doc), times(&kept));
+        let reopened: AxcutDocument = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        assert_eq!(reopened, kept);
     }
 
     #[test]

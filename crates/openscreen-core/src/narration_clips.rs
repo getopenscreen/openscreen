@@ -490,6 +490,9 @@ fn duplicate_at(doc: &mut AxcutDocument, idx: usize, placement: usize) -> Result
         }};
     }
     copy_regions!(&mut doc.audio_tracks, "audio");
+    // Imported music keeps playing across the clips: only a voice belongs to its clip.
+    let music = crate::document::AudioTrackKind::Music;
+    doc.audio_tracks.retain(|t| t.kind != music || t.clip_id.as_ref() != Some(&id));
     copy_regions!(&mut doc.zoom_ranges, "zoom");
     copy_regions!(&mut doc.annotations, "ann");
     if let Some(layouts) = &mut doc.layout_regions {

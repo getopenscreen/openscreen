@@ -2121,6 +2121,20 @@ mod tests {
     }
 
     #[test]
+    fn duplicating_a_clip_leaves_its_music_alone() {
+        let mut doc = fixture_doc();
+        for kind in ["music", "voiceover"] {
+            doc.audio_tracks.push(serde_json::from_value(serde_json::json!({
+                "id": kind, "assetId": "a1", "kind": kind, "clipId": "clip_1",
+                "startMs": 0, "endMs": 500, "durationSec": 0.5
+            })).unwrap());
+        }
+        crate::narration_clips::duplicate_clip(&mut doc, "clip_1").unwrap();
+        let count = |kind| doc.audio_tracks.iter().filter(|t| t.kind == kind).count();
+        assert_eq!((count(AudioTrackKind::Music), count(AudioTrackKind::Voiceover)), (1, 2));
+    }
+
+    #[test]
     fn ambiguous_caption_and_tts_commands_leave_duplicates_untouched() {
         let mut doc = fixture_doc();
         crate::narration_clips::duplicate_clip(&mut doc, "clip_1").unwrap();

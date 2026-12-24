@@ -41,7 +41,12 @@ struct NarrationPreparationView: View {
                 Button(fr ? "Annuler" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(action) {
-                    if model.step == .settings { openSettings() } else { model.apply(store: store) }
+                    if model.step == .settings {
+                        model.resumeReviewAfterSettings = true
+                        openSettings()
+                    } else {
+                        model.apply(store: store)
+                    }
                     dismiss()
                 }
                 .buttonStyle(.osBorderedProminent).tint(palette.brand)
@@ -50,15 +55,32 @@ struct NarrationPreparationView: View {
         }
         .padding(22)
         .frame(width: 460)
-        .confirmationDialog(fr ? "Revenir au mode simple ?" : "Return to simple mode?",
-                            isPresented: $confirmSimple, titleVisibility: .visible) {
-            Button(fr ? "Réinitialiser mes choix" : "Reset my choices", role: .destructive) {
-                model.returnToSimple(store: store)
+        .foregroundStyle(palette.fg)
+        .background(palette.surface)
+        .sheet(isPresented: $confirmSimple) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(fr ? "Revenir au mode simple ?" : "Return to simple mode?")
+                    .font(.headline)
+                    .foregroundStyle(palette.fg)
+                Text(fr ? "Les choix par passage seront remplacés par les réglages simples." :
+                        "Per-passage choices will be replaced by the simple settings.")
+                    .foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button(fr ? "Annuler" : "Cancel") { confirmSimple = false }
+                        .keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button(fr ? "Réinitialiser mes choix" : "Reset my choices", role: .destructive) {
+                        confirmSimple = false
+                        model.returnToSimple(store: store)
+                    }
+                    .buttonStyle(.osBorderedProminent)
+                    .tint(.red)
+                }
             }
-            Button(fr ? "Annuler" : "Cancel", role: .cancel) {}
-        } message: {
-            Text(fr ? "Les choix par passage seront remplacés par les réglages simples." :
-                    "Per-passage choices will be replaced by the simple settings.")
+            .padding(20)
+            .frame(width: 400)
+            .background(palette.surface1)
         }
         .sheet(isPresented: $editing, onDismiss: { model.quote(store: store) }) {
             AdvancedNarrationView(model: model, fr: fr, palette: palette)
@@ -143,6 +165,8 @@ private struct AdvancedNarrationView: View {
         }
         .padding(22)
         .frame(width: 720)
+        .foregroundStyle(palette.fg)
+        .background(palette.surface)
     }
 
     private func legend(_ status: String, _ label: String) -> some View {
@@ -158,10 +182,11 @@ private struct AdvancedNarrationView: View {
 struct PassageMenu: View {
     @ObservedObject var model: NarrationModel
     let fr: Bool
+    var palette: ResolvedThemePalette = .loadFromRust(darkMode: true)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(heading).font(.caption)
+            Text(heading).font(.caption).foregroundStyle(palette.fg)
             choices(selection?.voice, present: selection?.hasVoice ?? true, locked: false,
                     keep: fr ? "Garder la voix" : "Keep voice",
                     without: fr ? "Rester sans voix" : "Stay without voice",
@@ -175,6 +200,15 @@ struct PassageMenu: View {
         }
         .padding(12)
         .frame(width: 480)
+        .foregroundStyle(palette.fg)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(palette.surface1)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(palette.border, lineWidth: 1)
+                )
+        )
     }
 
     private var selection: NarrationPlan.Selection? {

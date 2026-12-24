@@ -66,21 +66,21 @@
 					"files": [
 						"crates/openscreen-win/src/transcript_review.rs"
 					],
-					"pattern": "review::prepare\\(",
+					"pattern": "Plan::with_strategy\\(",
 					"min": 1
 				},
 				"linux": {
 					"files": [
 						"native/linux/openscreen-linux/src/widgets/transcript/review.rs"
 					],
-					"pattern": "core_review::prepare\\(",
+					"pattern": "Plan::with_strategy\\(",
 					"min": 1
 				},
 				"macos": {
 					"files": [
 						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift"
 					],
-					"pattern": "\"op\": \"prepare\"",
+					"pattern": "edit\\[\"op\"\\] = \"review\"",
 					"min": 1
 				}
 			}
@@ -96,21 +96,21 @@
 					"files": [
 						"crates/openscreen-win/src/transcript_review.rs"
 					],
-					"pattern": "review::remove\\(",
+					"pattern": "plan\\.choose\\(",
 					"min": 1
 				},
 				"linux": {
 					"files": [
 						"native/linux/openscreen-linux/src/widgets/transcript/review.rs"
 					],
-					"pattern": "core_review::remove\\(",
+					"pattern": "Choice::Remove",
 					"min": 1
 				},
 				"macos": {
 					"files": [
-						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationCanvas.swift"
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationPreparationView.swift"
 					],
-					"pattern": "\"op\": \"removeMedia\"",
+					"pattern": "voice == \"remove\"",
 					"min": 1
 				}
 			}
@@ -154,16 +154,16 @@
 			"platforms": {
 				"windows": {
 					"files": [
-						"crates/openscreen-win/src/narration_view.rs"
+						"crates/openscreen-win/src/narration_view/writing.rs"
 					],
-					"pattern": "\\.playhead\\(",
+					"pattern": "state\\.narration\\.spot\\(",
 					"min": 1
 				},
 				"linux": {
 					"files": [
 						"native/linux/openscreen-linux/src/widgets/transcript/writing.rs"
 					],
-					"pattern": "\\.playhead\\(",
+					"pattern": "\\.spot\\(&sheet,",
 					"min": 1
 				},
 				"macos": {

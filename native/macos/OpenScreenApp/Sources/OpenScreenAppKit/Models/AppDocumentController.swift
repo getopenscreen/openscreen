@@ -388,9 +388,11 @@ public final class AppDocumentController: ObservableObject {
     @Published public var composition: EditorCompositionSettings = EditorCompositionSettings() {
         didSet {
             guard !isHydratingComposition, composition != oldValue else { return }
+            let oldAspect = annotatedFrameAspect(token: oldValue.aspectRatio)
             syncCompositionToLegacyEditor()
             dirty = true
             syncCoreDocumentFromModel()
+            refitAnnotations(from: oldAspect)
             if composition.voiceEnhance != oldValue.voiceEnhance {
                 LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
             }
@@ -1543,12 +1545,53 @@ public final class AppDocumentController: ObservableObject {
     public func mutate(_ transform: (inout AxcutDocumentModel) -> Void) {
         undoSources.append(.localSnapshot(document))
         redoSources.removeAll()
+        let oldAspect = annotatedFrameAspect(token: composition.aspectRatio)
         transform(&document)
         document.project.updatedAt = ISO8601DateFormatter().string(from: Date())
         dirty = true
         syncCoreDocumentFromModel()
+        refitAnnotations(from: oldAspect)
         syncAudioAssetsToEngine()
         syncTransportAfterEdit()
+    }
+
+    /// Puts an annotation in the box its type belongs to (the frame, or the footage for a blur)
+    /// without moving it on screen. Part of the edit in progress: records no undo step of its own.
+    func reanchorAnnotation(id: String, at sec: Double) {
+        guard document.annotations.contains(where: {
+            $0.id == id && ($0.space == "frame") == ($0.type == .blur)
+        }) else { return }
+        applyAnnotationCommand(["type": "reanchorAnnotation", "id": id, "atSec": sec])
+    }
+
+    /// Width over height of the output frame, `nil` when no annotation depends on it.
+    private func annotatedFrameAspect(token: String) -> Double? {
+        guard document.annotations.contains(where: { $0.space == "frame" }),
+              let dims = try? coreDocument?.computeExportDimensions(quality: "1080p", aspectRatioOverride: token),
+              dims.height > 0 else { return nil }
+        return Double(dims.width) / Double(dims.height)
+    }
+
+    /// Keeps the shape of the annotations when an edit reshaped the frame, within the same undo step.
+    private func refitAnnotations(from oldAspect: Double?) {
+        guard let oldAspect,
+              let newAspect = annotatedFrameAspect(token: composition.aspectRatio),
+              abs(newAspect - oldAspect) > 1e-3 else { return }
+        applyAnnotationCommand(["type": "refitAnnotations", "fromAspect": oldAspect, "toAspect": newAspect])
+    }
+
+    private func applyAnnotationCommand(_ payload: [String: Any]) {
+        guard let coreDocument,
+              let command = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        do {
+            _ = try coreDocument.applyCommandJSON(String(decoding: command, as: UTF8.self), history: nil)
+            let json = Data(try coreDocument.toJSON().utf8)
+            document.annotations = try JSONDecoder().decode(AxcutDocumentModel.self, from: json).annotations
+            coreDocumentRevision &+= 1
+            onPreviewNeedsRender?()
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     public func undo() {

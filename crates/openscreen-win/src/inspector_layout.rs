@@ -7,6 +7,60 @@ use openscreen_core::document::{
 
 use crate::ui_model::*;
 
+/// A "Custom color" row for the selected annotation: its label, and a swatch that opens the colour
+/// picker. Returns the `y` under it.
+fn push_custom_color(
+    controls: &mut Vec<PanelControl>,
+    state: &EditorPilotState,
+    id: &str,
+    target: ColorPickerTarget,
+    is_preset: bool,
+    row: RectF,
+) -> f32 {
+    const SWATCH_W: f32 = 44.0;
+    let label = state.tr("settings.background.customColor", "Custom color").to_string();
+    let color = state
+        .annotation_color(target)
+        .and_then(|hex| parse_hex_u32(&hex))
+        .unwrap_or(0x10b981);
+    let picker_open = state.color_picker.as_ref().is_some_and(|cp| cp.target == target);
+    controls.push(PanelControl {
+        id: format!("{id}.lbl"),
+        rect: RectF {
+            x: row.x,
+            y: row.y + 5.0,
+            width: (row.width - SWATCH_W - 10.0).max(60.0),
+            height: 18.0,
+        },
+        kind: PanelControlKind::SectionHeader,
+        label: label.clone(),
+        value_label: String::new(),
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::None,
+    });
+    controls.push(PanelControl {
+        id: id.into(),
+        rect: RectF {
+            x: row.x + row.width - SWATCH_W,
+            y: row.y,
+            width: SWATCH_W,
+            height: row.height,
+        },
+        kind: PanelControlKind::Swatch,
+        label,
+        value_label: String::new(),
+        active: picker_open || !is_preset,
+        slider_frac: 0.0,
+        swatch_colors: Some([color, color]),
+        visual: ControlVisual::SolidSwatch(color),
+        action: InspectorControlAction::OpenColorPicker(target),
+    });
+    row.y + row.height + 10.0
+}
+
 /// Proportional glyph width estimator for 13px UI prose typography (`#230` Fix 3.10).
 pub(crate) fn estimate_prose_word_width(text: &str, editing: bool, max_w: f32) -> f32 {
     let sum: f32 = text.chars().map(crate::ui_model::prose_char_advance).sum();
@@ -1660,7 +1714,17 @@ pub(crate) fn build_inspector_controls(
                             action: InspectorControlAction::SetAnnotationTextColor(chex),
                         });
                     }
-                    y += 36.0;
+                    y += 32.0;
+                    let is_preset =
+                        TEXT_COLORS.iter().any(|(hex, _)| ann.style.color.eq_ignore_ascii_case(hex));
+                    y = push_custom_color(
+                        &mut controls,
+                        state,
+                        "sel.ann.color.custom",
+                        ColorPickerTarget::AnnotationText,
+                        is_preset,
+                        RectF { x: ix, y, width: iw, height: 28.0 },
+                    );
 
                     controls.push(PanelControl {
                         id: "sel.ann.plateHdr".into(),
@@ -1705,7 +1769,16 @@ pub(crate) fn build_inspector_controls(
                             action: InspectorControlAction::SetAnnotationBgPlate(key),
                         });
                     }
-                    y += 42.0;
+                    y += 38.0;
+                    let is_preset = cur_plate != "custom";
+                    y = push_custom_color(
+                        &mut controls,
+                        state,
+                        "sel.ann.plate.custom",
+                        ColorPickerTarget::AnnotationPlate,
+                        is_preset,
+                        RectF { x: ix, y, width: iw, height: 28.0 },
+                    );
 
                     controls.push(PanelControl {
                         id: "sel.ann.animHdr".into(),
@@ -1875,7 +1948,17 @@ pub(crate) fn build_inspector_controls(
                             action: InspectorControlAction::SetAnnotationArrowColor(chex),
                         });
                     }
-                    y += 36.0;
+                    y += 32.0;
+                    let is_preset =
+                        ARROW_COLORS.iter().any(|(hex, _)| cur_color.eq_ignore_ascii_case(hex));
+                    y = push_custom_color(
+                        &mut controls,
+                        state,
+                        "sel.ann.arrowColor.custom",
+                        ColorPickerTarget::AnnotationArrow,
+                        is_preset,
+                        RectF { x: ix, y, width: iw, height: 28.0 },
+                    );
 
                     controls.push(PanelControl {
                         id: "sel.ann.strokeWidth".into(),

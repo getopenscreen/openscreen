@@ -1246,7 +1246,7 @@ fn stage_pip_zoom_annotation_resize_and_hud_monitor_clamping() {
         content: "Note".into(),
         text_content: Some("Note".into()),
         image_content: None,
-        space: None,
+        space: Some("frame".into()),
         position: Point2D { x: 10.0, y: 10.0 },
         size: Size2D {
             width: 24.0,

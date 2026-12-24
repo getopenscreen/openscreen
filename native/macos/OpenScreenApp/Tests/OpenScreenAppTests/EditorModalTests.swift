@@ -121,6 +121,40 @@ final class EditorModalTests: XCTestCase {
         XCTAssertFalse(coord.showStarPrompt)
     }
 
+    func testCustomAnnotationColorReadsEveryStoredForm() {
+        XCTAssertEqual(BackgroundPaletteCatalog.opaqueHex(css: "#ABC"), "#aabbcc")
+        XCTAssertEqual(BackgroundPaletteCatalog.opaqueHex(css: "rgba(10,13,18,0.76)"), "#0a0d12")
+        XCTAssertNil(BackgroundPaletteCatalog.opaqueHex(css: "transparent"))
+        XCTAssertNil(BackgroundPaletteCatalog.opaqueHex(css: "rgba(0,0,0,0)"))
+    }
+
+    @MainActor
+    func testAnnotationsLiveOnTheFrameAndABlurOnTheFootage() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        controller.addAnnotation(type: .text, at: 0.5)
+        guard case let .annotation(id)? = controller.selection else { return XCTFail("nothing added") }
+        func annotation() throws -> AxcutAnnotationRegionModel {
+            try XCTUnwrap(controller.document.annotations.first { $0.id == id })
+        }
+        XCTAssertEqual(try annotation().space, "frame")
+
+        controller.mutate { doc in
+            let index = doc.annotations.firstIndex { $0.id == id }!
+            doc.annotations[index].type = .blur
+        }
+        controller.reanchorAnnotation(id: id, at: 0.5)
+        XCTAssertNil(try annotation().space)
+        controller.undo()
+        XCTAssertEqual(try annotation().space, "frame", "One undo step covers the type and the box")
+
+        controller.mutateComposition { $0.aspectRatio = "16:9" }
+        let wide = try annotation().size
+        controller.mutateComposition { $0.aspectRatio = "1:1" }
+        XCTAssertGreaterThan(try annotation().size.width, wide.width * 1.5, "It keeps its shape")
+        controller.undo()
+        XCTAssertEqual(try annotation().size, wide)
+    }
+
     func testAnnotationGimbalMathMatchesV25TextAndArrowBounds() {
         // Canonical text font size scaling bounds (`8...200`, matching v2.5 `SETTING_BOUNDS.annotationFontSize`).
         XCTAssertEqual(AnnotationGimbalMath.scaledFontSize(startFont: 32, startHeight: 100, nextHeight: 200), 64)

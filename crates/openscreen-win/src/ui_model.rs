@@ -501,6 +501,9 @@ pub struct AnnotationDrag {
 /// - `AnnotationType::Figure`: tight `arrowRect` <-> square `arrowBox` transform in pixel space
 ///   with aspect-ratio locked scaling so arrows never stretch.
 /// - `Blur` / `Image`: free resize.
+///
+/// `orig_doc` holds the annotation as the gesture starts, already in the box it moves in
+/// (`openscreen_core::annotation_space::reanchor`); its `space` is written along with the rect.
 pub fn apply_preview_annotation_drag(
     doc: &mut AxcutDocument,
     orig_doc: &AxcutDocument,
@@ -593,6 +596,10 @@ pub fn apply_preview_annotation_drag(
     };
     let [nx, ny, nw, nh] = next_rect;
     pill_ops::edit_annotation(doc, id, |ann| {
+        if let Some(start) = orig_ann.filter(|start| start.space != ann.space) {
+            ann.space.clone_from(&start.space);
+            ann.style.font_size = start.style.font_size;
+        }
         ann.position.x = (nx * 100.0) as f64;
         ann.position.y = (ny * 100.0) as f64;
         ann.size.width = (nw * 100.0) as f64;
@@ -3508,7 +3515,10 @@ pub enum ActiveDrag {
         anchor_y: f32,
         orig_rect: [f32; 4],
         viewport_rect: RectF,
+        /// The document before the gesture, for undo.
         orig_doc: Box<AxcutDocument>,
+        /// The same, with the annotation moved to the box it is dragged in.
+        start_doc: Box<AxcutDocument>,
     },
     PreviewWebcamPip {
         viewport_rect: RectF,
@@ -3720,6 +3730,9 @@ pub enum ColorPickerTarget {
     BgSolid,
     CamBgGradient,
     CamBgSolid,
+    AnnotationText,
+    AnnotationPlate,
+    AnnotationArrow,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -8680,7 +8693,20 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
 }
 
 impl EditorPilotState {
+    /// After a type change: a blur goes back to the footage, anything else to the frame.
+    fn reanchor_annotation(&mut self, id: &str) {
+        openscreen_core::annotation_space::reanchor(&mut self.doc, id, self.timeline_sec);
+    }
+
     pub fn apply_panel_action(&mut self, action: InspectorControlAction) {
+        use openscreen_core::scene::resolve_document_aspect_ratio;
+        let from_aspect = resolve_document_aspect_ratio(&self.doc, None);
+        self.run_panel_action(action);
+        let to_aspect = resolve_document_aspect_ratio(&self.doc, None);
+        openscreen_core::annotation_space::refit(&mut self.doc, from_aspect, to_aspect);
+    }
+
+    fn run_panel_action(&mut self, action: InspectorControlAction) {
         let undo_snapshot =
             panel_action_undo_label(&action, self.active_drag.is_some()).map(|lbl| (lbl, self.doc.clone()));
         match action {
@@ -9943,6 +9969,7 @@ impl EditorPilotState {
                             }
                         }
                     }) {
+                        self.reanchor_annotation(&sel);
                         self.dirty = true;
                         self.scene_dirty = true;
                     }
@@ -10071,6 +10098,7 @@ impl EditorPilotState {
                         a.image_content = Some(path.clone());
                         a.content = path.clone();
                     }) {
+                        self.reanchor_annotation(&sel);
                         self.dirty = true;
                         self.scene_dirty = true;
                     }
@@ -11950,6 +11978,11 @@ impl EditorPilotState {
             ColorPickerTarget::CamBgGradient | ColorPickerTarget::CamBgSolid => {
                 self.cam_custom_bg.clone()
             }
+            ColorPickerTarget::AnnotationText
+            | ColorPickerTarget::AnnotationPlate
+            | ColorPickerTarget::AnnotationArrow => {
+                self.annotation_color(target).unwrap_or_default()
+            }
         };
         let (seed_hex, stop2_hex, angle_deg, two_stop_mode) = match target {
             ColorPickerTarget::BgGradient | ColorPickerTarget::CamBgGradient => {
@@ -11965,7 +11998,11 @@ impl EditorPilotState {
                     ("#10b981".to_string(), "#0f766e".to_string(), 135.0, true)
                 }
             }
-            ColorPickerTarget::BgSolid | ColorPickerTarget::CamBgSolid => {
+            ColorPickerTarget::BgSolid
+            | ColorPickerTarget::CamBgSolid
+            | ColorPickerTarget::AnnotationText
+            | ColorPickerTarget::AnnotationPlate
+            | ColorPickerTarget::AnnotationArrow => {
                 let s = normalize_hex_color(&current_val).unwrap_or_else(|| "#10b981".to_string());
                 (s.clone(), s, 135.0, false)
             }
@@ -12041,7 +12078,40 @@ impl EditorPilotState {
                 self.cam_bg_mode = CamBackgroundMode::Custom;
                 self.sync_camera_to_doc();
             }
+            ColorPickerTarget::AnnotationText
+            | ColorPickerTarget::AnnotationPlate
+            | ColorPickerTarget::AnnotationArrow => {
+                let Some(sel) = self.selected_id.clone() else {
+                    return;
+                };
+                if pill_ops::edit_annotation(&mut self.doc, &sel, |a| match target {
+                    ColorPickerTarget::AnnotationText => a.style.color.clone_from(&val),
+                    ColorPickerTarget::AnnotationPlate => a.style.background_color.clone_from(&val),
+                    _ => {
+                        a.figure_data
+                            .get_or_insert_with(default_annotation_figure_data)
+                            .color
+                            .clone_from(&val);
+                    }
+                }) {
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+            }
         }
+    }
+
+    /// The colour of the selected annotation that `target` edits, as `#rrggbb`. `None` when it has
+    /// none (no background).
+    pub fn annotation_color(&self, target: ColorPickerTarget) -> Option<String> {
+        let sel = self.selected_id.as_deref()?;
+        let ann = self.doc.annotations.iter().find(|a| a.id == sel)?;
+        let stored = match target {
+            ColorPickerTarget::AnnotationText => ann.style.color.as_str(),
+            ColorPickerTarget::AnnotationPlate => ann.style.background_color.as_str(),
+            _ => ann.figure_data.as_ref()?.color.as_str(),
+        };
+        openscreen_core::style_math::opaque_hex(stored)
     }
 
     pub fn apply_color_picker_hex_draft(&mut self) {
@@ -12080,6 +12150,9 @@ impl EditorPilotState {
                         ColorPickerTarget::CamBgGradient | ColorPickerTarget::CamBgSolid => {
                             "Update camera layout"
                         }
+                        ColorPickerTarget::AnnotationText
+                        | ColorPickerTarget::AnnotationPlate
+                        | ColorPickerTarget::AnnotationArrow => "Update annotation",
                     };
                     self.history.push_snapshot(label, prev_doc);
                 }

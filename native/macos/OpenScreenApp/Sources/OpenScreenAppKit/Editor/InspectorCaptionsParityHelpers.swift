@@ -1020,6 +1020,17 @@ public enum BackgroundPaletteCatalog {
         )
     }
 
+    /// `#rrggbb` of a hex, `rgb()` or `rgba()` colour, `nil` when it is transparent or not a colour.
+    public static func opaqueHex(css: String) -> String? {
+        let value = css.trimmingCharacters(in: .whitespaces).lowercased()
+        guard value.hasPrefix("rgb"), let open = value.firstIndex(of: "(") else { return normalizeHex(value) }
+        let channels = value[value.index(after: open)...]
+            .split(separator: ",")
+            .compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " )"))) }
+        guard channels.count >= 3, channels.count < 4 || channels[3] > 0 else { return nil }
+        return hexString(r: Int(channels[0].rounded()), g: Int(channels[1].rounded()), b: Int(channels[2].rounded()))
+    }
+
     public static func hexString(r: Int, g: Int, b: Int) -> String {
         let cr = min(255, max(0, r))
         let cg = min(255, max(0, g))
@@ -1340,5 +1351,30 @@ public enum OutputFormatHelper {
             }
         }
         return foundAnyClip ? .sameAspect : .sameAspect
+    }
+}
+
+/// A `#rrggbb` field. Return applies what was typed; anything else restores the current colour.
+struct HexColorField: View {
+    let hex: String?
+    let onPick: (String) -> Void
+    @State private var text = ""
+
+    var body: some View {
+        TextField("#rrggbb", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 10.5, design: .monospaced))
+            .frame(width: 78)
+            .osTextCursor()
+            .onAppear { text = hex ?? "" }
+            .onChange(of: hex) { text = $0 ?? "" }
+            .onSubmit {
+                if let typed = BackgroundPaletteCatalog.normalizeHex(text) {
+                    text = typed
+                    if typed != hex { onPick(typed) }
+                } else {
+                    text = hex ?? ""
+                }
+            }
     }
 }

@@ -2732,6 +2732,35 @@ public struct FloatingInspectorView: View {
         }
     }
 
+    /// Any colour for an annotation: a hex field and the system colour picker.
+    private func customAnnotationColorRow(
+        hex css: String,
+        palette p: ResolvedThemePalette,
+        onPick: @escaping (String) -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(i18n.string("inspector.customColor", fallback: i18n.currentLocale.hasPrefix("fr") ? "Couleur personnalisée" : "Custom color"))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(p.fg2)
+            Spacer()
+            HexColorField(hex: BackgroundPaletteCatalog.opaqueHex(css: css), onPick: onPick)
+            ColorPicker(
+                "",
+                selection: Binding(
+                    get: { BackgroundPaletteCatalog.opaqueHex(css: css).map { BackgroundPaletteCatalog.swiftUIColor(hex: $0) } ?? .clear },
+                    set: { newColor in
+                        let picked = BackgroundPaletteCatalog.hexString(from: NSColor(newColor))
+                        if picked != BackgroundPaletteCatalog.opaqueHex(css: css) { onPick(picked) }
+                    }
+                ),
+                supportsOpacity: false
+            )
+            .labelsHidden()
+            .frame(width: 28, height: 22)
+            .osInteractiveCursor()
+        }
+    }
+
     // MARK: - Full Annotation Inspector (`Text` | `Arrow` | `Blur` | `Image`, P1-9)
 
     private func annotationInspectorBody(index idx: Int, palette p: ResolvedThemePalette) -> some View {
@@ -2763,6 +2792,7 @@ public struct FloatingInspectorView: View {
                                 doc.annotations[idx].blurData = BlurDataModel()
                             }
                         }
+                        controller.reanchorAnnotation(id: ann.id, at: ann.startMs / 1000.0)
                     } label: {
                         Text(item.label)
                             .font(.system(size: 11.5, weight: active ? .semibold : .medium))
@@ -2864,6 +2894,9 @@ public struct FloatingInspectorView: View {
                                 .buttonStyle(.osPlain)
                             }
                         }
+                        customAnnotationColorRow(hex: ann.style.color, palette: p) { hex in
+                            controller.updateAnnotationRegion(id: ann.id) { $0.style.color = hex }
+                        }
                     }
 
                     // Background plate (`None` | `Dark` | `Light`)
@@ -2879,7 +2912,8 @@ public struct FloatingInspectorView: View {
                                 let active: Bool = {
                                     if bgVal == "transparent" { return cur.isEmpty || cur == "none" || cur == "transparent" }
                                     if bgVal.contains("255,255,255") { return cur.contains("255,255,255") || cur == "#ffffff" || cur == "light" }
-                                    return !cur.isEmpty && cur != "none" && cur != "transparent" && !cur.contains("255,255,255") && cur != "#ffffff" && cur != "light"
+                                    // A colour of the user's own is a hex value, and none of the three.
+                                    return (cur.hasPrefix("rgb") && !cur.contains("255,255,255")) || cur == "dark"
                                 }()
                                 Button {
                                     controller.mutate { $0.annotations[idx].style.backgroundColor = bgVal }
@@ -2894,6 +2928,9 @@ public struct FloatingInspectorView: View {
                                 }
                                 .buttonStyle(.osPlain)
                             }
+                        }
+                        customAnnotationColorRow(hex: ann.style.backgroundColor, palette: p) { hex in
+                            controller.updateAnnotationRegion(id: ann.id) { $0.style.backgroundColor = hex }
                         }
                     }
 
@@ -2973,6 +3010,13 @@ public struct FloatingInspectorView: View {
                                     .overlay(Circle().stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
                             }
                             .buttonStyle(.osPlain)
+                        }
+                    }
+                    customAnnotationColorRow(hex: fig.color, palette: p) { hex in
+                        controller.updateAnnotationRegion(id: ann.id) { region in
+                            var updated = region.figureData ?? FigureDataModel()
+                            updated.color = hex
+                            region.figureData = updated
                         }
                     }
 

@@ -8,6 +8,7 @@
 
 pub mod ai;
 pub mod ai_http;
+pub mod annotation_space;
 pub mod audio_dsp;
 pub mod audio_live;
 pub mod camera;

@@ -7066,14 +7066,19 @@ unsafe extern "system" fn editor_wnd_proc(
                             orig_rect,
                             viewport_rect,
                             ref orig_doc,
+                            ref start_doc,
                         } => {
                             let dx = (x - anchor_x) / viewport_rect.width.max(1.0);
                             let dy = (y - anchor_y) / viewport_rect.height.max(1.0);
                             let aspect =
                                 (viewport_rect.width / viewport_rect.height.max(1.0)).max(0.1);
-                            if crate::ui_model::apply_preview_annotation_drag(
+                            // A click is not a move: it writes nothing.
+                            let still = dx == 0.0
+                                && dy == 0.0
+                                && ctx.state.doc.annotations == orig_doc.annotations;
+                            if !still && crate::ui_model::apply_preview_annotation_drag(
                                 &mut ctx.state.doc,
-                                orig_doc,
+                                start_doc,
                                 id,
                                 crate::ui_model::AnnotationDrag {
                                     handle,
@@ -8339,14 +8344,30 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 x,
                 y,
             ) {
-                if let Some(ann) = ctx.state.doc.annotations.iter().find(|a| a.id == ann_id) {
+                let orig_doc = Box::new(ctx.state.doc.clone());
+                let mut start_doc = orig_doc.clone();
+                openscreen_core::annotation_space::reanchor(
+                    &mut start_doc,
+                    &ann_id,
+                    ctx.state.timeline_sec,
+                );
+                if let Some(ann) = start_doc.annotations.iter().find(|a| a.id == ann_id) {
                     let orig_rect = [
-                        (ann.position.x as f32 / 100.0).clamp(0.0, 0.96),
-                        (ann.position.y as f32 / 100.0).clamp(0.0, 0.96),
-                        (ann.size.width as f32 / 100.0).clamp(0.04, 1.0),
-                        (ann.size.height as f32 / 100.0).clamp(0.04, 1.0),
+                        ann.position.x as f32 / 100.0,
+                        ann.position.y as f32 / 100.0,
+                        (ann.size.width as f32 / 100.0).clamp(0.01, 1.0),
+                        (ann.size.height as f32 / 100.0).clamp(0.01, 1.0),
                     ];
-                    let orig_doc = Box::new(ctx.state.doc.clone());
+                    let drag_box = if openscreen_core::annotation_space::is_on_frame(ann) {
+                        crate::ui_model::RectF {
+                            x: layout.viewport.x,
+                            y: layout.viewport.y,
+                            width: layout.viewport.width,
+                            height: layout.viewport.height,
+                        }
+                    } else {
+                        vp_rect
+                    };
                     ctx.state.selected_id = Some(ann_id.clone());
                     ctx.state.inspector_open = true;
                     ctx.state.active_drag = Some(ActiveDrag::PreviewAnnotation {
@@ -8355,8 +8376,9 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         anchor_x: x,
                         anchor_y: y,
                         orig_rect,
-                        viewport_rect: vp_rect,
+                        viewport_rect: drag_box,
                         orig_doc,
+                        start_doc,
                     });
                     unsafe { SetCapture(hwnd) };
                     started_direct_drag = true;

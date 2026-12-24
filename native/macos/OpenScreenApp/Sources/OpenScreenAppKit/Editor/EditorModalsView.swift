@@ -1066,14 +1066,16 @@ public struct ManageRecordingsModalView: View {
         } message: {
             let size = fileSize(selected.reduce(0) { $0 + $1.totalSizeBytes })
             let sidecars = selected.reduce(0) { $0 + $1.sidecars.count }
-            let users = Set(selected.flatMap(\.usedBy)).sorted().joined(separator: ", ")
-            Text((isFr
+            let users: String = Set(selected.flatMap(\.usedBy)).sorted().joined(separator: ", ")
+            let question: String = isFr
                 ? "Déplacer \(selected.count) enregistrement(s) (\(size)) vers la Corbeille ?"
-                : "Move \(selected.count) recording(s) (\(size)) to Trash?")
-                + (sidecars == 0 ? "" : "\n" + (isFr
-                    ? "Inclut \(sidecars) fichier(s) associé(s)."
-                    : "Includes \(sidecars) associated file(s)."))
-                + (users.isEmpty ? "" : "\n" + (isFr ? "Utilisé par : " : "Used by: ") + users))
+                : "Move \(selected.count) recording(s) (\(size)) to Trash?"
+            let files: String = isFr
+                ? "Inclut \(sidecars) fichier(s) associé(s)."
+                : "Includes \(sidecars) associated file(s)."
+            let usedBy: String = isFr ? "Utilisé par : \(users)" : "Used by: \(users)"
+            let lines: [String] = [question, sidecars == 0 ? "" : files, users.isEmpty ? "" : usedBy]
+            Text(lines.filter { !$0.isEmpty }.joined(separator: "\n"))
         }
     }
 

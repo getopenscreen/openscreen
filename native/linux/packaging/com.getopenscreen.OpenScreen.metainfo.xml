@@ -35,6 +35,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.7" date="2026-12-24">
+      <description>
+        <p>Type or record anywhere in the transcript, silences included. Existing text is never overwritten and always follows the voice you hear, and the system sound stays under a replaced voice.</p>
+        <p>Adjust volumes directly on the curves of clips and added sounds, and give every annotation an entrance and an exit animation. OpenScreen asks before closing with unsaved edits.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.6" date="2026-12-23">
       <description>
         <p>The transcript of a new recording only reads your voice, not the system sound. Clips show your voice and the other sounds as two separate curves, and inserted clips can be moved on the timeline.</p>

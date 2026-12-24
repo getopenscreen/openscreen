@@ -35,6 +35,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.8" date="2026-12-25">
+      <description>
+        <p>Keep the following word visible in the transcript and captions when recording a longer voice take over a selection.</p>
+        <p>On macOS, dismiss the floating Cut video pill on Escape or outside clicks, return to the generation summary after closing AI Settings, render opaque passage and confirmation menus, and refresh total timeline duration immediately after restoring a cut.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.7" date="2026-12-24">
       <description>
         <p>Type or record anywhere in the transcript, silences included. Existing text is never overwritten and always follows the voice you hear, and the system sound stays under a replaced voice.</p>

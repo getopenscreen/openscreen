@@ -185,6 +185,7 @@ impl TimelineEdit {
                             })
                             .map(|d| d * 1000.0)
                             .unwrap_or(0.0);
+                        let film_end = next.timeline.clips.last().map(|c| c.timeline_end_sec * 1000.0);
                         let track = next
                             .audio_tracks
                             .iter_mut()
@@ -200,8 +201,15 @@ impl TimelineEdit {
 
                         if (new_dur - old_dur).abs() < 1.0 {
                             // Body translation preserves media in-point offset and duration.
+                            // What the end of the film hid comes back when there is room for it.
+                            let sound_end = new_start + old_dur
+                                + track.end_overflow_ms.unwrap_or(0) as f64;
+                            let end = film_end.map_or(sound_end, |film| {
+                                sound_end.min(film.max(new_start + old_dur))
+                            });
                             track.start_ms = new_start;
-                            track.end_ms = new_start + old_dur;
+                            track.end_ms = end;
+                            track.end_overflow_ms = super::tools::overflow_ms(sound_end - end);
                         } else if (new_end - old_end).abs() < 1.0 {
                             // Left-edge trim shifts in-point offset while anchoring `end_ms`.
                             let delta_ms = new_start - old_start;
@@ -228,6 +236,7 @@ impl TimelineEdit {
                             }
                             track.start_ms = old_start;
                             track.end_ms = clamped_end;
+                            track.end_overflow_ms = None;
                             if track.clip_id.is_none() {
                                 track.source_end_sec = None;
                             }
@@ -583,11 +592,28 @@ mod tests {
         let track = &doc.audio_tracks[0];
         assert!(!openscreen_core::audio_live::is_narration(track));
         assert_eq!((track.start_ms, track.end_ms), (9000., 12000.));
+        // The film hides the last 2 s, which come back when the sound moves left.
+        assert_eq!((track.source_end_sec, track.end_overflow_ms), (Some(5.), Some(2000)));
+        let mut moved = doc.clone();
+        let left = SpanBounds { start: 8., end: 11. };
+        TimelineEdit::Resize(Lane::AudioTrack, track.id.clone(), left)
+            .apply(&mut moved, &mut CommandHistory::new(10))
+            .unwrap();
+        let sound = &moved.audio_tracks[0];
+        assert_eq!((sound.start_ms, sound.end_ms, sound.end_overflow_ms), (8000., 12000., Some(1000)));
+        // A trim of the right edge is the new end of the sound.
+        let trim = SpanBounds { start: 8., end: 11. };
+        TimelineEdit::Resize(Lane::AudioTrack, track.id.clone(), trim)
+            .apply(&mut moved, &mut CommandHistory::new(10))
+            .unwrap();
+        let sound = &moved.audio_tracks[0];
+        assert_eq!((sound.end_ms, sound.end_overflow_ms), (11000., None));
         let span = SpanBounds { start: 5., end: 8. };
         TimelineEdit::Resize(Lane::AudioTrack, track.id.clone(), span)
             .apply(&mut doc, &mut history)
             .unwrap();
-        assert_eq!(doc.audio_tracks[0].end_ms, 8000.);
+        assert_eq!(doc.audio_tracks[0].end_ms, 10000.);
+        assert_eq!(doc.audio_tracks[0].end_overflow_ms, None);
         history.undo(&mut doc);
         assert_eq!(doc.audio_tracks[0].end_ms, 12000.);
         history.undo(&mut doc);

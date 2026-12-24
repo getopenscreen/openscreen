@@ -2113,7 +2113,7 @@ mod tests {
         assert_eq!(target(&doc, &editor, 10.0).unwrap().place, Place::Insert);
 
         // 5. Insert mode (Right-click -> Insert clip) skips the free time,
-        //    shifts later music, and a second take inside that hold replaces and resizes it.
+        //    shifts later music, and a take alone in that hold gives it its length.
         doc.audio_tracks = serde_json::from_value(serde_json::json!([
             {"id": "m", "assetId": "a", "kind": "music", "startMs": 9500.0, "endMs": 9900.0,
              "sourceStartSec": 0.0, "sourceEndSec": 0.4, "durationSec": 0.4},
@@ -2134,11 +2134,35 @@ mod tests {
         editor.blur();
         let t = target(&doc, &editor, 9.5).unwrap();
         assert!(matches!(t.place, Place::Hold(_)));
+        // 6. Inside that clip, a take acts as typing does: "new" (9.2 to 11) stays.
+        //    In front of it, the voice fills the free time, then the clip grows.
+        let inserted = doc.clone();
+        let mut t = t;
+        (t.at, t.room) = (9., 0.2);
         Session::new(&mut doc, &mut editor, "en")
-            .record_voice(&t, 1., &[], Path::new("again.wav"))
+            .record_voice(&t, 1., &[heard("so", 0.1)], Path::new("again.wav"))
             .unwrap();
-        assert_eq!(words(&doc), [("hello".into(), 0.), ("end".into(), 10.)]);
-        assert_eq!((doc.audio_tracks.len(), music(&doc)), (2, 10500.));
+        assert_eq!(
+            words(&doc),
+            [("hello".into(), 0.), ("so".into(), 9.1), ("new".into(), 10.), ("end".into(), 11.8)]
+        );
+        assert_eq!(music(&doc), 12300.);
+        let mut takes: Vec<_> = doc.audio_tracks.iter().filter(|t| t.id != "m")
+            .map(|t| (t.start_ms.round(), t.end_ms.round(), t.offset_ms)).collect();
+        takes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(takes, [(9000., 10000., 0), (10000., 11800., 200)]);
+        crate::document::validate_document(&doc).unwrap();
+        // A selection is replaced, and the clip takes the length that is left.
+        doc = inserted;
+        let s0 = Sheet::new(&doc);
+        let new = s0.pieces.iter().find(|p| s0.slice(p.range.clone()) == "new").unwrap();
+        editor.place(&s0, new.range.start, false);
+        editor.caret = new.range.end;
+        let t = target(&doc, &editor, 9.2).unwrap();
+        Session::new(&mut doc, &mut editor, "en")
+            .record_voice(&t, 1., &[heard("newer", 0.)], Path::new("again.wav"))
+            .unwrap();
+        assert_eq!(words(&doc), [("hello".into(), 0.), ("newer".into(), 9.), ("end".into(), 10.)]);
         crate::document::validate_document(&doc).unwrap();
         crate::narration::review::restore(&mut doc).unwrap();
         assert_eq!(music(&doc), 9500.);

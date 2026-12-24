@@ -372,6 +372,55 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
     result
 }
 
+/// Where the camera of this clip was removed, in its source time.
+pub fn silences<'a>(doc: &'a AxcutDocument, clip: &AxcutClip) -> &'a [std::ops::Range<f64>] {
+    doc.assets
+        .iter()
+        .find(|a| a.id == clip.asset_id)
+        .and_then(|a| a.camera_track.as_ref())
+        .map_or(&[], |t| &t.excluded_camera)
+}
+
+/// The layouts as they are drawn. A silence without a camera is a stretch of the layout that
+/// has none, so it comes and goes like any other. The layout lane keeps the user's own choices.
+pub fn shown_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
+    let mut shown = Vec::new();
+    for region in materialize_layouts(doc) {
+        let clip = doc.timeline.clips.iter().find(|c| Some(&c.id) == region.clip_id.as_ref());
+        let (Some(clip), Some(start), Some(end)) = (clip, region.source_start_sec, region.source_end_sec) else {
+            shown.push(region);
+            continue;
+        };
+        let part = |from: f64, to: f64| LayoutRegion {
+            id: format!("{}@{from}", region.id),
+            start_ms: region.start_ms + (from - start) * 1000.0,
+            end_ms: region.start_ms + (to - start) * 1000.0,
+            source_start_sec: Some(from),
+            source_end_sec: Some(to),
+            ..region.clone()
+        };
+        // `exclude_camera` keeps the spans sorted and apart.
+        let mut at = start;
+        for span in silences(doc, clip) {
+            let (from, to) = (span.start.max(at), span.end.min(end));
+            if to - from < EPSILON_SEC {
+                continue;
+            }
+            if from - at >= EPSILON_SEC {
+                shown.push(part(at, from));
+            }
+            shown.push(LayoutRegion { preset: LayoutPreset::NoWebcam, legacy_camera: None, follows_default: false, ..part(from, to) });
+            at = to;
+        }
+        if at == start {
+            shown.push(region);
+        } else if end - at >= EPSILON_SEC {
+            shown.push(part(at, end));
+        }
+    }
+    shown
+}
+
 /// Coalesced ruler runs (`LayoutLane` pills), merging touching fragments with identical preset.
 pub fn layout_runs(doc: &AxcutDocument) -> Vec<RegionPill<LayoutRegion>> {
     let regions = materialize_layouts(doc);

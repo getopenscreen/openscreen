@@ -276,6 +276,25 @@ pub fn silence(doc: &mut AxcutDocument, clip_id: &str, start: f64, end: f64) {
     });
 }
 
+/// Cut the takes of a clip in two at this time, without a sound lost.
+pub fn split_takes(doc: &mut AxcutDocument, clip_id: &str, at: f64) {
+    let mut right = Vec::new();
+    for track in doc.audio_tracks.iter_mut().filter(|t| on_clip(t, clip_id)) {
+        let (Some(a), Some(b)) = (track.source_start_sec, track.source_end_sec) else { continue };
+        if a < at - EPS && b > at + EPS {
+            let mut tail = track.clone();
+            tail.id = next_unique_id("voice");
+            tail.source_start_sec = Some(at);
+            tail.start_ms = track.start_ms + (at - a) * 1000.;
+            tail.offset_ms += ((at - a) * 1000.).round() as u64;
+            track.source_end_sec = Some(at);
+            track.end_ms = tail.start_ms;
+            right.push(tail);
+        }
+    }
+    doc.audio_tracks.extend(right);
+}
+
 /// Remove just the selected part of a previous take. Right fragments keep
 /// their WAV offset, so editing the middle never restarts the take at zero.
 pub(super) fn clear_takes(doc: &mut AxcutDocument, clip_id: &str, start: f64, end: f64, generated_only: bool) {

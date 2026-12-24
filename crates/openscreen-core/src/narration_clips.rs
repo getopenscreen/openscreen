@@ -359,6 +359,51 @@ pub fn resize_hold(doc: &mut AxcutDocument, clip_id: &str, duration: f64) -> Res
     Ok(())
 }
 
+/// Make room at `at` inside a draft still, or take some back. The words, the voices and the
+/// camera after it move together, so a new take never touches what is already there.
+pub fn stretch_hold(doc: &mut AxcutDocument, clip_id: &str, at: f64, delta: f64) -> Result<()> {
+    use crate::audio_live::NARRATION as LANE;
+    let host = doc.timeline.clips[index(doc, clip_id)?].clone();
+    let length = host.timeline_end_sec - host.timeline_start_sec;
+    if delta > 0. {
+        resize_hold(doc, clip_id, length + delta)?;
+    }
+    crate::narration::split_takes(doc, clip_id, at);
+    let after = |t: f64| t >= at - EPS;
+    for track in doc.audio_tracks.iter_mut().filter(|t| crate::narration::on_clip(t, clip_id)) {
+        if let (Some(start), Some(end)) = (track.source_start_sec, track.source_end_sec) {
+            if after(start) {
+                track.source_start_sec = Some(start + delta);
+                track.source_end_sec = Some(end + delta);
+                track.start_ms += delta * 1000.;
+                track.end_ms += delta * 1000.;
+            }
+        }
+    }
+    let ruler = host.timeline_start_sec + at - host.source_start_sec;
+    for mute in doc.timeline.mute_ranges.iter_mut().filter(|m| m.reason == LANE) {
+        if mute.start_sec >= ruler - EPS && mute.end_sec <= host.timeline_end_sec + EPS {
+            mute.start_sec += delta;
+            mute.end_sec += delta;
+        }
+    }
+    let asset_id = isolate_clip(doc, clip_id)?;
+    if let Some(tr) = doc.transcripts.iter_mut().find(|t| t.asset_id == asset_id) {
+        for word in tr.words.iter_mut().filter(|w| after(w.start_sec)) {
+            word.start_sec += delta;
+            word.end_sec += delta;
+        }
+    }
+    let track = doc.assets.iter_mut().find(|a| a.id == asset_id).and_then(|a| a.camera_track.as_mut());
+    if let Some(track) = track {
+        track.stretch(at, delta);
+    }
+    if delta < 0. {
+        resize_hold(doc, clip_id, length + delta)?;
+    }
+    Ok(())
+}
+
 fn shift_after_insert(
     doc: &mut AxcutDocument,
     split: Option<(&str, &str, f64)>,

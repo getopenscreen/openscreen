@@ -21,7 +21,7 @@ use crate::document::{
     TextAlignKind, TextAnimationKind, TextDecorationKind, ZoomFocusMode,
 };
 use crate::layout_regions::{
-    is_webcam_block_layout, legacy_camera_envelopes, materialize_layouts, parse_layout_preset,
+    is_webcam_block_layout, legacy_camera_envelopes, parse_layout_preset, shown_layouts, silences,
     resolve_webcam_layout_preset, resolve_webcam_reactive_zoom, LAYOUT_TRANSITION_SECONDS,
 };
 use crate::store::next_unique_id;
@@ -655,19 +655,18 @@ pub fn resolve_visible_clips(doc: &AxcutDocument) -> Vec<AxcutClip> {
         };
         // Camera edits only split the renderer's projection. Never cut the
         // source clip, move narration, or change the project's duration.
-        if track.narration_camera.is_none() && track.excluded_camera.is_empty() {
+        if track.narration_camera.is_none() {
             visible.push(segment);
             continue;
         };
         let mut start = segment.source_start_sec;
         let end = segment.resolved_source_end_sec();
         let mut boundaries: Vec<_> = track.narration_camera.iter()
-            .flat_map(|layer| &layer.passages).map(|p| &p.span)
-            .chain(&track.excluded_camera).flat_map(|r| [r.start,r.end]).collect();
+            .flat_map(|layer| &layer.passages).flat_map(|p| [p.span.start, p.span.end]).collect();
         boundaries.sort_by(f64::total_cmp);
         for boundary in boundaries {
             if boundary <= start + 1e-6 || boundary >= end - 1e-6
-                || track.camera_at(start) == track.camera_at(boundary)
+                || track.picture_at(start) == track.picture_at(boundary)
             {
                 continue;
             }
@@ -693,7 +692,7 @@ fn camera_window(segment: &AxcutClip, start: f64, end: f64) -> AxcutClip {
 /// in this one. Bound the video request only, leaving the audio clock intact.
 pub fn camera_preview_last_frame(asset: &AxcutAsset, clip: &AxcutClip, fps: f64) -> Option<f64> {
     let track = asset.camera_track.as_ref()?;
-    if (track.excluded_camera.is_empty() && track.narration_camera.as_ref().is_none_or(|layer| layer.passages.is_empty())) || !(1.0..=240.0).contains(&fps) {
+    if track.narration_camera.as_ref().is_none_or(|layer| layer.passages.is_empty()) || !(1.0..=240.0).contains(&fps) {
         return None;
     }
     // Frame timestamps are relative to the source, not to the start of the
@@ -707,7 +706,6 @@ pub fn camera_preview_last_frame(asset: &AxcutAsset, clip: &AxcutClip, fps: f64)
 /// Old insertions may store the video only in InsertedSpeechMeta.
 pub fn clip_camera<'a>(asset: &'a AxcutAsset, clip: &'a AxcutClip) -> Option<crate::camera::CameraView<'a>> {
     let track = asset.camera_track.as_ref();
-    if track.is_some_and(|t| t.excluded_camera.iter().any(|r| r.contains(&clip.source_start_sec))) { return None; }
     if track.is_none_or(|t| t.narration_camera.is_none()) {
         if let Some(path) = clip.inserted_speech.as_ref()
             .and_then(|m| m.animated_webcam_path.as_deref())
@@ -719,7 +717,7 @@ pub fn clip_camera<'a>(asset: &'a AxcutAsset, clip: &'a AxcutClip) -> Option<cra
             });
         }
     }
-    track?.camera_at(clip.source_start_sec)
+    track?.picture_at(clip.source_start_sec)
 }
 
 /// Shared project flag for the recording itself. Added audio stays audible.
@@ -1758,12 +1756,13 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .collect();
 
     // Source-anchored layout region changes (`src/native/sceneDescription.ts:1390-1465`)
-    let stored_layouts = materialize_layouts(doc);
+    let stored_layouts = shown_layouts(doc);
+    let has_silences = doc.timeline.clips.iter().any(|c| !silences(doc, c).is_empty());
     let has_stored_layouts = doc
         .layout_regions
         .as_ref()
         .is_some_and(|v| !v.is_empty());
-    let projected_layouts = if has_stored_layouts {
+    let projected_layouts = if has_stored_layouts || has_silences {
         let mut make_layout_id = || next_unique_id("layout");
         project_regions_to_source(
             &stored_layouts,
@@ -1868,6 +1867,33 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             })
         })
         .collect();
+
+    // A layout never animates from one clip to the next, but a silence on their border does:
+    // the voice goes on from one to the other, and so does the camera.
+    if has_silences {
+        let silent = |idx: usize, at: f32| silences(doc, &visible[idx]).iter().any(|r| r.contains(&f64::from(at)));
+        for idx in 1..visible.len() {
+            let edge = |last: bool| {
+                let own = layout_regions.iter().enumerate().filter(|(_, r)| r.clip_index == idx - usize::from(last));
+                let by_start = |a: &(usize, &SceneLayoutRegion), b: &(usize, &SceneLayoutRegion)| a.1.start_sec.total_cmp(&b.1.start_sec);
+                if last { own.max_by(by_start) } else { own.min_by(by_start) }.map(|(i, _)| i)
+            };
+            let (Some(before), Some(after)) = (edge(true), edge(false)) else { continue };
+            let from = layout_regions[before].clone();
+            let to = &mut layout_regions[after];
+            if to.from_layout.is_some()
+                || from.preset == to.preset
+                || !(silent(idx - 1, from.start_sec) || silent(idx, to.start_sec))
+            {
+                continue;
+            }
+            to.from_layout = Some(from.layout);
+            to.from_preset = Some(from.preset);
+            to.from_webcam_reactive_zoom = Some(from.webcam_reactive_zoom);
+            to.transition_start_sec = to.start_sec;
+            to.transition_sec = LAYOUT_TRANSITION_SECONDS.min(f64::from(to.end_sec - to.start_sec) * 0.5) as f32;
+        }
+    }
 
     // Compile forced internal layouts ONLY for inserted-speech clips that explicitly hide the
     // webcam (`HideWebcam` / `SubtitleOnly` -> `NoWebcam`) with smooth 0.2s entry/exit transitions,
@@ -3716,6 +3742,59 @@ mod tests {
         assert_eq!(clips.iter().map(|c| c.source_end_sec-c.source_start_sec).sum::<f64>(),11.);
         assert_eq!(doc.timeline.clips.len(),2);
         assert_eq!(base.audio_tracks, scene.audio_tracks);
+    }
+
+    #[test]
+    fn a_silence_without_a_camera_animates_like_a_layout_change() {
+        use crate::camera::CameraPassage;
+        let mut doc = narration_fixture();
+        doc.timeline.trim_ranges.clear();
+        doc.timeline.clips.truncate(1);
+        let (start, end) = (doc.timeline.clips[0].source_start_sec, doc.timeline.clips[0].resolved_source_end_sec());
+        let mut camera = crate::document::AxcutCameraTrack { source_path: "recording.mp4".into(), ..Default::default() };
+        let silence = start + 1.0..start + 2.0;
+        camera.exclude_camera(silence.clone());
+        doc.assets[0].camera_track = Some(camera.clone());
+        let output = SceneOutput { width: 1280, height: 720, fps: Some(30.) };
+        let scene = build_scene_description(&doc, output);
+        // One segment: the camera file goes on under the silence, nothing is reopened.
+        assert_eq!(scene.clips.len(), 1);
+        assert_eq!(scene.clips[0].webcam_path, "recording.mp4");
+        let seen: Vec<_> = scene.layout_regions.iter()
+            .map(|r| (r.preset.as_str(), f64::from(r.start_sec), f64::from(r.transition_sec) > 0.19, r.from_preset.as_deref()))
+            .collect();
+        let pip = "picture-in-picture";
+        assert_eq!(seen, [
+            (pip, start, false, None),
+            ("no-webcam", silence.start, true, Some(pip)),
+            (pip, silence.end, true, Some("no-webcam")),
+        ]);
+        assert!(scene.layout_regions[1].from_layout.as_ref().unwrap().webcam_rect.is_some());
+        // Between two generated passages, each with its own file, it is the same.
+        let take = |span| CameraPassage { span, path: "sync.mp4".into(), offset_ms: 0, voice: None };
+        camera.apply_camera_passages(start..end, vec![take(start..silence.start), take(silence.end..end)], 640, 480);
+        doc.assets[0].camera_track = Some(camera);
+        let scene = build_scene_description(&doc, output);
+        assert_eq!(scene.clips.iter().map(|c| c.webcam_path.as_str()).collect::<Vec<_>>(), ["sync.mp4", "recording.mp4", "sync.mp4"]);
+        assert!(scene.layout_regions[1..].iter().all(|r| r.from_layout.is_some() && r.transition_sec > 0.19));
+        assert!(doc.layout_regions.is_none(), "the layout lane keeps only the user's own choices");
+        // The next clip starts with a silence: the camera leaves the same way.
+        let mut second = doc.timeline.clips[0].clone();
+        second.id = "second".into();
+        second.asset_id = "second".into();
+        let length = second.timeline_end_sec - second.timeline_start_sec;
+        second.timeline_start_sec += length;
+        second.timeline_end_sec += length;
+        let mut asset = doc.assets[0].clone();
+        asset.id = "second".into();
+        let mut camera = crate::document::AxcutCameraTrack { source_path: "recording.mp4".into(), ..Default::default() };
+        camera.exclude_camera(start..silence.end);
+        asset.camera_track = Some(camera);
+        doc.assets.push(asset);
+        doc.timeline.clips.push(second);
+        let scene = build_scene_description(&doc, output);
+        let first = scene.layout_regions.iter().find(|r| r.clip_index == 3).unwrap();
+        assert_eq!((first.preset.as_str(), first.from_preset.as_deref()), ("no-webcam", Some(pip)));
     }
 
     #[test]

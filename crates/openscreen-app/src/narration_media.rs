@@ -7,7 +7,7 @@ use openscreen_core::{
         AxcutAsset, AxcutAudioTrack, AxcutCameraTrack, AxcutClip, AxcutDocument, AxcutWord,
         InsertedSpeechMode, InsertedWebcamMode, WordSource,
     },
-    narration::{attach, on_clip, raw_span, requests, Request},
+    narration::{attach, on_clip, raw_span, recording::{follow_generated_voice, Spoken}, requests, Request},
     timeline::trim_applies_to_clip,
 };
 use std::{
@@ -138,6 +138,8 @@ pub struct Voice {
     pub request: Request,
     pub raw: PathBuf,
     pub fitted: PathBuf,
+    /// Where `fitted` says its words, known once it exists.
+    pub spoken: Option<Spoken>,
 }
 
 #[derive(Clone)]
@@ -232,6 +234,7 @@ fn voice_for(r: &Request, plan: &Plan) -> Voice {
         request: r.clone(),
         raw: plan.dir.join(format!("tts-{raw}.wav")),
         fitted: plan.dir.join(format!("voice-{fitted}.wav")),
+        spoken: None,
     }
 }
 
@@ -946,6 +949,9 @@ pub fn apply(mut doc: AxcutDocument, plan: &Plan) -> Result<AxcutDocument> {
             GENERATED_NARRATION,
         )?;
         finish_retake(&mut doc, r)?;
+        if let Some(spoken) = &v.spoken {
+            follow_generated_voice(&mut doc, &r.clip_id, r.start..r.end, spoken)?;
+        }
     }
     for c in &plan.cameras {
         ensure!(ready(&c.output), "Caméra générée introuvable.");

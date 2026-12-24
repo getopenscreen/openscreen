@@ -3,7 +3,7 @@
 use super::{edits, media, Editor, Session, Sheet, EPS};
 use crate::audio_live::is_legacy_voiceover;
 use crate::document::{AxcutAudioTrack, AxcutDocument, InsertedSpeechMode};
-use crate::narration_clips::{resize_hold, PROVIDER};
+use crate::narration_clips::{stretch_hold, PROVIDER};
 use crate::stt::{normalize_whisper_inference, plan_audio_chunks, SttBackend, SttTiming, SttTransport};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,8 @@ pub enum Place {
     Over,
     /// On a still frame, in a new inserted clip (explicit Insert clip mode only).
     Insert,
-    /// In an inserted clip that has no media yet. It takes the length of the voice.
+    /// In an inserted clip. The clip makes room for the voice at the caret, as it does for
+    /// typed text, and takes its length when it holds nothing else.
     Hold(String),
 }
 
@@ -100,7 +101,7 @@ pub struct Heard {
 /// Where a take starts now. Recording follows typing: it fills the free time at
 /// the caret, or at the playhead when nobody is writing, then goes on in an
 /// inserted clip, and never writes over the next text. A selection is replaced.
-/// Recording inside an existing still-frame hold replaces and resizes that hold.
+/// Inside an inserted clip, that clip grows instead.
 pub fn target<G>(
     doc: &AxcutDocument,
     editor: &Editor<Option<G>>,
@@ -126,22 +127,13 @@ pub fn target<G>(
         });
     }
     let clip = &doc.timeline.clips[piece.clip];
-    if clip
+    let hold = clip
         .inserted_speech
         .as_ref()
         .is_some_and(|m| m.provider == PROVIDER && m.mode == InsertedSpeechMode::SubtitleOnly)
         && sheet
             .cut_between(clip.timeline_start_sec, clip.timeline_end_sec)
-            .is_none()
-    {
-        return Some(Target {
-            at: clip.timeline_start_sec,
-            limit: MAX_HOLD,
-            place: Place::Hold(clip.id.clone()),
-            room: 0.,
-            replaces: 0.,
-        });
-    }
+            .is_none();
     let (at, from) = if editor.focused && !picked.is_empty() {
         let span = sheet.selection_time(picked);
         (span.start, span.end)
@@ -170,7 +162,13 @@ pub fn target<G>(
     Some(Target {
         at,
         limit: MAX_HOLD,
-        place: if room > 0. { Place::Over } else { Place::Insert },
+        place: if hold {
+            Place::Hold(clip.id.clone())
+        } else if room > 0. {
+            Place::Over
+        } else {
+            Place::Insert
+        },
         room,
         replaces: from - at,
     })
@@ -293,24 +291,21 @@ impl<G> Session<'_, G> {
 
     fn place_voice(&mut self, target: &Target, seconds: f64, heard: &[Heard], wav: &Path) -> Result<()> {
         ensure!(seconds.is_finite() && seconds >= 0.06, "Recording is too short");
-        if let Place::Hold(id) = &target.place {
-            let hold = edits::clip(self.doc, id)?;
-            media::clear_takes(self.doc, id, hold.source_start_sec, hold.resolved_source_end_sec(), false);
-            resize_hold(self.doc, id, seconds)?;
-            edits::transcript(self.doc, id)?.words.clear();
-        }
         let words: Vec<_> = heard
             .iter()
             .map(|w| Heard { text: w.text.split_whitespace().collect(), ..w.clone() })
             .filter(|w| !w.text.is_empty())
             .collect();
         let text = |words: &[Heard]| words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        if target.place != Place::Over {
-            let insert = target.place == Place::Insert;
-            return self.accept_take(target.at, insert, seconds, &text(&words), Some(wav), &words, 0.);
+        if target.place == Place::Insert {
+            return self.accept_take(target.at, true, seconds, &text(&words), Some(wav), &words, 0.);
         }
         if target.replaces > EPS {
             self.clear_text(target.at..target.at + target.replaces)?;
+        }
+        if let Place::Hold(id) = &target.place {
+            let at = self.make_room(id, target, seconds)?;
+            return self.accept_take(at, false, seconds, &text(&words), Some(wav), &words, 0.);
         }
         // Rounding may leave the last sample just past the free time.
         let over = seconds - target.room;
@@ -331,6 +326,94 @@ impl<G> Session<'_, G> {
             self.accept_take(target.at, false, first, &text(&words[..split]), Some(wav), &words[..split], 0.)?;
         }
         Ok(())
+    }
+}
+
+/// A generated voice as it sounds, timed from the start of its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spoken {
+    /// Where the voice starts and ends. The rest of the file is silence.
+    pub voice: Range<f64>,
+    /// What the local engine recognized. Empty when it is not installed.
+    pub heard: Vec<Heard>,
+}
+
+/// Time each word of a known text. A recognized word gives its time, the ones between
+/// two of them share what is left. The recognition never changes the text.
+fn time_words(text: &[String], spoken: &Spoken) -> Vec<Heard> {
+    let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let known: Vec<_> = text.iter().map(|w| key(w)).collect();
+    let heard: Vec<_> = spoken.heard.iter().map(|h| (key(&h.text), h)).filter(|h| !h.0.is_empty()).collect();
+    // Longest common sequence of words. `best[i][j]` is its length from there on.
+    let mut best = vec![vec![0_u32; heard.len() + 1]; known.len() + 1];
+    for i in (0..known.len()).rev() {
+        for j in (0..heard.len()).rev() {
+            best[i][j] = if known[i] == heard[j].0 {
+                best[i + 1][j + 1] + 1
+            } else {
+                best[i + 1][j].max(best[i][j + 1])
+            };
+        }
+    }
+    let mut out: Vec<Heard> = Vec::with_capacity(text.len());
+    let spread = |out: &mut Vec<Heard>, until: usize, end: f64| {
+        let first = out.len();
+        let mut at = out.last().map_or(spoken.voice.start, |w| w.end);
+        let size = |i: usize| known[i].chars().count().max(1) as f64;
+        let step = (end - at).max(0.) / (first..until).map(size).sum::<f64>().max(1.);
+        for (i, word) in text.iter().enumerate().take(until).skip(first) {
+            out.push(Heard { text: word.clone(), start: at, end: at + step * size(i) });
+            at += step * size(i);
+        }
+    };
+    let (mut i, mut j) = (0, 0);
+    while i < known.len() && j < heard.len() {
+        if known[i] == heard[j].0 {
+            spread(&mut out, i, heard[j].1.start);
+            out.push(Heard { text: text[i].clone(), ..heard[j].1.clone() });
+            (i, j) = (i + 1, j + 1);
+        } else if best[i + 1][j] >= best[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    spread(&mut out, known.len(), spoken.voice.end);
+    out
+}
+
+/// Put the words of `span` where its generated voice says them, as for a microphone take.
+pub fn follow_generated_voice(doc: &mut AxcutDocument, clip: &str, span: Range<f64>, spoken: &Spoken) -> Result<()> {
+    let mut words: Vec<_> = edits::transcript(doc, clip)?
+        .words
+        .iter()
+        .filter(|w| w.start_sec >= span.start - EPS && w.end_sec <= span.end + EPS)
+        .collect();
+    words.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    let text: Vec<_> = words.iter().map(|w| w.text.clone()).collect();
+    retime(doc, clip, span, 0., &time_words(&text, spoken))
+}
+
+impl<G> Session<'_, G> {
+    /// Fit an inserted clip to a take. It uses the text it replaces, then the free time after it,
+    /// then the clip grows. Return where the take starts.
+    fn make_room(&mut self, id: &str, target: &Target, seconds: f64) -> Result<f64> {
+        let hold = edits::clip(self.doc, id)?;
+        let (mut at, mut replaced) = (target.at, target.replaces.min(hold.timeline_end_sec - target.at));
+        let mut free = target.room - replaced;
+        if edits::transcript(self.doc, id)?.words.is_empty() {
+            (at, replaced, free) = (hold.timeline_start_sec, hold.timeline_end_sec - hold.timeline_start_sec, 0.);
+        }
+        let start = super::source(&hold, at);
+        if replaced + free > EPS {
+            media::clear_takes(self.doc, id, start, start + (replaced + free).min(seconds.max(replaced)), false);
+        }
+        if seconds > replaced + free {
+            stretch_hold(self.doc, id, start + replaced + free, seconds - replaced - free)?;
+        } else if seconds < replaced {
+            stretch_hold(self.doc, id, start + replaced, seconds - replaced)?;
+        }
+        Ok(at)
     }
 }
 
@@ -414,6 +497,28 @@ mod tests {
         remove_voice(&mut doc, "take");
         let left: Vec<_> = doc.audio_tracks.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(left, ["alone", "clip", "song"]);
+    }
+
+    #[test]
+    fn a_known_text_takes_the_times_of_its_voice() {
+        let text: Vec<_> = "Le lien est là, pour tester !".split_whitespace().map(str::to_owned).collect();
+        let heard = |text: &str, start: f64, end: f64| Heard { text: text.into(), start, end };
+        let times = |heard: Vec<Heard>| -> Vec<_> {
+            let words = time_words(&text, &Spoken { voice: 0.5..4., heard });
+            assert_eq!(words.iter().map(|w| &w.text).collect::<Vec<_>>(), text.iter().collect::<Vec<_>>());
+            assert!(words.windows(2).all(|w| w[0].end <= w[1].start + 1e-9));
+            words.iter().map(|w| (w.start, w.end)).collect()
+        };
+        // A misheard word stays between its neighbours, an extra one is ignored.
+        let said = times(vec![
+            heard("le", 0.5, 0.7), heard("lien", 0.7, 1.), heard("euh", 1., 1.2), heard("haie", 1.2, 1.4),
+            heard("là", 1.4, 1.6), heard("pour", 3., 3.2), heard("tester", 3.2, 3.9),
+        ]);
+        assert_eq!(said, [(0.5, 0.7), (0.7, 1.), (1., 1.4), (1.4, 1.6), (3., 3.2), (3.2, 3.9), (3.9, 4.)]);
+        // Without the engine, the words still stay on the voice and off the silence.
+        let spread = times(vec![]);
+        assert_eq!(spread[0].0, 0.5);
+        assert!((spread[6].1 - 4.).abs() < 1e-9);
     }
 
     #[test]

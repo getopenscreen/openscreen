@@ -51,8 +51,15 @@ impl AxcutCameraTrack {
         self.excluded_camera.sort_by(|a,b| a.start.total_cmp(&b.start));
     }
 
+    /// The camera seen at this time. None in a passage that removes it.
     pub fn camera_at(&self, source_sec: f64) -> Option<CameraView<'_>> {
-        if !self.visible || self.excluded_camera.iter().any(|r| r.contains(&source_sec)) {
+        self.picture_at(source_sec).filter(|_| !self.excluded_camera.iter().any(|r| r.contains(&source_sec)))
+    }
+
+    /// The camera file at this time. It goes on under a passage that removes it: there the
+    /// layout hides it, with its usual transition.
+    pub fn picture_at(&self, source_sec: f64) -> Option<CameraView<'_>> {
+        if !self.visible {
             return None;
         }
         let current = CameraView {
@@ -166,6 +173,33 @@ impl AxcutCameraTrack {
             .sort_by(|a, b| a.span.start.total_cmp(&b.span.start));
         self.narration_camera = Some(layer);
         self.join_camera();
+    }
+
+    /// Move what comes after `at` by `delta`. The picture before it goes on in the new room.
+    pub fn stretch(&mut self, at: f64, delta: f64) {
+        let after = |t: f64| t >= at - EPS;
+        for span in &mut self.excluded_camera {
+            span.end += if span.end > at + EPS { delta } else { 0. };
+            span.start += if after(span.start) { delta } else { 0. };
+        }
+        self.excluded_camera.retain(|r| r.end > r.start + EPS);
+        let Some(layer) = &mut self.narration_camera else { return };
+        let mut moved = Vec::new();
+        for mut p in layer.passages.drain(..) {
+            if !after(p.span.start) && p.span.end > at + EPS {
+                moved.push(CameraPassage { span: p.span.start..at + delta.max(0.), ..p.clone() });
+                p.span.start = at;
+            }
+            if after(p.span.start) {
+                p.span = p.span.start + delta..p.span.end + delta;
+                p.offset_ms += (delta * 1000.).round() as i64;
+            }
+            moved.push(p);
+        }
+        layer.passages = moved;
+        if let Some(last) = layer.passages.last() {
+            self.offset_ms = last.offset_ms;
+        }
     }
 
     /// Between a generated passage and the next picture, a hole shorter than a pause is only the

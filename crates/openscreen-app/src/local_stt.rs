@@ -635,6 +635,25 @@ pub fn hear(config_dir: &Path, take: &Path, vocabulary: &str, stop: &AtomicBool)
     recording::recognize(&transport, &pcm, &voice.stt_language, vocabulary, stop).map(Some)
 }
 
+/// Where each generated voice says its words. The engine only makes it more precise: without
+/// it, or without its model, nothing is downloaded and the sound still tells where the voice is.
+pub fn listen(config_dir: &Path, voices: &mut [crate::narration_media::Voice], language: &str, stop: &AtomicBool) -> Result<()> {
+    use crate::settings_store as cfg;
+    let model = cfg::load_persisted_settings(config_dir).tts_audio_config.whisper_model;
+    let server = discover_local_whisper_model(config_dir, Some(model.trim()).filter(|m| !m.is_empty()))
+        .and_then(|model| crate::transcript_ops::spawn_managed_whisper_server(config_dir, model.to_str(), stop).ok());
+    let transport = server.as_ref().map(|s| openscreen_core::stt::TcpWhisperTransport::new("127.0.0.1", s.port));
+    for voice in voices {
+        ensure!(!stop.load(Ordering::Relaxed), "Cancelled");
+        let pcm = voice_pcm(&voice.fitted)?;
+        let spans = openscreen_core::stt::speech_in(&pcm);
+        let (Some(first), Some(last)) = (spans.first(), spans.last()) else { continue };
+        let heard = transport.as_ref().and_then(|t| recording::recognize(t, &pcm, language, "", stop).ok());
+        voice.spoken = Some(recording::Spoken { voice: first.0..last.1, heard: heard.unwrap_or_default() });
+    }
+    Ok(())
+}
+
 /// JSON response used by the macOS editor bridge.
 pub fn recognize(
     path: &str,

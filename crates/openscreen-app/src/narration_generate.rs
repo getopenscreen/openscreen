@@ -771,7 +771,7 @@ pub fn run(
         progress(Task::Clone, 0, 1);
         prepare_speaker(config, dir, &mut plan, api_key, cancel, &mut remote)?;
     }
-    let plan = plan;
+    let mut plan = plan;
     let pending: Vec<_> = plan
         .cameras
         .iter()
@@ -832,6 +832,7 @@ pub fn run(
     }
     check(cancel)?;
     progress(Task::Apply, 0, 1);
+    crate::local_stt::listen(config, &mut plan.voices, &plan.language, cancel)?;
     Ok(plan)
 }
 
@@ -956,6 +957,7 @@ mod tests {
             let voice = Voice {
                 raw: raw.clone(),
                 fitted: dir.0.join(format!("voice-{duration}.wav")),
+                spoken: None,
                 request: Request {
                     clip_id: "clip".into(),
                     start: 0.,
@@ -1015,6 +1017,7 @@ mod tests {
         let voice = Voice {
             raw,
             fitted: dir.0.join("fitted.wav"),
+            spoken: None,
             request: Request {
                 clip_id: "clip".into(),
                 start: 0.,

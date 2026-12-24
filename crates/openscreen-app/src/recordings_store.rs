@@ -499,7 +499,7 @@ pub fn scan_open_projects(
     let any_unreadable = parsed.iter().any(|(_, json)| json.is_none());
     let takes: Vec<_> = parsed
         .iter()
-        .map(|(_, json)| json.as_ref().map(&takes_of).unwrap_or_default())
+        .map(|(_, json)| json.as_ref().map(takes_of).unwrap_or_default())
         .collect();
     let mut users: HashMap<&str, usize> = HashMap::new();
     for id in takes.iter().flat_map(|t| t.keys()) {

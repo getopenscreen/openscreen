@@ -888,6 +888,17 @@ async function removeNativeWindowsCaptureOutputs(
 		if (!target || !isPathWithinDir(target, RECORDINGS_DIR)) {
 			continue;
 		}
+		// The lexical check above does not resolve symlinks: a link inside the
+		// recordings dir pointing outside it would pass as "inside" and the
+		// removal would follow it. Compare real paths when the target exists.
+		const realTarget = await fs.realpath(target).catch(() => null);
+		if (realTarget) {
+			const realDir = await fs.realpath(RECORDINGS_DIR).catch(() => RECORDINGS_DIR);
+			if (!isPathWithinDir(realTarget, realDir)) {
+				console.warn("[native-wgc] refusing to remove path outside recordings dir:", target);
+				continue;
+			}
+		}
 		try {
 			if (options.onlyIfUnusable && target !== `${screenVideoPath}.cursor.json`) {
 				const stats = await fs.stat(target).catch(() => null);
@@ -5115,6 +5126,20 @@ export function registerIpcHandlers(
 		}
 	}
 
+	// A real project file is JSON metadata: kilobytes to a few megabytes. Refuse
+	// anything far larger before reading it whole into the main process, so a
+	// shared or corrupt .openscreen cannot freeze or OOM the app on open.
+	const MAX_PROJECT_FILE_BYTES = 64 * 1024 * 1024;
+	async function readProjectFileContent(filePath: string): Promise<string> {
+		const stats = await fs.stat(filePath);
+		if (stats.size > MAX_PROJECT_FILE_BYTES) {
+			throw new Error(
+				`Project file is too large (${Math.round(stats.size / 1024 / 1024)} MB, limit 64 MB)`,
+			);
+		}
+		return fs.readFile(filePath, "utf-8");
+	}
+
 	ipcMain.handle("load-project-file", async (event, projectFolder?: string) => {
 		return loadProjectFile(projectFolder, BrowserWindow.fromWebContents(event.sender));
 	});
@@ -5174,7 +5199,7 @@ export function registerIpcHandlers(
 			}
 
 			const filePath = result.filePaths[0];
-			const content = await fs.readFile(filePath, "utf-8");
+			const content = await readProjectFileContent(filePath);
 			const project = await relinkProjectMedia(JSON.parse(content), DEFAULT_RECORDINGS_DIR);
 			currentProjectPath = filePath;
 			let session: RecordingSession | null = null;
@@ -5221,7 +5246,7 @@ export function registerIpcHandlers(
 			if (!stats?.isFile()) {
 				return { success: false, message: "File not found" };
 			}
-			const content = await fs.readFile(filePath, "utf-8");
+			const content = await readProjectFileContent(filePath);
 			const project = await relinkProjectMedia(JSON.parse(content), DEFAULT_RECORDINGS_DIR);
 			currentProjectPath = filePath;
 			// A document the editor saved grants the media it declares, within the same trusted
@@ -5276,7 +5301,7 @@ export function registerIpcHandlers(
 				return { success: false, message: "No active project" };
 			}
 
-			const content = await fs.readFile(currentProjectPath, "utf-8");
+			const content = await readProjectFileContent(currentProjectPath);
 			const project = JSON.parse(content);
 			setCurrentRecordingSessionState(await getApprovedProjectSession(project, currentProjectPath));
 			return {

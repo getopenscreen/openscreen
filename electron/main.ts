@@ -1252,6 +1252,46 @@ if (!cliCommand) {
 	// HUD/editor switch opens the next window before the previous one's `closed` arrives, so
 	// this only fires when the user really closed the last one.
 	app.on("browser-window-created", (_, win) => {
+		// Navigation guard for every window: the renderer runs with a full
+		// preload (and webSecurity off in the editor) and now renders
+		// model-generated content, so a link or injected content must not be
+		// able to navigate the window itself to a foreign page, which would
+		// inherit the whole IPC surface. Only our own renderer (file:// under
+		// dist, or the Vite dev server) may load in-window; http/https goes to
+		// the system browser, everything else is refused. The HUD replaces
+		// the window-open handler with its own about:blank allowlist after
+		// creation, which is intentional and unaffected.
+		const isOwnRendererUrl = (url: string): boolean => {
+			if (url === "about:blank") return true;
+			try {
+				const parsed = new URL(url);
+				if (parsed.protocol === "file:") {
+					return fileURLToPath(parsed).startsWith(RENDERER_DIST + path.sep);
+				}
+				return Boolean(
+					VITE_DEV_SERVER_URL && parsed.origin === new URL(VITE_DEV_SERVER_URL).origin,
+				);
+			} catch {
+				return false;
+			}
+		};
+		win.webContents.on("will-navigate", (event, url) => {
+			if (!isOwnRendererUrl(url)) {
+				event.preventDefault();
+				console.warn("[navigation] refused in-window navigation to:", url);
+			}
+		});
+		win.webContents.setWindowOpenHandler(({ url }) => {
+			try {
+				const parsed = new URL(url);
+				if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+					void shell.openExternal(parsed.toString());
+				}
+			} catch {
+				// Unparseable URL: refuse silently.
+			}
+			return { action: "deny" };
+		});
 		win.once("closed", () => {
 			const preview = getCameraPreviewWindow();
 			if (

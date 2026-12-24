@@ -2157,6 +2157,10 @@ pub fn parse_document_file(raw_json: &str) -> Result<AxcutDocument> {
     let mut doc: AxcutDocument =
         serde_json::from_value(upgraded).context("migrated document failed v9 deserialization")?;
     fold_legacy_audio_gain(&mut doc);
+    // OpenScreen 2 left the source out of every word the transcriber heard.
+    for word in doc.transcripts.iter_mut().chain(&mut doc.transcript).flat_map(|t| &mut t.words) {
+        word.source.get_or_insert(WordSource::Asr);
+    }
     validate_document(&doc)?;
     Ok(doc)
 }
@@ -2409,6 +2413,29 @@ mod legacy_audio_gain_tests {
         let reloaded = parse_document_file(&serde_json::to_string(&doc).unwrap()).unwrap();
         assert_eq!(reloaded.timeline.clips[0].sound, doc.timeline.clips[0].sound);
         assert_eq!(reloaded.audio_tracks[0].gain_db, doc.audio_tracks[0].gain_db);
+    }
+
+    #[test]
+    fn a_word_without_a_source_was_heard_in_the_recording() {
+        let raw = serde_json::json!({
+            "schemaVersion": 9,
+            "project": { "id": "p", "title": "Two", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" },
+            "assets": [{ "id": "v1", "kind": "video", "label": "a", "originalPath": "a.mp4", "durationSec": 5.0 }],
+            "transcripts": [{ "assetId": "v1", "language": "fr",
+                "segments": [{ "id": "s", "kind": "speech", "startSec": 1.0, "endSec": 2.0, "text": "Bonjour toi", "wordIds": ["w1", "w2"] }],
+                "words": [
+                    { "id": "w1", "segmentId": "s", "startSec": 1.0, "endSec": 1.5, "text": "Bonjour" },
+                    { "id": "w2", "segmentId": "s", "startSec": 1.5, "endSec": 2.0, "text": "toi", "originalText": "moi", "source": "user" }
+                ] }],
+            "timeline": { "clips": [{
+                "id": "c1", "assetId": "v1", "sourceStartSec": 0.0, "sourceEndSec": 5.0,
+                "timelineStartSec": 0.0, "timelineEndSec": 5.0, "wordRefs": ["w1", "w2"], "origin": "user"
+            }] }
+        });
+        let doc = parse_document_file(&raw.to_string()).unwrap();
+        let sheet = crate::narration::Sheet::new(&doc);
+        let voices: Vec<_> = sheet.pieces.iter().filter(|p| p.has_text).map(|p| p.has_voice).collect();
+        assert_eq!(voices, [true, false]);
     }
 
     #[test]

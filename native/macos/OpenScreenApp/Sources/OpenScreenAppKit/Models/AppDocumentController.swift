@@ -1558,9 +1558,9 @@ public final class AppDocumentController: ObservableObject {
 
     /// What was measured in the sound outlives an undo, as in the shared history.
     private func restore(_ snapshot: AxcutDocumentModel) {
-        let (spans, words) = (document.voiceSpans, document.voiceWords)
+        let (spans, words) = (document.voiceSpans, document.spokenVoices)
         document = snapshot
-        guard spans != snapshot.voiceSpans || words != snapshot.voiceWords else { return }
+        guard spans != snapshot.voiceSpans || words != snapshot.spokenVoices else { return }
         struct Measured: Encodable {
             let spans: [String: [[Double]]]
             let words: [String: AnyCodableValue]

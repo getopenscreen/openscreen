@@ -503,8 +503,8 @@ impl CommandHistory {
 
 /// What was heard in the recordings is not an edit: no undo forgets it.
 fn keep_voice_spans(doc: &mut AxcutDocument, current: &AxcutDocument) {
-    if doc.voice_spans != current.voice_spans || doc.voice_words != current.voice_words {
-        let known = crate::stt::Voices { spans: current.voice_spans.clone(), words: current.voice_words.clone() };
+    if doc.voice_spans != current.voice_spans || doc.spoken_voices != current.spoken_voices {
+        let known = crate::stt::Voices { spans: current.voice_spans.clone(), words: current.spoken_voices.clone() };
         crate::stt::learn(doc, known);
     }
 }

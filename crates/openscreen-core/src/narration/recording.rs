@@ -332,10 +332,19 @@ impl<G> Session<'_, G> {
 /// A generated voice as it sounds, timed from the start of its file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spoken {
-    /// Where the voice starts and ends. The rest of the file is silence.
-    pub voice: Range<f64>,
+    /// Where the voice is, never empty. The rest of the file is silence.
+    pub voice: Vec<(f64, f64)>,
     /// What the local engine recognized. Empty when it is not installed.
     pub heard: Vec<Heard>,
+}
+
+/// Take the pauses of a voice out of the words recognized in it.
+pub fn follow_sound(words: &mut [Heard], voice: &[(f64, f64)]) {
+    let mut times: Vec<_> = words.iter().map(|w| (w.start, w.end)).collect();
+    crate::stt::follow_sound(&mut times, voice);
+    for (word, time) in words.iter_mut().zip(times) {
+        (word.start, word.end) = time;
+    }
 }
 
 /// Time each word of a known text. A recognized word gives its time, the ones between
@@ -356,9 +365,10 @@ fn time_words(text: &[String], spoken: &Spoken) -> Vec<Heard> {
         }
     }
     let mut out: Vec<Heard> = Vec::with_capacity(text.len());
+    let (starts, ends) = (spoken.voice.first().map_or(0., |v| v.0), spoken.voice.last().map_or(0., |v| v.1));
     let spread = |out: &mut Vec<Heard>, until: usize, end: f64| {
         let first = out.len();
-        let mut at = out.last().map_or(spoken.voice.start, |w| w.end);
+        let mut at = out.last().map_or(starts, |w| w.end);
         let size = |i: usize| known[i].chars().count().max(1) as f64;
         let step = (end - at).max(0.) / (first..until).map(size).sum::<f64>().max(1.);
         for (i, word) in text.iter().enumerate().take(until).skip(first) {
@@ -378,7 +388,8 @@ fn time_words(text: &[String], spoken: &Spoken) -> Vec<Heard> {
             j += 1;
         }
     }
-    spread(&mut out, known.len(), spoken.voice.end);
+    spread(&mut out, known.len(), ends);
+    follow_sound(&mut out, &spoken.voice);
     out
 }
 
@@ -578,7 +589,7 @@ mod tests {
         // One more second of the voice, from 4 to 5, was cut out.
         doc.audio_tracks = serde_json::from_value(serde_json::json!([track("1", 0., 4., 0), track("2", 6., 9., 5000)])).unwrap();
         let heard = |text: &str, start: f64, end: f64| Heard { text: text.into(), start, end };
-        let spoken = Spoken { voice: 0.2..7.5, heard: vec![
+        let spoken = Spoken { voice: vec![(0.2, 7.5)], heard: vec![
             heard("vérifier", 0.2, 1.5), heard("chaque", 1.5, 2.5), heard("perdu", 4.2, 4.8), heard("montant", 6., 7.5),
         ] };
         let mut history = crate::commands::CommandHistory::new(10);
@@ -609,7 +620,7 @@ mod tests {
         let text: Vec<_> = "Le lien est là, pour tester !".split_whitespace().map(str::to_owned).collect();
         let heard = |text: &str, start: f64, end: f64| Heard { text: text.into(), start, end };
         let times = |heard: Vec<Heard>| -> Vec<_> {
-            let words = time_words(&text, &Spoken { voice: 0.5..4., heard });
+            let words = time_words(&text, &Spoken { voice: vec![(0.5, 4.)], heard });
             assert_eq!(words.iter().map(|w| &w.text).collect::<Vec<_>>(), text.iter().collect::<Vec<_>>());
             assert!(words.windows(2).all(|w| w[0].end <= w[1].start + 1e-9));
             words.iter().map(|w| (w.start, w.end)).collect()
@@ -624,6 +635,19 @@ mod tests {
         let spread = times(vec![]);
         assert_eq!(spread[0].0, 0.5);
         assert!((spread[6].1 - 4.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_pause_belongs_to_no_word_in_a_take_or_a_generated_voice() {
+        // The engine stretches a word over the pause before it, or after it.
+        let voice = [(0.2, 1.), (3., 4.)];
+        let heard = |text: &str, start: f64, end: f64| Heard { text: text.into(), start, end };
+        let mut take = vec![heard("Bonjour,", 0.3, 1.4), heard("merci", 1.4, 3.6), heard("bien", 3.6, 3.9)];
+        let words = ["Bonjour,", "merci", "bien"].map(str::to_owned);
+        let generated = time_words(&words, &Spoken { voice: voice.to_vec(), heard: take.clone() });
+        follow_sound(&mut take, &voice);
+        assert_eq!(take, [heard("Bonjour,", 0.2, 1.), heard("merci", 3., 3.6), heard("bien", 3.6, 4.)]);
+        assert_eq!(generated, take);
     }
 
     #[test]

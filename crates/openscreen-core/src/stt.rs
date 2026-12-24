@@ -669,7 +669,7 @@ pub fn speech_in(pcm: &[f32]) -> Vec<(f64, f64)> {
 pub struct Voices {
     /// For its `voice_spans`.
     pub spans: BTreeMap<String, Vec<(f64, f64)>>,
-    /// For its `voice_words`.
+    /// For its `spoken_voices`.
     pub words: BTreeMap<String, crate::narration::recording::Spoken>,
 }
 
@@ -679,12 +679,50 @@ pub fn learn(doc: &mut AxcutDocument, heard: Voices) -> bool {
     doc.voice_spans.extend(heard.spans);
     let mut any = follow_voice(doc);
     for (path, spoken) in heard.words {
-        if !doc.voice_words.contains_key(&path) {
+        if !doc.spoken_voices.contains_key(&path) {
             any |= crate::narration::recording::follow_known_voice(doc, &path, &spoken);
-            doc.voice_words.insert(path, spoken);
+            doc.spoken_voices.insert(path, spoken);
         }
     }
     any
+}
+
+/// The part of a word in the voice. A word covering a pause was said on the side that has more of it.
+fn said_in(voice: &[(f64, f64)], (start, end): (f64, f64)) -> (f64, f64) {
+    voice
+        .iter()
+        .map(|v| (start.max(v.0), end.min(v.1)))
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+        .filter(|(start, end)| end - start >= MIN_WORD_SEC)
+        .unwrap_or((start, end))
+}
+
+/// Every sound of the voice belongs to a word: the first one starts with the voice, each
+/// goes on until the next one or the pause. Only the words that were `heard` move.
+fn fill_voice(words: &mut [(f64, f64)], heard: &[bool], voice: &[(f64, f64)]) {
+    let mut starts: Vec<_> = words.iter().map(|w| w.0).collect();
+    let mut ends: Vec<_> = words.iter().map(|w| w.1).collect();
+    starts.sort_by(f64::total_cmp);
+    ends.sort_by(f64::total_cmp);
+    for (word, _) in words.iter_mut().zip(heard).filter(|(_, heard)| **heard) {
+        let Some(v) = voice.iter().find(|v| v.0 < word.1 && word.0 < v.1) else { continue };
+        let before = ends.partition_point(|t| *t <= word.0 + 1e-6).checked_sub(1).map_or(0., |i| ends[i]);
+        let after = starts.get(starts.partition_point(|t| *t < word.1 - 1e-6)).map_or(v.1, |t| t.min(v.1));
+        // Further than that, a word is missing between the two.
+        if before <= v.0 && v.0 < word.0 && word.0 - v.0 <= MAX_ANCHOR_SEC {
+            word.0 = v.0;
+        }
+        if word.1 < after && after - word.1 <= MAX_ANCHOR_SEC {
+            word.1 = after;
+        }
+    }
+}
+
+/// Take the pauses of a voice out of its words, whether it was recorded with the footage,
+/// from the Transcript tab or generated.
+pub fn follow_sound(words: &mut [(f64, f64)], voice: &[(f64, f64)]) {
+    words.iter_mut().for_each(|w| *w = said_in(voice, *w));
+    fill_voice(words, &vec![true; words.len()], voice);
 }
 
 /// The sound says where the silence is, never the transcription: take the pauses of
@@ -700,16 +738,9 @@ pub fn follow_voice(doc: &mut AxcutDocument) -> bool {
         let Some(voice) = doc.voice_spans.get(asset.effective_audio_source_path()) else { continue };
         let mut changed = false;
         let mut trim = |word: &mut AxcutWord| {
-            // A word covering a pause was said on the side that has more of it.
-            let said = voice
-                .iter()
-                .map(|v| (word.start_sec.max(v.0), word.end_sec.min(v.1)))
-                .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
-                .filter(|(start, end)| end - start >= MIN_WORD_SEC);
-            if let Some(said) = said.filter(|s| *s != (word.start_sec, word.end_sec)) {
-                (word.start_sec, word.end_sec) = said;
-                changed = true;
-            }
+            let said = said_in(voice, (word.start_sec, word.end_sec));
+            changed |= said != (word.start_sec, word.end_sec);
+            (word.start_sec, word.end_sec) = said;
         };
         tr.words.iter_mut().filter(|w| w.source == Some(WordSource::Asr)).for_each(&mut trim);
         let clips = &mut doc.timeline.clips;
@@ -718,28 +749,16 @@ pub fn follow_voice(doc: &mut AxcutDocument) -> bool {
                 trim(&mut erased.word);
             }
         }
-        // Every sound of the voice belongs to a word: the first one starts with the voice, each
-        // goes on until the next one or the pause. Erasing the words then leaves no voice behind.
+        // Erasing the words then leaves no voice behind.
         let gone = doc.timeline.erased_narration.iter_mut()
             .filter(|e| clips.iter().any(|c| c.id == e.clip_id && c.asset_id == tr.asset_id));
         let mut words: Vec<_> = tr.words.iter_mut().chain(gone.map(|e| &mut e.word)).collect();
-        let mut starts: Vec<_> = words.iter().map(|w| w.start_sec).collect();
-        let mut ends: Vec<_> = words.iter().map(|w| w.end_sec).collect();
-        starts.sort_by(f64::total_cmp);
-        ends.sort_by(f64::total_cmp);
-        for word in words.iter_mut().filter(|w| w.source == Some(WordSource::Asr)) {
-            let Some(v) = voice.iter().find(|v| v.0 < word.end_sec && word.start_sec < v.1) else { continue };
-            let before = ends.partition_point(|t| *t <= word.start_sec + 1e-6).checked_sub(1).map_or(0., |i| ends[i]);
-            let after = starts.get(starts.partition_point(|t| *t < word.end_sec - 1e-6)).map_or(v.1, |t| t.min(v.1));
-            // Further than that, a word is missing between the two.
-            if before <= v.0 && v.0 < word.start_sec && word.start_sec - v.0 <= MAX_ANCHOR_SEC {
-                word.start_sec = v.0;
-                changed = true;
-            }
-            if word.end_sec < after && after - word.end_sec <= MAX_ANCHOR_SEC {
-                word.end_sec = after;
-                changed = true;
-            }
+        let mut times: Vec<_> = words.iter().map(|w| (w.start_sec, w.end_sec)).collect();
+        let heard: Vec<_> = words.iter().map(|w| w.source == Some(WordSource::Asr)).collect();
+        fill_voice(&mut times, &heard, voice);
+        for (word, time) in words.iter_mut().zip(times) {
+            changed |= time != (word.start_sec, word.end_sec);
+            (word.start_sec, word.end_sec) = time;
         }
         if !changed {
             continue;

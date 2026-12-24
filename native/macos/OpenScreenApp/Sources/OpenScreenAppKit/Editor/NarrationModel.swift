@@ -606,7 +606,7 @@ final class NarrationModel: ObservableObject {
                         $0.transcript = updated.transcript
                         $0.timeline.clips = updated.timeline.clips
                         $0.voiceSpans = updated.voiceSpans
-                        $0.voiceWords = updated.voiceWords
+                        $0.spokenVoices = updated.spokenVoices
                     }
                     reload(controller)
                 } catch {

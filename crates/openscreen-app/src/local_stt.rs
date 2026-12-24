@@ -608,7 +608,7 @@ pub fn voices(config_dir: &Path, doc: &openscreen_core::document::AxcutDocument)
         .iter()
         .filter(|t| t.track_id.as_deref() == Some(openscreen_core::audio_live::GENERATED_NARRATION))
         .filter_map(|t| doc.assets.iter().find(|a| a.id == t.asset_id))
-        .filter(|a| !doc.voice_words.contains_key(&a.original_path) && Path::new(&a.original_path).is_file())
+        .filter(|a| !doc.spoken_voices.contains_key(&a.original_path) && Path::new(&a.original_path).is_file())
         .map(|a| PathBuf::from(&a.original_path))
         .collect();
     let generated: Vec<_> = generated.into_iter().collect();
@@ -645,7 +645,9 @@ pub fn hear(config_dir: &Path, take: &Path, vocabulary: &str, stop: &AtomicBool)
     let (model, _) = ensure_local_stt_models(config_dir, model, stop)?;
     let server = crate::transcript_ops::spawn_managed_whisper_server(config_dir, model.to_str(), stop)?;
     let transport = openscreen_core::stt::TcpWhisperTransport::new("127.0.0.1", server.port);
-    recording::recognize(&transport, &pcm, &voice.stt_language, vocabulary, stop).map(Some)
+    let mut heard = recording::recognize(&transport, &pcm, &voice.stt_language, vocabulary, stop)?;
+    recording::follow_sound(&mut heard, &openscreen_core::stt::speech_in(&pcm));
+    Ok(Some(heard))
 }
 
 /// Where each generated voice says its words. The engine only makes it more precise: without
@@ -663,10 +665,10 @@ pub fn listen(config_dir: &Path, sounds: &[PathBuf], language: &str, stop: &Atom
     for sound in sounds {
         ensure!(!stop.load(Ordering::Relaxed), "Cancelled");
         let pcm = voice_pcm(sound)?;
-        let spans = openscreen_core::stt::speech_in(&pcm);
-        out.push(spans.first().zip(spans.last()).map(|(first, last)| {
+        let voice = openscreen_core::stt::speech_in(&pcm);
+        out.push((!voice.is_empty()).then(|| {
             let heard = transport.as_ref().and_then(|t| recording::recognize(t, &pcm, language, "", stop).ok());
-            recording::Spoken { voice: first.0..last.1, heard: heard.unwrap_or_default() }
+            recording::Spoken { voice, heard: heard.unwrap_or_default() }
         }));
     }
     Ok(out)

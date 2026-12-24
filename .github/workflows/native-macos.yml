@@ -31,7 +31,7 @@ permissions:
 jobs:
   native-macos-swift:
     name: Swift Build & Test (macos-latest)
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
 

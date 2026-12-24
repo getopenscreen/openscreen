@@ -70,6 +70,7 @@ import {
 	showPermissionsWindowIfNeeded,
 } from "./permissions";
 import { describeChildProcessGone, describeRenderProcessGone } from "./processGoneLog";
+import { QuitCoordinator, type RecordingQuitChoice } from "./quit-coordinator";
 import { setDisplaySleepBlocked } from "./recording/displaySleepBlocker";
 import { RecordingsDirManager } from "./recording/recordingsDirManager";
 import { offersStarPrompt, REPO_URL, storeReviewUrl } from "./star-prompt";
@@ -684,6 +685,52 @@ function runSaveDiagnostics(parent: BrowserWindow | null = dialogParent()) {
  *  install directory and NSIS cannot overwrite a running .exe. */
 let isRecording = false;
 let recordingStartPending = false;
+
+/**
+ * Holds a quit that would lose a take (#1785). Created once the IPC handlers
+ * exist — a take cannot start before them — and consulted first in
+ * `before-quit`, so a cancelled quit neither aborts an update check nor shuts
+ * the Whisper helper down. Null in CLI runs, which own their lifecycle.
+ */
+let quitCoordinator: QuitCoordinator | null = null;
+
+async function confirmQuitDuringRecording(): Promise<RecordingQuitChoice> {
+	const choice = await showMessageBox({
+		type: "warning",
+		title: PRODUCT_NAME,
+		message: mainT("dialogs", "recording.quitTitle"),
+		detail: mainT("dialogs", "recording.quitDetail"),
+		buttons: [
+			mainT("dialogs", "recording.saveAndQuit"),
+			mainT("dialogs", "recording.quitWithoutSaving"),
+			mainT("common", "actions.cancel") || "Cancel",
+		],
+		defaultId: 0,
+		cancelId: 2,
+		noLink: true,
+	});
+	return choice.response === 0 ? "save" : choice.response === 1 ? "discard" : "cancel";
+}
+
+async function confirmQuitAfterSaveFailure(error: unknown): Promise<boolean> {
+	const choice = await showMessageBox({
+		type: "error",
+		title: PRODUCT_NAME,
+		message: mainT("dialogs", "recording.quitSaveFailedTitle"),
+		detail: `${mainT("dialogs", "recording.quitSaveFailedDetail")}\n\n${
+			error instanceof Error ? error.message : String(error)
+		}`,
+		buttons: [
+			mainT("dialogs", "recording.quitAnyway"),
+			mainT("common", "actions.cancel") || "Cancel",
+		],
+		// Staying is the safe default: Enter must not throw the take away.
+		defaultId: 1,
+		cancelId: 1,
+		noLink: true,
+	});
+	return choice.response === 0;
+}
 let backgroundUpdateTimer: ReturnType<typeof setInterval> | null = null;
 /** The update button, shown by the HUD, the editor and the tray; null hides it. Only a background
  *  check and the downloads it leads to set it: the manual check keeps its own dialogs. */
@@ -1291,6 +1338,10 @@ let sttShutdownFinished = false;
 // this, a normal Cmd+Q orphaned the helper under launchd with the model and GPU
 // resources still resident after every OpenScreen window had gone away.
 app.on("before-quit", (event) => {
+	// A take still recording (or saving) holds the quit until the user decides
+	// (#1785). Asked before anything below, so cancelling leaves the update
+	// check and the Whisper helper exactly as they were.
+	if (quitCoordinator && !quitCoordinator.handleBeforeQuit(event)) return;
 	// A check started seconds ago must not settle after the app is gone and try to open a
 	// dialog on a quitting app. Aborting on the FIRST quit is deliberate even though that
 	// quit is deferred below: the user asked to leave, and a check they can re-run from the
@@ -1558,7 +1609,7 @@ appReady?.then(async () => {
 		showMainWindow();
 	}
 
-	const { mcpController, mcpAppChannel } = registerIpcHandlers(
+	const { mcpController, mcpAppChannel, quitRecording } = registerIpcHandlers(
 		createEditorWindowWrapper,
 		createSourceSelectorWindowWrapper,
 		createCountdownOverlayWindowWrapper,
@@ -1584,6 +1635,15 @@ appReady?.then(async () => {
 		switchToHudWrapper,
 		() => editorHasUnsavedChanges,
 	);
+
+	quitCoordinator = new QuitCoordinator({
+		isRecordingActive: () => isRecording || recordingStartPending || quitRecording.isActive(),
+		confirmQuitDuringRecording,
+		stopRecordingAndSave: () => quitRecording.stopAndWaitSaved(),
+		confirmQuitAfterSaveFailure,
+		quit: () => app.quit(),
+		logError: (message, error) => console.error(message, error),
+	});
 
 	// Native STT (whisper.cpp + forced alignment) — single instance per app.
 	registerSttIpc(ipcMain);

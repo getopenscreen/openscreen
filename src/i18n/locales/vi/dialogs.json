@@ -95,6 +95,13 @@
 		"folderUnavailable": "Không thể truy cập thư mục bản ghi {{path}}. Hãy kết nối lại ổ đĩa của thư mục, hoặc chọn thư mục khác trong chế độ Ghi hình.",
 		"captureInterrupted": "Quá trình ghi màn hình đã dừng đột ngột sau {{duration}}. Phần đã ghi đến lúc đó đã được lưu.",
 		"captureLost": "Quá trình ghi màn hình đã dừng đột ngột và không ghi được gì có thể dùng.",
-		"audioLost": "Không ghi được một phần âm thanh, nên bản ghi đã được lưu mà không có phần đó."
+		"audioLost": "Không ghi được một phần âm thanh, nên bản ghi đã được lưu mà không có phần đó.",
+		"quitTitle": "Đang ghi hình",
+		"quitDetail": "OpenScreen vẫn đang ghi. Lưu bản ghi và thoát, thoát mà không lưu, hoặc hủy và tiếp tục ghi.",
+		"saveAndQuit": "Lưu và thoát",
+		"quitWithoutSaving": "Thoát mà không lưu",
+		"quitSaveFailedTitle": "Không thể lưu bản ghi",
+		"quitSaveFailedDetail": "Không thể kết thúc và lưu bản ghi. Vẫn thoát và mất bản ghi, hoặc hủy để ở lại OpenScreen.",
+		"quitAnyway": "Vẫn thoát"
 	}
 }

@@ -95,6 +95,13 @@
 		"folderUnavailable": "{{path}} kayıt klasörüne erişilemiyor. Sürücüsünü yeniden bağlayın veya Kayıt modunda başka bir klasör seçin.",
 		"captureInterrupted": "Ekran yakalama {{duration}} sonra beklenmedik şekilde durdu. O ana kadar kaydedilen bölüm kaydedildi.",
 		"captureLost": "Ekran yakalama beklenmedik şekilde durdu ve kullanılabilir hiçbir şey kaydedilmedi.",
-		"audioLost": "Sesin bir kısmı kaydedilemedi, bu yüzden kayıt o ses olmadan kaydedildi."
+		"audioLost": "Sesin bir kısmı kaydedilemedi, bu yüzden kayıt o ses olmadan kaydedildi.",
+		"quitTitle": "Kayıt devam ediyor",
+		"quitDetail": "OpenScreen hâlâ kayıt yapıyor. Kaydı kaydedip çıkın, kaydetmeden çıkın veya iptal edip kayda devam edin.",
+		"saveAndQuit": "Kaydet ve çık",
+		"quitWithoutSaving": "Kaydetmeden çık",
+		"quitSaveFailedTitle": "Kayıt kaydedilemedi",
+		"quitSaveFailedDetail": "Kayıt tamamlanıp kaydedilemedi. Yine de çıkıp kaydı kaybedin veya OpenScreen'de kalmak için iptal edin.",
+		"quitAnyway": "Yine de çık"
 	}
 }

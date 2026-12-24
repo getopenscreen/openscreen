@@ -95,6 +95,13 @@
 		"folderUnavailable": "De map voor opnames {{path}} is niet bereikbaar. Verbind de schijf opnieuw of kies een andere map in de opnamemodus.",
 		"captureInterrupted": "De schermopname is na {{duration}} onverwacht gestopt. Het deel dat tot dan toe was opgenomen, is bewaard.",
 		"captureLost": "De schermopname is onverwacht gestopt en er is niets bruikbaars opgenomen.",
-		"audioLost": "Een deel van het geluid kon niet worden opgenomen, dus de opname is zonder dat geluid opgeslagen."
+		"audioLost": "Een deel van het geluid kon niet worden opgenomen, dus de opname is zonder dat geluid opgeslagen.",
+		"quitTitle": "Opname bezig",
+		"quitDetail": "OpenScreen is nog aan het opnemen. Sla de opname op en sluit af, sluit af zonder op te slaan, of annuleer en blijf opnemen.",
+		"saveAndQuit": "Opslaan en afsluiten",
+		"quitWithoutSaving": "Afsluiten zonder opslaan",
+		"quitSaveFailedTitle": "Opname kon niet worden opgeslagen",
+		"quitSaveFailedDetail": "De opname kon niet worden afgerond en opgeslagen. Sluit toch af en verlies de opname, of annuleer om in OpenScreen te blijven.",
+		"quitAnyway": "Toch afsluiten"
 	}
 }

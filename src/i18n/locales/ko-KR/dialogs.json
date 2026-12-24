@@ -95,6 +95,13 @@
 		"folderUnavailable": "녹화 폴더 {{path}}에 접근할 수 없습니다. 드라이브를 다시 연결하거나 녹화 모드에서 다른 폴더를 선택하세요.",
 		"captureInterrupted": "화면 캡처가 {{duration}} 후에 예기치 않게 중지되었습니다. 그때까지 녹화된 부분은 저장되었습니다.",
 		"captureLost": "화면 캡처가 예기치 않게 중지되어 사용할 수 있는 내용이 녹화되지 않았습니다.",
-		"audioLost": "오디오 일부를 녹음할 수 없어 해당 오디오 없이 녹화를 저장했습니다."
+		"audioLost": "오디오 일부를 녹음할 수 없어 해당 오디오 없이 녹화를 저장했습니다.",
+		"quitTitle": "녹화 중입니다",
+		"quitDetail": "OpenScreen이 아직 녹화 중입니다. 녹화를 저장하고 종료하거나, 저장하지 않고 종료하거나, 취소하고 계속 녹화하세요.",
+		"saveAndQuit": "저장하고 종료",
+		"quitWithoutSaving": "저장하지 않고 종료",
+		"quitSaveFailedTitle": "녹화를 저장할 수 없습니다",
+		"quitSaveFailedDetail": "녹화를 마치고 저장할 수 없었습니다. 그래도 종료하여 녹화를 잃거나, 취소하여 OpenScreen에 머무르세요.",
+		"quitAnyway": "그래도 종료"
 	}
 }

@@ -5632,6 +5632,36 @@ export function registerIpcHandlers(
 		},
 		host: mcpToolDeps.host,
 	});
+	/**
+	 * Quitting mid-take (#1785): main's quit coordinator asks whether a take is
+	 * recording or still being saved, and on "save & quit" stops it the way the
+	 * tray does, then waits for `recordingCompletion` — the editor's hand-off
+	 * acknowledgement, verified against the persisted project — before the app
+	 * may go. A take still preparing has no completion to wait on yet, so poll
+	 * until it either starts one or settles; the deadline bounds every path.
+	 */
+	const stopRecordingAndWaitSaved = async (timeoutMs = 120_000): Promise<void> => {
+		if (!appRecording && !recordingCompletion.isActive()) return;
+		if (appRecording) {
+			const hudWindow = getMainWindow();
+			if (!hudWindow || hudWindow.isDestroyed()) {
+				throw new Error("The recording window is gone, so the take cannot be stopped.");
+			}
+			hudWindow.webContents.send("stop-recording-from-tray");
+		}
+		const deadline = Date.now() + timeoutMs;
+		while (appRecording || recordingCompletion.isActive()) {
+			const remainingMs = deadline - Date.now();
+			if (remainingMs <= 0) {
+				throw new Error("Timed out waiting for the recording to stop and save.");
+			}
+			if (recordingCompletion.isActive()) {
+				await recordingCompletion.wait(remainingMs, new AbortController().signal);
+			} else {
+				await new Promise((resolve) => setTimeout(resolve, 100));
+			}
+		}
+	};
 	const mcpMedia = createMediaTools({
 		recordingActive: () => recordingCompletion.isActive(),
 		waitForRecording: (timeoutMs, signal) => recordingCompletion.wait(timeoutMs, signal),
@@ -5742,6 +5772,10 @@ export function registerIpcHandlers(
 	return {
 		mcpController,
 		mcpAppChannel: { deps: mcpToolDeps, runTool: mcpRunTool },
+		quitRecording: {
+			isActive: () => appRecording || recordingCompletion.isActive(),
+			stopAndWaitSaved: stopRecordingAndWaitSaved,
+		},
 		agentServices: {
 			mcpToolDeps,
 			documents: aiEditionDocuments,

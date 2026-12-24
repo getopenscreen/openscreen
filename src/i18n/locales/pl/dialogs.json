@@ -95,6 +95,13 @@
 		"folderUnavailable": "Nie można połączyć się z folderem nagrań {{path}}. Podłącz ponownie jego dysk lub wybierz inny folder w trybie Nagrywanie.",
 		"captureInterrupted": "Przechwytywanie ekranu nieoczekiwanie zatrzymało się po {{duration}}. Część nagrana do tego momentu została zapisana.",
 		"captureLost": "Przechwytywanie ekranu nieoczekiwanie zatrzymało się i nie nagrano niczego, co można wykorzystać.",
-		"audioLost": "Nie udało się nagrać części dźwięku, więc nagranie zapisano bez niego."
+		"audioLost": "Nie udało się nagrać części dźwięku, więc nagranie zapisano bez niego.",
+		"quitTitle": "Trwa nagrywanie",
+		"quitDetail": "OpenScreen nadal nagrywa. Zapisz nagranie i zamknij, zamknij bez zapisywania albo anuluj i nagrywaj dalej.",
+		"saveAndQuit": "Zapisz i zamknij",
+		"quitWithoutSaving": "Zamknij bez zapisywania",
+		"quitSaveFailedTitle": "Nie udało się zapisać nagrania",
+		"quitSaveFailedDetail": "Nie udało się zakończyć i zapisać nagrania. Zamknij mimo to i utrać je albo anuluj, aby zostać w OpenScreen.",
+		"quitAnyway": "Zamknij mimo to"
 	}
 }

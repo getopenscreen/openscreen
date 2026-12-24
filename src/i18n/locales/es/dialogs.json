@@ -95,6 +95,13 @@
 		"folderUnavailable": "No se puede acceder a la carpeta de grabaciones {{path}}. Vuelve a conectar su unidad o elige otra carpeta en el modo Grabar.",
 		"captureInterrupted": "La captura de pantalla se detuvo inesperadamente después de {{duration}}. Se guardó la parte grabada hasta ese momento.",
 		"captureLost": "La captura de pantalla se detuvo inesperadamente y no se grabó nada utilizable.",
-		"audioLost": "No se pudo grabar parte del audio, así que la grabación se guardó sin él."
+		"audioLost": "No se pudo grabar parte del audio, así que la grabación se guardó sin él.",
+		"quitTitle": "Grabación en curso",
+		"quitDetail": "OpenScreen sigue grabando. Guarda la grabación y sal, sal sin guardarla o cancela y sigue grabando.",
+		"saveAndQuit": "Guardar y salir",
+		"quitWithoutSaving": "Salir sin guardar",
+		"quitSaveFailedTitle": "No se pudo guardar la grabación",
+		"quitSaveFailedDetail": "No se pudo finalizar y guardar la grabación. Sal de todos modos y piérdela, o cancela para quedarte en OpenScreen.",
+		"quitAnyway": "Salir de todos modos"
 	}
 }

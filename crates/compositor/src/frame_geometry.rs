@@ -375,47 +375,12 @@ impl CursorModelCacheSpec {
     }
 }
 
+pub(crate) use openscreen_core::annotation_content::decode_data_uri;
+
 pub const OUT_W: u32 = 1920;
 pub const OUT_H: u32 = 1080;
 /// Parse une couleur "#rgb" / "#rrggbb" (sRGB, comme les wallpapers web) → [r,g,b,a] 0..1.
 /// Les couleurs plates suivent le même chemin que `bg_color` (pas de linéarisation).
-/// Décode une data URL base64 (`data:image/png;base64,AAAA…`) en octets. `None` si ce n'en est
-/// pas une — l'appelant retombe alors sur une lecture disque.
-///
-/// Écrit à la main plutôt qu'avec une dépendance : c'est le seul usage de base64 du projet, et le
-/// décodeur tient en quinze lignes vérifiables. Les caractères hors alphabet (retours à la ligne
-/// d'un URI replié, `=` de padding) sont ignorés, ce qui rend la fonction tolérante sans être
-/// laxiste : un caractère invalide ne peut pas décaler le flux, il est simplement absent.
-pub(crate) fn decode_data_uri(uri: &str) -> Option<Vec<u8>> {
-    let rest = uri.strip_prefix("data:")?;
-    let comma = rest.find(',')?;
-    if !rest[..comma].contains("base64") {
-        return None;
-    }
-    let payload = &rest[comma + 1..];
-    let sextet = |c: u8| -> Option<u32> {
-        match c {
-            b'A'..=b'Z' => Some((c - b'A') as u32),
-            b'a'..=b'z' => Some((c - b'a') as u32 + 26),
-            b'0'..=b'9' => Some((c - b'0') as u32 + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    let mut out = Vec::with_capacity(payload.len() / 4 * 3);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for byte in payload.bytes() {
-        let Some(v) = sextet(byte) else { continue };
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
-}
 pub(crate) fn parse_hex(s: &str) -> Option<[f32; 4]> {
     // Le contrat accepte du CSS, pas seulement de l'hex : la bridge des captions produit du
     // `rgba(r, g, b, a)` (l'inspector stocke couleur + opacité séparément, et `captionBackgroundCss`

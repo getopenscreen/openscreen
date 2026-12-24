@@ -2657,8 +2657,8 @@ pub(crate) fn fit_text_font_size_rel(
 ) -> f32 {
     let ref_h = ROUNDNESS_REFERENCE_PX;
     let ref_w = ref_h * anchor_aspect.clamp(0.25, 4.0);
-    let box_w_px = box_w_frac.clamp(0.01, 1.0) * ref_w;
-    let box_h_px = box_h_frac.clamp(0.01, 1.0) * ref_h;
+    let box_w_px = box_w_frac.clamp(0.01, 2.0) * ref_w;
+    let box_h_px = box_h_frac.clamp(0.01, 2.0) * ref_h;
 
     if content.trim().is_empty() {
         return (box_h_px * 0.55 / ref_h).clamp(0.01, 0.45);
@@ -2735,6 +2735,7 @@ fn build_scene_annotation(
     end_sec: f64,
     anchor_aspect: f32,
 ) -> SceneAnnotation {
+    let ann = &*crate::annotation_space::placed(ann, anchor_aspect);
     let kind = match ann.kind {
         AnnotationType::Text => "text",
         AnnotationType::Image => "image",
@@ -2742,14 +2743,10 @@ fn build_scene_annotation(
         AnnotationType::Blur => "blur",
     }
     .to_owned();
-    let text_body = ann
-        .text_content
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(ann.content.as_str())
-        .to_owned();
-    let w = (ann.size.width as f32 / 100.0).clamp(0.01, 1.0);
-    let h = (ann.size.height as f32 / 100.0).clamp(0.01, 1.0);
+    let text_body = crate::annotation_content::text_of(ann).to_owned();
+    let max_box = crate::annotation_space::max_box(ann.kind);
+    let w = (ann.size.width as f32 / 100.0).clamp(0.01, max_box);
+    let h = (ann.size.height as f32 / 100.0).clamp(0.01, max_box);
     let is_auto_caption = ann.annotation_source.as_deref() == Some("auto-caption");
     let font_size_rel = if is_auto_caption {
         (ann.style.font_size as f32 / ROUNDNESS_REFERENCE_PX).clamp(0.005, 0.4)
@@ -2764,8 +2761,8 @@ fn build_scene_annotation(
         )
     };
 
-    // An arrow against the left or top edge has a box that starts before it.
-    let min_pos = if ann.kind == AnnotationType::Figure { -1.0 } else { 0.0 };
+    // Letters or an arrow against the left or top edge have a box that starts before it.
+    let min_pos = if ann.kind == AnnotationType::Blur { 0.0 } else { -max_box };
 
     SceneAnnotation {
         id,

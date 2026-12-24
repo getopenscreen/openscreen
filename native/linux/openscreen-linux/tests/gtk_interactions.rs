@@ -1329,11 +1329,12 @@ fn stage_pip_zoom_annotation_resize_and_hud_monitor_clamping() {
     assert!(stage.apply_drag(
         &mut doc,
         &StageDragTarget::AnnotationResize("ann_resize".into()),
-        vp.width * 0.10,
-        vp.height * 0.08,
+        ann_box.width * 0.5,
+        0.0,
     ));
-    assert!((doc.annotations[0].size.width - 34.0).abs() < 1e-4);
-    assert!((doc.annotations[0].size.height - 24.0).abs() < 1e-4);
+    let resized = stage.overlays(&doc).into_iter().find(|b| b.id == "ann_resize").unwrap();
+    assert!((resized.width / ann_box.width - 1.5).abs() < 0.02);
+    assert!((resized.height / ann_box.height - 1.5).abs() < 0.02, "it keeps its shape");
 
     // 4. LIN-A3: HUD H <-> V X11 monitor clamping keeps pivoted pill 100% on-screen at 720p & multi-monitor.
     assert_eq!(

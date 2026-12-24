@@ -1526,6 +1526,97 @@ pub unsafe extern "C" fn os_style_resolve_webcam_roundness(
     crate::style_math::resolve_webcam_roundness_for_shape(old_shape, new_shape, current)
 }
 
+/// Place, size (percent of the box the annotation is measured against) and letters of an annotation.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OsAnnotationGeometry {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub font_size: f64,
+}
+
+/// What is really drawn of annotation `id`, for its selection frame: letters and plate, arrow or
+/// image. `aspect` is the width over the height of the box the annotation is measured against.
+///
+/// # Safety
+/// `doc` and `out` must be valid non-null pointers, and `id_ptr` valid for `id_len` UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn os_annotation_drawn_rect(
+    doc: *const OsDocument,
+    id_ptr: *const c_char,
+    id_len: usize,
+    aspect: f64,
+    out: *mut OsAnnotationGeometry,
+) -> OsStatus {
+    if doc.is_null() || out.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_annotation_drawn_rect");
+    }
+    let d = &unsafe { &*doc }.doc;
+    let id = unsafe { slice_to_utf8(id_ptr, id_len) };
+    let Some(ann) = d.annotations.iter().find(|a| Some(a.id.as_str()) == id) else {
+        return OsStatus::err(OsStatusCode::NotFound, "no such annotation");
+    };
+    let frame_aspect = crate::scene::resolve_document_aspect_ratio(d, None);
+    let placed = crate::annotation_space::placed(ann, frame_aspect);
+    let [x, y, width, height] = crate::annotation_space::drawn_rect(&placed, aspect, frame_aspect);
+    unsafe {
+        *out = OsAnnotationGeometry { x, y, width, height, font_size: ann.style.font_size };
+    }
+    OsStatus::ok()
+}
+
+/// Where a gesture takes annotation `id`, `start` being its geometry when the gesture began. The
+/// document is not changed. See `crate::annotation_space::drag` for `handle_*`, `dx` and `dy`.
+///
+/// # Safety
+/// `doc`, `start` and `out` must be valid non-null pointers, and `id_ptr` valid for `id_len` UTF-8
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn os_annotation_drag(
+    doc: *const OsDocument,
+    id_ptr: *const c_char,
+    id_len: usize,
+    start: *const OsAnnotationGeometry,
+    handle_x: i8,
+    handle_y: i8,
+    dx: f64,
+    dy: f64,
+    aspect: f64,
+    out: *mut OsAnnotationGeometry,
+) -> OsStatus {
+    if doc.is_null() || start.is_null() || out.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_annotation_drag");
+    }
+    let id = unsafe { slice_to_utf8(id_ptr, id_len) };
+    let annotations = &unsafe { &*doc }.doc.annotations;
+    let Some(ann) = annotations.iter().find(|a| Some(a.id.as_str()) == id) else {
+        return OsStatus::err(OsStatusCode::NotFound, "no such annotation");
+    };
+    let from = unsafe { *start };
+    let mut ann = ann.clone();
+    ann.position = crate::document::Point2D { x: from.x, y: from.y };
+    ann.size = crate::document::Size2D { width: from.width, height: from.height };
+    ann.style.font_size = from.font_size;
+    let to = crate::annotation_space::drag(
+        &ann,
+        [handle_x.signum(), handle_y.signum()],
+        [dx, dy],
+        aspect,
+    );
+    unsafe {
+        *out = OsAnnotationGeometry {
+            x: to.position.x,
+            y: to.position.y,
+            width: to.size.width,
+            height: to.size.height,
+            font_size: to.style.font_size,
+        };
+    }
+    OsStatus::ok()
+}
+
 /// Project canonical coalesced timeline pills (`1ms` SSOT epsilon) as JSON:
 /// `{ zooms, annotations, layouts, trims, speeds, coalesceEpsilonSec }`.
 ///

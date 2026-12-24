@@ -7064,7 +7064,6 @@ unsafe extern "system" fn editor_wnd_proc(
                             handle,
                             anchor_x,
                             anchor_y,
-                            orig_rect,
                             viewport_rect,
                             ref orig_doc,
                             ref start_doc,
@@ -7083,7 +7082,6 @@ unsafe extern "system" fn editor_wnd_proc(
                                 id,
                                 crate::ui_model::AnnotationDrag {
                                     handle,
-                                    orig_rect,
                                     dx_norm: dx,
                                     dy_norm: dy,
                                     viewport_aspect: aspect,
@@ -8341,8 +8339,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 width: ann_anchor.width,
                 height: ann_anchor.height,
             };
-            if let Some((ann_id, handle)) = crate::ui_model::hit_test_preview_annotation_in_doc(
-                &ctx.state.doc,
+            if let Some((ann_id, handle)) = crate::ui_model::hit_test_preview_annotation(
                 &layout.overlays,
                 ctx.state.selected_id.as_deref(),
                 x,
@@ -8356,12 +8353,6 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     ctx.state.timeline_sec,
                 );
                 if let Some(ann) = start_doc.annotations.iter().find(|a| a.id == ann_id) {
-                    let orig_rect = [
-                        ann.position.x as f32 / 100.0,
-                        ann.position.y as f32 / 100.0,
-                        (ann.size.width as f32 / 100.0).clamp(0.01, 1.0),
-                        (ann.size.height as f32 / 100.0).clamp(0.01, 1.0),
-                    ];
                     let drag_box = if openscreen_core::annotation_space::is_on_frame(ann) {
                         crate::ui_model::RectF {
                             x: layout.viewport.x,
@@ -8379,7 +8370,6 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         handle,
                         anchor_x: x,
                         anchor_y: y,
-                        orig_rect,
                         viewport_rect: drag_box,
                         orig_doc,
                         start_doc,

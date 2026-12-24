@@ -22,11 +22,11 @@ use openscreen_core::captions::{
     active_caption_cue_at, raw_caption_cues, read_caption_settings, CaptionCue, CaptionSettings,
 };
 use openscreen_core::document::{
-    AnnotationType, AxcutClipCropRegion, AxcutDocument, AxcutZoomRegion, LayoutPreset,
+    AxcutAnnotationRegion, AxcutClipCropRegion, AxcutDocument, AxcutZoomRegion, LayoutPreset,
     ZoomFocusMode,
 };
 use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
-use openscreen_core::scene::effective_zoom_scale;
+use openscreen_core::scene::{effective_zoom_scale, SceneRect};
 use openscreen_core::surface::{
     compute_preview_viewport, hit_test_overlays, project_overlays_at_time,
     validate_zero_copy_surface, OverlayHitBox, OverlayKind, ViewportRect,
@@ -34,7 +34,7 @@ use openscreen_core::surface::{
 
 use crate::compositor_bridge::{CompositedFrame, CompositedFramePayload, SharedRgbaBytes};
 use crate::theme::{mark_custom_cursor, RgbaColorGtkExt, ThemeTokens};
-use crate::ui_state::{move_annotation_pct, move_zoom_focus, set_legacy_editor_field};
+use crate::ui_state::{move_zoom_focus, set_legacy_editor_field};
 use crate::video_player::{CursorPreviewSample, DecodedFrame};
 
 /// Create a read-only Cairo `ImageSurface` directly backed by an `Arc<Vec<u8>>` with ZERO
@@ -688,13 +688,15 @@ pub fn is_zoom_focus_auto(doc: &AxcutDocument, zoom: &AxcutZoomRegion) -> bool {
         .unwrap_or(false)
 }
 
-/// Proportionally scale a text annotation's font size from its drag-start `(start_font, start_h)`
-/// to `next_h`, matching v2.5 (`AnnotationOverlay.tsx`) & macOS/Windows parity (`12..=160`).
-pub fn scale_annotation_font_size(start_font: f64, start_h: f64, next_h: f64) -> f64 {
-    if !start_font.is_finite() || !start_h.is_finite() || !next_h.is_finite() || start_h <= 1e-6 {
-        return start_font.clamp(12.0, 160.0);
+/// The footage's place on the stage, `vp` being the whole frame.
+fn footage_viewport(vp: ViewportRect, footage: SceneRect) -> ViewportRect {
+    ViewportRect {
+        x: vp.x + footage.x * vp.width,
+        y: vp.y + footage.y * vp.height,
+        width: footage.width * vp.width,
+        height: footage.height * vp.height,
+        ..vp
     }
-    (start_font * (next_h / start_h)).round().clamp(12.0, 160.0)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -710,7 +712,9 @@ pub struct InteractiveStageModel {
     pub composition_viewport: Option<ViewportRect>,
     pub selected_overlay_id: Option<String>,
     pub mode: SurfaceRenderMode,
-    ann_resize_anchor: Option<(String, f64, f64)>,
+    /// The annotation gesture under way: its target, the annotation as it began, and how far the
+    /// pointer went since, in percent of its reference.
+    ann_drag: Option<(StageDragTarget, AxcutAnnotationRegion, [f64; 2])>,
 }
 
 impl Default for InteractiveStageModel {
@@ -727,7 +731,7 @@ impl Default for InteractiveStageModel {
             composition_viewport: None,
             selected_overlay_id: None,
             mode: SurfaceRenderMode::GlAreaFallback,
-            ann_resize_anchor: None,
+            ann_drag: None,
         }
     }
 }
@@ -783,25 +787,22 @@ impl InteractiveStageModel {
         if doc.annotations.iter().any(|a| a.id == id && annotation_space::is_on_frame(a)) {
             return vp;
         }
-        annotation_space::footage_rect_at(doc, self.timeline_sec).map_or(vp, |f| ViewportRect {
-            x: vp.x + f.x * vp.width,
-            y: vp.y + f.y * vp.height,
-            width: f.width * vp.width,
-            height: f.height * vp.height,
-            ..vp
-        })
+        annotation_space::footage_rect_at(doc, self.timeline_sec)
+            .map_or(vp, |f| footage_viewport(vp, f))
     }
 
     pub fn overlays(&self, doc: &AxcutDocument) -> Vec<OverlayHitBox> {
         let vp = self.viewport();
         let mut boxes = project_overlays_at_time(doc, self.timeline_sec, vp);
-        for b in &mut boxes {
-            let r = self.annotation_reference(doc, &b.id);
-            let (sx, sy) = (r.width / vp.width.max(1.0), r.height / vp.height.max(1.0));
-            b.x = r.x + (b.x - vp.x) * sx;
-            b.y = r.y + (b.y - vp.y) * sy;
-            b.width *= sx;
-            b.height *= sy;
+        // The same list, measured against the footage: a blur, or an annotation of an older version.
+        if let Some(footage) = annotation_space::footage_rect_at(doc, self.timeline_sec) {
+            let on_footage =
+                project_overlays_at_time(doc, self.timeline_sec, footage_viewport(vp, footage));
+            for (b, on_footage) in boxes.iter_mut().zip(on_footage) {
+                if !doc.annotations.iter().any(|a| a.id == b.id && annotation_space::is_on_frame(a)) {
+                    *b = on_footage;
+                }
+            }
         }
         let t_ms = self.timeline_sec * 1000.0;
         for z in &doc.zoom_ranges {
@@ -960,93 +961,39 @@ impl InteractiveStageModel {
                 }
                 false
             }
-            StageDragTarget::Annotation(id) => {
-                if let Some(a) = doc.annotations.iter().find(|a| a.id == *id) {
-                    let nx = a.position.x + (dx_norm as f64) * 100.0;
-                    let ny = a.position.y + (dy_norm as f64) * 100.0;
-                    let aspect = f64::from(reference.width / reference.height.max(1.0));
-                    return move_annotation_pct(doc, id, nx, ny, aspect);
+            StageDragTarget::Annotation(id)
+            | StageDragTarget::AnnotationResize(id)
+            | StageDragTarget::AnnotationResizeCorner(id, _) => {
+                let Some(ann) = doc.annotations.iter_mut().find(|a| a.id == *id) else {
+                    return false;
+                };
+                let handle = match target {
+                    StageDragTarget::AnnotationResize(_)
+                    | StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Se) => [1, 1],
+                    StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Nw) => [-1, -1],
+                    StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Ne) => [1, -1],
+                    StageDragTarget::AnnotationResizeCorner(_, ResizeCorner::Sw) => [-1, 1],
+                    _ => [0, 0],
+                };
+                // Steps add up from where the gesture began, so that nothing drifts.
+                if self.ann_drag.as_ref().is_none_or(|(current, _, _)| current != target) {
+                    self.ann_drag = Some((target.clone(), ann.clone(), [0.0, 0.0]));
                 }
-                false
-            }
-            StageDragTarget::AnnotationResize(id) => {
-                self.apply_annotation_corner_resize(doc, id, ResizeCorner::Se, dx_norm, dy_norm)
-            }
-            StageDragTarget::AnnotationResizeCorner(id, corner) => {
-                self.apply_annotation_corner_resize(doc, id, *corner, dx_norm, dy_norm)
+                let Some((_, start, moved)) = self.ann_drag.as_mut() else { return false };
+                moved[0] += f64::from(dx_norm) * 100.0;
+                moved[1] += f64::from(dy_norm) * 100.0;
+                let aspect = f64::from(reference.width / reference.height.max(1.0));
+                let next = annotation_space::drag(start, handle, *moved, aspect);
+                ann.position = next.position;
+                ann.size = next.size;
+                ann.style.font_size = next.style.font_size;
+                true
             }
         }
-    }
-
-    fn apply_annotation_corner_resize(
-        &mut self,
-        doc: &mut AxcutDocument,
-        id: &str,
-        corner: ResizeCorner,
-        dx_norm: f32,
-        dy_norm: f32,
-    ) -> bool {
-        if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == id) {
-            let (start_font, start_h) = match self.ann_resize_anchor.as_ref() {
-                Some((anchor_id, sf, sh)) if anchor_id == id => (*sf, *sh),
-                _ => {
-                    let sf = a.style.font_size;
-                    let sh = a.size.height.max(1e-6);
-                    self.ann_resize_anchor = Some((id.to_owned(), sf, sh));
-                    (sf, sh)
-                }
-            };
-            let dx_pct = (dx_norm as f64) * 100.0;
-            let dy_pct = (dy_norm as f64) * 100.0;
-            let min_s = 6.0;
-            // An arrow's box may already pass the edges: a resize must not pull it back.
-            let (min_x, min_y) = (a.position.x.min(0.0), a.position.y.min(0.0));
-            let far_x = (a.position.x + a.size.width).max(100.0);
-            let far_y = (a.position.y + a.size.height).max(100.0);
-            match corner {
-                ResizeCorner::Se => {
-                    let max_w = (far_x - a.position.x).clamp(min_s, 100.0);
-                    let max_h = (far_y - a.position.y).clamp(min_s, 100.0);
-                    a.size.width = (a.size.width + dx_pct).clamp(min_s, max_w);
-                    a.size.height = (a.size.height + dy_pct).clamp(min_s, max_h);
-                }
-                ResizeCorner::Ne => {
-                    let bottom = (a.position.y + a.size.height).clamp(min_s, far_y);
-                    let max_w = (far_x - a.position.x).clamp(min_s, 100.0);
-                    a.size.width = (a.size.width + dx_pct).clamp(min_s, max_w);
-                    let next_y = (a.position.y + dy_pct).clamp(min_y, bottom - min_s);
-                    a.position.y = next_y;
-                    a.size.height = (bottom - next_y).clamp(min_s, 100.0);
-                }
-                ResizeCorner::Sw => {
-                    let right = (a.position.x + a.size.width).clamp(min_s, far_x);
-                    let max_h = (far_y - a.position.y).clamp(min_s, 100.0);
-                    let next_x = (a.position.x + dx_pct).clamp(min_x, right - min_s);
-                    a.position.x = next_x;
-                    a.size.width = (right - next_x).clamp(min_s, 100.0);
-                    a.size.height = (a.size.height + dy_pct).clamp(min_s, max_h);
-                }
-                ResizeCorner::Nw => {
-                    let right = (a.position.x + a.size.width).clamp(min_s, far_x);
-                    let bottom = (a.position.y + a.size.height).clamp(min_s, far_y);
-                    let next_x = (a.position.x + dx_pct).clamp(min_x, right - min_s);
-                    let next_y = (a.position.y + dy_pct).clamp(min_y, bottom - min_s);
-                    a.position.x = next_x;
-                    a.position.y = next_y;
-                    a.size.width = (right - next_x).clamp(min_s, 100.0);
-                    a.size.height = (bottom - next_y).clamp(min_s, 100.0);
-                }
-            }
-            if a.kind == AnnotationType::Text {
-                a.style.font_size = scale_annotation_font_size(start_font, start_h, a.size.height);
-            }
-            return true;
-        }
-        false
     }
 
     pub fn clear_drag_anchors(&mut self) {
-        self.ann_resize_anchor = None;
+        self.ann_drag = None;
     }
 }
 
@@ -2517,19 +2464,19 @@ mod tests {
             let corner = model.overlays(&doc)[0].clone();
             match kind {
                 AnnotationType::Blur => assert!(corner.x > vp.x + 10.0 && corner.y > vp.y + 10.0),
-                AnnotationType::Text => assert!((corner.x - vp.x).abs() < 0.5),
-                _ => assert!(corner.x < vp.x, "an arrow touches the edge, not its box"),
+                _ if (corner.x - vp.x).abs() > 0.5 || (corner.y - vp.y).abs() > 0.5 => {
+                    panic!("{kind:?} is not flush in the corner: {corner:?}")
+                }
+                _ => assert!(doc.annotations[0].position.x < 0.0, "its box passes the edge"),
             }
         }
     }
 
     #[test]
     fn annotation_gimbal_resize_scales_text_font_size_without_rounding_drift() {
-        assert_eq!(scale_annotation_font_size(24.0, 20.0, 40.0), 48.0);
-        assert_eq!(scale_annotation_font_size(24.0, 20.0, 5.0), 12.0);
-        assert_eq!(scale_annotation_font_size(120.0, 20.0, 50.0), 160.0);
 
         let mut doc = create_empty_document("ann_font", "Ann Font", "2026-01-01T00:00:00Z");
+        doc.legacy_editor = Some(serde_json::json!({ "aspectRatio": "16:9" }));
         doc.annotations.push(AxcutAnnotationRegion {
             id: "txt_1".into(),
             start_ms: 0.0,
@@ -2570,10 +2517,10 @@ mod tests {
             selected_overlay_id: Some("txt_1".into()),
             ..InteractiveStageModel::default()
         };
-        let vp = model.viewport();
-        // 20 tiny incremental steps totaling +20% height (20 -> 40) must double font size 24 -> 48
-        // without getting stuck at 24 from per-step rounding!
-        let step_dy = (vp.height * 0.20) / 20.0;
+        // 20 tiny steps doubling what is drawn must double font size 24 -> 48 without getting stuck
+        // at 24 from per-step rounding!
+        let first = model.overlays(&doc)[0].clone();
+        let step_dy = first.height / 20.0;
         for _ in 0..20 {
             assert!(model.apply_drag(
                 &mut doc,
@@ -2582,7 +2529,8 @@ mod tests {
                 step_dy,
             ));
         }
-        assert!((doc.annotations[0].size.height - 40.0).abs() < 0.2);
+        let grown = model.overlays(&doc)[0].clone();
+        assert!((grown.height / first.height - 2.0).abs() < 0.02 && (grown.x - first.x).abs() < 0.5);
         assert_eq!(doc.annotations[0].style.font_size, 48.0);
         model.clear_drag_anchors();
 
@@ -2604,13 +2552,14 @@ mod tests {
         assert!(model.apply_drag(
             &mut doc,
             &StageDragTarget::AnnotationResizeCorner("txt_1".into(), ResizeCorner::Nw),
-            vp.width * 0.05,
-            vp.height * 0.05,
+            ob.width * 0.25,
+            0.0,
         ));
-        assert!((doc.annotations[0].position.x - 15.0).abs() < 0.2);
-        assert!((doc.annotations[0].position.y - 15.0).abs() < 0.2);
-        assert!((doc.annotations[0].size.width - 25.0).abs() < 0.2);
-        assert!((doc.annotations[0].size.height - 35.0).abs() < 0.2);
+        let shrunk = model.overlays(&doc)[0].clone();
+        assert!((shrunk.width / ob.width - 0.75).abs() < 0.02, "it keeps its shape");
+        assert!((shrunk.height / ob.height - 0.75).abs() < 0.02, "it keeps its shape");
+        assert!((shrunk.x + shrunk.width - ob.x - ob.width).abs() < 0.5);
+        assert!((shrunk.y + shrunk.height - ob.y - ob.height).abs() < 0.5);
         model.clear_drag_anchors();
     }
 

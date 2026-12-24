@@ -495,7 +495,6 @@ fn cursor_consistency_across_all_surfaces_and_drag_release() {
         handle: CropHandleKind::Se,
         anchor_x: 0.0,
         anchor_y: 0.0,
-        orig_rect: [0.2, 0.2, 0.3, 0.2],
         viewport_rect: RectF { x: 0.0, y: 0.0, width: 100.0, height: 100.0 },
         orig_doc: Box::new(state.doc.clone()),
         start_doc: Box::new(state.doc.clone()),

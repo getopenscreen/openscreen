@@ -609,6 +609,49 @@ mod tests {
     }
 
     #[test]
+    fn the_selection_frame_hugs_the_drawn_text() {
+        unsafe {
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let files = crate::text_fonts::font_files_in(&crate::text_fonts::repo_fonts_dir());
+            let fonts = private_font_collection(&dwrite, &files).unwrap().expect("collection");
+            crate::text_fonts::assert_the_frame_hugs(|spec| {
+                let (family, locale) = (wide(&spec.font_family), wide(""));
+                let format = dwrite
+                    .CreateTextFormat(
+                        windows::core::PCWSTR(family.as_ptr()),
+                        Some(&*fonts),
+                        if spec.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL },
+                        if spec.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL },
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        spec.font_size_px,
+                        windows::core::PCWSTR(locale.as_ptr()),
+                    )
+                    .unwrap();
+                configure_horizontal_layout(&format, &spec.content, &spec.align).unwrap();
+                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).unwrap();
+                let text: Vec<u16> = spec.content.encode_utf16().collect();
+                let (w, h) = (spec.box_px[0] as f32, spec.box_px[1] as f32);
+                let has_plate = spec.background[3] > 0.0;
+                let (lw, lh, inset_x, inset_y) = layout_bounds(w, h, spec.font_size_px, has_plate);
+                let layout = dwrite.CreateTextLayout(&text, &format, lw, lh).unwrap();
+                if has_plate {
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    layout.GetMetrics(&mut m).unwrap();
+                    let (pad_x, pad_y) = crate::text_plate::padding(spec.font_size_px);
+                    return Some(plate_rect([m.left, m.top, m.width, m.height], [w, h], pad_x, pad_y));
+                }
+                let ink = layout.GetOverhangMetrics().unwrap();
+                Some([
+                    inset_x - ink.left,
+                    inset_y - ink.top,
+                    inset_x + lw + ink.right,
+                    inset_y + lh + ink.bottom,
+                ])
+            });
+        }
+    }
+
+    #[test]
     fn identical_specs_share_a_cache_key() {
         assert_eq!(spec("Bonjour").cache_key(), spec("Bonjour").cache_key());
     }

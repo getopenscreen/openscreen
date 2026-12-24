@@ -8,13 +8,16 @@
 //! moves it to the frame, without moving it on screen, the first time its geometry or type is
 //! edited. Same rules as v2.5 (`src/lib/ai-edition/annotations/placement.ts`).
 
+use std::borrow::Cow;
+
+use crate::annotation_content::{drawn_bounds, text_of};
 use crate::document::{
-    AnnotationType, ArrowDirection, AxcutAnnotationRegion, AxcutDocument, AxcutTimeline,
-    FontWeightKind, Point2D, Size2D, TextAlignKind,
+    AnnotationType, AxcutAnnotationRegion, AxcutDocument, AxcutTimeline, FontWeightKind, Point2D,
+    Size2D, TextAlignKind,
 };
 use crate::scene::{
     build_scene_description, compute_export_dimensions, fit_text_font_size_rel, is_transparent_bg,
-    SceneOutput, SceneRect,
+    SceneOutput, SceneRect, ROUNDNESS_REFERENCE_PX,
 };
 use crate::timeline::{resolve_region_ids, RegionPillOptions, DEFAULT_COALESCE_EPSILON_SEC};
 
@@ -109,17 +112,7 @@ pub fn reanchor(doc: &mut AxcutDocument, id: &str, timeline_sec: f64) -> bool {
 }
 
 fn move_to_frame(ann: &mut AxcutAnnotationRegion, footage: SceneRect, frame_aspect: f32) {
-    let fitted = |ann: &AxcutAnnotationRegion| {
-        let content = ann.text_content.as_deref().filter(|s| !s.is_empty()).unwrap_or(&ann.content);
-        fit_text_font_size_rel(
-            content,
-            ann.size.width as f32 / 100.0,
-            ann.size.height as f32 / 100.0,
-            frame_aspect,
-            matches!(ann.style.font_weight, FontWeightKind::Bold),
-            !is_transparent_bg(&ann.style.background_color),
-        )
-    };
+    let fitted = |ann: &AxcutAnnotationRegion| letters_rel(ann, frame_aspect);
     let drawn = fitted(ann) * footage.height;
     let rect = footage_to_frame(rect_of(ann), footage);
     set_rect(ann, rect);
@@ -143,6 +136,7 @@ fn move_to_frame(ann: &mut AxcutAnnotationRegion, footage: SceneRect, frame_aspe
             set_rect(ann, [x + (w - sw) * anchor, y + (h - sh) * 0.5, sw, sh]);
         }
     }
+    ann.position = placed(ann, frame_aspect).position;
 }
 
 /// Keep the shape of what sits on the frame when the frame goes from one aspect ratio (width over
@@ -160,9 +154,11 @@ pub fn refit(doc: &mut AxcutDocument, from_aspect: f32, to_aspect: f32) -> bool 
             continue;
         }
         let [x, y, w, h] = rect_of(ann);
-        let shrink = (100.0 / (w * scale)).min(1.0);
+        let across = drawn_rect(ann, f64::from(from_aspect), from_aspect)[2];
+        let shrink = (100.0 / (across * scale)).min(1.0);
         let (nw, nh) = (w * scale * shrink, h * shrink);
         set_rect(ann, [x + (w - nw) * 0.5, y + (h - nh) * 0.5, nw, nh]);
+        ann.position = placed(ann, to_aspect).position;
         changed = true;
     }
     changed
@@ -184,44 +180,170 @@ pub fn refit_after<R>(doc: &mut AxcutDocument, edit: impl FnOnce(&mut AxcutDocum
     result
 }
 
-/// How far each edge of a drawn arrow sits inside its box, in percent of that box's reference:
-/// `[left, top, right, bottom]`. Zero for every other kind. `aspect` is the reference's width over
-/// its height. The compositor draws an arrow in the middle of its box, half its size
-/// (`arrow_segments_viewbox`), so the box may leave the frame while the arrow does not.
-pub fn drawn_insets(ann: &AxcutAnnotationRegion, aspect: f64) -> [f64; 4] {
-    if ann.kind != AnnotationType::Figure {
-        return [0.0; 4];
+/// Height of the letters the scene draws, as a fraction of the height of the text's reference.
+fn letters_rel(ann: &AxcutAnnotationRegion, frame_aspect: f32) -> f32 {
+    fit_text_font_size_rel(
+        text_of(ann),
+        ann.size.width as f32 / 100.0,
+        ann.size.height as f32 / 100.0,
+        frame_aspect,
+        matches!(ann.style.font_weight, FontWeightKind::Bold),
+        !is_transparent_bg(&ann.style.background_color),
+    )
+}
+
+/// What is really drawn of `ann`, in percent of its reference: letters and plate, arrow or image
+/// instead of the larger box that holds them. `aspect` is the width over the height of that
+/// reference; `frame_aspect`, the frame's, sizes the letters.
+pub fn drawn_rect(ann: &AxcutAnnotationRegion, aspect: f64, frame_aspect: f32) -> PctRect {
+    // A caption fills its band and a blur its zone.
+    if ann.kind == AnnotationType::Blur || ann.annotation_source.is_some() {
+        return rect_of(ann);
     }
-    let (direction, stroke) = ann
-        .figure_data
-        .as_ref()
-        .map_or((ArrowDirection::Right, 4.0), |f| (f.arrow_direction, f.stroke_width));
-    let (margin_x, margin_y) = match direction {
-        ArrowDirection::Up | ArrowDirection::Down => (35.0, 20.0),
-        ArrowDirection::Left | ArrowDirection::Right => (20.0, 35.0),
-        _ => (25.0, 25.0),
+    let [x, y, w, h] = rect_of(ann);
+    let height = ROUNDNESS_REFERENCE_PX;
+    let width = height * aspect as f32;
+    let size = [w as f32 / 100.0 * width, h as f32 / 100.0 * height];
+    let font_px = match ann.kind {
+        AnnotationType::Text => letters_rel(ann, frame_aspect) * height,
+        _ => 0.0,
     };
-    let half = stroke.max(0.0) * 0.5;
-    let (w, h) = (ann.size.width * aspect, ann.size.height);
-    let unit = w.min(h) / 100.0;
-    let x = ((w - 100.0 * unit) * 0.5 + (margin_x - half) * unit) / aspect;
-    let y = (h - 100.0 * unit) * 0.5 + (margin_y - half) * unit;
-    [x, y, x, y]
+    let [l, t, r, b] = drawn_bounds(ann, size, font_px);
+    let pct = |px: f32, len: f32| f64::from(px / len) * 100.0;
+    [x + pct(l, width), y + pct(t, height), pct(r - l, width), pct(b - t, height)]
+}
+
+/// The largest box a kind may have, as a fraction of its reference. What is drawn is smaller than
+/// its box, so the box must pass the frame for the content to fill it.
+pub fn max_box(kind: AnnotationType) -> f32 {
+    match kind {
+        AnnotationType::Text => 1.5,
+        AnnotationType::Figure => 2.0,
+        AnnotationType::Image | AnnotationType::Blur => 1.0,
+    }
+}
+
+/// The annotation with what is drawn of it pushed back inside the frame: its box may pass the edges, its
+/// content may not. Longer letters fill more of a box than the ones it was placed with.
+pub fn placed(ann: &AxcutAnnotationRegion, frame_aspect: f32) -> Cow<'_, AxcutAnnotationRegion> {
+    let [x, y, w, h] = rect_of(ann);
+    let boxed = x >= 0.0 && y >= 0.0 && x + w <= 100.0 && y + h <= 100.0;
+    if boxed || !is_on_frame(ann) || ann.annotation_source.is_some() {
+        return Cow::Borrowed(ann);
+    }
+    let [dx, dy, dw, dh] = drawn_rect(ann, f64::from(frame_aspect), frame_aspect);
+    let mut ann = ann.clone();
+    ann.position.x += clamp_start(dx, dw) - dx;
+    ann.position.y += clamp_start(dy, dh) - dy;
+    Cow::Owned(ann)
+}
+
+/// Start of a segment kept in 0..100, untouched when it is longer than that.
+fn clamp_start(start: f64, len: f64) -> f64 {
+    if len > 100.0 {
+        start
+    } else {
+        start.clamp(0.0, 100.0 - len)
+    }
+}
+
+/// Move or resize an annotation by what is drawn of it, from `start`, its state when the gesture
+/// began. `handle` is the edge held on each axis: -1 left or top, 1 right or bottom, 0 none, so
+/// `[0, 0]` moves. The pointer went `delta` percent of the reference, `aspect` wide for its height.
+///
+/// Only a blur changes shape: the others keep their proportions, around the opposite corner.
+pub fn drag(
+    start: &AxcutAnnotationRegion,
+    handle: [i8; 2],
+    delta: [f64; 2],
+    aspect: f64,
+) -> AxcutAnnotationRegion {
+    const MIN_PCT: f64 = 2.0;
+    let frame_aspect = aspect as f32;
+    let drawn_of = |ann: &AxcutAnnotationRegion| drawn_rect(ann, aspect, frame_aspect);
+    let mut ann = placed(start, frame_aspect).into_owned();
+    let from = drawn_of(&ann);
+    if ann.kind == AnnotationType::Image {
+        set_rect(&mut ann, from);
+    }
+    if handle == [0, 0] {
+        ann.position.x += clamp_start(from[0] + delta[0], from[2]) - from[0];
+        ann.position.y += clamp_start(from[1] + delta[1], from[3]) - from[1];
+        return ann;
+    }
+
+    // Per axis: the length asked for, and the most there is up to the edge of the reference.
+    let axis = |i: usize| {
+        let (origin, len) = (from[i], from[i + 2].max(1e-3));
+        let room = match handle[i] {
+            -1 => origin + len,
+            1 => 100.0 - origin,
+            _ => 100.0,
+        }
+        .max(len);
+        (len + f64::from(handle[i]) * delta[i], len, room)
+    };
+    let (w, h) = (axis(0), axis(1));
+    if ann.kind == AnnotationType::Blur {
+        let fit = |(wanted, len, room): (f64, f64, f64)| wanted.clamp(MIN_PCT.min(len), room);
+        let (nw, nh) = (fit(w), fit(h));
+        let place = |i: usize, new: f64| from[i] + if handle[i] < 0 { from[i + 2] - new } else { 0.0 };
+        set_rect(&mut ann, [place(0, nw), place(1, nh), nw, nh]);
+        return ann;
+    }
+
+    let ratio = |(wanted, len, _): (f64, f64, f64)| wanted / len;
+    let wanted = if (ratio(w) - 1.0).abs() >= (ratio(h) - 1.0).abs() { ratio(w) } else { ratio(h) };
+    let least = (MIN_PCT / w.1).max(MIN_PCT / h.1).min(1.0);
+    let cap = f64::from(max_box(ann.kind)) * 100.0;
+    let most = (w.2 / w.1)
+        .min(h.2 / h.1)
+        .min((cap / ann.size.width).min(cap / ann.size.height).max(1.0))
+        .max(least);
+    let target = wanted.clamp(least, most);
+
+    // Letters are not quite proportional to their box: correct the scale a few times.
+    let Size2D { width, height } = ann.size;
+    let mut scale = target;
+    for _ in 0..4 {
+        ann.size = Size2D { width: width * scale, height: height * scale };
+        let got = drawn_of(&ann)[2] / from[2].max(1e-3);
+        if (got - target).abs() < 1e-4 {
+            break;
+        }
+        scale = (scale * target / got.max(1e-6)).clamp(1e-3, most.max(target) * 1.1);
+    }
+    let now = drawn_of(&ann);
+    let shift = |i: usize| {
+        let gap = from[i + 2] - now[i + 2];
+        let anchor = match handle[i] {
+            -1 => gap,
+            1 => 0.0,
+            _ => gap * 0.5,
+        };
+        clamp_start(from[i] + anchor, now[i + 2]) - now[i]
+    };
+    let (dx, dy) = (shift(0), shift(1));
+    ann.position.x += dx;
+    ann.position.y += dy;
+    if ann.kind == AnnotationType::Text {
+        let grown = now[3] / from[3].max(1e-3);
+        ann.style.font_size = (start.style.font_size * grown).round().clamp(8.0, 200.0);
+    }
+    ann
 }
 
 fn rect_of(ann: &AxcutAnnotationRegion) -> PctRect {
     [ann.position.x, ann.position.y, ann.size.width, ann.size.height]
 }
 
-/// Write a rect, pushed back into its box. Only an arrow's box may start outside of it.
+/// Write a rect. An image or a blur is pushed back into its reference; the box of letters or of an
+/// arrow may pass it ([`placed`]).
 fn set_rect(ann: &mut AxcutAnnotationRegion, [x, y, w, h]: PctRect) {
     let (w, h) = (w.max(0.1), h.max(0.1));
-    let inside = |start: f64, len: f64| {
-        if ann.kind == AnnotationType::Figure {
-            start.clamp(-len, 100.0)
-        } else {
-            start.clamp(0.0, (100.0 - len).max(0.0))
-        }
+    let inside = |start: f64, len: f64| match ann.kind {
+        AnnotationType::Text | AnnotationType::Figure => start.min(100.0),
+        AnnotationType::Image | AnnotationType::Blur => start.clamp(0.0, (100.0 - len).max(0.0)),
     };
     let position = Point2D { x: inside(x, w), y: inside(y, h) };
     ann.position = position;
@@ -404,16 +526,103 @@ mod tests {
         assert!((a.position.y + a.size.height * 0.5 - 50.0).abs() < 1e-3);
     }
 
+    /// Every kind that keeps its proportions, long letters, plate and image included.
+    fn contents() -> Vec<AxcutDocument> {
+        let png = std::env::temp_dir().join("openscreen-annotation-space-300x100.png");
+        image::RgbaImage::new(300, 100).save(&png).unwrap();
+        let mut docs = Vec::new();
+        for (kind, content, background, align) in [
+            (AnnotationType::Text, "Callout", "#ffffff", TextAlignKind::Center),
+            (AnnotationType::Text, "Callout", "transparent", TextAlignKind::Center),
+            (AnnotationType::Text, "A longer note, on\nseveral lines", "#ffffff", TextAlignKind::Left),
+            (AnnotationType::Text, "A longer note, on\nseveral lines", "transparent", TextAlignKind::Right),
+            (AnnotationType::Figure, "", "transparent", TextAlignKind::Center),
+            (AnnotationType::Image, png.to_str().unwrap(), "transparent", TextAlignKind::Center),
+        ] {
+            let mut doc = doc("16:9");
+            add(&mut doc, kind);
+            let ann = &mut doc.annotations[0];
+            ann.content = content.into();
+            ann.text_content = None;
+            ann.image_content = None;
+            ann.style.background_color = background.into();
+            ann.style.text_align = align;
+            docs.push(doc);
+        }
+        docs
+    }
+
+    const WIDE: f64 = 16.0 / 9.0;
+
+    fn drawn_pct(ann: &AxcutAnnotationRegion) -> PctRect {
+        drawn_rect(ann, WIDE, WIDE as f32)
+    }
+
     #[test]
-    fn an_arrow_touches_the_edge_of_the_frame() {
+    fn what_is_drawn_is_smaller_than_its_box_and_touches_all_four_edges() {
+        for mut doc in contents() {
+            let start = doc.annotations[0].clone();
+            let from = drawn_pct(&start);
+            assert!(from[2] < 29.9 || from[3] < 19.9, "{:?} hugs: {from:?}", start.kind);
+            for (delta, corner) in [
+                ([-500.0, -500.0], [0.0, 0.0]),
+                ([500.0, 500.0], [100.0 - from[2], 100.0 - from[3]]),
+            ] {
+                let moved = drag(&start, [0, 0], delta, WIDE);
+                let to = drawn_pct(&moved);
+                assert!((to[0] - corner[0]).abs() < 0.01 && (to[1] - corner[1]).abs() < 0.01, "{to:?}");
+                assert!((to[2] - from[2]).abs() < 0.01, "a move keeps the size");
+                // The scene draws it there, and a gesture that goes on does not jump.
+                doc.annotations[0] = moved.clone();
+                validate_document(&doc).unwrap();
+                let (rect, _) = drawn(&doc);
+                assert!((f64::from(rect[0]) * 100.0 - moved.position.x).abs() < 1e-3);
+                assert!((f64::from(rect[1]) * 100.0 - moved.position.y).abs() < 1e-3);
+                assert_eq!(drag(&moved, [0, 0], [0.0, 0.0], WIDE).position, moved.position);
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_resizes_what_is_drawn_around_the_opposite_one() {
+        for doc in contents() {
+            let start = &doc.annotations[0];
+            let from = drawn_pct(start);
+            let grown = drawn_pct(&drag(start, [-1, 1], [-from[2] * 0.5, 0.0], WIDE));
+            assert!((grown[2] / from[2] - 1.5).abs() < 0.01, "{:?} {from:?} {grown:?}", start.kind);
+            assert!((grown[3] / from[3] - 1.5).abs() < 0.05, "{from:?} {grown:?}");
+            assert!((grown[0] + grown[2] - from[0] - from[2]).abs() < 0.05, "right edge");
+            assert!((grown[1] - from[1]).abs() < 0.05, "top edge");
+            // Pulled far away, it stops at the edges.
+            let huge = drawn_pct(&drag(start, [-1, 1], [-900.0, 900.0], WIDE));
+            assert!(huge[0] > -0.01 && huge[1] + huge[3] < 100.01, "{huge:?}");
+            let tiny = drawn_pct(&drag(start, [-1, 1], [900.0, 0.0], WIDE));
+            assert!(tiny[2] > 1.0 && tiny[3] > 1.0, "{tiny:?}");
+        }
+    }
+
+    #[test]
+    fn a_blur_keeps_its_box_and_its_free_shape() {
         let mut doc = doc("16:9");
-        add(&mut doc, AnnotationType::Figure);
-        let [left, top, _, _] = drawn_insets(&doc.annotations[0], 16.0 / 9.0);
-        assert!(left > 0.0 && top > 0.0);
-        doc.annotations[0].position = Point2D { x: -left, y: -top };
-        validate_document(&doc).unwrap();
-        let (rect, _) = drawn(&doc);
-        assert!((f64::from(rect[0]) * 100.0 + left).abs() < 1e-3);
-        assert!((f64::from(rect[1]) * 100.0 + top).abs() < 1e-3);
+        add(&mut doc, AnnotationType::Blur);
+        let start = &doc.annotations[0];
+        let resized = drag(start, [1, 0], [5.0, 40.0], WIDE);
+        assert_eq!(rect_of(&resized), [60.0, 10.0, 35.0, 20.0]);
+        assert_eq!(rect_of(&drag(start, [0, 0], [-90.0, 90.0], WIDE)), [0.0, 80.0, 30.0, 20.0]);
+    }
+
+    #[test]
+    fn longer_letters_in_a_corner_stay_in_the_frame() {
+        let mut doc = doc("16:9");
+        add(&mut doc, AnnotationType::Text);
+        doc.annotations[0] = drag(&doc.annotations[0], [0, 0], [-500.0, -500.0], WIDE);
+        assert!(doc.annotations[0].position.x < 0.0, "the box passes the edge");
+        doc.annotations[0].text_content = Some("Callouts everywhere in\nthe whole corner".into());
+        let scene = scene(&doc);
+        let mut placed = doc.annotations[0].clone();
+        placed.position.x = f64::from(scene.annotations[0].x) * 100.0;
+        placed.position.y = f64::from(scene.annotations[0].y) * 100.0;
+        let to = drawn_pct(&placed);
+        assert!(to[0] > -0.01 && to[1] > -0.01, "{to:?}");
     }
 }

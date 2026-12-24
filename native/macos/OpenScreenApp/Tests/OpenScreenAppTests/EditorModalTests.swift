@@ -1,4 +1,6 @@
 import AppKit
+import COpenScreenCore
+import OpenScreenCoreBridge
 import SwiftUI
 import XCTest
 @testable import OpenScreenAppKit
@@ -155,39 +157,32 @@ final class EditorModalTests: XCTestCase {
         XCTAssertEqual(try annotation().size, wide)
     }
 
-    func testAnnotationGimbalMathMatchesV25TextAndArrowBounds() {
-        // Canonical text font size scaling bounds (`8...200`, matching v2.5 `SETTING_BOUNDS.annotationFontSize`).
-        XCTAssertEqual(AnnotationGimbalMath.scaledFontSize(startFont: 32, startHeight: 100, nextHeight: 200), 64)
-        XCTAssertEqual(AnnotationGimbalMath.scaledFontSize(startFont: 20, startHeight: 200, nextHeight: 40), 8)
-        XCTAssertEqual(AnnotationGimbalMath.scaledFontSize(startFont: 80, startHeight: 100, nextHeight: 400), 200)
+    @MainActor
+    func testTheSelectionFrameHugsTheLettersAndReachesTheCorner() throws {
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        controller.addAnnotation(type: .text, at: 0.5)
+        guard case let .annotation(id)? = controller.selection else { return XCTFail("nothing added") }
+        let ann = try XCTUnwrap(controller.document.annotations.first { $0.id == id })
+        let core = try XCTUnwrap(controller.currentCoreDocument)
+        let dims = try core.computeExportDimensions(quality: "1080p")
+        let aspect = Double(dims.width) / Double(dims.height)
+        let drawn = try core.annotationDrawnRect(id: id, aspect: aspect)
+        XCTAssertLessThan(drawn.width, ann.size.width)
+        XCTAssertLessThan(drawn.height, ann.size.height)
 
-        // Exact round-trip between stored square box and tight arrow gimbal rect (`arrowBounds.ts`).
-        let box = CGRect(x: 100, y: 80, width: 200, height: 200)
-        for dir in ["up", "down", "left", "right", "up-right", "up-left", "down-right", "down-left"] {
-            let drawn = AnnotationGimbalMath.arrowRect(box: box, direction: dir, strokeWidth: 4.0)
-            XCTAssertLessThan(drawn.width, box.width)
-            XCTAssertLessThan(drawn.height, box.height)
-            let roundTripped = AnnotationGimbalMath.arrowBox(drawn: drawn, direction: dir, strokeWidth: 4.0)
-            XCTAssertEqual(roundTripped.origin.x, box.origin.x, accuracy: 0.01, dir)
-            XCTAssertEqual(roundTripped.origin.y, box.origin.y, accuracy: 0.01, dir)
-            XCTAssertEqual(roundTripped.width, box.width, accuracy: 0.01, dir)
-            XCTAssertEqual(roundTripped.height, box.height, accuracy: 0.01, dir)
-        }
-
-        // Aspect-locked corner resize preserves proportions while anchoring the opposite corner.
-        let start = CGRect(x: 100, y: 100, width: 200, height: 100)
-        let grown = AnnotationGimbalMath.resizedRect(
-            start: start,
-            dx: 100,
-            dy: 20,
-            leftEdge: false,
-            topEdge: false,
-            bounds: CGSize(width: 1280, height: 720),
-            lockAspectRatio: true,
-            minSize: 12
+        let start = OsAnnotationGeometry(
+            x: ann.position.x, y: ann.position.y, width: ann.size.width, height: ann.size.height,
+            font_size: ann.style.fontSize
         )
-        XCTAssertEqual(grown.origin.x, 100, accuracy: 0.01)
-        XCTAssertEqual(grown.origin.y, 100, accuracy: 0.01)
-        XCTAssertEqual(grown.width / grown.height, 2.0, accuracy: 0.001)
+        let moved = try core.annotationDrag(
+            id: id, start: start, handle: (0, 0), delta: (-500, -500), aspect: aspect
+        )
+        controller.updateAnnotationRegion(id: id, recordUndo: false) {
+            $0.position = Point2DModel(x: moved.x, y: moved.y)
+        }
+        let corner = try XCTUnwrap(controller.currentCoreDocument).annotationDrawnRect(id: id, aspect: aspect)
+        XCTAssertEqual(corner.x, 0, accuracy: 0.05)
+        XCTAssertEqual(corner.y, 0, accuracy: 0.05)
+        XCTAssertEqual(corner.width, drawn.width, accuracy: 0.05)
     }
 }

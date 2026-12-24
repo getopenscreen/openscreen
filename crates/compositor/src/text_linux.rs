@@ -551,6 +551,31 @@ mod tests {
     }
 
     #[test]
+    fn the_selection_frame_hugs_the_drawn_text() {
+        let files = crate::text_fonts::font_files_in(&crate::text_fonts::repo_fonts_dir());
+        let db = with_embedded_fonts(cosmic_text::fontdb::Database::new(), &files);
+        let raster = TextRasterizer {
+            font_system: RefCell::new(FontSystem::new_with_locale_and_db("en-US".into(), db)),
+            swash_cache: RefCell::new(SwashCache::new()),
+        };
+        crate::text_fonts::assert_the_frame_hugs(|spec| {
+            let atlas = raster.build_atlas(spec).expect("atlas");
+            let [x, y, w, h] = atlas.plate;
+            if spec.background[3] > 0.0 {
+                return Some([x, y, x + w, y + h]);
+            }
+            let width = spec.box_px[0] as usize;
+            let (cols, rows) = (ink_cols(&atlas.pixels, width), ink_rows(&atlas.pixels, width, 0, width));
+            Some([
+                cols[0] as f32,
+                rows[0] as f32,
+                *cols.last()? as f32 + 1.0,
+                *rows.last()? as f32 + 1.0,
+            ])
+        });
+    }
+
+    #[test]
     fn the_plate_hugs_the_text_instead_of_filling_the_box() {
         // LE bug des sous-titres sous Linux. La plaque etait le quad de la boite
         // entiere ; la boite d'un sous-titre est la bande de sous-titres (22 % de

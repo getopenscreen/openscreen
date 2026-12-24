@@ -1393,7 +1393,7 @@ pub fn validate_document(doc: &AxcutDocument) -> Result<()> {
         if ann.size.width <= 0.0 || ann.size.height <= 0.0 {
             bail!("annotation {} size must be positive", ann.id);
         }
-        if ann.kind != AnnotationType::Figure && (ann.position.x < 0.0 || ann.position.y < 0.0) {
+        if ann.kind == AnnotationType::Blur && (ann.position.x < 0.0 || ann.position.y < 0.0) {
             bail!("annotation {} position must be >= 0", ann.id);
         }
         if ann.position.x > 100.0 || ann.position.y > 100.0 {

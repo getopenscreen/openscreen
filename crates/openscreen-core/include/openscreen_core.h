@@ -278,6 +278,31 @@ double os_style_resolve_webcam_roundness(
 struct OsStatus os_document_timeline_pills_json(
     const struct OsDocument *doc,
     struct OsOwnedStr *out_json);
+/* Percent of the box the annotation is measured against, see ffi_abi.rs. */
+typedef struct OsAnnotationGeometry {
+    double x;
+    double y;
+    double width;
+    double height;
+    double font_size;
+} OsAnnotationGeometry;
+struct OsStatus os_annotation_drawn_rect(
+    const struct OsDocument *doc,
+    const char *id_ptr,
+    size_t id_len,
+    double aspect,
+    struct OsAnnotationGeometry *out);
+struct OsStatus os_annotation_drag(
+    const struct OsDocument *doc,
+    const char *id_ptr,
+    size_t id_len,
+    const struct OsAnnotationGeometry *start,
+    int8_t handle_x,
+    int8_t handle_y,
+    double dx,
+    double dy,
+    double aspect,
+    struct OsAnnotationGeometry *out);
 
 #ifdef __cplusplus
 }

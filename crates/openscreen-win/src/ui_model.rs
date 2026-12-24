@@ -392,115 +392,33 @@ pub fn apply_webcam_crop_drag(
     normalize_webcam_crop_rect([nx1, ny1, nx2 - nx1, ny2 - ny1])
 }
 
-/// Proportionally scale a text annotation's `font_size` during preview gimbal resize (`#13`),
-/// matching v2.5 (`round(clamp(start_font * next_h / start_h, 12, 160))`).
-/// ViewBox `[x0, y0, x1, y1]` extents of the three arrow strokes in the compositor's 100×100 space
-/// (`src/lib/ai-edition/annotations/arrowBounds.ts` / `crates/compositor/src/regions.rs`).
-pub fn arrow_extent_viewbox(direction: ArrowDirection, stroke_width: f32) -> [f32; 4] {
-    let [x0, y0, x1, y1] = match direction {
-        ArrowDirection::Up | ArrowDirection::Down => [35.0_f32, 20.0, 65.0, 80.0],
-        ArrowDirection::Left | ArrowDirection::Right => [20.0_f32, 35.0, 80.0, 65.0],
-        ArrowDirection::UpRight
-        | ArrowDirection::UpLeft
-        | ArrowDirection::DownRight
-        | ArrowDirection::DownLeft => [25.0_f32, 25.0, 75.0, 75.0],
-    };
-    let half = stroke_width.max(0.0) * 0.5;
-    [x0 - half, y0 - half, x1 + half, y1 + half]
-}
-
-/// Tight bounding rect of a drawn arrow inside its stored `box_rect` (pixel space, matching `arrowRect`).
-pub fn arrow_rect_in_box(box_rect: RectF, direction: ArrowDirection, stroke_width: f32) -> RectF {
-    let scale = box_rect.width.min(box_rect.height) / 100.0;
-    let off_x = (box_rect.width - 100.0 * scale) * 0.5;
-    let off_y = (box_rect.height - 100.0 * scale) * 0.5;
-    let [x0, y0, x1, y1] = arrow_extent_viewbox(direction, stroke_width);
+/// Selection frame of an annotation: what is drawn of it (`project_overlays_at_time`), never too
+/// small to be grabbed.
+pub fn annotation_gimbal_rect(ov: &OverlayHitBox) -> RectF {
+    let (width, height) = (ov.width.max(12.0), ov.height.max(12.0));
     RectF {
-        x: box_rect.x + off_x + x0 * scale,
-        y: box_rect.y + off_y + y0 * scale,
-        width: (x1 - x0) * scale,
-        height: (y1 - y0) * scale,
+        x: ov.x + (ov.width - width) * 0.5,
+        y: ov.y + (ov.height - height) * 0.5,
+        width,
+        height,
     }
 }
 
-/// Square stored box whose drawn arrow fills `drawn` exactly (pixel space, inverse of `arrow_rect_in_box`).
-pub fn arrow_box_from_rect(drawn: RectF, direction: ArrowDirection, stroke_width: f32) -> RectF {
-    let [x0, y0, x1, _y1] = arrow_extent_viewbox(direction, stroke_width);
-    let span_x = (x1 - x0).max(1.0);
-    let scale = drawn.width / span_x;
-    RectF {
-        x: drawn.x - x0 * scale,
-        y: drawn.y - y0 * scale,
-        width: 100.0 * scale,
-        height: 100.0 * scale,
-    }
-}
-
-/// Gimbal rect to draw & hit-test for an annotation overlay. For arrows (`AnnotationType::Figure`),
-/// hugs the rendered arrow strokes tightly instead of wrapping empty 100×100 box margin.
-pub fn annotation_gimbal_rect(doc: &AxcutDocument, ov: &OverlayHitBox) -> RectF {
-    if let Some(ann) = doc.annotations.iter().find(|a| a.id == ov.id) {
-        if ann.kind == AnnotationType::Figure {
-            let dir = ann
-                .figure_data
-                .as_ref()
-                .map_or(ArrowDirection::Right, |f| f.arrow_direction);
-            let stroke = ann
-                .figure_data
-                .as_ref()
-                .map_or(4.0_f32, |f| f.stroke_width as f32);
-            let drawn = arrow_rect_in_box(
-                RectF {
-                    x: ov.x,
-                    y: ov.y,
-                    width: ov.width,
-                    height: ov.height,
-                },
-                dir,
-                stroke,
-            );
-            return RectF {
-                x: drawn.x,
-                y: drawn.y,
-                width: drawn.width.max(12.0),
-                height: drawn.height.max(12.0),
-            };
-        }
-    }
-    RectF {
-        x: ov.x,
-        y: ov.y,
-        width: ov.width.max(24.0),
-        height: ov.height.max(18.0),
-    }
-}
-
-pub fn scale_text_annotation_font_size(start_font: f64, start_h: f32, next_h: f32) -> f64 {
-    if !start_font.is_finite() || !start_h.is_finite() || !next_h.is_finite() || start_h <= 1e-4 {
-        return start_font
-            .clamp(ANNOTATION_FONT_SIZE_MIN, ANNOTATION_FONT_SIZE_MAX)
-            .round();
-    }
-    (start_font * (next_h as f64) / (start_h as f64))
-        .clamp(ANNOTATION_FONT_SIZE_MIN, ANNOTATION_FONT_SIZE_MAX)
-        .round()
+/// Only a blur may change shape, so only a blur has handles on its sides.
+fn annotation_has_corners_only(ov: &OverlayHitBox) -> bool {
+    ov.kind != OverlayKind::BlurAnnotation
 }
 
 pub struct AnnotationDrag {
     pub handle: CropHandleKind,
-    pub orig_rect: [f32; 4],
     pub dx_norm: f32,
     pub dy_norm: f32,
     pub viewport_aspect: f32,
 }
 
 /// Apply a preview gimbal move/resize drag to an annotation (and any coalesced multi-clip
-/// sibling fragments). Matches v2.5 `AnnotationOverlay.tsx`:
-/// - `AnnotationType::Text`: aspect-ratio locked resize, scales `style.font_size` proportionally
-///   within canonical `[ANNOTATION_FONT_SIZE_MIN, ANNOTATION_FONT_SIZE_MAX]` (`8..=200`).
-/// - `AnnotationType::Figure`: tight `arrowRect` <-> square `arrowBox` transform in pixel space
-///   with aspect-ratio locked scaling so arrows never stretch.
-/// - `Blur` / `Image`: free resize.
+/// sibling fragments): the gesture itself is `openscreen_core::annotation_space::drag`, shared by
+/// the three apps.
 ///
 /// `orig_doc` holds the annotation as the gesture starts, already in the box it moves in
 /// (`openscreen_core::annotation_space::reanchor`); its `space` is written along with the rect.
@@ -510,105 +428,31 @@ pub fn apply_preview_annotation_drag(
     id: &str,
     drag: AnnotationDrag,
 ) -> bool {
-    let orig_ann = orig_doc.annotations.iter().find(|a| a.id == id);
-    let kind = orig_ann.map(|a| a.kind);
-    let start_font = orig_ann.map(|a| a.style.font_size);
-    let resizing = drag.handle != CropHandleKind::Move;
-    let aspect = drag.viewport_aspect.max(0.1);
-
-    let (next_rect, start_h_for_font) = match kind {
-        Some(AnnotationType::Figure) => {
-            let (dir, stroke) = orig_ann
-                .and_then(|a| a.figure_data.as_ref())
-                .map_or((ArrowDirection::Right, 4.0_f32), |f| {
-                    (f.arrow_direction, f.stroke_width as f32)
-                });
-            let [ox, oy, ow, oh] = drag.orig_rect;
-            let orig_box_px = RectF {
-                x: ox * aspect,
-                y: oy,
-                width: ow * aspect,
-                height: oh,
-            };
-            let orig_drawn_px = arrow_rect_in_box(orig_box_px, dir, stroke);
-            let orig_drawn_norm = [
-                (orig_drawn_px.x / aspect).clamp(0.0, 0.98),
-                orig_drawn_px.y.clamp(0.0, 0.98),
-                (orig_drawn_px.width / aspect).clamp(0.02, 1.0),
-                orig_drawn_px.height.clamp(0.02, 1.0),
-            ];
-            let locked_ratio = resizing.then(|| {
-                (orig_drawn_px.width / orig_drawn_px.height.max(1e-4)).max(0.05)
-            });
-            let next_drawn_norm = apply_rect_drag(
-                orig_drawn_norm,
-                drag.handle,
-                drag.dx_norm,
-                drag.dy_norm,
-                locked_ratio,
-                aspect,
-                0.02,
-            );
-            let next_drawn_px = RectF {
-                x: next_drawn_norm[0] * aspect,
-                y: next_drawn_norm[1],
-                width: next_drawn_norm[2] * aspect,
-                height: next_drawn_norm[3],
-            };
-            let next_box_px = arrow_box_from_rect(next_drawn_px, dir, stroke);
-            (
-                [
-                    next_box_px.x / aspect,
-                    next_box_px.y,
-                    next_box_px.width / aspect,
-                    next_box_px.height,
-                ],
-                orig_drawn_norm[3],
-            )
-        }
-        Some(AnnotationType::Text) => {
-            let locked_ratio = resizing.then(|| {
-                ((drag.orig_rect[2] * aspect) / drag.orig_rect[3].max(1e-4)).max(0.05)
-            });
-            let next = apply_rect_drag(
-                drag.orig_rect,
-                drag.handle,
-                drag.dx_norm,
-                drag.dy_norm,
-                locked_ratio,
-                aspect,
-                0.02,
-            );
-            (next, drag.orig_rect[3])
-        }
-        _ => (
-            apply_rect_drag(
-                drag.orig_rect,
-                drag.handle,
-                drag.dx_norm,
-                drag.dy_norm,
-                None,
-                aspect,
-                0.02,
-            ),
-            drag.orig_rect[3],
-        ),
+    let Some(start) = orig_doc.annotations.iter().find(|a| a.id == id) else {
+        return false;
     };
-    let [nx, ny, nw, nh] = next_rect;
+    let handle = match drag.handle {
+        CropHandleKind::Move => [0, 0],
+        CropHandleKind::N => [0, -1],
+        CropHandleKind::S => [0, 1],
+        CropHandleKind::W => [-1, 0],
+        CropHandleKind::E => [1, 0],
+        CropHandleKind::Nw => [-1, -1],
+        CropHandleKind::Ne => [1, -1],
+        CropHandleKind::Sw => [-1, 1],
+        CropHandleKind::Se => [1, 1],
+    };
+    let next = openscreen_core::annotation_space::drag(
+        start,
+        handle,
+        [f64::from(drag.dx_norm) * 100.0, f64::from(drag.dy_norm) * 100.0],
+        f64::from(drag.viewport_aspect.max(0.1)),
+    );
     pill_ops::edit_annotation(doc, id, |ann| {
-        if let Some(start) = orig_ann.filter(|start| start.space != ann.space) {
-            ann.space.clone_from(&start.space);
-            ann.style.font_size = start.style.font_size;
-        }
-        ann.position.x = (nx * 100.0) as f64;
-        ann.position.y = (ny * 100.0) as f64;
-        ann.size.width = (nw * 100.0) as f64;
-        ann.size.height = (nh * 100.0) as f64;
-        if resizing && ann.kind == AnnotationType::Text {
-            if let Some(sf) = start_font {
-                ann.style.font_size = scale_text_annotation_font_size(sf, start_h_for_font, nh);
-            }
-        }
+        ann.space.clone_from(&next.space);
+        ann.position = next.position;
+        ann.size = next.size;
+        ann.style.font_size = next.style.font_size;
     })
 }
 
@@ -3514,7 +3358,6 @@ pub enum ActiveDrag {
         handle: CropHandleKind,
         anchor_x: f32,
         anchor_y: f32,
-        orig_rect: [f32; 4],
         viewport_rect: RectF,
         /// The document before the gesture, for undo.
         orig_doc: Box<AxcutDocument>,
@@ -16122,65 +15965,19 @@ pub fn hit_test_preview_annotation(
     px: f32,
     py: f32,
 ) -> Option<(String, CropHandleKind)> {
-    if let Some(sel) = selected_id {
-        if let Some(ov) = overlays.iter().rev().find(|o| o.id == sel) {
-            let r = RectF {
-                x: ov.x,
-                y: ov.y,
-                width: ov.width.max(24.0),
-                height: ov.height.max(18.0),
-            };
-            let corners_only = matches!(
-                ov.kind,
-                OverlayKind::TextAnnotation | OverlayKind::FigureAnnotation
-            );
-            if let Some(handle) = hit_test_crop_handles(r, px, py, corners_only) {
-                return Some((ov.id.clone(), handle));
-            }
+    if let Some(ov) = selected_id.and_then(|sel| overlays.iter().rev().find(|o| o.id == sel)) {
+        let corners_only = annotation_has_corners_only(ov);
+        if let Some(handle) =
+            hit_test_crop_handles(annotation_gimbal_rect(ov), px, py, corners_only)
+        {
+            return Some((ov.id.clone(), handle));
         }
     }
-    for ov in overlays.iter().rev() {
-        let r = RectF {
-            x: ov.x,
-            y: ov.y,
-            width: ov.width.max(24.0),
-            height: ov.height.max(18.0),
-        };
-        if r.contains(px, py) {
-            return Some((ov.id.clone(), CropHandleKind::Move));
-        }
-    }
-    None
-}
-
-/// Document-aware preview annotation hit-test that hugs rendered arrow strokes via `arrowRect`
-/// and restricts text/arrow annotations to corner handles (matching v2.5 `AnnotationOverlay.tsx`).
-pub(crate) fn hit_test_preview_annotation_in_doc(
-    doc: &AxcutDocument,
-    overlays: &[OverlayHitBox],
-    selected_id: Option<&str>,
-    px: f32,
-    py: f32,
-) -> Option<(String, CropHandleKind)> {
-    if let Some(sel) = selected_id {
-        if let Some(ov) = overlays.iter().rev().find(|o| o.id == sel) {
-            let r = annotation_gimbal_rect(doc, ov);
-            let corners_only = matches!(
-                ov.kind,
-                OverlayKind::TextAnnotation | OverlayKind::FigureAnnotation
-            );
-            if let Some(handle) = hit_test_crop_handles(r, px, py, corners_only) {
-                return Some((ov.id.clone(), handle));
-            }
-        }
-    }
-    for ov in overlays.iter().rev() {
-        let r = annotation_gimbal_rect(doc, ov);
-        if r.contains(px, py) {
-            return Some((ov.id.clone(), CropHandleKind::Move));
-        }
-    }
-    None
+    overlays
+        .iter()
+        .rev()
+        .find(|ov| annotation_gimbal_rect(ov).contains(px, py))
+        .map(|ov| (ov.id.clone(), CropHandleKind::Move))
 }
 
 /// Single source of truth for non-scrolling fixed chrome controls inside modal dialogs
@@ -17191,8 +16988,7 @@ pub fn resolve_editor_cursor(
     }
 
     if state.mode == EditorWorkspaceMode::Edit && !layout.track_viewport.contains(px, py) {
-        if let Some((_, handle)) = hit_test_preview_annotation_in_doc(
-            &state.doc,
+        if let Some((_, handle)) = hit_test_preview_annotation(
             &layout.overlays,
             state.selected_id.as_deref(),
             px,
@@ -20217,23 +20013,27 @@ mod zoom_3d_parity_tests {
             ann.style.font_size = 32.0;
         }
         let orig_doc = doc.clone();
-        let orig_rect = [0.20_f32, 0.20, 0.30, 0.20];
+        let aspect = 16.0_f32 / 9.0;
+        let drawn = |doc: &AxcutDocument| {
+            let ann = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
+            openscreen_core::annotation_space::drawn_rect(ann, f64::from(aspect), aspect)
+        };
+        let from = drawn(&orig_doc);
 
-        // Corner Se drag doubling width & height (`0.30x0.20 -> 0.60x0.40`) doubles font_size 32 -> 64.
+        // Corner Se drag doubling what is drawn doubles font_size 32 -> 64.
         assert!(apply_preview_annotation_drag(
             &mut doc,
             &orig_doc,
             &text_id,
             AnnotationDrag {
                 handle: CropHandleKind::Se,
-                orig_rect,
-                dx_norm: 0.30,
-                dy_norm: 0.20,
-                viewport_aspect: 16.0 / 9.0,
+                dx_norm: from[2] as f32 / 100.0,
+                dy_norm: from[3] as f32 / 100.0,
+                viewport_aspect: aspect,
             },
         ));
         let grown = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
-        assert!((grown.size.height - 40.0).abs() < 0.05);
+        assert!((drawn(&doc)[2] - from[2] * 2.0).abs() < 0.05);
         assert_eq!(grown.style.font_size, 64.0);
 
         // Moving the annotation MUST NOT alter font_size.
@@ -20244,7 +20044,6 @@ mod zoom_3d_parity_tests {
             &text_id,
             AnnotationDrag {
                 handle: CropHandleKind::Move,
-                orig_rect,
                 dx_norm: 0.10,
                 dy_norm: 0.15,
                 viewport_aspect: 16.0 / 9.0,
@@ -20252,10 +20051,6 @@ mod zoom_3d_parity_tests {
         ));
         let moved = doc.annotations.iter().find(|a| a.id == text_id).unwrap();
         assert_eq!(moved.style.font_size, 32.0);
-
-        // Clamping bounds match canonical `ANNOTATION_FONT_SIZE_MIN..=MAX` (`8..=200`).
-        assert_eq!(scale_text_annotation_font_size(20.0, 0.40, 0.10), 8.0);
-        assert_eq!(scale_text_annotation_font_size(80.0, 0.20, 0.60), 200.0);
 
         // Non-text (Figure) annotation resize MUST NOT mutate font_size, and keeps square pixel box
         // hugging the arrow bounds (`arrowRect` <-> `arrowBox`).
@@ -20280,7 +20075,6 @@ mod zoom_3d_parity_tests {
             };
         }
         let fig_orig = doc.clone();
-        let fig_orig_rect = [0.20_f32, 0.20, 0.18, 0.32];
         let aspect = 16.0_f32 / 9.0;
         assert!(apply_preview_annotation_drag(
             &mut doc,
@@ -20288,7 +20082,6 @@ mod zoom_3d_parity_tests {
             &text_id,
             AnnotationDrag {
                 handle: CropHandleKind::Se,
-                orig_rect: fig_orig_rect,
                 dx_norm: 0.10,
                 dy_norm: 0.02,
                 viewport_aspect: aspect,
@@ -20302,15 +20095,6 @@ mod zoom_3d_parity_tests {
             (fig_px_w - fig_px_h).abs() < 0.1,
             "arrow stored box must be square in pixel space, got {fig_px_w} x {fig_px_h}"
         );
-        // Round-trip `arrow_rect_in_box` <-> `arrow_box_from_rect` must be exact.
-        let sample_box = RectF { x: 100.0, y: 80.0, width: 200.0, height: 200.0 };
-        let drawn = arrow_rect_in_box(sample_box, ArrowDirection::Right, 4.0);
-        let back = arrow_box_from_rect(drawn, ArrowDirection::Right, 4.0);
-        assert!((back.x - sample_box.x).abs() < 1e-3);
-        assert!((back.y - sample_box.y).abs() < 1e-3);
-        assert!((back.width - sample_box.width).abs() < 1e-3);
-        assert!((back.height - sample_box.height).abs() < 1e-3);
-
         // Export dialog GIF progress anchor must sit BELOW `dlg.gifSummary` (no overlap),
         // and `format_hms` matches v2.5 `ExportDialog.tsx`.
         assert_eq!(crate::dialogs_layout::format_hms(0.0), "00:00:00");
@@ -20937,7 +20721,10 @@ mod zoom_3d_parity_tests {
         st.timeline_sec = (ann.start_ms + 100.0) / 1000.0;
         let ovs = project_editor_overlays(&st, vp);
         let ov = ovs.iter().find(|o| o.id == ann.id).expect("overlay");
-        let expected_y = anchor.y + (ann.position.y as f32 / 100.0) * anchor.height;
+        let aspect = anchor.width / anchor.height;
+        let frame = openscreen_core::scene::resolve_document_aspect_ratio(&st.doc, None);
+        let drawn = openscreen_core::annotation_space::drawn_rect(&ann, f64::from(aspect), frame);
+        let expected_y = anchor.y + (drawn[1] as f32 / 100.0) * anchor.height;
         assert!(
             (ov.y - expected_y).abs() < 1.0,
             "overlay y={} must match padded s_ann y={expected_y}",

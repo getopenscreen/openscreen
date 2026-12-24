@@ -462,6 +462,35 @@ public final class OpenScreenDocument {
         }
         return try bridgeDecoder.decode(TimelinePillsDTO.self, from: data)
     }
+
+    /// What is really drawn of an annotation, in percent of the box it is measured against, `aspect`
+    /// being that box's width over its height.
+    public func annotationDrawnRect(id: String, aspect: Double) throws -> OsAnnotationGeometry {
+        var out = OsAnnotationGeometry()
+        try id.withCString { cstr in
+            try checkStatus(os_annotation_drawn_rect(handle, cstr, id.utf8.count, aspect, &out))
+        }
+        return out
+    }
+
+    /// Where a gesture takes an annotation from `start`. `handle` is the edge held on each axis: -1
+    /// left or top, 1 right or bottom, 0 none, so (0, 0) moves it. The document is not changed.
+    public func annotationDrag(
+        id: String,
+        start: OsAnnotationGeometry,
+        handle: (x: Int8, y: Int8),
+        delta: (x: Double, y: Double),
+        aspect: Double
+    ) throws -> OsAnnotationGeometry {
+        var from = start
+        var out = OsAnnotationGeometry()
+        try id.withCString { cstr in
+            try checkStatus(os_annotation_drag(
+                self.handle, cstr, id.utf8.count, &from, handle.x, handle.y, delta.x, delta.y, aspect, &out
+            ))
+        }
+        return out
+    }
 }
 
 public final class OpenScreenProjectStore {

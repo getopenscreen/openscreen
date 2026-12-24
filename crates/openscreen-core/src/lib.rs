@@ -8,6 +8,7 @@
 
 pub mod ai;
 pub mod ai_http;
+pub mod annotation_content;
 pub mod annotation_space;
 pub mod audio_dsp;
 pub mod audio_live;
@@ -20,6 +21,7 @@ pub mod commands;
 pub mod document;
 pub mod export;
 pub mod ffi_abi;
+pub mod fonts;
 pub mod layout_regions;
 pub mod narration;
 pub mod narration_clips;
@@ -33,5 +35,6 @@ pub mod stt;
 pub mod style_math;
 pub mod surface;
 pub mod take_sounds;
+pub mod text_plate;
 pub mod timeline;
 pub mod transcript_ops;

@@ -16,49 +16,10 @@
 //! explicite garde la priorité, même si ce dossier est vide. En dernier recours,
 //! le moteur utilise les polices du système.
 
+#[cfg(test)]
 use std::path::{Path, PathBuf};
 
-/// Posée par l'app : le dossier des polices embarquées.
-pub const FONTS_DIR_ENV: &str = "OPENSCREEN_FONTS_DIR";
-
-/// Le GUI, la CLI et le serveur MCP partagent un dossier par plateforme.
-/// La résolution reste indépendante du dossier courant choisi par le client.
-fn bundled_font_dir(exe: &Path, platform: &str) -> Option<PathBuf> {
-    let bin = exe.parent()?;
-    match platform {
-        "windows" => Some(bin.join("public/fonts")),
-        "macos" => Some(bin.parent()?.join("Resources/fonts")),
-        "linux" => Some(bin.parent()?.join("share/openscreen/public/fonts")),
-        _ => None,
-    }
-}
-
-/// Cherche d'abord le répertoire explicite, puis celui du paquet natif.
-pub fn embedded_font_files() -> Vec<PathBuf> {
-    std::env::var_os(FONTS_DIR_ENV)
-        .map(PathBuf::from)
-        .or_else(|| bundled_font_dir(&std::env::current_exe().ok()?, std::env::consts::OS))
-        .map(|dir| font_files_in(&dir))
-        .unwrap_or_default()
-}
-
-/// Les `.ttf` et `.otf` de `dir`, triés. Le dossier porte aussi les licences OFL, qui ne sont
-/// pas des polices. Un dossier illisible donne une liste vide : mieux vaut les polices du
-/// système que pas de texte du tout.
-pub fn font_files_in(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
-            ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf")
-        })
-        .collect();
-    files.sort();
-    files
-}
+pub use openscreen_core::fonts::{embedded_font_files, font_files_in, FONTS_DIR_ENV};
 
 /// `public/fonts` du dépôt, pour les tests des trois backends.
 #[cfg(test)]
@@ -88,36 +49,66 @@ pub(crate) fn assert_distinct_blocks(blocks: &[(&str, f32, f32)]) {
     }
 }
 
+/// Le cadre de sélection d'une annotation (`openscreen_core::annotation_content`) épouse ce que le
+/// backend dessine. `drawn` rend le rect de la plaque, ou de l'encre sans plaque, en pixels depuis
+/// le coin de la boîte : `[gauche, haut, droite, bas]` ; `None` si la machine ne peut pas dessiner.
+#[cfg(test)]
+pub(crate) fn assert_the_frame_hugs(drawn: impl Fn(&crate::text::TextSpec) -> Option<[f32; 4]>) {
+    use openscreen_core::document::AnnotationStyle;
+    // Les fichiers du dépôt, pour le noyau : il les cherche comme l'app le fait.
+    std::env::set_var(FONTS_DIR_ENV, repo_fonts_dir());
+    let mut wrong = Vec::new();
+    for family in SHIPPED_FAMILIES {
+        for (content, align, bold, italic, plate) in [
+            ("Callout", "center", false, false, true),
+            ("Callout", "center", true, false, false),
+            ("AVATAR Type, éàç", "left", true, false, false),
+            ("Une phrase assez longue pour revenir à la ligne", "center", false, false, true),
+            ("Une phrase assez longue pour revenir à la ligne", "right", false, false, false),
+            ("Deux\nlignes", "left", true, false, true),
+            ("Italique", "center", false, true, false),
+        ] {
+            let spec = crate::text::TextSpec {
+                content: content.into(),
+                color: [1.0; 4],
+                background: if plate { [1.0; 4] } else { [0.0; 4] },
+                font_size_px: 80.0,
+                font_family: family.into(),
+                bold,
+                italic,
+                underline: false,
+                align: align.into(),
+                valign: "center".into(),
+                box_px: [900, 500],
+            };
+            let style: AnnotationStyle = serde_json::from_value(serde_json::json!({
+                "color": "#ffffff",
+                "backgroundColor": if plate { "#ffffff" } else { "transparent" },
+                "fontSize": 24.0,
+                "fontFamily": family,
+                "fontWeight": if bold { "bold" } else { "normal" },
+                "fontStyle": if italic { "italic" } else { "normal" },
+                "textDecoration": "none",
+                "textAlign": align,
+            }))
+            .unwrap();
+            let Some(real) = drawn(&spec) else { return };
+            let frame =
+                openscreen_core::annotation_content::text_bounds(content, &style, [900.0, 500.0], 80.0)
+                    .unwrap();
+            // L'italique simulé penche un peu plus ou un peu moins selon le moteur.
+            let tolerance = if italic { 9.0 } else { 4.5 };
+            if real.iter().zip(frame).any(|(a, b)| (a - b).abs() > tolerance) {
+                wrong.push(format!("{family} {content:?} {align} : {real:?} / {frame:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "dessiné / cadre :\n{}", wrong.join("\n"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn native_tools_resolve_fonts_relative_to_their_binaries() {
-        for (os, bin, expected) in [
-            (
-                "windows",
-                "OpenScreen/openscreen-cli.exe",
-                "OpenScreen/public/fonts",
-            ),
-            (
-                "macos",
-                "OpenScreen.app/Contents/MacOS/openscreen-mcp",
-                "OpenScreen.app/Contents/Resources/fonts",
-            ),
-            (
-                "linux",
-                "usr/bin/openscreen-linux",
-                "usr/share/openscreen/public/fonts",
-            ),
-        ] {
-            assert_eq!(
-                bundled_font_dir(Path::new(bin), os).as_deref(),
-                Some(Path::new(expected))
-            );
-        }
-        assert_eq!(bundled_font_dir(Path::new("other/app"), "unknown"), None);
-    }
 
     #[test]
     fn only_the_font_files_of_the_directory_are_registered() {

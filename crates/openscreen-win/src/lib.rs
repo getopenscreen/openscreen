@@ -3527,15 +3527,15 @@ mod tests {
                 "openscreen_r13c_lock_{}",
                 openscreen_core::store::next_unique_id("lk")
             ));
-            let g1 = crate::win_shell::acquire_single_instance(&lock_dir)
+            let g1 = crate::win_shell::acquire_single_instance(&lock_dir, None)
                 .expect("primary single-instance lock must succeed");
             assert!(
-                crate::win_shell::acquire_single_instance(&lock_dir).is_none(),
+                crate::win_shell::acquire_single_instance(&lock_dir, None).is_none(),
                 "second launch for same settings_dir must be rejected"
             );
             drop(g1);
             assert!(
-                crate::win_shell::acquire_single_instance(&lock_dir).is_some(),
+                crate::win_shell::acquire_single_instance(&lock_dir, None).is_some(),
                 "lock must release cleanly on drop"
             );
         }

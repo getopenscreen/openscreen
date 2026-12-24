@@ -311,9 +311,8 @@ impl LevelLane {
         let r = self.rect;
         let radius = (r.height / 2. - 2.).clamp(5., 9.);
         let along = 6. + radius;
-        (r.width >= 48.).then(|| {
-            (if self.rtl { r.x + r.width - along } else { r.x + along }, r.y + r.height / 2., radius)
-        })
+        let x = if self.rtl { r.x + r.width - along } else { r.x + along };
+        (r.width >= 48.).then_some((x, r.y + r.height / 2., radius))
     }
 
     pub fn on_speaker(&self, x: f64, y: f64) -> bool {

@@ -213,7 +213,10 @@ fn run_windows_app() -> anyhow::Result<()> {
     let _ = openscreen_win::settings_store::ensure_onnx_runtime_env();
     let args = parse_args();
     let _single_instance = if !args.smoke_offscreen {
-        match openscreen_win::win_shell::acquire_single_instance(&default_app_config_dir()) {
+        match openscreen_win::win_shell::acquire_single_instance(
+            &default_app_config_dir(),
+            args.project_file.as_deref(),
+        ) {
             Some(guard) => Some(guard),
             None => {
                 eprintln!("[single-instance] Existing OpenScreen instance focused; exiting.");

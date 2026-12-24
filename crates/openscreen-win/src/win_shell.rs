@@ -31,6 +31,7 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
@@ -60,7 +61,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadIconW, LoadImageW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetCursor,
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
-    ShowWindow,
+    SendMessageTimeoutW, ShowWindow, SMTO_ABORTIFHUNG,
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, GWL_EXSTYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, ICON_BIG, ICON_SMALL,
@@ -72,7 +73,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
     SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOWPLACEMENT, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
@@ -182,10 +183,75 @@ fn single_instance_restore_msg() -> u32 {
     unsafe { RegisterWindowMessageW(w!("OpenScreenNative_RestoreInstance")) }
 }
 
+/// Hand `path` to the running app of this `hash`. False when no window took it.
+fn send_project_to_running_instance(hash: usize, path: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let data = COPYDATASTRUCT {
+        dwData: hash,
+        cbData: std::mem::size_of_val(wide.as_slice()) as u32,
+        lpData: wide.as_ptr() as *mut c_void,
+    };
+    let mut prev = HWND::default();
+    while let Ok(found) = unsafe {
+        FindWindowExW(
+            HWND::default(),
+            prev,
+            w!("OpenScreenNativeEditor"),
+            PCWSTR::null(),
+        )
+    } {
+        if found.0.is_null() {
+            break;
+        }
+        let mut taken = 0usize;
+        unsafe {
+            SendMessageTimeoutW(
+                found,
+                WM_COPYDATA,
+                WPARAM(0),
+                LPARAM(std::ptr::from_ref(&data) as isize),
+                SMTO_ABORTIFHUNG,
+                5000,
+                Some(&mut taken),
+            );
+        }
+        if taken == 1 {
+            return true;
+        }
+        prev = found;
+    }
+    false
+}
+
+/// The project file in a `WM_COPYDATA` sent by `send_project_to_running_instance`.
+///
+/// # Safety
+/// `lparam` must be the one Windows passed with `WM_COPYDATA`.
+unsafe fn received_project_path(hash: usize, lparam: LPARAM) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() }?;
+    if data.dwData != hash || data.lpData.is_null() || data.cbData == 0 {
+        return None;
+    }
+    // The buffer comes from another process: read it as bytes, whatever its alignment.
+    let bytes =
+        unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
+    let wide: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+        .collect();
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&wide)))
+}
+
 /// Acquire a per-`settings_dir` Windows single-instance mutex (`DEF-6`).
-/// Returns `Some(guard)` for the primary instance, or posts the restore/focus message to
-/// the existing instance and returns `None` when a duplicate process launches.
-pub fn acquire_single_instance(settings_dir: &std::path::Path) -> Option<SingleInstanceGuard> {
+/// Returns `Some(guard)` for the primary instance. When a duplicate process launches, the
+/// existing instance opens `project_file`, or comes forward without one, and this is `None`.
+pub fn acquire_single_instance(
+    settings_dir: &std::path::Path,
+    project_file: Option<&std::path::Path>,
+) -> Option<SingleInstanceGuard> {
     let hash = settings_dir_instance_hash(settings_dir);
     let mutex_name: Vec<u16> = format!("Local\\OpenScreenNative_{hash:016x}")
         .encode_utf16()
@@ -194,8 +260,17 @@ pub fn acquire_single_instance(settings_dir: &std::path::Path) -> Option<SingleI
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) }.ok()?;
     let last_err = unsafe { GetLastError() };
     if last_err == ERROR_ALREADY_EXISTS {
+        // The existing app may still be starting, with no window to take the file yet.
+        let project_sent = project_file.is_some_and(|path| {
+            (0..50).any(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                send_project_to_running_instance(hash, path)
+            })
+        });
         let restore_msg = single_instance_restore_msg();
-        if restore_msg != 0 {
+        if restore_msg != 0 && !project_sent {
             let mut prev = HWND::default();
             while let Ok(found) = unsafe {
                 FindWindowExW(
@@ -1050,6 +1125,8 @@ struct EditorWindowCtx {
     restore_instance_msg: u32,
     taskbar_created_msg: u32,
     settings_dir_hash: usize,
+    /// A project file another launch asked this app to open.
+    received_project: Option<PathBuf>,
     char_suppressor: CharSuppressor,
 }
 
@@ -2386,6 +2463,7 @@ impl Win32PilotSession {
             restore_instance_msg,
             taskbar_created_msg,
             settings_dir_hash,
+            received_project: None,
             char_suppressor: CharSuppressor::default(),
         });
 
@@ -3703,6 +3781,10 @@ impl Win32PilotSession {
             }
         }
 
+        if let Some(path) = self.ctx.received_project.take() {
+            open_received_project(&mut self.ctx, path);
+        }
+
         // F5-1: Debounced atomic autosave (1.2s after last edit when project has a saved path).
         if self.ctx.state.dirty && self.ctx.state.project_path.is_some() && !self.ctx.state.export_is_busy() {
             match self.ctx.state.last_edit_instant {
@@ -4622,6 +4704,15 @@ unsafe extern "system" fn editor_wnd_proc(
                 // CHK-1: Never silently drop unsaved changes or an active export on window close!
                 guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Close);
                 return LRESULT(0);
+            }
+            WM_COPYDATA => {
+                // Opened from the event loop: this can arrive while a file dialog is up.
+                let received = unsafe { received_project_path(ctx.settings_dir_hash, lparam) };
+                let Some(path) = received else {
+                    return LRESULT(0);
+                };
+                ctx.received_project = Some(path);
+                return LRESULT(1);
             }
             WM_DROPFILES => {
                 // F5-2: Native Win32 drag-and-drop for `.openscreen`, video, image, and audio files.
@@ -14589,6 +14680,27 @@ fn open_project_from_dialog(ctx: &mut EditorWindowCtx) {
     open_project_file_path(ctx, path);
 }
 
+/// Show the editor and open a project another launch handed over, once unsaved changes are settled.
+fn open_received_project(ctx: &mut EditorWindowCtx, path: PathBuf) {
+    let recording = ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() || ctx.hud.saving;
+    let editor_hwnd = ctx.editor_hwnd;
+    unsafe {
+        if !recording {
+            ctx.hud.open_popover = HudPopoverKind::None;
+            sync_hud_popover(ctx);
+            let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
+        }
+        let show = if IsIconic(editor_hwnd).as_bool() { SW_RESTORE } else { SW_SHOW };
+        let _ = ShowWindow(editor_hwnd, show);
+        let _ = SetForegroundWindow(editor_hwnd);
+    }
+    sync_floating_camera_preview(ctx);
+    sync_live_camera_stream(ctx);
+    guard_or_run_destructive_action(editor_hwnd, ctx, PendingUnsavedAction::Open(Some(path)));
+    ctx.layout_dirty = true;
+    ctx.needs_render = true;
+}
+
 fn open_project_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
     let raw = match std::fs::read_to_string(&path) {
         Ok(s) => s,
@@ -15619,6 +15731,26 @@ mod perf_regression_tests {
         st.wallpaper_value = "linear-gradient(135deg, #0f172a, #1e293b)".into();
         st.wallpaper_motion = WallpaperMotionKind::None;
         assert!(!is_wallpaper_motion_active(&st));
+    }
+
+    #[test]
+    fn a_project_file_reaches_only_the_running_app_it_is_meant_for() {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = std::ffi::OsStr::new(r"C:\Démos\été 1.openscreen")
+            .encode_wide()
+            .collect();
+        let mut data = COPYDATASTRUCT {
+            dwData: 42,
+            cbData: std::mem::size_of_val(wide.as_slice()) as u32,
+            lpData: wide.as_ptr() as *mut c_void,
+        };
+        let read = |hash, data: &COPYDATASTRUCT| unsafe {
+            received_project_path(hash, LPARAM(std::ptr::from_ref(data) as isize))
+        };
+        assert_eq!(read(42, &data), Some(PathBuf::from(r"C:\Démos\été 1.openscreen")));
+        assert_eq!(read(7, &data), None);
+        data.cbData = 0;
+        assert_eq!(read(42, &data), None);
     }
 
     #[test]

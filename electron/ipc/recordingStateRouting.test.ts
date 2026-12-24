@@ -88,4 +88,10 @@ describe("recording state routing", () => {
 	it("the browser path notifies it", () => {
 		expect(handlerBody("set-recording-state")).toContain("setAppRecording(recording");
 	});
+
+	it("defers camera preview disposal when an earlier before-quit listener holds the quit", () => {
+		expect(source).toMatch(
+			/app\.on\("before-quit",\s*\(event\)\s*=>\s*\{\s*if\s*\(!event\.defaultPrevented\)\s*cameraPreview\.dispose\(\);\s*\}\);/,
+		);
+	});
 });

@@ -1339,8 +1339,10 @@ let sttShutdownFinished = false;
 // resources still resident after every OpenScreen window had gone away.
 app.on("before-quit", (event) => {
 	// A take still recording (or saving) holds the quit until the user decides
-	// (#1785). Asked before anything below, so cancelling leaves the update
-	// check and the Whisper helper exactly as they were.
+	// (#1785). Asked before anything below (and calling event.preventDefault() so
+	// downstream before-quit listeners such as camera-preview disposal also wait
+	// for an accepted quit), leaving the preview, update check, and Whisper helper
+	// untouched on Cancel.
 	if (quitCoordinator && !quitCoordinator.handleBeforeQuit(event)) return;
 	// A check started seconds ago must not settle after the app is gone and try to open a
 	// dialog on a quitting app. Aborting on the FIRST quit is deliberate even though that
@@ -1638,8 +1640,8 @@ appReady?.then(async () => {
 
 	quitCoordinator = new QuitCoordinator({
 		isRecordingActive: () => isRecording || recordingStartPending || quitRecording.isActive(),
+		beginQuitSession: () => quitRecording.beginQuit(),
 		confirmQuitDuringRecording,
-		stopRecordingAndSave: () => quitRecording.stopAndWaitSaved(),
 		confirmQuitAfterSaveFailure,
 		quit: () => app.quit(),
 		logError: (message, error) => console.error(message, error),

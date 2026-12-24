@@ -140,6 +140,7 @@ import {
 import { readMacScreenCaptureAccess } from "../native-bridge/screen/macScreenAccess";
 import { CompositorViewService } from "../native-bridge/services/compositorViewService";
 import { getMacPermissions, showPermissionsWindow } from "../permissions";
+import { createQuitRecordingController } from "../quit-recording";
 import { scoreDeviceNameMatch } from "../recording/deviceNameMatching";
 import { recordingStorageProblem } from "../recording/diskSpaceCheck";
 import {
@@ -2062,6 +2063,8 @@ export function registerIpcHandlers(
 ) {
 	/** The HUD is recording a take, the user's or an MCP client's. Set by `setAppRecording` only. */
 	let appRecording = false;
+	let appRecordingPreparing = false;
+	let pendingStopOnRecordingStart = false;
 	const recordingCompletion = new RecordingCompletion();
 	/**
 	 * Every start and stop of a take goes through here: the browser path's `set-recording-state`
@@ -2078,6 +2081,16 @@ export function registerIpcHandlers(
 		if (recording && !preparing && recordingId !== undefined)
 			recordingCompletion.started(recordingId);
 		appRecording = recording;
+		appRecordingPreparing = recording && preparing;
+		if (!recording) {
+			pendingStopOnRecordingStart = false;
+		} else if (!preparing && pendingStopOnRecordingStart) {
+			pendingStopOnRecordingStart = false;
+			const hudWindow = getMainWindow();
+			if (hudWindow && !hudWindow.isDestroyed()) {
+				hudWindow.webContents.send("stop-recording-from-tray");
+			}
+		}
 		if (!recording && !preparing) cameraPreview.setCaptureAllowed(true);
 		if (!preparing) mcpAppRecorder.recordingChanged(recording, recordingId);
 		onRecordingStateChange?.(recording, sourceName, preparing);
@@ -2600,7 +2613,11 @@ export function registerIpcHandlers(
 		(owner) => BrowserWindow.fromWebContents(owner),
 	);
 	// destroy() bypasses the preview close-to-hide handler during application shutdown.
-	app.on("before-quit", () => cameraPreview.dispose());
+	// Defer disposal while an earlier before-quit listener holds the quit (such as
+	// QuitCoordinator confirming a mid-recording quit), so Cancel keeps the preview alive.
+	app.on("before-quit", (event) => {
+		if (!event.defaultPrevented) cameraPreview.dispose();
+	});
 	function ensureMacCameraPreviewWindow() {
 		const hud = getMainWindow();
 		if (
@@ -5632,36 +5649,23 @@ export function registerIpcHandlers(
 		},
 		host: mcpToolDeps.host,
 	});
-	/**
-	 * Quitting mid-take (#1785): main's quit coordinator asks whether a take is
-	 * recording or still being saved, and on "save & quit" stops it the way the
-	 * tray does, then waits for `recordingCompletion` — the editor's hand-off
-	 * acknowledgement, verified against the persisted project — before the app
-	 * may go. A take still preparing has no completion to wait on yet, so poll
-	 * until it either starts one or settles; the deadline bounds every path.
-	 */
-	const stopRecordingAndWaitSaved = async (timeoutMs = 120_000): Promise<void> => {
-		if (!appRecording && !recordingCompletion.isActive()) return;
-		if (appRecording) {
+	const quitRecording = createQuitRecordingController({
+		isAppRecording: () => appRecording,
+		isPreparing: () => appRecordingPreparing,
+		recordingCompletion,
+		sendStopToHud: () => {
 			const hudWindow = getMainWindow();
-			if (!hudWindow || hudWindow.isDestroyed()) {
-				throw new Error("The recording window is gone, so the take cannot be stopped.");
-			}
+			if (!hudWindow || hudWindow.isDestroyed()) return false;
 			hudWindow.webContents.send("stop-recording-from-tray");
-		}
-		const deadline = Date.now() + timeoutMs;
-		while (appRecording || recordingCompletion.isActive()) {
-			const remainingMs = deadline - Date.now();
-			if (remainingMs <= 0) {
-				throw new Error("Timed out waiting for the recording to stop and save.");
-			}
-			if (recordingCompletion.isActive()) {
-				await recordingCompletion.wait(remainingMs, new AbortController().signal);
-			} else {
-				await new Promise((resolve) => setTimeout(resolve, 100));
-			}
-		}
-	};
+			return true;
+		},
+		onStopRequestedDuringPrepare: () => {
+			pendingStopOnRecordingStart = true;
+		},
+		onClearPendingStop: () => {
+			pendingStopOnRecordingStart = false;
+		},
+	});
 	const mcpMedia = createMediaTools({
 		recordingActive: () => recordingCompletion.isActive(),
 		waitForRecording: (timeoutMs, signal) => recordingCompletion.wait(timeoutMs, signal),
@@ -5772,10 +5776,7 @@ export function registerIpcHandlers(
 	return {
 		mcpController,
 		mcpAppChannel: { deps: mcpToolDeps, runTool: mcpRunTool },
-		quitRecording: {
-			isActive: () => appRecording || recordingCompletion.isActive(),
-			stopAndWaitSaved: stopRecordingAndWaitSaved,
-		},
+		quitRecording,
 		agentServices: {
 			mcpToolDeps,
 			documents: aiEditionDocuments,

@@ -7,16 +7,29 @@ import type { AxcutDocument } from "../../src/lib/ai-edition/schema";
 import type { RecordedTake } from "./media-tools";
 
 export type CompletedRecording = RecordedTake & { recordingStartedAt: number };
+export interface RecordingCapture {
+	/**
+	 * Wait for the captured take (or the take that starts while observing) to settle.
+	 * Resolves for a verified save; rejects if the take failed, was cancelled, or was replaced.
+	 */
+	wait(timeoutMs: number, signal: AbortSignal): Promise<CompletedRecording>;
+	/** Whether a take is bound to this capture (active at capture time or started since). */
+	hasTake(): boolean;
+	/** Stop observing future take starts when no longer needed. */
+	dispose(): void;
+}
 type Outcome = { result: CompletedRecording } | { error: string };
 interface Take {
 	id: number;
 	startedAt: number;
 	videoPath?: string;
+	outcome?: Outcome;
 	listeners: Set<(outcome: Outcome) => void>;
 }
 
 export class RecordingCompletion {
 	private current: Take | null = null;
+	private startListeners = new Set<(take: Take) => void>();
 
 	isActive(): boolean {
 		return this.current !== null;
@@ -25,7 +38,9 @@ export class RecordingCompletion {
 	started(id: number, startedAt = Date.now()): void {
 		if (this.current?.id === id) return;
 		if (this.current) this.failed(this.current.id, "The recording was replaced by another take.");
-		this.current = { id, startedAt, listeners: new Set() };
+		const take: Take = { id, startedAt, listeners: new Set() };
+		this.current = take;
+		for (const listener of [...this.startListeners]) listener(take);
 	}
 
 	saved(id: number, videoPath: string): void {
@@ -82,14 +97,22 @@ export class RecordingCompletion {
 	}
 
 	private finish(take: Take, outcome: Outcome): void {
+		take.outcome = outcome;
 		this.current = null;
 		for (const listener of take.listeners) listener(outcome);
 		take.listeners.clear();
 	}
 
-	wait(timeoutMs: number, signal: AbortSignal): Promise<CompletedRecording> {
-		const take = this.current;
-		if (!take) return Promise.reject(new Error("No recording is running or being saved."));
+	private waitForTake(
+		take: Take,
+		timeoutMs: number,
+		signal: AbortSignal,
+	): Promise<CompletedRecording> {
+		if (take.outcome) {
+			return "error" in take.outcome
+				? Promise.reject(new Error(take.outcome.error))
+				: Promise.resolve(take.outcome.result);
+		}
 		return new Promise((resolve, reject) => {
 			const cleanup = () => {
 				clearTimeout(timer);
@@ -117,5 +140,37 @@ export class RecordingCompletion {
 			signal.addEventListener("abort", aborted, { once: true });
 			if (signal.aborted) aborted();
 		});
+	}
+
+	wait(timeoutMs: number, signal: AbortSignal): Promise<CompletedRecording> {
+		const take = this.current;
+		if (!take) return Promise.reject(new Error("No recording is running or being saved."));
+		return this.waitForTake(take, timeoutMs, signal);
+	}
+
+	/**
+	 * Capture the current take — or the next take that starts while observing — so
+	 * its settled outcome (verified save or failure) survives `finish()` clearing
+	 * `current` while a caller awaits user confirmation (e.g. quitting mid-take).
+	 */
+	capture(): RecordingCapture {
+		let take: Take | null = this.current;
+		const onStart = (startedTake: Take) => {
+			take = startedTake;
+			this.startListeners.delete(onStart);
+		};
+		if (!take) {
+			this.startListeners.add(onStart);
+		}
+		return {
+			hasTake: () => take !== null,
+			wait: (timeoutMs: number, signal: AbortSignal) => {
+				if (!take) return Promise.reject(new Error("No recording is running or being saved."));
+				return this.waitForTake(take, timeoutMs, signal);
+			},
+			dispose: () => {
+				this.startListeners.delete(onStart);
+			},
+		};
 	}
 }

@@ -438,6 +438,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	const allowAutoFinalize = useRef(false);
 	const discardRecordingId = useRef<number | null>(null);
 	const restarting = useRef(false);
+	const recordingStarting = useRef(false);
+	const pendingStopAfterStart = useRef(false);
 	const countdownRunId = useRef(0);
 	/**
 	 * Held from the press until the countdown shows. Neither `countdownActive` nor
@@ -1137,6 +1139,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 		const activeScreenRecorder = screenRecorder.current;
 		if (!activeScreenRecorder) {
+			if (recordingStarting.current) {
+				pendingStopAfterStart.current = true;
+			}
 			return;
 		}
 
@@ -1199,6 +1204,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			void safeHideCountdownOverlay(activeRunId);
 			allowAutoFinalize.current = false;
 			restarting.current = false;
+			recordingStarting.current = false;
+			pendingStopAfterStart.current = false;
 			discardRecordingId.current = null;
 			if (nativeWindowsRecording.current) {
 				void finalizeNativeWindowsRecording(true);
@@ -1413,6 +1420,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			setRecording(true);
 			setPaused(false);
 			setElapsedSeconds(0);
+			if (pendingStopAfterStart.current) {
+				pendingStopAfterStart.current = false;
+				void finalizeNativeWindowsRecording(false);
+			}
 			return true;
 		} catch (error) {
 			console.error("Native Windows capture failed:", error);
@@ -1601,6 +1612,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			setRecording(true);
 			setPaused(false);
 			setElapsedSeconds(0);
+			if (pendingStopAfterStart.current) {
+				pendingStopAfterStart.current = false;
+				void finalizeNativeMacRecording(false);
+			}
 			return true;
 		} catch (error) {
 			setPresenterOverlay(null);
@@ -1760,6 +1775,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			setRecording(true);
 			setPaused(false);
 			setElapsedSeconds(0);
+			if (pendingStopAfterStart.current) {
+				pendingStopAfterStart.current = false;
+				void finalizeNativeLinuxRecording(false);
+			}
 			return true;
 		} catch (error) {
 			if (!(error instanceof RecordingStartCancelled)) {
@@ -1972,6 +1991,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		let browserPreviewCaptureToken: number | undefined;
 
 		try {
+			pendingStopAfterStart.current = false;
+			recordingStarting.current = true;
 			if (!isCountdownRunActive(countdownRunToken)) {
 				teardownMedia();
 				return { kind: "cancelled" };
@@ -2290,7 +2311,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			setPaused(false);
 			setElapsedSeconds(0);
 			browserRecorderStarted = true;
-			window.electronAPI?.setRecordingState(true, recordingId.current, browserCursorCaptureMode);
+			const startStatePromise = window.electronAPI?.setRecordingState(
+				true,
+				recordingId.current,
+				browserCursorCaptureMode,
+			);
 
 			const activeScreenRecorder = screenRecorder.current;
 			const activeWebcamRecorder = webcamRecorder.current;
@@ -2310,6 +2335,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					},
 					{ once: true },
 				);
+			}
+			if (pendingStopAfterStart.current) {
+				pendingStopAfterStart.current = false;
+				await startStatePromise;
+				stopRecording.current();
 			}
 			return { kind: "started" };
 		} catch (error) {
@@ -2339,6 +2369,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			teardownMedia();
 			return startCancelled ? { kind: "cancelled" } : { kind: "failed", message: errorMsg };
 		} finally {
+			recordingStarting.current = false;
+			pendingStopAfterStart.current = false;
 			if (browserStartClaimed && !browserRecorderStarted) {
 				await window.electronAPI.setRecordingState(false).catch((error) => {
 					console.warn("Failed to release the recording start:", error);

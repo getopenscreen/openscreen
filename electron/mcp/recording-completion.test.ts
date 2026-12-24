@@ -117,6 +117,30 @@ describe("waiting on the app's recording", () => {
 		completion.completed(2, RESULT);
 		expect(await second).toMatchObject({ recordingStartedAt: 456 });
 	});
+
+	it("retains a captured take's settled failure and verified completion after current clears", async () => {
+		completion.started(1, 123);
+		const failedCapture = completion.capture();
+		expect(failedCapture.hasTake()).toBe(true);
+		completion.failed(1, "Recording failed: disk full");
+		expect(completion.isActive()).toBe(false);
+		await expect(failedCapture.wait(100, abort.signal)).rejects.toThrow("disk full");
+		failedCapture.dispose();
+
+		// Capture before startup completes binds to the take once started() runs.
+		const nextCapture = completion.capture();
+		expect(nextCapture.hasTake()).toBe(false);
+		completion.started(2, 456);
+		expect(nextCapture.hasTake()).toBe(true);
+		completion.saved(2, RESULT.videoPath);
+		completion.completed(2, RESULT);
+		expect(completion.isActive()).toBe(false);
+		expect(await nextCapture.wait(100, abort.signal)).toEqual({
+			...RESULT,
+			recordingStartedAt: 456,
+		});
+		nextCapture.dispose();
+	});
 });
 
 describe("the saved recording result", () => {

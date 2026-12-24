@@ -17,14 +17,33 @@
 				"regions": ["cameraFullscreenRegions", "zoomRegions", "annotationRegions"]
 			},
 			"actions": [
-				{ "type": "loadProject", "project": "golden-timecode/project.openscreen" },
-				{ "type": "scrub", "fromSec": 0.5, "toSec": 6.5, "durationMs": 2200 },
-				{ "type": "pause" },
-				{ "type": "seek", "timeSec": 4.2, "expect": "full-camera-active" },
-				{ "type": "scrub", "fromSec": 9.0, "toSec": 12.0, "durationMs": 1500 }
+				{
+					"type": "loadProject",
+					"project": "golden-timecode/project.openscreen"
+				},
+				{
+					"type": "scrub",
+					"fromSec": 0.5,
+					"toSec": 6.5,
+					"durationMs": 2200
+				},
+				{
+					"type": "pause"
+				},
+				{
+					"type": "seek",
+					"timeSec": 4.2,
+					"expect": "full-camera-active"
+				},
+				{
+					"type": "scrub",
+					"fromSec": 9,
+					"toSec": 12,
+					"durationMs": 1500
+				}
 			],
 			"assertions": {
-				"minDurationSec": 3.0,
+				"minDurationSec": 3,
 				"maxFrozenFrameRun": 2,
 				"requireMonotonicTimecode": false,
 				"maxPreviewExportDelta": 0.05
@@ -49,13 +68,36 @@
 				"totalDurationSec": 15
 			},
 			"actions": [
-				{ "type": "play", "startSec": 4.8 },
-				{ "type": "wait", "ms": 3000, "expect": "crosses-clip-junction-playing" },
-				{ "type": "seek", "timeSec": 2.0 },
-				{ "type": "wait", "ms": 1000, "expect": "playing-advances-from-2s" },
-				{ "type": "seek", "timeSec": 11.0 },
-				{ "type": "wait", "ms": 1000, "expect": "playing-advances-from-11s" },
-				{ "type": "pause" }
+				{
+					"type": "play",
+					"startSec": 4.8
+				},
+				{
+					"type": "wait",
+					"ms": 3000,
+					"expect": "crosses-clip-junction-playing"
+				},
+				{
+					"type": "seek",
+					"timeSec": 2
+				},
+				{
+					"type": "wait",
+					"ms": 1000,
+					"expect": "playing-advances-from-2s"
+				},
+				{
+					"type": "seek",
+					"timeSec": 11
+				},
+				{
+					"type": "wait",
+					"ms": 1000,
+					"expect": "playing-advances-from-11s"
+				},
+				{
+					"type": "pause"
+				}
 			],
 			"assertions": {
 				"minDurationSec": 4.5,
@@ -85,10 +127,27 @@
 				"inputMethod": "real-os-pointer"
 			},
 			"actions": [
-				{ "type": "hover", "target": "launch-record-button", "expect": "single-tooltip-visible" },
-				{ "type": "drag", "target": "hud-drag-handle", "dx": 280, "dy": -120, "durationMs": 900 },
-				{ "type": "wait", "ms": 400, "expect": "hud-position-stable" },
-				{ "type": "click", "target": "launch-tray-layout-button" },
+				{
+					"type": "hover",
+					"target": "launch-record-button",
+					"expect": "single-tooltip-visible"
+				},
+				{
+					"type": "drag",
+					"target": "hud-drag-handle",
+					"dx": 280,
+					"dy": -120,
+					"durationMs": 900
+				},
+				{
+					"type": "wait",
+					"ms": 400,
+					"expect": "hud-position-stable"
+				},
+				{
+					"type": "click",
+					"target": "launch-tray-layout-button"
+				},
 				{
 					"type": "hover",
 					"target": "launch-device-settings-button",
@@ -96,7 +155,7 @@
 				}
 			],
 			"assertions": {
-				"minDurationSec": 2.0,
+				"minDurationSec": 2,
 				"maxFrozenFrameRun": 4,
 				"requireMonotonicTimecode": false
 			},
@@ -121,16 +180,41 @@
 				"audioEnabled": true
 			},
 			"actions": [
-				{ "type": "click", "target": "launch-record-button" },
-				{ "type": "wait", "ms": 3500, "expect": "countdown-and-recording-active" },
-				{ "type": "click", "target": "launch-pause-button" },
-				{ "type": "wait", "ms": 1000, "expect": "elapsed-timer-paused" },
-				{ "type": "click", "target": "launch-resume-button" },
-				{ "type": "wait", "ms": 1500, "expect": "elapsed-timer-advancing" },
-				{ "type": "click", "target": "launch-record-button", "expect": "editor-opens-with-asset" }
+				{
+					"type": "click",
+					"target": "launch-record-button"
+				},
+				{
+					"type": "wait",
+					"ms": 3500,
+					"expect": "countdown-and-recording-active"
+				},
+				{
+					"type": "click",
+					"target": "launch-pause-button"
+				},
+				{
+					"type": "wait",
+					"ms": 1000,
+					"expect": "elapsed-timer-paused"
+				},
+				{
+					"type": "click",
+					"target": "launch-resume-button"
+				},
+				{
+					"type": "wait",
+					"ms": 1500,
+					"expect": "elapsed-timer-advancing"
+				},
+				{
+					"type": "click",
+					"target": "launch-record-button",
+					"expect": "editor-opens-with-asset"
+				}
 			],
 			"assertions": {
-				"minDurationSec": 5.0,
+				"minDurationSec": 5,
 				"maxFrozenFrameRun": 3,
 				"requireMonotonicTimecode": true,
 				"requireAudioTrack": true
@@ -155,13 +239,25 @@
 				"exportFormat": "mp4"
 			},
 			"actions": [
-				{ "type": "loadProject", "project": "golden-timecode/project.openscreen" },
-				{ "type": "capturePreviewFrames", "timestampsSec": [1.0, 4.5, 8.0, 11.0] },
-				{ "type": "exportMp4", "quality": "source" },
-				{ "type": "compareExportFrames", "timestampsSec": [1.0, 4.5, 8.0, 11.0] }
+				{
+					"type": "loadProject",
+					"project": "golden-timecode/project.openscreen"
+				},
+				{
+					"type": "capturePreviewFrames",
+					"timestampsSec": [1, 4.5, 8, 11]
+				},
+				{
+					"type": "exportMp4",
+					"quality": "source"
+				},
+				{
+					"type": "compareExportFrames",
+					"timestampsSec": [1, 4.5, 8, 11]
+				}
 			],
 			"assertions": {
-				"minDurationSec": 4.0,
+				"minDurationSec": 4,
 				"maxFrozenFrameRun": 1,
 				"requireMonotonicTimecode": true,
 				"requireAudioTrack": true,
@@ -169,6 +265,1079 @@
 			},
 			"rubric": ["os_red_preview_export_divergence"],
 			"platformExceptions": []
+		},
+		{
+			"id": "TS-01",
+			"group": "Transcript",
+			"surface": "Transcript: Panel",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-01",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-02",
+			"group": "Transcript",
+			"surface": "Transcript: Correct a caption",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-02",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-03",
+			"group": "Transcript",
+			"surface": "Transcript: Type in time",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-03",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-04",
+			"group": "Transcript",
+			"surface": "Transcript: Delete",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-04",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-05",
+			"group": "Transcript",
+			"surface": "Transcript: Playhead and caret",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-05",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-06",
+			"group": "Transcript",
+			"surface": "Transcript: Undo",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-06",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-07",
+			"group": "Transcript",
+			"surface": "Transcript: Insert a clip",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-07",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-08",
+			"group": "Transcript",
+			"surface": "Transcript: Remove an insertion",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-08",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-09",
+			"group": "Transcript",
+			"surface": "Transcript: Cut",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-09",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-10",
+			"group": "Transcript",
+			"surface": "Transcript: Undo a cut",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-10",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-11",
+			"group": "Transcript",
+			"surface": "Transcript: Copies stay independent",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-11",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-12",
+			"group": "Transcript",
+			"surface": "Transcript: Audio curve",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-12",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-13",
+			"group": "Transcript",
+			"surface": "Transcript: Simple mode",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-13",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-14",
+			"group": "Transcript",
+			"surface": "Transcript: Advanced control",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-14",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-15",
+			"group": "Transcript",
+			"surface": "Transcript: Passage menu",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-15",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-16",
+			"group": "Transcript",
+			"surface": "Transcript: Passage choices",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-16",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-17",
+			"group": "Transcript",
+			"surface": "Transcript: Three strategies",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-17",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-18",
+			"group": "Transcript",
+			"surface": "Transcript: Back to the summary",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-18",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-19",
+			"group": "Transcript",
+			"surface": "Transcript: Remove without generating",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-19",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-20",
+			"group": "Transcript",
+			"surface": "Transcript: Missing setup",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-20",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-21",
+			"group": "Transcript",
+			"surface": "Transcript: Offline rehearsal",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-21",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-24",
+			"group": "Transcript",
+			"surface": "Transcript: Restore originals",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-24",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-25",
+			"group": "Transcript",
+			"surface": "Transcript: Save and reopen",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-25",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-26",
+			"group": "Transcript",
+			"surface": "Transcript: Export with captions",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-26",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-27",
+			"group": "Transcript",
+			"surface": "Transcript: Only your voice",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-27",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-28",
+			"group": "Transcript",
+			"surface": "Transcript: Two curves",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-28",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-29",
+			"group": "Transcript",
+			"surface": "Transcript: Record like typing",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-29",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-30",
+			"group": "Transcript",
+			"surface": "Transcript: Record an inserted clip or a selection",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-30",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-31",
+			"group": "Transcript",
+			"surface": "Transcript: Shortcut and cancel",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-31",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-32",
+			"group": "Transcript",
+			"surface": "Transcript: Older voice-overs",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-32",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-33",
+			"group": "Transcript",
+			"surface": "Transcript: Same take on every system",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-33",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-35",
+			"group": "Transcript",
+			"surface": "Transcript: Older generated voice",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-35",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-36",
+			"group": "Transcript",
+			"surface": "Transcript: Insert inside a generated voice",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-36",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-37",
+			"group": "Transcript",
+			"surface": "Transcript: System sound stays",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-37",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-38",
+			"group": "Transcript",
+			"surface": "Transcript: Untouched camera",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-38",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-39",
+			"group": "Transcript",
+			"surface": "Transcript: Transcription is offered once",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-39",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
+		},
+		{
+			"id": "TS-40",
+			"group": "Transcript",
+			"surface": "Transcript: Keyboard in the text",
+			"priority": "P1",
+			"gate": "core",
+			"platforms": ["windows", "macos", "linux"],
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-app/src/narration_media.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**"
+			],
+			"actions": [
+				{
+					"type": "computerUse",
+					"case": "TS-40",
+					"doc": "technical-documentation/testing/transcript-v3.md",
+					"paidGeneration": false
+				}
+			]
 		}
 	]
 }

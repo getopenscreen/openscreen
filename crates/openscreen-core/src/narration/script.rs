@@ -454,6 +454,7 @@ impl<G> Session<'_, G> {
         if data.is_empty() || self.narration.generating() {
             return Ok(());
         }
+        let data = &data.replace("\r\n", "\n").replace('\r', "\n");
         if self.narration.mode == Mode::Insert {
             let sheet = Sheet::new(self.doc);
             let at = sheet.at(self.narration.selection().start);

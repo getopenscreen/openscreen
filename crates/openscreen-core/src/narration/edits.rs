@@ -2496,6 +2496,19 @@ mod tests {
     }
 
     #[test]
+    fn a_silence_is_selected_and_crossed_as_a_whole() {
+        let doc = make_narrated_doc(&[("host", 6., &[("alpha", 0., 1.), ("bravo", 3.4, 4.)])]);
+        let s = Sheet::new(&doc);
+        let (gap, bravo) = (s.unit(20), s.pieces.iter().find(|p| s.slice(p.range.clone()) == "bravo").unwrap().range.clone());
+        assert_eq!((gap.start, bravo.start - gap.end), (6, 0));
+        assert_eq!((s.unit(gap.start), s.unit(gap.end - 1), s.unit(2)), (gap.clone(), gap.clone(), 0..5));
+        assert_eq!([s.jump(2, false), s.jump(gap.start, false), s.jump(gap.start + 9, false)], [gap.start, bravo.start, bravo.start]);
+        assert_eq!([s.jump(bravo.start + 2, true), s.jump(bravo.start, true), s.jump(gap.start, true)], [bravo.start, gap.start, 0]);
+        assert_eq!((s.jump(bravo.end + 1, false), s.jump(0, true)), (s.text.len(), 0));
+        assert_eq!(s.copied(0..s.text.len()), "alpha\nbravo");
+    }
+
+    #[test]
     fn an_erased_passage_leaves_neither_voice_nor_camera_behind() {
         // The recognition starts the first word late, and leaves holes between the others.
         let words: &[WordSpec<'_>] = &[

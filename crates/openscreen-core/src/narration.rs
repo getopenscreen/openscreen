@@ -675,6 +675,28 @@ impl Sheet {
     pub fn slice(&self, span: Range<usize>) -> String {
         self.text.get(span).unwrap_or_default().iter().collect()
     }
+    /// What a double click selects: the word there, or the whole silence.
+    pub fn unit(&self, at: usize) -> Range<usize> {
+        let i = self.index(at);
+        if self.pieces.is_empty() { return 0..0 }
+        let joined = |a: &Piece, b: &Piece| a.gap() && b.gap() && a.clip == b.clip && b.time.start - a.time.end < EPS;
+        let first = (1..=i).rev().find(|j| !joined(&self.pieces[j - 1], &self.pieces[*j])).unwrap_or(0);
+        let last = (i..self.pieces.len() - 1).find(|j| !joined(&self.pieces[*j], &self.pieces[j + 1])).unwrap_or(self.pieces.len() - 1);
+        self.pieces[first].range.start..self.pieces[last].range.start + self.pieces[last].letters
+    }
+    /// The word before or after a position, a silence counts as one.
+    pub fn jump(&self, at: usize, back: bool) -> usize {
+        if back {
+            return self.unit(at.saturating_sub(1)).start;
+        }
+        let end = self.unit(at).end.max(at + 1);
+        self.pieces.get(self.pieces.partition_point(|p| p.range.start < end)).map_or(self.text.len(), |p| p.range.start)
+    }
+    /// The blanks of a silence are positions, not text.
+    pub fn copied(&self, span: Range<usize>) -> String {
+        let text = self.slice(span);
+        text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    }
     /// The checkbox and the edit command target the same complete words.
     pub fn selected_words(&self, r: Range<usize>) -> impl Iterator<Item = &Piece> {
         self.pieces.iter().filter(move |p| {
@@ -688,9 +710,13 @@ impl Sheet {
     }
 
     /// The writing view uses the same Unicode offsets as the temporal sheet.
-    /// Empty intervals use the separator itself as a selectable blank.
+    /// Empty intervals use the separator itself as a selectable blank. A line
+    /// only wraps at a separator, never inside the blanks of a silence.
     pub fn writing_text(&self) -> String {
         let mut text = self.text.clone();
+        for p in self.pieces.iter().filter(|p| p.gap()) {
+            text[p.range.start..p.range.start + p.letters - 1].fill('\u{a0}');
+        }
         for pair in self.pieces.windows(2) {
             let (left, right) = (&pair[0], &pair[1]);
             if left.clip == right.clip || self.inserted.contains(&right.clip) || self.inserted.contains(&left.clip) {

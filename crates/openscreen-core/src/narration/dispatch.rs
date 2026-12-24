@@ -13,7 +13,7 @@ pub fn inspect(doc: &AxcutDocument) -> Result<Value> {
         .map(|p| {
             let c = &doc.timeline.clips[p.clip];
             json!({
-               "clipId":c.id, "wordId":p.word, "start":p.range.start,"end":p.range.end,
+               "clipId":c.id, "wordId":p.word, "start":p.range.start,"end":p.range.end,"letters":p.letters,
                "startSec":p.time.start,"endSec":p.time.end,
                "sourceStartSec":source(c,p.time.start),"sourceEndSec":source(c,p.time.end),
                "inserted":c.inserted_speech.is_some(),"status":super::review::status(p, Default::default()),"silence":p.gap(),"edited":p.edited,"erased":p.erased.is_some(),

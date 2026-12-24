@@ -290,10 +290,9 @@ pub(super) fn click(
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         ctx.state.narration_place(&s, i, shift);
         if double {
-            if let Some(p) = s.piece(i) {
-                ctx.state.narration.anchor = p.range.start;
-                ctx.state.narration_place(&s, p.range.start + p.letters, true);
-            }
+            let unit = s.unit(i);
+            ctx.state.narration.anchor = unit.start;
+            ctx.state.narration_place(&s, unit.end, true);
         } else {
             ctx.state.narration.dragging = true;
             unsafe {
@@ -482,7 +481,7 @@ pub(super) fn key(
     if ctrl && vk == 0x56 {
         if let Ok(mut cb) = arboard::Clipboard::new() {
             if let Ok(text) = cb.get_text() {
-                put(ctx, &text.replace("\r\n", "\n").replace('\r', "\n"));
+                put(ctx, &text);
             }
         }
         return true;
@@ -542,10 +541,7 @@ pub(super) fn key(
     } else if ctrl && (vk == 0x43 || vk == 0x58) {
         if !r.is_empty() {
             if let Ok(mut cb) = arboard::Clipboard::new() {
-                // The blanks of a silence are positions, not text.
-                let text = s.slice(r);
-                let lines: Vec<_> = text.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
-                if cb.set_text(lines.join("\n")).is_ok() && vk == 0x58 {
+                if cb.set_text(s.copied(r)).is_ok() && vk == 0x58 {
                     if let Err(e) = ctx.state.erase_script(true) {
                         ctx.state.narration.notice = e.to_string();
                     }
@@ -578,7 +574,7 @@ pub(super) fn key(
             if !shift && !r.is_empty() {
                 r.start
             } else if ctrl {
-                s.piece(pos.saturating_sub(1)).map_or(0, |p| p.range.start)
+                s.jump(pos, true)
             } else {
                 pos.saturating_sub(1)
             }
@@ -586,9 +582,7 @@ pub(super) fn key(
             if !shift && !r.is_empty() {
                 r.end
             } else if ctrl {
-                s.pieces
-                    .get(s.index(pos) + 1)
-                    .map_or(s.text.len(), |p| p.range.start)
+                s.jump(pos, false)
             } else {
                 pos + 1
             }

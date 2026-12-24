@@ -70,6 +70,20 @@ describe("buildPluginMirror", () => {
 		);
 	});
 
+	it("refuses music generation, even when a line wraps between the words", () => {
+		for (const text of ["Generate\nmusic from the prompt.\n", "Music: compose a track.\n"]) {
+			write("skills/demo/SKILL.md", text);
+			expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
+				/still mentions/,
+			);
+		}
+	});
+
+	it("allows music from a file, apart from generated narration", () => {
+		write("skills/demo/SKILL.md", "Generate the narration.\n\nMusic comes from a file.\n");
+		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).not.toThrow();
+	});
+
 	it("refuses a file the directory does not accept", () => {
 		write("skills/demo/tool.py", "print(1)\n");
 		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(/tool\.py/);

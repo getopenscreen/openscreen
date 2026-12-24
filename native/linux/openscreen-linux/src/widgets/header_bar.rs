@@ -1425,6 +1425,14 @@ fn open_external_url(url: &str) {
         .spawn();
 }
 
+/// Set once an update is in place: `main` starts it after this app has quit, because a copy
+/// started earlier would only wake the running one and exit.
+static UPDATED_APP: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+pub fn take_updated_app() -> Option<std::path::PathBuf> {
+    UPDATED_APP.lock().expect("updated app").take()
+}
+
 pub fn trigger_linux_update_install(
     anchor: &impl IsA<gtk4::Widget>,
     catalog: &LocaleCatalog,
@@ -1450,8 +1458,9 @@ pub fn trigger_linux_update_install(
     let version = prepared.version.clone();
 
     let apply_now = move |widget: &gtk4::Widget| {
-        match openscreen_app::updater::apply_linux_appimage_update(&staged, &sha256, None, true) {
-            Ok(_) => {
+        match openscreen_app::updater::apply_linux_appimage_update(&staged, &sha256, None, false) {
+            Ok(target) => {
+                *UPDATED_APP.lock().expect("updated app") = Some(target);
                 if let Some(win) = widget
                     .root()
                     .and_then(|r| r.downcast::<gtk4::Window>().ok())

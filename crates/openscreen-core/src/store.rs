@@ -778,6 +778,12 @@ impl ProjectStore {
         Ok(doc)
     }
 
+    /// The file `save_project` writes for a stored project, custom file names included.
+    pub fn project_path(&self, project_id: &str) -> Result<PathBuf> {
+        let (_, existing_path) = self.read_project_raw(project_id)?;
+        Ok(self.save_target_for(project_id, &existing_path))
+    }
+
     pub fn save_project_if_unchanged(
         &self,
         mut doc: AxcutDocument,
@@ -1290,6 +1296,7 @@ mod tests {
         // get_project resolves by id across custom filenames.
         let loaded = store.get_project("proj_custom").unwrap();
         assert_eq!(loaded.project.title, "Custom Named Demo");
+        assert_eq!(store.project_path("proj_custom").unwrap(), custom_path);
 
         // save_project_if_unchanged updates the real file in place without creating `<id>.openscreen`.
         let (mut to_edit, ver) = store.get_project_for_update("proj_custom").unwrap();

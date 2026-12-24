@@ -332,6 +332,10 @@ pub struct OpenScreenAppWindow {
     on_open_avatar_studio: Rc<dyn Fn()>,
     on_save_diagnostics: Rc<dyn Fn()>,
     maybe_auto_transcribe: Rc<dyn Fn(String)>,
+    dirty: Rc<RefCell<bool>>,
+    on_save: Rc<dyn Fn()>,
+    guard_unsaved: UnsavedGuard,
+    show_document: Rc<dyn Fn(AxcutDocument, Option<PathBuf>)>,
 }
 
 impl OpenScreenAppWindow {
@@ -1048,7 +1052,12 @@ impl OpenScreenAppWindow {
                         .ok()
                         .map(|()| snapshot)
                 } else {
-                    store_ref.save_project(snapshot).ok()
+                    let saved = store_ref.save_project(snapshot).ok();
+                    // From now on this project has a file, so autosave applies to it.
+                    *path_ref.borrow_mut() = saved
+                        .as_ref()
+                        .and_then(|doc| store_ref.project_path(&doc.project.id).ok());
+                    saved
                 };
                 if let Some(saved) = saved_doc {
                     *doc_ref.borrow_mut() = saved;
@@ -1069,7 +1078,8 @@ impl OpenScreenAppWindow {
             let save = Rc::clone(&do_save);
             let seen = RefCell::new(None);
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(1200), move || {
-                if win_ref.upgrade().is_none() {
+                // A closed editor must not write over the project once it is open elsewhere.
+                if win_ref.upgrade().is_none_or(|w| w.application().is_none()) {
                     return gtk4::glib::ControlFlow::Break;
                 }
                 if *dirty_ref.borrow() && path_ref.borrow().is_some() {
@@ -1080,6 +1090,18 @@ impl OpenScreenAppWindow {
                     }
                 }
                 gtk4::glib::ControlFlow::Continue
+            });
+        }
+        // Quitting from the bar, a menu or an update does not go through the close dialog.
+        if !cfg!(test) {
+            let win_ref = window.downgrade();
+            let dirty_ref = Rc::clone(&dirty_flag);
+            let save = Rc::clone(&do_save);
+            app.connect_shutdown(move |_| {
+                let open = win_ref.upgrade().is_some_and(|w| w.application().is_some());
+                if open && *dirty_ref.borrow() {
+                    save();
+                }
             });
         }
 
@@ -1218,7 +1240,7 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let load_project_from_path: Rc<dyn Fn(PathBuf)> = {
+        let show_document: Rc<dyn Fn(AxcutDocument, Option<PathBuf>)> = {
             let doc_ref = Rc::clone(&doc);
             let path_ref = Rc::clone(&opened_project_path);
             let hist_ref = Rc::clone(&history);
@@ -1229,27 +1251,35 @@ impl OpenScreenAppWindow {
             let dirty_ref = Rc::clone(&dirty_flag);
             let cat_ref = Rc::clone(&catalog);
             let ch = Rc::clone(&on_doc_changed);
-            Rc::new(move |path: PathBuf| {
-                let Ok(raw) = std::fs::read_to_string(&path) else {
-                    return;
-                };
-                let Ok(mut parsed) = parse_document_file(&raw) else {
-                    return;
-                };
-                openscreen_app::media_probe::prepare_document(&mut parsed);
+            Rc::new(move |mut next: AxcutDocument, path: Option<PathBuf>| {
+                openscreen_app::media_probe::prepare_document(&mut next);
+                let unsaved = path.is_none();
                 aud_ref.set_playing(false, 0.0);
                 *sec_ref.borrow_mut() = 0.0;
                 *hist_ref.borrow_mut() = CommandHistory::new(50);
-                *path_ref.borrow_mut() = Some(path);
-                *doc_ref.borrow_mut() = parsed;
+                *path_ref.borrow_mut() = path;
+                *doc_ref.borrow_mut() = next;
                 if let Some(i) = insp_slot.borrow().as_ref() {
                     i.show_selection(None);
                 }
                 ch();
-                *dirty_ref.borrow_mut() = false;
+                *dirty_ref.borrow_mut() = unsaved;
                 if let Some(h) = hdr_slot.borrow().as_ref() {
-                    h.apply_locale(&cat_ref.borrow(), false);
+                    h.apply_locale(&cat_ref.borrow(), unsaved);
                 }
+            })
+        };
+
+        let load_project_from_path: Rc<dyn Fn(PathBuf)> = {
+            let show = Rc::clone(&show_document);
+            Rc::new(move |path: PathBuf| {
+                let Ok(raw) = std::fs::read_to_string(&path) else {
+                    return;
+                };
+                let Ok(parsed) = parse_document_file(&raw) else {
+                    return;
+                };
+                show(parsed, Some(path));
             })
         };
 
@@ -1325,11 +1355,16 @@ impl OpenScreenAppWindow {
                     prev.close();
                 }
                 let title = doc_ref.borrow().project.title.clone();
+                let dirty_next = Rc::clone(&dirty_ref);
                 let dlg = build_unsaved_changes_dialog(
                     &title,
                     &cat_ref.borrow(),
                     Rc::clone(&save_cb),
-                    next,
+                    Rc::new(move || {
+                        // Saved or discarded: nothing is left to write when the app quits.
+                        *dirty_next.borrow_mut() = false;
+                        next();
+                    }),
                 );
                 present_responsive_dialog(&dlg, &win_ref);
                 *ad_ref.borrow_mut() = Some(dlg);
@@ -2732,7 +2767,36 @@ impl OpenScreenAppWindow {
             on_open_avatar_studio: open_avatar_studio,
             on_save_diagnostics: do_save_diagnostics,
             maybe_auto_transcribe,
+            dirty: dirty_flag,
+            on_save: do_save,
+            guard_unsaved,
+            show_document,
         })
+    }
+
+    /// False once the user has closed this window.
+    pub fn is_open(&self) -> bool {
+        self.window.application().is_some()
+    }
+
+    /// Replace the open project. Edits still waiting for autosave are written first.
+    pub fn open_document(&self, doc: AxcutDocument, path: Option<PathBuf>) {
+        self.save_pending_edits();
+        (self.show_document)(doc, path);
+    }
+
+    pub fn save_pending_edits(&self) {
+        if *self.dirty.borrow() {
+            (self.on_save)();
+        }
+    }
+
+    /// Run `next` now, or once the user has answered the unsaved changes dialog.
+    pub fn guard_unsaved_changes(&self, next: Rc<dyn Fn()>) {
+        if *self.dirty.borrow() {
+            self.window.present();
+        }
+        (self.guard_unsaved)(next);
     }
 
     pub fn close_active_dialog(&self) {
@@ -3069,6 +3133,31 @@ mod tests {
         let empty_win = OpenScreenAppWindow::build(&app, None, projects_root.clone());
         assert!(!empty_win.header.export_btn.is_sensitive());
         assert!(!empty_win.is_frame_clock_active());
+
+        // A new project gets its file on the first save, then autosave keeps it up to date.
+        assert!(empty_win.opened_project_path.borrow().is_none());
+        empty_win.doc.borrow_mut().project.title = "First save".into();
+        (empty_win.on_doc_changed)();
+        empty_win.save_pending_edits();
+        let file = empty_win.opened_project_path.borrow().clone().unwrap();
+        empty_win.doc.borrow_mut().project.title = "Autosaved".into();
+        (empty_win.on_doc_changed)();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while *empty_win.dirty.borrow() && Instant::now() < deadline {
+            gtk4::glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Autosaved"));
+
+        // Another project replaces this one without losing the edit made just before.
+        empty_win.doc.borrow_mut().project.title = "Last edit".into();
+        (empty_win.on_doc_changed)();
+        let other = create_empty_document("proj_other", "Other", now_iso8601());
+        empty_win.open_document(other, Some(projects_root.join("other.openscreen")));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Last edit"));
+        assert_eq!(empty_win.doc.borrow().project.title, "Other");
+        assert!(!empty_win.history.borrow().can_undo());
+        assert!(!*empty_win.dirty.borrow());
 
         // Verify EXP-P0-1 export preview pause suspends playback, video worker, and frame clock!
         win.toggle_playback();

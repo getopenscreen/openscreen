@@ -42,7 +42,8 @@ use openscreen_linux::i18n::LocaleCatalog;
 use openscreen_linux::theme::{apply_adwaita_theme, ThemeMode, ThemeTokensGtkExt};
 use openscreen_linux::widgets::app::OpenScreenAppWindow;
 use openscreen_linux::widgets::header_bar::{
-    present_about_dialog, present_update_check_dialog, trigger_linux_update_install,
+    present_about_dialog, present_update_check_dialog, take_updated_app,
+    trigger_linux_update_install,
 };
 use openscreen_linux::widgets::hud::{HudOptions, HudWindowWidget};
 
@@ -167,11 +168,13 @@ fn default_projects_dir() -> PathBuf {
         .join("openscreen")
 }
 
-fn load_most_recent_real_project(projects_root: &Path) -> Option<AxcutDocument> {
+/// The project last worked on, with its file so that autosave applies to it.
+fn load_most_recent_real_project(projects_root: &Path) -> Option<(AxcutDocument, PathBuf)> {
     let store = ProjectStore::new(projects_root.to_path_buf());
     let list = store.list_projects().ok()?;
     let latest = list.first()?;
-    store.get_project(&latest.id).ok()
+    let doc = store.get_project(&latest.id).ok()?;
+    Some((doc, store.project_path(&latest.id).ok()?))
 }
 
 fn open_launch_file(path: &Path) -> Option<(AxcutDocument, Option<PathBuf>)> {
@@ -251,12 +254,50 @@ fn main() -> glib::ExitCode {
     let launch = parse_launch_args(&raw_args);
     let start_hud = should_start_hud(&launch);
 
+    // One app at a time, like Windows and macOS. Benchmarks and screenshots run on their own.
+    let standalone = launch.perf_bench || launch.capture_screens_dir.is_some();
     let app = adw::Application::builder()
         .application_id("com.getopenscreen.OpenScreen")
-        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .flags(if standalone {
+            gtk4::gio::ApplicationFlags::NON_UNIQUE
+        } else {
+            gtk4::gio::ApplicationFlags::HANDLES_OPEN
+        })
         .build();
+    if let Err(err) = app.register(gtk4::gio::Cancellable::NONE) {
+        eprintln!("[single-instance] {err}; starting without it.");
+        app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    }
+    if app.is_remote() {
+        // The running app comes to the front and opens the file, if there is one.
+        let mut forwarded = vec![raw_args[0].clone()];
+        if let Some(path) = &launch.project_path {
+            let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+            forwarded.push(path.display().to_string());
+        }
+        eprintln!("[single-instance] OpenScreen is already running; exiting.");
+        return app.run_with_args(&forwarded);
+    }
+
+    // Set once the app is up: what a later launch does, with the file it was given.
+    type OnRelaunch = Rc<dyn Fn(Option<PathBuf>)>;
+    let on_relaunch: Rc<RefCell<Option<OnRelaunch>>> = Rc::new(RefCell::new(None));
+    {
+        let on_relaunch = Rc::clone(&on_relaunch);
+        app.connect_open(move |_, files, _| {
+            let relaunch = on_relaunch.borrow().clone();
+            if let Some(relaunch) = relaunch {
+                relaunch(files.first().and_then(|f| f.path()));
+            }
+        });
+    }
 
     app.connect_activate(move |app| {
+        let relaunch = on_relaunch.borrow().clone();
+        if let Some(relaunch) = relaunch {
+            relaunch(None);
+            return;
+        }
         // Apply v4.css Dark theme CSS immediately so HUD & Editor share identical styling
         let tokens = apply_adwaita_theme(ThemeMode::Dark);
         let css = gtk4::CssProvider::new();
@@ -281,7 +322,8 @@ fn main() -> glib::ExitCode {
         } else if launch.demo_mode {
             (Some(create_opt_in_demo_document()), None)
         } else {
-            (load_most_recent_real_project(&projects_root), None)
+            // `open_studio` loads the latest project when it is needed, not a copy from startup.
+            (None, None)
         };
 
         // Shared slots between HUD, Editor, Tray, and Global Shortcuts
@@ -335,17 +377,18 @@ fn main() -> glib::ExitCode {
             let root_ref = projects_root.clone();
             Rc::new(
                 move |override_doc: Option<AxcutDocument>, project_path: Option<PathBuf>| {
-                    if let Some(existing) = ed_slot.borrow().as_ref() {
+                    let open_editor = ed_slot.borrow().clone().filter(|ed| ed.is_open());
+                    if let Some(existing) = open_editor {
                         if let Some(new_doc) = override_doc {
-                            *existing.opened_project_path.borrow_mut() = project_path;
-                            *existing.doc.borrow_mut() = new_doc;
-                            (existing.on_doc_changed)();
+                            existing.open_document(new_doc, project_path);
                         }
                         existing.window.present();
                         return;
                     }
-                    let doc_to_use =
-                        override_doc.or_else(|| load_most_recent_real_project(&root_ref));
+                    let (doc_to_use, project_path) = match override_doc {
+                        Some(doc) => (Some(doc), project_path),
+                        None => load_most_recent_real_project(&root_ref).unzip(),
+                    };
                     let h_slot_for_rec = Rc::clone(&h_slot);
                     let win = OpenScreenAppWindow::build_with_project_path(
                         &app_ref,
@@ -458,7 +501,7 @@ fn main() -> glib::ExitCode {
                     }
                 }
                 while let Ok(act) = tray_rx.try_recv() {
-                    let ed_opt = ed_slot.borrow().clone();
+                    let ed_opt = ed_slot.borrow().clone().filter(|ed| ed.is_open());
                     let hud_opt = h_slot.borrow().clone();
                     match act {
                         TrayAction::Activate | TrayAction::Open | TrayAction::ContextMenu(_, _) => {
@@ -657,10 +700,14 @@ fn main() -> glib::ExitCode {
                             }
                         }
                         TrayAction::Quit => {
-                            if let Some(h) = hud_opt {
-                                h.quit_btn.emit_clicked();
-                            } else {
-                                app_ref.quit();
+                            let app_quit = app_ref.clone();
+                            let quit = Rc::new(move || match &hud_opt {
+                                Some(h) => h.quit_btn.emit_clicked(),
+                                None => app_quit.quit(),
+                            });
+                            match ed_opt {
+                                Some(ed) => ed.guard_unsaved_changes(quit),
+                                None => quit(),
                             }
                         }
                     }
@@ -688,6 +735,38 @@ fn main() -> glib::ExitCode {
                 }
                 glib::ControlFlow::Continue
             });
+        }
+
+        {
+            let ed_slot = Rc::clone(&editor_slot);
+            let hud = Rc::clone(&hud);
+            let open_studio = Rc::clone(&open_studio);
+            *on_relaunch.borrow_mut() = Some(Rc::new(move |file| {
+                let editor = ed_slot.borrow().clone().filter(|ed| ed.is_open());
+                if let Some(file) = file {
+                    let Some((doc, path)) = open_launch_file(&file) else {
+                        eprintln!("Could not open {}", file.display());
+                        return;
+                    };
+                    let open_fn = Rc::clone(&open_studio);
+                    let hud = Rc::clone(&hud);
+                    let open = Rc::new(move || {
+                        if !hud.policy.borrow().recording {
+                            hud.window.set_visible(false);
+                        }
+                        open_fn(Some(doc.clone()), path.clone());
+                    });
+                    match editor {
+                        Some(ed) => ed.guard_unsaved_changes(open),
+                        None => open(),
+                    }
+                    return;
+                }
+                match editor.filter(|ed| ed.window.is_visible()) {
+                    Some(ed) => ed.window.present(),
+                    None => hud.restore_wayland_safe(),
+                }
+            }));
         }
 
         if start_hud {
@@ -988,7 +1067,13 @@ fn main() -> glib::ExitCode {
         }
     });
 
-    app.run_with_args(&[] as &[&str])
+    let code = app.run_with_args(&[] as &[&str]);
+    if let Some(updated) = take_updated_app() {
+        if let Err(err) = std::process::Command::new(&updated).spawn() {
+            eprintln!("[updates] Could not start {}: {err}", updated.display());
+        }
+    }
+    code
 }
 
 #[cfg(test)]
@@ -1025,6 +1110,21 @@ mod tests {
             path.canonicalize().unwrap().display().to_string()
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn latest_project_comes_with_the_file_it_is_saved_in() {
+        let dir = std::env::temp_dir().join(next_unique_id("openscreen_latest_project"));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load_most_recent_real_project(&dir).is_none());
+
+        let file = dir.join("my-demo.openscreen");
+        let doc = create_empty_document("proj_named", "Named", now_iso8601());
+        std::fs::write(&file, serde_json::to_string(&doc).unwrap()).unwrap();
+        let (loaded, path) = load_most_recent_real_project(&dir).unwrap();
+        assert_eq!(loaded.project.id, "proj_named");
+        assert_eq!(path, file);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

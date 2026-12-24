@@ -229,10 +229,7 @@ public struct V4TimelineView: View {
     }
 
     private var canSplitClipAtPlayhead: Bool {
-        let t = controller.timelineSec
-        return controller.document.timeline.clips.contains {
-            t > $0.timelineStartSec + 0.05 && t < $0.timelineEndSec - 0.05
-        }
+        controller.splitTarget(at: controller.timelineSec) != nil
     }
 
     private var hasEditRegions: Bool {
@@ -420,9 +417,7 @@ public struct V4TimelineView: View {
     }
 
     private func syncPlayheadBoundaryFlags(at sec: Double) {
-        let nextCanSplit = controller.document.timeline.clips.contains {
-            sec > $0.timelineStartSec + 0.05 && sec < $0.timelineEndSec - 0.05
-        }
+        let nextCanSplit = controller.splitTarget(at: sec) != nil
         if canSplitAtPlayhead != nextCanSplit {
             canSplitAtPlayhead = nextCanSplit
         }
@@ -1897,6 +1892,12 @@ public struct V4TimelineView: View {
                         }
                     }
                     .contextMenu {
+                        if controller.splitTarget(at: controller.timelineSec, selected: .audioTrack(id: track.id)) == track.id {
+                            Button(i18n.string("timeline.toolbar.splitAtPlayhead")) {
+                                resignTextFocus()
+                                controller.splitClip(selected: .audioTrack(id: track.id))
+                            }
+                        }
                         Button(track.muted ? (fr ? "Réactiver le son" : "Unmute") : (fr ? "Couper le son" : "Mute")) {
                             controller.mutate { doc in
                                 if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
@@ -2073,14 +2074,12 @@ public struct V4TimelineView: View {
                         }
                     }
                     .disabled(hold)
-                    Button(fr ? "Couper à la tête de lecture" : "Split clip at playhead") {
-                        resignTextFocus()
-                        let splitAt: Double = (controller.timelineSec > clip.timelineStartSec + 0.05 && controller.timelineSec < clip.timelineEndSec - 0.05)
-                            ? controller.timelineSec
-                            : (clip.timelineStartSec + clip.timelineEndSec) * 0.5
-                        controller.splitClip(atTimelineSec: splitAt)
+                    if controller.splitTarget(at: controller.timelineSec, selected: .clip(id: clip.id)) == clip.id {
+                        Button(i18n.string("timeline.toolbar.splitAtPlayhead")) {
+                            resignTextFocus()
+                            controller.splitClip(selected: .clip(id: clip.id))
+                        }
                     }
-                    .disabled(hold || (clip.timelineEndSec - clip.timelineStartSec) < 0.2)
                     Button(fr ? "Dupliquer" : "Duplicate") {
                         _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
                     }

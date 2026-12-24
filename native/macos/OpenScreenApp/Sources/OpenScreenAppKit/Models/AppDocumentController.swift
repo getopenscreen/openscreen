@@ -2568,20 +2568,29 @@ public final class AppDocumentController: ObservableObject {
         return activeIndex.sample(at: sampleTimeSec, autoHide: composition.cursorAutoHide)
     }
 
-    /// Splits the clip at `timelineSec` using `openscreen-core::commands::SplitClip`.
-    public func splitClip(atTimelineSec splitSec: Double? = nil) {
+    /// Match commands::split_target: the selected sound when the playhead is in it, or the clip there.
+    public func splitTarget(at sec: Double, selected: TimelineSelection? = nil) -> String? {
+        func inside(_ from: Double, _ to: Double) -> Bool { sec > from + 0.05 && sec < to - 0.05 }
+        if case let .audioTrack(id) = selected ?? selection,
+           document.audioTracks.contains(where: { $0.id == id && inside($0.startMs / 1000, $0.endMs / 1000) }) {
+            return id
+        }
+        return document.timeline.clips.first { inside($0.timelineStartSec, $0.timelineEndSec) }?.id
+    }
+
+    /// Splits the selected sound or the clip at `timelineSec` using `openscreen-core::commands::SplitClip`.
+    public func splitClip(atTimelineSec splitSec: Double? = nil, selected: TimelineSelection? = nil) {
         let t = splitSec ?? timelineSec
-        guard let target = document.timeline.clips.first(where: {
-            t > $0.timelineStartSec + 0.05 && t < $0.timelineEndSec - 0.05
-        }) else { return }
+        guard let target = splitTarget(at: t, selected: selected) else { return }
 
         let payload: [String: Any] = [
             "type": "splitClip",
-            "clipId": target.id,
+            "clipId": target,
             "atTimelineSec": t,
         ]
         if let outcome = applyCoreCommand(payload), let createdId = outcome.createdId {
-            selection = .clip(id: createdId)
+            let sound = document.audioTracks.contains { $0.id == createdId }
+            selection = sound ? .audioTrack(id: createdId) : .clip(id: createdId)
         }
     }
 

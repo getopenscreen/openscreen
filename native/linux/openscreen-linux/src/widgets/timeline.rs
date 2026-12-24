@@ -97,7 +97,8 @@ pub struct TimelineCallbacks {
     pub on_select: Rc<dyn Fn(Option<TimelineSelection>)>,
     pub on_toggle_play: Rc<dyn Fn()>,
     pub on_toggle_mute: Rc<dyn Fn()>,
-    pub on_split_at: Rc<dyn Fn(f64)>,
+    /// Splits the selected sound, or the clip under the playhead. Returns the second half.
+    pub on_split_at: Rc<dyn Fn(Option<&str>, f64) -> Option<String>>,
     pub on_add_trim: Rc<dyn Fn(f64)>,
     pub on_add_zoom: Rc<dyn Fn(f64)>,
     pub on_add_annotation: Rc<dyn Fn(f64)>,
@@ -335,10 +336,38 @@ impl V4TimelineWidget {
         let on_edit_clip = callbacks.on_edit_clip;
         let on_seek = callbacks.on_seek;
         let on_scrub_state = callbacks.on_scrub_state;
-        let on_select = callbacks.on_select;
+        let clip_selection = Rc::new(RefCell::new(None::<String>));
+        let sound_selection = Rc::new(RefCell::new(None::<String>));
+        let on_select: Rc<dyn Fn(Option<TimelineSelection>)> = {
+            let sound = Rc::clone(&sound_selection);
+            Rc::new(move |selection| {
+                sound.replace(match &selection {
+                    Some(TimelineSelection::AudioTrack(id)) => Some(id.clone()),
+                    _ => None,
+                });
+                (callbacks.on_select)(selection);
+            })
+        };
         let on_toggle_play = callbacks.on_toggle_play;
         let on_toggle_mute = callbacks.on_toggle_mute;
-        let on_split_at = callbacks.on_split_at;
+        // Cut a clip or an added sound in two. The second half ends up selected.
+        let split: Rc<dyn Fn(Option<String>)> = {
+            let (doc, sec) = (Rc::clone(&doc), Rc::clone(&timeline_sec));
+            let (clip, select) = (Rc::clone(&clip_selection), Rc::clone(&on_select));
+            Rc::new(move |id| {
+                let at = *sec.borrow();
+                let Some(id) = (callbacks.on_split_at)(id.as_deref(), at) else {
+                    return;
+                };
+                let sound = doc.borrow().audio_tracks.iter().any(|t| t.id == id);
+                clip.replace((!sound).then(|| id.clone()));
+                select(Some(if sound {
+                    TimelineSelection::AudioTrack(id)
+                } else {
+                    TimelineSelection::Clip(id)
+                }));
+            })
+        };
         let on_add_trim = callbacks.on_add_trim;
         let on_add_zoom = callbacks.on_add_zoom;
         let on_add_annotation = callbacks.on_add_annotation;
@@ -532,9 +561,12 @@ impl V4TimelineWidget {
         );
         split_btn.set_child(Some(&split_clip_image(16, "#8b95a3")));
         {
-            let sec_ref = Rc::clone(&timeline_sec);
-            let cb = Rc::clone(&on_split_at);
-            split_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
+            let split = Rc::clone(&split);
+            let sound = Rc::clone(&sound_selection);
+            split_btn.connect_clicked(move |_| {
+                let selected = sound.borrow().clone();
+                split(selected);
+            });
         }
 
         // 4. Clear Timeline button (`tl.clear_timeline` — Eraser icon + confirmation + Undo!)
@@ -926,7 +958,6 @@ impl V4TimelineWidget {
         }
 
         let movement = Rc::new(RefCell::new(None::<edit::Drag>));
-        let clip_selection = Rc::new(RefCell::new(None::<String>));
         let drag_mode = Rc::new(Cell::new(TimelineDragMode::Idle));
         let last_hover = Rc::new(Cell::new(None::<(f64, f64)>));
         let last_area_cursor = Rc::new(Cell::new("default"));
@@ -1449,7 +1480,7 @@ impl V4TimelineWidget {
                 }) {
                     return;
                 }
-                let clip_id = {
+                let hit = {
                     let doc_b = doc.borrow();
                     let mut cache = cache_ref.borrow_mut();
                     let (_, model) = cache.get_or_build(
@@ -1462,18 +1493,24 @@ impl V4TimelineWidget {
                     );
                     model
                         .hit_test_pill(x, y)
-                        .filter(|p| p.lane == TimelineTrackLane::Clip)
-                        .map(|p| p.id.clone())
+                        .filter(|p| matches!(p.lane, TimelineTrackLane::Clip | TimelineTrackLane::AudioTrack))
+                        .map(|p| (p.id.clone(), p.lane == TimelineTrackLane::Clip))
                 };
-                let Some(clip_id) = clip_id else {
+                let Some((clip_id, is_clip)) = hit else {
                     return;
                 };
+                let at = *sec_ref.borrow();
+                let can_split = openscreen_core::commands::split_target(&doc.borrow(), Some(&clip_id), at)
+                    == Some(clip_id.as_str());
+                if !is_clip && !can_split {
+                    return;
+                }
                 let menu = gtk4::Popover::new();
                 crate::theme::set_default_cursor(&menu);
                 menu.set_parent(&area);
                 menu.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 let buttons = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-                {
+                if is_clip {
                     let edit_btn = gtk4::Button::with_label(&catalog().t_or("editor.editClipDialog.title", "Edit clip"));
                     edit_btn.add_css_class("flat");
                     set_interactive_cursor(&edit_btn);
@@ -1488,10 +1525,26 @@ impl V4TimelineWidget {
                     });
                     buttons.append(&edit_btn);
                 }
+                if can_split {
+                    let title = catalog().t_or("timeline.toolbar.splitAtPlayhead", "Split at playhead");
+                    let b = gtk4::Button::with_label(&title);
+                    b.add_css_class("flat");
+                    set_interactive_cursor(&b);
+                    let id = clip_id.clone();
+                    let split = Rc::clone(&split);
+                    let weak = menu.downgrade();
+                    b.connect_clicked(move |_| {
+                        if let Some(menu) = weak.upgrade() {
+                            menu.popdown();
+                        }
+                        split(Some(id.clone()));
+                    });
+                    buttons.append(&b);
+                }
                 for (title, keys, duplicate) in [
                     (catalog().t_or("common.actions.duplicate", "Duplicate"), "Ctrl+D", true),
                     (catalog().t_or("common.actions.delete", "Delete"), "Del", false),
-                ] {
+                ].into_iter().filter(|_| is_clip) {
                     let b = gtk4::Button::with_label(&format!("{title}   {keys}"));
                     b.add_css_class("flat");
                     set_interactive_cursor(&b);

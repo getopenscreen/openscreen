@@ -674,6 +674,22 @@ final class OpenScreenAppTests: XCTestCase {
         controller.undo()
         XCTAssertEqual(controller.document.timeline.clips.count, 1)
 
+        // A selected sound is cut instead of the clip, but only under the playhead.
+        controller.mutate { doc in
+            doc.audioTracks = [AxcutAudioTrackModel(
+                id: "music", startMs: 2_000, endMs: 8_000, assetId: doc.assets[0].id, kind: .music, durationSec: 24,
+                offsetMs: 0, gainDb: 0, loopEnabled: false, fadeInMs: 0, fadeOutMs: 0, muted: false, label: "", origin: .user
+            )]
+        }
+        controller.selection = .audioTrack(id: "music")
+        XCTAssertNotEqual(controller.splitTarget(at: 10), "music")
+        controller.splitClip(atTimelineSec: 5.0)
+        XCTAssertEqual(controller.document.timeline.clips.count, 1)
+        XCTAssertEqual(controller.document.audioTracks.map(\.startMs), [2_000, 5_000])
+        XCTAssertEqual(controller.selection, .audioTrack(id: controller.document.audioTracks[1].id))
+        controller.undo()
+        controller.undo()
+
         controller.addTrimRange(startSec: 2.0, endSec: 4.0, reason: "Cut pause")
         XCTAssertEqual(controller.document.timeline.trimRanges.count, 1)
         let trimId = controller.document.timeline.trimRanges[0].id

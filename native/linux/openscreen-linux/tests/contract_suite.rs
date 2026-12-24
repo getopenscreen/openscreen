@@ -214,7 +214,7 @@ fn end_to_end_linux_headless_contracts() {
 
     // 7. Jalon 3: Convergence with openscreen_core::commands::CommandHistory & openscreen_core::export
     let mut history = openscreen_core::commands::CommandHistory::new(20);
-    assert!(openscreen_linux::ui_state::split_clip_with_history(&mut history, &mut ed.doc, 4.0)
+    assert!(openscreen_linux::ui_state::split_clip_with_history(&mut history, &mut ed.doc, None, 4.0)
         .unwrap()
         .is_some());
     assert_eq!(ed.doc.timeline.clips.len(), 2);

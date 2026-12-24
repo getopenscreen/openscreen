@@ -369,7 +369,7 @@ fn s05_s06_timeline_regions_edit_clip_crop_and_undo_redo() {
         12.0,
     )
     .unwrap();
-    let split = split_clip_with_history(&mut hist, &mut doc, 3.0).unwrap();
+    let split = split_clip_with_history(&mut hist, &mut doc, None, 3.0).unwrap();
     assert!(split.is_some());
     assert_eq!(doc.timeline.clips.len(), 3);
     assert!((timeline_span_duration_sec(&doc) - 12.0).abs() < 1e-6);

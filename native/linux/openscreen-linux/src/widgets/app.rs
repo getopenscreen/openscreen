@@ -1013,21 +1013,20 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let do_split_at: Rc<dyn Fn(f64)> = {
+        let do_split_at: Rc<dyn Fn(Option<&str>, f64) -> Option<String>> = {
             let doc_ref = Rc::clone(&doc);
             let hist_ref = Rc::clone(&history);
             let changed_cb = Rc::clone(&on_doc_changed);
-            Rc::new(move |sec| {
-                if matches!(
-                    split_clip_with_history(
-                        &mut hist_ref.borrow_mut(),
-                        &mut doc_ref.borrow_mut(),
-                        sec,
-                    ),
-                    Ok(Some(_))
-                ) {
-                    changed_cb();
-                }
+            Rc::new(move |selected, sec| {
+                let split = split_clip_with_history(
+                    &mut hist_ref.borrow_mut(),
+                    &mut doc_ref.borrow_mut(),
+                    selected,
+                    sec,
+                );
+                let outcome = split.ok().flatten()?;
+                changed_cb();
+                outcome.created_id
             })
         };
 

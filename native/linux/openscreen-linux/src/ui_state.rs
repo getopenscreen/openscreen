@@ -1323,17 +1323,11 @@ pub fn toggle_mute_recording_with_history(
 pub fn split_clip_with_history(
     history: &mut CommandHistory,
     doc: &mut AxcutDocument,
+    selected: Option<&str>,
     timeline_sec: f64,
 ) -> Result<Option<CommandOutcome>> {
-    let Some(clip_id) = doc
-        .timeline
-        .clips
-        .iter()
-        .find(|c| {
-            timeline_sec > c.timeline_start_sec + 0.05 && timeline_sec < c.timeline_end_sec - 0.05
-        })
-        .map(|c| c.id.clone())
-    else {
+    let target = openscreen_core::commands::split_target(doc, selected, timeline_sec);
+    let Some(clip_id) = target.map(str::to_owned) else {
         return Ok(None);
     };
     let outcome = history.apply(
@@ -1874,7 +1868,7 @@ mod tests {
         assert!(!hist.can_undo());
 
         // Split clip at 5.0s via openscreen_core::commands::DocumentCommand::SplitClip
-        assert!(split_clip_with_history(&mut hist, &mut doc, 5.0)
+        assert!(split_clip_with_history(&mut hist, &mut doc, None, 5.0)
             .unwrap()
             .is_some());
         assert_eq!(doc.timeline.clips.len(), 2);

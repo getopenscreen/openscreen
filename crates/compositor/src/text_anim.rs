@@ -1,4 +1,5 @@
-//! Animations d'apparition du texte d'annotation.
+//! Animations d'apparition et de disparition des annotations. Écrites pour le texte, elles servent
+//! à tous les types (`SceneAnnotation::animation_at`).
 //!
 //! Port VERBATIM de `src/lib/annotationTextAnimation.ts` : même durée, mêmes easings, mêmes
 //! amplitudes. Les sept animations étaient déjà nommées dans le schéma, traduites dans les treize
@@ -31,6 +32,28 @@ impl TextAnimationState {
     /// L'état « rien à animer » — aussi celui d'une animation inconnue ou absente.
     pub const IDLE: TextAnimationState =
         TextAnimationState { opacity: 1.0, scale: 1.0, translate_x: 0.0, translate_y: 0.0, reveal: 1.0 };
+
+    /// `dst` (fractions de sortie) déplacé et agrandi par l'animation. Les décalages sont ramenés
+    /// à la sortie, comme la taille de police, et l'échelle se prend autour du CENTRE : par son
+    /// coin, la boîte glisserait en biais au lieu de gonfler sur place.
+    pub fn place(&self, dst: [f32; 4], render_px: [f32; 2]) -> [f32; 4] {
+        let anim_px = render_px[1] / ANIMATION_REFERENCE_HEIGHT;
+        let (ax, ay) = (
+            dst[0] + self.translate_x * anim_px / render_px[0],
+            dst[1] + self.translate_y * anim_px / render_px[1],
+        );
+        if (self.scale - 1.0).abs() <= 1e-4 {
+            return [ax, ay, dst[2], dst[3]];
+        }
+        let (cx, cy) = (ax + dst[2] * 0.5, ay + dst[3] * 0.5);
+        let (aw, ah) = (dst[2] * self.scale, dst[3] * self.scale);
+        [cx - aw * 0.5, cy - ah * 0.5, aw, ah]
+    }
+
+    /// `color` avec l'opacité de l'animation.
+    pub fn fade(&self, color: [f32; 4]) -> [f32; 4] {
+        [color[0], color[1], color[2], color[3] * self.opacity]
+    }
 }
 
 fn clamp01(v: f32) -> f32 {
@@ -129,6 +152,73 @@ pub fn reveal_quad(ax: f32, ay: f32, aw: f32, ah: f32, reveal: f32, is_rtl: bool
             [0.0, 0.0, r, 1.0],
         )
     }
+}
+
+/// Le contrat des animations, vérifié sur les vrais pixels de chaque backend. `compose` rend en
+/// RGBA la scène donnée au temps source donné.
+#[cfg(test)]
+pub(crate) fn assert_every_type_animates(compose: impl Fn(crate::scene::Scene, f32) -> Vec<u8>) {
+    let render = |annotations: serde_json::Value, t: f32| {
+        let scene = serde_json::json!({
+            "clips": [],
+            "layout": {"preset":"no-webcam","webcamSize":1,"webcamShape":"rectangle","webcamMirror":false,"webcamPosition":null,"webcamReactiveZoom":false},
+            "effects": {"padding":0.5,"blur":false,"shadow":0,"roundnessFrac":0,"motionBlur":0},
+            "background": {"kind":"color","color":"#ff0000"},
+            "zoomRegions": [],
+            "annotations": annotations,
+            "cursor": {"show":false,"size":1,"smoothing":0,"motionBlur":0,"clickBounce":0,"clipToBounds":false,"theme":"default"},
+            "cropByClip": [],
+            "output": {"width":320,"height":180,"fps":null},
+        });
+        compose(crate::scene::Scene::from_json(&scene.to_string()).expect("scène"), t)
+    };
+    let picture = std::env::temp_dir().join(format!("openscreen-anim-{}.png", std::process::id()));
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).save(&picture).expect("png");
+    let annotation = |kind: &str, animation: Option<&str>| {
+        serde_json::json!([{
+            "id": kind, "startSec": 2.0, "endSec": 6.0, "kind": kind,
+            "x": 0.2, "y": 0.2, "w": 0.6, "h": 0.6, "zIndex": 0, "animation": animation,
+            "figure": {"direction": "right", "color": "#ffffff", "strokeWidth": 30},
+            "imagePath": picture.to_string_lossy(),
+            "blur": {"style": "mosaic", "shape": "rectangle", "color": "black", "intensity": 12, "blockSize": 12},
+        }])
+    };
+    let change = |annotations: &serde_json::Value, t: f32| -> u64 {
+        let (with, without) = (render(annotations.clone(), t), render(serde_json::json!([]), t));
+        with.iter().zip(&without).map(|(a, b)| a.abs_diff(*b) as u64).sum()
+    };
+
+    for kind in ["figure", "image"] {
+        for animation in ["fade", "rise", "pop", "slide-left"] {
+            let annotations = annotation(kind, Some(animation));
+            let full = change(&annotations, 4.0);
+            assert!(full > 0, "{kind} : rien n'est dessiné");
+            assert_eq!(render(annotations.clone(), 4.0), render(annotation(kind, None), 4.0));
+            for t in [2.05, 5.9] {
+                let partial = change(&annotations, t);
+                assert!(partial > 0 && partial < full * 9 / 10, "{kind} {animation} à {t} s : {partial} / {full}");
+            }
+            assert_eq!(change(&annotations, 1.95), 0, "{kind} {animation} avant son début");
+            assert_eq!(change(&annotations, 6.05), 0, "{kind} {animation} après sa fin");
+        }
+    }
+
+    // Un flou masque TOUT pendant sa durée, bords compris ; le fondu se joue autour.
+    let (faded, plain) = (annotation("blur", Some("fade")), annotation("blur", None));
+    for t in [2.0, 2.01, 2.3, 4.0, 5.8, 5.99] {
+        assert_eq!(render(faded.clone(), t), render(plain.clone(), t), "flou à {t} s");
+    }
+    let full = change(&faded, 4.0);
+    assert!(full > 0, "flou : rien n'est dessiné");
+    for t in [1.4, 6.15] {
+        let partial = change(&faded, t);
+        assert!(partial > 0 && partial < full, "fondu du flou à {t} s : {partial} / {full}");
+        assert_eq!(change(&plain, t), 0, "un flou sans animation n'a pas de fondu");
+    }
+    for t in [1.2, 6.35] {
+        assert_eq!(change(&faded, t), 0, "flou à {t} s");
+    }
+    let _ = std::fs::remove_file(&picture);
 }
 
 #[cfg(test)]

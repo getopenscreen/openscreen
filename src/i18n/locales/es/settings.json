@@ -51,6 +51,7 @@
 		"errorReading": "Hubo un error al leer el archivo."
 	},
 	"annotation": {
+		"animation": "Animación",
 		"blurShapeRectangle": "Rectángulo",
 		"size": "Tamaño",
 		"customSize": "Tamaño personalizado",

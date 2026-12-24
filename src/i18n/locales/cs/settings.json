@@ -51,6 +51,7 @@
 		"errorReading": "Při čtení souboru došlo k chybě."
 	},
 	"annotation": {
+		"animation": "Animace",
 		"blurShapeRectangle": "Obdélník",
 		"size": "Velikost",
 		"customSize": "Vlastní velikost",

@@ -3187,7 +3187,7 @@ impl Compositor {
         // comme « le texte s'affiche bizarrement » avant meme de regarder les
         // glyphes. Mirroir de `visible()` dans compositor_macos.rs.
         let visible = |a: &crate::scene::SceneAnnotation| {
-            g.source_t >= a.start_sec as f32 && g.source_t < a.end_sec as f32
+            a.animation_at(g.source_t).is_some()
         };
         // Un flou lit la frame composee ; il faut donc la figer AVANT de dessiner
         // la moindre annotation. On ne le fait que si un flou est reellement
@@ -3202,9 +3202,7 @@ impl Compositor {
             // La liste arrive deja triee par zIndex cote app : l'ordre d'iteration
             // EST l'ordre de peinture.
             for a in &scene.annotations {
-                if !visible(a) {
-                    continue;
-                }
+                let Some(anim) = a.animation_at(g.source_t) else { continue };
                 // Le rect d'ancrage se CHOISIT ici, mais le choix n'est pas
                 // revenu : `anchor_rect` ne rend que `s_ann` ou le cadre de
                 // sortie -- un sous-titre (`space: "frame"`) se mesure sur le
@@ -3223,6 +3221,8 @@ impl Compositor {
                 match a.kind.as_str() {
                     "figure" => {
                         let Some(figure) = a.figure.as_ref() else { continue };
+                        let dst = anim.place(dst, [rw, rh]);
+                        let quad_px = [dst[2] * rw, dst[3] * rh];
                         let (segments, half_stroke) = crate::regions::arrow_local_geometry(
                             &figure.direction,
                             figure.stroke_width,
@@ -3232,7 +3232,7 @@ impl Compositor {
                             dst,
                             quad_px,
                             mode: 9.0,
-                            color: parse_hex(&figure.color).unwrap_or([1.0, 1.0, 1.0, 1.0]),
+                            color: anim.fade(parse_hex(&figure.color).unwrap_or([1.0, 1.0, 1.0, 1.0])),
                             fx: segments[0],
                             src_prev: segments[1],
                             dst_prev: segments[2],
@@ -3273,7 +3273,7 @@ impl Compositor {
                             dst: mask.dst,
                             quad_px: mask.quad_px,
                             mode: 10.0,
-                            color: tint,
+                            color: anim.fade(tint),
                             fx: [is_blur, amount.max(1.0) * mask.strength, is_oval, tinted],
                             src_prev,
                             dst_prev,
@@ -3320,6 +3320,7 @@ impl Compositor {
                         // CONTAIN, pas cover : l'image tient entiere dans la boite
                         // et se centre. Etirer au rect deformerait une capture ou
                         // un logo, ce que le rendu web ne fait pas non plus.
+                        let dst = anim.place(dst, [rw, rh]);
                         let box_aspect = quad_px[0] / quad_px[1];
                         let img_aspect = iw as f32 / ih as f32;
                         let (fit_w, fit_h) = if img_aspect > box_aspect {
@@ -3338,7 +3339,7 @@ impl Compositor {
                             src: [0.0, 0.0, 1.0, 1.0],
                             quad_px: [fit_w * rw, fit_h * rh],
                             mode: 7.0,
-                            color: [1.0, 1.0, 1.0, 1.0],
+                            color: [1.0, 1.0, 1.0, anim.opacity],
                             // Mode 7 clippe sur `fx` : un rect qui couvre tout le
                             // cadre = pas de clip.
                             fx: [0.0, 0.0, 1.0, 1.0],
@@ -3387,25 +3388,7 @@ impl Compositor {
                         // et remis a l'echelle de la sortie, comme la taille de
                         // police : en px absolus la meme animation sauterait deux
                         // fois plus haut dans un rendu 4K que dans l'apercu.
-                        let anim = crate::text_anim::text_animation_state(
-                            text.animation.as_deref(),
-                            (g.source_t - a.start_sec as f32) * 1000.0,
-                            ((a.end_sec - a.start_sec) * 1000.0) as f32,
-                        );
-                        let anim_px = rh / crate::text_anim::ANIMATION_REFERENCE_HEIGHT;
-                        let (mut ax, mut ay, mut aw, mut ah) = (
-                            dst[0] + anim.translate_x * anim_px / rw,
-                            dst[1] + anim.translate_y * anim_px / rh,
-                            dst[2],
-                            dst[3],
-                        );
-                        if (anim.scale - 1.0).abs() > 1e-4 {
-                            let (cx, cy) = (ax + aw * 0.5, ay + ah * 0.5);
-                            aw *= anim.scale;
-                            ah *= anim.scale;
-                            ax = cx - aw * 0.5;
-                            ay = cy - ah * 0.5;
-                        }
+                        let [ax, ay, aw, ah] = anim.place(dst, [rw, rh]);
                         // Machine a ecrire : le quad ET son UV sont coupes a la
                         // meme fraction, donc la texture n'est pas etiree -- elle
                         // est revelee.
@@ -7731,6 +7714,22 @@ mod tests {
         assert_eq!(text_opaque, [0, 255, 0], "le calque des textes, opaque, posé sur l'image");
         let both = corner_under(serde_json::json!([fx(INVERT, "both")])).unwrap();
         assert_eq!(both, [0, 255, 255], "`both` repeint l'image finale");
+    }
+
+    #[test]
+    fn every_annotation_type_appears_and_disappears() {
+        let Some(gpu) = gpu() else { return };
+        let comp = Compositor::new_sized(&gpu, 320, 180).expect("compositeur");
+        let screen = FakeFrame::new(&gpu, 64, 64, |_, _| 126);
+        crate::text_anim::assert_every_type_animates(|scene, t| {
+            comp.set_live_params(live_params_from_scene(&scene));
+            comp.set_scene(Some(scene));
+            comp.set_timeline_time(Some(t));
+            comp.set_programme_time(Some(t));
+            unsafe { comp.compose_frame(screen.as_ptr(), std::ptr::null(), 0.0, &fx_cfg()) }
+                .expect("compose");
+            unsafe { comp.readback_direct() }.expect("readback").2
+        });
     }
 
     #[test]

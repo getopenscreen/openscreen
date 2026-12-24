@@ -51,6 +51,7 @@
 		"errorReading": "حدث خطأ أثناء قراءة الملف."
 	},
 	"annotation": {
+		"animation": "التحريك",
 		"blurShapeRectangle": "مستطيل",
 		"size": "الحجم",
 		"customSize": "حجم مخصص",

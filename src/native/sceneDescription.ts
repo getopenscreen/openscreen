@@ -229,6 +229,9 @@ export interface SceneAnnotation {
 	h: number;
 	/** Paint order among annotations; the compositor draws ascending. */
 	zIndex: number;
+	/** How an image, an arrow or a blur appears and disappears; a text has its own, in `text`.
+	 *  Only the native apps send it. */
+	animation?: string | null;
 	/** Present for `kind: "text"`. Colours are CSS strings, parsed native-side like the
 	 *  background colour is (`parse_hex`); `"transparent"` means no fill. */
 	text?: {

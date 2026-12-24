@@ -382,6 +382,9 @@ pub struct SceneAnnotation {
     pub h: f32,
     #[serde(default)]
     pub z_index: i32,
+    /// How an image, an arrow or a blur appears and disappears. A text has its own, in `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<SceneAnnotationText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2730,6 +2733,9 @@ fn build_scene_annotation(
         w,
         h,
         z_index: ann.z_index as i32,
+        animation: Some(ann.style.animation_for(ann.kind))
+            .filter(|a| ann.kind != AnnotationType::Text && *a != TextAnimationKind::None)
+            .map(|a| a.as_str().to_owned()),
         text: (ann.kind == AnnotationType::Text).then(|| SceneAnnotationText {
             content: text_body,
             color: ann.style.color.clone(),
@@ -2759,18 +2765,7 @@ fn build_scene_annotation(
             .to_owned(),
             vertical_align: (ann.annotation_source.as_deref() == Some("auto-caption"))
                 .then(|| "bottom".to_owned()),
-            animation: ann.style.text_animation.map(|a| {
-                match a {
-                    TextAnimationKind::None => "none",
-                    TextAnimationKind::Fade => "fade",
-                    TextAnimationKind::Rise => "rise",
-                    TextAnimationKind::Pop => "pop",
-                    TextAnimationKind::SlideLeft => "slide-left",
-                    TextAnimationKind::Typewriter => "typewriter",
-                    TextAnimationKind::Pulse => "pulse",
-                }
-                .to_owned()
-            }),
+            animation: ann.style.text_animation.map(|a| a.as_str().to_owned()),
         }),
         image_path: (ann.kind == AnnotationType::Image).then(|| {
             ann.image_content
@@ -5063,6 +5058,30 @@ mod tests {
             false,
         );
         assert!(short > long, "shorter text ({short}) should fit larger than longer text ({long})");
+    }
+
+    #[test]
+    fn every_annotation_type_sends_the_animation_it_can_play() {
+        let mut ann: AxcutAnnotationRegion = serde_json::from_value(serde_json::json!({
+            "id": "a", "startMs": 0.0, "endMs": 1000.0, "type": "text", "content": "Hi",
+            "position": {"x": 10.0, "y": 10.0}, "size": {"width": 30.0, "height": 20.0},
+            "style": {}, "zIndex": 1,
+        }))
+        .unwrap();
+        let mut sent = |kind, animation| {
+            ann.kind = kind;
+            ann.style.text_animation = Some(animation);
+            let scene = build_scene_annotation(&ann, "a".into(), None, 0.0, 1.0, 16.0 / 9.0);
+            (scene.animation, scene.text.and_then(|t| t.animation))
+        };
+        use AnnotationType::*;
+        for kind in [Image, Figure] {
+            assert_eq!(sent(kind, TextAnimationKind::Pop), (Some("pop".into()), None));
+            assert_eq!(sent(kind, TextAnimationKind::Typewriter), (None, None));
+        }
+        assert_eq!(sent(Blur, TextAnimationKind::Fade), (Some("fade".into()), None));
+        assert_eq!(sent(Blur, TextAnimationKind::Pop), (None, None), "a blur never moves off what it hides");
+        assert_eq!(sent(Text, TextAnimationKind::Typewriter), (None, Some("typewriter".into())));
     }
 
     #[test]

@@ -51,6 +51,7 @@
 		"errorReading": "Si è verificato un errore durante la lettura del file."
 	},
 	"annotation": {
+		"animation": "Animazione",
 		"blurShapeRectangle": "Rettangolo",
 		"size": "Dimensione",
 		"customSize": "Dimensione personalizzata",

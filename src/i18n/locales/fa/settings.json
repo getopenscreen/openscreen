@@ -51,6 +51,7 @@
 		"errorReading": "خطایی در خواندن فایل رخ داد."
 	},
 	"annotation": {
+		"animation": "پویانمایی",
 		"blurShapeRectangle": "مستطیل",
 		"size": "اندازه",
 		"customSize": "اندازهٔ سفارشی",

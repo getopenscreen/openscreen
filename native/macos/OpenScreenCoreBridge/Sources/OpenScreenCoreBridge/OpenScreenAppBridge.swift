@@ -597,6 +597,62 @@ public enum OpenScreenAppServices {
         return try bridgeDecoder.decode([RecordingFolderEntryDTO].self, from: data)
     }
 
+    public static func managedRecordings(
+        in dir: URL,
+        projectsDir: URL,
+        openDocument: OpenScreenDocument?
+    ) throws -> ManagedRecordingsDTO {
+        let recordings = dir.path
+        let projects = projectsDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try recordings.withCString { recPtr in
+            try projects.withCString { projPtr in
+                try checkStatus(os_app_managed_recordings_json(
+                    recPtr, recordings.utf8.count, projPtr, projects.utf8.count, openDocument?.handle, &owned
+                ))
+            }
+        }
+        return try bridgeDecoder.decode(ManagedRecordingsDTO.self, from: Data(consumeOwnedString(owned).utf8))
+    }
+
+    public static func savedProjects(
+        recordingsDir: URL,
+        projectsDir: URL,
+        openProject: URL?,
+        openDocument: OpenScreenDocument?
+    ) throws -> [SavedProjectDTO] {
+        let recordings = recordingsDir.path
+        let projects = projectsDir.path
+        let open = openProject?.path ?? ""
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try recordings.withCString { recPtr in
+            try projects.withCString { projPtr in
+                try open.withCString { openPtr in
+                    try checkStatus(os_app_open_projects_json(
+                        recPtr, recordings.utf8.count, projPtr, projects.utf8.count,
+                        openPtr, open.utf8.count, openDocument?.handle, &owned
+                    ))
+                }
+            }
+        }
+        return try bridgeDecoder.decode([SavedProjectDTO].self, from: Data(consumeOwnedString(owned).utf8))
+    }
+
+    public static func deleteProjectChat(configDir: URL, projectId: String) throws {
+        let dir = configDir.path
+        try dir.withCString { dirPtr in
+            try projectId.withCString { idPtr in
+                try checkStatus(os_app_delete_project_chat(dirPtr, dir.utf8.count, idPtr, projectId.utf8.count))
+            }
+        }
+    }
+
+    /// Free megabytes when `freeBytes` is too little to start a recording, otherwise `nil`.
+    public static func lowRecordingSpaceMiB(freeBytes: UInt64) -> Int64? {
+        let mib = os_app_low_recording_space_mib(freeBytes)
+        return mib < 0 ? nil : mib
+    }
+
     public static func buildDiagnosticsZip(snapshot: DiagnosticsSnapshotDTO) throws -> Data {
         let payload = try bridgeEncoder.encode(snapshot)
         guard let raw = String(data: payload, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }

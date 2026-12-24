@@ -200,6 +200,28 @@ struct OsStatus os_app_recordings_scan_json(
     const char *dir_ptr,
     size_t dir_len,
     struct OsOwnedStr *out_json);
+struct OsStatus os_app_managed_recordings_json(
+    const char *recordings_dir_ptr,
+    size_t recordings_dir_len,
+    const char *projects_dir_ptr,
+    size_t projects_dir_len,
+    const struct OsDocument *open_doc,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_open_projects_json(
+    const char *recordings_dir_ptr,
+    size_t recordings_dir_len,
+    const char *projects_dir_ptr,
+    size_t projects_dir_len,
+    const char *open_path_ptr,
+    size_t open_path_len,
+    const struct OsDocument *open_doc,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_delete_project_chat(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *project_id_ptr,
+    size_t project_id_len);
+int64_t os_app_low_recording_space_mib(uint64_t free_bytes);
 struct OsStatus os_app_diagnostics_zip(
     const char *snapshot_json_ptr,
     size_t snapshot_json_len,

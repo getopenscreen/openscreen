@@ -21,8 +21,9 @@ use crate::lucide_data::{icon_by_name, icon_shapes};
 use crate::mcp_runtime::McpRuntimeController;
 use crate::presets_store::{StylePresetAppearance, StylePresetStore};
 use crate::recordings_store::{
-    build_diagnostics_zip_from_snapshot, default_recordings_dir,
-    scan_recordings_dir, DiagnosticsSnapshot,
+    build_diagnostics_zip_from_snapshot, default_recordings_dir, delete_project_chat_file,
+    low_recording_space_mib, scan_managed_recordings, scan_open_projects, scan_recordings_dir,
+    DiagnosticsSnapshot,
 };
 use crate::scene_assets::resolve_scene_assets_in_place;
 use crate::settings_store::{
@@ -986,6 +987,95 @@ pub unsafe extern "C" fn os_app_recordings_scan_json(
         return OsStatus::err(OsStatusCode::InvalidArgument, "invalid recordings dir");
     };
     write_json_out(&scan_recordings_dir(Path::new(dir)), out_json)
+}
+
+/// Recordings in `recordings_dir` with their sidecars and the projects that use them, as JSON.
+///
+/// # Safety
+/// The string pointers must be valid for their lengths, `open_doc` null or a live document, and
+/// `out_json` a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_managed_recordings_json(
+    recordings_dir_ptr: *const c_char,
+    recordings_dir_len: usize,
+    projects_dir_ptr: *const c_char,
+    projects_dir_len: usize,
+    open_doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let (Some(recordings), Some(projects)) = (
+        unsafe { optional_utf8(recordings_dir_ptr, recordings_dir_len) },
+        unsafe { optional_utf8(projects_dir_ptr, projects_dir_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid recordings or projects dir");
+    };
+    let doc = unsafe { open_doc.as_ref() }.map(OsDocument::doc);
+    write_json_out(
+        &scan_managed_recordings(Path::new(recordings), Path::new(projects), &[], doc),
+        out_json,
+    )
+}
+
+/// Saved projects, each with the recordings only it uses, as JSON. `open_path` may be null.
+///
+/// # Safety
+/// Same as [`os_app_managed_recordings_json`].
+#[no_mangle]
+pub unsafe extern "C" fn os_app_open_projects_json(
+    recordings_dir_ptr: *const c_char,
+    recordings_dir_len: usize,
+    projects_dir_ptr: *const c_char,
+    projects_dir_len: usize,
+    open_path_ptr: *const c_char,
+    open_path_len: usize,
+    open_doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let (Some(recordings), Some(projects)) = (
+        unsafe { optional_utf8(recordings_dir_ptr, recordings_dir_len) },
+        unsafe { optional_utf8(projects_dir_ptr, projects_dir_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid recordings or projects dir");
+    };
+    let open_path = unsafe { optional_utf8(open_path_ptr, open_path_len) }.map(Path::new);
+    let doc = unsafe { open_doc.as_ref() }.map(OsDocument::doc);
+    write_json_out(
+        &scan_open_projects(Path::new(recordings), Path::new(projects), &[], open_path, doc),
+        out_json,
+    )
+}
+
+/// Remove the saved chat of a deleted project.
+///
+/// # Safety
+/// Both pointers must be valid for their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_delete_project_chat(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    project_id_ptr: *const c_char,
+    project_id_len: usize,
+) -> OsStatus {
+    let (Some(config_dir), Some(project_id)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(project_id_ptr, project_id_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid config dir or project id");
+    };
+    delete_project_chat_file(Path::new(config_dir), project_id);
+    OsStatus::ok()
+}
+
+/// Free MiB when `free_bytes` is too little to start a recording, otherwise -1.
+#[no_mangle]
+pub extern "C" fn os_app_low_recording_space_mib(free_bytes: u64) -> i64 {
+    low_recording_space_mib(free_bytes).map_or(-1, |mib| mib as i64)
 }
 
 /// Build an uncompressed diagnostics `.zip` archive from a [`DiagnosticsSnapshot`] JSON payload.

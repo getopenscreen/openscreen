@@ -3180,26 +3180,42 @@ public final class AppDocumentController: ObservableObject {
         projects = (try? store.listProjects()) ?? projects
     }
 
-    @discardableResult
-    public func deleteProject(id: String) -> Bool {
-        guard let summary = projects.first(where: { $0.id == id }) else { return false }
-        let fileURL = URL(fileURLWithPath: summary.filePath)
-        do {
-            if FileManager.default.fileExists(atPath: fileURL.path) {
-                try FileManager.default.removeItem(at: fileURL)
-            }
-            if document.project.id == id || currentProjectURL?.standardizedFileURL == fileURL.standardizedFileURL {
-                currentProjectURL = nil
-            }
-            if let store {
-                projects = (try? store.listProjects()) ?? projects.filter { $0.id != id }
-            } else {
-                projects.removeAll { $0.id == id }
-            }
-            return true
-        } catch {
-            lastError = error.localizedDescription
-            return false
+    /// Recordings of the folder with their sidecars, matched against the saved projects and the open one.
+    public func managedRecordings(services: AppServicesStore) throws -> ManagedRecordingsDTO {
+        syncCoreDocumentFromModel()
+        return try OpenScreenAppServices.managedRecordings(
+            in: services.recordingsDirectory, projectsDir: services.projectsDir, openDocument: coreDocument
+        )
+    }
+
+    /// The recordings only `project` uses, and how many it shares with other projects.
+    public func savedProject(_ project: ProjectSummaryDTO, services: AppServicesStore) -> SavedProjectDTO? {
+        syncCoreDocumentFromModel()
+        let path = URL(fileURLWithPath: project.filePath).standardizedFileURL.path
+        return try? OpenScreenAppServices.savedProjects(
+            recordingsDir: services.recordingsDirectory, projectsDir: services.projectsDir,
+            openProject: currentProjectURL, openDocument: coreDocument
+        ).first { URL(fileURLWithPath: $0.path).standardizedFileURL.path == path }
+    }
+
+    /// Replaced in tests, so they neither fill the user's Trash nor depend on it.
+    var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+
+    /// Moves files to the Trash in order and stops at the first one that cannot go.
+    public func trash(_ paths: [String]) throws {
+        for path in paths {
+            try moveToTrash(URL(fileURLWithPath: path))
+        }
+    }
+
+    /// Moves a project to the Trash with the `recordings` the user chose to delete with it.
+    /// The project goes last, so a recording that cannot move leaves it usable.
+    public func deleteProject(id: String, recordings: [String] = [], configDir: URL? = nil) throws {
+        guard let summary = projects.first(where: { $0.id == id }), document.project.id != id else { return }
+        defer { refreshProjects() }
+        try trash(recordings + [summary.filePath])
+        if let configDir {
+            try? OpenScreenAppServices.deleteProjectChat(configDir: configDir, projectId: id)
         }
     }
 

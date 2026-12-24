@@ -216,7 +216,8 @@ pub struct ManagedRecordingBundle {
 }
 
 /// Full result of scanning a recordings folder for Manage Recordings (`F10-2`, `F10-3`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ManagedRecordingsScan {
     pub bundles: Vec<ManagedRecordingBundle>,
     pub corrupt_projects: Vec<String>,
@@ -368,7 +369,8 @@ pub fn scan_managed_recordings(
 }
 
 /// Entry displayed inside the `OpenProject` modal (`F5-3`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenProjectEntry {
     pub path: PathBuf,
     pub project_id: Option<String>,

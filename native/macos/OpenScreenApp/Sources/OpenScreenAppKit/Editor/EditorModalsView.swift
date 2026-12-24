@@ -779,7 +779,7 @@ public struct ShortcutsModalView: View {
     }
 }
 
-// MARK: - Manage Recordings Modal (backed by `os_app_recordings_scan_json`)
+// MARK: - Manage Recordings Modal (backed by `os_app_managed_recordings_json`)
 
 @MainActor
 public struct ManageRecordingsModalView: View {
@@ -791,14 +791,9 @@ public struct ManageRecordingsModalView: View {
     public var onClose: (() -> Void)?
 
     @State private var selectedPaths: Set<String> = []
-    @State private var openProjectFilePaths: Set<String> = []
-    @State private var usedProjectFileNames: Set<String> = []
-    @State private var usedProjectPaths: Set<String> = []
-    @State private var unreadableProjects: [String] = []
-    @State private var projectsByPath: [String: [String]] = [:]
+    @State private var scan = ManagedRecordingsDTO()
     @State private var trashError: String?
     @State private var showDeleteConfirmation: Bool = false
-    @State private var pendingOpenProjectURL: URL?
 
     @MainActor
     public init(
@@ -818,40 +813,23 @@ public struct ManageRecordingsModalView: View {
     private var isFr: Bool { i18n.currentLocale.hasPrefix("fr") }
 
     private var totalSizeBytes: UInt64 {
-        services.recordings.reduce(0) { $0 + $1.sizeBytes }
+        scan.bundles.reduce(0) { $0 + $1.totalSizeBytes }
     }
 
-    private var selectedSizeBytes: UInt64 {
-        services.recordings
-            .filter { selectedPaths.contains($0.path) }
-            .reduce(0) { $0 + $1.sizeBytes }
+    private var selected: [ManagedRecordingDTO] {
+        scan.bundles.filter { selectedPaths.contains($0.id) && !$0.inOpenProject }
     }
 
-    private func normalizedPath(_ raw: String) -> String {
-        URL(fileURLWithPath: raw).standardizedFileURL.path
+    private var selectableEntries: [ManagedRecordingDTO] {
+        scan.bundles.filter { !$0.inOpenProject }
     }
 
-    private func isInOpenProject(_ entry: RecordingFolderEntryDTO) -> Bool {
-        openProjectFilePaths.contains(normalizedPath(entry.path))
-    }
-
-    private func isUsedInAnyProject(_ entry: RecordingFolderEntryDTO) -> Bool {
-        if isInOpenProject(entry) { return true }
-        let norm = normalizedPath(entry.path)
-        if usedProjectPaths.contains(norm) { return true }
-        return usedProjectFileNames.contains(entry.name.lowercased())
-    }
-
-    private var selectableEntries: [RecordingFolderEntryDTO] {
-        services.recordings.filter { !isInOpenProject($0) }
-    }
-
-    private var unusedEntries: [RecordingFolderEntryDTO] {
-        services.recordings.filter { !$0.isProject && !isUsedInAnyProject($0) }
+    private var unusedEntries: [ManagedRecordingDTO] {
+        selectableEntries.filter(\.usedBy.isEmpty)
     }
 
     private var allSelectableSelected: Bool {
-        !selectableEntries.isEmpty && selectableEntries.allSatisfy { selectedPaths.contains($0.path) }
+        !selectableEntries.isEmpty && selectableEntries.allSatisfy { selectedPaths.contains($0.id) }
     }
 
     public var body: some View {
@@ -864,7 +842,7 @@ public struct ManageRecordingsModalView: View {
                         Text(i18n.string("menu.manageRecordings"))
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(p.fgEmphasis)
-                        Text("\(services.recordings.count) · \(ByteCountFormatter.string(fromByteCount: Int64(totalSizeBytes), countStyle: .file)) · \(services.recordingsDirectory.path)")
+                        Text("\(scan.bundles.count) · \(ByteCountFormatter.string(fromByteCount: Int64(totalSizeBytes), countStyle: .file)) · \(services.recordingsDirectory.path)")
                             .font(.system(size: 12))
                             .foregroundStyle(p.muted)
                             .lineLimit(1)
@@ -909,8 +887,7 @@ public struct ManageRecordingsModalView: View {
                     .controlSize(.small)
 
                     Button {
-                        services.refreshRecordings()
-                        recomputeReferencedFiles()
+                        reload()
                     } label: {
                         HStack(spacing: 4) {
                             LucideIconView("refresh-cw", size: 12, strokeWidth: 2.0, fallback: "arrow.clockwise")
@@ -923,7 +900,7 @@ public struct ManageRecordingsModalView: View {
                     Spacer()
 
                     Button(isFr ? "Sélectionner inutilisés (\(unusedEntries.count))" : "Select Unused (\(unusedEntries.count))") {
-                        selectedPaths = Set(unusedEntries.map(\.path))
+                        selectedPaths = Set(unusedEntries.map(\.id))
                     }
                     .buttonStyle(.osBordered)
                     .controlSize(.small)
@@ -935,7 +912,7 @@ public struct ManageRecordingsModalView: View {
                         if allSelectableSelected {
                             selectedPaths.removeAll()
                         } else {
-                            selectedPaths = Set(selectableEntries.map(\.path))
+                            selectedPaths = Set(selectableEntries.map(\.id))
                         }
                     }
                     .buttonStyle(.osBordered)
@@ -947,29 +924,32 @@ public struct ManageRecordingsModalView: View {
                     } label: {
                         HStack(spacing: 5) {
                             LucideIconView("trash-2", size: 12, strokeWidth: 2.0, fallback: "trash")
-                            Text("\(i18n.string("recordings.moveTrash")) (\(selectedPaths.count))")
+                            Text("\(i18n.string("recordings.moveTrash")) (\(selected.count))")
                         }
                     }
                     .buttonStyle(.osBorderedProminent)
                     .tint(p.danger)
                     .controlSize(.small)
-                    .disabled(selectedPaths.isEmpty)
+                    .disabled(selected.isEmpty)
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
 
                 Divider().overlay(p.border)
 
-                if let trashError {
-                    Text(trashError)
+                if let message = trashError ?? scan.error {
+                    Text(message)
                         .font(.system(size: 12))
                         .foregroundStyle(p.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 18)
                         .padding(.top, 10)
                 }
-                if !unreadableProjects.isEmpty {
-                    Text((isFr ? "Projets illisibles : " : "Unreadable projects: ") + unreadableProjects.joined(separator: ", "))
+                if !scan.corruptProjects.isEmpty {
+                    let names = scan.corruptProjects.joined(separator: ", ")
+                    Text(isFr
+                        ? "Projets illisibles : \(names). Un enregistrement marqué « Inutilisé » peut encore y servir."
+                        : "Unreadable projects: \(names). A recording marked \"Unused\" may still be used by one of them.")
                         .font(.system(size: 12))
                         .foregroundStyle(p.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -977,7 +957,7 @@ public struct ManageRecordingsModalView: View {
                         .padding(.top, 10)
                 }
 
-                if services.recordings.isEmpty {
+                if scan.bundles.isEmpty {
                     VStack(spacing: 10) {
                         LucideIconView("hard-drive", size: 28, strokeWidth: 1.8, fallback: "internaldrive")
                             .foregroundStyle(p.muted)
@@ -989,67 +969,45 @@ public struct ManageRecordingsModalView: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 8) {
-                            ForEach(services.recordings) { entry in
-                                let locked = isInOpenProject(entry)
-                                let used = isUsedInAnyProject(entry)
-                                let checked = selectedPaths.contains(entry.path)
+                            ForEach(scan.bundles) { entry in
+                                let checked = selectedPaths.contains(entry.id)
                                 HStack(spacing: 12) {
                                     Toggle("", isOn: Binding(
                                         get: { checked },
                                         set: { isOn in
-                                            guard !locked else { return }
-                                            if isOn { selectedPaths.insert(entry.path) } else { selectedPaths.remove(entry.path) }
+                                            if isOn { selectedPaths.insert(entry.id) } else { selectedPaths.remove(entry.id) }
                                         }
                                     ))
                                     .labelsHidden()
                                     .osInteractiveCursor()
-                                    .disabled(locked)
+                                    .disabled(entry.inOpenProject)
 
-                                    LucideIconView(entry.isProject ? "folder-open" : "film", size: 18, strokeWidth: 1.9, fallback: entry.isProject ? "doc" : "film")
-                                        .foregroundStyle(entry.isProject ? p.brand : p.fg2)
+                                    LucideIconView("film", size: 18, strokeWidth: 1.9, fallback: "film")
+                                        .foregroundStyle(p.fg2)
 
                                     VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(entry.name)
-                                                .font(.system(size: 13, weight: .medium))
-                                                .foregroundStyle(p.fg)
-                                                .lineLimit(1)
-                                            if locked {
-                                                Text(isFr ? "Projet ouvert" : "In open project")
-                                                    .font(.system(size: 10, weight: .semibold))
-                                                    .foregroundStyle(p.brand)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(p.accentSoft, in: Capsule())
-                                            } else if !entry.isProject && !used {
-                                                Text(isFr ? "Inutilisé" : "Unused")
-                                                    .font(.system(size: 10, weight: .medium))
-                                                    .foregroundStyle(p.muted)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(p.surface2, in: Capsule())
-                                            }
-                                        }
-                                        Text(ByteCountFormatter.string(fromByteCount: Int64(entry.sizeBytes), countStyle: .file))
-                                            .font(.system(size: 11, design: .monospaced))
+                                        Text(entry.name)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(p.fg)
+                                            .lineLimit(1)
+                                        Text(details(entry))
+                                            .font(.system(size: 11))
                                             .foregroundStyle(p.muted)
+                                            .lineLimit(1)
+                                            .help(osNative: details(entry))
                                     }
 
                                     Spacer()
 
-                                    Button(entry.isProject ? i18n.string("recordings.open") : i18n.string("recordings.import")) {
-                                        let url = URL(fileURLWithPath: entry.path)
-                                        if entry.isProject {
-                                            if controller.dirty {
-                                                pendingOpenProjectURL = url
-                                            } else {
-                                                _ = controller.loadProjectFile(url: url)
-                                                closeEditorModal(onClose, fallback: dismiss)
-                                            }
-                                        } else {
-                                            controller.importVideoAsset(url: url)
-                                            closeEditorModal(onClose, fallback: dismiss)
-                                        }
+                                    Button(isFr ? "Afficher" : "Reveal") {
+                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.primaryPath)])
+                                    }
+                                    .buttonStyle(.osBordered)
+                                    .controlSize(.small)
+
+                                    Button(i18n.string("recordings.import")) {
+                                        controller.importVideoAsset(url: URL(fileURLWithPath: entry.primaryPath))
+                                        closeEditorModal(onClose, fallback: dismiss)
                                     }
                                     .buttonStyle(.osBordered)
                                     .controlSize(.small)
@@ -1063,35 +1021,11 @@ public struct ManageRecordingsModalView: View {
                     }
                 }
             }
-
-            if let targetURL = pendingOpenProjectURL {
-                Color.black.opacity(0.55)
-                UnsavedChangesModalView(
-                    projectTitle: controller.document.project.title,
-                    i18n: i18n,
-                    services: services,
-                    onSaveAndContinue: {
-                        controller.saveProject()
-                        pendingOpenProjectURL = nil
-                        _ = controller.loadProjectFile(url: targetURL)
-                        closeEditorModal(onClose, fallback: dismiss)
-                    },
-                    onDiscard: {
-                        pendingOpenProjectURL = nil
-                        _ = controller.loadProjectFile(url: targetURL)
-                        closeEditorModal(onClose, fallback: dismiss)
-                    },
-                    onCancel: {
-                        pendingOpenProjectURL = nil
-                    }
-                )
-            }
         }
         .frame(width: bounds.width, height: bounds.height ?? 560)
         .background(p.surface)
         .onAppear {
-            services.refreshRecordings()
-            recomputeReferencedFiles()
+            reload()
         }
         .alert(
             isFr ? "Déplacer vers la Corbeille ?" : "Move to Trash?",
@@ -1099,29 +1033,48 @@ public struct ManageRecordingsModalView: View {
         ) {
             Button(i18n.string("settings.cancel"), role: .cancel) {}
             Button(i18n.string("recordings.moveTrash"), role: .destructive) {
-                let toTrash = selectedPaths.filter { path in
-                    !openProjectFilePaths.contains(normalizedPath(path))
-                }
                 trashError = nil
-                for path in toTrash {
+                for entry in selected {
                     do {
-                        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                        try controller.trash([entry.primaryPath] + entry.sidecars)
                     } catch {
                         trashError = error.localizedDescription
                     }
                 }
-                services.refreshRecordings()
                 selectedPaths.removeAll()
-                recomputeReferencedFiles()
+                reload()
             }
         } message: {
-            let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(selectedSizeBytes), countStyle: .file)
-            let users = Set(selectedPaths.flatMap { projectsByPath[$0] ?? [] }).sorted().joined(separator: ", ")
+            let size = fileSize(selected.reduce(0) { $0 + $1.totalSizeBytes })
+            let sidecars = selected.reduce(0) { $0 + $1.sidecars.count }
+            let users = Set(selected.flatMap(\.usedBy)).sorted().joined(separator: ", ")
             Text((isFr
-                ? "Déplacer \(selectedPaths.count) élément(s) (\(sizeStr)) vers la Corbeille ?"
-                : "Move \(selectedPaths.count) selected item(s) (\(sizeStr)) to Trash?")
+                ? "Déplacer \(selected.count) enregistrement(s) (\(size)) vers la Corbeille ?"
+                : "Move \(selected.count) recording(s) (\(size)) to Trash?")
+                + (sidecars == 0 ? "" : "\n" + (isFr
+                    ? "Inclut \(sidecars) fichier(s) associé(s)."
+                    : "Includes \(sidecars) associated file(s)."))
                 + (users.isEmpty ? "" : "\n" + (isFr ? "Utilisé par : " : "Used by: ") + users))
         }
+    }
+
+    private func fileSize(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    private func details(_ entry: ManagedRecordingDTO) -> String {
+        var parts = [fileSize(entry.totalSizeBytes)]
+        if !entry.sidecars.isEmpty {
+            parts.append(isFr ? "+\(entry.sidecars.count) fichier(s) associé(s)" : "+\(entry.sidecars.count) sidecar")
+        }
+        if entry.inOpenProject {
+            parts.append(isFr ? "Projet ouvert" : "In open project")
+        } else if entry.usedBy.isEmpty {
+            parts.append(isFr ? "Inutilisé" : "Unused")
+        } else {
+            parts.append((isFr ? "Utilisé par " : "Used by ") + entry.usedBy.joined(separator: ", "))
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func chooseRecordingsFolder() {
@@ -1135,81 +1088,19 @@ public struct ManageRecordingsModalView: View {
             services.settings.recordingsDir = dir.path
             services.saveSettings()
             selectedPaths.removeAll()
-            services.refreshRecordings()
-            recomputeReferencedFiles()
+            reload()
         }
     }
 
-    private func recomputeReferencedFiles() {
-        var openSet = Set<String>()
-        var allPaths = Set<String>()
-        var allNames = Set<String>()
-
-        func recordPath(_ raw: String?, isOpen: Bool) {
-            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return }
-            let std = normalizedPath(raw)
-            let name = URL(fileURLWithPath: std).lastPathComponent.lowercased()
-            if isOpen { openSet.insert(std) }
-            allPaths.insert(std)
-            if !name.isEmpty { allNames.insert(name) }
-            let sidecar1 = std + ".cursor.json"
-            let sidecar2 = URL(fileURLWithPath: std).deletingPathExtension().appendingPathExtension("cursor.json").path
-            if isOpen {
-                openSet.insert(sidecar1)
-                openSet.insert(sidecar2)
-            }
-            allPaths.insert(sidecar1)
-            allPaths.insert(sidecar2)
-            allNames.insert(URL(fileURLWithPath: sidecar1).lastPathComponent.lowercased())
-            allNames.insert(URL(fileURLWithPath: sidecar2).lastPathComponent.lowercased())
+    private func reload() {
+        services.refreshRecordings()
+        do {
+            scan = try controller.managedRecordings(services: services)
+        } catch {
+            scan = ManagedRecordingsDTO()
+            trashError = error.localizedDescription
         }
-
-        if let openURL = controller.currentProjectURL {
-            openSet.insert(openURL.standardizedFileURL.path)
-            allPaths.insert(openURL.standardizedFileURL.path)
-        }
-        for asset in controller.document.assets {
-            recordPath(asset.originalPath, isOpen: true)
-            recordPath(asset.proxyPath, isOpen: true)
-            recordPath(asset.waveformPath, isOpen: true)
-            recordPath(asset.cameraTrack?.sourcePath, isOpen: true)
-            recordPath(asset.cameraTrack?.recordedSourcePath, isOpen: true)
-            recordPath(asset.cameraTrack?.avatarSourcePath, isOpen: true)
-            recordPath(asset.cameraTrack?.avatarAudioPath, isOpen: true)
-        }
-
-        // Scan saved `.openscreen` projects so files used by other projects aren't flagged Unused
-        var projectFiles = Set<URL>()
-        for summary in controller.projects {
-            projectFiles.insert(URL(fileURLWithPath: summary.filePath).standardizedFileURL)
-        }
-        for entry in services.recordings where entry.isProject {
-            projectFiles.insert(URL(fileURLWithPath: entry.path).standardizedFileURL)
-        }
-        var unreadable: [String] = []
-        var projectsUsing: [String: [String]] = [:]
-        for projURL in projectFiles {
-            guard let data = try? Data(contentsOf: projURL),
-                  let rawText = String(data: data, encoding: .utf8),
-                  (try? JSONSerialization.jsonObject(with: data)) != nil else {
-                unreadable.append(projURL.lastPathComponent)
-                continue
-            }
-            for entry in services.recordings where !entry.isProject {
-                if rawText.contains(entry.name) {
-                    allPaths.insert(normalizedPath(entry.path))
-                    projectsUsing[entry.path, default: []].append(projURL.deletingPathExtension().lastPathComponent)
-                    allNames.insert(entry.name.lowercased())
-                }
-            }
-        }
-
-        openProjectFilePaths = openSet
-        usedProjectPaths = allPaths
-        usedProjectFileNames = allNames
-        unreadableProjects = unreadable.sorted()
-        projectsByPath = projectsUsing
-        selectedPaths = selectedPaths.filter { !openSet.contains(normalizedPath($0)) }
+        selectedPaths.formIntersection(selectableEntries.map(\.id))
     }
 }
 
@@ -2613,6 +2504,9 @@ public struct OpenProjectModalView: View {
 
     @State private var searchQuery: String = ""
     @State private var projectPendingDelete: ProjectSummaryDTO?
+    @State private var pendingDeleteDetails: SavedProjectDTO?
+    @State private var deleteRecordings = false
+    @State private var deleteError: String?
     @State private var pendingOpenTarget: PendingOpenProjectTarget?
 
     @MainActor
@@ -2774,6 +2668,9 @@ public struct OpenProjectModalView: View {
                                     .buttonStyle(.osPlain)
 
                                     Button {
+                                        deleteRecordings = false
+                                        deleteError = nil
+                                        pendingDeleteDetails = controller.savedProject(proj, services: services)
                                         projectPendingDelete = proj
                                     } label: {
                                         LucideIconView("trash-2", size: 13.5, strokeWidth: 2.0, fallback: "trash")
@@ -2817,32 +2714,79 @@ public struct OpenProjectModalView: View {
                     }
                 )
             }
+
+            if let target = projectPendingDelete {
+                Color.black.opacity(0.55)
+                deleteConfirmation(target)
+            }
         }
         .frame(width: bounds.width, height: bounds.height ?? 500)
         .background(p.surface)
         .onAppear {
             controller.refreshProjects()
         }
-        .alert(
-            isFr ? "Supprimer le projet ?" : "Delete project?",
-            isPresented: Binding(
-                get: { projectPendingDelete != nil },
-                set: { if !$0 { projectPendingDelete = nil } }
-            ),
-            presenting: projectPendingDelete
-        ) { target in
-            Button(i18n.string("settings.cancel"), role: .cancel) {
-                projectPendingDelete = nil
+    }
+
+    private func deleteConfirmation(_ target: ProjectSummaryDTO) -> some View {
+        let p = services.palette
+        let recordings = pendingDeleteDetails?.ownedRecordings ?? []
+        let shared = pendingDeleteDetails?.sharedRecordingsCount ?? 0
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(isFr ? "Mettre « \(target.title) » à la Corbeille ?" : "Move \"\(target.title)\" to Trash?")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(p.fgEmphasis)
+                .fixedSize(horizontal: false, vertical: true)
+            if !recordings.isEmpty {
+                let size = ByteCountFormatter.string(
+                    fromByteCount: Int64(pendingDeleteDetails?.ownedRecordingsBytes ?? 0), countStyle: .file
+                )
+                Toggle(isFr
+                    ? "Mettre aussi ses enregistrements à la Corbeille (\(size))"
+                    : "Also move its recordings to the Trash (\(size))", isOn: $deleteRecordings)
+                    .font(.system(size: 13))
+                    .foregroundStyle(p.fg)
+                    .osInteractiveCursor()
             }
-            Button(i18n.string("presets.delete"), role: .destructive) {
-                _ = controller.deleteProject(id: target.id)
-                projectPendingDelete = nil
+            if shared > 0 {
+                Text(isFr
+                    ? "\(shared) enregistrement(s) partagé(s) avec d'autres projets seront conservés."
+                    : "\(shared) recording(s) shared with other projects will be kept.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.muted)
             }
-        } message: { target in
-            Text(isFr
-                ? "Supprimer définitivement le fichier projet « \(target.title) » ? Vos fichiers vidéo sources ne seront pas supprimés."
-                : "Permanently delete project \"\(target.title)\"? Your source recording files will not be deleted.")
+            if let deleteError {
+                Text(deleteError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                Button(i18n.string("settings.cancel")) { projectPendingDelete = nil }
+                    .buttonStyle(.osBordered)
+                    .keyboardShortcut(.cancelAction)
+                Button(isFr ? "Mettre à la Corbeille" : "Move to Trash") {
+                    do {
+                        try controller.deleteProject(
+                            id: target.id,
+                            recordings: deleteRecordings ? recordings : [],
+                            configDir: services.configDir
+                        )
+                        projectPendingDelete = nil
+                    } catch {
+                        deleteError = error.localizedDescription
+                        pendingDeleteDetails = controller.savedProject(target, services: services)
+                    }
+                }
+                .buttonStyle(.osBorderedProminent)
+                .tint(p.danger)
+            }
         }
+        .padding(20)
+        .frame(width: 460)
+        .background(p.surface1, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
     }
 
     private func requestOpen(_ target: PendingOpenProjectTarget) {

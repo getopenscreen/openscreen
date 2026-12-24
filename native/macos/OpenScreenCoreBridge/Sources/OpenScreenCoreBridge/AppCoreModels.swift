@@ -574,6 +574,38 @@ public struct RecordingFolderEntryDTO: Codable, Equatable, Identifiable, Sendabl
     public let isProject: Bool
 }
 
+/// A recorded take with its sidecars (cursor, camera, voice and system sound).
+public struct ManagedRecordingDTO: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { primaryPath }
+    public let primaryPath: String
+    public let name: String
+    public let sidecars: [String]
+    public let totalSizeBytes: UInt64
+    public let modifiedEpochSecs: UInt64
+    public let inOpenProject: Bool
+    /// Titles of the projects that use this take.
+    public let usedBy: [String]
+}
+
+public struct ManagedRecordingsDTO: Codable, Equatable, Sendable {
+    public var bundles: [ManagedRecordingDTO] = []
+    public var corruptProjects: [String] = []
+    public var error: String?
+
+    public init() {}
+}
+
+/// A saved project, with the recordings that no other project uses.
+public struct SavedProjectDTO: Codable, Equatable, Sendable {
+    public let path: String
+    public let projectId: String?
+    public let title: String
+    public let isCurrentlyOpen: Bool
+    public let ownedRecordings: [String]
+    public let ownedRecordingsBytes: UInt64
+    public let sharedRecordingsCount: Int
+}
+
 public struct DiagnosticsSnapshotDTO: Codable, Equatable, Sendable {
     public var appVersion: String
     public var onnxReady: Bool

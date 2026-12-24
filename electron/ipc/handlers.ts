@@ -5053,10 +5053,11 @@ export function registerIpcHandlers(
 				: null;
 
 			if (trustedExistingProjectPath) {
-				await fs.writeFile(
+				// Atomic replace, like export writes: a crash mid-save must not
+				// truncate the existing project file.
+				await writeFileReplacing(
 					trustedExistingProjectPath,
-					JSON.stringify(projectData, null, 2),
-					"utf-8",
+					Buffer.from(JSON.stringify(projectData, null, 2), "utf-8"),
 				);
 				currentProjectPath = trustedExistingProjectPath;
 				return {
@@ -5093,7 +5094,10 @@ export function registerIpcHandlers(
 				};
 			}
 
-			await fs.writeFile(result.filePath, JSON.stringify(projectData, null, 2), "utf-8");
+			await writeFileReplacing(
+				result.filePath,
+				Buffer.from(JSON.stringify(projectData, null, 2), "utf-8"),
+			);
 			currentProjectPath = result.filePath;
 
 			return {

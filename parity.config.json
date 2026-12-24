@@ -1,5 +1,8 @@
 {
 	"name": "OpenScreen V3",
+	"core": {
+		"root": "crates/openscreen-core"
+	},
 	"platforms": {
 		"windows": {
 			"lang": "rust-win32",
@@ -16,6 +19,7 @@
 	},
 	"ssot": {
 		"states": "parity/states.json",
+		"sequences": "parity/sequences.json",
 		"contracts": "parity/contracts.json",
 		"rubric": "parity/rubric.json",
 		"invariants": "parity/invariants.yaml"

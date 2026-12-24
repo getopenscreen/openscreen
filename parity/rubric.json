@@ -3,6 +3,22 @@
 		{
 			"id": "picker",
 			"description": "Use the native audio file picker on each desktop."
+		},
+		{
+			"id": "os-chrome",
+			"description": "Use each desktop's native window chrome, tray menu, tooltips, and popovers (AppKit/SwiftUI, Win32/DirectComposition, GTK4/Libadwaita)."
+		},
+		{
+			"id": "os-capture-api",
+			"description": "Use native OS capture backends (ScreenCaptureKit on macOS, Windows Graphics Capture on Windows, XDG Desktop Portal / PipeWire on Linux)."
+		},
+		{
+			"id": "os-updater-package",
+			"description": "Use native package formats (notarized DMG/ZIP on macOS, signed NSIS/EXE on Windows, AppImage/DEB on Linux) reading latest-v3.json."
+		},
+		{
+			"id": "os-cursor-api",
+			"description": "Verify pointer shapes through each OS's native cursor API (NSCursor, GetCursorInfo, XFixesGetCursorImage / Wayland)."
 		}
 	],
 	"redLines": [
@@ -17,6 +33,42 @@
 		{
 			"id": "transcript-playhead",
 			"description": "Scrubbing moves a separate read-only marker through words and silence without moving the typing selection."
+		},
+		{
+			"id": "hud-no-clip-teleport",
+			"description": "Floating HUD drag, H/V toggle, and popovers must never clip off-screen, teleport, or leak into recordings."
+		},
+		{
+			"id": "real-capture-audio-sync",
+			"description": "Real capture and live audio VU meter must produce non-empty ffprobe-valid H.264 + AAC/PCM streams with zero silent drops."
+		},
+		{
+			"id": "smooth-scrub-no-freeze",
+			"description": "Timeline ruler, empty-lane, and webcam PiP scrubbing must track playhead smoothly with zero black flashes or frozen stale frames."
+		},
+		{
+			"id": "pills-clips-no-regression",
+			"description": "Dragging pills, trimming edges, editing clips, reordering clips, and deleting clips must preserve anchored modifiers and clean modal geometry."
+		},
+		{
+			"id": "transcript-popup-clean",
+			"description": "Transcript floating contextual popup must keep caret focus on toggles, render crisp unclipped left-gutter glyphs, and dismiss on outside click or Esc."
+		},
+		{
+			"id": "modals-responsive-unclipped",
+			"description": "All modals, HeaderBar, Preview stage, and Inspector/Timeline splits must remain unclipped and interactive down to 960x680."
+		},
+		{
+			"id": "export-ffprobe-parity",
+			"description": "Native GPU export must match preview edits and speed regions, decode cleanly via ffprobe, and meet hardware throughput floors without idle CPU burn."
+		},
+		{
+			"id": "mcp-parity-no-mutation",
+			"description": "Packaged native MCP server (stdio & loopback HTTP) must pass MCP-01..16 with aligned SRT/WebVTT/MP4 timings and never mutate project revisions on read-only export."
+		},
+		{
+			"id": "updater-click-only",
+			"description": "Quitting with an available update badge must never auto-install; only explicit user click installs the update."
 		}
 	]
 }

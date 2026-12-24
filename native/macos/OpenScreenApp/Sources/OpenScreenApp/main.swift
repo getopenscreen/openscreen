@@ -726,6 +726,10 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        EditorMainWindowController.shared.confirmClosing() ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         DesktopIconsOverlayController.shared.hide()
         AppServicesStore.shared.stopMcpServer()

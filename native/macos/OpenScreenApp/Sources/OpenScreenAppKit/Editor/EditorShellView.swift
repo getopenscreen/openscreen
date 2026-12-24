@@ -2871,7 +2871,10 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         window?.orderOut(nil)
     }
 
-    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+    public func windowShouldClose(_ sender: NSWindow) -> Bool { confirmClosing() }
+
+    /// Asks before the open project closes. `false` keeps it open.
+    public func confirmClosing() -> Bool {
         let isFr = LocalizationManager.shared.currentLocale.hasPrefix("fr")
         return Self.confirmUnsavedChanges(
             in: controller,

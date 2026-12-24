@@ -239,8 +239,10 @@ unsafe fn received_project_path(hash: usize, lparam: LPARAM) -> Option<PathBuf> 
     let bytes =
         unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
     let wide: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_ne_bytes(*pair))
         .collect();
     Some(PathBuf::from(std::ffi::OsString::from_wide(&wide)))
 }

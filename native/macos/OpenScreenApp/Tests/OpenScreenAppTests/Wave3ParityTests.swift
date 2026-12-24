@@ -188,6 +188,9 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertNil(route("z", []))
         XCTAssertEqual(route("Z", .shift), .addZoom)
         XCTAssertEqual(route("s", []), .addSpeed)
+        XCTAssertEqual(route("c", []), .changeLayout)
+        XCTAssertEqual(route("m", []), .importAudio)
+        XCTAssertEqual(route("d", .command), .duplicate)
         // Blocked when text responder is focused or modifiers are pressed
         XCTAssertNil(
             EditorKeyboardRouter.routeSingleKeyHotkey(

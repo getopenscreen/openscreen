@@ -35,6 +35,9 @@ public enum EditorTimelineHotkey: Equatable, Sendable {
     case copy
     case paste
     case playPause
+    case duplicate
+    case changeLayout
+    case importAudio
     case deleteSelection
 }
 
@@ -108,6 +111,9 @@ public enum EditorKeyboardRouter {
         case .copy: return .copy
         case .paste: return .paste
         case .playPause: return .playPause
+        case .duplicate: return .duplicate
+        case .splitClip: return .changeLayout
+        case .addAudio: return .importAudio
         default: return nil
         }
     }
@@ -955,6 +961,11 @@ public struct EditorShellView: View {
                     if controller.pasteRegion() { return nil }
                 case .playPause:
                     if !event.isARepeat { controller.togglePlay() }
+                    return nil
+                case .duplicate:
+                    if controller.duplicateSelection() { return nil }
+                case .changeLayout, .importAudio:
+                    if !event.isARepeat { controller.timelineToolRequest.send(hotkey) }
                     return nil
                 case .deleteSelection:
                     if controller.selection != nil {

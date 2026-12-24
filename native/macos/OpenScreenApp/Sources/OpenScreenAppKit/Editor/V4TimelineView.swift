@@ -399,6 +399,10 @@ public struct V4TimelineView: View {
             controller.narration.reload(controller)
             syncPlayheadBoundaryFlags(at: controller.timelineSec)
         }
+        // After the key event: the import panel runs its own event loop.
+        .onReceive(controller.timelineToolRequest.receive(on: DispatchQueue.main)) { tool in
+            if tool == .changeLayout { showLayoutPopover.toggle() } else { importAudioFileFromPanel() }
+        }
         .onReceive(controller.clockStore.$timelineSec) { newSec in
             if !controller.isScrubbing {
                 syncPlayheadBoundaryFlags(at: newSec)

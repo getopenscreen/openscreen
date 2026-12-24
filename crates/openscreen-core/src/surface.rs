@@ -106,8 +106,10 @@ pub fn project_overlays_at_time(
                 AnnotationType::Blur => OverlayKind::BlurAnnotation,
             };
             // Annotation position & size in AxcutDocument are percentage [0..100] coordinates.
-            let norm_x = (ann.position.x / 100.0).clamp(0.0, 1.0) as f32;
-            let norm_y = (ann.position.y / 100.0).clamp(0.0, 1.0) as f32;
+            // An arrow against the left or top edge has a box that starts before it.
+            let min_pos = if ann.kind == AnnotationType::Figure { -1.0 } else { 0.0 };
+            let norm_x = (ann.position.x / 100.0).clamp(min_pos, 1.0) as f32;
+            let norm_y = (ann.position.y / 100.0).clamp(min_pos, 1.0) as f32;
             let norm_w = (ann.size.width / 100.0).clamp(0.01, 1.0) as f32;
             let norm_h = (ann.size.height / 100.0).clamp(0.01, 1.0) as f32;
             OverlayHitBox {

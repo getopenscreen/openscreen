@@ -2576,7 +2576,7 @@ fn parse_webcam_crop_pan(val: Option<&Value>) -> Option<SceneCrop> {
     })
 }
 
-fn is_transparent_bg(bg: &str) -> bool {
+pub(crate) fn is_transparent_bg(bg: &str) -> bool {
     let s = bg.trim().to_ascii_lowercase();
     if s.is_empty() || s == "transparent" || s == "none" {
         return true;
@@ -2719,6 +2719,9 @@ fn build_scene_annotation(
         )
     };
 
+    // An arrow against the left or top edge has a box that starts before it.
+    let min_pos = if ann.kind == AnnotationType::Figure { -1.0 } else { 0.0 };
+
     SceneAnnotation {
         id,
         clip_index,
@@ -2726,8 +2729,8 @@ fn build_scene_annotation(
         end_sec,
         kind,
         space: ann.space.clone(),
-        x: (ann.position.x as f32 / 100.0).clamp(0.0, 1.0),
-        y: (ann.position.y as f32 / 100.0).clamp(0.0, 1.0),
+        x: (ann.position.x as f32 / 100.0).clamp(min_pos, 1.0),
+        y: (ann.position.y as f32 / 100.0).clamp(min_pos, 1.0),
         w,
         h,
         z_index: ann.z_index as i32,

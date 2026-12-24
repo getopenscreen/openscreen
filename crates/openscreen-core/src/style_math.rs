@@ -67,6 +67,24 @@ fn rgb_to_hex(r: u8, g: u8, b: u8) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
+/// A CSS colour (`#rgb`, `#rrggbb`, `rgb()`, `rgba()`) as `#rrggbb`, opacity dropped: what a colour
+/// picker shows for it. `None` for `transparent` and anything unreadable.
+pub fn opaque_hex(css: &str) -> Option<String> {
+    let css = css.trim();
+    if css.starts_with('#') {
+        return normalize_hex(css);
+    }
+    let (name, rest) = css.split_once('(')?;
+    if !matches!(name.trim(), "rgb" | "rgba") {
+        return None;
+    }
+    let mut channels = rest.trim_end_matches(')').split(',').map(|c| c.trim().parse::<f32>().ok());
+    let mut channel = || channels.next().flatten().map(|v| v.round().clamp(0.0, 255.0) as u8);
+    let (r, g, b) = (channel()?, channel()?, channel()?);
+    let alpha = channels.next().flatten().unwrap_or(1.0);
+    (alpha > 0.0).then(|| rgb_to_hex(r, g, b))
+}
+
 fn hex_to_hsl(hex: &str) -> (f32, f32, f32) {
     let (r8, g8, b8) = parse_hex_rgb(hex).unwrap_or((16, 185, 129));
     let r = r8 as f32 / 255.0;
@@ -783,6 +801,14 @@ mod tests {
             });
         }
         doc
+    }
+
+    #[test]
+    fn opaque_hex_reads_every_stored_colour() {
+        assert_eq!(opaque_hex("#ABC").as_deref(), Some("#aabbcc"));
+        assert_eq!(opaque_hex("rgba(10,13,18,0.76)").as_deref(), Some("#0a0d12"));
+        assert_eq!(opaque_hex("rgba(0, 0, 0, 0)"), None);
+        assert_eq!(opaque_hex("transparent"), None);
     }
 
     #[test]

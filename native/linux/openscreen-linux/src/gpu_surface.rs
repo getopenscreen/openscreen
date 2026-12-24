@@ -17,6 +17,7 @@ use gtk4::glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gdk, glib, graphene, gsk};
 use openscreen_app::openscreen_compositor::frame_geometry::FootageQuad;
+use openscreen_core::annotation_space;
 use openscreen_core::captions::{
     active_caption_cue_at, raw_caption_cues, read_caption_settings, CaptionCue, CaptionSettings,
 };
@@ -775,9 +776,33 @@ impl InteractiveStageModel {
         })
     }
 
-    pub fn overlays(&self, doc: &AxcutDocument) -> Vec<OverlayHitBox> {
-        let mut boxes = project_overlays_at_time(doc, self.timeline_sec, self.viewport());
+    /// The box annotation `id` is measured against, on the stage: the whole frame, or the footage
+    /// for a blur and for an annotation not touched since an older version.
+    fn annotation_reference(&self, doc: &AxcutDocument, id: &str) -> ViewportRect {
         let vp = self.viewport();
+        if doc.annotations.iter().any(|a| a.id == id && annotation_space::is_on_frame(a)) {
+            return vp;
+        }
+        annotation_space::footage_rect_at(doc, self.timeline_sec).map_or(vp, |f| ViewportRect {
+            x: vp.x + f.x * vp.width,
+            y: vp.y + f.y * vp.height,
+            width: f.width * vp.width,
+            height: f.height * vp.height,
+            ..vp
+        })
+    }
+
+    pub fn overlays(&self, doc: &AxcutDocument) -> Vec<OverlayHitBox> {
+        let vp = self.viewport();
+        let mut boxes = project_overlays_at_time(doc, self.timeline_sec, vp);
+        for b in &mut boxes {
+            let r = self.annotation_reference(doc, &b.id);
+            let (sx, sy) = (r.width / vp.width.max(1.0), r.height / vp.height.max(1.0));
+            b.x = r.x + (b.x - vp.x) * sx;
+            b.y = r.y + (b.y - vp.y) * sy;
+            b.width *= sx;
+            b.height *= sy;
+        }
         let t_ms = self.timeline_sec * 1000.0;
         for z in &doc.zoom_ranges {
             if is_zoom_focus_auto(doc, z) {
@@ -898,9 +923,20 @@ impl InteractiveStageModel {
         dx_px: f32,
         dy_px: f32,
     ) -> bool {
-        let vp = self.viewport();
-        let dx_norm = dx_px / vp.width.max(1.0);
-        let dy_norm = dy_px / vp.height.max(1.0);
+        let reference = match target {
+            StageDragTarget::Pip | StageDragTarget::ZoomFocus(_) => self.viewport(),
+            StageDragTarget::Annotation(id)
+            | StageDragTarget::AnnotationResize(id)
+            | StageDragTarget::AnnotationResizeCorner(id, _) => {
+                if dx_px == 0.0 && dy_px == 0.0 {
+                    return false;
+                }
+                annotation_space::reanchor(doc, id, self.timeline_sec);
+                self.annotation_reference(doc, id)
+            }
+        };
+        let dx_norm = dx_px / reference.width.max(1.0);
+        let dy_norm = dy_px / reference.height.max(1.0);
         match target {
             StageDragTarget::Pip => {
                 if let Some((x, y, w, h)) = self.pip_rect_norm {
@@ -928,7 +964,8 @@ impl InteractiveStageModel {
                 if let Some(a) = doc.annotations.iter().find(|a| a.id == *id) {
                     let nx = a.position.x + (dx_norm as f64) * 100.0;
                     let ny = a.position.y + (dy_norm as f64) * 100.0;
-                    return move_annotation_pct(doc, id, nx, ny);
+                    let aspect = f64::from(reference.width / reference.height.max(1.0));
+                    return move_annotation_pct(doc, id, nx, ny, aspect);
                 }
                 false
             }
@@ -962,34 +999,38 @@ impl InteractiveStageModel {
             let dx_pct = (dx_norm as f64) * 100.0;
             let dy_pct = (dy_norm as f64) * 100.0;
             let min_s = 6.0;
+            // An arrow's box may already pass the edges: a resize must not pull it back.
+            let (min_x, min_y) = (a.position.x.min(0.0), a.position.y.min(0.0));
+            let far_x = (a.position.x + a.size.width).max(100.0);
+            let far_y = (a.position.y + a.size.height).max(100.0);
             match corner {
                 ResizeCorner::Se => {
-                    let max_w = (100.0 - a.position.x).clamp(min_s, 100.0);
-                    let max_h = (100.0 - a.position.y).clamp(min_s, 100.0);
+                    let max_w = (far_x - a.position.x).clamp(min_s, 100.0);
+                    let max_h = (far_y - a.position.y).clamp(min_s, 100.0);
                     a.size.width = (a.size.width + dx_pct).clamp(min_s, max_w);
                     a.size.height = (a.size.height + dy_pct).clamp(min_s, max_h);
                 }
                 ResizeCorner::Ne => {
-                    let bottom = (a.position.y + a.size.height).clamp(min_s, 100.0);
-                    let max_w = (100.0 - a.position.x).clamp(min_s, 100.0);
+                    let bottom = (a.position.y + a.size.height).clamp(min_s, far_y);
+                    let max_w = (far_x - a.position.x).clamp(min_s, 100.0);
                     a.size.width = (a.size.width + dx_pct).clamp(min_s, max_w);
-                    let next_y = (a.position.y + dy_pct).clamp(0.0, bottom - min_s);
+                    let next_y = (a.position.y + dy_pct).clamp(min_y, bottom - min_s);
                     a.position.y = next_y;
                     a.size.height = (bottom - next_y).clamp(min_s, 100.0);
                 }
                 ResizeCorner::Sw => {
-                    let right = (a.position.x + a.size.width).clamp(min_s, 100.0);
-                    let max_h = (100.0 - a.position.y).clamp(min_s, 100.0);
-                    let next_x = (a.position.x + dx_pct).clamp(0.0, right - min_s);
+                    let right = (a.position.x + a.size.width).clamp(min_s, far_x);
+                    let max_h = (far_y - a.position.y).clamp(min_s, 100.0);
+                    let next_x = (a.position.x + dx_pct).clamp(min_x, right - min_s);
                     a.position.x = next_x;
                     a.size.width = (right - next_x).clamp(min_s, 100.0);
                     a.size.height = (a.size.height + dy_pct).clamp(min_s, max_h);
                 }
                 ResizeCorner::Nw => {
-                    let right = (a.position.x + a.size.width).clamp(min_s, 100.0);
-                    let bottom = (a.position.y + a.size.height).clamp(min_s, 100.0);
-                    let next_x = (a.position.x + dx_pct).clamp(0.0, right - min_s);
-                    let next_y = (a.position.y + dy_pct).clamp(0.0, bottom - min_s);
+                    let right = (a.position.x + a.size.width).clamp(min_s, far_x);
+                    let bottom = (a.position.y + a.size.height).clamp(min_s, far_y);
+                    let next_x = (a.position.x + dx_pct).clamp(min_x, right - min_s);
+                    let next_y = (a.position.y + dy_pct).clamp(min_y, bottom - min_s);
                     a.position.x = next_x;
                     a.position.y = next_y;
                     a.size.width = (right - next_x).clamp(min_s, 100.0);
@@ -2424,6 +2465,62 @@ mod tests {
             .step_paused(t0 + Duration::from_millis(300), 6.0, true, false, false)
             .expect("re-anchored paused step");
         assert!((s2 - 6.05).abs() < 1e-3);
+    }
+
+    /// Old annotations keep their place until touched, then reach the padding; blurs stay put.
+    #[test]
+    fn annotations_reach_the_padding_and_blurs_stay_on_the_footage() {
+        let mut doc: AxcutDocument = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 9,
+            "project": { "id": "p", "title": "P",
+                "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" },
+            "assets": [{ "id": "a", "kind": "video", "label": "A", "originalPath": "/a.mp4",
+                "durationSec": 10.0,
+                "video": { "codec": "h264", "width": 1920, "height": 1080, "fps": 30.0 } }],
+            "timeline": { "clips": [{ "id": "c", "assetId": "a", "sourceStartSec": 0.0,
+                "sourceEndSec": 10.0, "timelineStartSec": 0.0, "timelineEndSec": 10.0,
+                "wordRefs": [], "origin": "user" }]},
+            "legacyEditor": { "aspectRatio": "16:9", "padding": 50.0 }
+        }))
+        .unwrap();
+        for kind in [AnnotationType::Text, AnnotationType::Figure, AnnotationType::Blur] {
+            let mut doc = {
+                let command = openscreen_core::commands::DocumentCommand::AddAnnotation {
+                    kind,
+                    start_ms: 0.0,
+                    end_ms: 5000.0,
+                    content: "Callout".into(),
+                    x: 40.0,
+                    y: 40.0,
+                    width: 20.0,
+                    height: 20.0,
+                };
+                openscreen_core::commands::apply_command_raw(&mut doc, command).unwrap();
+                doc.annotations[0].space = None;
+                let made = doc.clone();
+                doc.annotations.clear();
+                made
+            };
+            let id = doc.annotations[0].id.clone();
+            let mut model =
+                InteractiveStageModel { timeline_sec: 1.0, ..InteractiveStageModel::default() };
+            let vp = model.viewport();
+            let before = model.overlays(&doc)[0].clone();
+            let target = StageDragTarget::Annotation(id.clone());
+            assert!(!model.apply_drag(&mut doc, &target, 0.0, 0.0), "a click changes nothing");
+            assert!(model.apply_drag(&mut doc, &target, 10.0, 0.0));
+            let after = model.overlays(&doc)[0].clone();
+            assert!((after.x - before.x - 10.0).abs() < 0.5, "{kind:?} follows the pointer");
+            assert!((after.y - before.y).abs() < 0.5, "{kind:?} does not jump");
+
+            model.apply_drag(&mut doc, &target, -5000.0, -5000.0);
+            let corner = model.overlays(&doc)[0].clone();
+            match kind {
+                AnnotationType::Blur => assert!(corner.x > vp.x + 10.0 && corner.y > vp.y + 10.0),
+                AnnotationType::Text => assert!((corner.x - vp.x).abs() < 0.5),
+                _ => assert!(corner.x < vp.x, "an arrow touches the edge, not its box"),
+            }
+        }
     }
 
     #[test]

@@ -32,6 +32,7 @@ use openscreen_app::settings_store::{
 };
 use openscreen_app::style_types::ShadowLevelKind;
 use openscreen_app::transcript_ops::translate_segments_via_llm;
+use openscreen_core::annotation_space;
 use openscreen_core::captions::{
     apply_named_caption_style, delete_caption_translation, format_subtitle_file, raw_caption_cues,
     read_caption_settings, read_caption_translations, write_caption_settings,
@@ -189,7 +190,7 @@ impl EditSession {
         }
         let before = self.doc.borrow().clone();
         let mut next = before.clone();
-        if !mutate(&mut next) || next == before {
+        if !annotation_space::refit_after(&mut next, mutate) || next == before {
             return false;
         }
         {
@@ -216,7 +217,7 @@ impl EditSession {
         }
         let before = self.doc.borrow().clone();
         let mut next = before.clone();
-        if !mutate(&mut next) || next == before {
+        if !annotation_space::refit_after(&mut next, mutate) || next == before {
             return false;
         }
         {
@@ -2659,6 +2660,8 @@ impl FloatingInspectorWidget {
                                 freehand_points: None,
                             });
                         }
+                        let at_sec = a.start_ms / 1000.0;
+                        annotation_space::reanchor(d, &aid, at_sec);
                         true
                     } else {
                         false
@@ -2711,7 +2714,7 @@ impl FloatingInspectorWidget {
         col_lbl.add_css_class("heading");
         col_lbl.set_xalign(0.0);
         text_page.append(&col_lbl);
-        let col_row = build_color_swatch_row(ANNOTATION_COLORS, &ann.style.color, {
+        let col_row = build_annotation_color_controls(cat, &ann.style.color, {
             let sess = self.session.clone();
             let aid = ann_id.to_string();
             Rc::new(move |hex: String| {
@@ -2736,6 +2739,32 @@ impl FloatingInspectorWidget {
         text_page.append(&plate_lbl);
         let plate_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
         let mut first_pl: Option<gtk4::ToggleButton> = None;
+        let plate_tabs: Rc<RefCell<Vec<gtk4::ToggleButton>>> = Rc::default();
+        let plate_is = |css: &str| {
+            style_math::opaque_hex(&ann.style.background_color) == style_math::opaque_hex(css)
+        };
+        let custom_plate = build_custom_color_row(
+            cat,
+            style_math::opaque_hex(&ann.style.background_color).as_deref(),
+            {
+                let sess = self.session.clone();
+                let aid = ann_id.to_string();
+                let tabs = Rc::clone(&plate_tabs);
+                Rc::new(move |hex: String| {
+                    for tab in tabs.borrow().iter() {
+                        tab.set_active(false);
+                    }
+                    sess.commit("Annotation background", |d| {
+                        if let Some(a) = d.annotations.iter_mut().find(|a| a.id == aid) {
+                            a.style.background_color = hex.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                })
+            },
+        );
         for (key, fb, val) in [
             ("settings.textPlate.none", "None", "transparent"),
             ("settings.textPlate.dark", "Dark", "rgba(0,0,0,0.78)"),
@@ -2754,27 +2783,17 @@ impl FloatingInspectorWidget {
             } else {
                 first_pl = Some(b.clone());
             }
-            let matches_plate = match val {
-                "transparent" => {
-                    ann.style.background_color == "transparent"
-                        || ann.style.background_color.is_empty()
-                }
-                "rgba(255,255,255,0.92)" => ann.style.background_color.contains("255"),
-                _ => {
-                    ann.style.background_color != "transparent"
-                        && !ann.style.background_color.is_empty()
-                        && !ann.style.background_color.contains("255")
-                }
-            };
-            if matches_plate {
+            if plate_is(val) {
                 b.set_active(true);
             }
             let sess = self.session.clone();
             let aid = ann_id.to_string();
+            let show_custom = Rc::clone(&custom_plate.show);
             b.connect_toggled(move |btn| {
                 if !btn.is_active() {
                     return;
                 }
+                show_custom(style_math::opaque_hex(val).as_deref());
                 sess.commit("Annotation background", |d| {
                     if let Some(a) = d.annotations.iter_mut().find(|a| a.id == aid) {
                         a.style.background_color = val.to_string();
@@ -2785,8 +2804,10 @@ impl FloatingInspectorWidget {
                 });
             });
             plate_row.append(&b);
+            plate_tabs.borrow_mut().push(b);
         }
         text_page.append(&plate_row);
+        text_page.append(&custom_plate.row);
 
         // Text animation dropdown
         let tanim_lbl = gtk4::Label::new(Some(
@@ -2932,7 +2953,7 @@ impl FloatingInspectorWidget {
         acol_lbl.add_css_class("heading");
         acol_lbl.set_xalign(0.0);
         arrow_page.append(&acol_lbl);
-        arrow_page.append(&build_color_swatch_row(ANNOTATION_COLORS, &fig.color, {
+        arrow_page.append(&build_annotation_color_controls(cat, &fig.color, {
             let sess = self.session.clone();
             let aid = ann_id.to_string();
             Rc::new(move |hex: String| {
@@ -4749,6 +4770,103 @@ fn make_labeled_scale_unit_with_label(
     row.append(&hdr);
     row.append(&scale);
     (row, scale, lbl)
+}
+
+type ShowColor = Rc<dyn Fn(Option<&str>)>;
+
+/// A "Custom color" row: its label, a button that opens the colour picker, and a hex field.
+struct CustomColorRow {
+    row: gtk4::Box,
+    /// Show another colour (`None` for no colour) without picking it.
+    show: ShowColor,
+}
+
+fn build_custom_color_row(
+    cat: &LocaleCatalog,
+    active: Option<&str>,
+    on_pick: Rc<dyn Fn(String)>,
+) -> CustomColorRow {
+    let name = cat.t_or("settings.background.customColor", "Custom color");
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let label = gtk4::Label::new(Some(&name));
+    label.set_hexpand(true);
+    label.set_xalign(0.0);
+    let dialog = gtk4::ColorDialog::new();
+    dialog.set_with_alpha(false);
+    let button = gtk4::ColorDialogButton::new(Some(dialog));
+    set_color_btn_tooltip(&button, &name);
+    let entry = gtk4::Entry::new();
+    entry.set_width_chars(8);
+    entry.set_max_width_chars(8);
+    entry.set_placeholder_text(Some("#rrggbb"));
+
+    let showing = Rc::new(Cell::new(false));
+    let show: ShowColor = {
+        let (button, entry, showing) = (button.clone(), entry.clone(), Rc::clone(&showing));
+        Rc::new(move |hex| {
+            showing.set(true);
+            button.set_rgba(&hex.map_or(gtk4::gdk::RGBA::TRANSPARENT, hex_to_rgba));
+            entry.set_text(hex.unwrap_or_default());
+            showing.set(false);
+        })
+    };
+    show(active);
+    {
+        let (show, on_pick) = (Rc::clone(&show), Rc::clone(&on_pick));
+        button.connect_rgba_notify(move |b| {
+            if !showing.get() {
+                let hex = rgba_to_hex(b.rgba());
+                show(Some(&hex));
+                on_pick(hex);
+            }
+        });
+    }
+    {
+        let show = Rc::clone(&show);
+        entry.connect_activate(move |e| {
+            if let Some(hex) = normalize_hex_color(&e.text()) {
+                show(Some(&hex));
+                on_pick(hex);
+            }
+        });
+    }
+    row.append(&label);
+    row.append(&button);
+    row.append(&entry);
+    CustomColorRow { row, show }
+}
+
+/// The preset swatches of an annotation colour, and any other colour under them.
+fn build_annotation_color_controls(
+    cat: &LocaleCatalog,
+    active: &str,
+    on_pick: Rc<dyn Fn(String)>,
+) -> gtk4::Box {
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    let presets: Rc<RefCell<Option<gtk4::Box>>> = Rc::default();
+    let custom = build_custom_color_row(cat, style_math::opaque_hex(active).as_deref(), {
+        let presets = Rc::clone(&presets);
+        let on_pick = Rc::clone(&on_pick);
+        Rc::new(move |hex: String| {
+            let mut swatch = presets.borrow().as_ref().and_then(|row| row.first_child());
+            while let Some(s) = swatch {
+                s.remove_css_class("openscreen-swatch-active");
+                swatch = s.next_sibling();
+            }
+            on_pick(hex);
+        })
+    });
+    let swatches = build_color_swatch_row(ANNOTATION_COLORS, active, {
+        let show = Rc::clone(&custom.show);
+        Rc::new(move |hex: String| {
+            show(Some(&hex));
+            on_pick(hex);
+        })
+    });
+    column.append(&swatches);
+    column.append(&custom.row);
+    *presets.borrow_mut() = Some(swatches);
+    column
 }
 
 fn build_color_swatch_row(

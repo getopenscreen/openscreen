@@ -189,6 +189,13 @@ pub enum DocumentCommand {
         #[serde(default = "default_ann_h")]
         height: f64,
     },
+    /// Put an annotation in the box its kind belongs to (the frame, or the footage for a blur)
+    /// without moving it on screen. See [`crate::annotation_space::reanchor`].
+    #[serde(rename_all = "camelCase")]
+    ReanchorAnnotation { id: String, at_sec: f64 },
+    /// Keep the shape of the annotations when the frame changes aspect ratio.
+    #[serde(rename_all = "camelCase")]
+    RefitAnnotations { from_aspect: f32, to_aspect: f32 },
     #[serde(rename_all = "camelCase")]
     AddAudioTrack {
         asset_id: String,
@@ -1016,7 +1023,7 @@ pub fn apply_command_raw(
                 content: content.clone(),
                 text_content: matches!(kind, AnnotationType::Text).then(|| content.clone()),
                 image_content: matches!(kind, AnnotationType::Image).then_some(content),
-                space: None,
+                space: crate::annotation_space::default_space(kind),
                 position: Point2D {
                     x: x.clamp(0.0, 100.0),
                     y: y.clamp(0.0, 100.0),
@@ -1921,6 +1928,16 @@ pub fn apply_command_raw(
                 bail!("annotation `{id}` not found");
             }
             Ok(("Update annotation".to_string(), Some(id)))
+        }
+
+        DocumentCommand::ReanchorAnnotation { id, at_sec } => {
+            crate::annotation_space::reanchor(doc, &id, at_sec);
+            Ok(("Update annotation".to_string(), Some(id)))
+        }
+
+        DocumentCommand::RefitAnnotations { from_aspect, to_aspect } => {
+            crate::annotation_space::refit(doc, from_aspect, to_aspect);
+            Ok(("Update annotation".to_string(), None))
         }
 
         DocumentCommand::RemoveAnnotation { id } => {

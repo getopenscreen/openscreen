@@ -2327,7 +2327,10 @@ impl OpenScreenAppWindow {
                     Rc::new(move |style| {
                         {
                             let before = doc_ref.borrow().clone();
-                            apply_style_preset_to_doc(&mut doc_ref.borrow_mut(), &style);
+                            openscreen_core::annotation_space::refit_after(
+                                &mut doc_ref.borrow_mut(),
+                                |doc| apply_style_preset_to_doc(doc, &style),
+                            );
                             hist_ref.borrow_mut().push_snapshot("Apply preset", before);
                         }
                         ch();

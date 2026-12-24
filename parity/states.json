@@ -2,8 +2,19 @@
 	"states": [
 		{
 			"id": "T8",
-			"group": "Timeline",
-			"surface": "Import audio",
+			"group": "Timeline & Preview",
+			"surface": "T8 · Direct Native Audio File Import (No Voiceover Menu)",
+			"priority": "P0",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/tests/ui_spec_parity.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift",
+				"native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift",
+				"native/linux/openscreen-linux/src/widgets/timeline/tools.rs",
+				"native/linux/openscreen-linux/src/ui_parity.rs"
+			],
 			"preconditions": {
 				"editMode": true
 			},
@@ -22,8 +33,18 @@
 		},
 		{
 			"id": "TRReview",
-			"group": "Transcript",
-			"surface": "Review",
+			"group": "Transcript V3",
+			"surface": "TRReview · Scratch Review Contract (Prepare, Linked Remove & Restore)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/narration/review.rs",
+				"crates/openscreen-win/src/transcript_review.rs",
+				"crates/openscreen-win/src/mac_bridge.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationCanvas.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift",
+				"native/linux/openscreen-linux/src/widgets/transcript/review.rs"
+			],
 			"preconditions": {
 				"editMode": true
 			},
@@ -52,14 +73,25 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"transcript-linked"
-			]
+			"rubric": ["transcript-linked"]
 		},
 		{
 			"id": "TRWriting",
-			"group": "Transcript",
-			"surface": "Writing",
+			"group": "Transcript V3",
+			"surface": "TRWriting · Read-Only Playhead & Continuous Speech Guide Contract",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration/projection.rs",
+				"crates/openscreen-win/src/win_shell/narration_input.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ClipSpeechGuide.swift",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/writing.rs"
+			],
 			"preconditions": {
 				"editMode": true
 			},
@@ -74,9 +106,7 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": [
-				"transcript-playhead"
-			]
+			"rubric": ["transcript-playhead"]
 		}
 	]
 }

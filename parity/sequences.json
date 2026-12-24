@@ -1,0 +1,1212 @@
+{
+	"sequences": [
+		{
+			"id": "J1",
+			"group": "HUD & Launch",
+			"surface": "J1 · Floating Recording HUD (Drag, H/V Toggle & Popovers)",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"crates/openscreen-win/src/hud_gpu.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/**",
+				"native/linux/openscreen-linux/src/widgets/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"launchMode": "hud"
+			},
+			"actions": [
+				{
+					"id": "j1-launch",
+					"type": "launch",
+					"description": "Launch packaged native app in HUD mode",
+					"expect": "HUD renders centered at bottom without clipping"
+				},
+				{
+					"id": "j1-drag",
+					"type": "drag",
+					"description": "Drag HUD via grip handle to top-left corner",
+					"expect": "Window (x, y) tracks pointer smoothly with zero jump or teleport"
+				},
+				{
+					"id": "j1-orient",
+					"type": "click",
+					"description": "Click horizontal/vertical orientation toggle twice",
+					"expect": "W x H flips cleanly both ways while remaining fully on-screen"
+				},
+				{
+					"id": "j1-device-popover",
+					"type": "click",
+					"description": "Open Device Settings popover and click outside",
+					"expect": "Popover auto-flips on-screen below bar and cleanly dismisses"
+				},
+				{
+					"id": "j1-lang-popover",
+					"type": "click",
+					"description": "Open Language popover and click outside",
+					"expect": "Popover renders on-screen and cleanly dismisses with pixel match"
+				}
+			],
+			"rubric": ["os-chrome", "hud-no-clip-teleport"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 3
+			}
+		},
+		{
+			"id": "HUD-TRAY",
+			"group": "HUD & Launch",
+			"surface": "System Tray, Global Shortcut & Content Protection",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"crates/openscreen-win/src/hud_gpu.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/**",
+				"native/linux/openscreen-linux/src/desktop.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"launchMode": "hud"
+			},
+			"actions": [
+				{
+					"id": "hud-tray-open",
+					"type": "click",
+					"description": "Hide HUD and click system tray icon",
+					"expect": "Restores HUD or active Editor window cleanly"
+				},
+				{
+					"id": "hud-tray-menu",
+					"type": "click",
+					"description": "Right-click tray icon in idle and recording states",
+					"expect": "Idle shows Open/Updates/About/Diagnostics/Quit; recording shows Stop Recording"
+				},
+				{
+					"id": "hud-shortcut",
+					"type": "hotkey",
+					"description": "Press global shortcut Ctrl/Cmd+Shift+O while another window is focused",
+					"expect": "Brings OpenScreen HUD or Editor window to front"
+				},
+				{
+					"id": "hud-protection",
+					"type": "verify",
+					"description": "Verify HUD and Notes windows are excluded from recordings by default",
+					"expect": "Captured display frame contains zero HUD or Notes chrome"
+				}
+			],
+			"platformExceptions": [
+				{
+					"platform": "macos",
+					"reason": "macOS 26+ excludes HUD via SCContentFilter(excludingWindows:) instead of window sharingType."
+				}
+			],
+			"rubric": ["os-chrome", "os-capture-api", "hud-no-clip-teleport"]
+		},
+		{
+			"id": "J2",
+			"group": "Capture & Audio",
+			"surface": "J2 · Real Screen Capture, Live Mic VU Meter & Multi-Track Recording",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/audio_dsp.rs",
+				"crates/openscreen-win/src/capture.rs",
+				"crates/openscreen-win/src/audio_wasapi.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Capture/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Audio/**",
+				"native/linux/openscreen-linux/src/capture.rs",
+				"native/linux/openscreen-linux/src/audio.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"microphoneAttached": true
+			},
+			"actions": [
+				{
+					"id": "j2-mic-enum",
+					"type": "open",
+					"description": "Open Record tab / HUD Device Settings with active microphone",
+					"expect": "Active microphone enumerates by name in selector"
+				},
+				{
+					"id": "j2-vu-meter",
+					"type": "observe",
+					"description": "Feed live audio across speech and silence intervals",
+					"expect": "Live VU equalizer visibly animates between speech and silence frames"
+				},
+				{
+					"id": "j2-record-take",
+					"type": "record",
+					"description": "Run a real screen + audio capture take and stop cleanly",
+					"expect": "Editor opens automatically with recorded screen and audio tracks"
+				},
+				{
+					"id": "j2-ffprobe",
+					"type": "probe",
+					"description": "Verify captured media streams with ffprobe",
+					"expect": "Non-empty file (size > 0) with valid H.264 video and AAC/PCM audio"
+				}
+			],
+			"rubric": ["os-capture-api", "real-capture-audio-sync"],
+			"assertions": {
+				"minDurationSec": 3,
+				"requireAudioTrack": true,
+				"requireMonotonicTimecode": true
+			}
+		},
+		{
+			"id": "CAP-CAM",
+			"group": "Capture & Audio",
+			"surface": "Source Picker, Webcam PiP, Virtual Background & System Audio",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-core/src/camera.rs",
+				"crates/openscreen-win/src/capture.rs",
+				"crates/openscreen-win/src/camera_preview.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Capture/**",
+				"native/linux/openscreen-linux/src/capture.rs",
+				"native/linux/openscreen-linux/src/webcam.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"launchMode": "hud"
+			},
+			"actions": [
+				{
+					"id": "cap-source-picker",
+					"type": "click",
+					"description": "Open source selector and pick display or application window",
+					"expect": "Available displays/windows list cleanly and selection persists in HUD"
+				},
+				{
+					"id": "cap-webcam-preview",
+					"type": "click",
+					"description": "Toggle webcam on and inspect live camera preview in Device Settings",
+					"expect": "Live webcam preview frames update smoothly without stall"
+				},
+				{
+					"id": "cap-bg-seg",
+					"type": "click",
+					"description": "Enable AI background blur and replacement on camera track",
+					"expect": "Background segmentation applies cleanly without artifacts or crash"
+				},
+				{
+					"id": "cap-sys-audio",
+					"type": "record",
+					"description": "Toggle system audio and capture loopback audio",
+					"expect": "System audio stream records cleanly alongside screen track"
+				}
+			],
+			"platformExceptions": [
+				{
+					"platform": "linux",
+					"reason": "Source selection is delegated to XDG Desktop Portal when recording starts."
+				}
+			],
+			"rubric": ["os-capture-api", "real-capture-audio-sync"]
+		},
+		{
+			"id": "J3",
+			"group": "Timeline & Preview",
+			"surface": "J3 · Timeline Ruler & Empty-Lane Smooth Scrubbing",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/timeline.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/compositor/**",
+				"crates/openscreen-win/src/gpu_timeline.rs",
+				"crates/openscreen-win/src/gpu_timeline/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Preview/**",
+				"native/linux/openscreen-linux/src/widgets/timeline/**",
+				"native/linux/openscreen-linux/src/gpu_surface.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "j3-ruler-scrub",
+					"type": "drag",
+					"description": "Click-and-drag horizontally across the timeline ruler",
+					"expect": "Playhead line, transport timecode, and preview frame clock track smoothly"
+				},
+				{
+					"id": "j3-empty-lane",
+					"type": "drag",
+					"description": "Click-and-drag horizontally on empty track lane background",
+					"expect": "Scrubs playhead smoothly and clears selection without grabbing clips or pills"
+				},
+				{
+					"id": "j3-reverse-scrub",
+					"type": "drag",
+					"description": "Scrub backward and forward 20+ steps",
+					"expect": "Forward and backward scrub stay responsive with zero frozen frame stalls"
+				}
+			],
+			"rubric": ["smooth-scrub-no-freeze"],
+			"assertions": {
+				"minDurationSec": 2,
+				"maxFrozenFrameRun": 2,
+				"requireMonotonicTimecode": true
+			}
+		},
+		{
+			"id": "J4",
+			"group": "Timeline & Preview",
+			"surface": "J4 · Timeline Pills (Zoom, Layout, Trim, Audio) Drag & Edge Trim",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/timeline.rs",
+				"crates/openscreen-core/src/layout_regions.rs",
+				"crates/openscreen-win/src/pill_ops.rs",
+				"crates/openscreen-win/src/pill_ops/**",
+				"crates/openscreen-win/src/gpu_timeline.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/linux/openscreen-linux/src/widgets/timeline/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "j4-zoom-pill",
+					"type": "drag",
+					"description": "Add/select Zoom pill, drag body horizontally, then drag left/right edges",
+					"expect": "Zoom pill shifts X and duration updates in Inspector immediately"
+				},
+				{
+					"id": "j4-layout-pill",
+					"type": "drag",
+					"description": "Drag Layout pill body and adjacent boundary handle",
+					"expect": "Layout boundary shifts seamlessly without opening gaps"
+				},
+				{
+					"id": "j4-trim-pill",
+					"type": "drag",
+					"description": "Drag Trim pill body and edge trim handles",
+					"expect": "Trim duration and total timeline transport duration update cleanly"
+				},
+				{
+					"id": "j4-audio-pill",
+					"type": "drag",
+					"description": "Drag imported Audio pill body and trim handles",
+					"expect": "Audio pill moves and trims cleanly with live waveform update"
+				}
+			],
+			"rubric": ["pills-clips-no-regression"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 3
+			}
+		},
+		{
+			"id": "J5",
+			"group": "Timeline & Preview",
+			"surface": "J5 · Timeline Clips (Edit Modal, Crop/Trim, Drag Reorder & Trash Delete)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/timeline.rs",
+				"crates/openscreen-win/src/clip_reorder.rs",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"crates/openscreen-win/src/gpu_dialogs.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/linux/openscreen-linux/src/widgets/timeline/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"minClips": 2
+			},
+			"actions": [
+				{
+					"id": "j5-select-badges",
+					"type": "click",
+					"description": "Select a clip on a multi-clip project and inspect Edit (pencil) and Trash badges",
+					"expect": "Edit pencil and Trash delete badges render crisply on active clip"
+				},
+				{
+					"id": "j5-edit-modal",
+					"type": "click",
+					"description": "Click Edit pencil to open Edit clip modal at 720p+",
+					"expect": "Modal opens with clean top padding and zero clipped X/Y/W/H or Reset/Cancel/Apply buttons"
+				},
+				{
+					"id": "j5-crop-trim",
+					"type": "drag",
+					"description": "Drag crop/trim handles inside Edit clip modal and close",
+					"expect": "Pixel/time fields mutate live and apply cleanly to clip"
+				},
+				{
+					"id": "j5-reorder",
+					"type": "drag",
+					"description": "Drag-reorder one clip across another",
+					"expect": "Clip order updates cleanly and carries/splits anchored pills"
+				},
+				{
+					"id": "j5-trash",
+					"type": "click",
+					"description": "Delete a clip via its Trash badge",
+					"expect": "Target clip removes cleanly without triggering scrub or reorder"
+				}
+			],
+			"rubric": ["pills-clips-no-regression", "modals-responsive-unclipped"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 3
+			}
+		},
+		{
+			"id": "J6",
+			"group": "Timeline & Preview",
+			"surface": "J6 · Webcam PiP Scrubbing Across Clip Boundaries",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/camera.rs",
+				"crates/compositor/**",
+				"crates/openscreen-win/src/compositor_bridge.rs",
+				"crates/openscreen-win/src/camera_preview.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Preview/**",
+				"native/linux/openscreen-linux/src/compositor_bridge.rs",
+				"native/linux/openscreen-linux/src/video_player.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"hasWebcamTrack": true
+			},
+			"actions": [
+				{
+					"id": "j6-load-pip",
+					"type": "open",
+					"description": "Load multi-clip project with webcam PiP visible",
+					"expect": "Preview renders screen video and circular/framed webcam PiP"
+				},
+				{
+					"id": "j6-scrub-forward",
+					"type": "drag",
+					"description": "Scrub forward across webcam-enabled clips and clip boundaries",
+					"expect": "Both screen and webcam PiP frames update on every stop with zero black flashes"
+				},
+				{
+					"id": "j6-scrub-backward",
+					"type": "drag",
+					"description": "Scrub backward across camera and non-camera clip boundaries",
+					"expect": "Zero frozen stale webcam frames; PiP hides/shows accurately per clip"
+				}
+			],
+			"rubric": ["smooth-scrub-no-freeze"],
+			"assertions": {
+				"minDurationSec": 2,
+				"maxFrozenFrameRun": 1,
+				"requireMonotonicTimecode": true
+			}
+		},
+		{
+			"id": "TL-REGIONS",
+			"group": "Timeline & Preview",
+			"surface": "Anchored Modifiers (Zoom, Speed, Trim/Skip, Annotations & Glass Lens Cursor)",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-core/src/timeline.rs",
+				"crates/openscreen-core/src/timeline/**",
+				"crates/openscreen-core/src/layout_regions.rs",
+				"crates/openscreen-core/src/region_clipboard.rs",
+				"crates/openscreen-win/src/pill_ops.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/linux/openscreen-linux/src/widgets/timeline/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "tl-zoom-ease",
+					"type": "edit",
+					"description": "Create Zoom region, adjust zoom depth & focus point, scrub across transition",
+					"expect": "Preview interpolates smoothly in and out without jitter"
+				},
+				{
+					"id": "tl-speed-region",
+					"type": "edit",
+					"description": "Add 2x Speed region and verify transport duration & playback clock",
+					"expect": "Duration compresses accurately and audio stays pitch-coherent"
+				},
+				{
+					"id": "tl-trim-skip",
+					"type": "edit",
+					"description": "Add Trim/Skip region and play across the cut boundary",
+					"expect": "Skipped range is omitted seamlessly in playback and export"
+				},
+				{
+					"id": "tl-annotation-cursor",
+					"type": "edit",
+					"description": "Add annotation callout and toggle Glass Lens cursor & click sounds",
+					"expect": "Annotations stay anchored to clip on reorder; cursor lens renders crisply"
+				}
+			],
+			"rubric": ["pills-clips-no-regression"]
+		},
+		{
+			"id": "TS-WRITING",
+			"group": "Transcript V3",
+			"surface": "Transcript V3 Writing, Overtype, Delete, Undo & Speech Guide (TS-01..06, TS-27..28)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-core/src/transcript_ops.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/win_shell/narration_input.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ClipSpeechGuide.swift",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/writing.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"hasTimedTranscript": true
+			},
+			"actions": [
+				{
+					"id": "ts-01-02-write",
+					"type": "type",
+					"description": "TS-01..02: Open Transcript panel and type continuously across words",
+					"expect": "Words update smoothly while read-only playback playhead remains independent"
+				},
+				{
+					"id": "ts-03-04-delete",
+					"type": "type",
+					"description": "TS-03..04: Overtype selected spans and delete with Backspace/Delete",
+					"expect": "Span boundaries and punctuation adjust cleanly with zero caret jump"
+				},
+				{
+					"id": "ts-06-undo",
+					"type": "hotkey",
+					"description": "TS-06: Press Ctrl/Cmd+Z repeatedly after edits",
+					"expect": "Each edit unwinds deterministically back to original transcript state"
+				},
+				{
+					"id": "ts-27-28-guide",
+					"type": "inspect",
+					"description": "TS-27..28: Inspect own-voice guard and dual pacing guide curves",
+					"expect": "Speech guide renders accurate word-rate markers without clipping"
+				}
+			],
+			"rubric": ["transcript-playhead"]
+		},
+		{
+			"id": "J7",
+			"group": "Transcript V3",
+			"surface": "J7 · Transcript Floating Popup, Voice/Camera Toggles & Left Gutter (TS-07..12)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/narration/**",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/narration_view/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationCanvas.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"hasTimedTranscript": true
+			},
+			"actions": [
+				{
+					"id": "j7-open-popup",
+					"type": "click",
+					"description": "Click inside a word in Transcript to open the floating contextual toolbar",
+					"expect": "Floating popup opens cleanly without shifting transcript text"
+				},
+				{
+					"id": "j7-voice-cam-toggles",
+					"type": "click",
+					"description": "Click Audio/Voice and Camera toggles inside the floating popup",
+					"expect": "Word underline/highlight flips while keeping popup open and caret focused"
+				},
+				{
+					"id": "j7-insert-cut-gutter",
+					"type": "click",
+					"description": "Perform Insert & Cut/Erase (TS-07..10) to expose left-gutter restore badges",
+					"expect": "Left-gutter icons (scissors, undo, camera) render crisp, aligned, zero tofu glyphs"
+				},
+				{
+					"id": "j7-copy-independence",
+					"type": "verify",
+					"description": "Verify duplicated clip copies stay independent on cut/edit (TS-11..12)",
+					"expect": "Editing or cutting one occurrence does not mutate its duplicate"
+				},
+				{
+					"id": "j7-dismiss",
+					"type": "click",
+					"description": "Click outside on Preview canvas and press Esc",
+					"expect": "Floating popup cleanly dismisses on both outside click and Esc"
+				}
+			],
+			"rubric": ["transcript-popup-clean", "transcript-linked"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 3
+			}
+		},
+		{
+			"id": "TS-REVIEW",
+			"group": "Transcript V3",
+			"surface": "Transcript V3 Prepare, Scratch Review, Strategies & Restore (TS-13..24)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/narration/review.rs",
+				"crates/openscreen-win/src/transcript_review.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationCanvas.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/NarrationModel.swift",
+				"native/linux/openscreen-linux/src/widgets/transcript/review.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"hasTimedTranscript": true
+			},
+			"actions": [
+				{
+					"id": "ts-13-16-modes",
+					"type": "click",
+					"description": "TS-13..16: Open Prepare review, switch Simple <-> Advanced control & passage menu",
+					"expect": "Advanced selections survive round-trip back to summary without pre-confirm mutation"
+				},
+				{
+					"id": "ts-17-19-remove",
+					"type": "click",
+					"description": "TS-17..19: Test all 3 global strategies and Remove without generating",
+					"expect": "Removing a voice also removes its linked camera cleanly on confirmation"
+				},
+				{
+					"id": "ts-20-23-guards",
+					"type": "verify",
+					"description": "TS-20..23: Missing-setup guard and live generate/cancel/failure safety",
+					"expect": "Missing credentials explain required setup; cancel leaves live project intact"
+				},
+				{
+					"id": "ts-24-restore",
+					"type": "click",
+					"description": "TS-24: Click Restore originals",
+					"expect": "Original voice, camera, and clip timing restore completely"
+				}
+			],
+			"rubric": ["transcript-linked"]
+		},
+		{
+			"id": "TS-EXPORT",
+			"group": "Transcript V3",
+			"surface": "Transcript Persistence, Reopen & Multi-Speed Caption Export (TS-25..26)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/captions.rs",
+				"crates/openscreen-core/src/narration.rs",
+				"crates/openscreen-core/src/export.rs",
+				"crates/openscreen-core/src/document.rs",
+				"crates/compositor/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"hasTimedTranscript": true
+			},
+			"actions": [
+				{
+					"id": "ts25-save-reopen",
+					"type": "save",
+					"description": "TS-25: Save edited transcript project with cuts & speed regions, close, and reopen",
+					"expect": "All transcript edits, margin markers, and timeline duration match before and after reopen"
+				},
+				{
+					"id": "ts26-export-mp4-subs",
+					"type": "export",
+					"description": "TS-26: Export MP4 with burned captions plus SRT and WebVTT sidecars",
+					"expect": "SRT/WebVTT timestamps match embedded MP4 caption frames across 2x speed and cuts"
+				},
+				{
+					"id": "ts26-ffprobe",
+					"type": "probe",
+					"description": "Verify exported video/audio total duration against transport",
+					"expect": "Decoded output duration matches edited transport with valid video + audio streams"
+				}
+			],
+			"rubric": ["export-ffprobe-parity", "transcript-linked"],
+			"assertions": {
+				"minDurationSec": 2,
+				"requireAudioTrack": true,
+				"requireMonotonicTimecode": true
+			}
+		},
+		{
+			"id": "J8",
+			"group": "UI Polish & Responsiveness",
+			"surface": "J8 · Help '?' Popovers & Hover Tooltips Across All Surfaces",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"crates/openscreen-win/src/hud_gpu.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/**",
+				"native/linux/openscreen-linux/src/widgets/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "j8-transcript-help",
+					"type": "click",
+					"description": "Click '?' help button in Transcript panel",
+					"expect": "Opens localized explanatory popover (never inert or clipped)"
+				},
+				{
+					"id": "j8-inspector-help",
+					"type": "click",
+					"description": "Click '?' buttons across Composition, Camera, Audio, and Cursor Inspector panels",
+					"expect": "Every '?' button opens a readable localized popover"
+				},
+				{
+					"id": "j8-settings-help",
+					"type": "click",
+					"description": "Open Settings -> Voice & Lip-Sync -> Sync Mode '?' help popover",
+					"expect": "Popover opens cleanly inside modal bounds"
+				},
+				{
+					"id": "j8-hover-tooltips",
+					"type": "hover",
+					"description": "Perform 1s real OS pointer hover over icon-only buttons on HUD, HeaderBar, Rail & Timeline",
+					"expect": "Every hovered icon button displays a readable, unclipped native tooltip"
+				}
+			],
+			"rubric": ["os-chrome", "modals-responsive-unclipped"]
+		},
+		{
+			"id": "J9",
+			"group": "UI Polish & Responsiveness",
+			"surface": "J9 · Inspector & Timeline Resize Dividers + Bottom Breathing Margin",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-win/src/panel_resize.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/linux/openscreen-linux/src/widgets/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "j9-vertical-divider",
+					"type": "drag",
+					"description": "Drag vertical Inspector divider left and right",
+					"expect": "Preview and Inspector panes resize smoothly within legal bounds"
+				},
+				{
+					"id": "j9-horizontal-divider",
+					"type": "drag",
+					"description": "Drag horizontal Timeline divider up and down",
+					"expect": "Timeline height resizes smoothly without clipping ruler or track lanes"
+				},
+				{
+					"id": "j9-bottom-margin",
+					"type": "inspect",
+					"description": "Inspect bottom margin below Inspector card (including tall Transcript panel)",
+					"expect": "Clean bottom breathing margin retained above Timeline divider in default and resized states"
+				}
+			],
+			"rubric": ["modals-responsive-unclipped"],
+			"assertions": {
+				"minDurationSec": 2,
+				"maxFrozenFrameRun": 3
+			}
+		},
+		{
+			"id": "J10",
+			"group": "UI Polish & Responsiveness",
+			"surface": "J10 · App-Wide Native OS Cursor Consistency",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/src/hud_gpu.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/**",
+				"native/linux/openscreen-linux/src/widgets/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "j10-clickable",
+					"type": "hover",
+					"description": "Hover enabled clickable buttons across HUD, HeaderBar, Rail, Inspector, Timeline & Modals",
+					"expect": "Real OS cursor API reports pointing hand (pointer/hand)"
+				},
+				{
+					"id": "j10-text-inputs",
+					"type": "hover",
+					"description": "Hover text inputs (Transcript, Settings API key, Preset name, Avatar script)",
+					"expect": "Real OS cursor API reports I-Beam (text/xterm)"
+				},
+				{
+					"id": "j10-resize-handles",
+					"type": "hover",
+					"description": "Hover pane resize dividers and pill trim edges",
+					"expect": "Real OS cursor API reports ew-resize / ns-resize directional arrows"
+				},
+				{
+					"id": "j10-empty-disabled",
+					"type": "hover",
+					"description": "Hover empty canvas/timeline background and disabled buttons",
+					"expect": "Real OS cursor API reports default arrow (default/left_ptr)"
+				}
+			],
+			"rubric": ["os-cursor-api", "os-chrome"],
+			"assertions": {
+				"minDurationSec": 2
+			}
+		},
+		{
+			"id": "J11",
+			"group": "UI Polish & Responsiveness",
+			"surface": "J11 · Modals & Forms (AI Settings 4 Tabs, Presets, Avatar Studio & Export)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"crates/openscreen-win/src/dialogs_layout/**",
+				"crates/openscreen-win/src/gpu_dialogs.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/linux/openscreen-linux/src/widgets/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "j11-ai-settings",
+					"type": "click",
+					"description": "Open AI Settings and navigate all 4 tabs, click Sync Mode and type in inputs",
+					"expect": "All 4 tabs render unclipped at 720p+ and accept live clicks and typed input"
+				},
+				{
+					"id": "j11-presets",
+					"type": "click",
+					"description": "Open Presets modal, enter preset name, save, and close via Esc",
+					"expect": "Preset saves cleanly and Esc closes modal"
+				},
+				{
+					"id": "j11-avatar-studio",
+					"type": "click",
+					"description": "Open Avatar Script Studio, type script text, click +0.5s, close via X",
+					"expect": "Controls update immediately and X dismisses modal cleanly"
+				},
+				{
+					"id": "j11-export-modal",
+					"type": "click",
+					"description": "Open Export modal, change settings, close via both X and Esc",
+					"expect": "Export modal remains unclipped and dismisses cleanly (including post-export)"
+				}
+			],
+			"rubric": ["modals-responsive-unclipped"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 3
+			}
+		},
+		{
+			"id": "J13",
+			"group": "UI Polish & Responsiveness",
+			"surface": "J13 · Responsive Window Resize (1920x1080 -> 1280x720 -> 1024x680 -> 960x680)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/linux/openscreen-linux/src/widgets/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "j13-resize-1280",
+					"type": "resize",
+					"description": "Resize Editor window to 1280x720",
+					"expect": "HeaderBar, Preview stage, Inspector, and Timeline align with zero overlap"
+				},
+				{
+					"id": "j13-resize-1024",
+					"type": "resize",
+					"description": "Resize Editor window to 1024x680",
+					"expect": "Project title ellipsizes cleanly, Export button stays fully visible, Preview >= 320px"
+				},
+				{
+					"id": "j13-resize-960",
+					"type": "resize",
+					"description": "Resize Editor window to narrow 960x680",
+					"expect": "Center tabs stay legible and bottom margin above Timeline stays intact"
+				},
+				{
+					"id": "j13-modals-narrow",
+					"type": "click",
+					"description": "Open Edit Clip, Settings, and Export modals at 1024x680 and 960x680",
+					"expect": "Zero clipped bottom action buttons or overflowing controls at narrow widths"
+				}
+			],
+			"rubric": ["modals-responsive-unclipped"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 3
+			}
+		},
+		{
+			"id": "UI-SHELL",
+			"group": "UI Polish & Responsiveness",
+			"surface": "Themes, i18n Locales, Window Bounds & Project Persistence",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-core/src/document.rs",
+				"crates/openscreen-core/src/store.rs",
+				"crates/openscreen-win/src/presets_store.rs",
+				"crates/openscreen-win/src/recordings_store.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/I18n/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Theme/**",
+				"native/linux/openscreen-linux/src/i18n.rs",
+				"native/linux/openscreen-linux/src/theme.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "shell-theme",
+					"type": "click",
+					"description": "Toggle Dark/Light themes across Editor, Inspector, and Modals",
+					"expect": "Theme switches cleanly with zero unreadable text contrast"
+				},
+				{
+					"id": "shell-i18n",
+					"type": "click",
+					"description": "Switch UI language (EN/FR) and inspect HUD, Editor, Inspector, and Modals",
+					"expect": "All labels localize cleanly with zero missing keys or overflow"
+				},
+				{
+					"id": "shell-persist",
+					"type": "save",
+					"description": "Save project, quit app, relaunch, and reopen project",
+					"expect": "Window bounds, clips, pills, camera, and audio restore identically"
+				}
+			],
+			"rubric": ["os-chrome"]
+		},
+		{
+			"id": "J12",
+			"group": "Export & Compositor",
+			"surface": "J12 · Undo/Redo & Real Native GPU MP4 Export + ffprobe Verification",
+			"priority": "P0",
+			"gate": "smoke-core",
+			"watchPaths": [
+				"crates/compositor/**",
+				"crates/openscreen-core/src/export.rs",
+				"crates/openscreen-core/src/commands.rs",
+				"crates/openscreen-win/src/compositor_bridge.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Services/**",
+				"native/linux/openscreen-linux/src/exporter.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "j12-undo",
+					"type": "click",
+					"description": "Click Undo after a timeline pill edit",
+					"expect": "Reverts the pill edit cleanly on timeline and preview"
+				},
+				{
+					"id": "j12-redo",
+					"type": "click",
+					"description": "Click Redo",
+					"expect": "Reapplies the pill edit cleanly"
+				},
+				{
+					"id": "j12-export-mp4",
+					"type": "export",
+					"description": "Open Export, choose Source 30fps MP4, and export to real .mp4 file",
+					"expect": "Progress updates smoothly to 100% completion with zero errors"
+				},
+				{
+					"id": "j12-ffprobe",
+					"type": "probe",
+					"description": "Probe output .mp4 with ffprobe",
+					"expect": "size > 0, valid H.264 video + AAC audio streams, duration matches edited timeline"
+				}
+			],
+			"rubric": ["export-ffprobe-parity"],
+			"assertions": {
+				"minDurationSec": 2,
+				"requireAudioTrack": true,
+				"requireMonotonicTimecode": true,
+				"maxPreviewExportDelta": 0.05
+			}
+		},
+		{
+			"id": "EXP-MULTI",
+			"group": "Export & Compositor",
+			"surface": "Multi-Clip + Webcam + Speed-Region Audio Export & Performance Floor",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/compositor/**",
+				"crates/openscreen-core/src/export.rs",
+				"crates/openscreen-core/src/audio_dsp.rs",
+				"crates/openscreen-core/src/perf_telemetry.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"minClips": 2,
+				"hasWebcamTrack": true
+			},
+			"actions": [
+				{
+					"id": "exp-idle-cpu",
+					"type": "measure",
+					"description": "Measure idle Editor CPU with project open",
+					"expect": "Idle CPU stays below 1% on all 3 platforms (0.0%-0.6% target)"
+				},
+				{
+					"id": "exp-multi-export",
+					"type": "export",
+					"description": "Export multi-clip + webcam PiP + speed region project via native compositor",
+					"expect": "Completes cleanly with decode.webcam = 0 waste and HW throughput floor"
+				},
+				{
+					"id": "exp-audio-sync",
+					"type": "probe",
+					"description": "Inspect exported audio waveform and duration across speed & cut joins",
+					"expect": "Zero A/V drift, zero clipped pops at clip joins, monotonic PTS"
+				}
+			],
+			"rubric": ["export-ffprobe-parity"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 1,
+				"requireAudioTrack": true,
+				"requireMonotonicTimecode": true,
+				"maxPreviewExportDelta": 0.05
+			}
+		},
+		{
+			"id": "MCP-STDIO",
+			"group": "MCP & CLI",
+			"surface": "Packaged Native MCP Server — 16-Case Stdio & Local Whisper Suite (MCP-01..16)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-mcp/**",
+				"crates/openscreen-cli/**",
+				"crates/openscreen-core/src/stt.rs",
+				"crates/openscreen-core/src/captions.rs",
+				"crates/openscreen-core/src/narration/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"packagedBuild": true,
+				"allowPaid": false
+			},
+			"actions": [
+				{
+					"id": "mcp-01-04",
+					"type": "cli",
+					"description": "MCP-01..04: Initialize both packaged binaries, WAV take, camera marker removal & restore",
+					"expect": "All 4 scenarios pass with zero source project mutation"
+				},
+				{
+					"id": "mcp-05-09",
+					"type": "cli",
+					"description": "MCP-05..09: Migrate 2.5.0 project, preview after 2s pause, checkpoints & legacy cuts",
+					"expect": "Legacy project migration and cut joins match expected audio & frame boundaries"
+				},
+				{
+					"id": "mcp-10-12",
+					"type": "cli",
+					"description": "MCP-10..12: Local Whisper transcription & insertion on packaged binary (allowPaid=false)",
+					"expect": "Offline local Whisper succeeds cleanly across macOS, Windows, and Linux"
+				},
+				{
+					"id": "mcp-13-16",
+					"type": "cli",
+					"description": "MCP-13..16: Silent clip edit, multi-speed SRT/WebVTT & embedded caption frame alignment",
+					"expect": "16/16 stdio scenarios PASS with identical SRT/WebVTT across all 3 OSes"
+				}
+			],
+			"rubric": ["mcp-parity-no-mutation", "export-ffprobe-parity"],
+			"assertions": {
+				"requireAudioTrack": true,
+				"requireMonotonicTimecode": true
+			}
+		},
+		{
+			"id": "MCP-HTTP",
+			"group": "MCP & CLI",
+			"surface": "Standalone MCP Server over Loopback HTTP & Revision Immutability",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-mcp/**",
+				"crates/openscreen-cli/**",
+				"crates/openscreen-core/src/captions.rs",
+				"crates/openscreen-core/src/export.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"transport": "loopback-http"
+			},
+			"actions": [
+				{
+					"id": "mcp-http-connect",
+					"type": "cli",
+					"description": "Connect official MCP SDK client over loopback HTTP to packaged server",
+					"expect": "Handshake succeeds and tools/resources enumerate identically to stdio"
+				},
+				{
+					"id": "mcp-http-inspect",
+					"type": "cli",
+					"description": "Inspect multi-clip project with visible cut groups and speed regions",
+					"expect": "Reports exact visible cut groups and occurrence durations"
+				},
+				{
+					"id": "mcp-http-export",
+					"type": "export",
+					"description": "Export SRT, WebVTT, and MP4 and hash source .openscreen before & after",
+					"expect": "Source .openscreen SHA-256 and revision stay unchanged; cues match MP4 frames"
+				}
+			],
+			"rubric": ["mcp-parity-no-mutation"]
+		},
+		{
+			"id": "UPD-V3",
+			"group": "Updater & Platform",
+			"surface": "Native V3 In-Place Updater (latest-v3.json) & Click-Only Install",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Services/**",
+				"native/linux/openscreen-linux/src/desktop.rs",
+				".github/workflows/release-native.yml"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"packagedBuild": true
+			},
+			"actions": [
+				{
+					"id": "upd-detect",
+					"type": "verify",
+					"description": "Run packaged rc.N against latest-v3.json feed pointing to rc.(N+1)",
+					"expect": "Background update check surfaces blue Update button in HUD, Editor, and Tray"
+				},
+				{
+					"id": "upd-quit-noop",
+					"type": "click",
+					"description": "Quit app while update button is visible without clicking Update",
+					"expect": "Nothing installs on quit; relaunching still runs rc.N"
+				},
+				{
+					"id": "upd-click-install",
+					"type": "click",
+					"description": "Click Update button explicitly",
+					"expect": "Downloads, verifies, installs, and relaunches cleanly at rc.(N+1)"
+				}
+			],
+			"platformExceptions": [
+				{
+					"platform": "macos",
+					"reason": "Must test via signed rc.N -> rc.(N+1) feed without modifying signed .app bundle seal."
+				}
+			],
+			"rubric": ["os-updater-package", "updater-click-only"]
+		},
+		{
+			"id": "PLAT-NATIVE",
+			"group": "Updater & Platform",
+			"surface": "OS Packaging, Signing/Notarization, Permissions & Diagnostics Bundle",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"crates/openscreen-win/**",
+				"native/macos/OpenScreenApp/**",
+				"native/linux/openscreen-linux/**",
+				".github/workflows/release-native.yml"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"packagedBuild": true
+			},
+			"actions": [
+				{
+					"id": "plat-install",
+					"type": "launch",
+					"description": "Install and launch packaged artifact (EXE/NSIS, DMG/ZIP, AppImage/DEB)",
+					"expect": "Launches cleanly with zero missing DLL/dylib/so errors and valid signature"
+				},
+				{
+					"id": "plat-perms",
+					"type": "verify",
+					"description": "Verify native Screen Recording, Microphone, and Camera permission flows",
+					"expect": "Permissions resolve cleanly and single-instance lock refocuses running window"
+				},
+				{
+					"id": "plat-diag",
+					"type": "click",
+					"description": "Trigger Save Diagnostics from Tray/Help menu",
+					"expect": "Generates complete diagnostics archive with commit SHA and GPU backend info"
+				}
+			],
+			"platformExceptions": [
+				{
+					"platform": "macos",
+					"reason": "Developer ID signed & Apple notarized DMG/ZIP verified via spctl --assess."
+				}
+			],
+			"rubric": ["os-updater-package", "os-capture-api"]
+		}
+	]
+}

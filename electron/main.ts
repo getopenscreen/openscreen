@@ -1285,7 +1285,12 @@ if (!cliCommand) {
 			try {
 				const parsed = new URL(url);
 				if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-					void shell.openExternal(parsed.toString());
+					// openExternal rejects asynchronously when the OS cannot launch
+					// a browser; the surrounding try/catch cannot see that, and an
+					// unhandled rejection is rethrown by the process error handler.
+					shell.openExternal(parsed.toString()).catch((error) => {
+						console.warn("[navigation] could not open external URL:", url, error);
+					});
 				}
 			} catch {
 				// Unparseable URL: refuse silently.

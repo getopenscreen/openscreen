@@ -5056,6 +5056,21 @@ export function registerIpcHandlers(
 		},
 	);
 
+	// Atomic replace renames a temp file over the destination, which would
+	// replace a symlinked project file itself instead of updating the file it
+	// points at (the old fs.writeFile followed the link). Resolve the link
+	// first so the real destination is replaced and the alias stays a link.
+	// A broken link resolves to its target path, so saving recreates the
+	// target like fs.writeFile did. Non-links and new files pass through.
+	async function resolveProjectSaveTarget(filePath: string): Promise<string> {
+		const stats = await fs.lstat(filePath).catch(() => null);
+		if (!stats?.isSymbolicLink()) return filePath;
+		const real = await fs.realpath(filePath).catch(() => null);
+		if (real) return real;
+		const linkTarget = await fs.readlink(filePath).catch(() => null);
+		return linkTarget ? path.resolve(path.dirname(filePath), linkTarget) : filePath;
+	}
+
 	async function saveProjectFile(
 		projectData: unknown,
 		suggestedName?: string,
@@ -5071,7 +5086,7 @@ export function registerIpcHandlers(
 				// Atomic replace, like export writes: a crash mid-save must not
 				// truncate the existing project file.
 				await writeFileReplacing(
-					trustedExistingProjectPath,
+					await resolveProjectSaveTarget(trustedExistingProjectPath),
 					Buffer.from(JSON.stringify(projectData, null, 2), "utf-8"),
 				);
 				currentProjectPath = trustedExistingProjectPath;
@@ -5110,7 +5125,7 @@ export function registerIpcHandlers(
 			}
 
 			await writeFileReplacing(
-				result.filePath,
+				await resolveProjectSaveTarget(result.filePath),
 				Buffer.from(JSON.stringify(projectData, null, 2), "utf-8"),
 			);
 			currentProjectPath = result.filePath;
@@ -5130,15 +5145,17 @@ export function registerIpcHandlers(
 		}
 	}
 
-	// A real project file is JSON metadata: kilobytes to a few megabytes. Refuse
-	// anything far larger before reading it whole into the main process, so a
-	// shared or corrupt .openscreen cannot freeze or OOM the app on open.
-	const MAX_PROJECT_FILE_BYTES = 64 * 1024 * 1024;
+	// A project file is JSON, but the editor inlines annotation image uploads
+	// as data URLs, so a legitimate project can reach tens of megabytes and
+	// beyond. 256 MiB leaves ample room for that while still refusing the
+	// multi-gigabyte shared or corrupt .openscreen that would freeze or OOM
+	// the main process when read and parsed whole.
+	const MAX_PROJECT_FILE_BYTES = 256 * 1024 * 1024;
 	async function readProjectFileContent(filePath: string): Promise<string> {
 		const stats = await fs.stat(filePath);
 		if (stats.size > MAX_PROJECT_FILE_BYTES) {
 			throw new Error(
-				`Project file is too large (${Math.round(stats.size / 1024 / 1024)} MB, limit 64 MB)`,
+				`Project file is too large (${Math.round(stats.size / 1024 / 1024)} MB, limit ${MAX_PROJECT_FILE_BYTES / 1024 / 1024} MB)`,
 			);
 		}
 		return fs.readFile(filePath, "utf-8");

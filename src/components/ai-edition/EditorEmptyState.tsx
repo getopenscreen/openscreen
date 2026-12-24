@@ -39,6 +39,10 @@ export function EditorEmptyState({
 	const tc = useScopedT("common");
 	const [isDraggingOver, setIsDraggingOver] = useState(false);
 	const [dropError, setDropError] = useState<DropError>(null);
+	// The main process's own reason for a failed project load (e.g. the file
+	// is over the size limit), shown under the generic dialog message so the
+	// failure is not silent about why.
+	const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
 	const lastDropErrorRef = useRef<Exclude<DropError, null>>("unsupported-format");
 	if (dropError !== null) {
 		lastDropErrorRef.current = dropError;
@@ -83,15 +87,24 @@ export function EditorEmptyState({
 		[loadProject],
 	);
 
+	const showLoadError = useCallback((detail?: string | null) => {
+		setLoadErrorDetail(detail?.replace(/^Error:\s*/, "") || null);
+		setDropError("load-failed");
+	}, []);
+
 	const handleLoadProject = useCallback(async () => {
 		try {
 			const result = await window.electronAPI?.loadProjectFile?.();
-			if (!result?.success || !result.project) return;
+			if (!result || result.canceled) return;
+			if (!result.success || !result.project) {
+				showLoadError(result.error ?? result.message);
+				return;
+			}
 			await openLoadedProject(result);
-		} catch {
-			setDropError("load-failed");
+		} catch (err) {
+			showLoadError(err instanceof Error ? err.message : String(err));
 		}
-	}, [openLoadedProject]);
+	}, [openLoadedProject, showLoadError]);
 
 	const handleDragOver = useCallback((e: React.DragEvent) => {
 		e.preventDefault();
@@ -130,16 +143,16 @@ export function EditorEmptyState({
 			}
 			const result = await window.electronAPI?.loadProjectFileFromPath?.(filePath);
 			if (!result?.success || !result.project) {
-				setDropError("load-failed");
+				showLoadError(result?.error ?? result?.message);
 				return;
 			}
 			try {
 				await openLoadedProject(result);
-			} catch {
-				setDropError("load-failed");
+			} catch (err) {
+				showLoadError(err instanceof Error ? err.message : String(err));
 			}
 		},
-		[openLoadedProject],
+		[openLoadedProject, showLoadError],
 	);
 
 	return (
@@ -156,7 +169,15 @@ export function EditorEmptyState({
 				</div>
 			) : null}
 
-			<Dialog open={dropError !== null} onOpenChange={(open) => !open && setDropError(null)}>
+			<Dialog
+				open={dropError !== null}
+				onOpenChange={(open) => {
+					if (!open) {
+						setDropError(null);
+						setLoadErrorDetail(null);
+					}
+				}}
+			>
 				<DialogContent className={styles.previewEmptyDialog}>
 					<DialogHeader className={styles.previewEmptyDialogHeader}>
 						<div className={styles.previewEmptyDialogHeaderInner}>
@@ -182,10 +203,21 @@ export function EditorEmptyState({
 								? t("emptyState.dropErrors.unsupportedFormatMessage")
 								: t("emptyState.dropErrors.couldNotOpenMessage")}
 						</p>
+						{lastDropErrorRef.current === "load-failed" && loadErrorDetail ? (
+							<p
+								className={styles.previewEmptyDialogMessage}
+								style={{ overflowWrap: "anywhere" }}
+							>
+								{loadErrorDetail}
+							</p>
+						) : null}
 					</div>
 					<button
 						type="button"
-						onClick={() => setDropError(null)}
+						onClick={() => {
+							setDropError(null);
+							setLoadErrorDetail(null);
+						}}
 						className={styles.previewEmptyDialogClose}
 					>
 						<X className={styles.previewEmptyDialogCloseIcon} />

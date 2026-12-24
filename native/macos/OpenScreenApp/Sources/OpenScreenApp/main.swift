@@ -296,7 +296,16 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             ].compactMap { $0 }
         }
 
+        capture.onRecordingStartFailed = { message in
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = message
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+
         let startCountdownAndCapture: (Bool) -> Void = { appendToCurrent in
+            guard capture.canStartRecording() else { return }
             let beginCapture = {
                 let sec = Int(services.settings.recCountdownSec)
                 countdown.startCountdown(seconds: sec) {

@@ -5,6 +5,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import OpenScreenCoreBridge
 import os
 import QuartzCore
 import ScreenCaptureKit
@@ -16,7 +17,7 @@ private func logCaptureInfo(_ message: String) {
     fputs("[OpenScreen][ScreenCapture] \(message)\n", stderr)
 }
 
-private func logCaptureWarning(_ message: String) {
+func logCaptureWarning(_ message: String) {
     captureLogger.warning("\(message, privacy: .public)")
     fputs("[OpenScreen][ScreenCapture][WARN] \(message)\n", stderr)
 }
@@ -302,6 +303,8 @@ public enum CaptureError: Error, LocalizedError {
     case sourceNotFound(String)
     case writerSetupFailed(String)
     case recordingFailed(String)
+    /// Already worded for the user.
+    case notEnoughSpace(String)
 
     public var errorDescription: String? {
         switch self {
@@ -309,6 +312,7 @@ public enum CaptureError: Error, LocalizedError {
         case let .sourceNotFound(id): return "Capture source '\(id)' is no longer available."
         case let .writerSetupFailed(msg): return "AVAssetWriter failed: \(msg)"
         case let .recordingFailed(msg): return "Screen recording failed: \(msg)"
+        case let .notEnoughSpace(msg): return msg
         }
     }
 }
@@ -1368,6 +1372,10 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     public var onRecordingFinished: ((URL) -> Void)?
     public var onSessionCompleted: ((CapturedSessionResult) -> Void)?
     public var onRecordingCancelled: ((Bool) -> Void)?
+    /// A recording could not start. The message is for the user.
+    public var onRecordingStartFailed: ((String) -> Void)?
+    /// Replaced in tests.
+    var freeSpace: (URL) -> UInt64? = NativeScreenCaptureManager.availableBytes
 
     private var stream: SCStream?
     private var systemAudioStream: SCStream?
@@ -1382,6 +1390,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var pausedStartedAt: Date?
     private var totalPausedDuration: TimeInterval = 0
     private var lastContent: SCShareableContent?
+    private var isChoosingRestartSource = false
     private var pickerBridge: AnyObject?
     private var pendingPickerFilter: SCContentFilter?
     private var pendingSystemPickerCompletion: ((CaptureSourceDescriptor?) -> Void)?
@@ -1732,6 +1741,40 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         return cfg
     }
 
+    nonisolated static func availableBytes(at dir: URL) -> UInt64? {
+        let values = try? dir.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey,
+        ])
+        // The first one counts what macOS can purge, but reads 0 on some external and network disks.
+        return [values?.volumeAvailableCapacityForImportantUsage, values?.volumeAvailableCapacity.map(Int64.init)]
+            .compactMap { $0 }.max().map { UInt64(max(0, $0)) }
+    }
+
+    private func requireRecordingSpace(in directory: URL?) throws {
+        let dir = directory ?? AppServicesStore.shared.recordingsDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let free = freeSpace(dir),
+              let mib = OpenScreenAppServices.lowRecordingSpaceMiB(freeBytes: free) else { return }
+        let message = LocalizationManager.shared.string(
+            "dialogs.recording.lowDiskSpace",
+            fallback: "Not enough disk space to start recording (only {{availableMb}} MB free). Free up space or choose a different recordings folder, then try again."
+        )
+        throw CaptureError.notEnoughSpace(message.replacingOccurrences(of: "{{availableMb}}", with: String(mib)))
+    }
+
+    /// `false`, after telling the user why, when a recording cannot start. Asked before the source
+    /// picker and the countdown, so they are not run for nothing.
+    public func canStartRecording(outputDirectory: URL? = nil) -> Bool {
+        do {
+            try requireRecordingSpace(in: outputDirectory)
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            onRecordingStartFailed?(error.localizedDescription)
+            return false
+        }
+    }
+
     public func startRecording(outputDirectory: URL? = nil, appendToCurrentProject: Bool? = nil) async {
         guard !isRecording, !isSaving else { return }
         if let appendToCurrentProject {
@@ -1744,6 +1787,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         var startedAuxAudioStream: SCStream?
 
         do {
+            try requireRecordingSpace(in: outputDirectory)
             let filter: SCContentFilter
             let fallbackBounds: CGRect
             let fallbackDisplayID: CGDirectDisplayID
@@ -1980,6 +2024,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             let errMsg = error.localizedDescription
             logCaptureError("startRecording failed: \(errMsg)")
             lastError = errMsg
+            onRecordingStartFailed?(errMsg)
         }
     }
 
@@ -2032,21 +2077,80 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     public func restartRecording() async {
-        let wasAppend = appendToCurrentProjectOnStop
-        await cancelRecording()
-        if PermissionsManager.usesSystemPickerByDefault() {
-            presentSystemContentPicker { [weak self] source in
-                guard source != nil else { return }
-                Task { @MainActor in
-                    await self?.startRecording(appendToCurrentProject: wasAppend)
+        guard isRecording, !isChoosingRestartSource, canStartRecording() else { return }
+        guard PermissionsManager.usesSystemPickerByDefault() else {
+            pendingPickerFilter = nil
+            await replaceTake()
+            return
+        }
+        // The current take waits while the user picks a source, and goes on if they pick none.
+        let wasPaused = isPaused
+        if !wasPaused { togglePause() }
+        isChoosingRestartSource = true
+        presentSystemContentPicker { [weak self] source in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isChoosingRestartSource = false
+                if source != nil {
+                    await self.replaceTake()
+                } else if !wasPaused, self.isPaused {
+                    self.togglePause()
                 }
+            }
+        }
+    }
+
+    /// Starts a new take, and deletes the current one only once the new one has an image.
+    /// If the new take cannot start, the current one opens as if the user had pressed Stop.
+    private func replaceTake() async {
+        guard isRecording else { return }
+        let wasAppend = appendToCurrentProjectOnStop
+        let filter = pendingPickerFilter
+        let previous = await finishTake()
+        pendingPickerFilter = filter
+        await startRecording(appendToCurrentProject: wasAppend)
+        guard isRecording else {
+            if let previous {
+                deliver(previous)
+            } else {
+                onRecordingCancelled?(wasAppend)
             }
             return
         }
-        await startRecording(appendToCurrentProject: wasAppend)
+        guard let previous else { return }
+        let current = lastOutputURL
+        for _ in 0..<50 where isRecording && lastOutputURL == current {
+            if writerQueue.sync(execute: { writerSink.hasStartedSession }) {
+                Self.deleteTake(previous)
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        // No image yet: the previous take stays in the recordings folder.
+    }
+
+    static func deleteTake(_ session: CapturedSessionResult) {
+        CaptureSourceWav.removeTake(at: session.videoURL)
+        for file in [session.cursorURL, session.webcamURL].compactMap({ $0 }) {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     public func stopRecording() async -> URL? {
+        guard let session = await finishTake() else { return nil }
+        lastError = nil
+        deliver(session)
+        return session.videoURL
+    }
+
+    private func deliver(_ session: CapturedSessionResult) {
+        lastSession = session
+        onRecordingFinished?(session.videoURL)
+        onSessionCompleted?(session)
+    }
+
+    /// Ends the current take and saves its files, without opening it.
+    private func finishTake() async -> CapturedSessionResult? {
         guard isRecording else { return nil }
         stopTimersAndCursorSampling()
         DesktopIconsOverlayController.shared.hide()
@@ -2108,7 +2212,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         }
 
         let cursorURL = persistCursorSidecar(videoURL: outURL)
-        let session = CapturedSessionResult(
+        return CapturedSessionResult(
             videoURL: outURL,
             cursorURL: cursorURL,
             webcamURL: webcamOutURL,
@@ -2122,11 +2226,6 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             sourceTitle: selectedSource?.title ?? "Screen Recording",
             appendToCurrentProject: appendFlag
         )
-        lastError = nil
-        lastSession = session
-        onRecordingFinished?(outURL)
-        onSessionCompleted?(session)
-        return outURL
     }
 
     private func probeRecordedVideo(url: URL) async -> (durationSec: Double?, width: UInt32?, height: UInt32?, fps: Double?) {

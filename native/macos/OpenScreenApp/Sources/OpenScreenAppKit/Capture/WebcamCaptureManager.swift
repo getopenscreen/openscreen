@@ -37,7 +37,17 @@ public enum CameraQualityPreset: String, CaseIterable, Identifiable, Sendable {
 
 @MainActor
 public final class WebcamCaptureManager: NSObject, ObservableObject {
-    public static let shared = WebcamCaptureManager()
+    private static let qualityKey = "openscreen-camera-quality"
+    public static let shared: WebcamCaptureManager = {
+        let manager = WebcamCaptureManager()
+        manager.restoreQuality()
+        return manager
+    }()
+
+    func restoreQuality() {
+        let saved = UserDefaults.standard.string(forKey: Self.qualityKey)
+        qualityPreset = saved.flatMap(CameraQualityPreset.init) ?? qualityPreset
+    }
 
     /// Filters out internal macOS CoreAudio aggregate devices (e.g. `CADefaultDeviceAggregate-*`).
     public static func filterUserAudioDevices(_ devices: [CaptureDeviceDescriptor]) -> [CaptureDeviceDescriptor] {
@@ -67,6 +77,7 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
     }
     @Published public var qualityPreset: CameraQualityPreset = .p2160 {
         didSet {
+            UserDefaults.standard.set(qualityPreset.rawValue, forKey: Self.qualityKey)
             if isRunning && oldValue != qualityPreset {
                 restartPreview()
             }
@@ -231,8 +242,14 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
             captureSession.addInput(input)
         }
 
-        // Now negotiate the highest preset supported by the attached camera.
-        let candidates: [AVCaptureSession.Preset] = [preset, .hd1920x1080, .hd1280x720, .high]
+        // Now negotiate the highest preset supported by the attached camera. There is no preset
+        // between 1080p and 4K, so a 1440p camera takes `.high`, its own best mode.
+        let above1080p = resolvedDevice?.formats.contains {
+            CMVideoFormatDescriptionGetDimensions($0.formatDescription).width > 1920
+        } ?? false
+        let candidates: [AVCaptureSession.Preset] = preset == .hd4K3840x2160 && above1080p
+            ? [preset, .high]
+            : [preset, .hd1920x1080, .hd1280x720, .high]
         for candidate in candidates {
             if captureSession.canSetSessionPreset(candidate) {
                 captureSession.sessionPreset = candidate
@@ -275,7 +292,7 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
         }
         let dims = qualityPreset.dimensions
         do {
-            try webcamWriter.start(outputURL: url, width: dims.width, height: dims.height)
+            try webcamWriter.start(outputURL: url, maxWidth: dims.width, maxHeight: dims.height)
             isRecordingWebcam = true
         } catch {
             lastError = "Webcam writer failed: \(error.localizedDescription)"
@@ -558,10 +575,11 @@ extension WebcamCaptureManager: AVCaptureVideoDataOutputSampleBufferDelegate, AV
     }
 }
 
-private final class WebcamFileWriter: @unchecked Sendable {
+final class WebcamFileWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
+    private var maxSize = (width: 0, height: 0)
     private var outputURL: URL?
     private var startedSession = false
     private var paused = false
@@ -569,27 +587,21 @@ private final class WebcamFileWriter: @unchecked Sendable {
     private var totalPausedDuration: CMTime = .zero
     private var lastAppendedPTS: CMTime?
 
-    func start(outputURL: URL, width: Int, height: Int) throws {
+    /// The size to record: what the camera delivers, reduced to the chosen quality, never enlarged.
+    static func outputSize(width: Int, height: Int, maxWidth: Int, maxHeight: Int) -> (width: Int, height: Int) {
+        let long = Double(max(width, height)), short = Double(min(width, height))
+        let scale = min(1, Double(maxWidth) / long, Double(maxHeight) / short)
+        let even = { (side: Int) in max(2, Int((Double(side) * scale / 2).rounded(.down)) * 2) }
+        return (even(width), even(height))
+    }
+
+    func start(outputURL: URL, maxWidth: Int, maxHeight: Int) throws {
         try? FileManager.default.removeItem(at: outputURL)
         let w = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
-        let settings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 4_000_000,
-                AVVideoExpectedSourceFrameRateKey: 30,
-            ],
-        ]
-        let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-        vIn.expectsMediaDataInRealTime = true
-        if w.canAdd(vIn) {
-            w.add(vIn)
-        }
-        w.startWriting()
         lock.lock()
         self.writer = w
-        self.input = vIn
+        self.input = nil
+        self.maxSize = (maxWidth, maxHeight)
         self.outputURL = outputURL
         self.startedSession = false
         self.paused = false
@@ -597,6 +609,33 @@ private final class WebcamFileWriter: @unchecked Sendable {
         self.totalPausedDuration = .zero
         self.lastAppendedPTS = nil
         lock.unlock()
+    }
+
+    /// The first image tells the size the camera really delivers.
+    private func openInput(for sampleBuffer: CMSampleBuffer, in w: AVAssetWriter) -> AVAssetWriterInput? {
+        guard w.status == .unknown, let image = CMSampleBufferGetImageBuffer(sampleBuffer) else { return nil }
+        let size = Self.outputSize(
+            width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image),
+            maxWidth: maxSize.width, maxHeight: maxSize.height
+        )
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: size.width,
+            AVVideoHeightKey: size.height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 4_000_000,
+                AVVideoExpectedSourceFrameRateKey: 30,
+            ],
+        ]
+        let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        vIn.expectsMediaDataInRealTime = true
+        guard w.canAdd(vIn) else { return nil }
+        w.add(vIn)
+        guard w.startWriting() else {
+            logCaptureWarning("Webcam writer failed: \(w.error?.localizedDescription ?? "unknown")")
+            return nil
+        }
+        return vIn
     }
 
     func setPaused(_ shouldPause: Bool) {
@@ -664,10 +703,11 @@ private final class WebcamFileWriter: @unchecked Sendable {
     func append(sampleBuffer: CMSampleBuffer) {
         guard sampleBuffer.isValid else { return }
         lock.lock()
-        guard !paused, let writer, let input else {
+        guard !paused, let writer, let input = input ?? openInput(for: sampleBuffer, in: writer) else {
             lock.unlock()
             return
         }
+        self.input = input
         let pauseOffset = totalPausedDuration
         guard let adjusted = retimedSampleBuffer(sampleBuffer, offset: pauseOffset) else {
             lock.unlock()
@@ -711,7 +751,7 @@ private final class WebcamFileWriter: @unchecked Sendable {
 
         guard let w, let url else { return nil }
         if !hadFrames {
-            w.cancelWriting()
+            if w.status == .writing { w.cancelWriting() }
             try? FileManager.default.removeItem(at: url)
             return nil
         }
@@ -736,7 +776,7 @@ private final class WebcamFileWriter: @unchecked Sendable {
         startedSession = false
         paused = false
         lock.unlock()
-        w?.cancelWriting()
+        if w?.status == .writing { w?.cancelWriting() }
         if let url {
             try? FileManager.default.removeItem(at: url)
         }

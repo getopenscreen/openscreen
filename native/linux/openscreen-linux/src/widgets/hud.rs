@@ -60,7 +60,8 @@ pub struct HudOptions {
     pub on_recording_finished: OnRecordingFinished,
     pub on_locale_changed: Rc<dyn Fn(String)>,
     pub on_update_ready: Rc<dyn Fn(openscreen_app::updater::PreparedUpdate)>,
-    pub on_quit: Rc<dyn Fn()>,
+    /// Gets what closes the HUD, to run once nothing keeps the app open.
+    pub on_quit: Rc<dyn Fn(Rc<dyn Fn()>)>,
 }
 
 const CAMERA_BUBBLE_SIZES: [(i32, i32); 4] = [(176, 99), (240, 135), (320, 180), (400, 225)];
@@ -247,7 +248,7 @@ impl HudWindowWidget {
                 on_recording_finished: Rc::new(|_, _| {}),
                 on_locale_changed: Rc::new(|_| {}),
                 on_update_ready: Rc::new(|_| {}),
-                on_quit: Rc::new(|| {}),
+                on_quit: Rc::new(|close_hud| close_hud()),
             },
         )
     }
@@ -2752,7 +2753,7 @@ impl HudWindowWidget {
             let notes_w = notes_win.clone();
             let cd_w = countdown_win.clone();
             let rt_ref = Rc::clone(&runtime);
-            quit_btn.connect_clicked(move |_| {
+            let close_hud: Rc<dyn Fn()> = Rc::new(move || {
                 if let Some(mut cap) = rt_ref.borrow_mut().capture.take() {
                     cap.cancel_and_cleanup();
                 }
@@ -2762,8 +2763,8 @@ impl HudWindowWidget {
                 notes_w.close();
                 cd_w.close();
                 win_ref.close();
-                quit_cb();
             });
+            quit_btn.connect_clicked(move |_| quit_cb(Rc::clone(&close_hud)));
         }
 
         apply_interactive_cursors(&window);

@@ -477,7 +477,19 @@ fn main() -> glib::ExitCode {
                 },
                 on_quit: {
                     let app_ref = app.clone();
-                    Rc::new(move || app_ref.quit())
+                    let ed_slot = Rc::clone(&editor_slot);
+                    Rc::new(move |close_hud| {
+                        let app_quit = app_ref.clone();
+                        let quit = Rc::new(move || {
+                            close_hud();
+                            app_quit.quit();
+                        });
+                        let editor = ed_slot.borrow().clone().filter(|ed| ed.is_open());
+                        match editor {
+                            Some(ed) => ed.guard_unsaved_changes(quit),
+                            None => quit(),
+                        }
+                    })
                 },
             },
         ));

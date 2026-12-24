@@ -1579,6 +1579,9 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
                 ctx.needs_render = true;
             }
             205 => {
+                if ask_before_quitting(ctx) {
+                    return;
+                }
                 if let Some(cap) = ctx.capture.take() {
                     if let Some(cs) = cap.cursor_sampler {
                         cs.cancel();
@@ -1847,6 +1850,20 @@ fn guard_or_run_destructive_action(
     } else {
         execute_pending_unsaved_action(hwnd, ctx, action);
     }
+}
+
+/// Quitting from the HUD or the tray, with the editor hidden: brings it back to ask about unsaved
+/// edits, as closing it does. `false` when there is nothing to ask.
+fn ask_before_quitting(ctx: &mut EditorWindowCtx) -> bool {
+    if !ctx.state.dirty && !ctx.state.export_is_busy() {
+        return false;
+    }
+    unsafe {
+        let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(ctx.editor_hwnd);
+    }
+    guard_or_run_destructive_action(ctx.editor_hwnd, ctx, PendingUnsavedAction::Close);
+    true
 }
 
 fn spawn_update_check(ctx: &mut EditorWindowCtx) {
@@ -14005,6 +14022,9 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
         },
         HudHitAction::CloseHud => unsafe {
             if !IsWindowVisible(ctx.editor_hwnd).as_bool() {
+                if ask_before_quitting(ctx) {
+                    return;
+                }
                 if ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() {
                     cancel_wgc_recording(hwnd, ctx);
                 }

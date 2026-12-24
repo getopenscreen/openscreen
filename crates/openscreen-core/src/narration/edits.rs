@@ -1710,7 +1710,8 @@ pub fn requests_for_sheet(doc: &AxcutDocument, s: &Sheet) -> Vec<Request> {
                 && r.has_voice == p.has_voice
                 && r.missing_voice == p.needs_voice()
                 && r.missing_camera == p.needs_camera()
-                && take == last_take
+                // A sentence without a voice is said in one go, even over the silent end of a take.
+                && (take == last_take || !p.has_voice)
                 && start - r.end < 0.30
                 && s.cut_between(raw(c, r.end), p.time.start).is_none()
         }) {
@@ -2764,6 +2765,72 @@ mod tests {
         editor.caret = 6;
         keys(&mut doc, &mut editor, &mut sec, "beau");
         assert_eq!(said(&doc)[1..], [(0, "beau".into(), 200, 600), (0, "tout".into(), 600, 1000)]);
+    }
+
+    /// An inserted clip keeps its voice while text is typed in it, whoever says it.
+    #[test]
+    fn typing_in_a_voiced_clip_keeps_its_words_with_their_voice() {
+        for voice in [crate::audio_live::NARRATION, crate::audio_live::GENERATED_NARRATION] {
+            type_in_a_voiced_clip(voice);
+        }
+    }
+
+    fn type_in_a_voiced_clip(voice: &str) {
+        let heard = |text: &str, start: f64, end: f64| Heard { text: text.into(), start, end };
+        let mut doc = make_narrated_doc(&[("one", 1., &[("un", 0., 1.)]), ("two", 1., &[("fin", 0., 1.)])]);
+        let mut editor = Editor::<Option<()>>::default();
+        editor.place(&Sheet::new(&doc), 3, false);
+        editor.switch(Mode::Insert);
+        let t = crate::narration::recording::target(&doc, &editor, 1.).unwrap();
+        let take = [heard("alors", 0.1, 0.7), heard("voila.", 0.7, 1.5)];
+        Session::new(&mut doc, &mut editor, "fr").record_voice(&t, 1.6, &take, Path::new("v.wav")).unwrap();
+        doc.audio_tracks[0].track_id = Some(voice.into());
+        assert_eq!(said(&doc)[1..3], [(1, "alors".into(), 1100, 1700), (1, "voila.".into(), 1700, 2500)]);
+        let voices = |doc: &AxcutDocument| {
+            let mut v: Vec<_> = doc.audio_tracks.iter().map(|t| (t.start_ms.round(), t.end_ms.round(), t.offset_ms)).collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v
+        };
+        let run = |after: &str, input: &str| {
+            let (mut doc, mut editor) = (doc.clone(), Editor::<Option<()>>::default());
+            let s = Sheet::new(&doc);
+            let at = s.writing_text().find(after).unwrap() + after.chars().count();
+            let mut sec = editor.place(&s, at, false);
+            keys(&mut doc, &mut editor, &mut sec, input);
+            (doc, editor.caret)
+        };
+        // At the end, only the new words have no voice. The next clip moves.
+        let (end, _) = run("voila.", " oui mais");
+        let words = said(&end);
+        assert_eq!(end.timeline.clips.len(), 3);
+        assert_eq!(words[1..3], said(&doc)[1..3]);
+        assert_eq!(words[3..5].iter().map(|w| (w.0, w.1.as_str())).collect::<Vec<_>>(), [(1, "oui"), (1, "mais")]);
+        assert!(words[5].0 == 2 && words[5].2 >= words[4].3, "{words:?}");
+        assert_eq!(voices(&end), [(1000., 2600., 0)]);
+        let voiced: Vec<_> = Sheet::new(&end).pieces.iter().filter(|p| p.clip == 1 && !p.gap()).map(|p| p.has_voice).collect();
+        assert_eq!(voiced, [true, true, false, false]);
+        let asked: Vec<_> = requests(&end).into_iter().filter(|r| r.missing_voice).map(|r| r.text).collect();
+        assert_eq!(asked, ["oui mais"]);
+        // In the middle, the voice opens after its word and goes on after the new one.
+        let (middle, caret) = run("alors", " bon");
+        let words = said(&middle);
+        assert_eq!(words.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["un", "alors", "bon", "voila.", "fin"]);
+        let moved = (words[3].2 - 1700) as f64;
+        assert!(moved > 0. && words[3].3 - words[3].2 == 800, "{words:?}");
+        assert_eq!(voices(&middle), [(1000., 1700., 0), (1700. + moved, 2600. + moved, 700)]);
+        assert_eq!(Sheet::new(&middle).writing_text().chars().take(caret).collect::<String>().split_whitespace().last(), Some("bon"));
+        // Backspace after a space goes back to the word and removes nothing.
+        let (back, _) = run("voila.", " <");
+        assert_eq!(said(&back), said(&doc));
+        // An erased word leaves its time, and its voice until the next generation.
+        let (gone, _) = run("alors", "<<<<<");
+        assert_eq!(said(&gone)[1], (1, "voila.".into(), 1700, 2500));
+        assert_eq!(voices(&gone), voices(&doc));
+        let (again, _) = run("alors", "<<<<<alors");
+        assert_eq!(said(&again), said(&doc));
+        // Without any text left, the clip goes away.
+        let (none, _) = run("voila.", "<<<<<<<<<<<<<<<<<<<<");
+        assert!(!Sheet::new(&none).writing_text().contains("alors") && none.timeline.clips.len() == 2, "{:?}", said(&none));
     }
 
     #[test]

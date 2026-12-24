@@ -3,7 +3,7 @@
 use super::{edits, source, Edge, Mode, Session, Sheet, EPS, LETTER_SEC};
 use crate::commands::DocumentCommand;
 use crate::document::{AxcutDocument, InsertedSpeechMode, WordSource};
-use crate::narration_clips::{resize_hold, PROVIDER};
+use crate::narration_clips::{resize_hold, stretch_hold, PROVIDER};
 use anyhow::{ensure, Result};
 use std::ops::Range;
 
@@ -20,6 +20,7 @@ struct Cell {
     range: Range<usize>,
     time: Range<f64>,
     clip: usize,
+    /// A whole inserted clip without a voice: its length follows its text.
     elastic: bool,
     text: Vec<char>,
     before: String,
@@ -30,17 +31,26 @@ struct Cell {
     dirty: bool,
 }
 
+/// An inserted clip that can grow in the middle.
+fn is_hold(sheet: &Sheet, doc: &AxcutDocument, clip: usize) -> bool {
+    let clip = &doc.timeline.clips[clip];
+    clip.inserted_speech
+        .as_ref()
+        .is_some_and(|m| m.provider == PROVIDER && m.mode == InsertedSpeechMode::SubtitleOnly)
+        && sheet.cut_between(clip.timeline_start_sec, clip.timeline_end_sec).is_none()
+}
+
+/// Its words are said at a given time, so text opens the clip where it is typed, as a take does.
+fn voiced_hold(sheet: &Sheet, doc: &AxcutDocument, clip: usize) -> bool {
+    is_hold(sheet, doc, clip) && doc.audio_tracks.iter().any(|t| super::on_clip(t, &doc.timeline.clips[clip].id))
+}
+
 fn cells(sheet: &Sheet, doc: &AxcutDocument) -> Vec<Cell> {
+    let voiced: Vec<_> = (0..doc.timeline.clips.len()).map(|i| voiced_hold(sheet, doc, i)).collect();
     let mut result = Vec::new();
     let mut pieces = sheet.pieces.iter().peekable();
     while let Some(p) = pieces.next() {
-        let clip = &doc.timeline.clips[p.clip];
-        let elastic =
-            clip.inserted_speech.as_ref().is_some_and(|m| {
-                m.provider == PROVIDER && m.mode == InsertedSpeechMode::SubtitleOnly
-            }) && sheet
-                .cut_between(clip.timeline_start_sec, clip.timeline_end_sec)
-                .is_none();
+        let elastic = !voiced[p.clip] && is_hold(sheet, doc, p.clip);
         let mut range = p.range.clone();
         let mut time = p.time.clone();
         if elastic {
@@ -63,7 +73,7 @@ fn cells(sheet: &Sheet, doc: &AxcutDocument) -> Vec<Cell> {
             elastic,
             text,
             before,
-            edited: p.edited,
+            edited: p.edited || (voiced[p.clip] && !p.has_voice),
             dirty: false,
         });
     }
@@ -117,9 +127,11 @@ enum At {
     Free(f64),
 }
 
-/// Text that found no free time. It goes to a clip of its own.
+/// Text that found no free time. It goes to a clip of its own, or opens the inserted clip it is in.
 struct Overflow {
     clip: usize,
+    /// The place it already has.
+    room: Range<f64>,
     text: String,
     caret: usize,
 }
@@ -231,6 +243,20 @@ fn change(
             (i, k) = merge_cells(cells, i, right_edge);
         }
     }
+    // A space typed at the end of an inserted clip leaves the caret in it, after its last word.
+    let tail = (edge == Edge::Space && selection.is_empty())
+        .then(|| {
+            (0..doc.timeline.clips.len()).find(|c| {
+                voiced_hold(sheet, doc, *c) && sheet.at_time(doc.timeline.clips[*c].timeline_end_sec) == selection.start
+            })
+        })
+        .flatten();
+    if let (Some(clip), Input::Erase { back: true }) = (tail, &input) {
+        let last = cells.iter().rposition(|c| c.clip == clip && !c.text.is_empty());
+        if let Some(j) = last.filter(|j| sec <= cells[*j].time.end + EPS) {
+            return (At::Word(j, cells[j].text.len()), None);
+        }
+    }
     // A caret offset covers one letter of a silence. The timeline has the exact time.
     let gap = sheet.piece(selection.start).is_some_and(|p| p.gap()) && !cells[i].elastic;
     let written = if gap { sheet.at(selection.start) } else { cells[i].time.start };
@@ -327,6 +353,12 @@ fn change(
         .filter(|at| *at < cells[i].time.start - EPS)
         .and_then(|at| doc.timeline.clips.iter().position(|c| at < c.timeline_end_sec - EPS))
         .unwrap_or(cells[i].clip);
+    let clip = tail.unwrap_or(clip);
+    if tail.is_some() {
+        let end = doc.timeline.clips[clip].timeline_end_sec;
+        let said = cells.iter().filter(|c| c.clip == clip && !c.text.is_empty()).map(|c| c.time.end).fold(0., f64::max);
+        free = Some(sec.clamp(said.min(end), end));
+    }
     let mut rest = data.chars();
     while let Some(ch) = rest.next() {
         if cells[i].elastic {
@@ -335,18 +367,18 @@ fn change(
             cells[i].dirty = true;
             continue;
         }
-        let overflow = |at: f64, head: &[char], tail: &[char]| {
+        let overflow = |room: Range<f64>, head: &[char], tail: &[char]| {
             let mut text: String = head.iter().collect();
             text.push(ch);
             text.push_str(rest.as_str());
             let caret = text.chars().count();
             text.extend(tail);
-            (At::Free(at), Some(Overflow { clip, text, caret }))
+            (At::Free(room.end), Some(Overflow { clip, room, text, caret }))
         };
         if let Some(at) = free {
             let end = free_end(cells, sheet, doc, clip, at);
             if end <= at + EPS {
-                return overflow(at, &[], &[]);
+                return overflow(at..at, &[], &[]);
             }
             let next = (at + pace(cells, doc, clip, at)).min(end);
             if ch.is_whitespace() {
@@ -403,8 +435,8 @@ fn change(
                 continue;
             }
             let end = free_end(cells, sheet, doc, clip, cells[i].time.end);
-            if i + 1 == cells.len() {
-                return overflow(end, &[], &[]);
+            if i + 1 == cells.len() && !voiced_hold(sheet, doc, clip) {
+                return overflow(end..end, &[], &[]);
             }
             let word = &mut cells[i];
             let natural = word.time.start + letters(&word.text) as f64 * LETTER_SEC;
@@ -432,8 +464,9 @@ fn change(
         if needed > (word.time.end - word.time.start) * TIGHT + letter + EPS {
             // Too long for its place, even with all the free time. The whole word goes on.
             word.text.remove(k);
+            let room = word.time.start..end;
             let word = std::mem::take(&mut word.text);
-            return overflow(end, &word[..k], &word[k..]);
+            return overflow(room, &word[..k], &word[k..]);
         }
         k += 1;
     }
@@ -631,11 +664,45 @@ impl<G> Session<'_, G> {
         for id in rows.iter().filter(|c| c.dirty && !c.elastic).map(|c| &self.doc.timeline.clips[c.clip].id) {
             edits::take_back(&mut next, id)?;
         }
+        // An inserted clip holds nothing but its text, with a voice or not.
+        if overflow.is_none() {
+            let mut touched: Vec<_> = rows.iter().filter(|c| c.dirty && voiced_hold(&sheet, self.doc, c.clip)).map(|c| c.clip).collect();
+            touched.dedup();
+            for clip in touched {
+                let host = &self.doc.timeline.clips[clip];
+                if edits::transcript(&mut next, &host.id)?.words.iter().all(|w| w.text.trim().is_empty()) {
+                    target = target.min(host.timeline_start_sec);
+                    emptied.push(host.id.clone());
+                }
+            }
+        }
         for id in emptied {
             crate::commands::apply_command_raw(&mut next, DocumentCommand::DeleteClip { clip_id: id })?;
         }
         let mut inserted = None;
-        if let Some(o) = overflow {
+        let mut opened = None;
+        if let Some(o) = overflow.as_ref().filter(|o| voiced_hold(&sheet, self.doc, o.clip)) {
+            let host = &self.doc.timeline.clips[o.clip];
+            let text = o.text.trim();
+            let lead = o.text.chars().take_while(|c| c.is_whitespace()).count();
+            let start = o.room.start + lead as f64 * LETTER_SEC;
+            let length = if text.is_empty() {
+                0.
+            } else {
+                edits::estimate(text).max(letters(&text.chars().collect::<Vec<_>>()) as f64 * LETTER_SEC)
+            };
+            let more = start + length - o.room.end;
+            if more > EPS {
+                stretch_hold(&mut next, &host.id, source(host, o.room.end), more)?;
+            }
+            if text.is_empty() {
+                target = start;
+            } else {
+                let from = source(host, o.room.start) + (start - o.room.start);
+                edits::write(&mut next, &host.id, from..from + length, text, WordSource::Script, None)?;
+                opened = Some((start, o.caret.saturating_sub(lead).min(text.chars().count())));
+            }
+        } else if let Some(o) = overflow {
             let duration = edits::estimate(&o.text);
             let host = edits::clip(&next, &self.doc.timeline.clips[o.clip].id)?;
             let id = edits::insert(&mut next, &host, target, duration)?;
@@ -650,6 +717,10 @@ impl<G> Session<'_, G> {
             let piece = sheet.pieces.iter().find(|p| self.doc.timeline.clips[p.clip].id == id);
             let start = piece.ok_or_else(|| anyhow::anyhow!("Missing inserted clip"))?.range.start;
             edits::set_caret(self, start + caret);
+            return Ok(());
+        }
+        if let Some((start, caret)) = opened {
+            edits::set_caret(self, sheet.at_time(start) + caret);
             return Ok(());
         }
         match caret {

@@ -242,8 +242,9 @@ the [offline rehearsal](#generate-and-restore) (TS-21). Never confirm a summary 
 - [ ] **TS-36 Insert inside a generated voice.** Click right after a word in the middle of a
   generated clip and record a sentence. The generated voice stops after that word, the take plays,
   then the voice goes on with the next word. No word is lost or heard twice, and the clip grows by
-  the take. Undo, then type a sentence at the same place. The whole clip becomes text to generate
-  again, with a dotted curve. Undo gives its voice and word times back.
+  the take. Undo, then type a sentence at the same place, then another at the end of the clip. Only
+  the typed words have a dotted curve. Every other word keeps its voice, and the line still follows
+  it. Undo gives the clip its length back.
 - [ ] **TS-37 System sound stays.** Record with the microphone while the computer plays a steady
   sound. Erase one word and record over another. The system sound keeps its level before, during
   and after both, in the preview and the export. On an older take with a single mixed track, both

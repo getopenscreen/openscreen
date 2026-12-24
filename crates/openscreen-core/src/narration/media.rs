@@ -51,14 +51,16 @@ pub fn restore_voice(doc: &mut AxcutDocument, clip_id: &str, start: f64, end: f6
     clear_takes(doc, clip_id, start, end, true);
 }
 
-/// A hold has no source transcript. Only a retained microphone take can
-/// supply one. Older projects also archived intermediate typed drafts.
+/// A hold has no source transcript. Only a word its voice says can supply one,
+/// whoever says it. Older projects also archived intermediate typed drafts, which carry
+/// the text they came from.
 pub fn is_original(clip: &AxcutClip, entry: &ErasedNarration) -> bool {
+    let draft = entry.word.source == Some(WordSource::Script) || entry.word.original_text.is_some();
     entry.clip_id == clip.id
         && (!clip.is_synth_speech()
             || entry.takes.iter().any(|t| {
                 is_narration(t)
-                    && !is_generated_narration(t)
+                    && !(draft && is_generated_narration(t))
                     && t.source_start_sec
                         .is_some_and(|a| a < entry.word.end_sec - EPS)
                     && t.source_end_sec

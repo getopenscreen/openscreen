@@ -394,6 +394,10 @@ pub fn stretch_hold(doc: &mut AxcutDocument, clip_id: &str, at: f64, delta: f64)
             word.end_sec += delta;
         }
     }
+    for erased in doc.timeline.erased_narration.iter_mut().filter(|e| e.clip_id == clip_id && after(e.word.start_sec)) {
+        erased.word.start_sec += delta;
+        erased.word.end_sec += delta;
+    }
     let track = doc.assets.iter_mut().find(|a| a.id == asset_id).and_then(|a| a.camera_track.as_mut());
     if let Some(track) = track {
         track.stretch(at, delta);

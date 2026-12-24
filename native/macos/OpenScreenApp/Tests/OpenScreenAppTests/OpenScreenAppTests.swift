@@ -1372,6 +1372,20 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertTrue(controller.pasteRegion())
         XCTAssertGreaterThan(controller.document.zoomRanges.count, zooms)
 
+        // Duplicate a region half a second later, and a clip right after itself.
+        let firstZoom = try XCTUnwrap(controller.document.zoomRanges.first)
+        controller.selection = .zoom(id: firstZoom.id)
+        XCTAssertTrue(controller.duplicateSelection())
+        XCTAssertNotEqual(controller.selection, .zoom(id: firstZoom.id))
+        XCTAssertTrue(controller.document.zoomRanges.contains { $0.startMs == firstZoom.startMs + 500 })
+        let clips = controller.document.timeline.clips
+        controller.selection = .clip(id: clips[0].id)
+        XCTAssertTrue(controller.duplicateSelection())
+        XCTAssertEqual(controller.document.timeline.clips.count, clips.count + 1)
+        XCTAssertEqual(controller.selection, .clip(id: controller.document.timeline.clips[1].id))
+        controller.selection = nil
+        XCTAssertFalse(controller.duplicateSelection())
+
         // S12: Audio (incl. T-002 Voice & TTS / Voice Enhance), Cursor & Export Modal plan summary
         controller.selectedFacet = .audio
         services.settings.ttsAudioConfig.ttsProvider = TTSProviderKind.gemini.rawValue

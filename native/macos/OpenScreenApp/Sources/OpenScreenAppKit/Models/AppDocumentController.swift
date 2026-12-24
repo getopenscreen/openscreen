@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreMedia
 import Foundation
 import OpenScreenCoreBridge
@@ -1979,10 +1980,42 @@ public final class AppDocumentController: ObservableObject {
 
     public func pasteRegion() -> Bool {
         guard let copiedRegion else { return false }
-        let paste: [String: Any] = ["type": "pasteRegion", "region": copiedRegion, "atSec": timelineSec]
+        paste(copiedRegion, at: timelineSec)
+        return true
+    }
+
+    private func paste(_ region: [String: Any], at sec: Double) {
+        let paste: [String: Any] = ["type": "pasteRegion", "region": region, "atSec": sec]
         if let id = applyCoreCommand(paste)?.createdId {
-            selection = TimelineSelection(copiedKind: copiedRegion["kind"] as? String, id: id)
+            selection = TimelineSelection(copiedKind: region["kind"] as? String, id: id)
         }
+    }
+
+    /// Asks the timeline to open the layout menu or the import panel of its own toolbar.
+    let timelineToolRequest = PassthroughSubject<EditorTimelineHotkey, Never>()
+
+    /// Duplicate the selected item. A clip lands right after itself, the rest half a second later.
+    /// A second cut or speed change must start after the first one.
+    public func duplicateSelection() -> Bool {
+        guard let selection else { return false }
+        if case let .clip(id) = selection {
+            let edit: [String: Any] = ["type": "editNarration", "edit": ["op": "duplicate", "clipId": id]]
+            guard applyCoreCommand(edit) != nil else { return false }
+            let clips = document.timeline.clips
+            if let index = clips.firstIndex(where: { $0.id == id }), index + 1 < clips.count {
+                self.selection = .clip(id: clips[index + 1].id)
+            }
+            return true
+        }
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        guard let region = coreDocument?.copyRegion(id: selection.regionId),
+              let item = region["item"] as? [String: Any] else { return false }
+        let from: Double? = switch selection {
+        case .speed, .trim: item["endSec"] as? Double
+        default: (item["startMs"] as? Double).map { $0 / 1000 }
+        }
+        guard let from else { return false }
+        paste(region, at: from + 0.5)
         return true
     }
 

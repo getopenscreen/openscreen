@@ -88,6 +88,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
     private var cursorTrackingArea: NSTrackingArea?
     private var shownPlan: NarrationPlan?
     private(set) var cutButton: NSButton?
+    nonisolated(unsafe) private var cutDismissMonitor: Any?
     private(set) var markers: [(NSRect, [String: Any])] = []
     private(set) var registeredMarkerTooltips: [(rect: NSRect, title: String)] = []
     private(set) var markerTooltipByTag: [NSView.ToolTipTag: String] = [:]
@@ -122,7 +123,13 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
             let menu = NSPopover()
             menu.behavior = .applicationDefined
             menu.animates = false
-            let content = NSHostingController(rootView: PassageMenu(model: model, fr: fr).tint(colors?.brand))
+            let palette = colors ?? ResolvedThemePalette.loadFromRust(darkMode: true)
+            let content = NSHostingController(
+                rootView: PassageMenu(model: model, fr: fr, palette: palette).tint(palette.brand)
+            )
+            content.view.wantsLayer = true
+            content.view.layer?.backgroundColor = NSColor(palette.surface1).cgColor
+            menu.appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
             menu.contentViewController = content
             // Sized before it opens, or it stays where the empty popover was placed.
             menu.contentSize = content.view.fittingSize
@@ -132,16 +139,56 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         if menu.isShown { menu.positioningRect = rect } else { menu.show(relativeTo: rect, of: self, preferredEdge: .maxY) }
     }
 
+    private func hideCutButton() {
+        cutButton?.isHidden = true
+        if let monitor = cutDismissMonitor {
+            NSEvent.removeMonitor(monitor)
+            cutDismissMonitor = nil
+        }
+    }
+
+    private func installCutDismissMonitorIfNeeded() {
+        guard cutDismissMonitor == nil else { return }
+        cutDismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            guard let self, let button = self.cutButton, !button.isHidden else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 {
+                    self.hideCutButton()
+                    return nil
+                }
+                return event
+            }
+            if event.window === self.window {
+                let pt = self.convert(event.locationInWindow, from: nil)
+                if !self.bounds.contains(pt) && !button.frame.contains(pt) {
+                    self.hideCutButton()
+                }
+            } else {
+                self.hideCutButton()
+            }
+            return event
+        }
+    }
+
     override func viewWillMove(toWindow next: NSWindow?) {
         super.viewWillMove(toWindow: next)
-        if next == nil { passageMenu?.close() }
+        if next == nil {
+            passageMenu?.close()
+            hideCutButton()
+        }
+    }
+
+    deinit {
+        if let monitor = cutDismissMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
     }
 
     /// The only tool a selection needs while writing, right above it.
     private func placeCutButton() {
         guard !reading, model?.busy == false, !selection.isEmpty,
               let layout = layoutManager, let container = textContainer else {
-            cutButton?.isHidden = true
+            hideCutButton()
             return
         }
         let button = cutButton ?? {
@@ -166,6 +213,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
             y: above >= visibleRect.minY ? above : first.maxY + 2
         ))
         button.isHidden = false
+        installCutDismissMonitorIfNeeded()
     }
 
     override func updateTrackingAreas() {
@@ -480,7 +528,7 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         if event.keyCode == 114 { return insertMode ? clearInsertMode() : startInsertedClip() }
         if event.keyCode == 53 {
             if cutButton?.isHidden == false {
-                cutButton?.isHidden = true
+                hideCutButton()
             } else {
                 editingRun = false
                 window?.makeFirstResponder(nil)
@@ -581,8 +629,22 @@ final class NarrationTextView: NSTextView, NSTextViewDelegate, NSViewToolTipOwne
         return super.becomeFirstResponder()
     }
 
+    override func cancelOperation(_ sender: Any?) {
+        if reading, passageMenu?.isShown == true {
+            model?.clearPick()
+            return
+        }
+        if cutButton?.isHidden == false {
+            hideCutButton()
+            return
+        }
+        editingRun = false
+        window?.makeFirstResponder(nil)
+    }
+
     override func resignFirstResponder() -> Bool {
         clearInsertMode()
+        hideCutButton()
         return super.resignFirstResponder()
     }
 

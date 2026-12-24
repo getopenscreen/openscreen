@@ -699,18 +699,36 @@ fn said_in(voice: &[(f64, f64)], (start, end): (f64, f64)) -> (f64, f64) {
 
 /// Every sound of the voice belongs to a word: the first one starts with the voice, each
 /// goes on until the next one or the pause. Only the words that were `heard` move.
+/// When `bounds` is provided per word (its containing clip's `[source_start_sec, source_end_sec]`),
+/// a word never expands past its own clip edge into a trimmed or split neighbor.
 fn fill_voice(words: &mut [(f64, f64)], heard: &[bool], voice: &[(f64, f64)]) {
+    fill_voice_bounded(words, heard, &vec![None; words.len()], voice);
+}
+
+fn fill_voice_bounded(
+    words: &mut [(f64, f64)],
+    heard: &[bool],
+    bounds: &[Option<(f64, f64)>],
+    voice: &[(f64, f64)],
+) {
     let mut starts: Vec<_> = words.iter().map(|w| w.0).collect();
     let mut ends: Vec<_> = words.iter().map(|w| w.1).collect();
     starts.sort_by(f64::total_cmp);
     ends.sort_by(f64::total_cmp);
-    for (word, _) in words.iter_mut().zip(heard).filter(|(_, heard)| **heard) {
+    for ((word, _), bound) in words
+        .iter_mut()
+        .zip(heard)
+        .zip(bounds)
+        .filter(|((_, heard), _)| **heard)
+    {
         let Some(v) = voice.iter().find(|v| v.0 < word.1 && word.0 < v.1) else { continue };
+        let min_v0 = bound.map_or(v.0, |(a, _)| v.0.max(a));
+        let max_v1 = bound.map_or(v.1, |(_, b)| v.1.min(b));
         let before = ends.partition_point(|t| *t <= word.0 + 1e-6).checked_sub(1).map_or(0., |i| ends[i]);
-        let after = starts.get(starts.partition_point(|t| *t < word.1 - 1e-6)).map_or(v.1, |t| t.min(v.1));
+        let after = starts.get(starts.partition_point(|t| *t < word.1 - 1e-6)).map_or(max_v1, |t| t.min(max_v1));
         // Further than that, a word is missing between the two.
-        if before <= v.0 && v.0 < word.0 && word.0 - v.0 <= MAX_ANCHOR_SEC {
-            word.0 = v.0;
+        if before <= min_v0 && min_v0 < word.0 && word.0 - min_v0 <= MAX_ANCHOR_SEC {
+            word.0 = min_v0;
         }
         if word.1 < after && after - word.1 <= MAX_ANCHOR_SEC {
             word.1 = after;
@@ -750,12 +768,24 @@ pub fn follow_voice(doc: &mut AxcutDocument) -> bool {
             }
         }
         // Erasing the words then leaves no voice behind.
+        let clip_spans: Vec<(f64, f64)> = clips
+            .iter()
+            .filter(|c| c.asset_id == tr.asset_id)
+            .map(|c| (c.source_start_sec, c.resolved_source_end_sec()))
+            .collect();
         let gone = doc.timeline.erased_narration.iter_mut()
             .filter(|e| clips.iter().any(|c| c.id == e.clip_id && c.asset_id == tr.asset_id));
         let mut words: Vec<_> = tr.words.iter_mut().chain(gone.map(|e| &mut e.word)).collect();
         let mut times: Vec<_> = words.iter().map(|w| (w.start_sec, w.end_sec)).collect();
         let heard: Vec<_> = words.iter().map(|w| w.source == Some(WordSource::Asr)).collect();
-        fill_voice(&mut times, &heard, voice);
+        let bounds: Vec<Option<(f64, f64)>> = times
+            .iter()
+            .map(|&(s, e)| {
+                let mid = 0.5 * (s + e);
+                clip_spans.iter().copied().find(|&(a, b)| mid >= a && mid < b)
+            })
+            .collect();
+        fill_voice_bounded(&mut times, &heard, &bounds, voice);
         for (word, time) in words.iter_mut().zip(times) {
             changed |= time != (word.start_sec, word.end_sec);
             (word.start_sec, word.end_sec) = time;
@@ -1642,5 +1672,75 @@ mod tests {
         let chunks = plan_audio_chunks(215.0, 90.0);
         assert_eq!(chunks.len(), 3);
         assert!((chunks[2].end_sec - 215.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn follow_voice_never_pulls_next_word_before_split_clip_start_ts30() {
+        // TS-30: Recording a longer take over a selection ("Cat Dog") splits the clip at the
+        // start of "Bird," (2.03s) and isolates the left half. Re-running follow_voice must
+        // never stretch "Bird," back to the voice span onset (1.50s) before clip.source_start_sec.
+        let mut doc = crate::document::migrate_v2_project_to_axcut_document(
+            r#"{"version":2,"videoPath":"sample.mp4","duration":6.0}"#,
+            "ts30",
+            "TS-30",
+            "2026-12-24T00:00:00Z",
+        )
+        .unwrap();
+        doc.timeline.clips[0].timeline_end_sec = 6.0;
+        doc.timeline.clips[0].source_end_sec = Some(6.0);
+        doc.assets[0].duration_sec = Some(6.0);
+        let host = doc.timeline.clips[0].asset_id.clone();
+        let word = |id: &str, text: &str, a: f64, b: f64| serde_json::json!({
+            "id": id, "segmentId": "s1", "text": text,
+            "startSec": a, "endSec": b, "source": "asr"
+        });
+        doc.transcripts = serde_json::from_value(serde_json::json!([{
+            "assetId": host,
+            "language": "en",
+            "segments": [],
+            "words": [
+                word("w1", "Cat", 1.50, 1.75),
+                word("w2", "Dog", 1.75, 2.03),
+                word("w3", "Bird,", 2.03, 2.35),
+                word("w4", "Fish", 3.50, 4.00)
+            ]
+        }])).unwrap();
+        doc.voice_spans.insert("sample.mp4".into(), vec![(1.50, 2.35), (3.50, 4.00)]);
+
+        let sheet = crate::narration::Sheet::new(&doc);
+        let mut editor = crate::narration::Editor::<Option<()>>::default();
+        let cat = sheet.pieces.iter().find(|p| sheet.slice(p.range.clone()) == "Cat").unwrap();
+        let dog = sheet.pieces.iter().find(|p| sheet.slice(p.range.clone()) == "Dog").unwrap();
+        editor.place(&sheet, cat.range.start, false);
+        editor.caret = dog.range.end;
+
+        let target = crate::narration::recording::target(&doc, &editor, 2.03).unwrap();
+        let heard = [
+            crate::narration::recording::Heard { text: "longer".into(), start: 0.1, end: 0.45 },
+            crate::narration::recording::Heard { text: "take".into(), start: 0.6, end: 1.5 },
+        ];
+        crate::narration::Session::new(&mut doc, &mut editor, "en")
+            .record_voice(&target, 2.0, &heard, Path::new("take.wav"))
+            .unwrap();
+
+        follow_voice(&mut doc);
+        let visible: Vec<String> = crate::transcript_ops::build_transcript_words(&doc, "recording")
+            .into_iter()
+            .map(|w| w.text)
+            .collect();
+        assert!(
+            visible.iter().any(|w| w == "Bird,"),
+            "TS-30 regression: 'Bird,' was dropped after follow_voice; visible words: {visible:?}"
+        );
+        let right_clip = doc.timeline.clips.last().unwrap();
+        assert!((right_clip.source_start_sec - 2.03).abs() < 1e-6);
+        let right_tr = doc.transcripts.iter().find(|t| t.asset_id == right_clip.asset_id).unwrap();
+        let bird = right_tr.words.iter().find(|w| w.text == "Bird,").unwrap();
+        assert!(
+            bird.start_sec >= right_clip.source_start_sec - 1e-6,
+            "Bird start_sec {} was pulled before right clip source_start_sec {}",
+            bird.start_sec,
+            right_clip.source_start_sec
+        );
     }
 }

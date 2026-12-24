@@ -746,6 +746,12 @@ public struct EditorShellView: View {
         }
         .onChange(of: activeModal) { newModal in
             toolTipRefreshSignal?.requestSync(activeLayer: newModal != .none ? 2 : (openMenu != .none ? 1 : 0))
+            if newModal == .none && controller.narration.resumeReviewAfterSettings {
+                controller.narration.resumeReviewAfterSettings = false
+                DispatchQueue.main.async {
+                    controller.narration.generate()
+                }
+            }
         }
         .onChange(of: controller.mode) { _ in
             toolTipRefreshSignal?.requestSync()

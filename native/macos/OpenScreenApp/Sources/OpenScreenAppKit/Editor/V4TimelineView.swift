@@ -610,7 +610,7 @@ public struct V4TimelineView: View {
             TimelineTimecodeReadoutView(
                 controller: controller,
                 clock: controller.clockStore,
-                timelineDuration: timelineDuration,
+                programmeDuration: controller.programmeTime(timelineDuration),
                 palette: p
             )
         }
@@ -2375,11 +2375,13 @@ public struct V4TimelineView: View {
 }
 
 /// Isolated timecode readout observing ONLY `PlaybackClockStore` (`MAC-P0-1`).
+/// `programmeDuration` is passed by value from `V4TimelineView` so trim/cut restores
+/// immediately update the total duration even when the playhead does not move (TS-10).
 @MainActor
 private struct TimelineTimecodeReadoutView: View {
     let controller: AppDocumentController
     @ObservedObject var clock: PlaybackClockStore
-    let timelineDuration: Double
+    let programmeDuration: Double
     let palette: ResolvedThemePalette
 
     var body: some View {
@@ -2388,7 +2390,7 @@ private struct TimelineTimecodeReadoutView: View {
                 .foregroundStyle(palette.fg)
             Text("/")
                 .foregroundStyle(palette.meta)
-            Text(V4TimelineView.formatTimecode(controller.programmeTime(timelineDuration)))
+            Text(V4TimelineView.formatTimecode(programmeDuration))
                 .foregroundStyle(palette.muted)
         }
         .font(.system(size: 13.5, weight: .medium))

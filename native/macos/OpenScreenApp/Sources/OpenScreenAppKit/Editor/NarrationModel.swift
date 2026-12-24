@@ -199,6 +199,8 @@ final class NarrationModel: ObservableObject {
     @Published private(set) var cameraEnabled = true
     /// Per-passage choices replace the two switches until an explicit reset.
     @Published private(set) var advanced = false
+    /// Settings opened from the generation summary return to it when closed (TS-20).
+    var resumeReviewAfterSettings = false
     private var planned: AxcutDocumentModel?
     private var prepared: String?
     private var choiceHistory: [[[String]]] = []
@@ -650,6 +652,13 @@ final class NarrationModel: ObservableObject {
         guard !busy, let controller else { return }
         notice = nil
         let before = controller.document
+        // Capture selection before setting `operation` (which disables editor selectability while checking permission).
+        let capturedSelection: Range<Int>? = if let editor, editor.window?.firstResponder === editor {
+            editor.selection
+        } else {
+            nil
+        }
+        let capturedInsertMode = (editor?.window?.firstResponder === editor) && (editor?.insertMode == true)
         operation = fr ? "Accès au micro…" : "Opening the microphone…"
         Task {
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
@@ -659,15 +668,21 @@ final class NarrationModel: ObservableObject {
                 return
             }
             guard controller.document == before else { return }
-            do { try startTake(controller) } catch { notice = error.localizedDescription }
+            do {
+                try startTake(controller, savedSelection: capturedSelection, savedInsertMode: capturedInsertMode)
+            } catch { notice = error.localizedDescription }
         }
     }
 
-    func startTake(_ controller: AppDocumentController) throws {
+    func startTake(
+        _ controller: AppDocumentController,
+        savedSelection: Range<Int>? = nil,
+        savedInsertMode: Bool = false
+    ) throws {
         var request: [String: Any] = ["at": controller.timelineSec]
-        if let editor, editor.window?.firstResponder === editor {
-            request["selection"] = [editor.selection.lowerBound, editor.selection.upperBound]
-            if editor.insertMode {
+        if let sel = savedSelection ?? (editor.flatMap { $0.window?.firstResponder === $0 ? $0.selection : nil }) {
+            request["selection"] = [sel.lowerBound, sel.upperBound]
+            if savedInsertMode || editor?.insertMode == true {
                 request["mode"] = "insert"
             }
         }

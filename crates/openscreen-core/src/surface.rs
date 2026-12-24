@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::annotation_space::{drawn_rect, placed};
 use crate::document::{AnnotationType, AxcutDocument};
 use crate::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 
@@ -87,13 +88,14 @@ pub fn compute_preview_viewport(
 }
 
 /// Project visible annotations at `timeline_sec` into pixel-space [`OverlayHitBox`] items
-/// sorted from lowest to highest `z_index`.
+/// sorted from lowest to highest `z_index`, `viewport` being the box they are measured against.
 pub fn project_overlays_at_time(
     doc: &AxcutDocument,
     timeline_sec: f64,
     viewport: ViewportRect,
 ) -> Vec<OverlayHitBox> {
     let t_ms = timeline_sec * 1000.0;
+    let frame_aspect = crate::scene::resolve_document_aspect_ratio(doc, None);
     let mut boxes: Vec<OverlayHitBox> = doc
         .annotations
         .iter()
@@ -105,20 +107,17 @@ pub fn project_overlays_at_time(
                 AnnotationType::Figure => OverlayKind::FigureAnnotation,
                 AnnotationType::Blur => OverlayKind::BlurAnnotation,
             };
-            // Annotation position & size in AxcutDocument are percentage [0..100] coordinates.
-            // An arrow against the left or top edge has a box that starts before it.
-            let min_pos = if ann.kind == AnnotationType::Figure { -1.0 } else { 0.0 };
-            let norm_x = (ann.position.x / 100.0).clamp(min_pos, 1.0) as f32;
-            let norm_y = (ann.position.y / 100.0).clamp(min_pos, 1.0) as f32;
-            let norm_w = (ann.size.width / 100.0).clamp(0.01, 1.0) as f32;
-            let norm_h = (ann.size.height / 100.0).clamp(0.01, 1.0) as f32;
+            // Percentages of `viewport`, of what is drawn rather than of the box that holds it.
+            let ann = placed(ann, frame_aspect);
+            let aspect = f64::from(viewport.width / viewport.height.max(1.0));
+            let [x, y, w, h] = drawn_rect(&ann, aspect, frame_aspect).map(|v| v as f32 / 100.0);
             OverlayHitBox {
                 id: ann.id.clone(),
                 kind,
-                x: viewport.x + norm_x * viewport.width,
-                y: viewport.y + norm_y * viewport.height,
-                width: norm_w * viewport.width,
-                height: norm_h * viewport.height,
+                x: viewport.x + x * viewport.width,
+                y: viewport.y + y * viewport.height,
+                width: w * viewport.width,
+                height: h * viewport.height,
                 z_index: ann.z_index,
                 text: ann
                     .text_content
@@ -220,8 +219,8 @@ mod tests {
 
         let overlays = project_overlays_at_time(&doc, 1.0, vp);
         assert_eq!(overlays.len(), 2);
-        // Point inside overlapping area hits higher z-index `ann_front`
-        let hit = hit_test_overlays(&overlays, vp.x + vp.width * 0.2, vp.y + vp.height * 0.15)
+        // Point inside overlapping area hits higher z-index `ann_front`, the middle of the arrow
+        let hit = hit_test_overlays(&overlays, vp.x + vp.width * 0.25, vp.y + vp.height * 0.195)
             .unwrap();
         assert_eq!(hit.id, "ann_front");
     }

@@ -1426,24 +1426,6 @@ pub fn move_zoom_focus(doc: &mut AxcutDocument, zoom_id: &str, cx: f64, cy: f64)
     false
 }
 
-/// Move an annotation, `aspect` being the width over height of the box it is measured against. What
-/// is drawn stops at the edges: an arrow is smaller than its box, so its box may pass them.
-pub fn move_annotation_pct(
-    doc: &mut AxcutDocument,
-    ann_id: &str,
-    x_pct: f64,
-    y_pct: f64,
-    aspect: f64,
-) -> bool {
-    if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == ann_id) {
-        let [left, top, right, bottom] = openscreen_core::annotation_space::drawn_insets(a, aspect);
-        a.position.x = x_pct.clamp(-left, 100.0 - a.size.width.min(95.0) + right);
-        a.position.y = y_pct.clamp(-top, 100.0 - a.size.height.min(95.0) + bottom);
-        return true;
-    }
-    false
-}
-
 /// Complete Linux Editor state shared across HeaderBar, Preview, Inspector, Timeline,
 /// Transcript, Chat, and Dialogs.
 pub struct LinuxEditorState {

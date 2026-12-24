@@ -15,4 +15,9 @@ anyhow.workspace = true
 deep-filter-rt = "0.2.0"
 ndarray17 = { package = "ndarray", version = "0.17" }
 serde.workspace = true
+image.workspace = true
+# Measuring an annotation's letters (`annotation_content`): the versions cosmic-text already pulls.
+harfrust = "0.5"
+ttf-parser = "0.25"
+unicode-linebreak = "0.1"
 serde_json.workspace = true

@@ -1938,7 +1938,7 @@ impl ZeroCopyGpuPipeline {
                 }
                 if let Some(sel_id) = state.selected_id.as_deref() {
                     if let Some(ov) = layout.overlays.iter().rev().find(|o| o.id == sel_id) {
-                        let ar = crate::ui_model::annotation_gimbal_rect(&state.doc, ov);
+                        let ar = crate::ui_model::annotation_gimbal_rect(ov);
                         self.stroke_round(ar, 4.0, &brand_b, 1.5);
                         let white_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.98))?;
                         for (hx, hy) in [

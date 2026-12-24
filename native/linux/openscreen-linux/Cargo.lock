@@ -2171,9 +2171,13 @@ version = "3.0.0-rc.6"
 dependencies = [
  "anyhow",
  "deep-filter-rt",
+ "harfrust",
+ "image",
  "ndarray 0.17.2",
  "serde",
  "serde_json",
+ "ttf-parser",
+ "unicode-linebreak",
 ]
 
 [[package]]

@@ -963,6 +963,18 @@ mod tests {
         crate::text_fonts::assert_distinct_blocks(&blocks);
     }
 
+    #[test]
+    fn the_selection_frame_hugs_the_drawn_text() {
+        let files = crate::text_fonts::font_files_in(&crate::text_fonts::repo_fonts_dir());
+        let raster =
+            TextRasterizer { faces: Box::leak(unsafe { load_faces(&files) }.into_boxed_slice()) };
+        crate::text_fonts::assert_the_frame_hugs(|spec| {
+            let (px, w, h) = raster_bgra_with(&raster, spec)?;
+            let (x0, y0, x1, y1) = ink_bounds(&px, w, h);
+            Some([x0 as f32, y0 as f32, x1 as f32 + 1.0, y1 as f32 + 1.0])
+        });
+    }
+
     /// Le texte n'est pas retourné. Le test regarde où est l'encre plutôt que de faire
     /// confiance au sens du CTM : c'est la seule façon de distinguer « bien orienté » de
     /// « retourné », et le retournement était un vrai bug de ce fichier.

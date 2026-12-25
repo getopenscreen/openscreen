@@ -77,6 +77,8 @@ pub fn build_diagnostics_zip_bytes(state: &crate::ui_model::EditorPilotState) ->
         audio_tracks: state.doc.audio_tracks.len(),
         wallpaper: state.wallpaper_value.clone(),
         captions_enabled: state.caption_settings.enabled,
+        commit_sha: Some(env!("OPENSCREEN_GIT_SHA").to_owned()),
+        gpu_backend: Some(state.gpu_backend_label.clone()),
     };
     build_diagnostics_zip_from_snapshot(&snap)
 }
@@ -103,6 +105,8 @@ mod tests {
         assert_eq!(&bytes[eocd_pos..eocd_pos + 4], b"PK\x05\x06");
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("diagnostics.json"));
+        assert!(text.contains("\"commitSha\""));
+        assert!(text.contains("\"gpuBackend\""));
         assert!(text.contains(env!("CARGO_PKG_VERSION")));
         assert!(text.contains("settings-redacted.json"));
         assert!(text.contains("project-summary.json"));

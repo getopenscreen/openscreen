@@ -108,6 +108,10 @@ pub(super) fn review_command(ctx: &mut EditorWindowCtx, cmd: crate::transcript_r
         }
         _ => {
             if let Err(err) = ctx.state.apply_review_command(cmd) {
+                if matches!(cmd, Command::ConfirmRestore) {
+                    ctx.state.dialog = ActiveDialog::None;
+                    ctx.state.transcript_review.page = crate::transcript_review::Page::Recap;
+                }
                 ctx.state.status_banner = Some(err.to_string());
             }
         }

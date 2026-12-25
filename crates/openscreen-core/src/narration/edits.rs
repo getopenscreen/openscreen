@@ -2613,6 +2613,79 @@ mod tests {
     }
 
     #[test]
+    fn restore_succeeds_after_split_insertion_and_remove_voice_camera() {
+        let mut doc = make_narrated_doc(&[("host", 6., &[("alpha", 0., 1.), ("bravo", 1.2, 2.2)])]);
+        doc.assets[0].camera_track = Some(
+            serde_json::from_value(serde_json::json!({
+                "sourcePath": "/tmp/host-cam.mp4",
+                "width": 1280,
+                "height": 720
+            }))
+            .unwrap(),
+        );
+        let original_clips = doc.timeline.clips.clone();
+        let original_text = Sheet::new(&doc).writing_text();
+        let mut editor = Editor::<Option<()>>::default();
+        let mut sec = editor.place(&Sheet::new(&doc), 5, false);
+        // Insertion inside a single clip splits it into 2 clips sharing asset_0 + a synth hold.
+        keys(&mut doc, &mut editor, &mut sec, " extra long inserted words here");
+        assert!(doc.timeline.clips.len() >= 3);
+        let full_len = Sheet::new(&doc).text.len();
+        let mut plan = review::Plan::with_strategy(&doc, false, false).unwrap();
+        plan.choose(0..full_len, Some(review::Choice::Remove), Some(review::Choice::Remove))
+            .unwrap();
+        let applied = plan.into_document();
+        // Removing camera on a split clip isolates its asset under a new derived ID.
+        assert!(applied.timeline.clips.iter().any(|c| {
+            !c.is_synth_speech() && !original_clips.iter().any(|o| o.asset_id == c.asset_id)
+        }));
+        let mut restored = applied;
+        review::restore(&mut restored).unwrap();
+        assert_eq!(restored.timeline.clips.len(), original_clips.len());
+        assert_eq!(Sheet::new(&restored).writing_text(), original_text);
+        assert!(restored.assets[0]
+            .camera_track
+            .as_ref()
+            .unwrap()
+            .excluded_camera
+            .is_empty());
+    }
+
+    #[test]
+    fn restore_succeeds_after_duplicated_clip_isolation_and_rejects_new_footage() {
+        let mut doc = make_narrated_doc(&[("host", 4., &[("one", 0., 1.), ("two", 1.1, 2.1)])]);
+        let mut dup = doc.timeline.clips[0].clone();
+        dup.id = "clip_dup".into();
+        dup.timeline_start_sec = 4.0;
+        dup.timeline_end_sec = 8.0;
+        doc.timeline.clips.push(dup);
+        let original_count = doc.timeline.clips.len();
+
+        let mut editor = Editor::<Option<()>>::default();
+        let mut sec = editor.place(&Sheet::new(&doc), 3, false);
+        keys(&mut doc, &mut editor, &mut sec, " edited");
+        assert!(doc.timeline.clips[0].asset_id != doc.timeline.clips[1].asset_id);
+
+        let mut ok_doc = doc.clone();
+        review::restore(&mut ok_doc).unwrap();
+        assert_eq!(ok_doc.timeline.clips.len(), original_count);
+
+        // Adding genuinely new footage from another file must still be rejected.
+        let mut extra_asset = doc.assets[0].clone();
+        extra_asset.id = "asset_extra".into();
+        extra_asset.original_path = "/tmp/other_broll.mp4".into();
+        doc.assets.push(extra_asset);
+        let mut extra_clip = doc.timeline.clips[0].clone();
+        extra_clip.id = "clip_extra".into();
+        extra_clip.asset_id = "asset_extra".into();
+        extra_clip.timeline_start_sec = 9.0;
+        extra_clip.timeline_end_sec = 11.0;
+        doc.timeline.clips.push(extra_clip);
+        let err = review::restore(&mut doc).unwrap_err();
+        assert!(err.to_string().contains("New footage added"), "{err:#}");
+    }
+
+    #[test]
     fn a_transcription_is_offered_once() {
         let offered = |doc: &AxcutDocument| Sheet::new(doc).untranscribed(doc).is_some();
         let edit = |doc: &mut AxcutDocument, op: serde_json::Value| {

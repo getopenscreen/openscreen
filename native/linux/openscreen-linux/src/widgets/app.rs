@@ -2055,6 +2055,8 @@ impl OpenScreenAppWindow {
                         .unwrap_or("")
                         .to_string(),
                     captions_enabled: openscreen_core::captions::read_caption_settings(&d).enabled,
+                    commit_sha: None,
+                    gpu_backend: Some("GTK4 / VAAPI".to_string()),
                 }
             })
         };
@@ -2130,7 +2132,7 @@ impl OpenScreenAppWindow {
                             c.refresh(&next);
                         }
                         if let Some(t) = tl_slot.borrow().as_ref() {
-                            t.drawing_area.queue_draw();
+                            t.apply_locale(&next);
                         }
                     })
                 },

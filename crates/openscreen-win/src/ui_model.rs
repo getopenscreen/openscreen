@@ -2810,91 +2810,148 @@ impl HudPilotState {
     }
 
     pub fn tooltip_text_for(&self, act: &HudHitAction) -> Option<String> {
-        let s = match act {
+        let fr = self.active_locale.starts_with("fr");
+        let s: String = match act {
             HudHitAction::DragBar => return None,
             HudHitAction::ToggleLayout => {
                 if self.vertical_layout {
-                    "Horizontal bar".into()
+                    if fr { "Barre horizontale".into() } else { "Horizontal bar".into() }
+                } else if fr {
+                    "Barre verticale".into()
                 } else {
                     "Vertical bar".into()
                 }
             }
             HudHitAction::ToggleSourcePicker => {
                 if self.source_chosen {
-                    format!("Recording: {} (click to change)", self.source_label)
+                    if fr {
+                        format!("Enregistrement : {} (cliquer pour changer)", self.source_label)
+                    } else {
+                        format!("Recording: {} (click to change)", self.source_label)
+                    }
+                } else if fr {
+                    "Choisir un écran ou une fenêtre à enregistrer".into()
                 } else {
                     "Choose a screen or window to record".into()
                 }
             }
             HudHitAction::ToggleSysAudio => {
                 if self.system_audio_enabled {
-                    "System audio: on".into()
+                    if fr { "Audio système : activé".into() } else { "System audio: on".into() }
+                } else if fr {
+                    "Audio système : désactivé".into()
                 } else {
                     "System audio: off".into()
                 }
             }
             HudHitAction::ToggleMic => {
                 if self.mic_enabled {
-                    "Microphone: on".into()
+                    if fr { "Microphone : activé".into() } else { "Microphone: on".into() }
+                } else if fr {
+                    "Microphone : désactivé".into()
                 } else {
                     "Microphone: off".into()
                 }
             }
             HudHitAction::ToggleCamera => {
                 if self.camera_enabled {
-                    "Camera: on".into()
+                    if fr { "Caméra : activée".into() } else { "Camera: on".into() }
+                } else if fr {
+                    "Caméra : désactivée".into()
                 } else {
                     "Camera: off".into()
                 }
             }
             HudHitAction::ToggleCameraPreview => {
                 if self.camera_preview_visible {
-                    "Hide camera preview".into()
+                    if fr { "Masquer l'aperçu caméra".into() } else { "Hide camera preview".into() }
+                } else if fr {
+                    "Afficher l'aperçu caméra".into()
                 } else {
                     "Show camera preview".into()
                 }
             }
-            HudHitAction::OpenDeviceSettings => "Device settings".into(),
+            HudHitAction::OpenDeviceSettings => {
+                if fr { "Paramètres des périphériques".into() } else { "Device settings".into() }
+            }
             HudHitAction::ToggleCursor => {
                 if self.editable_cursor {
-                    "Editable cursor (styled in Studio)".into()
+                    if fr {
+                        "Curseur modifiable (stylé dans Studio)".into()
+                    } else {
+                        "Editable cursor (styled in Studio)".into()
+                    }
+                } else if fr {
+                    "Curseur système (incrusté dans la vidéo)".into()
                 } else {
                     "System cursor (baked into video)".into()
                 }
             }
             HudHitAction::ToggleRecord => {
                 if self.saving {
-                    "Saving recording…".into()
+                    if fr { "Sauvegarde de l'enregistrement…".into() } else { "Saving recording…".into() }
                 } else if self.recording {
-                    "Stop recording".into()
+                    if fr { "Arrêter l'enregistrement".into() } else { "Stop recording".into() }
                 } else if !self.source_chosen {
-                    "Choose a screen or window to record".into()
+                    if fr {
+                        "Choisir un écran ou une fenêtre à enregistrer".into()
+                    } else {
+                        "Choose a screen or window to record".into()
+                    }
+                } else if fr {
+                    "Démarrer l'enregistrement".into()
                 } else {
                     "Start recording".into()
                 }
             }
             HudHitAction::PauseResume => {
                 if self.paused {
-                    "Resume recording".into()
+                    if fr { "Reprendre l'enregistrement".into() } else { "Resume recording".into() }
+                } else if fr {
+                    "Mettre en pause".into()
                 } else {
                     "Pause recording".into()
                 }
             }
-            HudHitAction::RestartRecord => "Restart recording".into(),
-            HudHitAction::CancelRecord => "Cancel recording".into(),
-            HudHitAction::OpenStudio => "Open Studio".into(),
-            HudHitAction::ToggleNotes => "Speaker notes".into(),
-            HudHitAction::ToggleLanguageMenu => {
-                format!("Language: {}", locale_display_name(&self.active_locale))
+            HudHitAction::RestartRecord => {
+                if fr { "Recommencer l'enregistrement".into() } else { "Restart recording".into() }
             }
-            HudHitAction::HideHud => "Hide recording bar (click tray icon to restore)".into(),
-            HudHitAction::CloseHud => "Quit OpenScreen".into(),
+            HudHitAction::CancelRecord => {
+                if fr { "Annuler l'enregistrement".into() } else { "Cancel recording".into() }
+            }
+            HudHitAction::OpenStudio => {
+                if fr { "Ouvrir Studio".into() } else { "Open Studio".into() }
+            }
+            HudHitAction::ToggleNotes => {
+                if fr { "Notes du présentateur".into() } else { "Speaker notes".into() }
+            }
+            HudHitAction::ToggleLanguageMenu => {
+                if fr {
+                    format!("Langue : {}", locale_display_name(&self.active_locale))
+                } else {
+                    format!("Language: {}", locale_display_name(&self.active_locale))
+                }
+            }
+            HudHitAction::HideHud => {
+                if fr {
+                    "Masquer la barre d'enregistrement (cliquer sur l'icône de la barre des tâches pour restaurer)".into()
+                } else {
+                    "Hide recording bar (click tray icon to restore)".into()
+                }
+            }
+            HudHitAction::CloseHud => {
+                if fr { "Quitter OpenScreen".into() } else { "Quit OpenScreen".into() }
+            }
             HudHitAction::UpdateAvailable => format_update_available_label(
                 &self.active_locale,
                 self.available_update_version.as_deref().unwrap_or(""),
             ),
-            HudHitAction::PopoverItem(HudPopoverAction::RefreshSources) => "Refresh".into(),
-            HudHitAction::PopoverItem(HudPopoverAction::Close) => "Close".into(),
+            HudHitAction::PopoverItem(HudPopoverAction::RefreshSources) => {
+                if fr { "Actualiser".into() } else { "Refresh".into() }
+            }
+            HudHitAction::PopoverItem(HudPopoverAction::Close) => {
+                if fr { "Fermer".into() } else { "Close".into() }
+            }
             HudHitAction::PopoverItem(_) => return None,
         };
         Some(s)
@@ -6807,6 +6864,15 @@ impl EditorPilotState {
             .map(ToOwned::to_owned);
         self.successful_exports = loaded.successful_exports;
         self.star_prompt_dismissed = loaded.star_prompt_dismissed;
+        if let Some(loc) = loaded
+            .recording_prefs
+            .ui_locale
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.set_locale(loc);
+        }
         self.refresh_credential_statuses(vault);
     }
 
@@ -6944,6 +7010,7 @@ impl EditorPilotState {
                     .recordings_dir_override
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned()),
+                ui_locale: Some(self.locale.clone()),
             },
             successful_exports: self.successful_exports,
             star_prompt_dismissed: self.star_prompt_dismissed,
@@ -17741,35 +17808,45 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         value: val,
         children: Vec::new(),
     };
+    let fr = hud.active_locale.starts_with("fr");
     let mut children = vec![
-        btn("hud.drag", "Drag recording bar", hud.drag_btn, None),
+        btn(
+            "hud.drag",
+            if fr { "Déplacer la barre d'enregistrement" } else { "Drag recording bar" },
+            hud.drag_btn,
+            None,
+        ),
         btn(
             "hud.orientation",
-            "Switch bar orientation",
+            if fr { "Changer l'orientation de la barre" } else { "Switch bar orientation" },
             hud.layout_toggle_btn,
             Some(hud.vertical_layout.to_string()),
         ),
         btn(
             "hud.source",
-            &format!("Source: {}", hud.source_label),
+            &format!(
+                "{}{}",
+                if fr { "Source : " } else { "Source: " },
+                hud.source_label
+            ),
             hud.source_btn,
             Some(hud.source_label.clone()),
         ),
         btn(
             "hud.sysAudio",
-            "System audio",
+            if fr { "Audio système" } else { "System audio" },
             hud.sys_audio_btn,
             Some(hud.system_audio_enabled.to_string()),
         ),
         btn(
             "hud.mic",
-            "Microphone",
+            if fr { "Microphone" } else { "Microphone" },
             hud.mic_btn,
             Some(hud.mic_enabled.to_string()),
         ),
         btn(
             "hud.camera",
-            "Camera",
+            if fr { "Caméra" } else { "Camera" },
             hud.camera_btn,
             Some(hud.camera_enabled.to_string()),
         ),
@@ -17778,7 +17855,9 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         children.push(btn(
             "hud.cameraPreview",
             if hud.camera_preview_visible {
-                "Hide camera preview"
+                if fr { "Masquer l'aperçu caméra" } else { "Hide camera preview" }
+            } else if fr {
+                "Afficher l'aperçu caméra"
             } else {
                 "Show camera preview"
             },
@@ -17789,22 +17868,24 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
     children.extend([
         btn(
             "hud.deviceSettings",
-            "Device settings",
+            if fr { "Paramètres des périphériques" } else { "Device settings" },
             hud.device_settings_btn,
             Some(matches!(hud.open_popover, HudPopoverKind::DeviceSettings).to_string()),
         ),
         btn(
             "hud.cursor",
-            "Editable cursor",
+            if fr { "Curseur modifiable" } else { "Editable cursor" },
             hud.cursor_btn,
             Some(hud.editable_cursor.to_string()),
         ),
         btn(
             "hud.record",
             if hud.saving {
-                "Saving recording"
+                if fr { "Enregistrement en cours de sauvegarde" } else { "Saving recording" }
             } else if hud.recording {
-                "Stop recording"
+                if fr { "Arrêter l'enregistrement" } else { "Stop recording" }
+            } else if fr {
+                "Démarrer l'enregistrement"
             } else {
                 "Start recording"
             },
@@ -17816,32 +17897,63 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         children.push(btn(
             "hud.pause",
             if hud.paused {
-                "Resume recording"
+                if fr { "Reprendre l'enregistrement" } else { "Resume recording" }
+            } else if fr {
+                "Mettre en pause"
             } else {
                 "Pause recording"
             },
             hud.pause_btn,
             Some(hud.paused.to_string()),
         ));
-        children.push(btn("hud.restart", "Restart recording", hud.restart_btn, None));
-        children.push(btn("hud.cancel", "Cancel recording", hud.cancel_btn, None));
+        children.push(btn(
+            "hud.restart",
+            if fr { "Recommencer l'enregistrement" } else { "Restart recording" },
+            hud.restart_btn,
+            None,
+        ));
+        children.push(btn(
+            "hud.cancel",
+            if fr { "Annuler l'enregistrement" } else { "Cancel recording" },
+            hud.cancel_btn,
+            None,
+        ));
     } else {
-        children.push(btn("hud.openStudio", "Open Studio", hud.studio_btn, None));
+        children.push(btn(
+            "hud.openStudio",
+            if fr { "Ouvrir Studio" } else { "Open Studio" },
+            hud.studio_btn,
+            None,
+        ));
     }
     children.push(btn(
         "hud.notes",
-        "Speaker notes",
+        if fr { "Notes du présentateur" } else { "Speaker notes" },
         hud.notes_btn,
         Some(hud.notes_open.to_string()),
     ));
     children.push(btn(
         "hud.language",
-        &format!("Language: {}", hud.locale_label),
+        &format!(
+            "{}: {}",
+            if fr { "Langue" } else { "Language" },
+            hud.locale_label
+        ),
         hud.locale_btn,
         Some(hud.locale_label.clone()),
     ));
-    children.push(btn("hud.hide", "Hide recording bar", hud.hide_btn, None));
-    children.push(btn("hud.quit", "Quit OpenScreen", hud.close_btn, None));
+    children.push(btn(
+        "hud.hide",
+        if fr { "Masquer la barre d'enregistrement" } else { "Hide recording bar" },
+        hud.hide_btn,
+        None,
+    ));
+    children.push(btn(
+        "hud.quit",
+        if fr { "Quitter OpenScreen" } else { "Quit OpenScreen" },
+        hud.close_btn,
+        None,
+    ));
     for item in &hud.popover_items {
         children.push(btn(
             &item.id,
@@ -17855,8 +17967,8 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         automation_id: "openscreen.hud.root".into(),
         role: UiaRole::Window,
         name: "OpenScreen HUD".into(),
-        locale: "en".into(),
-        rtl: false,
+        locale: hud.active_locale.clone(),
+        rtl: crate::theme::is_rtl_locale(&hud.active_locale),
         bounds: RectF {
             x: 0.0,
             y: 0.0,

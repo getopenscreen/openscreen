@@ -2862,10 +2862,27 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         win.acceptsMouseMovedEvents = true
         win.appearance = NSAppearance(named: AppServicesStore.shared.darkMode ? .darkAqua : .aqua)
         win.minSize = EditorResponsiveLayout.minWindowSize
-        win.center()
+        let autosaveName = NSWindow.FrameAutosaveName("OpenScreenStudioWindow")
+        let restored = win.setFrameUsingName(autosaveName)
+        if restored {
+            // Keep restored window inside an active screen's visible frame if monitors changed.
+            let targetScreen = NSScreen.screens.first(where: { $0.visibleFrame.intersects(win.frame) }) ?? NSScreen.main
+            if let visible = targetScreen?.visibleFrame {
+                var clamped = win.frame
+                clamped.size.width = max(win.minSize.width, min(clamped.size.width, visible.width))
+                clamped.size.height = max(win.minSize.height, min(clamped.size.height, visible.height))
+                clamped.origin.x = min(max(clamped.origin.x, visible.minX), visible.maxX - clamped.size.width)
+                clamped.origin.y = min(max(clamped.origin.y, visible.minY), visible.maxY - clamped.size.height)
+                win.setFrame(clamped, display: false)
+            }
+        } else {
+            win.center()
+        }
+        win.setFrameAutosaveName(autosaveName)
         win.delegate = self
+        let initialContentSize = win.contentRect(forFrameRect: win.frame).size
         win.contentView = makeEditorContentView(
-            size: NSSize(width: 1438, height: 898),
+            size: initialContentSize,
             initialModal: initialModal,
             initialMenu: initialMenu,
             initialInspectorScrollBottom: initialInspectorScrollBottom,
@@ -2945,7 +2962,16 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    public func windowDidMove(_ notification: Notification) {
+        window?.saveFrame(usingName: NSWindow.FrameAutosaveName("OpenScreenStudioWindow"))
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        window?.saveFrame(usingName: NSWindow.FrameAutosaveName("OpenScreenStudioWindow"))
+    }
+
     public func windowWillClose(_ notification: Notification) {
+        window?.saveFrame(usingName: NSWindow.FrameAutosaveName("OpenScreenStudioWindow"))
         controller.playing = false
         LiveAudioEngine.shared.stopEngine()
     }

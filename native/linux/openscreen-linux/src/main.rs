@@ -35,7 +35,8 @@ use openscreen_linux::capture::{
     probe_video_metadata, resolve_effective_recordings_dir, FinishedRecording,
 };
 use openscreen_linux::desktop::{
-    bind_global_shortcuts_portal, default_openscreen_shortcuts, emit_tray_layout_updated,
+    bind_global_shortcuts_with_fallback, cleanup_gnome_custom_shortcut,
+    default_openscreen_shortcuts, emit_tray_layout_updated,
     start_status_notifier_item, TrayAction, TrayState,
 };
 use openscreen_linux::i18n::LocaleCatalog;
@@ -359,11 +360,14 @@ fn main() -> glib::ExitCode {
                 }
             });
         }
+        app.connect_shutdown(|_| {
+            cleanup_gnome_custom_shortcut();
+        });
         let (shortcut_tx, shortcut_rx) = mpsc::channel::<String>();
         {
             std::thread::spawn(move || {
                 let specs = default_openscreen_shortcuts();
-                let _ = pollster::block_on(bind_global_shortcuts_portal(&specs, move |id| {
+                let _ = pollster::block_on(bind_global_shortcuts_with_fallback(&specs, move |id| {
                     let _ = shortcut_tx.send(id);
                 }));
             });
@@ -640,6 +644,8 @@ fn main() -> glib::ExitCode {
                                             audio_tracks: 0,
                                             wallpaper: String::new(),
                                             captions_enabled: false,
+                                            commit_sha: None,
+                                            gpu_backend: Some("GTK4 / VAAPI".to_string()),
                                         };
                                         let bytes = build_diagnostics_zip_from_snapshot(&snap);
                                         let _ = std::fs::create_dir_all(&cfg_diag);
@@ -696,6 +702,8 @@ fn main() -> glib::ExitCode {
                                     audio_tracks: 0,
                                     wallpaper: String::new(),
                                     captions_enabled: false,
+                                    commit_sha: None,
+                                    gpu_backend: Some("GTK4 / VAAPI".to_string()),
                                 };
                                 let bytes = build_diagnostics_zip_from_snapshot(&snap);
                                 let _ = std::fs::create_dir_all(&cfg_dir);

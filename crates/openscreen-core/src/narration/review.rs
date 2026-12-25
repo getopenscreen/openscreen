@@ -413,32 +413,65 @@ pub fn restore(doc: &mut AxcutDocument) -> Result<()> {
             .all(|c| doc.timeline.clips.iter().any(|d| d.id == c.id)),
         "Original clips changed"
     );
+    let original_source_names: std::collections::BTreeSet<&str> = original
+        .timeline
+        .clips
+        .iter()
+        .filter_map(|c| original.assets.iter().find(|a| a.id == c.asset_id))
+        .map(|a| file_name(&a.original_path))
+        .collect();
     ensure!(
-        doc.timeline
-            .clips
-            .iter()
-            .all(|c| original.timeline.clips.iter().any(|d| d.id == c.id)
+        doc.timeline.clips.iter().all(|c| {
+            original.timeline.clips.iter().any(|d| d.id == c.id)
                 || c.is_synth_speech()
                 || original
                     .timeline
                     .clips
                     .iter()
-                    .any(|d| d.asset_id == c.asset_id)),
+                    .any(|d| d.asset_id == c.asset_id)
+                || doc
+                    .assets
+                    .iter()
+                    .find(|a| a.id == c.asset_id)
+                    .is_some_and(|a| original_source_names.contains(file_name(&a.original_path)))
+        }),
         "New footage added"
     );
     let mut next = doc.clone();
     for old in &original.assets {
-        let Some(asset) = next.assets.iter_mut().find(|a| a.id == old.id) else {
-            continue;
-        };
-        ensure!(file_name(&asset.original_path) == file_name(&old.original_path), "Source changed");
-        // The project may have moved with its files since the originals were kept.
-        let current = asset.camera_track.take().map(|c| c.recorded_source_path.unwrap_or(c.source_path));
-        asset.camera_track.clone_from(&old.camera_track);
-        if let (Some(camera), Some(path)) = (&mut asset.camera_track, current) {
-            if file_name(&path) == file_name(&camera.source_path) {
-                camera.source_path = path;
+        if let Some(asset) = next.assets.iter_mut().find(|a| a.id == old.id) {
+            ensure!(
+                file_name(&asset.original_path) == file_name(&old.original_path),
+                "Source changed"
+            );
+            // The project may have moved with its files since the originals were kept.
+            let current = asset
+                .camera_track
+                .take()
+                .map(|c| c.recorded_source_path.unwrap_or(c.source_path));
+            asset.camera_track.clone_from(&old.camera_track);
+            if let (Some(camera), Some(path)) = (&mut asset.camera_track, current) {
+                if file_name(&path) == file_name(&camera.source_path) {
+                    camera.source_path = path;
+                }
             }
+        } else if let Some(isolated) = next
+            .assets
+            .iter()
+            .find(|a| file_name(&a.original_path) == file_name(&old.original_path))
+            .cloned()
+        {
+            // Recover original asset metadata if `isolate_clip` detached it under a derived ID.
+            let mut restored = old.clone();
+            restored.original_path = isolated.original_path;
+            if let (Some(camera), Some(cur_cam)) = (&mut restored.camera_track, isolated.camera_track)
+            {
+                let cur_path = cur_cam.recorded_source_path.unwrap_or(cur_cam.source_path);
+                if file_name(&cur_path) == file_name(&camera.source_path) {
+                    camera.source_path = cur_path;
+                }
+            }
+            next.assets.push(restored);
         }
     }
     for old in &original.timeline.clips {

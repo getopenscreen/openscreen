@@ -821,6 +821,307 @@ where
     GlobalShortcutsStatus::Bound(bound_ids)
 }
 
+const GNOME_MEDIA_KEYS_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
+const GNOME_CUSTOM_KEY_SCHEMA: &str =
+    "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/openscreen-open-app/";
+const GNOME_OPEN_SHORTCUT_PATH: &str =
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/openscreen-open-app/";
+const GNOME_ACTIVATE_CMD: &str = "gdbus call --session --dest com.getopenscreen.OpenScreen --object-path /com/getopenscreen/OpenScreen --method org.freedesktop.Application.Activate '@a{sv} {}'";
+
+static GNOME_SHORTCUT_REGISTERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn parse_gsettings_string_list(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let trimmed = trimmed.strip_prefix("@as").unwrap_or(trimmed).trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or("")
+        .trim();
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    inner
+        .split(',')
+        .filter_map(|part| {
+            let p = part.trim();
+            p.strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .or_else(|| p.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                .map(|s| s.to_string())
+        })
+        .collect()
+}
+
+fn format_gsettings_string_list(items: &[String]) -> String {
+    if items.is_empty() {
+        return "@as []".to_string();
+    }
+    let joined: Vec<String> = items.iter().map(|s| format!("'{s}'")).collect();
+    format!("[{}]", joined.join(", "))
+}
+
+pub fn add_gsettings_custom_keybinding(existing: &str, path: &str) -> String {
+    let mut items = parse_gsettings_string_list(existing);
+    if !items.iter().any(|p| p == path) {
+        items.push(path.to_string());
+    }
+    format_gsettings_string_list(&items)
+}
+
+pub fn remove_gsettings_custom_keybinding(existing: &str, path: &str) -> String {
+    let mut items = parse_gsettings_string_list(existing);
+    items.retain(|p| p != path);
+    format_gsettings_string_list(&items)
+}
+
+fn is_gnome_session() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|v| v.to_ascii_uppercase().contains("GNOME"))
+        .unwrap_or(false)
+}
+
+fn host_gsettings_cmd() -> std::process::Command {
+    let bin = if std::path::Path::new("/usr/bin/gsettings").is_file() {
+        "/usr/bin/gsettings"
+    } else {
+        "gsettings"
+    };
+    let mut cmd = std::process::Command::new(bin);
+    // Strip AppImage runtime overrides so the host system's gsettings & schemas load cleanly.
+    cmd.env_remove("LD_LIBRARY_PATH")
+        .env_remove("GSETTINGS_SCHEMA_DIR")
+        .env_remove("GIO_MODULE_DIR");
+    cmd
+}
+
+fn install_gnome_open_shortcut() -> bool {
+    let Ok(out) = host_gsettings_cmd()
+        .args(["get", GNOME_MEDIA_KEYS_SCHEMA, "custom-keybindings"])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let existing = String::from_utf8_lossy(&out.stdout);
+    let updated = add_gsettings_custom_keybinding(&existing, GNOME_OPEN_SHORTCUT_PATH);
+
+    let steps: &[&[&str]] = &[
+        &["set", GNOME_CUSTOM_KEY_SCHEMA, "name", "OpenScreen — Open or Focus"],
+        &["set", GNOME_CUSTOM_KEY_SCHEMA, "binding", "<Control><Shift>o"],
+        &["set", GNOME_CUSTOM_KEY_SCHEMA, "command", GNOME_ACTIVATE_CMD],
+        &["set", GNOME_MEDIA_KEYS_SCHEMA, "custom-keybindings", &updated],
+    ];
+    for args in steps {
+        let ok = host_gsettings_cmd()
+            .args(*args)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return false;
+        }
+    }
+    GNOME_SHORTCUT_REGISTERED.store(true, std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
+/// Remove only OpenScreen's own GNOME custom keybinding entry on clean app shutdown.
+pub fn cleanup_gnome_custom_shortcut() {
+    if !GNOME_SHORTCUT_REGISTERED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let Ok(out) = host_gsettings_cmd()
+        .args(["get", GNOME_MEDIA_KEYS_SCHEMA, "custom-keybindings"])
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let existing = String::from_utf8_lossy(&out.stdout);
+    let updated = remove_gsettings_custom_keybinding(&existing, GNOME_OPEN_SHORTCUT_PATH);
+    let _ = host_gsettings_cmd()
+        .args(["set", GNOME_MEDIA_KEYS_SCHEMA, "custom-keybindings", &updated])
+        .status();
+}
+
+/// X11 `XGrabKey` fallback via `dlopen("libX11.so.6")` when `org.freedesktop.portal.GlobalShortcuts`
+/// is unavailable on X11 sessions (zero extra crate dependency).
+fn run_x11_global_shortcuts_loop<F>(mut on_activate: F) -> bool
+where
+    F: FnMut(String),
+{
+    if std::env::var("DISPLAY").ok().is_none_or(|d| d.trim().is_empty()) {
+        return false;
+    }
+    unsafe {
+        let lib = libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if lib.is_null() {
+            return false;
+        }
+        type XOpenDisplayFn = unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_void;
+        type XCloseDisplayFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
+        type XDefaultRootWindowFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_ulong;
+        type XKeysymToKeycodeFn = unsafe extern "C" fn(*mut libc::c_void, libc::c_ulong) -> u8;
+        type XGrabKeyFn = unsafe extern "C" fn(
+            *mut libc::c_void,
+            libc::c_int,
+            libc::c_uint,
+            libc::c_ulong,
+            libc::c_int,
+            libc::c_int,
+            libc::c_int,
+        ) -> libc::c_int;
+        type XSelectInputFn = unsafe extern "C" fn(*mut libc::c_void, libc::c_ulong, libc::c_long) -> libc::c_int;
+        type XNextEventFn = unsafe extern "C" fn(*mut libc::c_void, *mut u8) -> libc::c_int;
+        type XFlushFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
+        type XErrorHandlerFn = unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> libc::c_int;
+        type XSetErrorHandlerFn = unsafe extern "C" fn(Option<XErrorHandlerFn>) -> Option<XErrorHandlerFn>;
+
+        unsafe extern "C" fn ignore_x11_error(_dpy: *mut libc::c_void, _err: *mut libc::c_void) -> libc::c_int {
+            0
+        }
+
+        macro_rules! load_sym {
+            ($name:expr, $ty:ty) => {{
+                let ptr = libc::dlsym(lib, $name.as_ptr());
+                if ptr.is_null() {
+                    libc::dlclose(lib);
+                    return false;
+                }
+                std::mem::transmute::<*mut libc::c_void, $ty>(ptr)
+            }};
+        }
+
+        let x_open: XOpenDisplayFn = load_sym!(c"XOpenDisplay", XOpenDisplayFn);
+        let x_close: XCloseDisplayFn = load_sym!(c"XCloseDisplay", XCloseDisplayFn);
+        let x_root: XDefaultRootWindowFn = load_sym!(c"XDefaultRootWindow", XDefaultRootWindowFn);
+        let x_keysym_to_code: XKeysymToKeycodeFn = load_sym!(c"XKeysymToKeycode", XKeysymToKeycodeFn);
+        let x_grab_key: XGrabKeyFn = load_sym!(c"XGrabKey", XGrabKeyFn);
+        let x_select_input: XSelectInputFn = load_sym!(c"XSelectInput", XSelectInputFn);
+        let x_next_event: XNextEventFn = load_sym!(c"XNextEvent", XNextEventFn);
+        let x_flush: XFlushFn = load_sym!(c"XFlush", XFlushFn);
+        let x_set_error_handler: XSetErrorHandlerFn = load_sym!(c"XSetErrorHandler", XSetErrorHandlerFn);
+
+        x_set_error_handler(Some(ignore_x11_error));
+
+        let dpy = x_open(std::ptr::null());
+        if dpy.is_null() {
+            libc::dlclose(lib);
+            return false;
+        }
+        let root = x_root(dpy);
+        let code_o = x_keysym_to_code(dpy, 0x006f); // XK_o
+        let code_r = x_keysym_to_code(dpy, 0x0072); // XK_r
+        if code_o == 0 && code_r == 0 {
+            x_close(dpy);
+            libc::dlclose(lib);
+            return false;
+        }
+        const SHIFT_MASK: libc::c_uint = 1 << 0;
+        const LOCK_MASK: libc::c_uint = 1 << 1;
+        const CONTROL_MASK: libc::c_uint = 1 << 2;
+        const MOD2_MASK: libc::c_uint = 1 << 4;
+        const GRAB_MODE_ASYNC: libc::c_int = 1;
+        const KEY_PRESS_MASK: libc::c_long = 1 << 0;
+        const KEY_PRESS_EVENT: i32 = 2;
+
+        let base_mod = CONTROL_MASK | SHIFT_MASK;
+        for extra in [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK] {
+            if code_o != 0 {
+                x_grab_key(dpy, code_o as libc::c_int, base_mod | extra, root, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC);
+            }
+            if code_r != 0 {
+                x_grab_key(dpy, code_r as libc::c_int, base_mod | extra, root, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC);
+            }
+        }
+        x_select_input(dpy, root, KEY_PRESS_MASK);
+        x_flush(dpy);
+
+        #[repr(C)]
+        struct XKeyEventPrefix {
+            kind: libc::c_int,
+            _pad0: libc::c_int,
+            serial: libc::c_ulong,
+            send_event: libc::c_int,
+            _pad1: libc::c_int,
+            display: *mut libc::c_void,
+            window: libc::c_ulong,
+            root: libc::c_ulong,
+            subwindow: libc::c_ulong,
+            time: libc::c_ulong,
+            x: libc::c_int,
+            y: libc::c_int,
+            x_root: libc::c_int,
+            y_root: libc::c_int,
+            state: libc::c_uint,
+            keycode: libc::c_uint,
+        }
+
+        let mut ev_buf = [0u64; 24];
+        loop {
+            let _ = x_next_event(dpy, ev_buf.as_mut_ptr() as *mut u8);
+            let kev = &*(ev_buf.as_ptr() as *const XKeyEventPrefix);
+            if kev.kind == KEY_PRESS_EVENT && (kev.state & base_mod) == base_mod {
+                if code_o != 0 && kev.keycode == code_o as libc::c_uint {
+                    on_activate("open-app".to_string());
+                } else if code_r != 0 && kev.keycode == code_r as libc::c_uint {
+                    on_activate("toggle-record".to_string());
+                }
+            }
+        }
+        x_close(dpy);
+        libc::dlclose(lib);
+        true
+    }
+}
+
+/// Bind global shortcuts via `org.freedesktop.portal.GlobalShortcuts`, falling back cleanly on
+/// Ubuntu 24.04 / GNOME 46 Wayland (`gsettings` custom keybinding -> D-Bus `Application.Activate`)
+/// and X11 (`XGrabKey` via `libX11.so.6`).
+pub async fn bind_global_shortcuts_with_fallback<F>(
+    specs: &[ShortcutSpec],
+    on_activate: F,
+) -> GlobalShortcutsStatus
+where
+    F: FnMut(String) + Send + 'static,
+{
+    let on_activate = std::sync::Arc::new(std::sync::Mutex::new(on_activate));
+    let portal_cb = std::sync::Arc::clone(&on_activate);
+    let status = bind_global_shortcuts_portal(specs, move |id| {
+        if let Ok(mut cb) = portal_cb.lock() {
+            cb(id);
+        }
+    })
+    .await;
+    if matches!(status, GlobalShortcutsStatus::Bound(_)) {
+        return status;
+    }
+
+    let wayland = std::env::var("WAYLAND_DISPLAY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if wayland && is_gnome_session() && install_gnome_open_shortcut() {
+        return GlobalShortcutsStatus::Bound(vec!["open-app".to_string()]);
+    }
+
+    let x11_cb = std::sync::Arc::clone(&on_activate);
+    if run_x11_global_shortcuts_loop(move |id| {
+        if let Ok(mut cb) = x11_cb.lock() {
+            cb(id);
+        }
+    }) {
+        return GlobalShortcutsStatus::Bound(vec!["open-app".to_string(), "toggle-record".to_string()]);
+    }
+
+    status
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,6 +1151,25 @@ mod tests {
         let rec = decode_sni_pixmap(OFFICIAL_REC_TRAY_PNG).expect("recording tray PNG decodes");
         assert_eq!((rec.0, rec.1), (32, 32));
         assert_eq!(rec.2.len(), 32 * 32 * 4);
+
+        let added_empty = add_gsettings_custom_keybinding("@as []", GNOME_OPEN_SHORTCUT_PATH);
+        assert_eq!(added_empty, format!("['{GNOME_OPEN_SHORTCUT_PATH}']"));
+        let added_existing = add_gsettings_custom_keybinding(
+            "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/']",
+            GNOME_OPEN_SHORTCUT_PATH,
+        );
+        assert!(added_existing.contains("custom0/") && added_existing.contains("openscreen-open-app/"));
+        let idempotent = add_gsettings_custom_keybinding(&added_existing, GNOME_OPEN_SHORTCUT_PATH);
+        assert_eq!(idempotent, added_existing);
+        let removed = remove_gsettings_custom_keybinding(&added_existing, GNOME_OPEN_SHORTCUT_PATH);
+        assert_eq!(
+            removed,
+            "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/']"
+        );
+        assert_eq!(
+            remove_gsettings_custom_keybinding(&added_empty, GNOME_OPEN_SHORTCUT_PATH),
+            "@as []"
+        );
     }
 
     #[test]

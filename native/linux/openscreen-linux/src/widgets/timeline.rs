@@ -2161,9 +2161,12 @@ impl V4TimelineWidget {
     }
 
     pub fn apply_locale(&self, catalog: &LocaleCatalog) {
+        sync_locale_from_catalog(catalog);
         let (label, tip) = fit_button_strings(&catalog.locale);
         self.zoom_fit_btn.set_label(label);
         self.zoom_fit_btn.set_tooltip_text(Some(tip));
+        *self.backdrop_cache.borrow_mut() = None;
+        self.drawing_area.queue_draw();
     }
 
     pub fn set_play_button_icon(&self, playing: bool, dark: bool) {
@@ -2979,7 +2982,20 @@ fn draw_timeline_static_lanes_fitted(
             );
             cr.clip();
             cr.move_to(text_left, baseline);
-            let _ = cr.show_text(&pill.label);
+            let display_label = if pill.lane == TimelineTrackLane::Layout {
+                let cat = catalog();
+                match pill.label.as_str() {
+                    "Picture in picture" => cat.t_or("timeline.layouts.picture-in-picture", "Picture in picture"),
+                    "Dual frame" => cat.t_or("timeline.layouts.dual-frame", "Dual frame"),
+                    "Vertical stack" => cat.t_or("timeline.layouts.vertical-stack", "Vertical stack"),
+                    "Camera only" => cat.t_or("timeline.layouts.camera-only", "Camera only"),
+                    "No webcam" => cat.t_or("timeline.layouts.no-webcam", "No webcam"),
+                    _ => pill.label.clone(),
+                }
+            } else {
+                pill.label.clone()
+            };
+            let _ = cr.show_text(&display_label);
             let _ = cr.restore();
         }
     }

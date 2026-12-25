@@ -302,26 +302,34 @@ describe("importMediaWithProject", () => {
 					.mockResolvedValueOnce({ success: true, path: "/tmp/second.mp4" }),
 			},
 		});
-		bridge.create.mockResolvedValue({ success: true, document: sampleDoc });
-		let resolveFirst!: (value: { success: boolean; document: AxcutDocument }) => void;
+		let resolveCreate!: (value: { success: boolean; document: AxcutDocument }) => void;
+		bridge.create.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveCreate = resolve;
+				}),
+		);
+		let resolveFirstAdd!: (value: { success: boolean; document: AxcutDocument }) => void;
 		bridge.addAsset.mockImplementationOnce(
 			() =>
 				new Promise((resolve) => {
-					resolveFirst = resolve;
+					resolveFirstAdd = resolve;
 				}),
 		);
 
 		const first = importMediaWithProject();
-		await vi.waitFor(() => expect(bridge.addAsset).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(bridge.create).toHaveBeenCalledTimes(1));
 		const second = importMediaWithProject();
 		await vi.waitFor(() =>
 			expect(window.electronAPI?.openVideoFilePicker).toHaveBeenCalledTimes(2),
 		);
+		resolveCreate({ success: true, document: sampleDoc });
+		await vi.waitFor(() => expect(bridge.addAsset).toHaveBeenCalledTimes(1));
 		useProjectStore.setState({
 			projectId: "proj_other",
 			document: { ...sampleDoc, project: { ...sampleDoc.project, id: "proj_other" } },
 		});
-		resolveFirst({
+		resolveFirstAdd({
 			success: true,
 			document: documentWithAsset("/tmp/first.mp4", "first.mp4"),
 		});
@@ -330,6 +338,62 @@ describe("importMediaWithProject", () => {
 		await expect(second).resolves.toEqual({ status: "superseded" });
 		expect(bridge.addAsset).toHaveBeenCalledTimes(1);
 		expect(useProjectStore.getState().projectId).toBe("proj_other");
+	});
+
+	it("preserves a queued no-project selection when the preceding import creates the project", async () => {
+		Object.assign(window, {
+			electronAPI: {
+				openVideoFilePicker: vi
+					.fn()
+					.mockResolvedValueOnce({ success: true, path: "/tmp/first.mp4" })
+					.mockResolvedValueOnce({ success: true, path: "/tmp/second.mp4" }),
+			},
+		});
+		let resolveCreate!: (value: { success: boolean; document: AxcutDocument }) => void;
+		bridge.create.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveCreate = resolve;
+				}),
+		);
+		bridge.addAsset
+			.mockResolvedValueOnce({
+				success: true,
+				document: documentWithAsset("/tmp/first.mp4", "first.mp4"),
+			})
+			.mockResolvedValueOnce({
+				success: true,
+				document: documentWithAsset("/tmp/second.mp4", "second.mp4"),
+			});
+
+		const first = importMediaWithProject();
+		await vi.waitFor(() => expect(bridge.create).toHaveBeenCalledTimes(1));
+		const second = importMediaWithProject();
+		await vi.waitFor(() =>
+			expect(window.electronAPI?.openVideoFilePicker).toHaveBeenCalledTimes(2),
+		);
+		resolveCreate({ success: true, document: sampleDoc });
+
+		await expect(first).resolves.toEqual({
+			status: "imported",
+			label: "first.mp4",
+			projectId: "proj_test",
+			createdProject: true,
+		});
+		await expect(second).resolves.toEqual({
+			status: "imported",
+			label: "second.mp4",
+			projectId: "proj_test",
+			createdProject: false,
+		});
+		expect(bridge.create).toHaveBeenCalledTimes(1);
+		expect(bridge.addAsset).toHaveBeenCalledTimes(2);
+		expect(bridge.addAsset).toHaveBeenNthCalledWith(
+			2,
+			"proj_test",
+			"/tmp/second.mp4",
+			"second.mp4",
+		);
 	});
 
 	it("does not delete a project that gained an asset while cleanup was pending", async () => {

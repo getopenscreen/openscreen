@@ -20,6 +20,7 @@ function basename(path: string): string {
 }
 
 let importQueue: Promise<unknown> = Promise.resolve();
+let lastImportCreatedProjectId: string | null = null;
 
 function serializeImport<T>(task: () => Promise<T>): Promise<T> {
 	const run = importQueue.then(task, task);
@@ -57,7 +58,12 @@ async function addPickedMedia(
 	destinationProjectId: string | null,
 ): Promise<ImportMediaOutcome> {
 	const store = useProjectStore.getState();
-	if (store.projectId !== destinationProjectId) {
+	const destinationMatches =
+		store.projectId === destinationProjectId ||
+		(destinationProjectId === null &&
+			store.projectId !== null &&
+			store.projectId === lastImportCreatedProjectId);
+	if (!destinationMatches) {
 		return { status: "superseded" };
 	}
 	let projectId = store.projectId;
@@ -66,6 +72,7 @@ async function addPickedMedia(
 		if (!projectId) {
 			const doc = await store.createProject(defaultProjectTitle());
 			projectId = doc.project.id;
+			lastImportCreatedProjectId = projectId;
 			createdProject = true;
 		}
 		const asset = await store.addAsset(path, label);

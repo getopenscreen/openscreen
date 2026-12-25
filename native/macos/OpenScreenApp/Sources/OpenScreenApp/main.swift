@@ -727,7 +727,11 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        EditorMainWindowController.shared.confirmClosing() ? .terminateNow : .terminateCancel
+        guard EditorMainWindowController.shared.confirmClosing() else {
+            return .terminateCancel
+        }
+        PermissionsWindowController.shared.markAppTerminating()
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {

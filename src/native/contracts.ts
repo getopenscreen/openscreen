@@ -288,8 +288,10 @@ export interface AiEditionDocumentResult {
 export type AiEditionRecordingsDisposal = "keep" | "trash" | "permanent";
 
 export interface AiEditionDeleteResult extends AiEditionDocumentResult {
-	/** The recordings could not go to the Trash; nothing was deleted, and a permanent delete may be offered. */
+	/** The recordings could not go to the Trash; the project was kept, and a permanent delete may be offered. */
 	trashFailed?: boolean;
+	/** File names that reached the Trash before it refused: the kept project needs them restored. */
+	trashed?: string[];
 }
 
 export interface AiEditionProjectRecordingsResult {

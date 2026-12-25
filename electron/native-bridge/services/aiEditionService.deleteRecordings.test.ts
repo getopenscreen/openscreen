@@ -111,6 +111,17 @@ describe("AiEditionService — deleting a project's recordings", () => {
 		await expect(documents.getProject(projectId)).resolves.toBeDefined();
 	});
 
+	it("names what reached the Trash when it refuses partway, and keeps the project", async () => {
+		trashItem.mockImplementationOnce(async () => undefined);
+		trashItem.mockRejectedValueOnce(new Error("no trash on this filesystem"));
+
+		const result = await service().deleteProject(projectId, "trash");
+
+		expect(result).toMatchObject({ success: false, trashFailed: true });
+		expect(result.trashed).toHaveLength(1);
+		await expect(documents.getProject(projectId)).resolves.toBeDefined();
+	});
+
 	it("keeps everything when the Trash refuses, then deletes permanently on request", async () => {
 		trashItem.mockRejectedValueOnce(new Error("no trash on this filesystem"));
 

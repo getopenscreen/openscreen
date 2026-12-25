@@ -250,6 +250,49 @@ describe("importMediaWithProject", () => {
 		expect(useProjectStore.getState().projectId).toBe("proj_second");
 	});
 
+	it("does not add a queued selection to a project opened after the picker resolved", async () => {
+		loadExistingProject();
+		Object.assign(window, {
+			electronAPI: {
+				openVideoFilePicker: vi
+					.fn()
+					.mockResolvedValueOnce({ success: true, path: "/tmp/first.mp4" })
+					.mockResolvedValueOnce({ success: true, path: "/tmp/second.mp4" }),
+			},
+		});
+		let resolveFirst!: (value: { success: boolean; document: AxcutDocument }) => void;
+		bridge.addAsset.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveFirst = resolve;
+				}),
+		);
+		bridge.addAsset.mockResolvedValueOnce({
+			success: true,
+			document: documentWithAsset("/tmp/second.mp4", "second.mp4"),
+		});
+
+		const first = importMediaWithProject();
+		await vi.waitFor(() => expect(bridge.addAsset).toHaveBeenCalledTimes(1));
+		const second = importMediaWithProject();
+		await vi.waitFor(() =>
+			expect(window.electronAPI?.openVideoFilePicker).toHaveBeenCalledTimes(2),
+		);
+		useProjectStore.setState({
+			projectId: "proj_other",
+			document: { ...sampleDoc, project: { ...sampleDoc.project, id: "proj_other" } },
+		});
+		resolveFirst({
+			success: true,
+			document: documentWithAsset("/tmp/first.mp4", "first.mp4"),
+		});
+
+		await expect(first).resolves.toEqual({ status: "superseded" });
+		await expect(second).resolves.toEqual({ status: "superseded" });
+		expect(bridge.addAsset).toHaveBeenCalledTimes(1);
+		expect(useProjectStore.getState().projectId).toBe("proj_other");
+	});
+
 	it("does not delete a project that gained an asset while cleanup was pending", async () => {
 		stubPicker({ success: true, path: "/tmp/first.mp4" });
 		let rejectFirst!: (error: Error) => void;

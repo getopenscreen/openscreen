@@ -759,26 +759,36 @@ const addAudioAssetUnlocked = useProjectStore.getState().addAudioAsset;
 
 function lockedAssetWrite<T>(
 	projectId: string | null,
+	epoch: number,
 	write: () => Promise<T>,
 	superseded: () => T,
 ): Promise<T> {
 	if (!projectId) return Promise.reject(new Error("No project loaded"));
-	return withProjectLock(projectId, () =>
-		useProjectStore.getState().projectId === projectId ? write() : Promise.resolve(superseded()),
-	);
+	return withProjectLock(projectId, () => {
+		const state = useProjectStore.getState();
+		return state.projectId === projectId && currentWriteEpoch() === epoch
+			? write()
+			: Promise.resolve(superseded());
+	});
 }
 
 useProjectStore.setState({
-	addAsset: (path, label, options) =>
-		lockedAssetWrite(
-			useProjectStore.getState().projectId,
+	addAsset: (path, label, options) => {
+		const { projectId } = useProjectStore.getState();
+		return lockedAssetWrite(
+			projectId,
+			currentWriteEpoch(),
 			() => addAssetUnlocked(path, label, options),
 			() => null,
-		),
-	addAudioAsset: (path, label) =>
-		lockedAssetWrite(
-			useProjectStore.getState().projectId,
+		);
+	},
+	addAudioAsset: (path, label) => {
+		const { projectId } = useProjectStore.getState();
+		return lockedAssetWrite(
+			projectId,
+			currentWriteEpoch(),
 			() => addAudioAssetUnlocked(path, label),
 			() => null,
-		),
+		);
+	},
 });

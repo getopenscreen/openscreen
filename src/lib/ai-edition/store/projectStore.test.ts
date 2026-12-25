@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveWithDeadline, useProjectStore, waitForDocumentSaves } from "./projectStore";
-import { clearHistory, past, pushHistory } from "./undoStack";
+import { clearHistory, past, pushHistory, supersedeInFlightWrites } from "./undoStack";
 
 const bridgeMocks = vi.hoisted(() => ({
 	get: vi.fn(),
@@ -946,6 +946,22 @@ describe("useProjectStore", () => {
 			await expect(pending).resolves.toBeNull();
 			expect(useProjectStore.getState().document).toBeNull();
 			expect(useProjectStore.getState().projectId).toBeNull();
+		});
+
+		it("does not install a queued audio import after undo advances the write epoch", async () => {
+			bridgeMocks.create.mockResolvedValue({ success: true, document: sampleDoc });
+			await useProjectStore.getState().createProject("Test");
+
+			const { release } = pendingAdd();
+			const video = useProjectStore.getState().addAsset("C:/clip.mp4");
+			await vi.waitFor(() => expect(bridgeMocks.addAsset).toHaveBeenCalledTimes(1));
+			const audio = useProjectStore.getState().addAudioAsset("C:/voice.mp3");
+			supersedeInFlightWrites();
+			release({ document: sampleDoc });
+
+			await expect(video).resolves.toBeNull();
+			await expect(audio).resolves.toBeNull();
+			expect(bridgeMocks.addAsset).toHaveBeenCalledTimes(1);
 		});
 
 		it("does not drop one project's asset into the project the user switched to", async () => {

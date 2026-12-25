@@ -47,11 +47,19 @@ export async function importMediaWithProject(): Promise<ImportMediaOutcome> {
 	if (!picker.path) return { status: "canceled" };
 	const path = picker.path;
 	const label = picker.name || basename(path);
-	return serializeImport(() => addPickedMedia(path, label));
+	const destinationProjectId = useProjectStore.getState().projectId;
+	return serializeImport(() => addPickedMedia(path, label, destinationProjectId));
 }
 
-async function addPickedMedia(path: string, label: string): Promise<ImportMediaOutcome> {
+async function addPickedMedia(
+	path: string,
+	label: string,
+	destinationProjectId: string | null,
+): Promise<ImportMediaOutcome> {
 	const store = useProjectStore.getState();
+	if (destinationProjectId !== null && store.projectId !== destinationProjectId) {
+		return { status: "superseded" };
+	}
 	let projectId = store.projectId;
 	let createdProject = false;
 	try {

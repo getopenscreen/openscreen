@@ -26,6 +26,7 @@ const electron = vi.hoisted(() => {
 		setContentProtection = vi.fn();
 		// WS_EX_TOPMOST, which Windows can take away behind Electron's back (#1193).
 		topmost = true;
+		minimized = false;
 		isAlwaysOnTop = () => this.topmost;
 		setAlwaysOnTop = vi.fn((flag: boolean) => {
 			this.topmost = flag;
@@ -57,17 +58,44 @@ const electron = vi.hoisted(() => {
 			return false;
 		}
 		isMinimized() {
-			return false;
+			return this.minimized;
 		}
 	}
 
 	// 1920x1032 px of work area, enclosed in DIP the way Chromium reports it.
 	const display = {
+		id: 1,
 		workArea: { x: 0, y: 0, width: 1536, height: 826 },
 		workAreaSize: { width: 1536, height: 826 },
 	};
+	const secondaryDisplay = {
+		id: 2,
+		workArea: { x: 1536, y: 0, width: 1200, height: 800 },
+		workAreaSize: { width: 1200, height: 800 },
+	};
+	const displays = [display, secondaryDisplay];
+	const cursor = { x: 200, y: 200 };
+	const displayForRect = (rect: Rect) => {
+		const centerX = rect.x + rect.width / 2;
+		return (
+			displays.find((d) => centerX >= d.workArea.x && centerX < d.workArea.x + d.workArea.width) ??
+			display
+		);
+	};
+	const displayForPoint = (point: { x: number; y: number }) =>
+		displays.find((d) => point.x >= d.workArea.x && point.x < d.workArea.x + d.workArea.width) ??
+		display;
 	const handlers = new Map<string, (event: unknown, ...args: unknown[]) => void>();
-	return { scale, FakeWindow, display, handlers };
+	return {
+		scale,
+		FakeWindow,
+		display,
+		secondaryDisplay,
+		cursor,
+		displayForRect,
+		displayForPoint,
+		handlers,
+	};
 });
 
 vi.mock("electron", () => ({
@@ -79,7 +107,9 @@ vi.mock("electron", () => ({
 	},
 	screen: {
 		getPrimaryDisplay: () => electron.display,
-		getDisplayMatching: () => electron.display,
+		getDisplayMatching: electron.displayForRect,
+		getCursorScreenPoint: () => electron.cursor,
+		getDisplayNearestPoint: electron.displayForPoint,
 		on: vi.fn(),
 	},
 }));
@@ -87,6 +117,7 @@ vi.mock("electron", () => ({
 const REAL_PLATFORM = process.platform;
 let createHudOverlayWindow: typeof import("./windows").createHudOverlayWindow;
 let createSourceSelectorWindow: typeof import("./windows").createSourceSelectorWindow;
+let moveHudToCursorDisplay: typeof import("./windows").moveHudToCursorDisplay;
 
 beforeAll(async () => {
 	// windows.ts decides at import whether to clamp the bar or, on Linux, the whole window,
@@ -96,7 +127,9 @@ beforeAll(async () => {
 		value: () => "10.0.26100",
 		configurable: true,
 	});
-	({ createHudOverlayWindow, createSourceSelectorWindow } = await import("./windows"));
+	({ createHudOverlayWindow, createSourceSelectorWindow, moveHudToCursorDisplay } = await import(
+		"./windows"
+	));
 });
 
 afterAll(() => {
@@ -186,5 +219,78 @@ describe("HUD topmost on Windows (#1193)", () => {
 			if (event === "closed") listener();
 		}
 		expect(hud.topmost).toBe(true);
+	});
+});
+
+describe("HUD follows the cursor display on open and reactivation (#1786)", () => {
+	it("creates the HUD on the cursor's display", () => {
+		electron.cursor.x = 2000;
+		try {
+			const win = openHud();
+			const bounds = win.getBounds();
+			const centerX = bounds.x + bounds.width / 2;
+			expect(centerX).toBeGreaterThanOrEqual(electron.secondaryDisplay.workArea.x);
+		} finally {
+			electron.cursor.x = 200;
+		}
+	});
+
+	it("moves the HUD to the cursor's display and updates its home anchor", () => {
+		electron.cursor.x = 200;
+		const win = openHud();
+		const initialBounds = win.getBounds();
+		expect(initialBounds.x + initialBounds.width / 2).toBeLessThan(
+			electron.secondaryDisplay.workArea.x,
+		);
+
+		electron.cursor.x = 2000;
+		expect(moveHudToCursorDisplay()).toBe(true);
+
+		const movedBounds = win.getBounds();
+		expect(movedBounds.x + movedBounds.width / 2).toBeCloseTo(
+			electron.secondaryDisplay.workArea.x + electron.secondaryDisplay.workArea.width / 2,
+			0,
+		);
+
+		// A later resize must keep the bar anchored on the new display, not snap back.
+		send("hud-overlay-set-size", 944, 705, {
+			x: (944 - BAR.width) / 2,
+			y: 705 - BAR.bottomInset - BAR.height,
+			width: BAR.width,
+			height: BAR.height,
+		});
+		const afterResize = win.getBounds();
+		expect(afterResize.x + afterResize.width / 2).toBeGreaterThanOrEqual(
+			electron.secondaryDisplay.workArea.x,
+		);
+		electron.cursor.x = 200;
+	});
+
+	it("does not move when already on the cursor's display", () => {
+		electron.cursor.x = 200;
+		const win = openHud();
+		drag(10, 8, -4);
+		const draggedBounds = win.getBounds();
+
+		expect(moveHudToCursorDisplay()).toBe(false);
+		expect(win.getBounds()).toEqual(draggedBounds);
+	});
+
+	it("does not move while minimized or mid-drag", () => {
+		electron.cursor.x = 200;
+		const win = openHud();
+		electron.cursor.x = 2000;
+
+		win.minimized = true;
+		expect(moveHudToCursorDisplay()).toBe(false);
+		win.minimized = false;
+
+		send("hud-overlay-drag-start");
+		try {
+			expect(moveHudToCursorDisplay()).toBe(false);
+		} finally {
+			send("hud-overlay-drag-end");
+			electron.cursor.x = 200;
+		}
 	});
 });

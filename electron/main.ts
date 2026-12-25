@@ -91,6 +91,7 @@ import {
 	createNotesWindow,
 	createSourceSelectorWindow,
 	getCameraPreviewWindow,
+	moveHudToCursorDisplay,
 } from "./windows";
 import { isWindowsUpdatePending } from "./windows-update";
 
@@ -220,8 +221,15 @@ function createWindow() {
 	mainWindow = createHudOverlayWindow();
 }
 
-function showMainWindow() {
+function showMainWindow(options: { moveToCursorDisplay?: boolean } = {}) {
 	if (mainWindow && !mainWindow.isDestroyed()) {
+		const isHud = !isEditorWindow(mainWindow);
+		if (mainWindow.isMinimized()) {
+			mainWindow.restore();
+		}
+		if (options.moveToCursorDisplay && isHud) {
+			moveHudToCursorDisplay();
+		}
 		bringToFront(mainWindow);
 		return;
 	}
@@ -233,7 +241,7 @@ if (cliCommand) {
 	runCli(cliCommand);
 } else if (hasSingleInstanceLock) {
 	app.on("second-instance", () => {
-		showMainWindow();
+		showMainWindow({ moveToCursorDisplay: true });
 	});
 } else {
 	app.quit();
@@ -478,10 +486,10 @@ function setupApplicationMenu() {
 function createTray() {
 	tray = new Tray(defaultTrayIcon);
 	tray.on("click", () => {
-		showMainWindow();
+		showMainWindow({ moveToCursorDisplay: true });
 	});
 	tray.on("double-click", () => {
-		showMainWindow();
+		showMainWindow({ moveToCursorDisplay: true });
 	});
 }
 
@@ -1038,7 +1046,7 @@ function updateTrayMenu(recording: boolean = false) {
 				{
 					label: mainT("common", "actions.open") || "Open",
 					click: () => {
-						showMainWindow();
+						showMainWindow({ moveToCursorDisplay: true });
 					},
 				},
 				...(updateBadge
@@ -1267,7 +1275,8 @@ if (!cliCommand) {
 
 app.on("activate", () => {
 	if (cliCommand) return;
-	// On macOS, re-open a window when the dock icon is clicked and none are open.
+	// On macOS, re-open a window when the dock icon is clicked and none are open,
+	// or bring a visible recording bar to the display under the cursor (#1786).
 	const hasVisibleWindow = BrowserWindow.getAllWindows().some((window) => {
 		if (window.isDestroyed() || !window.isVisible()) {
 			return false;
@@ -1278,7 +1287,13 @@ app.on("activate", () => {
 		return !isCountdownOverlayWindow;
 	});
 	if (!hasVisibleWindow) {
-		showMainWindow();
+		showMainWindow({ moveToCursorDisplay: true });
+		return;
+	}
+	if (mainWindow && !mainWindow.isDestroyed() && !isEditorWindow(mainWindow)) {
+		if (moveHudToCursorDisplay()) {
+			bringToFront(mainWindow);
+		}
 	}
 });
 
@@ -1413,8 +1428,10 @@ appReady?.then(async () => {
 		updateTrayMenu();
 	});
 
+	const openApp = () => showMainWindow({ moveToCursorDisplay: true });
+
 	ipcMain.handle("update-global-shortcut", (_, binding: ShortcutBinding) => {
-		const success = registerOpenAppShortcut(binding, showMainWindow);
+		const success = registerOpenAppShortcut(binding, openApp);
 		return { success };
 	});
 
@@ -1588,7 +1605,7 @@ appReady?.then(async () => {
 	// Native STT (whisper.cpp + forced alignment) — single instance per app.
 	registerSttIpc(ipcMain);
 
-	await loadAndRegisterGlobalShortcut(showMainWindow);
+	await loadAndRegisterGlobalShortcut(openApp);
 
 	// --bench=<query>: run the export bench instead of the app. Opens the real
 	// editor window (same webPreferences, same preload) pointed at the bench

@@ -2,6 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const electron = vi.hoisted(() => {
 	class FakeWindow {
+		options: { x?: number; y?: number; width?: number; height?: number };
+		position: [number, number];
+		constructor(options: { x?: number; y?: number; width?: number; height?: number } = {}) {
+			this.options = options;
+			this.position = [options.x ?? 0, options.y ?? 0];
+		}
 		webContents = {
 			on: vi.fn(),
 			once: vi.fn<(event: string, handler: () => void) => void>(),
@@ -16,6 +22,13 @@ const electron = vi.hoisted(() => {
 		hide = vi.fn();
 		minimize = vi.fn();
 		show = vi.fn();
+		setResizable = vi.fn();
+		setBounds = vi.fn((next: { x: number; y: number; width: number; height: number }) => {
+			this.position = [next.x, next.y];
+		});
+		getPosition() {
+			return [...this.position];
+		}
 		once = vi.fn<(event: string, handler: () => void) => void>();
 		on = vi.fn();
 		loadURL = vi.fn();
@@ -23,9 +36,24 @@ const electron = vi.hoisted(() => {
 		isDestroyed() {
 			return false;
 		}
+		isMinimized() {
+			return false;
+		}
 	}
+	const getPrimaryDisplay = vi.fn(() => ({
+		id: 1,
+		workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+	}));
+	const getDisplayNearestPoint = vi.fn(() => ({
+		id: 2,
+		workArea: { x: 1920, y: 0, width: 1920, height: 1080 },
+	}));
+	const getDisplayMatching = vi.fn(() => ({
+		id: 1,
+		workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+	}));
 	const handlers = new Map<string, () => void>();
-	return { FakeWindow, handlers };
+	return { FakeWindow, getPrimaryDisplay, getDisplayNearestPoint, getDisplayMatching, handlers };
 });
 
 vi.mock("electron", () => ({
@@ -35,7 +63,10 @@ vi.mock("electron", () => ({
 		on: (channel: string, handler: () => void) => electron.handlers.set(channel, handler),
 	},
 	screen: {
-		getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+		getPrimaryDisplay: electron.getPrimaryDisplay,
+		getCursorScreenPoint: () => ({ x: 2000, y: 500 }),
+		getDisplayNearestPoint: electron.getDisplayNearestPoint,
+		getDisplayMatching: electron.getDisplayMatching,
 		on: vi.fn(),
 	},
 }));
@@ -60,6 +91,9 @@ async function createHudOn(platform: NodeJS.Platform, wayland = false) {
 	});
 	vi.resetModules();
 	electron.handlers.clear();
+	electron.getPrimaryDisplay.mockClear();
+	electron.getDisplayNearestPoint.mockClear();
+	electron.getDisplayMatching.mockClear();
 	const { createHudOverlayWindow } = await import("./windows");
 	return createHudOverlayWindow() as unknown as InstanceType<typeof electron.FakeWindow>;
 }
@@ -99,5 +133,107 @@ describe("Initial HUD visibility", () => {
 		expect(win.show).not.toHaveBeenCalled();
 		paintHandler?.();
 		expect(win.show).toHaveBeenCalledOnce();
+	});
+
+	it("leaves HUD placement to the primary display and skips cursor-display moves on Wayland", async () => {
+		await createHudOn("linux", true);
+		expect(electron.getPrimaryDisplay).toHaveBeenCalledOnce();
+		expect(electron.getDisplayNearestPoint).not.toHaveBeenCalled();
+		const { moveHudToCursorDisplay } = await import("./windows");
+		expect(moveHudToCursorDisplay()).toBe(false);
+	});
+
+	it("creates the HUD with the clamped size when the target work area is shorter on X11", async () => {
+		const shortDisplay = {
+			id: 2,
+			workArea: { x: 1920, y: 0, width: 1200, height: 120 },
+		};
+		const tallDisplay = {
+			id: 3,
+			workArea: { x: 3120, y: 0, width: 1920, height: 1080 },
+		};
+		electron.getDisplayNearestPoint.mockReturnValueOnce(shortDisplay);
+		const win = await createHudOn("linux", false);
+		expect(win.options).toMatchObject({ width: 600, height: 120, x: 2220, y: 0 });
+
+		const { moveHudToCursorDisplay } = await import("./windows");
+		electron.getDisplayMatching.mockReturnValueOnce(shortDisplay);
+		electron.getDisplayNearestPoint.mockReturnValueOnce(tallDisplay);
+		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(electron.getDisplayMatching).toHaveBeenLastCalledWith({
+			x: 2220,
+			y: 0,
+			width: 600,
+			height: 120,
+		});
+		expect(win.setBounds).toHaveBeenLastCalledWith(
+			expect.objectContaining({ width: 600, height: 120 }),
+			false,
+		);
+	});
+
+	it("skips moving when the cursor is already on the HUD's display on X11", async () => {
+		const display = {
+			id: 2,
+			workArea: { x: 1920, y: 0, width: 1920, height: 1080 },
+		};
+		const win = await createHudOn("linux", false);
+		const { moveHudToCursorDisplay } = await import("./windows");
+
+		electron.getDisplayMatching.mockReturnValueOnce(display);
+		electron.getDisplayNearestPoint.mockReturnValueOnce(display);
+		expect(moveHudToCursorDisplay()).toBe(false);
+		expect(electron.getDisplayMatching).toHaveBeenLastCalledWith({
+			x: 2580,
+			y: 885,
+			width: 600,
+			height: 190,
+		});
+		expect(win.setBounds).not.toHaveBeenCalled();
+	});
+
+	it("updates the cached HUD size when moving to a smaller work area on X11", async () => {
+		const shortDisplay = {
+			id: 2,
+			workArea: { x: 1920, y: 0, width: 1200, height: 120 },
+		};
+		const tallDisplay = {
+			id: 3,
+			workArea: { x: 3120, y: 0, width: 1920, height: 1080 },
+		};
+		const win = await createHudOn("linux", false);
+		const { moveHudToCursorDisplay } = await import("./windows");
+
+		electron.getDisplayMatching.mockReturnValueOnce({
+			id: 1,
+			workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+		});
+		electron.getDisplayNearestPoint.mockReturnValueOnce(shortDisplay);
+		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(electron.getDisplayMatching).toHaveBeenLastCalledWith({
+			x: 2580,
+			y: 885,
+			width: 600,
+			height: 190,
+		});
+		expect(win.setBounds).toHaveBeenLastCalledWith(
+			expect.objectContaining({ width: 600, height: 120 }),
+			false,
+		);
+
+		// A subsequent move reads the cached size rather than the pre-clamp height (190).
+		electron.getDisplayMatching.mockReturnValueOnce(shortDisplay);
+		electron.getDisplayNearestPoint.mockReturnValueOnce(tallDisplay);
+		expect(moveHudToCursorDisplay()).toBe(true);
+		expect(electron.getDisplayMatching).toHaveBeenLastCalledWith({
+			x: 2220,
+			y: 0,
+			width: 600,
+			height: 120,
+		});
+		expect(win.setBounds).toHaveBeenLastCalledWith(
+			expect.objectContaining({ width: 600, height: 120 }),
+			false,
+		);
 	});
 });

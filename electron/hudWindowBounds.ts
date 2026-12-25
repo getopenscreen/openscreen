@@ -19,6 +19,7 @@
 // rules can be tested without an Electron runtime.
 
 import {
+	HUD_BAR_BOTTOM,
 	HUD_EDGE_SLACK,
 	HUD_MIN_WINDOW_WIDTH,
 	HUD_MODAL_MAX_HEIGHT,
@@ -48,6 +49,40 @@ export function notesWindowHeight(wayland: boolean): number {
 
 /** The HUD's own floor, matching `minWidth`/`minHeight` at construction. */
 export const HUD_WINDOW_MIN = { width: HUD_MIN_WINDOW_WIDTH, height: 80 };
+
+/** Gap between the HUD (or its visible bar) and the work area's bottom edge on placement. */
+export const HUD_DEFAULT_BOTTOM_MARGIN = 5;
+
+/**
+ * Bottom-centred bounds for the HUD inside `workArea`.
+ *
+ * When the renderer has reported `content`, the visible bar is centred and placed
+ * `HUD_DEFAULT_BOTTOM_MARGIN + HUD_BAR_BOTTOM` above the bottom edge — matching where
+ * `createHudOverlayWindow` lands before the first measurement while letting the
+ * transparent reserve around it overhang.
+ */
+export function hudDefaultBoundsForWorkArea(
+	size: { width: number; height: number },
+	content: HudContentRect | null,
+	workArea: DisplayWorkArea,
+): EditorWindowRect {
+	const anchor = {
+		x: workArea.x + workArea.width / 2,
+		y:
+			workArea.y +
+			workArea.height -
+			(content ? HUD_DEFAULT_BOTTOM_MARGIN + HUD_BAR_BOTTOM : HUD_DEFAULT_BOTTOM_MARGIN),
+	};
+	return hudResizeBounds({
+		bounds: { x: 0, y: 0, width: size.width, height: size.height },
+		previousContent: null,
+		anchor,
+		width: size.width,
+		height: size.height,
+		nextContent: content,
+		workArea,
+	});
+}
 
 /**
  * The visible stack's rect relative to the window, as measured by the renderer:

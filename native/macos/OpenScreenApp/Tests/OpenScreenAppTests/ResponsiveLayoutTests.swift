@@ -244,7 +244,6 @@ final class ResponsiveLayoutTests: XCTestCase {
         ]
         let modals: [(name: String, w: CGFloat, h: CGFloat?)] = [
             ("Export", 960, nil),
-            ("AvatarStudio", 1020, 700),
             ("Settings", 760, 640),
             ("Shortcuts", 470, 680),
             ("ManageRecordings", 820, 560),
@@ -421,23 +420,6 @@ final class ResponsiveLayoutTests: XCTestCase {
             }
             XCTAssertLessThanOrEqual(clipFit.width, maxW + 1)
             XCTAssertLessThanOrEqual(clipFit.height, maxH + 1)
-
-            let (avWin, _, avFit) = runOffscreenLayoutPass(
-                AvatarScriptStudioSheet(
-                    controller: controller,
-                    i18n: i18n,
-                    services: services,
-                    secretStore: InMemorySecretStore(),
-                    hostSize: hostSize
-                ),
-                size: hostSize
-            )
-            defer {
-                avWin.contentView = nil
-                avWin.orderOut(nil)
-            }
-            XCTAssertLessThanOrEqual(avFit.width, maxW + 1)
-            XCTAssertLessThanOrEqual(avFit.height, maxH + 1)
         }
     }
 

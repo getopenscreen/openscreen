@@ -79,7 +79,7 @@ pub(super) fn layout(
     let w = width - size - 14.;
     controls.push(PanelControl {
         active: recording,
-        visual: ControlVisual::AvatarStudioFrame,
+        visual: ControlVisual::ReferenceVideoFrame,
         slider_frac: if recording {
             elapsed / AVATAR_CAPTURE_TARGET_SEC
         } else {

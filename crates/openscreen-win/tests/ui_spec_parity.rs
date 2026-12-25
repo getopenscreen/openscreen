@@ -516,7 +516,6 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         (ActiveDialog::Settings, Some(SettingsTab::Llm), "dlg.settings.chat_ai"),
         (ActiveDialog::Settings, Some(SettingsTab::AudioStt), "dlg.settings.stt"),
         (ActiveDialog::Settings, Some(SettingsTab::VoiceLipSync), "dlg.settings.voice"),
-        (ActiveDialog::AvatarScriptStudio, None, "dlg.avatar_studio"),
         (ActiveDialog::ManageRecordings, None, "dlg.recordings.full"),
         (ActiveDialog::Shortcuts, None, "dlg.shortcuts.full"),
         (ActiveDialog::OpenProject, None, "dlg.projects.full"),

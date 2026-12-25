@@ -1,5 +1,4 @@
 pub mod app;
-pub mod avatar_studio;
 pub mod chat_panel;
 pub mod dialogs;
 pub mod header_bar;

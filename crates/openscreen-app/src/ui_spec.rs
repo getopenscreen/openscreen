@@ -417,7 +417,7 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
         UiSurfaceSpec {
             id: "modals".into(),
             title: "Modals & Secondary Windows".into(),
-            description: "Export dialog, AI Settings (4 tabs), Avatar Script Studio, Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.".into(),
+            description: "Export dialog, AI Settings (4 tabs), Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.".into(),
             controls: vec![
                 ctrl("dlg.export.mp4_options", "Export", "MP4 quality (720p/1080p/Source) + FPS (24/30/60)", None, Dropdown, All, &[Always], &["720p", "1080p", "Source"], None),
                 ctrl("dlg.export.gif_options", "Export", "GIF size + canonical FPS (15/20/25/30) + Loop", None, Dropdown, All, &[Always], &["15", "20", "25", "30"], Some("Must use identical 15/20/25/30 FPS on all 3 OSes")),
@@ -425,8 +425,7 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
                 ctrl("dlg.settings.mcp", "AI Settings", "MCP tab: Enable, Allow edits, Port+Apply, Reveal/Copy/Regen token, Copy Claude/Codex", None, TextInput, All, &[Always], &[], None),
                 ctrl("dlg.settings.chat_ai", "AI Settings", "Chat AI tab: Provider, Key, Base URL, Model picker/refresh, Reasoning effort, Test, Clear", None, TextInput, All, &[Always], &[], None),
                 ctrl("dlg.settings.stt", "AI Settings", "Transcription tab: Auto-transcribe, Whisper model list (Download/Activate/Delete), Language, Vocabulary", None, List, All, &[Always], &[], None),
-                ctrl("dlg.settings.voice", "AI Settings", "Voice & Lip-Sync tab: fal.ai key (Save/Clear), Voice model, Video model, Resolution (480p/720p/1080p), Sync mode, Reset clone, Reference capture", None, Dropdown, All, &[Always], &["480p", "720p", "1080p"], None),
-                ctrl("dlg.avatar_studio", "Avatar Studio", "Avatar Script Studio modal (timeline cues + idle loops + generate)", None, Canvas, All, &[Always], &[], None),
+                ctrl("dlg.settings.voice", "AI Settings", "Voice & Lip-Sync tab: 10s inline video/voice reference capture, fal.ai key (Save/Clear), Voice model, Video model, Resolution (480p/720p/1080p), Sync mode, Reset clone", None, Dropdown, All, &[Always], &["480p", "720p", "1080p"], None),
                 ctrl("dlg.edit_clip.full", "Edit Clip", "Edit Clip: preview + Play/Pause, dual In/Out trim, aspect ratios, rotation, editable X/Y/W/H, multi-clip switcher", None, Canvas, All, &[Always], &[], None),
                 ctrl("dlg.recordings.full", "Manage Recordings", "Folder change/open/refresh, Select unused/all, delete confirm", None, List, All, &[Always], &[], None),
                 ctrl("dlg.shortcuts.full", "Shortcuts", "Draft Cancel/Save, conflict Swap banner, per-row Reset, Fixed shortcuts list", None, List, All, &[Always], &[], None),

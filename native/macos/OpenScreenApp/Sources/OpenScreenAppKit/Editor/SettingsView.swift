@@ -538,13 +538,11 @@ public struct SettingsView: View {
     @State private var mcpPortDraft: String = "47821"
     @State private var revealMcpToken: Bool = false
     @State private var showKeychainMigration: Bool = false
-    @State private var showAvatarStudioSheet: Bool = false
     @State private var showSyncModeHelpPopover: Bool = false
     @State private var importedHandoffJSON: String = ""
     @Environment(\.dismiss) private var dismiss
     public let controller: AppDocumentController?
     public var hostSize: CGSize?
-    public var onOpenAvatarStudio: (() -> Void)?
     public var onClose: (() -> Void)?
 
     @MainActor
@@ -555,7 +553,6 @@ public struct SettingsView: View {
         initialTab: SettingsTab = .chatAI,
         controller: AppDocumentController? = nil,
         hostSize: CGSize? = nil,
-        onOpenAvatarStudio: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.i18n = i18n
@@ -564,7 +561,6 @@ public struct SettingsView: View {
         self._selectedTab = State(initialValue: initialTab)
         self.controller = controller
         self.hostSize = hostSize
-        self.onOpenAvatarStudio = onOpenAvatarStudio
         self.onClose = onClose
     }
 
@@ -692,16 +688,6 @@ public struct SettingsView: View {
             vm.refreshVoiceCloneStatus()
             vm.refreshInstalledWhisperModels()
             services.refreshSttProbe()
-        }
-        .sheet(isPresented: $showAvatarStudioSheet) {
-            AvatarScriptStudioSheet(
-                controller: controller ?? EditorMainWindowController.shared.controller,
-                i18n: i18n,
-                services: services,
-                secretStore: vm.secretStore,
-                hostSize: hostSize,
-                onClose: { showAvatarStudioSheet = false }
-            )
         }
     }
 
@@ -1267,16 +1253,30 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Tab 4: Voice & Lip-Sync (fal.ai Key, Voice Model, Lip-Sync Model, Resolution, Timing, Reference & Avatar Studio)
+    // MARK: - Tab 4: Voice & Lip-Sync (My video reference 10s capture, fal.ai Key, Voice Model, Lip-Sync Model, Resolution & Sync Mode)
 
     private func voiceLipSyncSection(palette p: ResolvedThemePalette) -> some View {
         let isFr = i18n.currentLocale.hasPrefix("fr")
         let falConfigured = vm.isProviderConfigured("fal")
         let falPreview = vm.maskedPreview(for: OpenScreenSecretAccounts.llmProvider("fal"))
-        let avatarProfile = AvatarProfileDiskStore.load(configDir: services.configDir)
         let usesCloning = AvatarProfileRecord.voiceModelUsesCloning(vm.falVoiceModel)
 
         return VStack(alignment: .leading, spacing: 16) {
+            // Inline 10s Video & Voice Reference capture card (matches Windows Voice & Lip-Sync top section)
+            VStack(alignment: .leading, spacing: 8) {
+                NarrationSettingsView(
+                    settings: vm,
+                    locale: i18n.currentLocale,
+                    showKeyField: false,
+                    onProfileChanged: {
+                        vm.refreshVoiceCloneStatus()
+                    }
+                )
+            }
+            .padding(14)
+            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+
             // fal.ai API Key card
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
@@ -1486,78 +1486,6 @@ public struct SettingsView: View {
             .padding(14)
             .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
-
-            // 10s Video & Voice Reference capture + Import Voice / Import Portrait card
-            VStack(alignment: .leading, spacing: 8) {
-                NarrationSettingsView(
-                    settings: vm,
-                    locale: i18n.currentLocale,
-                    showKeyField: false,
-                    onProfileChanged: {
-                        vm.refreshVoiceCloneStatus()
-                    }
-                )
-            }
-            .padding(14)
-            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
-
-            // Avatar Script Studio Launch Card (`dlg.avatar_studio`)
-            HStack(alignment: .center, spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(p.accentSoft)
-                        .frame(width: 40, height: 40)
-                    LucideIconView("sparkles", size: 18, strokeWidth: 2.0, fallback: "sparkles")
-                        .foregroundStyle(p.brand)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(isFr ? "Studio Script Avatar" : "Avatar Script Studio")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(p.fgEmphasis)
-                        if avatarProfile.hasIdleLoop {
-                            Text(isFr ? "Idle prêt" : "Idle ready")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(p.brand)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(p.accentSoft, in: Capsule())
-                        }
-                    }
-                    Text(isFr
-                        ? "Placez des blocs de script sur la timeline du clip, générez la boucle Idle et rendez une piste caméra avatar via fal.ai."
-                        : "Place speech cues on your clip timeline, generate a reusable Idle Loop, and render an avatar camera track with fal.ai.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer()
-
-                Button {
-                    if let onOpenAvatarStudio {
-                        onOpenAvatarStudio()
-                    } else {
-                        showAvatarStudioSheet = true
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        LucideIconView("clapperboard", size: 13, strokeWidth: 2.0, fallback: "sparkles")
-                        Text(isFr ? "Ouvrir le Studio…" : "Open Studio…")
-                    }
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(p.accentOn)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.osPlain)
-            }
-            .padding(14)
-            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.brand.opacity(0.4), lineWidth: 1))
 
             // Collapsible Electron v2.x Keychain Credential Migration
             DisclosureGroup(isExpanded: $showKeychainMigration) {

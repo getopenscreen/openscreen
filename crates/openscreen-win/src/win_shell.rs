@@ -863,9 +863,6 @@ struct LayoutAvatarJobResult {
     attach_audio: bool,
     script: String,
     language: String,
-    /// When `Some`, produced by the per-clip multi-cue `AvatarScriptStudio` timeline pipeline.
-    timeline_cues: Option<Vec<(f64, f64, String)>>,
-    timeline_total_dur: f64,
 }
 
 enum InsertedSpeechJobResult {
@@ -1345,7 +1342,7 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
     let editor_vis = unsafe { IsWindowVisible(ctx.editor_hwnd) }.as_bool();
     let hud_vis = unsafe { IsWindowVisible(ctx.hud_hwnd) }.as_bool();
     let hud_dev_open = hud_vis && matches!(ctx.hud.open_popover, HudPopoverKind::DeviceSettings);
-    let avatar_studio_live = editor_vis
+    let voice_ref_live = editor_vis
         && ctx.state.dialog == ActiveDialog::Settings
         && ctx.state.settings_tab == SettingsTab::VoiceLipSync
         && ctx.state.avatar_capture_recording;
@@ -1356,7 +1353,7 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
         && (ctx.cam_preview.visible
             || (editor_vis && ctx.state.mode == EditorWorkspaceMode::Rec && ctx.state.rec_camera)
             || hud_dev_open
-            || avatar_studio_live);
+            || voice_ref_live);
 
     let desired = if want_stream {
         let cam_id = ctx
@@ -3228,38 +3225,24 @@ impl Win32PilotSession {
                         };
                         let video_str = res.outcome.video_path.to_string_lossy().into_owned();
                         let audio_str = res.outcome.audio_path.to_string_lossy().into_owned();
-                        let attach_res = if let Some(ref tl_cues) = res.timeline_cues {
-                            crate::transcript_ops::attach_generated_avatar_timeline_to_doc(
-                                &mut self.ctx.state.doc,
-                                &video_str,
-                                &audio_str,
-                                tl_cues,
-                                res.timeline_total_dur.max(res.outcome.duration_sec),
-                                w,
-                                h,
-                                &res.language,
-                                res.target_clip_id.as_deref(),
-                            )
+                        let speech_dur = if res.outcome.speech_duration_sec > 0.1 {
+                            res.outcome.speech_duration_sec
                         } else {
-                            let speech_dur = if res.outcome.speech_duration_sec > 0.1 {
-                                res.outcome.speech_duration_sec
-                            } else {
-                                res.outcome.duration_sec
-                            };
-                            crate::transcript_ops::attach_generated_avatar_clip_to_doc(
-                                &mut self.ctx.state.doc,
-                                &video_str,
-                                res.attach_audio.then_some(audio_str.as_str()),
-                                &res.script,
-                                speech_dur,
-                                w,
-                                h,
-                                30.0,
-                                &res.language,
-                                res.placement,
-                                res.target_clip_id.as_deref(),
-                            )
+                            res.outcome.duration_sec
                         };
+                        let attach_res = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+                            &mut self.ctx.state.doc,
+                            &video_str,
+                            res.attach_audio.then_some(audio_str.as_str()),
+                            &res.script,
+                            speech_dur,
+                            w,
+                            h,
+                            30.0,
+                            &res.language,
+                            res.placement,
+                            res.target_clip_id.as_deref(),
+                        );
                         match attach_res {
                             Ok(attached) => {
                                 self.ctx
@@ -3912,30 +3895,6 @@ impl Win32PilotSession {
             let hi = self.ctx.state.edit_clip_source_end_sec.max(lo + 0.1);
             let next = self.ctx.state.edit_clip_playhead_sec + step;
             self.ctx.state.edit_clip_playhead_sec = if next >= hi { lo } else { next.clamp(lo, hi) };
-            self.ctx.needs_render = true;
-        }
-        // Round 26: Preview playback inside per-clip Avatar Script Timeline modal.
-        if self.ctx.state.dialog == ActiveDialog::AvatarScriptStudio
-            && self.ctx.state.avatar_studio_playing
-            && dt > 0.0
-        {
-            let step = dt.min(0.05);
-            let max_cue_end = self
-                .ctx
-                .state
-                .avatar_studio_cues
-                .iter()
-                .map(|c| c.estimated_end_sec())
-                .fold(0.0_f64, f64::max);
-            let hi = self
-                .ctx
-                .state
-                .avatar_studio_clip_dur_sec
-                .max(max_cue_end + 0.5)
-                .max(1.0);
-            let next = self.ctx.state.avatar_studio_playhead_sec + step;
-            self.ctx.state.avatar_studio_playhead_sec =
-                if next >= hi { 0.0 } else { next.clamp(0.0, hi) };
             self.ctx.needs_render = true;
         }
 
@@ -4952,7 +4911,6 @@ unsafe extern "system" fn editor_wnd_proc(
                         if ch == '\r' || ch == '\n' {
                             match focus {
                                 InputFocusTarget::LayoutAvatarScript
-                                | InputFocusTarget::AvatarStudioCueText
                                 | InputFocusTarget::AnnotationText => {
                                     // Handled in `WM_KEYDOWN` (`VK_RETURN`: newline; `Ctrl+Enter`: generate).
                                     return LRESULT(0);
@@ -5365,7 +5323,6 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.layout_avatar_error.clear();
                             }
                         }
-                        Some(InputFocusTarget::AvatarStudioCueText) => {}
                         Some(InputFocusTarget::TranscriptInsertText) => {
                             if ch == '\x08' {
                                 ctx.input_all_selected = false;
@@ -5688,14 +5645,6 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         _ => {}
                     }
-                }
-                if ctx.state.dialog == ActiveDialog::AvatarScriptStudio
-                    && ctx.state.focused_input.is_none()
-                    && vk == 0x20 /* Space */
-                {
-                    ctx.state.avatar_studio_playing = !ctx.state.avatar_studio_playing;
-                    ctx.needs_render = true;
-                    return LRESULT(0);
                 }
                 if ctx.state.open_dropdown.is_some() {
                     if vk == VK_ESCAPE.0 {
@@ -6031,18 +5980,6 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.needs_render = true;
                         ctx.uia_deferred = true;
                         return LRESULT(0);
-                    } else if vk == VK_RETURN.0 && focus == InputFocusTarget::AvatarStudioCueText {
-                        if ctrl {
-                            if !ctx.state.layout_avatar_busy {
-                                spawn_layout_avatar_timeline_job(ctx);
-                            }
-                        } else {
-                            ctx.state.text_insert_str("\n");
-                        }
-                        ctx.layout_dirty = true;
-                        ctx.needs_render = true;
-                        ctx.uia_deferred = true;
-                        return LRESULT(0);
                     } else if vk == VK_RETURN.0
                         && (focus == InputFocusTarget::AnnotationText
                             || (focus == InputFocusTarget::ChatInput && shift))
@@ -6153,7 +6090,6 @@ unsafe extern "system" fn editor_wnd_proc(
                                     ctx.state.layout_avatar_script.push_str(&pasted);
                                     ctx.state.layout_avatar_error.clear();
                                 }
-                                Some(InputFocusTarget::AvatarStudioCueText) => {}
                                 Some(InputFocusTarget::TranscriptInsertText) => {
                                     if replace_all {
                                         ctx.state.transcript_insert_text.clear();
@@ -6269,12 +6205,6 @@ unsafe extern "system" fn editor_wnd_proc(
                             Some(InputFocusTarget::LayoutAvatarScript) => {
                                 ctx.state.layout_avatar_script.clone()
                             }
-                            Some(InputFocusTarget::AvatarStudioCueText) => ctx
-                                .state
-                                .avatar_studio_selected_idx
-                                .and_then(|i| ctx.state.avatar_studio_cues.get(i))
-                                .map(|c| c.text.clone())
-                                .unwrap_or_default(),
                             Some(InputFocusTarget::TranscriptInsertText) => {
                                 ctx.state.transcript_insert_text.clone()
                             }
@@ -6715,14 +6645,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         if ctx.state.dialog == ActiveDialog::Export {
                             ctx.state.reset_export_modal_state();
                         }
-                        if matches!(
-                            ctx.state.dialog,
-                            ActiveDialog::EditClip | ActiveDialog::AvatarScriptStudio
-                        ) {
+                        if ctx.state.dialog == ActiveDialog::EditClip {
                             ctx.gpu.clear_edit_clip_preview();
                         }
                         ctx.state.edit_clip_playing = false;
-                        ctx.state.avatar_studio_playing = false;
                         ctx.state.focused_input = None;
                         ctx.state.dialog = ctx.state.transcript_review.after(ctx.state.dialog);
                         ctx.state.dialog_scroll_y = 0.0;
@@ -7106,37 +7032,6 @@ unsafe extern "system" fn editor_wnd_proc(
                                 EditClipTrimHandle::Playhead => {
                                     ctx.state.apply_panel_action(InspectorControlAction::EditClipSetPlayhead(sec));
                                 }
-                            }
-                            let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                            ctx.gpu
-                                .submit_async_video_target(&ctx.state, &layout, scale, false);
-                        }
-                        ActiveDrag::AvatarStudioDrag {
-                            cue_idx,
-                            track_rect,
-                            scale_dur_sec,
-                            grab_offset_sec,
-                        } => {
-                            let scale_dur = scale_dur_sec.max(1.0);
-                            let frac =
-                                ((x - track_rect.x) / track_rect.width.max(1.0)).clamp(0.0, 1.0)
-                                    as f64;
-                            let ptr_sec = frac * scale_dur;
-                            if let Some(ci) = cue_idx {
-                                let desired = (ptr_sec - grab_offset_sec).max(0.0);
-                                if let Some(new_idx) =
-                                    ctx.state.avatar_studio_move_cue(ci, desired)
-                                {
-                                    ctx.state.active_drag = Some(ActiveDrag::AvatarStudioDrag {
-                                        cue_idx: Some(new_idx),
-                                        track_rect,
-                                        scale_dur_sec,
-                                        grab_offset_sec,
-                                    });
-                                    ctx.layout_dirty = true;
-                                }
-                            } else {
-                                ctx.state.avatar_studio_playhead_sec = ptr_sec;
                             }
                             let scale = (window_dpi(hwnd) / 96.0).max(1.0);
                             ctx.gpu
@@ -7668,26 +7563,6 @@ unsafe extern "system" fn editor_wnd_proc(
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
                     return LRESULT(0);
-                }
-                // Round 26: Double-click an Idle gap on the Clip Avatar Timeline to insert a new speech cue!
-                if ctx.state.dialog == ActiveDialog::AvatarScriptStudio {
-                    if let Some(tr) = layout.avatar_studio_track_rect {
-                        let lane_y = tr.y + 26.0;
-                        let on_pill = layout
-                            .avatar_studio_cue_rects
-                            .iter()
-                            .any(|(_, r)| r.contains(x, y));
-                        if tr.contains(x, y) && y >= lane_y && !on_pill {
-                            let frac =
-                                ((x - tr.x) / tr.width.max(1.0)).clamp(0.0, 1.0) as f64;
-                            let clicked_sec = frac * layout.avatar_studio_scale_dur_sec.max(1.0);
-                            ctx.state.avatar_studio_add_cue(clicked_sec);
-                            ctx.layout_dirty = true;
-                            ctx.needs_render = true;
-                            ctx.uia_deferred = true;
-                            return LRESULT(0);
-                        }
-                    }
                 }
                 if ctx.state.mode == EditorWorkspaceMode::Edit
                     && ctx.state.dialog == ActiveDialog::None
@@ -8303,57 +8178,6 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         unsafe { SetCapture(hwnd) };
                         started_direct_drag = true;
                     }
-                }
-            }
-        }
-        if !started_direct_drag && ctx.state.dialog == ActiveDialog::AvatarScriptStudio {
-            if let Some(tr) = layout.avatar_studio_track_rect {
-                let scale_dur = layout.avatar_studio_scale_dur_sec.max(1.0);
-                if let Some(&(ci, _pr)) = layout
-                    .avatar_studio_cue_rects
-                    .iter()
-                    .rev()
-                    .find(|(_, r)| r.contains(x, y))
-                {
-                    ctx.state.avatar_studio_playing = false;
-                    ctx.state
-                        .apply_panel_action(InspectorControlAction::AvatarStudioSelectCue(ci));
-                    let ptr_sec =
-                        (((x - tr.x) / tr.width.max(1.0)).clamp(0.0, 1.0) as f64) * scale_dur;
-                    let cue_start = ctx
-                        .state
-                        .avatar_studio_cues
-                        .get(ci)
-                        .map(|c| c.start_sec)
-                        .unwrap_or(0.0);
-                    ctx.state.active_drag = Some(ActiveDrag::AvatarStudioDrag {
-                        cue_idx: Some(ci),
-                        track_rect: tr,
-                        scale_dur_sec: scale_dur,
-                        grab_offset_sec: (ptr_sec - cue_start).max(0.0),
-                    });
-                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                    ctx.gpu
-                        .submit_async_video_target(&ctx.state, &layout, scale, false);
-                    unsafe { SetCapture(hwnd) };
-                    started_direct_drag = true;
-                } else if tr.contains(x, y) {
-                    ctx.state.avatar_studio_playing = false;
-                    let ptr_sec =
-                        (((x - tr.x) / tr.width.max(1.0)).clamp(0.0, 1.0) as f64) * scale_dur;
-                    ctx.state.avatar_studio_playhead_sec = ptr_sec;
-                    ctx.state.focused_input = None;
-                    ctx.state.active_drag = Some(ActiveDrag::AvatarStudioDrag {
-                        cue_idx: None,
-                        track_rect: tr,
-                        scale_dur_sec: scale_dur,
-                        grab_offset_sec: 0.0,
-                    });
-                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                    ctx.gpu
-                        .submit_async_video_target(&ctx.state, &layout, scale, false);
-                    unsafe { SetCapture(hwnd) };
-                    started_direct_drag = true;
                 }
             }
         }
@@ -10238,33 +10062,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
                 }
-                InspectorControlAction::OpenAvatarScriptStudio => {
-                    if ctx.state.playing {
-                        toggle_play_pause(ctx);
-                    }
-                    ctx.state.avatar_profile =
-                        crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
-                    ctx.state.open_avatar_script_studio();
-                    ctx.gpu.clear_edit_clip_preview();
-                    ctx.layout_dirty = true;
-                    let layout = current_layout(ctx, hwnd);
-                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
-                    ctx.gpu
-                        .submit_async_video_target(&ctx.state, &layout, scale, false);
-                    ctx.needs_render = true;
-                    ctx.uia_deferred = true;
-                }
-                InspectorControlAction::AvatarStudioGenerate => {
-                    spawn_layout_avatar_timeline_job(ctx);
-                    ctx.layout_dirty = true;
-                    ctx.needs_render = true;
-                    ctx.uia_deferred = true;
-                }
                 InspectorControlAction::DialogCancel => {
-                    if matches!(
-                        ctx.state.dialog,
-                        ActiveDialog::EditClip | ActiveDialog::AvatarScriptStudio
-                    ) {
+                    if ctx.state.dialog == ActiveDialog::EditClip {
                         ctx.gpu.clear_edit_clip_preview();
                     }
                     ctx.state.apply_panel_action(InspectorControlAction::DialogCancel);
@@ -15246,8 +15045,6 @@ fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {
                 attach_audio: false,
                 script: String::new(),
                 language: lang,
-                timeline_cues: None,
-                timeline_total_dur: 0.0,
             })
             .map_err(|e| format!("{e:#}"));
             if let Ok(mut j) = ai_job.lock() {
@@ -15305,8 +15102,6 @@ fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {
                 attach_audio: true,
                 script,
                 language: lang,
-                timeline_cues: None,
-                timeline_total_dur: 0.0,
             })
             .map_err(|e| format!("{e:#}"));
             if let Ok(mut j) = ai_job.lock() {
@@ -15314,131 +15109,6 @@ fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {
             }
         });
     }
-}
-
-fn spawn_layout_avatar_timeline_job(ctx: &mut EditorWindowCtx) {
-    if ctx.state.layout_avatar_busy {
-        return;
-    }
-    ctx.state.avatar_profile = crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
-    if !ctx.state.avatar_profile.has_portrait() {
-        ctx.state.avatar_studio_error =
-            "My Avatar is not set yet — click ⚙ in Camera layout to record or import your portrait."
-                .into();
-        return;
-    }
-    let api_key = match resolve_tts_api_key(open_native_vault().as_ref(), "fal") {
-        Ok((Some(sec), _)) => sec.expose().to_owned(),
-        _ => {
-            ctx.state.avatar_studio_error =
-                "Missing fal.ai API key — add your key in AI Settings -> Voice & Lip-Sync.".into();
-            return;
-        }
-    };
-    let Some(target_cid) = ctx.state.avatar_studio_clip_id.clone() else {
-        ctx.state.avatar_studio_error = "No target clip selected for Avatar Script Timeline.".into();
-        return;
-    };
-    let mut cues: Vec<crate::avatar_store::AvatarTimelineCueInput> = ctx
-        .state
-        .avatar_studio_cues
-        .iter()
-        .filter(|c| !c.text.trim().is_empty())
-        .map(|c| crate::avatar_store::AvatarTimelineCueInput {
-            start_sec: c.start_sec.max(0.0),
-            text: c.text.trim().to_owned(),
-        })
-        .collect();
-    if cues.is_empty() {
-        ctx.state.avatar_studio_error =
-            "Write at least one speech cue before generating your avatar.".into();
-        return;
-    }
-    cues.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-
-    let clip_dur = ctx.state.avatar_studio_clip_dur_sec.max(1.0);
-    let config_dir = ctx.state.settings_dir.clone();
-    let voice_model = ctx.state.fal_voice_model.clone();
-    let lang = ctx.state.locale.clone();
-    let ai_job = Arc::clone(&ctx.ai_job);
-    let cancel = Arc::clone(&ctx.tts_cancel);
-    cancel.store(false, Ordering::Relaxed);
-
-    // Close the studio modal cleanly to show the live 60fps Studio Progress Card in Camera layout!
-    ctx.state.avatar_studio_playing = false;
-    ctx.state.avatar_studio_error.clear();
-    ctx.state.focused_input = None;
-    ctx.state.dialog = ActiveDialog::None;
-    ctx.gpu.clear_edit_clip_preview();
-
-    ctx.state.layout_avatar_busy = true;
-    ctx.state.layout_avatar_from_script = true;
-    ctx.state.layout_avatar_step = 1;
-    ctx.state.layout_avatar_total_steps = 5;
-    ctx.state.layout_avatar_started = Some(Instant::now());
-    ctx.state.layout_avatar_error.clear();
-    ctx.state.layout_avatar_progress = "Cloning your voice…".into();
-
-    std::thread::spawn(move || {
-        let mut on_prog = |msg: &str| {
-            if let Ok(mut j) = ai_job.lock() {
-                j.layout_avatar_progress = Some(msg.to_owned());
-            }
-        };
-        let res = crate::avatar_store::generate_avatar_timeline(
-            &config_dir,
-            &api_key,
-            &crate::avatar_store::GenerateAvatarTimelineRequest {
-                segments: cues,
-                target_duration_sec: clip_dur,
-                voice_model: Some(voice_model),
-                avatar_model: None,
-                resolution: None,
-                prompt: None,
-                language: Some(lang.clone()),
-            },
-            &cancel,
-            &mut on_prog,
-        )
-        .map(|tl| {
-            let cue_tuples: Vec<(f64, f64, String)> = tl
-                .cues
-                .iter()
-                .map(|c| (c.start_sec, c.end_sec, c.text.clone()))
-                .collect();
-            let joined_script = tl
-                .cues
-                .iter()
-                .map(|c| c.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let total_dur = tl.duration_sec;
-            let outcome = crate::avatar_store::GeneratedAvatarClipOutcome {
-                video_path: tl.video_path,
-                audio_path: tl.audio_path,
-                duration_sec: tl.duration_sec,
-                speech_duration_sec: tl.duration_sec,
-                avatar_model: tl.avatar_model,
-                resolution: tl.resolution,
-                voice_model: tl.voice_model,
-                used_cloned_voice: tl.used_cloned_voice,
-            };
-            LayoutAvatarJobResult {
-                outcome,
-                placement: crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
-                target_clip_id: Some(target_cid),
-                attach_audio: true,
-                script: joined_script,
-                language: lang,
-                timeline_cues: Some(cue_tuples),
-                timeline_total_dur: total_dur,
-            }
-        })
-        .map_err(|e| format!("{e:#}"));
-        if let Ok(mut j) = ai_job.lock() {
-            j.pending_layout_avatar = Some(res);
-        }
-    });
 }
 
 fn notes_file_path(settings_dir: &std::path::Path) -> PathBuf {

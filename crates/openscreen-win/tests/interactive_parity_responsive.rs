@@ -181,7 +181,6 @@ fn responsive_all_modals_fit_viewport_and_export_scrolls_cleanly() {
         ActiveDialog::Export,
         ActiveDialog::Settings,
         ActiveDialog::EditClip,
-        ActiveDialog::AvatarScriptStudio,
         ActiveDialog::Shortcuts,
         ActiveDialog::ManageRecordings,
         ActiveDialog::OpenProject,

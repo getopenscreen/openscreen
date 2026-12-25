@@ -1363,7 +1363,7 @@
     {
       "id": "modals",
       "title": "Modals & Secondary Windows",
-      "description": "Export dialog, AI Settings (4 tabs), Avatar Script Studio, Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.",
+      "description": "Export dialog, AI Settings (4 tabs), Edit Clip, Manage Recordings, Shortcuts, Project dialogs, Permissions (macOS), About & Update.",
       "controls": [
         {
           "id": "dlg.export.mp4_options",
@@ -1440,7 +1440,7 @@
         {
           "id": "dlg.settings.voice",
           "group": "AI Settings",
-          "label": "Voice & Lip-Sync tab: fal.ai key (Save/Clear), Voice model, Video model, Resolution (480p/720p/1080p), Sync mode, Reset clone, Reference capture",
+          "label": "Voice & Lip-Sync tab: 10s inline video/voice reference capture, fal.ai key (Save/Clear), Voice model, Video model, Resolution (480p/720p/1080p), Sync mode, Reset clone",
           "kind": "dropdown",
           "scope": "all",
           "visibility": [
@@ -1450,16 +1450,6 @@
             "480p",
             "720p",
             "1080p"
-          ]
-        },
-        {
-          "id": "dlg.avatar_studio",
-          "group": "Avatar Studio",
-          "label": "Avatar Script Studio modal (timeline cues + idle loops + generate)",
-          "kind": "canvas",
-          "scope": "all",
-          "visibility": [
-            "always"
           ]
         },
         {

@@ -772,7 +772,7 @@
 				{
 					"id": "j10-text-inputs",
 					"type": "hover",
-					"description": "Hover text inputs (Transcript, Settings API key, Preset name, Avatar script)",
+					"description": "Hover text inputs (Transcript, Settings API key, Preset name, AI Chat composer)",
 					"expect": "Real OS cursor API reports I-Beam (text/xterm)"
 				},
 				{
@@ -796,7 +796,7 @@
 		{
 			"id": "J11",
 			"group": "UI Polish & Responsiveness",
-			"surface": "J11 · Modals & Forms (AI Settings 4 Tabs, Presets, Avatar Studio & Export)",
+			"surface": "J11 · Modals & Forms (AI Settings 4 Tabs, Presets, Voice Reference & Export)",
 			"priority": "P0",
 			"gate": "release-blocker",
 			"watchPaths": [
@@ -824,10 +824,10 @@
 					"expect": "Preset saves cleanly and Esc closes modal"
 				},
 				{
-					"id": "j11-avatar-studio",
+					"id": "j11-voice-reference",
 					"type": "click",
-					"description": "Open Avatar Script Studio, type script text, click +0.5s, close via X",
-					"expect": "Controls update immediately and X dismisses modal cleanly"
+					"description": "In AI Settings -> Voice & Lip-Sync, verify inline 10s My video reference card at top (no legacy Avatar Script Studio button), start/cancel 10s recording, close via X",
+					"expect": "Inline 10s video reference starts live preview & timer cleanly without stopping and X dismisses modal cleanly"
 				},
 				{
 					"id": "j11-export-modal",

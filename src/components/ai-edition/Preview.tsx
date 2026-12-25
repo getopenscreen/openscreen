@@ -1,4 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Pause, Play } from "lucide-react";
+import {
+	type MouseEvent as ReactMouseEvent,
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+} from "react";
+import {
+	ContextMenu,
+	type ContextMenuEntryInput,
+	useContextMenu,
+} from "@/components/ui/context-menu";
 import type { CameraFullscreenRegion, ZoomFocus } from "@/components/video-editor/types";
 import { useScopedT } from "@/contexts/I18nContext";
 import type {
@@ -11,6 +23,7 @@ import type {
 } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import type { SpeedRegion } from "@/lib/ai-edition/timeline/speed";
+import { menuIcon, projectFileEntries, sourceFileEntries } from "@/lib/contextMenuActions";
 import { EditorEmptyState } from "./EditorEmptyState";
 import styles from "./NewEditorShell.module.css";
 import { PreviewCanvas } from "./PreviewCanvas";
@@ -61,6 +74,12 @@ interface PreviewProps {
 	// the parent shell — Preview only needs `playing` to report it on the
 	// data-is-playing test attribute.
 	playing: boolean;
+	/** Starts or pauses playback, for the right-click menu. */
+	onTogglePlay?: () => void;
+	/** Live formatted shortcut shown beside Play/Pause in the right-click menu. */
+	playShortcut?: string;
+	/** WAI-ARIA 1.2 `aria-keyshortcuts` value for Play/Pause. */
+	playAriaShortcut?: string;
 }
 
 export function Preview({
@@ -94,6 +113,9 @@ export function Preview({
 	onVideoElement,
 	cancelPendingPlaybackRef,
 	playing,
+	onTogglePlay,
+	playShortcut,
+	playAriaShortcut,
 }: PreviewProps) {
 	const te = useScopedT("editor");
 	// Subscribed HERE rather than passed down from NewEditorShell: the playhead is
@@ -202,6 +224,64 @@ export function Preview({
 		setRetryToken((token) => token + 1);
 	}, []);
 
+	const projectId = useProjectStore((s) => s.projectId);
+	// The file the playhead is on is the one the menu's file actions are about. Read when the
+	// menu opens, so a menu left open does not follow the playhead to another clip.
+	const fileMenu = useContextMenu<{ assetId: string | null; projectId: string | null }>();
+	useEffect(() => {
+		if (!fileMenu.state) return;
+		if (!hasProject || !hasAsset || fileMenu.state.data.projectId !== projectId) {
+			fileMenu.close();
+		}
+	}, [fileMenu.state, fileMenu.close, hasProject, hasAsset, projectId]);
+	const openFileMenu = (event: ReactMouseEvent) => {
+		const state = useProjectStore.getState();
+		const clip =
+			clips.find(
+				(c) =>
+					state.currentTimeSec >= c.timelineStartSec && state.currentTimeSec < c.timelineEndSec,
+			) ??
+			[...clips]
+				.reverse()
+				.find(
+					(c) =>
+						state.currentTimeSec >= c.timelineStartSec && state.currentTimeSec <= c.timelineEndSec,
+				) ??
+			clips[0];
+		fileMenu.openAt(event, {
+			assetId: clip?.assetId ?? primaryAssetId ?? state.document?.assets[0]?.id ?? null,
+			projectId: state.projectId,
+		});
+	};
+	const fileMenuEntries = (
+		assetId: string | null,
+		menuProjectId: string | null,
+	): ContextMenuEntryInput[] => {
+		const state = useProjectStore.getState();
+		const asset =
+			state.projectId === menuProjectId
+				? state.document?.assets.find((a) => a.id === assetId)
+				: undefined;
+		return [
+			onTogglePlay && {
+				id: "toggle-play",
+				label: playing ? te("contextMenu.pause") : te("contextMenu.play"),
+				icon: menuIcon(playing ? Pause : Play),
+				shortcut: playShortcut,
+				ariaKeyShortcuts: playAriaShortcut,
+				onSelect: onTogglePlay,
+			},
+			{ type: "separator", id: "separator-source" },
+			...sourceFileEntries({
+				filePath: asset?.originalPath,
+				webcamPath: asset?.cameraTrack?.sourcePath,
+				t: te,
+			}),
+			{ type: "separator", id: "separator-project" },
+			...projectFileEntries(menuProjectId, te),
+		];
+	};
+
 	return (
 		<section
 			className={styles.previewWrap}
@@ -209,6 +289,7 @@ export function Preview({
 			data-testid="preview"
 			data-current-time-sec={currentTimeSec.toFixed(3)}
 			data-is-playing={playing ? "true" : "false"}
+			onContextMenu={hasProject && hasAsset ? openFileMenu : undefined}
 		>
 			{hasProject && hasAsset && previewSources.length > 0 ? (
 				<>
@@ -252,6 +333,14 @@ export function Preview({
 			) : (
 				<EditorEmptyState hasProject={hasProject} onRecord={onRecord} />
 			)}
+			{fileMenu.state && hasProject && hasAsset && fileMenu.state.data.projectId === projectId ? (
+				<ContextMenu
+					x={fileMenu.state.x}
+					y={fileMenu.state.y}
+					entries={fileMenuEntries(fileMenu.state.data.assetId, fileMenu.state.data.projectId)}
+					onClose={fileMenu.close}
+				/>
+			) : null}
 		</section>
 	);
 }

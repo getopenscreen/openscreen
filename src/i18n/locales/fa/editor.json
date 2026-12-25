@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "چون GPU سازگار در دسترس نیست، رندر با CPU انجام می‌شود و پخش کندتر است.",
 		"exportWarning": "GPU سازگار در دسترس نیست. خروجی با CPU گرفته می‌شود و خیلی بیشتر از معمول طول می‌کشد."
+	},
+	"contextMenu": {
+		"showInExplorer": "نمایش در File Explorer",
+		"revealInFinder": "نمایش در Finder",
+		"showInFolder": "نمایش در پوشه",
+		"showWebcamInFolder": "نمایش فایل وب‌کم در پوشه",
+		"showProjectInFolder": "نمایش فایل پروژه در پوشه",
+		"copyFilePath": "کپی مسیر فایل",
+		"copyProjectPath": "کپی مسیر فایل پروژه",
+		"pathCopied": "مسیر کپی شد",
+		"copyFailed": "کپی مسیر ممکن نشد",
+		"revealFailed": "نمایش فایل ممکن نشد",
+		"saveRawCopy": "ذخیرهٔ نسخه‌ای از فایل اصلی…",
+		"rawCopySaved": "نسخه ذخیره شد",
+		"rawCopyFailed": "ذخیرهٔ نسخه ممکن نشد",
+		"duplicateClip": "تکثیر کلیپ",
+		"jumpToStart": "رفتن به ابتدا",
+		"mute": "بی‌صدا کردن",
+		"unmute": "لغو بی‌صدا",
+		"delete": "حذف",
+		"play": "پخش",
+		"pause": "توقف موقت",
+		"openProject": "باز کردن پروژه",
+		"select": "انتخاب",
+		"deselect": "لغو انتخاب"
 	}
 }

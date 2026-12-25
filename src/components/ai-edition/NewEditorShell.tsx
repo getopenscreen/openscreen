@@ -54,7 +54,8 @@ import {
 	totalVirtualDuration,
 } from "@/lib/ai-edition/timeline/virtual-preview";
 import { firstTimelineBusyView } from "@/lib/ai-edition/transcription/status";
-import { matchesShortcut } from "@/lib/shortcuts";
+import { revealFileWithFeedback } from "@/lib/contextMenuActions";
+import { formatAriaKeyShortcuts, formatBinding, matchesShortcut } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native";
 import type { AiEditionProjectSummary, AiEditionRecordingsDisposal } from "@/native/contracts";
 import { resolveVisibleClips } from "@/native/sceneDescription";
@@ -1812,6 +1813,9 @@ export function NewEditorShell() {
 							>
 								<Preview
 									hasProject={hasProject}
+									onTogglePlay={togglePlay}
+									playShortcut={formatBinding(shortcuts.playPause, isMac)}
+									playAriaShortcut={formatAriaKeyShortcuts(shortcuts.playPause, isMac)}
 									onRecord={() => setMode("rec")}
 									hasAsset={hasAsset}
 									videoSources={videoSources}
@@ -1938,7 +1942,7 @@ export function NewEditorShell() {
 				onClose={() => setManageRecordingsOpen(false)}
 				loadRecordings={handleListRecordings}
 				deleteRecordings={handleDeleteRecordings}
-				onReveal={(filePath) => void window.electronAPI?.revealInFolder?.(filePath)}
+				onReveal={(filePath) => void revealFileWithFeedback(filePath, te)}
 			/>
 			<NewProjectModal
 				open={newProjectOpen}

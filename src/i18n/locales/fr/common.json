@@ -19,6 +19,8 @@
 		"upload": "Téléverser",
 		"export": "Exporter",
 		"showInFolder": "Afficher dans le dossier",
+		"openRecordingsFolder": "Ouvrir le dossier des enregistrements",
+		"revealLatestRecording": "Afficher le dernier enregistrement",
 		"file": "Fichier",
 		"edit": "Éditer",
 		"view": "Affichage",

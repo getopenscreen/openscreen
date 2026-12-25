@@ -78,6 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "ذخیرهٔ خروجی GIF",
 		"saveVideo": "ذخیرهٔ خروجی ویدیو",
+		"saveRawCopy": "ذخیرهٔ نسخه‌ای از فایل اصلی",
 		"selectVideoOrImage": "انتخاب ویدیو یا تصویر",
 		"selectAudio": "انتخاب فایل صوتی",
 		"saveProject": "ذخیرهٔ پروژهٔ OpenScreen",

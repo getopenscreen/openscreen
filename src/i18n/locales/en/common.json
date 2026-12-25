@@ -19,6 +19,8 @@
 		"upload": "Upload",
 		"export": "Export",
 		"showInFolder": "Show in Folder",
+		"openRecordingsFolder": "Open Recordings Folder",
+		"revealLatestRecording": "Reveal Latest Recording",
 		"file": "File",
 		"edit": "Edit",
 		"view": "View",

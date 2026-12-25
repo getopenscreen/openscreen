@@ -115,6 +115,8 @@ export interface AiEditionServiceOptions {
 		/** Where `media-links.registry.json` lives. */
 		registryDir: () => string;
 		trashItem: (filePath: string) => Promise<void>;
+		/** Notified after recordings are deleted (including partial deletes) so the tray refreshes. */
+		onChanged?: () => void;
 	};
 }
 
@@ -269,6 +271,7 @@ export class AiEditionService {
 			await forgetMediaLinks(recordings.registryDir(), gone).catch((error) =>
 				console.warn("[ai-edition] could not update media links:", error),
 			);
+			if (sets.length > 0 || gone.length > 0) recordings.onChanged?.();
 		}
 		return { success: true };
 	}
@@ -314,7 +317,11 @@ export class AiEditionService {
 				// cannot be deleted never ends up pointing at recordings that are gone.
 				await this.options.documents.deleteProjectAfter(projectId, async () => {
 					removing = true;
-					await removeRecordingSets(owned, disposal, recordings.trashItem);
+					try {
+						await removeRecordingSets(owned, disposal, recordings.trashItem);
+					} finally {
+						if (owned.length > 0) recordings.onChanged?.();
+					}
 					removing = false;
 				});
 				await forgetMediaLinks(

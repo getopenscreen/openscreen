@@ -500,6 +500,15 @@ interface Window {
 		revealInFolder: (
 			filePath: string,
 		) => Promise<{ success: boolean; error?: string; message?: string }>;
+		/** Optional: absent in the browser shim and in tests that stub electronAPI. */
+		revealProjectInFolder?: (
+			projectId: string,
+		) => Promise<{ success: boolean; path?: string; error?: string }>;
+		getProjectFilePath?: (projectId: string) => Promise<{ success: boolean; path?: string }>;
+		/** Asks where to save, then copies the original file there. */
+		saveRawCopy?: (
+			filePath: string,
+		) => Promise<{ success: boolean; path?: string; canceled?: boolean; error?: string }>;
 		/** Whether a take can start: refused, with the message to show, when the recordings folder
 		 *  cannot be reached or its disk is nearly full. */
 		checkRecordingStorage: () => Promise<{ success: true } | { success: false; error: string }>;

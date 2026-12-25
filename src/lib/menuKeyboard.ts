@@ -13,7 +13,11 @@ export function moveMenuFocus(e: KeyboardEvent<HTMLElement>) {
 	);
 	if (items.length === 0) return;
 	const at = items.indexOf(document.activeElement as HTMLElement);
-	const next = e.key === "ArrowDown" ? at + 1 : at - 1;
-	// `at` is -1 when focus escaped the list, and ArrowDown then lands on 0.
-	items[(next + items.length) % items.length]?.focus();
+	const next =
+		at === -1
+			? e.key === "ArrowDown"
+				? 0
+				: items.length - 1
+			: (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+	items[next]?.focus();
 }

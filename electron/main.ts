@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -71,7 +72,9 @@ import {
 } from "./permissions";
 import { describeChildProcessGone, describeRenderProcessGone } from "./processGoneLog";
 import { setDisplaySleepBlocked } from "./recording/displaySleepBlocker";
+import { findLatestRecordingFile } from "./recording/latestRecording";
 import { RecordingsDirManager } from "./recording/recordingsDirManager";
+import { hasUncSymlinkAncestor, isMacBundleDirectory, isUncPath } from "./revealPathGuard";
 import { offersStarPrompt, REPO_URL, storeReviewUrl } from "./star-prompt";
 import { registerSttIpc, shutdownStt } from "./stt";
 import { checkLatestRelease } from "./update-checker";
@@ -169,11 +172,74 @@ async function ensureRecordingsDir() {
  */
 export async function setRecordingsDir(customDir: string | null): Promise<string> {
 	RECORDINGS_DIR = await recordingsDirManager.setDir(customDir);
+	void refreshLatestRecording();
 	return RECORDINGS_DIR;
 }
 
 export function getRecordingsDirInfo() {
 	return recordingsDirManager.getInfo();
+}
+
+/** The newest take in the recordings folder, for the tray. Null while there is none. */
+let latestRecordingPath: string | null = null;
+let latestRecordingScanId = 0;
+/** A take is finalised a moment after the recorder reports it stopped. */
+const LATEST_RECORDING_RECHECK_MS = 5000;
+
+export async function refreshLatestRecording() {
+	const scanId = ++latestRecordingScanId;
+	const dir = RECORDINGS_DIR;
+	const latest = await findLatestRecordingFile(dir);
+	if (scanId !== latestRecordingScanId || dir !== RECORDINGS_DIR) return;
+	if (latest === latestRecordingPath) return;
+	latestRecordingPath = latest;
+	updateTrayMenu(isRecording);
+}
+
+async function openRecordingsFolder() {
+	const dir = RECORDINGS_DIR;
+	try {
+		if (isUncPath(dir) || (await hasUncSymlinkAncestor(dir))) {
+			console.warn("[tray] refused to open a network recordings folder");
+			return;
+		}
+		await recordingsDirManager.ensureExists();
+		if (await hasUncSymlinkAncestor(dir)) {
+			console.warn("[tray] refused to open a network recordings folder");
+			return;
+		}
+		const realDir = await fs.realpath(dir);
+		if (isUncPath(realDir)) {
+			console.warn("[tray] refused to open a network recordings folder");
+			return;
+		}
+		if (process.platform === "darwin" && isMacBundleDirectory(realDir)) {
+			shell.showItemInFolder(realDir);
+			return;
+		}
+		const failure = await shell.openPath(realDir);
+		if (failure) console.warn("[tray] could not open the recordings folder:", failure);
+	} catch (error) {
+		console.warn("[tray] could not open the recordings folder:", error);
+	}
+}
+
+async function revealLatestRecording() {
+	try {
+		// Looked up again: the take may have been moved or deleted since the menu was built.
+		const latest = await findLatestRecordingFile(RECORDINGS_DIR);
+		if (latest) {
+			try {
+				shell.showItemInFolder(latest);
+				return;
+			} catch (error) {
+				console.warn("[tray] could not reveal the latest recording:", error);
+			}
+		}
+		await openRecordingsFolder();
+	} finally {
+		void refreshLatestRecording();
+	}
 }
 
 // The built directory structure
@@ -1041,6 +1107,26 @@ function updateTrayMenu(recording: boolean = false) {
 						showMainWindow();
 					},
 				},
+				{ type: "separator" as const },
+				{
+					label: mainT("common", "actions.openRecordingsFolder") || "Open Recordings Folder",
+					click: () => {
+						void openRecordingsFolder();
+					},
+				},
+				// Hidden, not greyed out, while there is no take to point at.
+				...(latestRecordingPath
+					? [
+							{
+								label:
+									mainT("common", "actions.revealLatestRecording") || "Reveal Latest Recording",
+								click: () => {
+									void revealLatestRecording();
+								},
+							},
+						]
+					: []),
+				{ type: "separator" as const },
 				...(updateBadge
 					? [
 							{
@@ -1546,6 +1632,7 @@ appReady?.then(async () => {
 	configureAboutPanel();
 	setupApplicationMenu();
 	await ensureRecordingsDir();
+	void refreshLatestRecording();
 
 	function switchToHudWrapper() {
 		if (isWindowsUpdatePending()) return;
@@ -1579,6 +1666,10 @@ appReady?.then(async () => {
 			setupApplicationMenu();
 			if (!recording) {
 				showMainWindow();
+				// The take is on disk by now, or a moment from it: look again now and once more
+				// after it has been finalised, so "Reveal Latest Recording" appears for it.
+				void refreshLatestRecording();
+				setTimeout(() => void refreshLatestRecording(), LATEST_RECORDING_RECHECK_MS).unref();
 			}
 		},
 		switchToHudWrapper,

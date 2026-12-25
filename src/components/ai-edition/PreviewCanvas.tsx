@@ -404,6 +404,7 @@ export function PreviewCanvas(props: PreviewCanvasProps) {
 	};
 
 	const handleWebcamPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+		if (event.button !== 0) return;
 		if (
 			activePreset !== "picture-in-picture" ||
 			sample.progress < 1 ||

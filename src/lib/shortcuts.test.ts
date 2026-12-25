@@ -4,6 +4,7 @@ import {
 	FIXED_SHORTCUTS,
 	type FixedShortcut,
 	findConflict,
+	formatAriaKeyShortcuts,
 	formatFirstFixedBinding,
 	formatFixedShortcut,
 	mergeWithDefaults,
@@ -85,5 +86,15 @@ describe("formatFirstFixedBinding", () => {
 	it("has nothing to show for a row without a binding, or an unknown row", () => {
 		expect(formatFirstFixedBinding("panTimeline", false)).toBeUndefined();
 		expect(formatFirstFixedBinding("nope", false)).toBeUndefined();
+	});
+});
+
+describe("formatAriaKeyShortcuts", () => {
+	it("maps plus, space, modifiers, and letters per WAI-ARIA 1.2", () => {
+		expect(formatAriaKeyShortcuts({ key: "+" }, false)).toBe("Plus");
+		expect(formatAriaKeyShortcuts({ ctrl: true, key: "+" }, false)).toBe("Control+Plus");
+		expect(formatAriaKeyShortcuts({ ctrl: true, key: "+" }, true)).toBe("Meta+Plus");
+		expect(formatAriaKeyShortcuts({ key: " " }, false)).toBe("Space");
+		expect(formatAriaKeyShortcuts({ ctrl: true, key: "d" }, false)).toBe("Control+D");
 	});
 });

@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "호환되는 GPU가 없어 CPU로 렌더링합니다. 재생이 느려집니다.",
 		"exportWarning": "호환되는 GPU가 없습니다. 이 내보내기는 CPU에서 실행되며 평소보다 훨씬 오래 걸립니다."
+	},
+	"contextMenu": {
+		"showInExplorer": "파일 탐색기에서 보기",
+		"revealInFinder": "Finder에서 보기",
+		"showInFolder": "폴더에 표시",
+		"showWebcamInFolder": "웹캠 파일을 폴더에서 보기",
+		"showProjectInFolder": "프로젝트 파일을 폴더에서 보기",
+		"copyFilePath": "파일 경로 복사",
+		"copyProjectPath": "프로젝트 파일 경로 복사",
+		"pathCopied": "경로를 복사했습니다",
+		"copyFailed": "경로를 복사하지 못했습니다",
+		"revealFailed": "파일을 표시하지 못했습니다",
+		"saveRawCopy": "원본 사본 저장…",
+		"rawCopySaved": "사본을 저장했습니다",
+		"rawCopyFailed": "사본을 저장하지 못했습니다",
+		"duplicateClip": "클립 복제",
+		"jumpToStart": "처음으로 이동",
+		"mute": "음소거",
+		"unmute": "음소거 해제",
+		"delete": "삭제",
+		"play": "재생",
+		"pause": "일시정지",
+		"openProject": "프로젝트 열기",
+		"select": "선택",
+		"deselect": "선택 해제"
 	}
 }

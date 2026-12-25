@@ -78,6 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "エクスポートしたGIFを保存",
 		"saveVideo": "エクスポートした動画を保存",
+		"saveRawCopy": "元ファイルのコピーを保存",
 		"selectVideoOrImage": "動画または画像を選択",
 		"selectAudio": "オーディオファイルを選択",
 		"saveProject": "OpenScreen プロジェクトを保存",

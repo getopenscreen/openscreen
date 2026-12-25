@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Zonder compatibele GPU: renderen op de CPU, dus het afspelen is trager.",
 		"exportWarning": "Geen compatibele GPU: deze export draait op de CPU en duurt veel langer dan normaal."
+	},
+	"contextMenu": {
+		"showInExplorer": "Tonen in Verkenner",
+		"revealInFinder": "Tonen in Finder",
+		"showInFolder": "Tonen in map",
+		"showWebcamInFolder": "Webcambestand in map tonen",
+		"showProjectInFolder": "Projectbestand in map tonen",
+		"copyFilePath": "Bestandspad kopiëren",
+		"copyProjectPath": "Pad van projectbestand kopiëren",
+		"pathCopied": "Pad gekopieerd",
+		"copyFailed": "Pad kon niet worden gekopieerd",
+		"revealFailed": "Bestand kon niet worden getoond",
+		"saveRawCopy": "Kopie van het origineel opslaan…",
+		"rawCopySaved": "Kopie opgeslagen",
+		"rawCopyFailed": "Kopie kon niet worden opgeslagen",
+		"duplicateClip": "Clip dupliceren",
+		"jumpToStart": "Naar begin gaan",
+		"mute": "Dempen",
+		"unmute": "Dempen opheffen",
+		"delete": "Verwijderen",
+		"play": "Afspelen",
+		"pause": "Pauzeren",
+		"openProject": "Project openen",
+		"select": "Selecteren",
+		"deselect": "Selectie opheffen"
 	}
 }

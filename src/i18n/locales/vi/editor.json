@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Không có GPU tương thích — kết xuất trên CPU nên phát lại chậm hơn.",
 		"exportWarning": "Không có GPU tương thích: lần xuất này chạy trên CPU và sẽ lâu hơn bình thường rất nhiều."
+	},
+	"contextMenu": {
+		"showInExplorer": "Hiện trong File Explorer",
+		"revealInFinder": "Hiện trong Finder",
+		"showInFolder": "Hiển thị trong thư mục",
+		"showWebcamInFolder": "Hiện tệp webcam trong thư mục",
+		"showProjectInFolder": "Hiện tệp dự án trong thư mục",
+		"copyFilePath": "Sao chép đường dẫn tệp",
+		"copyProjectPath": "Sao chép đường dẫn tệp dự án",
+		"pathCopied": "Đã sao chép đường dẫn",
+		"copyFailed": "Không thể sao chép đường dẫn",
+		"revealFailed": "Không thể hiện tệp",
+		"saveRawCopy": "Lưu bản sao của tệp gốc…",
+		"rawCopySaved": "Đã lưu bản sao",
+		"rawCopyFailed": "Không thể lưu bản sao",
+		"duplicateClip": "Nhân đôi clip",
+		"jumpToStart": "Đến đầu",
+		"mute": "Tắt tiếng",
+		"unmute": "Bật tiếng",
+		"delete": "Xóa",
+		"play": "Phát",
+		"pause": "Tạm dừng",
+		"openProject": "Mở dự án",
+		"select": "Chọn",
+		"deselect": "Bỏ chọn"
 	}
 }

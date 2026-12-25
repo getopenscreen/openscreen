@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "対応 GPU がないため CPU で描画しています。再生が遅くなります。",
 		"exportWarning": "対応 GPU がありません。この書き出しは CPU で実行されるため、通常よりはるかに時間がかかります。"
+	},
+	"contextMenu": {
+		"showInExplorer": "エクスプローラーで表示",
+		"revealInFinder": "Finder で表示",
+		"showInFolder": "フォルダに表示",
+		"showWebcamInFolder": "Web カメラのファイルをフォルダーで表示",
+		"showProjectInFolder": "プロジェクトファイルをフォルダーで表示",
+		"copyFilePath": "ファイルパスをコピー",
+		"copyProjectPath": "プロジェクトファイルのパスをコピー",
+		"pathCopied": "パスをコピーしました",
+		"copyFailed": "パスをコピーできませんでした",
+		"revealFailed": "ファイルを表示できませんでした",
+		"saveRawCopy": "元ファイルのコピーを保存…",
+		"rawCopySaved": "コピーを保存しました",
+		"rawCopyFailed": "コピーを保存できませんでした",
+		"duplicateClip": "クリップを複製",
+		"jumpToStart": "先頭へ移動",
+		"mute": "ミュート",
+		"unmute": "ミュート解除",
+		"delete": "削除",
+		"play": "再生",
+		"pause": "一時停止",
+		"openProject": "プロジェクトを開く",
+		"select": "選択",
+		"deselect": "選択解除"
 	}
 }

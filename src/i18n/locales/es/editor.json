@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Sin GPU compatible: el renderizado se hace en la CPU, por lo que la reproducción es más lenta.",
 		"exportWarning": "Sin GPU compatible: esta exportación se ejecuta en la CPU y tardará mucho más de lo normal."
+	},
+	"contextMenu": {
+		"showInExplorer": "Mostrar en el Explorador de archivos",
+		"revealInFinder": "Mostrar en Finder",
+		"showInFolder": "Mostrar en carpeta",
+		"showWebcamInFolder": "Mostrar el archivo de la cámara web en la carpeta",
+		"showProjectInFolder": "Mostrar el archivo del proyecto en la carpeta",
+		"copyFilePath": "Copiar la ruta del archivo",
+		"copyProjectPath": "Copiar la ruta del archivo del proyecto",
+		"pathCopied": "Ruta copiada",
+		"copyFailed": "No se pudo copiar la ruta",
+		"revealFailed": "No se pudo mostrar el archivo",
+		"saveRawCopy": "Guardar una copia del original…",
+		"rawCopySaved": "Copia guardada",
+		"rawCopyFailed": "No se pudo guardar la copia",
+		"duplicateClip": "Duplicar clip",
+		"jumpToStart": "Ir al inicio",
+		"mute": "Silenciar",
+		"unmute": "Activar sonido",
+		"delete": "Eliminar",
+		"play": "Reproducir",
+		"pause": "Pausar",
+		"openProject": "Abrir proyecto",
+		"select": "Seleccionar",
+		"deselect": "Deseleccionar"
 	}
 }

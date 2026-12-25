@@ -19,6 +19,8 @@
 		"upload": "Загрузить",
 		"export": "Экспорт",
 		"showInFolder": "Показать в папке",
+		"openRecordingsFolder": "Открыть папку записей",
+		"revealLatestRecording": "Показать последнюю запись",
 		"file": "Файл",
 		"edit": "Редактировать",
 		"view": "Вид",

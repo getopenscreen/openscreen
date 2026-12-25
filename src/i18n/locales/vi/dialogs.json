@@ -78,6 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "Lưu GIF đã xuất",
 		"saveVideo": "Lưu Video đã xuất",
+		"saveRawCopy": "Lưu bản sao của tệp gốc",
 		"selectVideoOrImage": "Chọn video hoặc hình ảnh",
 		"selectAudio": "Chọn tệp âm thanh",
 		"saveProject": "Lưu dự án OpenScreen",

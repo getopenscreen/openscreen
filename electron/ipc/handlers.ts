@@ -86,6 +86,7 @@ import {
 	DEFAULT_RECORDINGS_DIR,
 	getRecordingsDirInfo,
 	RECORDINGS_DIR,
+	refreshLatestRecording,
 	setRecordingsDir,
 } from "../main";
 import { createAppRecorder, pickTakePrefs, takePrefs } from "../mcp/app-recorder";
@@ -140,6 +141,7 @@ import {
 import { readMacScreenCaptureAccess } from "../native-bridge/screen/macScreenAccess";
 import { CompositorViewService } from "../native-bridge/services/compositorViewService";
 import { getMacPermissions, showPermissionsWindow } from "../permissions";
+import { copyRawMediaFile } from "../rawCopy";
 import { scoreDeviceNameMatch } from "../recording/deviceNameMatching";
 import { recordingStorageProblem } from "../recording/diskSpaceCheck";
 import {
@@ -191,6 +193,12 @@ import {
 	shouldEnumerateRecordingSources,
 	shouldPersistSelectedSource,
 } from "../recording-source-settings";
+import {
+	isAllowedRawCopyExtension,
+	isMacBundleDirectory,
+	resolveRealRevealDirectory,
+	resolveRealRevealPath,
+} from "../revealPathGuard";
 import { getSttManager } from "../stt";
 import { countToolCall } from "../usage-ping";
 import { usesWaylandBackend } from "../wayland";
@@ -287,6 +295,14 @@ const approvedPaths = new Set<string>();
 
 function approveFilePath(filePath: string): void {
 	approvedPaths.add(path.resolve(filePath));
+}
+
+// Output paths (exports, raw copies) that "Show in Folder" may reveal, without granting the
+// renderer binary-read access (`read-binary-file`) to bytes at that path.
+const revealApprovedPaths = new Set<string>();
+
+function approveRevealPath(filePath: string): void {
+	revealApprovedPaths.add(path.resolve(filePath));
 }
 
 // The default folder stays readable after the user picks another one: every take made
@@ -4455,6 +4471,7 @@ export function registerIpcHandlers(
 			webcamOffsetMs,
 			cursorCaptureMode,
 		});
+		void refreshLatestRecording();
 
 		return {
 			success: true,
@@ -4616,6 +4633,9 @@ export function registerIpcHandlers(
 					return { success: false, canceled: true, message: "Export canceled" };
 				}
 
+				// The user chose this file, and "Show in Folder" on the finished export will ask
+				// to reveal it. Keep it reveal-only so picking an output path does not grant read access.
+				approveRevealPath(result.filePath);
 				return { success: true, path: path.normalize(result.filePath) };
 			} catch (error) {
 				console.error("Failed to show save dialog:", error);
@@ -4838,26 +4858,111 @@ export function registerIpcHandlers(
 		}
 	});
 
-	ipcMain.handle("reveal-in-folder", async (_, filePath: string) => {
+	// What "show in folder" and "save a raw copy" may touch: the app's own folders (recordings and
+	// projects), plus every file the user picked or a project declared. The renderer chooses the
+	// path, so it is checked here, not trusted.
+	const revealOptions = () => ({
+		allowedDirs: [...getAllowedReadDirs(), path.join(app.getPath("userData"), "projects")],
+		approvedPaths: new Set([...approvedPaths, ...revealApprovedPaths]),
+	});
+	const rawCopySourceOptions = () => ({
+		allowedDirs: getAllowedReadDirs(),
+		approvedPaths,
+	});
+
+	ipcMain.handle("reveal-in-folder", async (_, filePath: unknown) => {
+		const resolved = await resolveRealRevealPath(filePath, revealOptions());
+		if (!resolved) {
+			console.warn("Refused to reveal a path outside the app's folders");
+			return { success: false, error: "File path is not allowed" };
+		}
 		try {
-			// showItemInFolder returns nothing, it throws on error
-			shell.showItemInFolder(filePath);
-			return { success: true };
-		} catch (error) {
-			console.error(`Error revealing item in folder: ${filePath}`, error);
-			// Fall back to opening the directory if revealing fails (file moved/deleted
-			// after export, or a path showItemInFolder rejects).
-			try {
-				const openPathResult = await shell.openPath(path.dirname(filePath));
-				if (openPathResult) {
-					// openPath returned an error message
-					return { success: false, error: openPathResult };
+			const itemStat = await fs.lstat(resolved).catch(() => null);
+			if (itemStat && !itemStat.isSymbolicLink()) {
+				try {
+					shell.showItemInFolder(resolved);
+					return { success: true };
+				} catch (showError) {
+					console.warn("Could not reveal item, falling back to folder:", showError);
 				}
-				return { success: true, message: "Could not reveal item, but opened directory." };
-			} catch (openError) {
-				console.error(`Error opening directory: ${path.dirname(filePath)}`, openError);
-				return { success: false, error: String(error) };
 			}
+			// The file moved, was deleted, or could not be highlighted: open its folder instead,
+			// when that folder is one the app may show (and is a folder, not a link).
+			const directory = await resolveRealRevealDirectory(path.dirname(resolved), revealOptions());
+			if (!directory || !(await fs.lstat(directory).catch(() => null))?.isDirectory()) {
+				return { success: false, error: "File not found" };
+			}
+			if (process.platform === "darwin" && isMacBundleDirectory(directory)) {
+				// On macOS, `shell.openPath` launches bundles (`.app`, `.pkg`, ...) instead of Finder.
+				shell.showItemInFolder(directory);
+				return { success: true, message: "Could not reveal item, showed bundle in Finder." };
+			}
+			const openPathResult = await shell.openPath(directory);
+			if (openPathResult) {
+				// openPath returned an error message
+				return { success: false, error: openPathResult };
+			}
+			return { success: true, message: "Could not reveal item, but opened directory." };
+		} catch (error) {
+			console.error(`Error revealing item in folder: ${resolved}`, error);
+			return { success: false, error: String(error) };
+		}
+	});
+
+	ipcMain.handle("get-project-file-path", async (_, projectId: unknown) => {
+		const filePath =
+			typeof projectId === "string" ? await aiEditionDocuments.getProjectFilePath(projectId) : null;
+		return filePath ? { success: true, path: filePath } : { success: false };
+	});
+
+	ipcMain.handle("reveal-project-in-folder", async (_, projectId: unknown) => {
+		const filePath =
+			typeof projectId === "string" ? await aiEditionDocuments.getProjectFilePath(projectId) : null;
+		if (!filePath) return { success: false, error: "Project file not found" };
+		try {
+			shell.showItemInFolder(filePath);
+			return { success: true, path: filePath };
+		} catch (error) {
+			return { success: false, error: String(error) };
+		}
+	});
+
+	ipcMain.handle("save-raw-copy", async (event, filePath: unknown) => {
+		const source = await resolveRealRevealPath(filePath, rawCopySourceOptions());
+		if (!source || !isAllowedRawCopyExtension(source)) {
+			return { success: false, error: "File path is not allowed" };
+		}
+		try {
+			// lstat: a link is refused (resolveRealRevealPath did too), only a plain file is copied.
+			if (!(await fs.lstat(source).catch(() => null))?.isFile()) {
+				return { success: false, error: "File not found" };
+			}
+			const extension = path.extname(source).slice(1).toLowerCase();
+			const result = await showSaveDialogOver(BrowserWindow.fromWebContents(event.sender), {
+				title: mainT("dialogs", "fileDialogs.saveRawCopy"),
+				defaultPath: path.join(app.getPath("downloads"), path.basename(source)),
+				filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+				properties: ["createDirectory", "showOverwriteConfirmation"],
+			});
+			if (result.canceled || !result.filePath) return { success: false, canceled: true };
+
+			// Re-verify the source grant after the Save dialog closes (the custom recordings folder
+			// may have changed while the dialog was open).
+			const confirmedSource = await resolveRealRevealPath(source, rawCopySourceOptions());
+			if (!confirmedSource || !isAllowedRawCopyExtension(confirmedSource)) {
+				return { success: false, error: "File path is not allowed" };
+			}
+
+			const copyResult = await copyRawMediaFile({
+				source: confirmedSource,
+				destination: result.filePath,
+			});
+			if (!copyResult.success) return copyResult;
+			approveRevealPath(copyResult.path);
+			return copyResult;
+		} catch (error) {
+			console.error("Failed to save a raw copy:", error);
+			return { success: false, error: String(error) };
 		}
 	});
 
@@ -5708,6 +5813,9 @@ export function registerIpcHandlers(
 			dirs: getAllowedReadDirs(),
 			registryDir: DEFAULT_RECORDINGS_DIR,
 		}),
+		onRecordingsChanged: () => {
+			void refreshLatestRecording();
+		},
 		getStylePresets: () => stylePresets,
 		getAiEditionLlmConfig,
 		runAiEditionChat: (projectId, sessionId, message, document, sink, signal) =>

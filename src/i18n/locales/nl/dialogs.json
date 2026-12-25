@@ -78,6 +78,7 @@
 	"fileDialogs": {
 		"saveGif": "Geëxporteerde GIF opslaan",
 		"saveVideo": "Geëxporteerde video opslaan",
+		"saveRawCopy": "Kopie van het origineel opslaan",
 		"selectVideoOrImage": "Kies een video of afbeelding",
 		"selectAudio": "Kies een audiobestand",
 		"saveProject": "OpenScreen-project opslaan",

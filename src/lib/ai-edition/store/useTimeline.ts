@@ -45,6 +45,7 @@ import {
 	readSpeedRegions,
 	removeClip as removeClipInDocument,
 	removeRegion as removeRegionInDocument,
+	removeSingleRegion as removeSingleRegionInDocument,
 	resequenceClips,
 	setClipRotation,
 	setClipSourceRange,
@@ -1301,6 +1302,48 @@ export function useTimeline() {
 		[document, selection, saveDocument],
 	);
 
+	const removeSingleRegion = useCallback(
+		async (kind: RegionKind, id: string) => {
+			if (!document) return;
+			const nextDoc = removeSingleRegionInDocument(document, kind, id);
+			if (!(await saveDocument(nextDoc, { history: true }))) {
+				return;
+			}
+			const idsForKind = (doc: AxcutDocument): Set<string> => {
+				const legacy = (doc.legacyEditor as Record<string, unknown>) ?? {};
+				const list: ReadonlyArray<{ id: string }> =
+					kind === "zoom"
+						? doc.zoomRanges
+						: kind === "annotation"
+							? doc.annotations
+							: kind === "trim"
+								? doc.timeline.trimRanges
+								: kind === "audio"
+									? doc.audioTracks
+									: kind === "layout"
+										? (doc.layoutRegions ?? [])
+										: kind === "shaderEffect"
+											? (doc.shaderEffectRanges ?? [])
+											: kind === "speed"
+												? Array.isArray(legacy.speedRegions)
+													? (legacy.speedRegions as Array<{ id: string }>)
+													: []
+												: Array.isArray(legacy.cameraFullscreenRegions)
+													? (legacy.cameraFullscreenRegions as Array<{ id: string }>)
+													: [];
+				return new Set(list.map((r) => r.id));
+			};
+			const remaining = idsForKind(nextDoc);
+			const removedIds = new Set(
+				[...idsForKind(document)].filter((oldId) => !remaining.has(oldId)),
+			);
+			removedIds.add(id);
+			setSelection((prev) => (prev?.kind === kind && removedIds.has(prev.id) ? null : prev));
+			setMultiSelection((prev) => prev.filter((h) => !(h.kind === kind && removedIds.has(h.id))));
+		},
+		[document, saveDocument],
+	);
+
 	// F2.7 — batch removal for multi-selection: one document save (one undo
 	// snapshot) regardless of how many regions are selected.
 	const removeRegions = useCallback(
@@ -1887,6 +1930,7 @@ export function useTimeline() {
 		addSpeed,
 		addCameraFullscreen,
 		removeRegion,
+		removeSingleRegion,
 		removeRegions,
 		hasEditRegions,
 		clearTimeline,

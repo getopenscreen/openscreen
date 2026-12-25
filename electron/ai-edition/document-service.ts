@@ -222,7 +222,7 @@ export function documentWithoutAsset(doc: AxcutDocument, assetId: string): Axcut
 function safeProjectId(raw: string): string {
 	// ponytail: project ids are uuid-prefixed strings (e.g. "proj_<uuid>"). Reject
 	// anything that smells like path traversal before we ever touch the disk.
-	if (!/^[A-Za-z0-9_-]+$/.test(raw)) {
+	if (raw.length > 256 || !/^[A-Za-z0-9_-]+$/.test(raw)) {
 		throw new ProjectFileError(`Invalid project id: ${raw}`);
 	}
 	return raw;
@@ -321,6 +321,31 @@ export class DocumentService {
 	/** The project's own file, for a reader that takes a path (the export runner). */
 	filePathFor(projectId: string): string {
 		return this.fileFor(projectId);
+	}
+
+	/**
+	 * The project's file on disk, for showing it to the user, or null when there is none (an id
+	 * that is not a project id, or a project already deleted). Reads nothing from the file.
+	 */
+	async getProjectFilePath(projectId: string): Promise<string | null> {
+		let candidates: string[];
+		try {
+			candidates = [this.fileFor(projectId), this.legacyFileFor(projectId)];
+		} catch {
+			return null;
+		}
+		const realRoot = await fs.realpath(this.projectsRoot).catch(() => null);
+		if (!realRoot) return null;
+		for (const filePath of candidates) {
+			try {
+				// lstat: a link in the projects folder is not a project file, and is never followed.
+				if (!(await fs.lstat(filePath)).isFile()) continue;
+				if (path.dirname(await fs.realpath(filePath)) === realRoot) return filePath;
+			} catch {
+				// Not here: try the legacy name.
+			}
+		}
+		return null;
 	}
 
 	private legacyFileFor(projectId: string): string {

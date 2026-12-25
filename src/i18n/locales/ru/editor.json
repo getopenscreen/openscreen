@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Совместимый GPU не найден — отрисовка на CPU, поэтому воспроизведение медленнее.",
 		"exportWarning": "Совместимый GPU не найден: этот экспорт выполняется на CPU и займёт намного больше времени."
+	},
+	"contextMenu": {
+		"showInExplorer": "Показать в Проводнике",
+		"revealInFinder": "Показать в Finder",
+		"showInFolder": "Показать в папке",
+		"showWebcamInFolder": "Показать файл веб-камеры в папке",
+		"showProjectInFolder": "Показать файл проекта в папке",
+		"copyFilePath": "Копировать путь к файлу",
+		"copyProjectPath": "Копировать путь к файлу проекта",
+		"pathCopied": "Путь скопирован",
+		"copyFailed": "Не удалось скопировать путь",
+		"revealFailed": "Не удалось показать файл",
+		"saveRawCopy": "Сохранить копию оригинала…",
+		"rawCopySaved": "Копия сохранена",
+		"rawCopyFailed": "Не удалось сохранить копию",
+		"duplicateClip": "Дублировать клип",
+		"jumpToStart": "Перейти к началу",
+		"mute": "Выключить звук",
+		"unmute": "Включить звук",
+		"delete": "Удалить",
+		"play": "Воспроизвести",
+		"pause": "Пауза",
+		"openProject": "Открыть проект",
+		"select": "Выбрать",
+		"deselect": "Снять выбор"
 	}
 }

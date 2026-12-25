@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Běží bez kompatibilního GPU, takže renderování probíhá na CPU a přehrávání je pomalejší.",
 		"exportWarning": "Žádné kompatibilní GPU: tento export běží na CPU a bude trvat mnohem déle než obvykle."
+	},
+	"contextMenu": {
+		"showInExplorer": "Zobrazit v Průzkumníku souborů",
+		"revealInFinder": "Zobrazit ve Finderu",
+		"showInFolder": "Zobrazit ve složce",
+		"showWebcamInFolder": "Zobrazit soubor webkamery ve složce",
+		"showProjectInFolder": "Zobrazit soubor projektu ve složce",
+		"copyFilePath": "Kopírovat cestu k souboru",
+		"copyProjectPath": "Kopírovat cestu k souboru projektu",
+		"pathCopied": "Cesta zkopírována",
+		"copyFailed": "Cestu se nepodařilo zkopírovat",
+		"revealFailed": "Soubor se nepodařilo zobrazit",
+		"saveRawCopy": "Uložit kopii originálu…",
+		"rawCopySaved": "Kopie uložena",
+		"rawCopyFailed": "Kopii se nepodařilo uložit",
+		"duplicateClip": "Duplikovat klip",
+		"jumpToStart": "Přejít na začátek",
+		"mute": "Ztlumit",
+		"unmute": "Zrušit ztlumení",
+		"delete": "Smazat",
+		"play": "Přehrát",
+		"pause": "Pozastavit",
+		"openProject": "Otevřít projekt",
+		"select": "Vybrat",
+		"deselect": "Zrušit výběr"
 	}
 }

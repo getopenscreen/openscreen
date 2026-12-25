@@ -1,6 +1,8 @@
 import {
+	ArrowLeftToLine,
 	AudioLines,
 	Clock,
+	CopyPlus,
 	Crosshair,
 	Eraser,
 	Loader2,
@@ -13,6 +15,8 @@ import {
 	Scissors,
 	Sparkles,
 	Trash2,
+	Volume2,
+	VolumeX,
 	Wand2,
 	ZoomIn,
 } from "lucide-react";
@@ -20,6 +24,7 @@ import {
 	Fragment,
 	memo,
 	type KeyboardEvent as ReactKeyboardEvent,
+	type MouseEvent as ReactMouseEvent,
 	type PointerEvent as ReactPointerEvent,
 	type RefObject,
 	useCallback,
@@ -29,6 +34,11 @@ import {
 	useState,
 } from "react";
 import { toast } from "sonner";
+import {
+	ContextMenu,
+	type ContextMenuEntryInput,
+	useContextMenu,
+} from "@/components/ui/context-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipProvider } from "@/components/ui/tooltip";
 import { toFileUrl } from "@/components/video-editor/projectPersistence";
@@ -72,7 +82,7 @@ import {
 	regionLaneHeight,
 } from "@/lib/ai-edition/timeline/regionTracks";
 import { speedOutputSec } from "@/lib/ai-edition/timeline/speed";
-import { coalesceRegionsForRuler } from "@/lib/ai-edition/timeline/timelineMap";
+import { coalesceRegionsForRuler, resolveRegionIds } from "@/lib/ai-edition/timeline/timelineMap";
 import {
 	coalescedTrimGroups,
 	resolveTimelineSpanToTrim,
@@ -84,7 +94,8 @@ import {
 	transitionCutsMs,
 	zoomTransitions,
 } from "@/lib/ai-edition/timeline/zoom-transitions";
-import { formatBinding } from "@/lib/shortcuts";
+import { menuIcon, sourceFileEntries } from "@/lib/contextMenuActions";
+import { formatAriaKeyShortcuts, formatBinding } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native/client";
 import { TransportBar } from "../TransportBar";
 import type { VideoSource } from "../VirtualPreview";
@@ -466,6 +477,7 @@ const AudioLanePill = memo(function AudioLanePill({
 	selected,
 	onStartDrag,
 	onSelect,
+	onMenu,
 	label,
 	slipHint,
 	slipArmed,
@@ -492,6 +504,8 @@ const AudioLanePill = memo(function AudioLanePill({
 	selected: boolean;
 	onStartDrag: (e: ReactPointerEvent, track: AxcutAudioTrack, mode: "move" | "l" | "r") => void;
 	onSelect: (id: string) => void;
+	/** Opens the pill's right-click menu. */
+	onMenu: (e: ReactMouseEvent, track: AxcutAudioTrack) => void;
 	label: string;
 	/** Appended to the pill's tooltip. A modifier is never discoverable on its own —
 	 *  you either read it somewhere or you never find it — and the tooltip is where a
@@ -554,6 +568,7 @@ const AudioLanePill = memo(function AudioLanePill({
 				}}
 				// Body drag moves the track; it also selects and stops the .tlTracks scrub.
 				onPointerDown={(e) => onStartDrag(e, track, "move")}
+				onContextMenu={(e) => onMenu(e, track)}
 				onKeyDown={(e) => {
 					if (e.key !== "Enter" && e.key !== " ") return;
 					e.preventDefault();
@@ -621,6 +636,17 @@ interface LanePill {
 	stackOrder?: number;
 }
 
+/** What a right-click on the timeline landed on, stored by ID so menus read live state. */
+type TimelineMenuTarget =
+	| { kind: "clip"; clipId: string }
+	| { kind: "audio"; trackId: string }
+	| {
+			kind: "pill";
+			pillKind: LanePill["kind"];
+			regionId: string;
+			fallbackStart: number;
+	  };
+
 function LayoutChangeMenu({ tl, onClose }: { tl: TimelineApi; onClose: () => void }) {
 	const t = useScopedT("timeline");
 	const time = useProjectStore((s) => s.currentTimeSec);
@@ -680,9 +706,180 @@ export function V4Timeline({
 }) {
 	const t = useScopedT("timeline");
 	const ts = useScopedT("settings");
+	const te = useScopedT("editor");
 	// The live bindings, not the defaults: these keys are remappable, and a menu
 	// that taught the wrong one would be worse than teaching none.
 	const { shortcuts, isMac } = useShortcuts();
+	const menu = useContextMenu<TimelineMenuTarget>();
+	const handleAudioMenu = useCallback(
+		(e: ReactMouseEvent, picked: AxcutAudioTrack) => {
+			tl.selectAudioTrack(picked.id);
+			menu.openAt(e, { kind: "audio", trackId: picked.id });
+		},
+		[tl, menu.openAt],
+	);
+	// The user-visible tracks and their lane rows. Packed from the STORED spans,
+	// not the live drag geometry: a pill that changed rows halfway through a drag
+	// would jump out from under the pointer.
+	const audioPills = useMemo(() => collapseTracksToPills(tl.audioTracks), [tl.audioTracks]);
+	const resolvedMenuTarget = (() => {
+		const data = menu.state?.data;
+		if (!data) return null;
+		if (data.kind === "clip") {
+			const clip = tl.clips.find((c) => c.id === data.clipId);
+			return clip ? { kind: "clip" as const, clip } : null;
+		}
+		if (variant !== "edit") return null;
+		if (data.kind === "audio") {
+			const track = audioPills.find((tr) => tr.id === data.trackId);
+			return track ? { kind: "audio" as const, track } : null;
+		}
+		if (data.pillKind === "trim") {
+			const exists = tl.trimRanges.some((r) => r.id === data.regionId);
+			return exists
+				? {
+						kind: "pill" as const,
+						pillKind: data.pillKind,
+						regionId: data.regionId,
+						fallbackStart: data.fallbackStart,
+					}
+				: null;
+		}
+		const list: ReadonlyArray<{ id: string; startMs: number; endMs: number; clipId?: string }> =
+			data.pillKind === "zoom"
+				? tl.zoomRegions
+				: data.pillKind === "annotation"
+					? tl.annotationRegions
+					: data.pillKind === "speed"
+						? tl.speedRegions
+						: data.pillKind === "cameraFullscreen"
+							? tl.cameraFullscreenRegions
+							: tl.shaderEffectRanges;
+		const exists = list.some((r) => r.id === data.regionId);
+		return exists
+			? {
+					kind: "pill" as const,
+					pillKind: data.pillKind,
+					regionId: data.regionId,
+					fallbackStart: data.fallbackStart,
+				}
+			: null;
+	})();
+	useEffect(() => {
+		if (menu.state && !resolvedMenuTarget) menu.close();
+	}, [menu.state, resolvedMenuTarget, menu.close]);
+	/** The right-click menu of whatever was clicked: what can be done to it, and to its file. */
+	const timelineMenuEntries = (
+		target: NonNullable<typeof resolvedMenuTarget>,
+	): ContextMenuEntryInput[] => {
+		const deleteShortcut = formatBinding(shortcuts.deleteSelected, isMac);
+		const deleteAriaShortcut = formatAriaKeyShortcuts(shortcuts.deleteSelected, isMac);
+		if (target.kind === "clip") {
+			const { clip } = target;
+			const asset = tl.assets.find((a) => a.id === clip.assetId);
+			return [
+				{
+					id: "edit-clip",
+					label: t("toolbar.editInOutPoints"),
+					icon: menuIcon(Pencil),
+					onSelect: () => onEditClip(clip),
+				},
+				{
+					id: "duplicate-clip",
+					label: te("contextMenu.duplicateClip"),
+					icon: menuIcon(CopyPlus),
+					onSelect: () => tl.duplicateClip(clip.id),
+				},
+				{ type: "separator", id: "separator-file" },
+				...sourceFileEntries({
+					filePath: asset?.originalPath,
+					webcamPath: asset?.cameraTrack?.sourcePath,
+					t: te,
+				}),
+				{ type: "separator", id: "separator-delete" },
+				{
+					id: "delete-clip",
+					label: t("toolbar.deleteClip"),
+					icon: menuIcon(Trash2),
+					danger: true,
+					onSelect: () => tl.removeClip(clip.id),
+				},
+			];
+		}
+		if (target.kind === "audio") {
+			const { track } = target;
+			const asset = tl.assets.find((a) => a.id === track.assetId);
+			return [
+				{
+					id: "jump-to-start",
+					label: te("contextMenu.jumpToStart"),
+					icon: menuIcon(ArrowLeftToLine),
+					onSelect: () => setCurrentTime(track.startMs / 1000),
+				},
+				{
+					id: "toggle-mute",
+					label: track.muted ? te("contextMenu.unmute") : te("contextMenu.mute"),
+					icon: menuIcon(track.muted ? Volume2 : VolumeX),
+					onSelect: () => tl.updateAudioTrack(track.id, { muted: !track.muted }),
+				},
+				{ type: "separator", id: "separator-file" },
+				...sourceFileEntries({ filePath: asset?.originalPath, allowRawCopy: false, t: te }),
+				{ type: "separator", id: "separator-delete" },
+				{
+					id: "delete-audio",
+					label: te("contextMenu.delete"),
+					icon: menuIcon(Trash2),
+					shortcut: deleteShortcut,
+					ariaKeyShortcuts: deleteAriaShortcut,
+					danger: true,
+					onSelect: () => tl.removeAudioTrack(track.id),
+				},
+			];
+		}
+		const { pillKind, regionId, fallbackStart } = target;
+		const regionStartSec = (() => {
+			if (pillKind === "trim") return fallbackStart;
+			const list: ReadonlyArray<{ id: string; startMs: number; endMs: number; clipId?: string }> =
+				pillKind === "zoom"
+					? tl.zoomRegions
+					: pillKind === "annotation"
+						? tl.annotationRegions
+						: pillKind === "speed"
+							? tl.speedRegions
+							: pillKind === "cameraFullscreen"
+								? tl.cameraFullscreenRegions
+								: tl.shaderEffectRanges;
+			const ids = new Set(
+				resolveRegionIds(
+					list as Array<{ id: string; startMs: number; endMs: number; clipId?: string }>,
+					regionId,
+					0.001,
+					pillKind === "annotation" ? { annotations: true } : {},
+				),
+			);
+			const starts = list.filter((r) => ids.has(r.id)).map((r) => r.startMs);
+			return starts.length > 0 ? Math.min(...starts) / 1000 : fallbackStart;
+		})();
+		return [
+			{
+				id: "jump-to-start",
+				label: te("contextMenu.jumpToStart"),
+				icon: menuIcon(ArrowLeftToLine),
+				onSelect: () => setCurrentTime(regionStartSec),
+			},
+			{ type: "separator", id: "separator-delete" },
+			{
+				id: "delete-region",
+				label: te("contextMenu.delete"),
+				icon: menuIcon(Trash2),
+				shortcut: deleteShortcut,
+				ariaKeyShortcuts: deleteAriaShortcut,
+				danger: true,
+				// Deletes only the pointed region (preserving adjacent merged regions on the same clip).
+				onSelect: () => (tl.removeSingleRegion ?? tl.removeRegion)(pillKind, regionId),
+			},
+		];
+	};
 	// Wheel zoom/pan listens on the whole pane (toolbar down through the nav bar),
 	// not just the lanes — a user scrolling over the ruler or the hint labels
 	// expects the same zoom/pan the lanes give, not silence.
@@ -1052,6 +1249,8 @@ export function V4Timeline({
 	// back to source-seconds through their carrying clip.
 	const startPillDrag = useCallback(
 		(e: ReactPointerEvent, pill: LanePill, dragMode: "move" | "l" | "r") => {
+			// Only the primary button drags: a right-click opens the menu and must not move anything.
+			if (e.button !== 0) return;
 			e.preventDefault();
 			e.stopPropagation();
 			// Scale drag deltas against the canvas (full zoomed timeline) width, so a
@@ -1217,10 +1416,6 @@ export function V4Timeline({
 		outSec: number;
 		durationSec: number;
 	} | null>(null);
-	// The user-visible tracks and their lane rows. Packed from the STORED spans,
-	// not the live drag geometry: a pill that changed rows halfway through a drag
-	// would jump out from under the pointer.
-	const audioPills = useMemo(() => collapseTracksToPills(tl.audioTracks), [tl.audioTracks]);
 	// One row per KIND, and the packer unchanged INSIDE each kind (issue #560). Placement
 	// now clamps same-kind pills apart, so intra-kind packing is the legacy escape hatch —
 	// it keeps a document written before that rule legible instead of stacking its pills on
@@ -1267,6 +1462,8 @@ export function V4Timeline({
 	// once, on pointerup.
 	const startAudioDrag = useCallback(
 		(e: ReactPointerEvent, track: AxcutAudioTrack, mode: "move" | "l" | "r") => {
+			// Only the primary button drags: a right-click opens the menu and must not move anything.
+			if (e.button !== 0) return;
 			e.preventDefault();
 			e.stopPropagation();
 			tl.selectAudioTrack(track.id);
@@ -1855,6 +2052,24 @@ export function V4Timeline({
 						: {}),
 				}}
 				onPointerDown={seg.interactive ? (e) => startPillDrag(e, p, "move") : undefined}
+				onContextMenu={
+					seg.interactive
+						? (e) => {
+								const rect = canvasRef.current?.getBoundingClientRect();
+								const atSec =
+									rect && rect.width > 0
+										? ((e.clientX - rect.left) / rect.width) * total
+										: undefined;
+								const regionId = selectPill(p, false, atSec);
+								menu.openAt(e, {
+									kind: "pill",
+									pillKind: p.kind,
+									regionId,
+									fallbackStart: p.start,
+								});
+							}
+						: undefined
+				}
 				// A pill is focusable and announced as a button, so Enter and Space have to
 				// activate it — without this a keyboard user could tab to a region and then
 				// reach nothing that acts on a selection: Delete, copy/paste, the inspector.
@@ -2550,6 +2765,7 @@ export function V4Timeline({
 													selected={tl.selectedAudioTrackId === track.id}
 													onStartDrag={startAudioDrag}
 													onSelect={tl.selectAudioTrack}
+													onMenu={handleAudioMenu}
 													label={track.label || asset?.label || ts("audioTrack.defaultLabel")}
 													slipHint={ts("audioTrack.slipHint", {
 														modifier: isMac ? "Option" : "Alt",
@@ -2667,6 +2883,10 @@ export function V4Timeline({
 											transform: clipTransform,
 										}}
 										onPointerDown={(e) => startClipDrag(e, c)}
+										onContextMenu={(e) => {
+											tl.selectClip(c.id);
+											menu.openAt(e, { kind: "clip", clipId: c.id });
+										}}
 										onClick={(e) => {
 											e.stopPropagation();
 											// A completed reorder-drag also fires a click; don't let it
@@ -2798,6 +3018,14 @@ export function V4Timeline({
 					{formatSec(audioDragTip.inSec)} → {formatSec(audioDragTip.outSec)}
 					{audioDragTip.durationSec > 0 ? ` / ${formatSec(audioDragTip.durationSec)}` : ""}
 				</div>
+			) : null}
+			{menu.state && resolvedMenuTarget ? (
+				<ContextMenu
+					x={menu.state.x}
+					y={menu.state.y}
+					entries={timelineMenuEntries(resolvedMenuTarget)}
+					onClose={menu.close}
+				/>
 			) : null}
 		</div>
 	);

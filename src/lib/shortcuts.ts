@@ -184,6 +184,29 @@ export function formatBinding(binding: ShortcutBinding, isMac: boolean): string 
 	return parts.join(" + ");
 }
 
+const ARIA_KEY_NAMES: Record<string, string> = {
+	" ": "Space",
+	"+": "Plus",
+	delete: "Delete",
+	backspace: "Backspace",
+	escape: "Escape",
+	arrowup: "ArrowUp",
+	arrowdown: "ArrowDown",
+	arrowleft: "ArrowLeft",
+	arrowright: "ArrowRight",
+};
+
+/** WAI-ARIA 1.2 `aria-keyshortcuts` value (canonical modifiers, no spaces around `+`). */
+export function formatAriaKeyShortcuts(binding: ShortcutBinding, isMac: boolean): string {
+	const parts: string[] = [];
+	if (binding.ctrl) parts.push(isMac ? "Meta" : "Control");
+	if (binding.shift) parts.push("Shift");
+	if (binding.alt) parts.push("Alt");
+	const key = binding.key.toLowerCase();
+	parts.push(ARIA_KEY_NAMES[key] ?? binding.key.toUpperCase());
+	return parts.join("+");
+}
+
 /**
  * The label a fixed row shows. Rows bound to the primary modifier are built from their bindings,
  * so macOS gets ⌘ like the configurable rows; the rest keep their hand-written `display`.

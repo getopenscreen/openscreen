@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "لا توجد بطاقة رسومات متوافقة — تتم المعالجة على المعالج، لذا يكون التشغيل أبطأ.",
 		"exportWarning": "لا توجد بطاقة رسومات متوافقة: يتم هذا التصدير على المعالج وسيستغرق وقتًا أطول بكثير من المعتاد."
+	},
+	"contextMenu": {
+		"showInExplorer": "إظهار في مستكشف الملفات",
+		"revealInFinder": "إظهار في Finder",
+		"showInFolder": "عرض في المجلد",
+		"showWebcamInFolder": "إظهار ملف الكاميرا في المجلد",
+		"showProjectInFolder": "إظهار ملف المشروع في المجلد",
+		"copyFilePath": "نسخ مسار الملف",
+		"copyProjectPath": "نسخ مسار ملف المشروع",
+		"pathCopied": "تم نسخ المسار",
+		"copyFailed": "تعذّر نسخ المسار",
+		"revealFailed": "تعذّر إظهار الملف",
+		"saveRawCopy": "حفظ نسخة من الملف الأصلي…",
+		"rawCopySaved": "تم حفظ النسخة",
+		"rawCopyFailed": "تعذّر حفظ النسخة",
+		"duplicateClip": "تكرار المقطع",
+		"jumpToStart": "الانتقال إلى البداية",
+		"mute": "كتم الصوت",
+		"unmute": "إلغاء كتم الصوت",
+		"delete": "حذف",
+		"play": "تشغيل",
+		"pause": "إيقاف مؤقت",
+		"openProject": "فتح المشروع",
+		"select": "تحديد",
+		"deselect": "إلغاء التحديد"
 	}
 }

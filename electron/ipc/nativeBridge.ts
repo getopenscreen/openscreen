@@ -63,6 +63,8 @@ export interface NativeBridgeContext {
 	getAiEditionDocuments: () => DocumentService;
 	/** OpenScreen's recordings folders, the current one first. Absent: deleting a project keeps its recordings. */
 	getRecordingsDirs?: () => { dirs: string[]; registryDir: string };
+	/** Called after recordings are removed so the tray menu stays current. */
+	onRecordingsChanged?: () => void;
 	/** The one shared style preset service — it serialises writes per instance. */
 	getStylePresets: () => StylePresetService;
 	getAiEditionLlmConfig: () => import("../ai-edition/llm-config-store").LlmConfigStore;
@@ -256,6 +258,7 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 					dirs: () => context.getRecordingsDirs?.().dirs ?? [],
 					registryDir: () => context.getRecordingsDirs?.().registryDir ?? "",
 					trashItem: (filePath) => shell.trashItem(filePath),
+					onChanged: context.onRecordingsChanged,
 				}
 			: undefined,
 		runChat: context.runAiEditionChat,

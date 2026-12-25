@@ -29,6 +29,7 @@ import {
 	anchoredToRawSpanSec,
 	anchorRegionsWithDerivedMs,
 	dropPillById,
+	dropRegionById,
 	hasCompleteClipAnchor,
 } from "../timeline/timelineMap";
 import { dropTrimPillsByIds, trimAppliesToClip } from "../timeline/trim-mapping";
@@ -1355,6 +1356,74 @@ export function removeRegion(document: AxcutDocument, kind: RegionKind, id: stri
 			});
 		default: {
 			// ponytail: exhaustive — TS errors here if a new RegionKind is added.
+			const exhaustive: never = kind;
+			void exhaustive;
+			return document;
+		}
+	}
+}
+
+/**
+ * Removes only the single region containing `id` (including its cross-clip fragments),
+ * leaving adjacent same-clip neighbours that merged into the same pill intact.
+ * Whole-pill kinds (`trim`, `audio`, `layout`) delegate to {@link removeRegion}. Pure.
+ */
+export function removeSingleRegion(
+	document: AxcutDocument,
+	kind: RegionKind,
+	id: string,
+): AxcutDocument {
+	switch (kind) {
+		case "zoom":
+			return {
+				...document,
+				zoomRanges: dropRegionById(document.zoomRanges, id) as AxcutDocument["zoomRanges"],
+			};
+		case "annotation":
+			return {
+				...document,
+				annotations: dropRegionById(document.annotations, id, { annotations: true }),
+			};
+		case "speed": {
+			const legacy = (document.legacyEditor as Record<string, unknown>) ?? {};
+			const prev = dropRegionById(
+				Array.isArray(legacy.speedRegions)
+					? (legacy.speedRegions as Array<{
+							id: string;
+							startMs: number;
+							endMs: number;
+							clipId?: string;
+						}>)
+					: [],
+				id,
+			);
+			return { ...document, legacyEditor: { ...legacy, speedRegions: prev } };
+		}
+		case "cameraFullscreen": {
+			const legacy = (document.legacyEditor as Record<string, unknown>) ?? {};
+			const prev = dropRegionById(
+				Array.isArray(legacy.cameraFullscreenRegions)
+					? (legacy.cameraFullscreenRegions as Array<{
+							id: string;
+							startMs: number;
+							endMs: number;
+							clipId?: string;
+						}>)
+					: [],
+				id,
+			);
+			return { ...document, legacyEditor: { ...legacy, cameraFullscreenRegions: prev } };
+		}
+		case "shaderEffect":
+			return pruneUnusedShaderEffects({
+				...document,
+				shaderEffectRanges: dropRegionById(document.shaderEffectRanges ?? [], id),
+			});
+		case "trim":
+		case "audio":
+		case "layout":
+			return removeRegion(document, kind, id);
+		default: {
 			const exhaustive: never = kind;
 			void exhaustive;
 			return document;

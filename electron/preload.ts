@@ -561,6 +561,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	revealInFolder: (filePath: string) => {
 		return ipcRenderer.invoke("reveal-in-folder", filePath);
 	},
+	revealProjectInFolder: (projectId: string) => {
+		return ipcRenderer.invoke("reveal-project-in-folder", projectId);
+	},
+	getProjectFilePath: (projectId: string) => {
+		return ipcRenderer.invoke("get-project-file-path", projectId);
+	},
+	saveRawCopy: (filePath: string) => {
+		return ipcRenderer.invoke("save-raw-copy", filePath);
+	},
 	checkRecordingStorage: () => {
 		return ipcRenderer.invoke("check-recording-storage") as Promise<
 			{ success: true } | { success: false; error: string }

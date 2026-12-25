@@ -508,5 +508,30 @@
 	"cpuCompositor": {
 		"notice": "Running without a compatible GPU — rendering on CPU, so playback is slower.",
 		"exportWarning": "No compatible GPU: this export runs on CPU and will take much longer than usual."
+	},
+	"contextMenu": {
+		"showInExplorer": "Show in File Explorer",
+		"revealInFinder": "Reveal in Finder",
+		"showInFolder": "Show in Folder",
+		"showWebcamInFolder": "Show webcam file in folder",
+		"showProjectInFolder": "Show project file in folder",
+		"copyFilePath": "Copy file path",
+		"copyProjectPath": "Copy project file path",
+		"pathCopied": "Path copied",
+		"copyFailed": "Could not copy the path",
+		"revealFailed": "Could not show the file",
+		"saveRawCopy": "Save a copy of the original…",
+		"rawCopySaved": "Copy saved",
+		"rawCopyFailed": "Could not save the copy",
+		"duplicateClip": "Duplicate clip",
+		"jumpToStart": "Go to start",
+		"mute": "Mute",
+		"unmute": "Unmute",
+		"delete": "Delete",
+		"play": "Play",
+		"pause": "Pause",
+		"openProject": "Open project",
+		"select": "Select",
+		"deselect": "Deselect"
 	}
 }

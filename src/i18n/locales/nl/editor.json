@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "Media importeren en project maken",
 		"newProject": "Nieuw project…",
 		"openProject": "Project openen…",
-		"importFailedProjectKept": "Het nieuwe project is behouden omdat het niet kon worden verwijderd.",
+		"importFailedCleanupFailed": "Het nieuwe project kon niet automatisch worden verwijderd.",
 		"couldNotAddAsset": "Kon het item niet toevoegen",
 		"searchPlaceholder": "Media zoeken…",
 		"dragHint": "Sleep een clip naar de timeline hieronder om hem toe te voegen",

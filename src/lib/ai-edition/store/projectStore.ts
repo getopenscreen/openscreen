@@ -8,6 +8,7 @@ import { createId } from "../document/ids";
 import { type Interval, replaceTimeline as replaceTimelineOp } from "../document/timeline";
 import { type AxcutAsset, type AxcutDocument, createAudioTrack, documentSchema } from "../schema";
 import { probeAudioDuration, probeVideoDimensions, probeVideoDuration } from "../timeline/duration";
+import { withProjectLock } from "./projectLock";
 import { clearHistory, currentWriteEpoch, pushHistory } from "./undoStack";
 
 let documentSavesInFlight = 0;
@@ -750,3 +751,34 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		set({ dirty: false, lastSavedAt: new Date() });
 	},
 }));
+
+// Serialize asset writes against empty-project cleanup (see importMedia.ts): a
+// cleanup must not delete a project an in-flight add is about to fill.
+const addAssetUnlocked = useProjectStore.getState().addAsset;
+const addAudioAssetUnlocked = useProjectStore.getState().addAudioAsset;
+
+function lockedAssetWrite<T>(
+	projectId: string | null,
+	write: () => Promise<T>,
+	superseded: () => T,
+): Promise<T> {
+	if (!projectId) return Promise.reject(new Error("No project loaded"));
+	return withProjectLock(projectId, () =>
+		useProjectStore.getState().projectId === projectId ? write() : Promise.resolve(superseded()),
+	);
+}
+
+useProjectStore.setState({
+	addAsset: (path, label, options) =>
+		lockedAssetWrite(
+			useProjectStore.getState().projectId,
+			() => addAssetUnlocked(path, label, options),
+			() => null,
+		),
+	addAudioAsset: (path, label) =>
+		lockedAssetWrite(
+			useProjectStore.getState().projectId,
+			() => addAudioAssetUnlocked(path, label),
+			() => null,
+		),
+});

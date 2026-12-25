@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "メディアをインポートしてプロジェクトを作成",
 		"newProject": "新規プロジェクト…",
 		"openProject": "プロジェクトを開く…",
-		"importFailedProjectKept": "新しいプロジェクトを削除できなかったため、空のまま保持されています。",
+		"importFailedCleanupFailed": "新しいプロジェクトを自動的に削除できませんでした。",
 		"couldNotAddAsset": "アセットを追加できませんでした",
 		"searchPlaceholder": "メディアを検索…",
 		"dragHint": "クリップを下のタイムラインにドラッグして追加します",

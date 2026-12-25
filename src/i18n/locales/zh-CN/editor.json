@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "导入媒体并新建项目",
 		"newProject": "新建项目…",
 		"openProject": "打开项目…",
-		"importFailedProjectKept": "新建的项目无法删除，已保留为空项目。",
+		"importFailedCleanupFailed": "无法自动删除新建的项目。",
 		"couldNotAddAsset": "无法添加素材",
 		"searchPlaceholder": "搜索媒体…",
 		"dragHint": "将片段拖到下方时间轴上以添加",

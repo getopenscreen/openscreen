@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "Nhập phương tiện và tạo dự án",
 		"newProject": "Dự án mới…",
 		"openProject": "Mở dự án…",
-		"importFailedProjectKept": "Dự án mới được giữ lại vì không thể xóa.",
+		"importFailedCleanupFailed": "Không thể tự động xóa dự án mới.",
 		"couldNotAddAsset": "Không thể thêm tệp",
 		"searchPlaceholder": "Tìm kiếm media…",
 		"dragHint": "Kéo một clip vào dòng thời gian bên dưới để thêm",

@@ -187,6 +187,94 @@ describe("importMediaWithProject", () => {
 		);
 	});
 
+	it("reports a superseded import without failing or deleting the project", async () => {
+		stubPicker({ success: true, path: "/tmp/recording.mp4" });
+		bridge.addAsset.mockImplementation(async () => {
+			useProjectStore.setState({
+				projectId: "proj_other",
+				document: { ...sampleDoc, project: { ...sampleDoc.project, id: "proj_other" } },
+			});
+			return {
+				success: true,
+				document: documentWithAsset("/tmp/recording.mp4", "recording.mp4"),
+			};
+		});
+
+		await expect(importMediaWithProject()).resolves.toEqual({ status: "superseded" });
+
+		expect(bridge.delete).not.toHaveBeenCalled();
+		expect(useProjectStore.getState().projectId).toBe("proj_other");
+	});
+
+	it("serializes a second import behind cleanup of the first auto-created project", async () => {
+		Object.assign(window, {
+			electronAPI: {
+				openVideoFilePicker: vi
+					.fn()
+					.mockResolvedValueOnce({ success: true, path: "/tmp/first.mp4" })
+					.mockResolvedValueOnce({ success: true, path: "/tmp/second.mp4" }),
+			},
+		});
+		bridge.create
+			.mockResolvedValueOnce({ success: true, document: sampleDoc })
+			.mockResolvedValueOnce({
+				success: true,
+				document: { ...sampleDoc, project: { ...sampleDoc.project, id: "proj_second" } },
+			});
+		bridge.addAsset
+			.mockRejectedValueOnce(new Error("Could not read the first file"))
+			.mockResolvedValueOnce({
+				success: true,
+				document: {
+					...documentWithAsset("/tmp/second.mp4", "second.mp4"),
+					project: { ...sampleDoc.project, id: "proj_second", primaryAssetId: "asset_1" },
+				},
+			});
+
+		const first = importMediaWithProject();
+		const second = importMediaWithProject();
+
+		await expect(first).resolves.toMatchObject({
+			status: "failed",
+			createdProject: true,
+			cleanedUp: true,
+		});
+		await expect(second).resolves.toEqual({
+			status: "imported",
+			label: "second.mp4",
+			projectId: "proj_second",
+			createdProject: true,
+		});
+		expect(bridge.delete).toHaveBeenCalledTimes(1);
+		expect(bridge.delete).toHaveBeenCalledWith("proj_test", "keep");
+		expect(useProjectStore.getState().projectId).toBe("proj_second");
+	});
+
+	it("does not delete a project that gained an asset while cleanup was pending", async () => {
+		stubPicker({ success: true, path: "/tmp/first.mp4" });
+		let rejectFirst!: (error: Error) => void;
+		bridge.addAsset.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					rejectFirst = reject;
+				}),
+		);
+		bridge.addAsset.mockResolvedValueOnce({
+			success: true,
+			document: documentWithAsset("/tmp/second.mp4", "second.mp4"),
+		});
+
+		const first = importMediaWithProject();
+		await vi.waitFor(() => expect(bridge.addAsset).toHaveBeenCalledTimes(1));
+		const second = useProjectStore.getState().addAsset("/tmp/second.mp4", "second.mp4");
+		rejectFirst(new Error("first failed"));
+
+		await expect(first).resolves.toMatchObject({ status: "failed", cleanedUp: false });
+		await expect(second).resolves.toMatchObject({ label: "second.mp4" });
+		expect(bridge.delete).not.toHaveBeenCalled();
+		expect(useProjectStore.getState().projectId).toBe("proj_test");
+	});
+
 	it("deletes the auto-created empty project when adding the asset fails", async () => {
 		stubPicker({ success: true, path: "/tmp/broken.mp4" });
 		bridge.addAsset.mockRejectedValue(new Error("Could not read the file"));

@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "미디어 가져오기 및 프로젝트 만들기",
 		"newProject": "새 프로젝트…",
 		"openProject": "프로젝트 열기…",
-		"importFailedProjectKept": "새 프로젝트를 삭제할 수 없어 빈 프로젝트로 유지되었습니다.",
+		"importFailedCleanupFailed": "새 프로젝트를 자동으로 삭제하지 못했습니다.",
 		"couldNotAddAsset": "자산을 추가할 수 없습니다",
 		"searchPlaceholder": "미디어 검색…",
 		"dragHint": "클립을 아래 타임라인으로 드래그하여 추가하세요",

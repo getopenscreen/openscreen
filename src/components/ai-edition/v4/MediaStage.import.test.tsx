@@ -179,6 +179,38 @@ describe("MediaStage without a project", () => {
 		});
 	});
 
+	it("does not toast when the import is superseded", async () => {
+		stubPicker({ success: true, path: "/tmp/recording.mp4" });
+		bridge.addAsset.mockResolvedValue({ success: true, document: sampleDoc });
+		renderStage();
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: /import media and create project/i }));
+		});
+
+		await waitFor(() => expect(bridge.addAsset).toHaveBeenCalledTimes(1));
+		expect(toast.success).not.toHaveBeenCalled();
+		expect(toast.error).not.toHaveBeenCalled();
+		expect(bridge.delete).not.toHaveBeenCalled();
+	});
+
+	it("mentions automatic cleanup when the empty project could not be removed", async () => {
+		stubPicker({ success: true, path: "/tmp/broken.mp4" });
+		bridge.addAsset.mockRejectedValue(new Error("Could not read the file"));
+		bridge.delete.mockResolvedValue({ success: false, error: "disk busy" });
+		renderStage();
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: /import media and create project/i }));
+		});
+
+		await waitFor(() => {
+			expect(toast.error).toHaveBeenCalledWith("Could not add asset", {
+				description: "Could not read the file The new project could not be removed automatically.",
+			});
+		});
+	});
+
 	it("cleans up the auto-created project and toasts the error when adding fails", async () => {
 		stubPicker({ success: true, path: "/tmp/broken.mp4" });
 		bridge.addAsset.mockRejectedValue(new Error("Could not read the file"));

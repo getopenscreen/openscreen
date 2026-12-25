@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "ورود رسانه و ساخت پروژه",
 		"newProject": "پروژهٔ جدید…",
 		"openProject": "باز کردن پروژه…",
-		"importFailedProjectKept": "پروژهٔ جدید نگه داشته شد زیرا حذف آن ممکن نبود.",
+		"importFailedCleanupFailed": "پروژهٔ جدید به‌طور خودکار حذف نشد.",
 		"couldNotAddAsset": "افزودن فایل رسانه ممکن نشد",
 		"searchPlaceholder": "جست‌وجو در رسانه‌ها…",
 		"dragHint": "برای افزودن کلیپ، آن را روی تایم‌لاین پایین بکشید",

@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "Импортировать медиа и создать проект",
 		"newProject": "Новый проект…",
 		"openProject": "Открыть проект…",
-		"importFailedProjectKept": "Новый проект сохранён, так как его не удалось удалить.",
+		"importFailedCleanupFailed": "Не удалось автоматически удалить новый проект.",
 		"couldNotAddAsset": "Не удалось добавить файл",
 		"searchPlaceholder": "Поиск медиа…",
 		"dragHint": "Перетащите клип на таймлайн ниже, чтобы добавить его",

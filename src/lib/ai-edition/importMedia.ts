@@ -1,5 +1,6 @@
 import { toastText } from "@/i18n/toastText";
 import { nativeBridgeClient } from "@/native/client";
+import { withProjectLock } from "./store/projectLock";
 import { useProjectStore } from "./store/projectStore";
 
 /** The name every auto-created project gets, matching the New project dialog's default. */
@@ -11,10 +12,22 @@ export type ImportMediaOutcome =
 	| { status: "canceled" }
 	| { status: "picker-failed"; message: string }
 	| { status: "imported"; label: string; projectId: string; createdProject: boolean }
+	| { status: "superseded" }
 	| { status: "failed"; error: unknown; createdProject: boolean; cleanedUp: boolean };
 
 function basename(path: string): string {
 	return path.split(/[\\/]/).pop() || path;
+}
+
+let importQueue: Promise<unknown> = Promise.resolve();
+
+function serializeImport<T>(task: () => Promise<T>): Promise<T> {
+	const run = importQueue.then(task, task);
+	importQueue = run.then(
+		() => undefined,
+		() => undefined,
+	);
+	return run;
 }
 
 /**
@@ -32,7 +45,12 @@ export async function importMediaWithProject(): Promise<ImportMediaOutcome> {
 			: { status: "canceled" };
 	}
 	if (!picker.path) return { status: "canceled" };
+	const path = picker.path;
+	const label = picker.name || basename(path);
+	return serializeImport(() => addPickedMedia(path, label));
+}
 
+async function addPickedMedia(path: string, label: string): Promise<ImportMediaOutcome> {
 	const store = useProjectStore.getState();
 	let projectId = store.projectId;
 	let createdProject = false;
@@ -42,9 +60,8 @@ export async function importMediaWithProject(): Promise<ImportMediaOutcome> {
 			projectId = doc.project.id;
 			createdProject = true;
 		}
-		const label = picker.name || basename(picker.path);
-		const asset = await store.addAsset(picker.path, label);
-		if (!asset) throw new Error("No project loaded");
+		const asset = await store.addAsset(path, label);
+		if (!asset) return { status: "superseded" };
 		return { status: "imported", label, projectId, createdProject };
 	} catch (error) {
 		const cleanedUp = createdProject && projectId ? await removeEmptyProject(projectId) : false;
@@ -53,14 +70,16 @@ export async function importMediaWithProject(): Promise<ImportMediaOutcome> {
 }
 
 async function removeEmptyProject(projectId: string): Promise<boolean> {
-	const state = useProjectStore.getState();
-	if (state.projectId !== projectId || (state.document?.assets.length ?? 0) > 0) return false;
-	try {
-		const result = await nativeBridgeClient.aiEdition.delete(projectId, "keep");
-		if (!result.success) return false;
-		if (useProjectStore.getState().projectId === projectId) useProjectStore.getState().clear();
-		return true;
-	} catch {
-		return false;
-	}
+	return withProjectLock(projectId, async () => {
+		const state = useProjectStore.getState();
+		if (state.projectId !== projectId || (state.document?.assets.length ?? 0) > 0) return false;
+		try {
+			const result = await nativeBridgeClient.aiEdition.delete(projectId, "keep");
+			if (!result.success) return false;
+			if (useProjectStore.getState().projectId === projectId) useProjectStore.getState().clear();
+			return true;
+		} catch {
+			return false;
+		}
+	});
 }

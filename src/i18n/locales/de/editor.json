@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "Medien importieren und Projekt erstellen",
 		"newProject": "Neues Projekt…",
 		"openProject": "Projekt öffnen…",
-		"importFailedProjectKept": "Das neue Projekt wurde behalten, da es nicht entfernt werden konnte.",
+		"importFailedCleanupFailed": "Das neue Projekt konnte nicht automatisch entfernt werden.",
 		"couldNotAddAsset": "Asset konnte nicht hinzugefügt werden",
 		"searchPlaceholder": "Medien durchsuchen…",
 		"dragHint": "Zieh einen Clip auf die Timeline unten, um ihn hinzuzufügen",

@@ -97,6 +97,11 @@ function documentWithAsset(path: string, label: string): AxcutDocument {
 	};
 }
 
+vi.mock("@/lib/ai-edition/timeline/duration", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ai-edition/timeline/duration")>()),
+	probeVideoDuration: vi.fn(async () => null),
+}));
+
 vi.mock("@/lib/ai-edition/document/migrate", () => ({
 	migrateProjectDataToAxcutDocument: (project: unknown) => ({
 		...sampleDoc,
@@ -293,6 +298,25 @@ describe("EditorEmptyState (new editor)", () => {
 		await waitFor(() => {
 			expect(bridgeMocks.create).toHaveBeenCalledWith("Untitled project");
 		});
+	});
+
+	it("shows no error when the import is superseded", async () => {
+		bridgeMocks.create.mockResolvedValue({ success: true, document: sampleDoc });
+		bridgeMocks.openVideoFilePicker.mockResolvedValue({
+			success: true,
+			path: "/tmp/recording.mp4",
+		});
+		bridgeMocks.addAsset.mockResolvedValue({ success: true, document: sampleDoc });
+
+		renderWithI18n(<EditorEmptyState hasProject={false} />);
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: /import a video/i }));
+		});
+
+		await waitFor(() => expect(bridgeMocks.addAsset).toHaveBeenCalledTimes(1));
+		expect(screen.queryByText(/couldn't open this project/i)).not.toBeInTheDocument();
+		expect(bridgeMocks.delete).not.toHaveBeenCalled();
 	});
 
 	it("cleans up the auto-created project when adding the video fails", async () => {

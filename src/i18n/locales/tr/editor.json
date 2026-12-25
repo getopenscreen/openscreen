@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "Medya içe aktar ve proje oluştur",
 		"newProject": "Yeni proje…",
 		"openProject": "Proje aç…",
-		"importFailedProjectKept": "Yeni proje kaldırılamadığı için boş olarak korundu.",
+		"importFailedCleanupFailed": "Yeni proje otomatik olarak kaldırılamadı.",
 		"couldNotAddAsset": "Öğe eklenemedi",
 		"searchPlaceholder": "Medya ara…",
 		"dragHint": "Eklemek için bir klibi aşağıdaki zaman çizelgesine sürükleyin",

@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "Importuj multimedia i utwórz projekt",
 		"newProject": "Nowy projekt…",
 		"openProject": "Otwórz projekt…",
-		"importFailedProjectKept": "Nowy projekt został zachowany, ponieważ nie można go było usunąć.",
+		"importFailedCleanupFailed": "Nie udało się automatycznie usunąć nowego projektu.",
 		"couldNotAddAsset": "Nie udało się dodać zasobu",
 		"searchPlaceholder": "Szukaj w multimediach…",
 		"dragHint": "Przeciągnij klip na oś czasu poniżej, aby go dodać",

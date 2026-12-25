@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "Importer un média et créer un projet",
 		"newProject": "Nouveau projet…",
 		"openProject": "Ouvrir un projet…",
-		"importFailedProjectKept": "Le nouveau projet a été conservé car il n'a pas pu être supprimé.",
+		"importFailedCleanupFailed": "Le nouveau projet n'a pas pu être supprimé automatiquement.",
 		"couldNotAddAsset": "Impossible d'ajouter le fichier",
 		"searchPlaceholder": "Rechercher des médias…",
 		"dragHint": "Glissez un clip sur la timeline ci-dessous pour l'ajouter",

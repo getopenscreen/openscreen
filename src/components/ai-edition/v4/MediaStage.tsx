@@ -147,7 +147,7 @@ export function MediaStage({
 				toast.error(t("mediaStage.couldNotAddAsset"), {
 					description:
 						outcome.createdProject && !outcome.cleanedUp
-							? `${message} ${t("mediaStage.importFailedProjectKept")}`
+							? `${message} ${t("mediaStage.importFailedCleanupFailed")}`
 							: message,
 				});
 			}

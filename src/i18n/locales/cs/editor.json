@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "Importovat média a vytvořit projekt",
 		"newProject": "Nový projekt…",
 		"openProject": "Otevřít projekt…",
-		"importFailedProjectKept": "Nový projekt byl ponechán, protože jej nebylo možné odstranit.",
+		"importFailedCleanupFailed": "Nový projekt se nepodařilo automaticky odstranit.",
 		"couldNotAddAsset": "Nepodařilo se přidat médium",
 		"searchPlaceholder": "Hledat média…",
 		"dragHint": "Přetáhněte klip na níže uvedenou časovou osu pro přidání",

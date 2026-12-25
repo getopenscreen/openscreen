@@ -153,7 +153,7 @@
 		"importMediaAndCreate": "استيراد الوسائط وإنشاء مشروع",
 		"newProject": "مشروع جديد…",
 		"openProject": "فتح مشروع…",
-		"importFailedProjectKept": "تم الاحتفاظ بالمشروع الجديد لأنه تعذرت إزالته.",
+		"importFailedCleanupFailed": "تعذرت إزالة المشروع الجديد تلقائيًا.",
 		"couldNotAddAsset": "تعذّرت إضافة الملف",
 		"searchPlaceholder": "بحث في الوسائط...",
 		"dragHint": "اسحب مقطعًا إلى المخطط الزمني أدناه لإضافته",

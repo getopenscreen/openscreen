@@ -8,6 +8,7 @@ import { createId } from "../document/ids";
 import { type Interval, replaceTimeline as replaceTimelineOp } from "../document/timeline";
 import { type AxcutAsset, type AxcutDocument, createAudioTrack, documentSchema } from "../schema";
 import { probeAudioDuration, probeVideoDimensions, probeVideoDuration } from "../timeline/duration";
+import { clearImportCreatedProject, getImportCreatedProjectId } from "./importContext";
 import { withProjectLock } from "./projectLock";
 import { clearHistory, currentWriteEpoch, pushHistory } from "./undoStack";
 
@@ -293,6 +294,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	lastSavedAt: null,
 
 	async loadProject(projectId) {
+		if (getImportCreatedProjectId() !== projectId) clearImportCreatedProject();
 		set({ status: "loading", error: null });
 		try {
 			const result = await nativeBridgeClient.aiEdition.get(projectId);
@@ -320,6 +322,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	},
 
 	async createProject(title) {
+		clearImportCreatedProject();
 		set({ status: "loading", error: null });
 		try {
 			const result = await nativeBridgeClient.aiEdition.create(title);
@@ -717,6 +720,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	},
 
 	clear() {
+		clearImportCreatedProject();
 		// The epoch bump inside `clearHistory` is the load-bearing half, not the stack
 		// drop. `clear()`'s one production caller deletes the project that is open
 		// (`NewEditorShell`), and a background save issued a moment earlier -- a

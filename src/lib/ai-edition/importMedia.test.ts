@@ -5,6 +5,7 @@ import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { defaultProjectTitle, importMediaWithProject } from "./importMedia";
 
 const bridge = vi.hoisted(() => ({
+	get: vi.fn(),
 	create: vi.fn(),
 	save: vi.fn(),
 	addAsset: vi.fn(),
@@ -394,6 +395,63 @@ describe("importMediaWithProject", () => {
 			"/tmp/second.mp4",
 			"second.mp4",
 		);
+	});
+
+	it("does not treat a previously import-created project as the destination after navigation", async () => {
+		stubPicker({ success: true, path: "/tmp/first.mp4" });
+		bridge.addAsset.mockResolvedValueOnce({
+			success: true,
+			document: documentWithAsset("/tmp/first.mp4", "first.mp4"),
+		});
+		await expect(importMediaWithProject()).resolves.toMatchObject({
+			status: "imported",
+			projectId: "proj_test",
+		});
+
+		bridge.get.mockResolvedValueOnce({
+			success: true,
+			document: { ...sampleDoc, project: { ...sampleDoc.project, id: "proj_b" } },
+		});
+		await useProjectStore.getState().loadProject("proj_b");
+
+		Object.assign(window, {
+			electronAPI: {
+				openVideoFilePicker: vi
+					.fn()
+					.mockResolvedValueOnce({ success: true, path: "/tmp/slow.mp4" })
+					.mockResolvedValueOnce({ success: true, path: "/tmp/queued.mp4" }),
+			},
+		});
+		let resolveSlow!: (value: { success: boolean; document: AxcutDocument }) => void;
+		bridge.addAsset.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveSlow = resolve;
+				}),
+		);
+		const slow = importMediaWithProject();
+		await vi.waitFor(() => expect(bridge.addAsset).toHaveBeenCalledTimes(2));
+
+		useProjectStore.getState().clear();
+		const queued = importMediaWithProject();
+		await vi.waitFor(() =>
+			expect(window.electronAPI?.openVideoFilePicker).toHaveBeenCalledTimes(2),
+		);
+
+		bridge.get.mockResolvedValueOnce({ success: true, document: sampleDoc });
+		await useProjectStore.getState().loadProject("proj_test");
+		resolveSlow({
+			success: true,
+			document: {
+				...documentWithAsset("/tmp/slow.mp4", "slow.mp4"),
+				project: { ...sampleDoc.project, id: "proj_b", primaryAssetId: "asset_1" },
+			},
+		});
+
+		await expect(slow).resolves.toEqual({ status: "superseded" });
+		await expect(queued).resolves.toEqual({ status: "superseded" });
+		expect(bridge.addAsset).toHaveBeenCalledTimes(2);
+		expect(useProjectStore.getState().projectId).toBe("proj_test");
 	});
 
 	it("does not delete a project that gained an asset while cleanup was pending", async () => {

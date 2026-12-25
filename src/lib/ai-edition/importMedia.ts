@@ -1,5 +1,6 @@
 import { toastText } from "@/i18n/toastText";
 import { nativeBridgeClient } from "@/native/client";
+import { getImportCreatedProjectId, markImportCreatedProject } from "./store/importContext";
 import { withProjectLock } from "./store/projectLock";
 import { useProjectStore } from "./store/projectStore";
 
@@ -20,7 +21,6 @@ function basename(path: string): string {
 }
 
 let importQueue: Promise<unknown> = Promise.resolve();
-let lastImportCreatedProjectId: string | null = null;
 
 function serializeImport<T>(task: () => Promise<T>): Promise<T> {
 	const run = importQueue.then(task, task);
@@ -62,7 +62,7 @@ async function addPickedMedia(
 		store.projectId === destinationProjectId ||
 		(destinationProjectId === null &&
 			store.projectId !== null &&
-			store.projectId === lastImportCreatedProjectId);
+			store.projectId === getImportCreatedProjectId());
 	if (!destinationMatches) {
 		return { status: "superseded" };
 	}
@@ -72,7 +72,7 @@ async function addPickedMedia(
 		if (!projectId) {
 			const doc = await store.createProject(defaultProjectTitle());
 			projectId = doc.project.id;
-			lastImportCreatedProjectId = projectId;
+			markImportCreatedProject(projectId);
 			createdProject = true;
 		}
 		const asset = await store.addAsset(path, label);

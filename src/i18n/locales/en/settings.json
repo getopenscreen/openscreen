@@ -182,6 +182,8 @@
 		"editorAria": "Transcript for {{filename}}",
 		"transcribeNow": "Transcribe now",
 		"transcribing": "Transcribing…",
+		"removeAllSilences": "Remove all silences ({{n}})",
+		"removeAllSilencesHint": "Cut every [silence] pill out of the film in one step. Ctrl+Z brings them back.",
 		"trimSilence": "Trim silence ({{duration}}s)",
 		"removeInserted": "Delete \"{{word}}\"",
 		"laneLabel": "Read the transcript from",

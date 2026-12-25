@@ -182,6 +182,8 @@
 		"editorAria": "نص {{filename}}",
 		"transcribeNow": "فرّغ النص الآن",
 		"transcribing": "جارٍ التفريغ…",
+		"removeAllSilences": "حذف كل فترات الصمت ({{n}})",
+		"removeAllSilencesHint": "قص كل فترات [الصمت] من الفيديو بخطوة واحدة. Ctrl+Z يعيدها.",
 		"trimSilence": "قص الصمت ({{duration}} ث)",
 		"removeInserted": "حذف \"{{word}}\"",
 		"laneLabel": "اقرأ النص من",

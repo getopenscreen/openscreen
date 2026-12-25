@@ -182,6 +182,8 @@
 		"editorAria": "{{filename}} の文字起こし",
 		"transcribeNow": "今すぐ文字起こし",
 		"transcribing": "文字起こし中…",
+		"removeAllSilences": "すべての無音を削除 ({{n}})",
+		"removeAllSilencesHint": "すべての[無音]を一度に動画からカットします。Ctrl+Zで元に戻せます。",
 		"trimSilence": "無音をトリム（{{duration}} 秒）",
 		"removeInserted": "「{{word}}」を削除",
 		"laneLabel": "文字起こしの読み込み元",

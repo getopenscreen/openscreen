@@ -21,6 +21,7 @@ import {
 	MousePointerClick,
 	Music,
 	RotateCcw,
+	Scissors,
 	Sliders,
 	Smartphone,
 	SquareDashed,
@@ -827,6 +828,50 @@ function CaptionSettingsButton({ onOpen }: { onOpen: () => void }) {
 	);
 }
 
+/** One cut on the RAW ruler, as the transcript pane hands it to the shell. */
+export interface TimelineSpanCut {
+	startSec: number;
+	endSec: number;
+	reason: string;
+}
+
+/** Source seconds → raw seconds, clamped to the placement's own extent. The same mapping
+ *  `TranscriptClipBlock`'s `toRawSpan` applies to a single cut — see the comment there. */
+function placementRawSpan(
+	clip: ClipSection["clip"],
+	startSec: number,
+	endSec: number,
+): [number, number] {
+	const extent = placementRawExtent(clip);
+	const lo = extent?.startSec ?? clip.timelineStartSec;
+	const hi = extent?.endSec ?? Number.POSITIVE_INFINITY;
+	const clamp = (sec: number) => Math.min(Math.max(placementRawSec(clip, sec), lo), hi);
+	return [clamp(startSec), clamp(endSec)];
+}
+
+/** Every `[silence]` pill still in the film, as the cuts clicking each one would make.
+ *  Sections whose transcript is being regenerated are left alone, like their pills. */
+export function collectSilenceCuts(
+	sections: readonly ClipSection[],
+	busyAssetIds: readonly string[],
+): TimelineSpanCut[] {
+	const cuts: TimelineSpanCut[] = [];
+	for (const section of sections) {
+		if (busyAssetIds.includes(section.clip.assetId)) continue;
+		for (const cw of section.words) {
+			if (!cw.kept || !isSilenceWord(cw.word)) continue;
+			const [startSec, endSec] = placementRawSpan(section.clip, cw.word.startSec, cw.word.endSec);
+			if (endSec <= startSec) continue;
+			cuts.push({
+				startSec,
+				endSec,
+				reason: `Skip silence ${formatMs(cw.word.startSec * 1000)}-${formatMs(cw.word.endSec * 1000)}.`,
+			});
+		}
+	}
+	return cuts;
+}
+
 export function TranscriptPane({
 	clips,
 	audioTracks,
@@ -838,6 +883,7 @@ export function TranscriptPane({
 	busyView,
 	onSeek,
 	onTrimTimelineSpan,
+	onTrimTimelineSpans,
 	onRemoveTrimRanges,
 	onSetWordText,
 	onInsertWord,
@@ -868,6 +914,9 @@ export function TranscriptPane({
 	busyView?: AssetTranscriptionView;
 	onSeek: (sec: number) => void;
 	onTrimTimelineSpan: (startSec: number, endSec: number, reason: string) => void;
+	/** Several cuts as ONE edit (one save, one undo step) — "Remove all silences". Without
+	 *  it the pane falls back to one `onTrimTimelineSpan` per cut. */
+	onTrimTimelineSpans?: (spans: TimelineSpanCut[]) => void;
 	onRemoveTrimRanges: (trimIds: string[]) => void;
 	/** Rewrite ONE word's text. Takes the bare `AxcutWord.id`, never the clip-scoped
 	 *  `ClipWord.id`: the transcript belongs to the asset, so a correction lands on the
@@ -937,6 +986,19 @@ export function TranscriptPane({
 		() => findCueWordId(sections, currentTimeSec),
 		[sections, currentTimeSec],
 	);
+
+	const silenceCuts = useMemo(
+		() => collectSilenceCuts(sections, busyAssetIds),
+		[sections, busyAssetIds],
+	);
+	const removeAllSilences = useCallback(() => {
+		if (silenceCuts.length === 0) return;
+		if (onTrimTimelineSpans) {
+			onTrimTimelineSpans(silenceCuts);
+			return;
+		}
+		for (const cut of silenceCuts) onTrimTimelineSpan(cut.startSec, cut.endSec, cut.reason);
+	}, [silenceCuts, onTrimTimelineSpans, onTrimTimelineSpan]);
 
 	const laneSwitch =
 		voiceover.length > 0 ? <TranscriptLaneSwitch lane={activeLane} onChange={setLane} /> : null;
@@ -1037,6 +1099,20 @@ export function TranscriptPane({
 			>
 				{editingHint}
 			</p>
+			<div style={{ padding: "0 4px 8px" }}>
+				<button
+					type="button"
+					className={styles.btn}
+					data-testid="transcript-remove-all-silences"
+					onClick={removeAllSilences}
+					disabled={silenceCuts.length === 0}
+					title={ts("transcript.removeAllSilencesHint")}
+					style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+				>
+					<Scissors size={14} />
+					{ts("transcript.removeAllSilences", { n: String(silenceCuts.length) })}
+				</button>
+			</div>
 			{sections.map((section, idx) => (
 				<TranscriptClipBlock
 					key={section.clip.id}

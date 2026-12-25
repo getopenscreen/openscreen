@@ -182,6 +182,8 @@
 		"editorAria": "Transkript für {{filename}}",
 		"transcribeNow": "Jetzt transkribieren",
 		"transcribing": "Transkription läuft…",
+		"removeAllSilences": "Alle Stillen entfernen ({{n}})",
+		"removeAllSilencesHint": "Schneidet alle [Stille]-Abschnitte in einem Schritt aus dem Film. Strg+Z holt sie zurück.",
 		"trimSilence": "Stille trimmen ({{duration}} s)",
 		"removeInserted": "„{{word}}“ löschen",
 		"laneLabel": "Transkript lesen aus",

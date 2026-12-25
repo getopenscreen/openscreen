@@ -182,6 +182,8 @@
 		"editorAria": "Transkrypcja dla {{filename}}",
 		"transcribeNow": "Transkrybuj teraz",
 		"transcribing": "Transkrybowanie…",
+		"removeAllSilences": "Usuń wszystkie cisze ({{n}})",
+		"removeAllSilencesHint": "Wycina wszystkie [cisze] z filmu jednym krokiem. Ctrl+Z je przywraca.",
 		"trimSilence": "Przytnij ciszę ({{duration}} s)",
 		"removeInserted": "Usuń „{{word}}”",
 		"laneLabel": "Czytaj transkrypcję z",

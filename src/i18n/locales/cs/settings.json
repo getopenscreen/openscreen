@@ -182,6 +182,8 @@
 		"editorAria": "Přepis pro {{filename}}",
 		"transcribeNow": "Přepsat nyní",
 		"transcribing": "Přepisování…",
+		"removeAllSilences": "Odstranit všechna ticha ({{n}})",
+		"removeAllSilencesHint": "Vystřihne všechna [ticho] z filmu jedním krokem. Ctrl+Z je vrátí.",
 		"trimSilence": "Oříznutí ticha ({{duration}}s)",
 		"removeInserted": "Smazat „{{word}}”",
 		"laneLabel": "Číst přepis z",

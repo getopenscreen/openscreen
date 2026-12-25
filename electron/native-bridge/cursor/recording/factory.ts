@@ -13,6 +13,17 @@ interface CreateCursorRecordingSessionOptions {
 	sampleIntervalMs: number;
 	sourceId?: string | null;
 	startTimeMs?: number;
+	/** Live Windows keydowns for the keystroke overlay (win32 only). */
+	onKeyEvent?: (event: {
+		type: "key";
+		timestampMs: number;
+		/** Monotonic ms since boot (GetTickCount64) when the key went down in the hook. */
+		pressedAtMs?: number;
+		vk: number;
+		modifiers: number;
+	}) => void;
+	/** Install the helper's low-level keyboard hook (win32 only). Opt-in. */
+	captureKeys?: boolean;
 }
 
 export function createCursorRecordingSession(
@@ -25,6 +36,8 @@ export function createCursorRecordingSession(
 			sampleIntervalMs: options.sampleIntervalMs,
 			sourceId: options.sourceId,
 			startTimeMs: options.startTimeMs,
+			onKeyEvent: options.onKeyEvent,
+			captureKeys: options.captureKeys,
 		});
 	}
 

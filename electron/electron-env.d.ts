@@ -202,6 +202,11 @@ interface Window {
 			success: boolean;
 			error?: string;
 		}>;
+		/** Browser-capture pause/resume notification for the Windows keystroke overlay. */
+		setKeystrokeOverlayPaused?: (paused: boolean) => Promise<{
+			success: boolean;
+			error?: string;
+		}>;
 		startNativeMacRecording: (
 			request: import("../src/lib/nativeMacRecording").NativeMacRecordingRequest,
 		) => Promise<import("../src/lib/nativeMacRecording").NativeMacRecordingStartResult>;
@@ -252,6 +257,19 @@ interface Window {
 			helperPath?: string;
 			reason?: "unsupported-platform" | "missing-helper" | string;
 			error?: string;
+		}>;
+		/**
+		 * Whether the keystroke overlay can be shown without leaking typed keys
+		 * into the saved video. The pre-flight check mirrors the main process gate.
+		 */
+		getKeystrokeOverlayAvailability: () => Promise<{
+			available: boolean;
+			reason:
+				| "env-disabled"
+				| "macos-display"
+				| "windows-click-through"
+				| "unsupported-platform"
+				| null;
 		}>;
 		/**
 		 * Raises the compositor's picker and holds the grant until the recording
@@ -557,6 +575,8 @@ interface Window {
 		) => () => void;
 		/** The overlay painted a frame without the digit; a Linux hide waits for this. */
 		notifyCountdownOverlayCleared: (runId: number) => void;
+		/** A live keydown while a take is running (`KeystrokeOverlay`). */
+		onKeystrokeKey: (callback: (vk: number, modifiers?: number) => void) => () => void;
 		setMicrophoneExpanded: (expanded: boolean) => void;
 		setHasUnsavedChanges: (hasChanges: boolean) => void;
 		onRequestSaveBeforeClose: (callback: () => Promise<boolean> | boolean) => () => void;

@@ -28,12 +28,100 @@ static std::atomic<int>   g_leftUpCount{0};
 static std::atomic<bool>  g_stop{false};
 static std::mutex         g_stdoutMtx;
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Global keyboard-hook state: keydowns the on-screen keystroke overlay shows.
+// The hook only queues — an LL hook must not block, so the sampling loop drains
+// the queue and writes the JSONL lines. Per-key down state suppresses autorepeat
+// without letting another key's press/release re-arm a key that is still held.
+// ─────────────────────────────────────────────────────────────────────────────
+static HHOOK              g_keyHook     = nullptr;
+static std::mutex         g_keyMtx;
+struct KeyPress {
+    DWORD vk;
+    DWORD modifiers; // Modifier mask captured at event time (see modifierMask).
+    int64_t pressedAtMs; // Monotonic ms since boot (GetTickCount64), stamped in the hook.
+};
+static std::vector<KeyPress> g_keyQueue;
+static std::atomic<bool>  g_keyDown[512];
+
+// The generic modifier virtual keys are what the renderer's label layer knows.
+// Left/right variants (VK_LSHIFT..VK_RMENU) are normalised here, at the hook,
+// so both the repeat filter and every downstream consumer see the generic code.
+static DWORD normalizeModifierVk(DWORD vk) {
+    switch (vk) {
+        case 0xA0: case 0xA1: return VK_SHIFT;   // VK_LSHIFT / VK_RSHIFT
+        case 0xA2: case 0xA3: return VK_CONTROL; // VK_LCONTROL / VK_RCONTROL
+        case 0xA4: case 0xA5: return VK_MENU;    // VK_LMENU / VK_RMENU
+        default: return vk;
+    }
+}
+
+// Bit mask of modifiers currently held, read IN THE HOOK at event time. The
+// sampling loop drains the queue later, when the physical state may have
+// changed; inferring it there would mislabel a combo whose modifier was already
+// released. Bit values match the renderer's MODIFIER mask in keystrokeLabels.ts.
+static DWORD modifierMask() {
+    DWORD mask = 0;
+    if (GetAsyncKeyState(VK_SHIFT)  & 0x8000) mask |= 1; // Shift
+    if (GetAsyncKeyState(VK_CONTROL) & 0x8000) mask |= 2; // Ctrl
+    if (GetAsyncKeyState(VK_MENU)    & 0x8000) mask |= 4; // Alt
+    if (GetAsyncKeyState(VK_LWIN)    & 0x8000) mask |= 8; // Win (either side)
+    if (GetAsyncKeyState(VK_RWIN)    & 0x8000) mask |= 8;
+    return mask;
+}
+
 static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0) {
         if      (wParam == WM_LBUTTONDOWN) g_leftDownCount.fetch_add(1, std::memory_order_relaxed);
         else if (wParam == WM_LBUTTONUP)   g_leftUpCount.fetch_add(1,   std::memory_order_relaxed);
     }
     return CallNextHookEx(g_mouseHook, nCode, wParam, lParam);
+}
+
+// Down-state slot for a physical key: the virtual-key code plus the extended
+// flag (bit 8), which distinguishes keys that share a vkCode. Always in [0, 511].
+static DWORD physicalKeyIndex(const KBDLLHOOKSTRUCT* info) {
+    return (info->vkCode & 0xFFu) | ((info->flags & LLKHF_EXTENDED) ? 256u : 0u);
+}
+
+static int64_t nowMs();
+// Monotonic ms since boot. Shared system-wide and with the parent's os.uptime()
+// (both GetTickCount64), so a wall-clock correction cannot reorder press/resume.
+static int64_t monoMs() {
+    return static_cast<int64_t>(GetTickCount64());
+}
+
+static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode >= 0) {
+        const KBDLLHOOKSTRUCT* info = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
+        if (info && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+            // Down state is tracked per PHYSICAL key, so pressing right Shift while
+            // left Shift is still held counts as a new press. Only the queued label
+            // is normalised (L/R modifiers share the generic code the renderer knows).
+            // The extended flag separates keys that share a vkCode: main Enter vs
+            // numpad Enter, and nav keys vs numpad keys with NumLock off.
+            const DWORD physical = physicalKeyIndex(info);
+            const DWORD vk = normalizeModifierVk(info->vkCode);
+            // The LL hook keeps firing while a key is held; the overlay wants one
+            // badge per press, so only that key's up-to-down transition passes.
+            // Tracking each key separately keeps Shift tapped while A is held from
+            // re-arming A's autorepeat.
+            if (!g_keyDown[physical].exchange(true, std::memory_order_relaxed)) {
+                // Capture the modifier state here, at event time, not when the
+                // sampling loop drains the queue (#1633).
+                const DWORD mods = modifierMask();
+                // Press time is stamped here, in the hook, so the parent can tell a
+                // key pressed during Pause from one pressed after Resume even when
+                // the line is emitted a sampling tick later.
+                const int64_t pressedAt = monoMs();
+                std::lock_guard<std::mutex> lock(g_keyMtx);
+                g_keyQueue.push_back({vk, mods, pressedAt});
+            }
+        } else if (info && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP)) {
+            g_keyDown[physicalKeyIndex(info)].store(false, std::memory_order_relaxed);
+        }
+    }
+    return CallNextHookEx(g_keyHook, nCode, wParam, lParam);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -322,6 +410,25 @@ static void runSamplingLoop(int intervalMs, HWND targetWindow, const CLSID& pngC
         const int downCount = g_leftDownCount.exchange(0, std::memory_order_relaxed);
         const int upCount   = g_leftUpCount.exchange(0,   std::memory_order_relaxed);
 
+        // Drain the keyboard hook's queue: one JSONL line per keydown, numeric
+        // fields only, so nothing needs escaping. Keyups carry no information the
+        // overlay shows, so they are never emitted. `modifiers` was captured in
+        // the hook at event time so a released modifier cannot relabel the combo.
+        std::vector<KeyPress> keys;
+        {
+            std::lock_guard<std::mutex> lock(g_keyMtx);
+            keys.swap(g_keyQueue);
+        }
+        for (const KeyPress& key : keys) {
+            char keyBuf[192];
+            std::snprintf(keyBuf, sizeof(keyBuf),
+                "{\"type\":\"key\",\"timestampMs\":%" PRId64
+                ",\"pressedAtMs\":%" PRId64 ",\"vk\":%lu,\"modifiers\":%lu}",
+                nowMs(), key.pressedAtMs, static_cast<unsigned long>(key.vk),
+                static_cast<unsigned long>(key.modifiers));
+            writeJsonLine(keyBuf);
+        }
+
         CURSORINFO ci{};
         ci.cbSize = sizeof(ci);
         if (!GetCursorInfo(&ci)) {
@@ -433,11 +540,17 @@ int main(int argc, char* argv[]) {
     const HighResolutionTiming highResolutionTiming;
 
     if (argc < 2) {
-        std::cerr << "Usage: cursor-sampler <intervalMs> [windowHandle]" << std::endl;
+        std::cerr << "Usage: cursor-sampler <intervalMs> [windowHandle] [--keys]" << std::endl;
         return 1;
     }
 
     const int intervalMs = std::max(1, std::atoi(argv[1]));
+
+    // The low-level keyboard hook observes every key typed while a take is live,
+    // so it is opt-in: the caller passes --keys only when the keystroke overlay
+    // has been explicitly enabled. Without it the helper captures cursor samples
+    // alone and never touches the keyboard hook.
+    const bool captureKeys = argc >= 4 && std::string(argv[3]) == "--keys";
 
     HWND targetWindow = nullptr;
     if (argc >= 3) {
@@ -474,6 +587,16 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // The keyboard hook feeds the keystroke overlay only, and is installed only
+    // when the caller opted in with --keys. Its failure costs nothing the
+    // recording needs — warn and keep going rather than aborting.
+    if (captureKeys) {
+        g_keyHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandle(nullptr), 0);
+        if (!g_keyHook) {
+            std::cerr << "SetWindowsHookEx(WH_KEYBOARD_LL) failed; no keystroke overlay" << std::endl;
+        }
+    }
+
     // Prime GetAsyncKeyState so the first poll doesn't return stale "since-last-call" bits
     GetAsyncKeyState(VK_LBUTTON);
 
@@ -499,6 +622,7 @@ int main(int argc, char* argv[]) {
     g_stop.store(true, std::memory_order_relaxed);
     if (sampler.joinable()) sampler.join();
     UnhookWindowsHookEx(g_mouseHook);
+    if (g_keyHook) UnhookWindowsHookEx(g_keyHook);
     Gdiplus::GdiplusShutdown(gdipToken);
     return 0;
 }

@@ -35,6 +35,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.9" date="2026-12-25">
+      <description>
+        <p>Remove the legacy Avatar Script Studio across Windows, macOS, and Linux, and align macOS and Linux Voice &amp; Lip-Sync settings on Windows's inline 10-second video and voice reference capture.</p>
+        <p>Fix 10-second presenter capture on macOS via a dedicated AVAssetWriter pipeline with a pre-bound preview layer, and reopen the macOS Permissions window after System Settings Quit &amp; Reopen when additional grants such as Accessibility remain missing.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.8" date="2026-12-25">
       <description>
         <p>Keep the following word visible in the transcript and captions when recording a longer voice take over a selection.</p>

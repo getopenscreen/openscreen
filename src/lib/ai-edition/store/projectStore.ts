@@ -20,6 +20,18 @@ let assetRemovalsInFlight = 0;
 // Which project switch is the latest one. A failed `loadProject` restores the state it
 // found only while it is still that switch; a newer load, create or clear supersedes it.
 let projectLoadAttempt = 0;
+// The last status/error a project switch settled on. A failed load restores only these two
+// fields -- never the document or save metadata, which edits made while the read was pending
+// own -- and reads them from here rather than from the store, where an overlapping load may
+// have left the transient "loading" status behind.
+let settledProjectStatus: ProjectStatus = "idle";
+let settledProjectError: string | null = null;
+
+function rememberSettledStatus(status: ProjectStatus, error: string | null) {
+	if (status === "loading") return;
+	settledProjectStatus = status;
+	settledProjectError = error;
+}
 
 /** Outcome of `waitForDocumentSaves`: saves drained, or the wait gave up. */
 export type DocumentSavesWait = "idle" | "timeout";
@@ -301,16 +313,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
 	async loadProject(projectId) {
 		const previous = get();
-		const snapshot = {
-			projectId: previous.projectId,
-			document: previous.document,
-			revision: previous.revision,
-			status: previous.status,
-			error: previous.error,
-			dirty: previous.dirty,
-			lastSavedAt: previous.lastSavedAt,
-			selectedAudioTrackId: previous.selectedAudioTrackId,
-		};
+		rememberSettledStatus(previous.status, previous.error);
 		const attempt = ++projectLoadAttempt;
 		set({ status: "loading", error: null });
 		try {
@@ -329,19 +332,23 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				lastSavedAt: new Date(),
 				selectedAudioTrackId: null,
 			});
+			rememberSettledStatus("ready", null);
 			clearHistory();
 		} catch (error) {
-			// A failed open must not leave the current project marked as errored or half
-			// switched: restore what was on screen before this attempt, unless a newer
-			// switch superseded it, then rethrow so the caller can tell the user.
+			// A failed open only owns the status/error it set before awaiting: restore those
+			// two, unless a newer switch superseded this attempt, so edits and saves made to
+			// the current project while the read was pending survive, then rethrow so the
+			// caller can tell the user.
 			if (attempt === projectLoadAttempt) {
-				set(snapshot);
+				set({ status: settledProjectStatus, error: settledProjectError });
 			}
 			throw error;
 		}
 	},
 
 	async createProject(title) {
+		const previous = get();
+		rememberSettledStatus(previous.status, previous.error);
 		projectLoadAttempt += 1;
 		set({ status: "loading", error: null });
 		try {
@@ -359,13 +366,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				dirty: false,
 				lastSavedAt: new Date(),
 			});
+			rememberSettledStatus("ready", null);
 			clearHistory();
 			return document;
 		} catch (error) {
-			set({
-				status: "error",
-				error: error instanceof Error ? error.message : String(error),
-			});
+			const message = error instanceof Error ? error.message : String(error);
+			set({ status: "error", error: message });
+			rememberSettledStatus("error", message);
 			throw error;
 		}
 	},
@@ -755,6 +762,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		// there is no `projectId` at all -- so a stale stack could only leak up to
 		// MAX_HISTORY cloned documents until the next project load, never restore one.
 		projectLoadAttempt += 1;
+		rememberSettledStatus("idle", null);
 		clearHistory();
 		set({
 			projectId: null,

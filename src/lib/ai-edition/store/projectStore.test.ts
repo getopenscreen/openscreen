@@ -241,6 +241,74 @@ describe("useProjectStore", () => {
 			expect(state.status).toBe("ready");
 		});
 
+		it("keeps edits and saves made to the current project while a failed load was pending", async () => {
+			seedCurrentProject();
+			useProjectStore.setState({ dirty: false });
+			let rejectLoad!: (error: Error) => void;
+			bridgeMocks.get.mockReturnValue(
+				new Promise((_, reject) => {
+					rejectLoad = reject;
+				}),
+			);
+			const pending = useProjectStore.getState().loadProject("proj_b");
+
+			// The dialog closed before the read finished, so the user kept editing A.
+			const editedDoc = {
+				...currentDoc,
+				project: { ...currentDoc.project, title: "Edited while loading" },
+			};
+			const savedAt = new Date("2026-06-25T12:00:00.000Z");
+			useProjectStore.setState({
+				document: editedDoc,
+				revision: 5,
+				dirty: true,
+				lastSavedAt: savedAt,
+			});
+			rejectLoad(new Error("not found"));
+
+			await expect(pending).rejects.toThrow("not found");
+			const state = useProjectStore.getState();
+			expect(state.document).toBe(editedDoc);
+			expect(state.revision).toBe(5);
+			expect(state.dirty).toBe(true);
+			expect(state.lastSavedAt).toBe(savedAt);
+			expect(state.status).toBe("ready");
+			expect(state.error).toBeNull();
+		});
+
+		it("restores the last settled status when overlapping loads both fail", async () => {
+			seedCurrentProject();
+			let rejectB!: (error: Error) => void;
+			let rejectC!: (error: Error) => void;
+			bridgeMocks.get
+				.mockImplementationOnce(
+					() =>
+						new Promise((_, reject) => {
+							rejectB = reject;
+						}),
+				)
+				.mockImplementationOnce(
+					() =>
+						new Promise((_, reject) => {
+							rejectC = reject;
+						}),
+				);
+
+			const loadB = useProjectStore.getState().loadProject("proj_b");
+			const loadC = useProjectStore.getState().loadProject("proj_c");
+			rejectB(new Error("B failed"));
+			await expect(loadB).rejects.toThrow("B failed");
+			expect(useProjectStore.getState().status).toBe("loading");
+			rejectC(new Error("C failed"));
+			await expect(loadC).rejects.toThrow("C failed");
+
+			const state = useProjectStore.getState();
+			expect(state.status).toBe("ready");
+			expect(state.error).toBeNull();
+			expect(state.projectId).toBe("proj_current");
+			expect(state.document).toBe(currentDoc);
+		});
+
 		it("still installs the document and resets selection on success", async () => {
 			seedCurrentProject();
 			const otherDoc = {

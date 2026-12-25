@@ -57,7 +57,7 @@ async function addPickedMedia(
 	destinationProjectId: string | null,
 ): Promise<ImportMediaOutcome> {
 	const store = useProjectStore.getState();
-	if (destinationProjectId !== null && store.projectId !== destinationProjectId) {
+	if (store.projectId !== destinationProjectId) {
 		return { status: "superseded" };
 	}
 	let projectId = store.projectId;

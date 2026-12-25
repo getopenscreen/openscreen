@@ -114,6 +114,19 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 		window.electronAPI?.setLocale?.(locale);
 	}, [locale]);
 
+	// Keep auxiliary windows (standalone Shortcuts panel, hotkey notification overlay)
+	// in sync when another window switches the app language.
+	useEffect(() => {
+		const handleStorage = (event: StorageEvent) => {
+			if (event.key !== LOCALE_STORAGE_KEY || !event.newValue) return;
+			if (isSupportedLocale(event.newValue)) {
+				setLocaleState(event.newValue);
+			}
+		};
+		window.addEventListener("storage", handleStorage);
+		return () => window.removeEventListener("storage", handleStorage);
+	}, []);
+
 	useEffect(() => {
 		if (hasRunSystemLocaleCheckRef.current) return;
 		hasRunSystemLocaleCheckRef.current = true;

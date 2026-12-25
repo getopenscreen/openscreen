@@ -102,6 +102,7 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 	const tCommon = useScopedT("common");
 	// The microphone check's toast is worded where the camera check's is: in `editor`.
 	const tEditor = useScopedT("editor");
+	const tShortcuts = useScopedT("shortcuts");
 	const updateBadge = useUpdateBadge();
 	const applyUpdate = useCallback(() => {
 		void window.electronAPI?.applyUpdate?.().catch(() => {
@@ -128,9 +129,14 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 		recording,
 		paused,
 		saving,
+		countdownActive = false,
 		elapsedSeconds,
 		toggleRecording,
+		startRecordingWithCountdown,
 		togglePaused,
+		pauseRecording,
+		resumeRecording,
+		stopActiveRecording,
 		canPauseRecording,
 		restartRecording,
 		cancelRecording,
@@ -781,7 +787,23 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 		webcamEnabled,
 	});
 	const toggleRecordingRef = useRef(toggleRecording);
-	const startWhenDevicesReadyInFlight = useRef<Promise<void> | null>(null);
+	const startRecordingWithCountdownRef = useRef(startRecordingWithCountdown);
+	const pauseRecordingRef = useRef(pauseRecording);
+	const resumeRecordingRef = useRef(resumeRecording);
+	const stopActiveRecordingRef = useRef(stopActiveRecording);
+	const recordingRef = useRef(recording);
+	const savingRef = useRef(saving);
+	const countdownActiveRef = useRef(countdownActive);
+	const portalOwnsSourceRef = useRef(portalOwnsSource);
+	const pendingHotkeyStartRef = useRef(false);
+	const sourceSelectionCompletedRef = useRef(false);
+	const startGenerationRef = useRef(0);
+	const hotkeyStartAwaitingSourceRef = useRef(false);
+	const prevRecordingRef = useRef(recording);
+	const startWhenDevicesReadyInFlight = useRef<{
+		generation: number;
+		promise: Promise<void>;
+	} | null>(null);
 	useLayoutEffect(() => {
 		deviceReadinessRef.current = {
 			recordingPrefsLoaded,
@@ -791,6 +813,14 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 			webcamEnabled,
 		};
 		toggleRecordingRef.current = toggleRecording;
+		startRecordingWithCountdownRef.current = startRecordingWithCountdown;
+		pauseRecordingRef.current = pauseRecording;
+		resumeRecordingRef.current = resumeRecording;
+		stopActiveRecordingRef.current = stopActiveRecording;
+		recordingRef.current = recording;
+		savingRef.current = saving;
+		countdownActiveRef.current = countdownActive;
+		portalOwnsSourceRef.current = portalOwnsSource;
 	}, [
 		recordingPrefsLoaded,
 		cameraDevicesReady,
@@ -798,40 +828,87 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 		microphoneEnabled,
 		webcamEnabled,
 		toggleRecording,
+		startRecordingWithCountdown,
+		pauseRecording,
+		resumeRecording,
+		stopActiveRecording,
+		recording,
+		saving,
+		countdownActive,
+		portalOwnsSource,
 	]);
-	const startWhenDevicesReady = useCallback(() => {
-		if (startWhenDevicesReadyInFlight.current) {
-			return startWhenDevicesReadyInFlight.current;
+
+	// Fire the brief on-screen confirmation once a hotkey-initiated recording actually starts.
+	useEffect(() => {
+		const wasRecording = prevRecordingRef.current;
+		prevRecordingRef.current = recording;
+		if (!wasRecording && recording && pendingHotkeyStartRef.current) {
+			pendingHotkeyStartRef.current = false;
+			void window.electronAPI?.showHotkeyNotification?.("started");
 		}
-		let settle!: () => void;
-		const pending = new Promise<void>((resolve) => {
-			settle = resolve;
-		});
-		startWhenDevicesReadyInFlight.current = pending;
-		void (async () => {
-			try {
-				for (let attempt = 0; attempt < 100; attempt++) {
-					const ready = deviceReadinessRef.current;
-					if (
-						ready.recordingPrefsLoaded &&
-						(!ready.webcamEnabled || ready.cameraDevicesReady) &&
-						(!ready.microphoneEnabled || ready.micDevicesReady)
-					) {
-						toggleRecordingRef.current();
-						return;
-					}
-					await new Promise((resolve) => setTimeout(resolve, 25));
-				}
-				console.warn("Recording did not start because device preferences could not be resolved.");
-			} finally {
-				if (startWhenDevicesReadyInFlight.current === pending) {
-					startWhenDevicesReadyInFlight.current = null;
-				}
-				settle();
+	}, [recording]);
+
+	const startWhenDevicesReady = useCallback(
+		(mode: "toggle" | "start" = "toggle", explicitGen?: number) => {
+			const existing = startWhenDevicesReadyInFlight.current;
+			if (
+				existing &&
+				existing.generation === startGenerationRef.current &&
+				(explicitGen === undefined || existing.generation === explicitGen)
+			) {
+				return existing.promise;
 			}
-		})();
-		return pending;
-	}, []);
+			const gen = explicitGen ?? ++startGenerationRef.current;
+			const isCancelled = () => startGenerationRef.current !== gen;
+			let settle!: () => void;
+			const promise = new Promise<void>((resolve) => {
+				settle = resolve;
+			});
+			const entry = { generation: gen, promise };
+			startWhenDevicesReadyInFlight.current = entry;
+			void (async () => {
+				try {
+					for (let attempt = 0; attempt < 100; attempt++) {
+						if (isCancelled()) {
+							return;
+						}
+						const ready = deviceReadinessRef.current;
+						if (
+							ready.recordingPrefsLoaded &&
+							(!ready.webcamEnabled || ready.cameraDevicesReady) &&
+							(!ready.microphoneEnabled || ready.micDevicesReady)
+						) {
+							if (isCancelled()) {
+								return;
+							}
+							if (mode === "start") {
+								if (startRecordingWithCountdownRef.current) {
+									await startRecordingWithCountdownRef.current();
+								} else if (!recordingRef.current && !countdownActiveRef.current) {
+									toggleRecordingRef.current();
+								}
+							} else {
+								toggleRecordingRef.current();
+							}
+							return;
+						}
+						await new Promise((resolve) => setTimeout(resolve, 25));
+					}
+					if (mode === "start" && !isCancelled()) {
+						pendingHotkeyStartRef.current = false;
+					}
+					console.warn("Recording did not start because device preferences could not be resolved.");
+				} finally {
+					if (startWhenDevicesReadyInFlight.current === entry) {
+						startWhenDevicesReadyInFlight.current = null;
+					}
+					settle();
+				}
+			})();
+			return promise;
+		},
+		[],
+	);
 
 	// The main process pushes every change through `onSelectedSourceChanged`, so
 	// this only needs one read to seed the initial value (plus one on focus, in
@@ -872,10 +949,23 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 			}
 
 			recordAfterSourceSelectionRef.current = false;
-			void startWhenDevicesReady();
+			if (pendingHotkeyStartRef.current) {
+				sourceSelectionCompletedRef.current = true;
+				void startWhenDevicesReady("start", startGenerationRef.current);
+			} else {
+				void startWhenDevicesReady("toggle", startGenerationRef.current);
+			}
 		});
 		const cleanupSelectorClosed = window.electronAPI?.onSourceSelectorClosed?.(() => {
 			recordAfterSourceSelectionRef.current = false;
+			if (sourceSelectionCompletedRef.current) {
+				// Selecting a source immediately closes the selector window; keep the
+				// pending hotkey-start marker so the "started" pill still fires once
+				// the countdown/recording begins.
+				sourceSelectionCompletedRef.current = false;
+				return;
+			}
+			pendingHotkeyStartRef.current = false;
 		});
 
 		return () => {
@@ -899,6 +989,10 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 			if (saving) {
 				return;
 			}
+			const gen = ++startGenerationRef.current;
+			hotkeyStartAwaitingSourceRef.current = false;
+			sourceSelectionCompletedRef.current = false;
+			pendingHotkeyStartRef.current = false;
 			if (recording) {
 				toggleRecording();
 				return;
@@ -911,6 +1005,9 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 				recordAfterSourceSelectionRef.current = true;
 				void openSourceSelector()
 					.then((result) => {
+						if (startGenerationRef.current !== gen) {
+							return;
+						}
 						if (result.opened) {
 							return;
 						}
@@ -923,16 +1020,18 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 						// all. Honouring the refusal starts the recording instead,
 						// whatever the local state has caught up to.
 						if (result.reason === "portal-owns-selection" && !recording) {
-							void startWhenDevicesReady();
+							void startWhenDevicesReady("toggle", gen);
 						}
 					})
 					.catch(() => {
-						recordAfterSourceSelectionRef.current = false;
+						if (startGenerationRef.current === gen) {
+							recordAfterSourceSelectionRef.current = false;
+						}
 					});
 				return;
 			}
 
-			void startWhenDevicesReady();
+			void startWhenDevicesReady("toggle", gen);
 		},
 		[
 			hasSelectedSource,
@@ -972,6 +1071,131 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 			})();
 		});
 	}, [applySelectedSource]);
+
+	// Global recording hotkeys dispatched from the main process (start / pause / resume / stop).
+	useEffect(() => {
+		return window.electronAPI?.onRecordingHotkeyAction?.((action) => {
+			if (action === "start") {
+				if (recordingRef.current || savingRef.current || countdownActiveRef.current) {
+					return;
+				}
+				const gen = ++startGenerationRef.current;
+				hotkeyStartAwaitingSourceRef.current = true;
+				sourceSelectionCompletedRef.current = false;
+				void (async () => {
+					let sourceSelected = hasSelectedSourceRef.current;
+					try {
+						const source = await window.electronAPI?.getSelectedSource?.();
+						sourceSelected = !!source;
+						applySelectedSource(source ?? null);
+					} catch (error) {
+						console.warn("Failed to refresh selected source before hotkey start:", error);
+					} finally {
+						if (startGenerationRef.current === gen) {
+							hotkeyStartAwaitingSourceRef.current = false;
+						}
+					}
+					if (
+						startGenerationRef.current !== gen ||
+						recordingRef.current ||
+						savingRef.current ||
+						countdownActiveRef.current
+					) {
+						return;
+					}
+					if (!portalOwnsSourceRef.current && !sourceSelected) {
+						recordAfterSourceSelectionRef.current = true;
+						pendingHotkeyStartRef.current = true;
+						void openSourceSelector()
+							.then((result) => {
+								if (startGenerationRef.current !== gen) {
+									return;
+								}
+								if (result.opened) {
+									void window.electronAPI?.showHotkeyNotification?.("selectSource");
+									return;
+								}
+								recordAfterSourceSelectionRef.current = false;
+								if (result.reason === "portal-owns-selection" && !recordingRef.current) {
+									void startWhenDevicesReady("start", gen);
+								} else {
+									pendingHotkeyStartRef.current = false;
+								}
+							})
+							.catch(() => {
+								if (startGenerationRef.current !== gen) {
+									return;
+								}
+								recordAfterSourceSelectionRef.current = false;
+								pendingHotkeyStartRef.current = false;
+							});
+						return;
+					}
+					pendingHotkeyStartRef.current = true;
+					void startWhenDevicesReady("start", gen);
+				})();
+				return;
+			}
+
+			if (action === "pause") {
+				if (!recordingRef.current || savingRef.current) return;
+				void Promise.resolve(pauseRecordingRef.current?.()).then((didPause) => {
+					if (didPause) {
+						void window.electronAPI?.showHotkeyNotification?.("paused");
+					}
+				});
+				return;
+			}
+
+			if (action === "resume") {
+				if (!recordingRef.current || savingRef.current) return;
+				void Promise.resolve(resumeRecordingRef.current?.()).then((didResume) => {
+					if (didResume) {
+						void window.electronAPI?.showHotkeyNotification?.("resumed");
+					}
+				});
+				return;
+			}
+
+			if (action === "stop") {
+				const hadPendingStart =
+					pendingHotkeyStartRef.current ||
+					hotkeyStartAwaitingSourceRef.current ||
+					recordAfterSourceSelectionRef.current ||
+					startWhenDevicesReadyInFlight.current !== null;
+				startGenerationRef.current += 1;
+				hotkeyStartAwaitingSourceRef.current = false;
+				recordAfterSourceSelectionRef.current = false;
+				sourceSelectionCompletedRef.current = false;
+				pendingHotkeyStartRef.current = false;
+				startWhenDevicesReadyInFlight.current = null;
+
+				let notified = false;
+				const notifyStopped = () => {
+					if (notified) return;
+					notified = true;
+					void window.electronAPI?.showHotkeyNotification?.("stopped");
+				};
+
+				if (hadPendingStart && !recordingRef.current) {
+					void Promise.resolve(stopActiveRecordingRef.current?.()).finally(() => {
+						notifyStopped();
+					});
+					return;
+				}
+				void Promise.resolve(stopActiveRecordingRef.current?.(notifyStopped)).then((didStop) => {
+					if (didStop) {
+						notifyStopped();
+					}
+				});
+			}
+		});
+	}, [applySelectedSource, openSourceSelector, startWhenDevicesReady]);
+
+	const openShortcutsSettings = useCallback(() => {
+		closeDeviceSettings();
+		void window.electronAPI?.openShortcutsWindow?.();
+	}, [closeDeviceSettings]);
 
 	const sendHudOverlayHide = useCallback(() => {
 		window.electronAPI?.hudOverlayHide?.();
@@ -1278,6 +1502,7 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 			about: t("deviceSettings.about"),
 			checkForUpdates: tCommon("actions.checkForUpdates"),
 			checkingForUpdates: t("deviceSettings.checkingForUpdates"),
+			shortcuts: tShortcuts("title"),
 			cameraQuality: t("webcam.quality"),
 			cameraQualityOptions: {
 				"1080p": t("webcam.quality1080p"),
@@ -1285,7 +1510,7 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 				"2160p": t("webcam.quality2160p"),
 			},
 		}),
-		[t, tCommon],
+		[t, tCommon, tShortcuts],
 	);
 
 	const versionLabel = appInfo ? t("deviceSettings.version", { version: appInfo.version }) : null;
@@ -1368,6 +1593,7 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 			onSelectMic={handleSelectMicDevice}
 			onSelectCamera={handleSelectCameraDevice}
 			onCheckForUpdates={handleCheckForUpdates}
+			onOpenShortcuts={openShortcutsSettings}
 			onClose={closeDeviceSettings}
 			panelRef={setPopoverEl}
 		/>

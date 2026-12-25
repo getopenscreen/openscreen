@@ -1036,7 +1036,7 @@ export function NewEditorShell() {
 		(choice: UnsavedChoice) => {
 			if (!unsavedPrompt) return;
 			const prompt = unsavedPrompt;
-			const { action, resolve } = unsavedPrompt;
+			const { resolve } = unsavedPrompt;
 			const settle = (result: UnsavedChoice) => {
 				if (unsavedPromptRef.current === prompt) unsavedPromptRef.current = null;
 				resolve(result);
@@ -1062,25 +1062,35 @@ export function NewEditorShell() {
 					}
 				}
 				if (unsavedPromptRef.current !== prompt) return;
-				if (action === "record") {
-					void window.electronAPI?.startNewRecording?.().catch((err) => {
-						console.warn("[editor] failed to start a new recording:", err);
-					});
-				}
 				settle(choice);
 			})();
 		},
 		[saveDocument, unsavedPrompt],
 	);
 
-	const handleNewRecording = useCallback(async () => {
-		const choice = await promptUnsaved("record");
-		if (choice !== "cancel") {
-			void window.electronAPI?.startNewRecording?.().catch((err) => {
-				console.warn("[editor] failed to start a new recording:", err);
-			});
-		}
-	}, [promptUnsaved]);
+	const handleNewRecording = useCallback(
+		async (fromHotkey = false) => {
+			const choice = await promptUnsaved("record");
+			if (choice !== "cancel") {
+				void window.electronAPI
+					?.startNewRecording?.(fromHotkey ? { fromHotkey: true } : undefined)
+					.catch((err) => {
+						console.warn("[editor] failed to start a new recording:", err);
+					});
+			}
+		},
+		[promptUnsaved],
+	);
+
+	// When the Start Recording global hotkey fires while the editor has unsaved changes,
+	// main brings the editor forward and delegates here so the user can save or discard first.
+	useEffect(() => {
+		return window.electronAPI?.onRecordingHotkeyAction?.((action) => {
+			if (action === "start") {
+				void handleNewRecording(true);
+			}
+		});
+	}, [handleNewRecording]);
 
 	const handleExport = useCallback(() => {
 		if (!hasAsset) {
@@ -1879,6 +1889,7 @@ export function NewEditorShell() {
 					) : (
 						<RecStage
 							onStartRecording={() => void handleNewRecording()}
+							onOpenShortcuts={handleOpenSettings}
 							onClose={() => setMode("edit")}
 						/>
 					)}

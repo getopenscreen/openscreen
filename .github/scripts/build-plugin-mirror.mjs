@@ -43,8 +43,10 @@ const MARKER = /<!-- \/?(full-plugin|directory-plugin)\b/;
 // What the directory accepts from an organization that is not Verified.
 const ALLOWED = /\.(md|txt|json|ya?ml|png|jpe?g|gif|webp|ico)$/i;
 const ALLOWED_NAMES = new Set(["LICENSE", ".gitignore"]);
-// Paths the directory edition leaves out: the server's launcher and every script.
-const DIRECTORY_DROPS = [".mcp.json", "scripts"];
+// Paths the directory edition leaves out: the server's launcher and every script, and
+// the Codex manifest, which Claude does not read. It points at the icon, and the
+// directory refuses an icon that any text points to.
+const DIRECTORY_DROPS = [".mcp.json", "scripts", ".codex-plugin"];
 // Manifest fields the directory refuses from an unverified organization. Claude Code
 // reads `network` (the hosts the plugin reaches), but the directory does not list it.
 const DIRECTORY_MANIFEST_DROPS = ["network"];
@@ -65,6 +67,8 @@ const DANGLING = [
 	/\bopenscreen(\.exe)?\s+mcp\b/i,
 	/\bfull\s+(OpenScreen\s+)?plugin\b/i,
 	/\bconnect\s+OpenScreen\b/i,
+	// Text that names the icon makes the directory refuse it.
+	/\bicon\.png\b/i,
 ];
 
 // The directory refuses plugins that generate music from a prompt. These are

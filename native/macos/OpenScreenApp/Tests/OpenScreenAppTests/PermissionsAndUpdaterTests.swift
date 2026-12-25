@@ -254,6 +254,45 @@ final class PermissionsAndUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testQuitAndReopenResumesReviewWhenAccessibilityRemainsMissing() throws {
+        let suite = "OpenScreen.PermissionQuitReopen.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Prior dismissal left `completed == true`, while Accessibility is still missing on macOS 15.2+.
+        let partialAfterScreenGrant = PermissionsSnapshot(
+            screen: .granted,
+            systemAudio: .granted,
+            accessibility: .denied,
+            microphone: .granted,
+            camera: .granted,
+            screenRequired: false,
+            screenRequiresRelaunch: false,
+            macOSMajorVersion: 15
+        )
+        PermissionsManager.markCompleted(defaults: defaults)
+        XCTAssertFalse(PermissionsManager.beginReviewIfNeeded(snapshot: partialAfterScreenGrant, defaults: defaults))
+
+        // Reopening Permissions or opening System Settings clears `completed` so a System Settings
+        // "Quit & Reopen" brings the window back while Accessibility (or another grant) is missing.
+        PermissionsManager.clearCompleted(defaults: defaults)
+        XCTAssertFalse(PermissionsManager.isCompleted(defaults: defaults))
+
+        // App termination triggers `windowWillClose` (never `windowShouldClose`), which must NOT
+        // mark `completed == true` even synchronously before any async main-actor Task can run.
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        PermissionsWindowController.shared.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: win))
+        XCTAssertFalse(PermissionsManager.isCompleted(defaults: defaults))
+        XCTAssertTrue(PermissionsManager.beginReviewIfNeeded(snapshot: partialAfterScreenGrant, defaults: defaults))
+
+        // Explicit user close (`noteWindowClosed` via `windowShouldClose`) marks `completed == true`.
+        let mgr = PermissionsManager()
+        mgr.noteWindowClosed(snapshot: partialAfterScreenGrant, defaults: defaults)
+        XCTAssertTrue(PermissionsManager.isCompleted(defaults: defaults))
+        XCTAssertFalse(PermissionsManager.beginReviewIfNeeded(snapshot: partialAfterScreenGrant, defaults: defaults))
+    }
+
+    @MainActor
     func testShouldIncludePickerWindowFiltersSystemChromeAndFallsBackToAppName() {
         let ownIDs: Set<CGWindowID> = [42]
         let ownBid = "com.getopenscreen.app"

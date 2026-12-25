@@ -110,6 +110,10 @@ public final class PermissionsManager: ObservableObject {
         defaults.set(true, forKey: completedKey)
     }
 
+    public static func clearCompleted(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: completedKey)
+    }
+
     /// Returns true when the permissions window should reopen at launch.
     /// On macOS 15.2+ (`screenRequired == false`) or after legacy Screen Recording is granted,
     /// keeps reopening until either all permissions are granted or the user explicitly closes
@@ -148,8 +152,9 @@ public final class PermissionsManager: ObservableObject {
         )
     }
 
-    public func noteWindowClosed(defaults: UserDefaults = .standard) {
-        if !snapshot.screenRequired || (snapshot.screen == .granted && !snapshot.screenRequiresRelaunch) {
+    public func noteWindowClosed(snapshot overrideSnapshot: PermissionsSnapshot? = nil, defaults: UserDefaults = .standard) {
+        let effective = overrideSnapshot ?? snapshot
+        if !effective.screenRequired || (effective.screen == .granted && !effective.screenRequiresRelaunch) {
             Self.markCompleted(defaults: defaults)
         }
     }
@@ -325,6 +330,10 @@ public final class PermissionsManager: ObservableObject {
     }
 
     public func openSystemSettings(for kind: PermissionKind) {
+        // Sending the user to System Settings may trigger macOS's "Quit & Reopen" prompt;
+        // clear `completed` so the review resumes automatically on relaunch if other
+        // permissions (such as Accessibility) still need attention.
+        Self.clearCompleted()
         let anchor: String
         switch kind {
         case .screen: anchor = "Privacy_ScreenCapture"
@@ -497,19 +506,25 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.isAppTerminating = true
             }
         }
     }
 
+    public func markAppTerminating() {
+        isAppTerminating = true
+    }
+
     public func show() {
+        // An active review session must resume after System Settings triggers "Quit & Reopen"
+        // until all permissions are granted or the user explicitly closes this window.
+        PermissionsManager.clearCompleted()
         let appearance = NSAppearance(named: AppServicesStore.shared.darkMode ? .darkAqua : .aqua)
         if let existing = window {
             existing.appearance = appearance
             PermissionsManager.shared.startPolling()
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            presentWindowInFront(existing)
             return
         }
         let hosting = NSHostingController(rootView: PermissionsView())
@@ -525,9 +540,22 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
         win.setContentSize(NSSize(width: max(600, ceil(fitting.width)), height: max(420, ceil(fitting.height))))
         win.center()
         PermissionsManager.shared.startPolling()
-        win.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
         self.window = win
+        presentWindowInFront(win)
+    }
+
+    private func presentWindowInFront(_ win: NSWindow) {
+        win.makeKeyAndOrderFront(nil)
+        win.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        // Re-assert z-order one beat later when relaunched by System Settings ("Quit & Reopen"),
+        // where System Settings can still hold activation during `applicationDidFinishLaunching`.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak win] in
+            guard let win, win.isVisible else { return }
+            win.orderFrontRegardless()
+            win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     public func showIfNeeded() {
@@ -537,10 +565,16 @@ public final class PermissionsWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    public func windowWillClose(_ notification: Notification) {
+    /// AppKit calls `windowShouldClose` ONLY for explicit user closes (`×` / `Cmd+W`), never
+    /// when System Settings quits the app during "Quit & Reopen".
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
         if !isAppTerminating {
             PermissionsManager.shared.noteWindowClosed()
         }
+        return true
+    }
+
+    public func windowWillClose(_ notification: Notification) {
         PermissionsManager.shared.stopPolling()
     }
 }

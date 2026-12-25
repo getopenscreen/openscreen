@@ -13,7 +13,8 @@ import { app } from "electron";
  * 32-minute screen recording (68 MB):
  *
  *   decodeAudioData (whole track)      12003 ms, 714 MB resident
- *   WebCodecs chunk-by-chunk streaming 12259 ms, ~192 kB resident
+ *   WebCodecs chunk-by-chunk streaming 12259 ms, ~192 kB resident (the buckets at
+ *                                       the then 24 000-block cap; up to 5.76 MB now)
  *   ffmpeg -vn -ac 1 -ar 16000          ~2000 ms, nothing resident
  *
  * The two browser paths differ only in memory; ffmpeg is ~6x faster than both
@@ -41,8 +42,13 @@ export interface AudioPeaksResult {
 const PCM_RATE = 16_000;
 
 /** Matches `audioPeaksWorker.ts` and `streamingAudioPeaks.ts` so all three
- *  render identically — a clip must not change shape with the pipeline. */
-const MAX_PEAK_BLOCKS = 24_000;
+ *  render identically — a clip must not change shape with the pipeline.
+ *
+ *  720 000 blocks is one hour at the full 200/s (5 ms); a longer recording gets
+ *  coarser blocks (2 h: 10 ms, 4 h: 20 ms). The cap used to be 24 000, which made
+ *  a 30-minute recording's blocks 75 ms wide, so an 80 ms pause between words
+ *  could not show at any zoom. Worst case is 720 000 x 2 x 4 B = 5.76 MB per asset. */
+const MAX_PEAK_BLOCKS = 720_000;
 const PEAK_BLOCKS_PER_SEC = 200;
 
 /** A recording whose audio takes longer than this to decode is not a recording,
@@ -331,12 +337,14 @@ export async function decodePeaks(
  * replaced file, and that failure is silent and confusing.
  *
  * The leading version changes whenever the decode does: v2 put the peaks on the
- * media clock and mixed every audio stream, which the v1 entries do not.
+ * media clock and mixed every audio stream, which the v1 entries do not. v3: the
+ * block cap went from 24 000 to 720 000, so v2 entries are coarser on anything
+ * over two minutes and must not be served.
  */
 async function cacheKey(filePath: string): Promise<string> {
 	const info = await stat(filePath);
 	return createHash("sha1")
-		.update(`v2:${filePath}:${info.size}:${info.mtimeMs}`)
+		.update(`v3:${filePath}:${info.size}:${info.mtimeMs}`)
 		.digest("hex")
 		.slice(0, 32);
 }

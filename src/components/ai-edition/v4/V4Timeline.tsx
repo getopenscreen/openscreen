@@ -17,6 +17,7 @@ import {
 	ZoomIn,
 } from "lucide-react";
 import {
+	type CSSProperties,
 	Fragment,
 	memo,
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -125,6 +126,15 @@ const TICK_STEPS_SEC = [
 const MIN_LABEL_GAP_PX = 76;
 /** Unlabelled ticks drawn between two labelled ones. */
 const MINOR_PER_MAJOR = 5;
+/** The deepest zoom shows this much of the timeline across the panel (#1628). A flat 2% of
+ *  the timeline was a duration in disguise: 2.4 s on a two-minute take, but 36 s on a
+ *  30-minute one, where an 80 ms pause between two words is under 4 px however fine the
+ *  waveform is drawn. A timeline of 120 s or less keeps the 2% floor. */
+const MAX_ZOOM_VISIBLE_SEC = 2.4;
+/** The zoom bar's thumb never draws narrower than this: its two 10px grips and room
+ *  between them to grab it by the middle. At the deepest zoom of a long take the true
+ *  window is a pixel wide. */
+const NAV_THUMB_MIN_PX = 28;
 
 // ── lane-pill screen geometry ───────────────────────────────────────
 // A pill's width IS its duration — there is no minimum beyond the 1px the CSS
@@ -262,8 +272,12 @@ function fmtTick(sec: number, stepSec: number): string {
 	const s = sec % 60;
 	if (h > 0) {
 		const mm = String(m).padStart(2, "0");
-		const ss = String(Math.floor(s)).padStart(2, "0");
-		return `${h}:${mm}:${ss}`;
+		if (digits > 0) {
+			// Past an hour too: at the deepest zoom four ticks share each whole second.
+			const [whole, frac] = s.toFixed(digits).split(".");
+			return `${h}:${mm}:${whole.padStart(2, "0")}.${frac}`;
+		}
+		return `${h}:${mm}:${String(Math.floor(s)).padStart(2, "0")}`;
 	}
 	if (digits > 0) {
 		const [whole, frac] = s.toFixed(digits).split(".");
@@ -330,30 +344,108 @@ const PlayheadOverlay = memo(function PlayheadOverlay({
 	);
 });
 
+// ── waveform detail (#1628) ─────────────────────────────────────────
+// How finely a waveform is drawn is a question about its width in PIXELS at the
+// current zoom, like a pill's chrome: a rule written in clip seconds drew a
+// two-minute take at 300 ms a sample however far you zoomed in, too coarse to
+// see where a word starts or stops.
+/** Screen px one waveform sample aims for. Rounded up to a power of two samples per
+ *  second, it lands every zoom at 2-4 px a sample, and a wheel notch (x1.12) only
+ *  moves the density every sixth notch or so instead of on each one. */
+const WAVE_PX_PER_SAMPLE = 4;
+/** The window's edges snap outward to multiples of this, in the recording's sample index:
+ *  the window moves on every pan, zoom notch and drag, but a waveform's path is only
+ *  rebuilt when it crosses a tile edge. */
+const WAVE_TILE_SAMPLES = 256;
+/** A clip's own ends snap outward to multiples of this instead. The tile snap alone drew
+ *  every visible clip over the whole tile it touches: zoomed out on a take cut into a
+ *  hundred clips, each one built a tile's worth of path for its few samples on screen. A
+ *  trim, a slip, or a ghost clipped at the timeline's end (whose range follows the pill)
+ *  still rebuilds only every few samples, and the 15 at most it draws past an end are
+ *  hidden with the rest of the overflow. */
+const WAVE_EDGE_SAMPLES = 16;
+/** How far past each side of the screen the window reaches: a little over `.tlTracks`'
+ *  20 px side padding, the gutter where the canvas still shows. */
+const WAVE_GUTTER_PX = 24;
+/** Slack on a sample index before it is rounded, so float drift on a range that ends
+ *  exactly on a sample cannot flip it, and the tile it lands in, from render to render. */
+const WAVE_INDEX_EPSILON = 1e-6;
+
+/**
+ * The waveform density for the current zoom, and the stretch of the timeline to draw at it.
+ *
+ * Zoomed all the way in, a clip is hundreds of viewports wide and the peaks hold up to
+ * 720k blocks, so only what is on screen is drawn, and the worst case is bounded by the
+ * screen, not by the data: a sample every 2-4 px across the panel, a gutter's width past
+ * each side of it, and up to a tile more where the tile snap rounds out. `pxPerSec <= 0` is
+ * the unmeasured panel (first paint, jsdom): density 0 and no window, which ClipWaveform
+ * reads as its old rule over the whole clip.
+ */
+function waveformDetail(
+	pxPerSec: number,
+	visibleStartSec: number,
+	visibleSec: number,
+): { samplesPerSec: number; window: { startSec: number; endSec: number } | null } {
+	if (!Number.isFinite(pxPerSec) || pxPerSec <= 0) return { samplesPerSec: 0, window: null };
+	return {
+		samplesPerSec: 2 ** Math.ceil(Math.log2(pxPerSec / WAVE_PX_PER_SAMPLE)),
+		window: {
+			startSec: visibleStartSec - WAVE_GUTTER_PX / pxPerSec,
+			endSec: visibleStartSec + visibleSec + WAVE_GUTTER_PX / pxPerSec,
+		},
+	};
+}
+
+/** Where the drawn window falls in a waveform's box (`boxStartSec..boxEndSec` on the
+ *  timeline), as fractions of the box. Either end may lie outside 0..1. A box wholly off
+ *  one side gets both at +/-Infinity, so it keeps the same props while it stays there. */
+function waveWindowIn(
+	boxStartSec: number,
+	boxEndSec: number,
+	drawn: { startSec: number; endSec: number } | null,
+): { from: number; to: number } {
+	const len = boxEndSec - boxStartSec;
+	if (!drawn || !(len > 0)) return { from: 0, to: 1 };
+	const from = (drawn.startSec - boxStartSec) / len;
+	const to = (drawn.endSec - boxStartSec) / len;
+	if (from >= 1) return { from: Number.POSITIVE_INFINITY, to: Number.POSITIVE_INFINITY };
+	if (to <= 0) return { from: Number.NEGATIVE_INFINITY, to: Number.NEGATIVE_INFINITY };
+	return { from, to };
+}
+
 /**
  * A clip's loudness as one smooth shape standing on its bottom edge, the way Screen Studio
  * draws it: a filled area under a line, not a row of 2px bars, which read as a barcode.
  *
- * `heights` are percentages of the wave box, one per sample, spread evenly across it. The
- * curve is a Catmull-Rom spline through the samples, so each sample is a point ON the line:
- * the shape is smoothed between them, never moved at them. Control points are held inside
- * the box, and a Bézier stays within its control points, so no stretch of it can poke above
- * full scale or below the baseline.
+ * `heights` are percentages of the wave box, one per sample from sample `first` on, each
+ * sample at x = its index. Only samples `i0..i1` are drawn, so a long clip zoomed in puts
+ * just the stretch on screen into the DOM; `heights` also carries the sample on each side
+ * of that range where there is one, which bends its ends, so a window's edge is the same
+ * curve an unwindowed render draws there. The curve is a Catmull-Rom spline through the
+ * samples, so each sample is a point ON the line: the shape is smoothed between them, never
+ * moved at them. Control points are held inside the box, and a Bézier stays within its
+ * control points, so no stretch of it can poke above full scale or below the baseline.
  */
-function waveformPaths(heights: readonly number[]): { area: string; line: string } {
-	const n = heights.length;
-	const y = (i: number) => 100 - (heights[Math.min(n - 1, Math.max(0, i))] ?? 0);
+function waveformPaths(
+	heights: readonly number[],
+	first: number,
+	i0: number,
+	i1: number,
+): { area: string; line: string } {
+	// Clamping into what was passed is clamping into the samples, at either end of them.
+	const last = heights.length - 1;
+	const y = (i: number) => 100 - (heights[Math.min(last, Math.max(0, i - first))] ?? 0);
 	const r = (v: number) => Math.round(v * 100) / 100;
 	const inBox = (v: number) => r(Math.min(100, Math.max(0, v)));
 	let curve = "";
-	for (let i = 0; i < n - 1; i++) {
+	for (let i = i0; i < i1; i++) {
 		const c1 = inBox(y(i) + (y(i + 1) - y(i - 1)) / 6);
 		const c2 = inBox(y(i + 1) - (y(i + 2) - y(i)) / 6);
 		curve += ` C${r(i + 1 / 6)},${c1} ${r(i + 1 - 1 / 6)},${c2} ${i + 1},${r(y(i + 1))}`;
 	}
-	const start = `0,${r(y(0))}`;
+	const start = `${i0},${r(y(i0))}`;
 	return {
-		area: `M0,100 L${start}${curve} L${n - 1},100 Z`,
+		area: `M${i0},100 L${start}${curve} L${i1},100 Z`,
 		line: `M${start}${curve}`,
 	};
 }
@@ -367,6 +459,9 @@ const ClipWaveform = memo(function ClipWaveform({
 	sourceStartSec,
 	sourceEndSec,
 	gain,
+	samplesPerSec,
+	from,
+	to,
 }: {
 	videoUrl: string | undefined;
 	assetDurationSec: number | undefined;
@@ -378,63 +473,147 @@ const ClipWaveform = memo(function ClipWaveform({
 	 *  every waveform on any edit at all. As a prop it busts the memo on a gain
 	 *  change and on nothing else. */
 	gain: number;
+	/** Samples per second of source at the current zoom (`waveformDetail`), 0 while the
+	 *  timeline is unmeasured. A power of two, so it changes every few notches, not on each. */
+	samplesPerSec: number;
+	/** The stretch to draw, as fractions of this waveform's own box (`waveWindowIn`); either
+	 *  may lie outside 0..1, or both be +/-Infinity off screen. They move with every pan,
+	 *  zoom notch and drag, so they re-render this; the samples drawn snap outward to
+	 *  WAVE_TILE_SAMPLES (the clip's own ends to WAVE_EDGE_SAMPLES), so the path is only
+	 *  rebuilt when they cross one. */
+	from: number;
+	to: number;
 }) {
 	// The duration is what tells `useAudioPeaks` whether this recording is small
 	// enough to decode whole — the file's byte size does not, on compressed video.
 	const peaks = useAudioPeaks(videoUrl, assetDurationSec);
-	const levels = useMemo(() => {
+	// The samples sit on the RECORDING's clock, not the clip's: a move, slip, trim or ghost
+	// drag changes which of them the box shows and where the svg sits, never the samples
+	// themselves, so it moves the svg without refolding them; the path follows only when an
+	// end of the drawn range crosses its snap. Before the panel is measured there is no
+	// width to go by, and the old rule samples the clip itself: one sample per ~125ms of it,
+	// between 20 and 400.
+	const measured = samplesPerSec > 0;
+	const gridStartSec = measured ? 0 : sourceStartSec;
+	const gridEndSec = measured ? (assetDurationSec ?? 0) : sourceEndSec;
+	const grid = useMemo(() => {
 		if (!peaks || peaks.length === 0 || !assetDurationSec) return null;
 		const totalBlocks = Math.floor(peaks.length / 2);
 		if (totalBlocks === 0) return null;
 		const blocksPerSec = totalBlocks / assetDurationSec;
-		const startBlock = Math.max(0, Math.floor(sourceStartSec * blocksPerSec));
-		const endBlock = Math.min(totalBlocks, Math.ceil(sourceEndSec * blocksPerSec));
+		const startBlock = Math.max(0, Math.floor(gridStartSec * blocksPerSec));
+		const endBlock = Math.min(totalBlocks, Math.ceil(gridEndSec * blocksPerSec));
 		const rangeBlocks = Math.max(1, endBlock - startBlock);
-		// One sample per ~120ms of clip duration — dense enough to follow speech —
-		// but capped so a long recording doesn't build a path of thousands of
-		// points for a clip that is at most ~the timeline width on screen.
-		const sampleCount = Math.min(
-			400,
-			Math.max(20, Math.round((sourceEndSec - sourceStartSec) * 8)),
-		);
-		const result: number[] = [];
-		for (let i = 0; i < sampleCount; i++) {
-			const blockStart = startBlock + Math.floor((i / sampleCount) * rangeBlocks);
+		const spanSec = gridEndSec - gridStartSec;
+		// As many samples as the zoom can show: one every 2-4 px on screen, so zooming in on
+		// a word draws where it starts and stops. More than there are peak blocks would only
+		// repeat them. Only the window below reaches the DOM, so no other cap.
+		const n = measured
+			? Math.max(2, Math.min(rangeBlocks, Math.ceil(spanSec * samplesPerSec)))
+			: Math.min(400, Math.max(20, Math.round(spanSec * 8)));
+		return { peaks, totalBlocks, startBlock, rangeBlocks, n, originSec: gridStartSec, spanSec };
+	}, [peaks, assetDurationSec, measured, samplesPerSec, gridStartSec, gridEndSec]);
+
+	// Which samples to draw: the box's own stretch of the recording, cut to the window.
+	// Nothing when the two do not meet (an off-screen box). The window's edges snap out to
+	// whole tiles, the box's own ends to WAVE_EDGE_SAMPLES.
+	const n = grid?.n ?? 0;
+	const sourceSec = sourceEndSec - sourceStartSec;
+	const indexAt = (sec: number) =>
+		grid ? ((sec - grid.originSec) / grid.spanSec) * (n - 1) : Number.NaN;
+	const ownLo = Math.floor(indexAt(sourceStartSec) + WAVE_INDEX_EPSILON);
+	const ownHi = Math.ceil(indexAt(sourceEndSec) - WAVE_INDEX_EPSILON);
+	const kLo = Math.max(
+		ownLo,
+		Math.floor(indexAt(sourceStartSec + from * sourceSec) + WAVE_INDEX_EPSILON),
+	);
+	const kHi = Math.min(
+		ownHi,
+		Math.ceil(indexAt(sourceStartSec + to * sourceSec) - WAVE_INDEX_EPSILON),
+	);
+	const empty = !(sourceSec > 0 && n >= 2 && kHi >= kLo);
+	const tile = WAVE_TILE_SAMPLES;
+	const edge = WAVE_EDGE_SAMPLES;
+	const i0 = empty
+		? 0
+		: Math.max(
+				0,
+				Math.min(n - 2, Math.max(Math.floor(ownLo / edge) * edge, Math.floor(kLo / tile) * tile)),
+			);
+	const i1 = empty
+		? 0
+		: Math.max(
+				i0 + 1,
+				Math.min(n - 1, Math.ceil(ownHi / edge) * edge, Math.ceil(kHi / tile) * tile),
+			);
+
+	// Each drawn sample's level, `max|sample|` over its bucket of blocks, plus the
+	// neighbour on each side that shapes the curve's ends.
+	const drawn = useMemo(() => {
+		if (!grid || empty) return null;
+		const { totalBlocks, startBlock, rangeBlocks, n: count } = grid;
+		const first = Math.max(0, i0 - 1);
+		const levels: number[] = [];
+		for (let i = first; i <= Math.min(count - 1, i1 + 1); i++) {
+			const blockStart = startBlock + Math.floor((i / count) * rangeBlocks);
 			const blockEnd = Math.max(
 				blockStart + 1,
-				startBlock + Math.floor(((i + 1) / sampleCount) * rangeBlocks),
+				startBlock + Math.floor(((i + 1) / count) * rangeBlocks),
 			);
 			let amp = 0;
 			for (let b = blockStart; b < blockEnd && b < totalBlocks; b++) {
-				const lo = Math.abs(peaks[b * 2] ?? 0);
-				const hi = Math.abs(peaks[b * 2 + 1] ?? 0);
+				const lo = Math.abs(grid.peaks[b * 2] ?? 0);
+				const hi = Math.abs(grid.peaks[b * 2 + 1] ?? 0);
 				amp = Math.max(amp, lo, hi);
 			}
-			result.push(amp);
+			levels.push(amp);
 		}
-		return result;
-	}, [peaks, assetDurationSec, sourceStartSec, sourceEndSec]);
+		return { first, levels };
+	}, [grid, empty, i0, i1]);
 
-	if (!levels) return null;
-	// Gain is applied HERE and not inside the memo above, which scans the whole
-	// asset's blocks: a slider drag fires one setLive per pointer move, so this
-	// keeps a tick at one multiply per sample instead of re-folding the peaks.
-	//
-	// Clamped because `finish_audio` clamps: it does `(sample * trim).clamp(-1, 1)`
-	// per sample, and a sample here is `max|sample|` over its bucket. Gain is positive
-	// and clamping is monotonic, so `clamp(max(|s|) * g)` IS the peak of the gained,
-	// clipped signal — the shape is exact at every sample, not an impression.
-	//
-	// The 8% floor is deliberately NOT scaled: it exists so an empty clip still
-	// reads as a clip, and it is not amplitude.
-	const { area, line } = waveformPaths(
-		levels.map((h) => Math.max(8, Math.round(Math.min(1, h * gain) * 100))),
-	);
+	const paths = useMemo(() => {
+		if (!drawn) return null;
+		// Gain is applied HERE and not inside the memo above, which scans the peak
+		// blocks: a slider drag fires one setLive per pointer move, so this keeps a
+		// tick at one multiply per drawn sample instead of re-folding the peaks.
+		//
+		// Clamped because `finish_audio` clamps: it does `(sample * trim).clamp(-1, 1)`
+		// per sample, and a sample here is `max|sample|` over its bucket. Gain is positive
+		// and clamping is monotonic, so `clamp(max(|s|) * g)` IS the peak of the gained,
+		// clipped signal — the shape is exact at every sample, not an impression.
+		//
+		// The 8% floor is deliberately NOT scaled: it exists so an empty clip still
+		// reads as a clip, and it is not amplitude.
+		const heights = drawn.levels.map((h) => Math.max(8, Math.round(Math.min(1, h * gain) * 100)));
+		return waveformPaths(heights, drawn.first, i0, i1);
+	}, [drawn, i0, i1, gain]);
+
+	if (!grid || !paths) return null;
+	const { area, line } = paths;
+	// Where the drawn samples fall in the box, as fractions of it. Snapped out past the
+	// clip's own stretch, the svg can run past the box on either side: the card
+	// hides that, except a selected narrow clip, which shows its overflow for its controls
+	// (`.tlClipSel.tlClipNarrow`), so the svg also clips itself to the box.
+	const scale = grid.spanSec / sourceSec;
+	const left = ((grid.originSec - sourceStartSec) / sourceSec + (i0 / (n - 1)) * scale) * 100;
+	const width = ((i1 - i0) / (n - 1)) * scale * 100;
+	const clipLeft = Math.max(0, -left) / width;
+	const clipRight = Math.max(0, left + width - 100) / width;
 	return (
 		<svg
 			aria-hidden
 			className={styles.tlWave}
-			viewBox={`0 0 ${levels.length - 1} 100`}
+			// `right: auto`, because `.tlWave` pins both edges.
+			style={{
+				left: `${left}%`,
+				width: `${width}%`,
+				right: "auto",
+				clipPath:
+					clipLeft > 0 || clipRight > 0
+						? `inset(0 ${clipRight * 100}% 0 ${clipLeft * 100}%)`
+						: undefined,
+			}}
+			viewBox={`${i0} 0 ${i1 - i0} 100`}
 			preserveAspectRatio="none"
 		>
 			<path className={styles.tlWaveArea} d={area} />
@@ -470,6 +649,9 @@ const AudioLanePill = memo(function AudioLanePill({
 	slipHint,
 	slipArmed,
 	outputGain,
+	waveSamplesPerSec,
+	waveFrom,
+	waveTo,
 	ghost,
 }: {
 	track: AxcutAudioTrack;
@@ -503,13 +685,21 @@ const AudioLanePill = memo(function AudioLanePill({
 	/** Linear project output gain, applied on top of the track gain — the mixer
 	 *  applies both, so the bars must too or they under-read the exported level. */
 	outputGain: number;
+	/** The waveform's density at this zoom and the stretch of the pill it draws — see
+	 *  ClipWaveform's `samplesPerSec`, `from` and `to`. */
+	waveSamplesPerSec: number;
+	waveFrom: number;
+	waveTo: number;
 	/** Where the rest of the file sits around the pill, as percentages of the canvas
-	 *  and the source window it covers. Absent when there is nothing to show. */
+	 *  and the source window it covers, and the stretch of it the waveform draws.
+	 *  Absent when there is nothing to show. */
 	ghost?: {
 		leftPct: number;
 		widthPct: number;
 		sourceStartSec: number;
 		sourceEndSec: number;
+		waveFrom: number;
+		waveTo: number;
 	} | null;
 }) {
 	const duration = assetDurationSec ?? track.durationSec;
@@ -536,6 +726,9 @@ const AudioLanePill = memo(function AudioLanePill({
 						sourceStartSec={ghost.sourceStartSec}
 						sourceEndSec={ghost.sourceEndSec}
 						gain={audioGainScalar(track.gainDb) * outputGain}
+						samplesPerSec={waveSamplesPerSec}
+						from={ghost.waveFrom}
+						to={ghost.waveTo}
 					/>
 				</div>
 			) : null}
@@ -578,6 +771,9 @@ const AudioLanePill = memo(function AudioLanePill({
 					// Track gain AND the project output gain — `finish_audio` applies both and
 					// clamps, so scaling by the track gain alone under-read a boosted output.
 					gain={audioGainScalar(track.gainDb) * outputGain}
+					samplesPerSec={waveSamplesPerSec}
+					from={waveFrom}
+					to={waveTo}
 				/>
 				{/* Where the file starts over, so a looping bed reads as one deliberate
 			    repeat rather than a mystery. Only drawn when the pill actually
@@ -657,6 +853,7 @@ export function V4Timeline({
 	onEditClip,
 	onAddVoiceover,
 	onAnnotationRowCountChange,
+	clipTrackGrowPx = 0,
 }: {
 	tl: TimelineApi;
 	setCurrentTime: (sec: number) => void;
@@ -677,6 +874,11 @@ export function V4Timeline({
 	onAddVoiceover: () => void;
 	/** Exact rendered annotation row count, including the current drag preview. */
 	onAnnotationRowCountChange?: (rowCount: number) => void;
+	/** Height the panel was dragged past its default, in px, which the main clip track
+	 *  takes on top of its own 66 (#1628): a taller panel is a taller waveform, so quiet
+	 *  speech stays readable. The default is unchanged: the room it keeps above the
+	 *  lanes (enough for the layout lane) stays where it is. */
+	clipTrackGrowPx?: number;
 }) {
 	const t = useScopedT("timeline");
 	const ts = useScopedT("settings");
@@ -784,7 +986,8 @@ export function V4Timeline({
 	// at that zoom. Every screen-space rule below — ruler step, pill affordances,
 	// snap radius — goes through this instead of being written as a fraction of
 	// `total`, which is a duration in disguise and so scales with the recording.
-	const navSpan = Math.max(0.02, nav.end - nav.start);
+	const minNavSpan = Math.min(0.02, MAX_ZOOM_VISIBLE_SEC / total);
+	const navSpan = Math.max(minNavSpan, nav.end - nav.start);
 	const pxPerSec = viewportWidthPx / navSpan / total;
 	// Publish the scale so the keyboard shortcuts (NewEditorShell) size a new
 	// region exactly like the buttons below do — `nav` never leaves this
@@ -793,6 +996,11 @@ export function V4Timeline({
 	useEffect(() => {
 		setTimelineScale(pxPerSec);
 	}, [pxPerSec]);
+	// Once for every waveform on the timeline: each one gets the density and its own
+	// share of the window as numbers. The window moves with every pan and notch; each
+	// waveform snaps what it draws to WAVE_TILE_SAMPLES (its own ends to
+	// WAVE_EDGE_SAMPLES), so its path is only rebuilt on a crossing or a density change.
+	const waveDetail = waveformDetail(pxPerSec, nav.start * total, navSpan * total);
 
 	// ── region lanes ────────────────────────────────────────────────
 	// zoom/speed/annotation: one pill per row, never coalesced — each carries
@@ -880,8 +1088,8 @@ export function V4Timeline({
 			TICK_STEPS_SEC[TICK_STEPS_SEC.length - 1];
 		const minor = step / MINOR_PER_MAJOR;
 		// Emit the visible window only (plus a step of margin so a tick never pops
-		// in at the edge): at a 50× zoom the full timeline would otherwise be
-		// thousands of off-screen nodes re-rendered on every pan.
+		// in at the edge): zoomed all the way in, the full timeline would otherwise
+		// be thousands of off-screen nodes re-rendered on every pan.
 		const from = Math.max(0, nav.start * total - step);
 		const to = Math.min(total, nav.end * total + step);
 		const ticks: RulerTick[] = [];
@@ -1465,8 +1673,10 @@ export function V4Timeline({
 				const dx = (ev.clientX - startX) / r.width;
 				let start = s0;
 				let end = e0;
-				if (mode === "left") start = Math.min(e0 - 0.05, Math.max(0, s0 + dx));
-				else if (mode === "right") end = Math.max(s0 + 0.05, Math.min(1, e0 + dx));
+				// The same floor as the wheel: a fixed 5% sent a grip drag at a deep zoom
+				// straight back out to 20x.
+				if (mode === "left") start = Math.min(e0 - minNavSpan, Math.max(0, s0 + dx));
+				else if (mode === "right") end = Math.max(s0 + minNavSpan, Math.min(1, e0 + dx));
 				else {
 					const w = e0 - s0;
 					start = Math.max(0, Math.min(1 - w, s0 + dx));
@@ -1481,7 +1691,7 @@ export function V4Timeline({
 			window.addEventListener("pointermove", move);
 			window.addEventListener("pointerup", up);
 		},
-		[nav],
+		[nav, minNavSpan],
 	);
 
 	// Plain scroll = vertical scroll (the panel can be too short to show every
@@ -1530,7 +1740,7 @@ export function V4Timeline({
 					const width = prev.end - prev.start;
 					const cursorFrac = prev.start + viewportPct * width;
 					const zoomFactor = wheelDelta > 0 ? 1.12 : 1 / 1.12;
-					const nextWidth = Math.min(1, Math.max(0.02, width * zoomFactor));
+					const nextWidth = Math.min(1, Math.max(minNavSpan, width * zoomFactor));
 					const start = Math.max(0, Math.min(1 - nextWidth, cursorFrac - viewportPct * nextWidth));
 					return { start, end: start + nextWidth };
 				});
@@ -1539,7 +1749,7 @@ export function V4Timeline({
 		};
 		panel.addEventListener("wheel", onWheelNative, { passive: false });
 		return () => panel.removeEventListener("wheel", onWheelNative);
-	}, [showLanes]);
+	}, [showLanes, minNavSpan]);
 
 	// Track the tracks' content width for the ruler. .tlTracks and .tlRulerRow
 	// carry the same horizontal padding and the tracks' scrollbar is hidden, so
@@ -1560,9 +1770,24 @@ export function V4Timeline({
 	// canvas's own (already widened) box — so scrolling to nav.start is a flat
 	// -nav.start of the canvas. Scaling it by 1/navSpan as well double-counted
 	// the zoom and threw the whole timeline off-screen at any nav.start > 0.
+	// Six decimals on the translate: it is a percentage of the canvas's OWN width, which at
+	// the deepest zoom of an hour's take is ~2.5M px, so three decimals moved the ruler,
+	// the clips and the playhead in 26 px steps (and the waveform's window past its gutter).
 	const canvasStyle = {
 		width: `${(100 / navSpan).toFixed(3)}%`,
-		transform: `translateX(${(-nav.start * 100).toFixed(3)}%)`,
+		transform: `translateX(${(-nav.start * 100).toFixed(6)}%)`,
+	} as const;
+	// The zoom bar's thumb, held at NAV_THUMB_MIN_PX like a native scrollbar's and pulled
+	// back from the far end so it stays in the bar. Its drags work in deltas, so a thumb
+	// drawn wider than its window still pans and zooms by the same amounts. The bar is as
+	// wide as the tracks' content box (same 20px side insets).
+	const navThumbPct = Math.max(
+		(nav.end - nav.start) * 100,
+		viewportWidthPx > 0 ? (NAV_THUMB_MIN_PX / viewportWidthPx) * 100 : 0,
+	);
+	const navThumbStyle = {
+		left: `${Math.min(nav.start * 100, 100 - navThumbPct).toFixed(2)}%`,
+		width: `${navThumbPct.toFixed(2)}%`,
 	} as const;
 
 	const laneOf = (kind: LanePill["kind"]) =>
@@ -2434,7 +2659,16 @@ export function V4Timeline({
 					</div>
 				</div>
 
-				<div ref={tracksRef} className={styles.tlTracks} onPointerDown={startScrub}>
+				<div
+					ref={tracksRef}
+					className={styles.tlTracks}
+					style={
+						clipTrackGrowPx > 0
+							? ({ "--tl-clip-grow": `${clipTrackGrowPx}px` } as CSSProperties)
+							: undefined
+					}
+					onPointerDown={startScrub}
+				>
 					<div ref={canvasRef} className={styles.tlCanvas} style={canvasStyle}>
 						{snapPct !== null ? (
 							<div aria-hidden className={styles.tlSnapGuide} style={{ left: `${snapPct}%` }} />
@@ -2531,6 +2765,7 @@ export function V4Timeline({
 												: Math.max(0, (track.endMs - track.startMs) / 1000);
 											const trimStart = drag ? drag.trimStart : track.offsetMs / 1000;
 											const trimEnd = trimStart + widthSec;
+											const wave = waveWindowIn(start, start + widthSec, waveDetail.window);
 											return (
 												<AudioLanePill
 													key={track.id}
@@ -2556,15 +2791,21 @@ export function V4Timeline({
 													})}
 													slipArmed={slipArmed}
 													outputGain={audioGainScalar(settings.audioGainDb)}
-													ghost={((g) =>
-														g
-															? {
-																	leftPct: pctOf(g.startT),
-																	widthPct: pctOf(g.endT - g.startT),
-																	sourceStartSec: g.sourceStartSec,
-																	sourceEndSec: g.sourceEndSec,
-																}
-															: null)(
+													waveSamplesPerSec={waveDetail.samplesPerSec}
+													waveFrom={wave.from}
+													waveTo={wave.to}
+													ghost={((g) => {
+														if (!g) return null;
+														const ghostWave = waveWindowIn(g.startT, g.endT, waveDetail.window);
+														return {
+															leftPct: pctOf(g.startT),
+															widthPct: pctOf(g.endT - g.startT),
+															sourceStartSec: g.sourceStartSec,
+															sourceEndSec: g.sourceEndSec,
+															waveFrom: ghostWave.from,
+															waveTo: ghostWave.to,
+														};
+													})(
 														audioGhostExtent(
 															trimStart,
 															widthSec,
@@ -2619,16 +2860,16 @@ export function V4Timeline({
 								// open a gap at the drop point; the dragged clip itself
 								// follows the pointer directly (see .tlClipDragging's
 								// transition:none override).
-								let clipTransform: string | undefined;
+								let clipShiftPx = 0;
 								if (dragging) {
-									clipTransform = `translateX(${clipDrag.pointerDeltaX}px)`;
+									clipShiftPx = clipDrag.pointerDeltaX;
 								} else if (clipDrag) {
 									const { from, target, shiftPx } = clipDrag;
-									if (target > from && i > from && i <= target)
-										clipTransform = `translateX(${-shiftPx}px)`;
-									else if (target < from && i >= target && i < from)
-										clipTransform = `translateX(${shiftPx}px)`;
+									if (target > from && i > from && i <= target) clipShiftPx = -shiftPx;
+									else if (target < from && i >= target && i < from) clipShiftPx = shiftPx;
 								}
+								const clipTransform =
+									dragging || clipShiftPx !== 0 ? `translateX(${clipShiftPx}px)` : undefined;
 								// Too narrow to hold its own controls. An insertion of a few tenths
 								// of a second on a half-minute timeline is a handful of pixels, and
 								// there is no arrangement that fits a button inside that — so while
@@ -2643,6 +2884,33 @@ export function V4Timeline({
 								// The gutter separates two cards; the last one has nothing after it and
 								// reaches the end of the timeline.
 								const gutterPx = i === clips.length - 1 ? 0 : CLIP_GUTTER_PX;
+								// The waveform is drawn where the card is on screen, which during a
+								// reorder drag is that many px off its box: windowed on the box, a
+								// carried card would show the wrong stretch, or none, until the drop.
+								// The carried card follows the pointer exactly. A sibling slides over
+								// .tlClip's transition, out by `shiftPx` and back as the target moves,
+								// so for the whole drag it draws for every place in between: a card
+								// before the carried card's origin can only slide right, so its window
+								// reaches that much further left; one after it, the other way. Never more
+								// than a screen's worth: what slides past a screen is off it either way,
+								// and a long carried clip at a deep zoom would otherwise widen every
+								// sibling's window by its whole length as the drag starts.
+								const shiftSec = dragging && pxPerSec > 0 ? clipShiftPx / pxPerSec : 0;
+								const reachSec =
+									clipDrag && !dragging && pxPerSec > 0
+										? Math.min(clipDrag.shiftPx, viewportWidthPx) / pxPerSec
+										: 0;
+								const onScreen = waveDetail.window;
+								const wave = waveWindowIn(
+									boxStart,
+									boxEnd,
+									onScreen && {
+										startSec:
+											onScreen.startSec - shiftSec - (clipDrag && i < clipDrag.from ? reachSec : 0),
+										endSec:
+											onScreen.endSec - shiftSec + (clipDrag && i > clipDrag.from ? reachSec : 0),
+									},
+								);
 								return (
 									<div
 										key={c.id}
@@ -2691,6 +2959,9 @@ export function V4Timeline({
 											sourceStartSec={c.sourceStartSec}
 											sourceEndSec={c.sourceEndSec ?? c.sourceStartSec + dur}
 											gain={settings.recordingMuted ? 0 : audioGainScalar(settings.audioGainDb)}
+											samplesPerSec={waveDetail.samplesPerSec}
+											from={wave.from}
+											to={wave.to}
 										/>
 										<div className={styles.tlClipLabel}>
 											<button
@@ -2766,10 +3037,7 @@ export function V4Timeline({
 						// Whole timeline in view: the thumb goes quiet (see .tlNavWindow[data-full]).
 						data-full={navSpan >= 0.999 || undefined}
 						title={t("labels.panTip")}
-						style={{
-							left: `${(nav.start * 100).toFixed(2)}%`,
-							width: `${((nav.end - nav.start) * 100).toFixed(2)}%`,
-						}}
+						style={navThumbStyle}
 						onPointerDown={(e) => startNavDrag("pan", e)}
 					>
 						{/* Grips on the window's own edges: pulling one zooms, as a range slider's

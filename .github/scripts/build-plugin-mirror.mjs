@@ -43,10 +43,11 @@ const MARKER = /<!-- \/?(full-plugin|directory-plugin)\b/;
 // What the directory accepts from an organization that is not Verified.
 const ALLOWED = /\.(md|txt|json|ya?ml|png|jpe?g|gif|webp|ico)$/i;
 const ALLOWED_NAMES = new Set(["LICENSE", ".gitignore"]);
-// Paths the directory edition leaves out: the server's launcher and every script, and
-// the Codex manifest, which Claude does not read. It points at the icon, and the
-// directory refuses an icon that any text points to.
-const DIRECTORY_DROPS = [".mcp.json", "scripts", ".codex-plugin"];
+// Paths the directory edition leaves out: the server's launcher and every script, the
+// Codex manifest, which Claude does not read, and the icon. The directory refuses any
+// image it can't check in a new plugin from an unverified organization, the icon
+// included; the listing's icon is uploaded in the directory itself.
+const DIRECTORY_DROPS = [".mcp.json", "scripts", ".codex-plugin", ".claude-plugin/icon.png"];
 // Manifest fields the directory refuses from an unverified organization. Claude Code
 // reads `network` (the hosts the plugin reaches), but the directory does not list it.
 const DIRECTORY_MANIFEST_DROPS = ["network"];

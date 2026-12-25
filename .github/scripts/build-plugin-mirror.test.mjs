@@ -19,6 +19,7 @@ beforeEach(() => {
 		'{ "name": "openscreen", "version": "2.4.0", "network": { "hosts": ["github.com"] } }\n',
 	);
 	write(".mcp.json", '{ "mcpServers": {} }\n');
+	write(".claude-plugin/icon.png", "png");
 	write(".codex-plugin/plugin.json", '{ "interface": { "logo": "./.claude-plugin/icon.png" } }\n');
 	write("scripts/server.mjs", "#!/usr/bin/env node\n");
 	write("evals/README.md", "graders\n");
@@ -58,6 +59,7 @@ describe("buildPluginMirror", () => {
 		const files = buildPluginMirror(join(dir, "plugin"), out, { edition: "full" });
 		expect(files).toContain(".mcp.json");
 		expect(files).toContain(".codex-plugin/plugin.json");
+		expect(files).toContain(".claude-plugin/icon.png");
 		expect(files).toContain("skills/demo/scripts/capture.mjs");
 		expect(existsSync(join(out, "evals"))).toBe(false);
 		expect(readFileSync(join(out, "skills/demo/SKILL.md"), "utf8")).toContain(

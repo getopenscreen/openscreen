@@ -5987,47 +5987,42 @@ mod tests {
         std::fs::write(&p_png, &png).unwrap();
         state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
 
-        // Open fullscreen `Avatar Script Timeline` modal and verify I-beam cursor over `dlg.avst.text`
-        state.apply_panel_action(InspectorControlAction::OpenAvatarScriptStudio);
-        assert_eq!(state.dialog, ActiveDialog::AvatarScriptStudio);
-        state.avatar_studio_cues[0].text = "Bonjour OpenScreen natif\nLigne deux".into();
+        // Open AI Chat sidebar and verify I-beam cursor over multiline `ChatInput` composer
+        state.chat_open = true;
+        state.ime.committed = "Bonjour OpenScreen natif\nLigne deux".into();
         state.focus_text_input(
-            crate::ui_model::InputFocusTarget::AvatarStudioCueText,
+            crate::ui_model::InputFocusTarget::ChatInput,
             None,
             false,
         );
         let lay = compute_editor_layout(&state, 1440.0, 900.0);
-        let script_ctrl = lay
-            .dialog_controls
-            .iter()
-            .find(|c| c.id == "dlg.avst.text")
-            .expect("dlg.avst.text");
+        let chat_r = lay.chat_input_rect;
         let cur = crate::ui_model::resolve_editor_cursor(
             &state,
             &lay,
-            script_ctrl.rect.x + 20.0,
-            script_ctrl.rect.y + 18.0,
+            chat_r.x + 20.0,
+            chat_r.y + 18.0,
         );
         assert_eq!(
             cur,
             crate::ui_model::NativeCursorKind::TextIbeam,
-            "hovering Avatar Script Timeline cue textarea MUST show I-beam cursor"
+            "hovering multiline AI Chat composer MUST show I-beam cursor"
         );
 
         // Word selection, cut, mid-string caret insert, Shift+Arrows, Home/End, Ctrl+A
         state.text_select_word_at(10); // inside "OpenScreen"
         assert_eq!(state.text_selected_slice().as_deref(), Some("OpenScreen"));
         assert_eq!(state.text_cut().as_deref(), Some("OpenScreen"));
-        assert_eq!(state.avatar_studio_cues[0].text, "Bonjour  natif\nLigne deux");
+        assert_eq!(state.ime.committed, "Bonjour  natif\nLigne deux");
         assert!(state.text_insert_str("Studio"));
-        assert_eq!(state.avatar_studio_cues[0].text, "Bonjour Studio natif\nLigne deux");
+        assert_eq!(state.ime.committed, "Bonjour Studio natif\nLigne deux");
 
         state.text_move_home(false);
         assert_eq!(state.text_caret_clamped(), 0);
         state.text_move_right(true, true); // Shift+Ctrl+Right selects "Bonjour "
         assert_eq!(state.text_selected_slice().as_deref(), Some("Bonjour "));
         assert!(state.text_delete_forward(false));
-        assert_eq!(state.avatar_studio_cues[0].text, "Studio natif\nLigne deux");
+        assert_eq!(state.ime.committed, "Studio natif\nLigne deux");
 
         state.text_select_all();
         assert_eq!(
@@ -6039,31 +6034,31 @@ mod tests {
         let geom = crate::ui_model::find_editable_text_box_at(
             &state,
             &lay,
-            script_ctrl.rect.x + 20.0,
-            script_ctrl.rect.y + 18.0,
+            chat_r.x + 20.0,
+            chat_r.y + 18.0,
         )
-        .expect("find_editable_text_box_at must resolve dlg.avst.text");
+        .expect("find_editable_text_box_at must resolve chat_input_rect");
         let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
         let hit_start = pipeline.hit_test_text_box(
-            &state.avatar_studio_cues[0].text,
+            &state.ime.committed,
             &state.locale,
             geom,
             geom.inner_rect.x + 1.0,
             geom.inner_rect.y + 4.0,
         );
         let hit_end = pipeline.hit_test_text_box(
-            &state.avatar_studio_cues[0].text,
+            &state.ime.committed,
             &state.locale,
             geom,
             geom.inner_rect.x + geom.inner_rect.width - 2.0,
             geom.inner_rect.y + geom.inner_rect.height - 2.0,
         );
         assert!(
-            hit_start < hit_end && hit_end == state.avatar_studio_cues[0].text.chars().count(),
+            hit_start < hit_end && hit_end == state.ime.committed.chars().count(),
             "DirectWrite hit_test_text_box must distinguish start ({hit_start}) vs end ({hit_end})"
         );
         let moved_down = pipeline.move_caret_vertical(
-            &state.avatar_studio_cues[0].text,
+            &state.ime.committed,
             &state.locale,
             geom,
             2,
@@ -6214,94 +6209,6 @@ mod tests {
         }
         assert!(!sheet.pieces.iter().any(|p| p.clip == 1 && p.gap()),
             "Inserted clip must not add trailing silence");
-
-        // PART B: Fullscreen per-clip Avatar Script Timeline Studio modal
-        state.selected_id = Some(state.doc.timeline.clips[0].id.clone());
-        state.apply_panel_action(InspectorControlAction::OpenAvatarScriptStudio);
-        assert_eq!(state.dialog, ActiveDialog::AvatarScriptStudio);
-        assert_eq!(state.avatar_studio_cues.len(), 1);
-
-        // Dynamic pill width grows live as user types longer speech text
-        state.avatar_studio_cues[0].text = "Hi!".into();
-        let lay_short = compute_editor_layout(&state, 1440.0, 900.0);
-        let w_short = lay_short.avatar_studio_cue_rects[0].1.width;
-
-        state.avatar_studio_cues[0].text =
-            "Hello everyone and welcome back to this complete product walkthrough of OpenScreen native studio where every timing cue resizes dynamically.".into();
-        let lay_long = compute_editor_layout(&state, 1440.0, 900.0);
-        let w_long = lay_long.avatar_studio_cue_rects[0].1.width;
-        assert!(
-            w_long > w_short + 30.0,
-            "Speech pill width must grow live as cue text lengthens: short={w_short:.1}px long={w_long:.1}px"
-        );
-
-        // Add Cue #2 and drag it cleanly without overlapping Cue #1
-        state.avatar_studio_playhead_sec = 0.0;
-        state.avatar_studio_cues[0].text = "Short intro.".into();
-        state.avatar_studio_add_cue(4.5);
-        assert_eq!(state.avatar_studio_cues.len(), 2);
-        state.avatar_studio_cues[1].text = "Closing call to action.".into();
-        let moved_idx = state.avatar_studio_move_cue(1, 0.2).unwrap();
-        let c0_end = state.avatar_studio_cues[0].estimated_end_sec();
-        let c1_start = state.avatar_studio_cues[moved_idx].start_sec;
-        assert!(
-            c1_start >= c0_end,
-            "Dragging Cue #2 onto Cue #1 must snap cleanly outside overlap (c0_end={c0_end:.2}, c1_start={c1_start:.2})"
-        );
-
-        let lay_studio = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_studio.avatar_studio_track_rect.is_some());
-        assert_eq!(lay_studio.avatar_studio_cue_rects.len(), 2);
-
-        // Cursor checks: GrabMove on speech pill, Hand on empty Idle track, TextIbeam on textarea
-        let pill_r = lay_studio.avatar_studio_cue_rects[0].1;
-        assert_eq!(
-            crate::ui_model::resolve_editor_cursor(
-                &state,
-                &lay_studio,
-                pill_r.x + 12.0,
-                pill_r.y + 12.0,
-            ),
-            crate::ui_model::NativeCursorKind::GrabMove
-        );
-        let tr_r = lay_studio.avatar_studio_track_rect.unwrap();
-        assert_eq!(
-            crate::ui_model::resolve_editor_cursor(
-                &state,
-                &lay_studio,
-                tr_r.x + tr_r.width - 12.0,
-                tr_r.y + 10.0,
-            ),
-            crate::ui_model::NativeCursorKind::Hand
-        );
-
-        // Zero pairwise overlap across all `dlg.avst.*` controls
-        let ctrls: Vec<_> = lay_studio
-            .dialog_controls
-            .iter()
-            .filter(|c| c.id.starts_with("dlg.avst."))
-            .collect();
-        assert!(ctrls.len() >= 10);
-        for i in 0..ctrls.len() {
-            for j in (i + 1)..ctrls.len() {
-                let a = ctrls[i].rect;
-                let b = ctrls[j].rect;
-                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
-                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
-                assert!(
-                    ox <= 0.5 || oy <= 0.5,
-                    "AvatarScriptStudio controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
-                    ctrls[i].id,
-                    ctrls[j].id
-                );
-            }
-        }
-
-        // Full Direct2D render of the fullscreen studio modal succeeds with zero errors
-        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
-        let _ = pipeline
-            .render_to_bgra_pixels(1440, 900, 96.0, &state)
-            .expect("Direct2D render of AvatarScriptStudio modal failed");
     }
 
     #[test]
@@ -7028,19 +6935,21 @@ mod tests {
             assert!(loop_ctrl.value_label.contains("FPS"));
         }
 
-        // 2. [P1] AI Settings -> Voice & Lip-Sync exposes clickable `OpenAvatarScriptStudio` trigger
+        // 2. [P1] AI Settings -> Voice & Lip-Sync exposes inline 10s video reference capture and NO legacy Avatar Script Studio launcher
         let mut st = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
         st.dialog = ActiveDialog::Settings;
         st.settings_tab = SettingsTab::VoiceLipSync;
         let voice_lay = compute_editor_layout(&st, 1440.0, 900.0);
-        let av_btn = voice_lay
+        let rec_btn = voice_lay
             .dialog_controls
             .iter()
-            .find(|c| c.action == InspectorControlAction::OpenAvatarScriptStudio)
-            .expect("Voice & Lip-Sync tab must contain a clickable OpenAvatarScriptStudio button");
-        assert!(av_btn.rect.width > 120.0 && av_btn.rect.height >= 30.0);
-        st.apply_panel_action(InspectorControlAction::OpenAvatarScriptStudio);
-        assert_eq!(st.dialog, ActiveDialog::AvatarScriptStudio);
+            .find(|c| c.action == InspectorControlAction::AvatarStartGuidedCapture)
+            .expect("Voice & Lip-Sync tab must contain the inline 10s Record button");
+        assert!(rec_btn.rect.width > 80.0 && rec_btn.rect.height >= 26.0);
+        assert!(
+            !voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.avatarStudio"),
+            "Legacy Avatar Script Studio button must be removed from Voice & Lip-Sync"
+        );
 
         // 3. [P1] Edit Clip multi-clip switcher truncates long clip names cleanly inside pill bounds
         let mut multi_doc = pilot_sample_doc();

@@ -54,7 +54,6 @@ use crate::ui_state::{
     TimelineSelection,
 };
 use crate::video_player::AsyncVideoDecodeWorker;
-use crate::widgets::avatar_studio::{build_avatar_studio_dialog, AvatarStudioDeps};
 use crate::widgets::chat_panel::ChatStripPanelWidget;
 use crate::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_export_hook,
@@ -330,7 +329,6 @@ pub struct OpenScreenAppWindow {
     frame_clock_id: Rc<RefCell<Option<gtk4::TickCallbackId>>>,
     _frame_clock_starter: VoidCallback,
     on_set_export_active: Rc<dyn Fn(bool)>,
-    on_open_avatar_studio: Rc<dyn Fn()>,
     on_save_diagnostics: Rc<dyn Fn()>,
     maybe_auto_transcribe: Rc<dyn Fn(String)>,
     dirty: Rc<RefCell<bool>>,
@@ -1444,42 +1442,6 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let open_avatar_studio: Rc<dyn Fn()> = {
-            let win_ref = window.clone();
-            let doc_ref = Rc::clone(&doc);
-            let hist_ref = Rc::clone(&history);
-            let v_ref = Rc::clone(&vault);
-            let s_ref = Rc::clone(&settings);
-            let dir_ref = config_dir.clone();
-            let stg_slot = Rc::clone(&stage_slot);
-            let cat_ref = Rc::clone(&catalog);
-            let ad_ref = Rc::clone(&active_dialog);
-            let ch = Rc::clone(&on_doc_changed);
-            Rc::new(move || {
-                if let Some(prev) = ad_ref.borrow_mut().take() {
-                    prev.close();
-                }
-                let frame = stg_slot
-                    .borrow()
-                    .as_ref()
-                    .and_then(|s| s.latest_frame.borrow().clone());
-                let dlg = build_avatar_studio_dialog(
-                    AvatarStudioDeps {
-                        doc: Rc::clone(&doc_ref),
-                        history: Rc::clone(&hist_ref),
-                        vault: Rc::clone(&v_ref),
-                        settings: Rc::clone(&s_ref),
-                        config_dir: dir_ref.clone(),
-                        preview_frame: frame,
-                        on_doc_changed: Rc::clone(&ch),
-                    },
-                    &cat_ref.borrow(),
-                );
-                present_responsive_dialog(&dlg, &win_ref);
-                *ad_ref.borrow_mut() = Some(dlg);
-            })
-        };
-
         let open_preferences_on_tab: Rc<dyn Fn(AiSettingsTab)> = {
             let win_ref = window.clone();
             let v_ref = Rc::clone(&vault);
@@ -1491,7 +1453,6 @@ impl OpenScreenAppWindow {
             let cat_ref = Rc::clone(&catalog);
             let ad_ref = Rc::clone(&active_dialog);
             let ch = Rc::clone(&on_doc_changed);
-            let open_avatar = Rc::clone(&open_avatar_studio);
             let chat_ref = Rc::clone(&chat_slot);
             Rc::new(move |initial_tab: AiSettingsTab| {
                 if let Some(prev) = ad_ref.borrow_mut().take() {
@@ -1506,7 +1467,6 @@ impl OpenScreenAppWindow {
                         doc: Rc::clone(&doc_ref),
                         config_dir: dir_ref.clone(),
                         on_doc_changed: Rc::clone(&ch),
-                        on_open_avatar_studio: Rc::clone(&open_avatar),
                         initial_tab,
                     },
                     &cat_ref.borrow(),
@@ -2795,7 +2755,6 @@ impl OpenScreenAppWindow {
             frame_clock_id,
             _frame_clock_starter: ensure_frame_clock,
             on_set_export_active,
-            on_open_avatar_studio: open_avatar_studio,
             on_save_diagnostics: do_save_diagnostics,
             maybe_auto_transcribe,
             dirty: dirty_flag,
@@ -2879,10 +2838,6 @@ impl OpenScreenAppWindow {
         );
         present_responsive_dialog(&dlg, &self.window);
         *self.active_dialog.borrow_mut() = Some(dlg);
-    }
-
-    pub fn open_avatar_studio_modal(&self) {
-        (self.on_open_avatar_studio)();
     }
 
     pub fn save_diagnostics(&self) {

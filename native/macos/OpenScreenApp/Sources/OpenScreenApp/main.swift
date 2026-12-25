@@ -201,7 +201,6 @@ private struct LaunchArguments {
                     case "recordings": parsed.modalOverride = .manageRecordings
                     case "open-project": parsed.modalOverride = .openProject
                     case "new-project": parsed.modalOverride = .newProject
-                    case "avatar-studio": parsed.modalOverride = .avatarStudio
                     case "edit-clip": parsed.modalOverride = .editClip("clip_1", dragged: false)
                     case "edit-clip-dragged": parsed.modalOverride = .editClip("clip_1", dragged: true)
                     default: break

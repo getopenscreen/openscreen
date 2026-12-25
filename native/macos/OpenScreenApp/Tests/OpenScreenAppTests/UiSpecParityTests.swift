@@ -244,7 +244,6 @@ final class UiSpecParityTests: XCTestCase {
             "dlg.settings.chat_ai",
             "dlg.settings.stt",
             "dlg.settings.voice",
-            "dlg.avatar_studio",
             "dlg.edit_clip.full",
             "dlg.recordings.full",
             "dlg.shortcuts.full",

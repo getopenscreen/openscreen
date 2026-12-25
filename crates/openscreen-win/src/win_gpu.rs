@@ -1267,21 +1267,13 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
             }
-            // While `ActiveDialog::EditClip` or `ActiveDialog::AvatarScriptStudio` is open, route
-            // `AsyncVideoWorker` exclusively to the clip's zero-copy D3D11VA preview (freezing
-            // main-stage decode behind the dimmed scrim).
-            if matches!(
-                state.dialog,
-                ActiveDialog::EditClip | ActiveDialog::AvatarScriptStudio
-            ) {
+            // While `ActiveDialog::EditClip` is open, route `AsyncVideoWorker` exclusively to the
+            // clip's zero-copy D3D11VA preview (freezing main-stage decode behind the dimmed scrim).
+            if state.dialog == ActiveDialog::EditClip {
                 if let Some(pv) = layout.edit_clip_preview_rect {
-                    let is_studio = state.dialog == ActiveDialog::AvatarScriptStudio;
-                    let target_clip_id = if is_studio {
-                        state.avatar_studio_clip_id.as_deref()
-                    } else {
-                        state.editing_clip_id.as_deref()
-                    };
-                    let clip_path = target_clip_id
+                    let clip_path = state
+                        .editing_clip_id
+                        .as_deref()
                         .and_then(|cid| state.doc.timeline.clips.iter().find(|c| c.id == cid))
                         .or_else(|| state.doc.timeline.clips.first())
                         .and_then(|c| state.doc.assets.iter().find(|a| a.id == c.asset_id))
@@ -1289,23 +1281,12 @@ impl ZeroCopyGpuPipeline {
                     if let Some(video_path) = clip_path {
                         let pv_w = (pv.width * scale).round().clamp(160.0, 1280.0) as u32;
                         let pv_h = (pv.height * scale).round().clamp(90.0, 720.0) as u32;
-                        let (src_time_sec, rot_deg, is_playing, clip_scrubbing) = if is_studio {
-                            let max_rel = state.avatar_studio_clip_dur_sec.max(0.1);
-                            let rel = state.avatar_studio_playhead_sec.clamp(0.0, max_rel);
-                            (
-                                (state.avatar_studio_clip_src_start_sec + rel).max(0.0),
-                                0_u16,
-                                state.avatar_studio_playing,
-                                matches!(state.active_drag, Some(ActiveDrag::AvatarStudioDrag { .. })),
-                            )
-                        } else {
-                            (
-                                state.edit_clip_playhead_sec,
-                                state.edit_clip_rotation_deg,
-                                state.edit_clip_playing,
-                                matches!(state.active_drag, Some(ActiveDrag::EditClipTrim { .. })),
-                            )
-                        };
+                        let (src_time_sec, rot_deg, is_playing, clip_scrubbing) = (
+                            state.edit_clip_playhead_sec,
+                            state.edit_clip_rotation_deg,
+                            state.edit_clip_playing,
+                            matches!(state.active_drag, Some(ActiveDrag::EditClipTrim { .. })),
+                        );
                         let mut path_hash: u64 = 0xcbf2_9ce4_8422_2325;
                         for &b in video_path.as_bytes() {
                             path_hash ^= b as u64;
@@ -1729,15 +1710,10 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
-        // Queue GPU-side Wait before `BeginDraw()` when `EditClip` / `AvatarScriptStudio` will
+        // Queue GPU-side Wait before `BeginDraw()` when `EditClip` will
         // sample a cross-device shared VRAM texture via Direct2D (`WIN-P0-1`).
         #[cfg(feature = "compositor-bridge")]
-        if use_async_video
-            && matches!(
-                state.dialog,
-                ActiveDialog::EditClip | ActiveDialog::AvatarScriptStudio
-            )
-        {
+        if use_async_video && state.dialog == ActiveDialog::EditClip {
             if let Some(w) = self.async_video_worker.borrow().as_ref() {
                 if let Some((_, _, _, clip_idx, clip_fence)) = w.latest_clip_tex_with_sync() {
                     w.wait_ui_gpu(&self.d3d_context, clip_fence);
@@ -5859,7 +5835,7 @@ impl ZeroCopyGpuPipeline {
                             )?;
                         }
                     }
-                    ControlVisual::AvatarStudioFrame => {
+                    ControlVisual::ReferenceVideoFrame => {
                         let mut drew_img = false;
                         if ctrl.active {
                             let mut cache = self.bitmap_cache.borrow_mut();

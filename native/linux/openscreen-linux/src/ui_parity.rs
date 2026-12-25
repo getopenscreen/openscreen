@@ -294,7 +294,6 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "dlg.settings.chat_ai",
         "dlg.settings.stt",
         "dlg.settings.voice",
-        "dlg.avatar_studio",
         "dlg.edit_clip.full",
         "dlg.recordings.full",
         "dlg.shortcuts.full",

@@ -218,9 +218,8 @@ impl CameraTrackSource {
     }
 }
 
-/// One timed speech cue placed on a clip's AI Avatar timeline (`ActiveDialog::AvatarScriptStudio`
-/// and MCP `generateAvatarTimeline`). Persisted on `AxcutCameraTrack` per clip so reopening the
-/// studio modal reloads the exact pills and Idle Loop gaps cleanly.
+/// One timed speech cue stored on a clip's AI Avatar camera track (used by MCP
+/// `generateAvatarTimeline` and persisted on `AxcutCameraTrack` for `.openscreen` project compatibility).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxcutAvatarCue {

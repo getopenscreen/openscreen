@@ -15,7 +15,6 @@ public enum EditorModalKind: Equatable, Sendable {
     case manageRecordings
     case openProject
     case newProject
-    case avatarStudio
     case editClip(String, dragged: Bool)
 }
 
@@ -1014,7 +1013,6 @@ public struct EditorShellView: View {
                 initialTab: aiSettingsInitialTab,
                 controller: controller,
                 hostSize: shellSize,
-                onOpenAvatarStudio: { activeModal = .avatarStudio },
                 onClose: { activeModal = .none }
             )
         case .shortcuts:
@@ -1031,14 +1029,6 @@ public struct EditorShellView: View {
                 hostSize: shellSize,
                 onImportMedia: openVideoPanel,
                 onStartRecording: { controller.mode = .rec },
-                onClose: { activeModal = .none }
-            )
-        case .avatarStudio:
-            AvatarScriptStudioSheet(
-                controller: controller,
-                i18n: i18n,
-                services: services,
-                hostSize: shellSize,
                 onClose: { activeModal = .none }
             )
         case let .editClip(clipId, dragged):

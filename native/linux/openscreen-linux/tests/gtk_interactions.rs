@@ -40,7 +40,6 @@ use openscreen_linux::ui_state::{
 use openscreen_linux::widgets::app::{
     compute_responsive_editor_layout, OpenScreenAppWindow,
 };
-use openscreen_linux::widgets::avatar_studio::{build_avatar_studio_dialog, AvatarStudioDeps};
 use openscreen_linux::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog, build_shortcuts_dialog,
     AiSettingsDialogDeps, EditClipDialogDeps,
@@ -715,7 +714,6 @@ fn check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(app: &a
             doc: Rc::clone(&win.doc),
             config_dir: cfg.clone(),
             on_doc_changed: Rc::new(|| {}),
-            on_open_avatar_studio: Rc::new(|| {}),
             initial_tab: Default::default(),
         },
         &catalog,
@@ -802,23 +800,6 @@ fn check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(app: &a
         "UnsavedChangesDialog",
     );
 
-    let avatar_dlg = build_avatar_studio_dialog(
-        AvatarStudioDeps {
-            doc: Rc::clone(&win.doc),
-            history: Rc::clone(&win.history),
-            vault,
-            settings,
-            config_dir: cfg,
-            preview_frame: None,
-            on_doc_changed: Rc::new(|| {}),
-        },
-        &catalog,
-    );
-    assert_all_icon_buttons_have_tooltips(
-        &avatar_dlg.child().expect("AvatarStudio child"),
-        "AvatarStudioDialog",
-    );
-
     for dlg in [
         ai_dlg,
         edit_clip_dlg,
@@ -827,7 +808,6 @@ fn check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(app: &a
         new_proj_dlg,
         open_proj_dlg,
         unsaved_dlg,
-        avatar_dlg,
     ] {
         finish_unpresented_dialog(dlg);
     }
@@ -1618,23 +1598,7 @@ fn check_responsive_window_resize_and_dialogs_across_resolutions(app: &adw::Appl
                     doc: Rc::clone(&win.doc),
                     config_dir: cfg.clone(),
                     on_doc_changed: Rc::new(|| {}),
-                    on_open_avatar_studio: Rc::new(|| {}),
                     initial_tab: Default::default(),
-                },
-                &catalog,
-            ),
-        ),
-        (
-            "AvatarStudioDialog",
-            build_avatar_studio_dialog(
-                AvatarStudioDeps {
-                    doc: Rc::clone(&win.doc),
-                    history: Rc::clone(&win.history),
-                    vault,
-                    settings,
-                    config_dir: cfg.clone(),
-                    preview_frame: None,
-                    on_doc_changed: Rc::new(|| {}),
                 },
                 &catalog,
             ),

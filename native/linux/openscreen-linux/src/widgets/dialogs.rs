@@ -6,9 +6,9 @@
 //!   - **Transcription**: Auto-transcribe switch, full Whisper Model Manager (`tiny`, `base`, `small`,
 //!     `medium`, `large-v3-turbo`) with installed state & disk size, background Download + live progress
 //!     + Cancel, Activate, Delete, 102-language Whisper dropdown, Custom Vocabulary input, runtime probe.
-//!   - **Voice & Lip-Sync**: `fal.ai` key Save/Clear, Voice model, Lip-Sync video model, Resolution
-//!     (`480p`/`720p`/`1080p`), Sync Mode (`Bounce`/`Loop`/`Cut off`), Reset Cloned Voice, 10 s reference
-//!     capture, and **Avatar Script Studio** launcher.
+//!   - **Voice & Lip-Sync**: inline 10 s video/voice reference capture, `fal.ai` key Save/Clear,
+//!     Voice model, Lip-Sync video model, Resolution (`480p`/`720p`/`1080p`), Sync Mode
+//!     (`Bounce`/`Loop`/`Cut off`), and Reset Cloned Voice.
 //! - **Export Dialog** with separate MP4 & GIF option views, native Save picker, Escape close, and
 //!   post-export **Reveal in Folder** + **Open File** buttons (`xdg-open`).
 //! - **Edit Clip Dialog** with multi-clip switcher, interactive crop frame drag, aspect ratio presets,
@@ -2925,7 +2925,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
 
 // =============================================================================
 // V3 4-Tab AI Settings Dialog (`dlg.settings.mcp`, `dlg.settings.chat_ai`,
-// `dlg.settings.stt`, `dlg.settings.voice`, + Avatar Studio hook)
+// `dlg.settings.stt`, `dlg.settings.voice`)
 // =============================================================================
 
 /// Initial tab opened in the 4-Tab AI Settings dialog.
@@ -2947,7 +2947,6 @@ pub struct AiSettingsDialogDeps {
     pub doc: Rc<RefCell<AxcutDocument>>,
     pub config_dir: PathBuf,
     pub on_doc_changed: Rc<dyn Fn()>,
-    pub on_open_avatar_studio: Rc<dyn Fn()>,
     pub initial_tab: AiSettingsTab,
 }
 
@@ -2963,7 +2962,6 @@ pub fn build_ai_settings_dialog(
     let doc = deps.doc;
     let config_dir = deps.config_dir;
     let on_doc_changed = deps.on_doc_changed;
-    let on_open_avatar_studio = deps.on_open_avatar_studio;
     let initial_tab = deps.initial_tab;
 
     let fr = catalog.locale.starts_with("fr");
@@ -4694,7 +4692,7 @@ pub fn build_ai_settings_dialog(
     tab_stack.add_named(&wrap_tab(&trans_box), Some("transcription"));
 
     // =========================================================================
-    // TAB 4: Voice & Lip-Sync (`dlg.settings.voice` + `dlg.avatar_studio` hook)
+    // TAB 4: Voice & Lip-Sync (`dlg.settings.voice`)
     // =========================================================================
     let voice_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     let voice_hdr = gtk4::Label::new(Some(if fr {
@@ -4707,15 +4705,23 @@ pub fn build_ai_settings_dialog(
     voice_box.append(&voice_hdr);
 
     let voice_desc = gtk4::Label::new(Some(if fr {
-        "Configurez fal.ai pour le clonage vocal, l'insertion de parole et la synchronisation labiale vidéo."
+        "La synchronisation labiale utilise d'abord la caméra du clip, puis votre vidéo de référence si le clip n'a pas de caméra."
     } else {
-        "Configure fal.ai for voice cloning, speech synthesis, and webcam lip-sync."
+        "Lip-sync uses the clip's camera first, then your reference video if the clip has no camera."
     }));
     voice_desc.add_css_class("caption");
     voice_desc.add_css_class("openscreen-muted");
     voice_desc.set_wrap(true);
     voice_desc.set_xalign(0.0);
     voice_box.append(&voice_desc);
+
+    // Inline 10s My video reference card at top (matches Windows voice_reference.rs)
+    let reference_card = super::transcript::setup::build_inline_reference_card(
+        &dialog,
+        config_dir.clone(),
+        &catalog.locale,
+    );
+    voice_box.append(&reference_card);
 
     let fal_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     fal_card.add_css_class("openscreen-card");
@@ -4883,85 +4889,6 @@ pub fn build_ai_settings_dialog(
     fal_card.append(&fal_save_row);
     fal_card.append(&fal_status_lbl);
     voice_box.append(&fal_card);
-
-    // Video reference / Avatar capture + Avatar Script Studio launcher card
-    let avatar_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    avatar_card.add_css_class("openscreen-card");
-    let av_hdr = gtk4::Label::new(Some(if fr {
-        "Référence vidéo / Avatar"
-    } else {
-        "Video reference / Avatar"
-    }));
-    av_hdr.add_css_class("heading");
-    av_hdr.set_xalign(0.0);
-    let profile = avatar_store::load_avatar_profile(&config_dir);
-    let av_ready = profile.has_voice_sample() && profile.has_video_sample();
-    let av_status = gtk4::Label::new(Some(match (av_ready, fr) {
-        (true, true) => "Référence vidéo et vocale enregistrée sur cet ordinateur.",
-        (false, true) => {
-            "Enregistrez un court extrait de 10 s pour activer la synchronisation labiale."
-        }
-        (true, false) => "Video & voice reference saved on this computer.",
-        (false, false) => "Record a short 10 s reference clip to enable lip-sync generation.",
-    }));
-    av_status.add_css_class("caption");
-    av_status.add_css_class("openscreen-muted");
-    av_status.set_wrap(true);
-    av_status.set_xalign(0.0);
-
-    let av_btns_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let av_btn = gtk4::Button::with_label(if fr {
-        "Configurer la référence vidéo (10 s)…"
-    } else {
-        "Configure video reference (10 s)…"
-    });
-    av_btn.add_css_class("openscreen-seg-btn");
-    {
-        let cfg = config_dir.clone();
-        let store = Rc::clone(&vault);
-        let prefs = Rc::clone(&settings);
-        let loc = catalog.locale.clone();
-        av_btn.connect_clicked(move |button| {
-            super::transcript::setup::present(
-                button,
-                Rc::clone(&store),
-                Rc::clone(&prefs),
-                cfg.clone(),
-                &loc,
-            );
-        });
-    }
-
-    let open_studio_btn = gtk4::Button::new();
-    open_studio_btn.add_css_class("openscreen-export-btn");
-    let studio_btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    studio_btn_box.append(&lucide_image(
-        VectorIcon::Sparkles,
-        14,
-        "#0a0d12",
-        "starred-symbolic",
-    ));
-    studio_btn_box.append(&gtk4::Label::new(Some(if fr {
-        "Ouvrir Avatar Script Studio…"
-    } else {
-        "Open Avatar Script Studio…"
-    })));
-    open_studio_btn.set_child(Some(&studio_btn_box));
-    {
-        let d_ref = dialog.clone();
-        let open_cb = Rc::clone(&on_open_avatar_studio);
-        open_studio_btn.connect_clicked(move |_| {
-            d_ref.close();
-            open_cb();
-        });
-    }
-
-    av_btns_row.append(&av_btn);
-    av_btns_row.append(&open_studio_btn);
-    avatar_card.append(&av_hdr);
-    avatar_card.append(&av_status);
-    avatar_card.append(&av_btns_row);
-    voice_box.append(&avatar_card);
 
     // Wire Save fal.ai Voice & Lip-Sync settings
     {

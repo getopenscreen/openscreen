@@ -567,6 +567,8 @@ interface Window {
 				request: import("./stt/transcriptionContract").SttTranscribeRequest,
 			) => Promise<import("./stt/transcriptionContract").SttTranscribeResponse>;
 			cancel: () => Promise<void>;
+			getModelsInfo?: () => Promise<import("./stt/transcriptionContract").SttModelsInfo>;
+			removeModels?: () => Promise<import("./stt/transcriptionContract").SttModelsInfo>;
 			onStatus: (
 				callback: (event: import("./stt/transcriptionContract").SttStatusEvent) => void,
 			) => () => void;

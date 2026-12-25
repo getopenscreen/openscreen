@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "转录",
 		"autoLabel": "自动转录",
-		"auto": "自动转录新媒体"
+		"auto": "自动转录新媒体",
+		"modelsLabel": "语音模型",
+		"modelsDownloaded": "已下载（{{size}}）",
+		"modelsNotDownloaded": "未下载（约 {{size}}）",
+		"removeModels": "删除模型",
+		"removingModels": "正在删除…",
+		"confirmRemoveModels": "删除已下载的语音模型（{{size}}）？自动转录将会关闭。",
+		"removeModelsFailed": "无法删除语音模型",
+		"confirmDownload": "转录需要从 Hugging Face 下载语音识别和人声检测模型（约 {{size}}）。是否立即下载？"
 	},
 	"cpuCompositor": {
 		"notice": "没有兼容的 GPU，正在使用 CPU 渲染，因此播放较慢。",

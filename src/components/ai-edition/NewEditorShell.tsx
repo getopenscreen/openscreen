@@ -53,7 +53,12 @@ import {
 	locateVirtualPosition,
 	totalVirtualDuration,
 } from "@/lib/ai-edition/timeline/virtual-preview";
-import { firstTimelineBusyView } from "@/lib/ai-edition/transcription/status";
+import { confirmSttModelDownload } from "@/lib/ai-edition/transcription/models";
+import {
+	findAssetTranscript,
+	firstTimelineBusyView,
+	transcriptRelevantAssetIds,
+} from "@/lib/ai-edition/transcription/status";
 import { matchesShortcut } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native";
 import type { AiEditionProjectSummary, AiEditionRecordingsDisposal } from "@/native/contracts";
@@ -734,14 +739,28 @@ export function NewEditorShell() {
 	// bookkeeping) — all the shell adds is bringing the transcript into view
 	// once it lands.
 	const handleTranscribe = useCallback(async () => {
-		const before = useProjectStore.getState().document?.transcripts.length ?? 0;
+		const doc = useProjectStore.getState().document;
+		const needsRun =
+			doc !== null &&
+			transcriptRelevantAssetIds(doc).some(
+				(assetId) =>
+					!findAssetTranscript(doc, assetId) &&
+					!doc.assets.find((a) => a.id === assetId)?.transcriptionFailure,
+			);
+		if (needsRun) {
+			const approved = await confirmSttModelDownload((size) =>
+				te("transcriptionSettings.confirmDownload", { size }),
+			);
+			if (!approved) return;
+		}
+		const before = doc?.transcripts.length ?? 0;
 		await requestTimelineTranscripts();
 		if ((useProjectStore.getState().document?.transcripts.length ?? 0) > before) {
 			setMode("edit");
 			setFacet("transcript");
 			setInspectorOpen(true);
 		}
-	}, [requestTimelineTranscripts]);
+	}, [requestTimelineTranscripts, te]);
 
 	const handleBrowseProject = useCallback(async () => {
 		try {

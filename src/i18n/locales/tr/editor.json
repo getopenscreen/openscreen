@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "Döküm",
 		"autoLabel": "Otomatik döküm",
-		"auto": "Yeni medyanın dökümünü otomatik çıkar"
+		"auto": "Yeni medyanın dökümünü otomatik çıkar",
+		"modelsLabel": "Konuşma modelleri",
+		"modelsDownloaded": "İndirildi ({{size}})",
+		"modelsNotDownloaded": "İndirilmedi (yaklaşık {{size}})",
+		"removeModels": "Modelleri kaldır",
+		"removingModels": "Kaldırılıyor…",
+		"confirmRemoveModels": "İndirilen konuşma modelleri ({{size}}) kaldırılsın mı? Otomatik döküm kapatılacak.",
+		"removeModelsFailed": "Konuşma modelleri kaldırılamadı",
+		"confirmDownload": "Döküm için Hugging Face'ten konuşma tanıma ve ses algılama modellerinin (yaklaşık {{size}}) indirilmesi gerekiyor. Şimdi indirilsin mi?"
 	},
 	"cpuCompositor": {
 		"notice": "Uyumlu GPU yok — işleme CPU üzerinde yapılıyor, bu yüzden oynatma daha yavaş.",

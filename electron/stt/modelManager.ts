@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { renameWithRetry } from "../atomic-rename";
+import type { SttModelsInfo } from "./transcriptionContract";
 
 /**
  * Manages the lifetime of the on-disk model artifact used by the STT stack.
@@ -389,6 +390,51 @@ async function ensureFile(
 	await renameWithRetry(tmp, filePath);
 }
 
+export const REQUIRED_MODELS_DOWNLOAD_BYTES =
+	STT_MODELS.whisper.files[0].approximateBytes + STT_MODELS["silero-vad"].files[0].approximateBytes;
+
+async function directoryBytes(dir: string): Promise<number> {
+	let entries: import("node:fs").Dirent[];
+	try {
+		entries = await readdir(dir, { withFileTypes: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+		throw error;
+	}
+	let total = 0;
+	for (const entry of entries) {
+		const fullPath = path.join(dir, entry.name);
+		if (entry.isDirectory()) {
+			total += await directoryBytes(fullPath);
+		} else if (entry.isFile()) {
+			try {
+				total += (await stat(fullPath)).size;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+		}
+	}
+	return total;
+}
+
+/** Report whether the required STT models are cached and how much disk space the cache uses. */
+export async function inspectModels(baseDir: string): Promise<SttModelsInfo> {
+	const [modelsPresent, diskBytes] = await Promise.all([
+		areModelsPresent(baseDir),
+		directoryBytes(baseDir),
+	]);
+	return {
+		modelsPresent,
+		diskBytes,
+		downloadBytes: REQUIRED_MODELS_DOWNLOAD_BYTES,
+	};
+}
+
+/** Delete all downloaded STT models (Whisper, Silero VAD, and aligners) under `baseDir`. */
+export async function removeModels(baseDir: string): Promise<void> {
+	await rm(baseDir, { recursive: true, force: true });
+}
+
 export interface EnsureModelsOptions {
 	baseDir: string;
 	/** Models to ensure; defaults to all (`whisper`, `silero-vad`). */
@@ -400,6 +446,8 @@ export interface EnsureModelsOptions {
 		totalBytes: number;
 	}) => void;
 	fetcher?: typeof fetch;
+	/** Abort the download (and waits between retry attempts). */
+	signal?: AbortSignal;
 	/** Abort a download that receives no bytes for this long; defaults to `DOWNLOAD_STALL_MS`. */
 	stallMs?: number;
 }
@@ -425,6 +473,7 @@ export async function ensureModels(opts: EnsureModelsOptions): Promise<void> {
 					totalBytes: file.approximateBytes,
 				}),
 			fetcher: opts.fetcher,
+			signal: opts.signal,
 			stallMs: opts.stallMs ?? DOWNLOAD_STALL_MS,
 		});
 	}

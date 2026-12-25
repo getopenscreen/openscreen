@@ -698,6 +698,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		},
 		/** Stop the running transcription at its next chunk boundary. */
 		cancel: (): Promise<void> => ipcRenderer.invoke("stt:cancel") as Promise<void>,
+		getModelsInfo: (): Promise<import("./stt/transcriptionContract").SttModelsInfo> =>
+			ipcRenderer.invoke("stt:models-info") as Promise<
+				import("./stt/transcriptionContract").SttModelsInfo
+			>,
+		removeModels: (): Promise<import("./stt/transcriptionContract").SttModelsInfo> =>
+			ipcRenderer.invoke("stt:remove-models") as Promise<
+				import("./stt/transcriptionContract").SttModelsInfo
+			>,
 		onStatus: (callback: (event: SttStatusEvent) => void) => {
 			const listener = (_event: unknown, payload: SttStatusEvent) => callback(payload);
 			ipcRenderer.on("stt:status", listener);

@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "전사",
 		"autoLabel": "자동 전사",
-		"auto": "새 미디어를 자동으로 전사"
+		"auto": "새 미디어를 자동으로 전사",
+		"modelsLabel": "음성 모델",
+		"modelsDownloaded": "다운로드됨 ({{size}})",
+		"modelsNotDownloaded": "다운로드되지 않음 (약 {{size}})",
+		"removeModels": "모델 삭제",
+		"removingModels": "삭제 중…",
+		"confirmRemoveModels": "다운로드한 음성 모델({{size}})을 삭제할까요? 자동 전사가 꺼집니다.",
+		"removeModelsFailed": "음성 모델을 삭제할 수 없습니다",
+		"confirmDownload": "전사하려면 Hugging Face에서 음성 인식 및 음성 감지 모델(약 {{size}})을 다운로드해야 합니다. 지금 다운로드할까요?"
 	},
 	"cpuCompositor": {
 		"notice": "호환되는 GPU가 없어 CPU로 렌더링합니다. 재생이 느려집니다.",

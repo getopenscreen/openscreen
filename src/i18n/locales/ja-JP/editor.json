@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "文字起こし",
 		"autoLabel": "自動文字起こし",
-		"auto": "新しいメディアを自動で文字起こしする"
+		"auto": "新しいメディアを自動で文字起こしする",
+		"modelsLabel": "音声モデル",
+		"modelsDownloaded": "ダウンロード済み ({{size}})",
+		"modelsNotDownloaded": "未ダウンロード (約 {{size}})",
+		"removeModels": "モデルを削除",
+		"removingModels": "削除中…",
+		"confirmRemoveModels": "ダウンロード済みの音声モデル ({{size}}) を削除しますか？自動文字起こしはオフになります。",
+		"removeModelsFailed": "音声モデルを削除できませんでした",
+		"confirmDownload": "文字起こしには Hugging Face から音声認識および音声検出モデル (約 {{size}}) をダウンロードする必要があります。今すぐダウンロードしますか？"
 	},
 	"cpuCompositor": {
 		"notice": "対応 GPU がないため CPU で描画しています。再生が遅くなります。",

@@ -40,6 +40,12 @@ vi.mock("./modelManager", () => ({
 	ensureAligner: vi.fn(async ({ language }: { language: string }) => `/fake/${language}.gguf`),
 	cachedAligner: vi.fn(async () => null),
 	alignerPath: vi.fn((base: string, language: string): string | null => `${base}/${language}.gguf`),
+	inspectModels: vi.fn(async () => ({
+		modelsPresent: false,
+		diskBytes: 0,
+		downloadBytes: 264_885_098,
+	})),
+	removeModels: vi.fn(async () => undefined),
 	modelPaths: (base: string) => ({
 		whisper: `${base}/whisper-ggml/ggml-small-q8_0.bin`,
 	}),
@@ -694,5 +700,31 @@ describe("SttManager", () => {
 		await mgr.transcribe({ samples: new Float32Array(16000), language: "en" });
 		expect(a).not.toHaveBeenCalled();
 		expect(b).toHaveBeenCalled();
+	});
+
+	it("removeModels stops the helper, removes cached files, and allows re-initializing later", async () => {
+		const mm = await import("./modelManager");
+		vi.mocked(mm.inspectModels).mockResolvedValueOnce({
+			modelsPresent: false,
+			diskBytes: 0,
+			downloadBytes: 264_885_098,
+		});
+		vi.mocked(mm.ensureModels).mockClear();
+		vi.mocked(mm.removeModels).mockClear();
+		fakeWhisperServer.stop.mockClear();
+		fakeWhisperServer.shutdown.mockClear();
+
+		const mgr = new SttManager();
+		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
+		const result = await mgr.removeModels();
+
+		expect(fakeWhisperServer.stop).toHaveBeenCalledTimes(1);
+		expect(fakeWhisperServer.shutdown).not.toHaveBeenCalled();
+		expect(mm.removeModels).toHaveBeenCalledWith("/tmp/fake-stt-models");
+		expect(result.modelsPresent).toBe(false);
+		expect(result.diskBytes).toBe(0);
+
+		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
+		expect(mm.ensureModels).toHaveBeenCalledTimes(2);
 	});
 });

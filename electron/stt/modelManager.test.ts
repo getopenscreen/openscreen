@@ -11,7 +11,10 @@ import {
 	cachedAligner,
 	ensureAligner,
 	ensureModels,
+	inspectModels,
 	modelPaths,
+	REQUIRED_MODELS_DOWNLOAD_BYTES,
+	removeModels,
 	STT_MODELS,
 } from "./modelManager";
 
@@ -388,6 +391,60 @@ describe("modelManager", () => {
 			} finally {
 				CTC_ALIGNERS.fr.expectedSha256 = original;
 			}
+		});
+	});
+
+	describe("inspectModels and removeModels", () => {
+		it("reports absent models with zero disk usage and the required download size", async () => {
+			const missingDir = path.join(dir, "does-not-exist");
+			expect(await inspectModels(missingDir)).toEqual({
+				modelsPresent: false,
+				diskBytes: 0,
+				downloadBytes: REQUIRED_MODELS_DOWNLOAD_BYTES,
+			});
+		});
+
+		it("sums whisper, silero-vad, and aligner files and reports when required models are present", async () => {
+			const paths = modelPaths(dir);
+			await mkdir(path.dirname(paths.whisper), { recursive: true });
+			await writeFile(paths.whisper, Buffer.alloc(1200));
+			await writeFile(paths["silero-vad"], Buffer.alloc(300));
+			const aligner = alignerPath(dir, "en") as string;
+			await mkdir(path.dirname(aligner), { recursive: true });
+			await writeFile(aligner, Buffer.alloc(500));
+
+			expect(await inspectModels(dir)).toEqual({
+				modelsPresent: true,
+				diskBytes: 2000,
+				downloadBytes: REQUIRED_MODELS_DOWNLOAD_BYTES,
+			});
+
+			await removeModels(dir);
+			expect(existsSync(dir)).toBe(false);
+			expect(await inspectModels(dir)).toEqual({
+				modelsPresent: false,
+				diskBytes: 0,
+				downloadBytes: REQUIRED_MODELS_DOWNLOAD_BYTES,
+			});
+		});
+
+		it("aborts ensureModels when the caller's signal fires", async () => {
+			const controller = new AbortController();
+			const stalled: typeof fetch = (_url, init) =>
+				new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+						once: true,
+					});
+				});
+
+			const promise = ensureModels({
+				baseDir: dir,
+				only: ["whisper"],
+				fetcher: stalled,
+				signal: controller.signal,
+			});
+			setTimeout(() => controller.abort(new Error("removed")), 20);
+			await expect(promise).rejects.toThrow("removed");
 		});
 	});
 });

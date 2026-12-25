@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "Přepis",
 		"autoLabel": "Automatický přepis",
-		"auto": "Automaticky přepisovat nová média"
+		"auto": "Automaticky přepisovat nová média",
+		"modelsLabel": "Řečové modely",
+		"modelsDownloaded": "Staženo ({{size}})",
+		"modelsNotDownloaded": "Nestaženo (asi {{size}})",
+		"removeModels": "Odebrat modely",
+		"removingModels": "Odebírání…",
+		"confirmRemoveModels": "Odebrat stažené řečové modely ({{size}})? Automatický přepis bude vypnut.",
+		"removeModelsFailed": "Řečové modely se nepodařilo odebrat",
+		"confirmDownload": "Přepis vyžaduje stažení modelů pro rozpoznávání řeči a detekci hlasu (asi {{size}}) z Hugging Face. Stáhnout je nyní?"
 	},
 	"cpuCompositor": {
 		"notice": "Běží bez kompatibilního GPU, takže renderování probíhá na CPU a přehrávání je pomalejší.",

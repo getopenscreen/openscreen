@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "Chép lời",
 		"autoLabel": "Chép lời tự động",
-		"auto": "Tự động chép lời media mới"
+		"auto": "Tự động chép lời media mới",
+		"modelsLabel": "Mô hình giọng nói",
+		"modelsDownloaded": "Đã tải ({{size}})",
+		"modelsNotDownloaded": "Chưa tải (khoảng {{size}})",
+		"removeModels": "Xóa mô hình",
+		"removingModels": "Đang xóa…",
+		"confirmRemoveModels": "Xóa các mô hình giọng nói đã tải ({{size}})? Tính năng chép lời tự động sẽ bị tắt.",
+		"removeModelsFailed": "Không thể xóa các mô hình giọng nói",
+		"confirmDownload": "Chép lời cần tải mô hình nhận dạng giọng nói và phát hiện tiếng nói (khoảng {{size}}) từ Hugging Face. Tải ngay bây giờ?"
 	},
 	"cpuCompositor": {
 		"notice": "Không có GPU tương thích — kết xuất trên CPU nên phát lại chậm hơn.",

@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "Transcription",
 		"autoLabel": "Automatic transcription",
-		"auto": "Transcribe new media automatically"
+		"auto": "Transcribe new media automatically",
+		"modelsLabel": "Speech models",
+		"modelsDownloaded": "Downloaded ({{size}})",
+		"modelsNotDownloaded": "Not downloaded (about {{size}})",
+		"removeModels": "Remove models",
+		"removingModels": "Removing…",
+		"confirmRemoveModels": "Remove downloaded speech models ({{size}})? Automatic transcription will be turned off.",
+		"removeModelsFailed": "Could not remove the speech models",
+		"confirmDownload": "Transcription needs to download speech recognition and voice detection models (about {{size}}) from Hugging Face. Download them now?"
 	},
 	"cpuCompositor": {
 		"notice": "Running without a compatible GPU — rendering on CPU, so playback is slower.",

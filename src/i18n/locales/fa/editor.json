@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "رونویسی",
 		"autoLabel": "رونویسی خودکار",
-		"auto": "رونویسی خودکار رسانه‌های جدید"
+		"auto": "رونویسی خودکار رسانه‌های جدید",
+		"modelsLabel": "مدل‌های گفتار",
+		"modelsDownloaded": "دانلود شده ({{size}})",
+		"modelsNotDownloaded": "دانلود نشده (حدود {{size}})",
+		"removeModels": "حذف مدل‌ها",
+		"removingModels": "در حال حذف…",
+		"confirmRemoveModels": "مدل‌های گفتار دانلودشده ({{size}}) حذف شوند؟ رونویسی خودکار خاموش خواهد شد.",
+		"removeModelsFailed": "حذف مدل‌های گفتار ممکن نشد",
+		"confirmDownload": "رونویسی نیازمند دانلود مدل‌های تشخیص گفتار و شناسایی صدا (حدود {{size}}) از Hugging Face است. اکنون دانلود شوند؟"
 	},
 	"cpuCompositor": {
 		"notice": "چون GPU سازگار در دسترس نیست، رندر با CPU انجام می‌شود و پخش کندتر است.",

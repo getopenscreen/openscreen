@@ -28,8 +28,8 @@ export interface UserPreferences {
 	hideSoftwareEncoderFallbackNotice: boolean;
 	/**
 	 * Transcribe media in the background as soon as it lands in a project. The first run
-	 * downloads the Whisper model from huggingface.co, so turning this off is what keeps
-	 * the app off the network for a user who never asks for a transcript (issue #1419).
+	 * downloads the Whisper and Silero VAD models from huggingface.co, so this defaults to
+	 * off to keep model downloads opt-in (issues #1419, #1733).
 	 */
 	autoTranscribe: boolean;
 }
@@ -44,7 +44,7 @@ export const DEFAULT_PREFS: UserPreferences = {
 	trayLayout: "horizontal",
 	preferSoftwareEncoder: false,
 	hideSoftwareEncoderFallbackNotice: false,
-	autoTranscribe: true,
+	autoTranscribe: false,
 };
 
 /** Parses stored preferences without throwing on malformed JSON. */

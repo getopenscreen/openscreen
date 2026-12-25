@@ -16,6 +16,7 @@ import {
 	languageLabel,
 	sortedLanguageOptions,
 } from "@/lib/ai-edition/transcription/languageLabels";
+import { confirmSttModelDownload } from "@/lib/ai-edition/transcription/models";
 import {
 	type AssetTranscriptionStatus,
 	type AssetTranscriptionView,
@@ -500,6 +501,10 @@ export function MediaStage({
 																	const saving = vocabularySave.current;
 																	vocabularySave.current = undefined;
 																	if ((await saving) === false) return;
+																	const approved = await confirmSttModelDownload((size) =>
+																		t("transcriptionSettings.confirmDownload", { size }),
+																	);
+																	if (!approved) return;
 																	void requestTranscription(selected.id, lang);
 																}
 													}

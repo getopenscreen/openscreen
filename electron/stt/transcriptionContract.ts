@@ -168,3 +168,13 @@ export interface SttVadSegment {
 	startSec: number;
 	endSec: number;
 }
+
+/** On-disk status and approximate download size of the local STT models. */
+export interface SttModelsInfo {
+	/** True when both the Whisper and Silero VAD model files exist and are non-empty. */
+	modelsPresent: boolean;
+	/** Total bytes used by files under the `stt-models` directory (including aligners). */
+	diskBytes: number;
+	/** Approximate download size in bytes for the required Whisper + Silero VAD models. */
+	downloadBytes: number;
+}

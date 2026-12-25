@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "逐字稿",
 		"autoLabel": "自動產生逐字稿",
-		"auto": "自動為新媒體產生逐字稿"
+		"auto": "自動為新媒體產生逐字稿",
+		"modelsLabel": "語音模型",
+		"modelsDownloaded": "已下載（{{size}}）",
+		"modelsNotDownloaded": "尚未下載（約 {{size}}）",
+		"removeModels": "移除模型",
+		"removingModels": "正在移除…",
+		"confirmRemoveModels": "移除已下載的語音模型（{{size}}）？自動產生逐字稿將會關閉。",
+		"removeModelsFailed": "無法移除語音模型",
+		"confirmDownload": "產生逐字稿需要從 Hugging Face 下載語音辨識與人聲偵測模型（約 {{size}}）。是否立即下載？"
 	},
 	"cpuCompositor": {
 		"notice": "沒有相容的 GPU，正在使用 CPU 算繪，因此播放較慢。",

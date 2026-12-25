@@ -7,9 +7,12 @@ import {
 	cachedAligner,
 	ensureAligner,
 	ensureModels,
+	inspectModels,
 	modelPaths,
+	removeModels as removeModelFiles,
 } from "./modelManager";
 import type {
+	SttModelsInfo,
 	SttPhraseSegment,
 	SttStatusEvent,
 	SttTiming,
@@ -116,6 +119,7 @@ export class SttManager {
 	private modelsBaseDir: string | null = null;
 	private readonly statusSinks = new Set<(event: SttStatusEvent) => void>();
 	private initPromise: Promise<void> | null = null;
+	private initAbort: AbortController | null = null;
 	/** Kept from `prepare()` so a chunk retry can respawn a helper that died mid-run. */
 	private modelPath: string | null = null;
 	private vadModelPath: string | null = null;
@@ -260,20 +264,27 @@ export class SttManager {
 
 	private async prepare(): Promise<void> {
 		const modelsDir = this.getModelsDir();
+		const initAbort = new AbortController();
+		this.initAbort = initAbort;
 		this.emit({ phase: "model", model: "whisper", downloadedBytes: 0, totalBytes: 0 });
-		await ensureModels({
-			baseDir: modelsDir,
-			fetcher: fetchThroughChromium,
-			onProgress: (event) => {
-				this.emit({
-					phase: "model",
-					model: event.id,
-					downloadedBytes: event.downloadedBytes,
-					totalBytes: event.totalBytes,
-				});
-			},
-		});
-		if (this.shuttingDown) throw cancelledError();
+		try {
+			await ensureModels({
+				baseDir: modelsDir,
+				fetcher: fetchThroughChromium,
+				signal: initAbort.signal,
+				onProgress: (event) => {
+					this.emit({
+						phase: "model",
+						model: event.id,
+						downloadedBytes: event.downloadedBytes,
+						totalBytes: event.totalBytes,
+					});
+				},
+			});
+		} finally {
+			if (this.initAbort === initAbort) this.initAbort = null;
+		}
+		if (this.shuttingDown || initAbort.signal.aborted) throw cancelledError();
 
 		const paths = modelPaths(modelsDir);
 		this.modelPath = paths.whisper;
@@ -284,14 +295,36 @@ export class SttManager {
 				vadModelPath: paths["silero-vad"],
 			});
 		} catch (error) {
-			if (this.shuttingDown) throw cancelledError();
+			if (this.shuttingDown || initAbort.signal.aborted) throw cancelledError();
 			throw error;
 		}
-		if (this.shuttingDown) {
-			await this.server.shutdown();
+		if (this.shuttingDown || initAbort.signal.aborted) {
+			await this.server.stop();
 			throw cancelledError();
 		}
 		this.emit({ phase: "transcribe" });
+	}
+
+	/** Report whether local STT models are cached and their total size on disk. */
+	async getModelsInfo(): Promise<SttModelsInfo> {
+		return inspectModels(this.getModelsDir());
+	}
+
+	/** Stop any running transcription/helper, remove all cached STT models, and report the new state. */
+	async removeModels(): Promise<SttModelsInfo> {
+		this.cancel();
+		this.initAbort?.abort(cancelledError());
+		await this.initPromise?.catch(() => undefined);
+		this.initPromise = null;
+		this.modelPath = null;
+		this.vadModelPath = null;
+		await this.server.stop();
+		this.alignersReady.clear();
+		this.alignersChecked.clear();
+		this.alignersFailed.clear();
+		const modelsDir = this.getModelsDir();
+		await removeModelFiles(modelsDir);
+		return inspectModels(modelsDir);
 	}
 
 	/**
@@ -609,4 +642,6 @@ export function registerSttIpc(ipcMain: IpcMain): void {
 	ipcMain.handle("stt:cancel", () => {
 		manager.cancel();
 	});
+	ipcMain.handle("stt:models-info", () => manager.getModelsInfo());
+	ipcMain.handle("stt:remove-models", () => manager.removeModels());
 }

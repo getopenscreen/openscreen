@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toastText } from "@/i18n/toastText";
-import { loadUserPreferences } from "@/lib/userPreferences";
+import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
 import type { AxcutDocument, AxcutTranscript } from "../schema";
 import { answerMcpHostRequest } from "./mcpDocumentHost";
 import { useProjectStore } from "./projectStore";
@@ -590,6 +590,8 @@ describe("useTranscriptionStore", () => {
 	});
 
 	it("stays off when the preference cannot be saved", async () => {
+		// Seed storage as on so the assertion below proves a failed write doesn't flip it back.
+		saveUserPreferences({ autoTranscribe: true });
 		const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
 			throw new DOMException("quota exceeded", "QuotaExceededError");
 		});

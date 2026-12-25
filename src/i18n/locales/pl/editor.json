@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "Transkrypcja",
 		"autoLabel": "Automatyczna transkrypcja",
-		"auto": "Automatycznie transkrybuj nowe multimedia"
+		"auto": "Automatycznie transkrybuj nowe multimedia",
+		"modelsLabel": "Modele mowy",
+		"modelsDownloaded": "Pobrano ({{size}})",
+		"modelsNotDownloaded": "Nie pobrano (około {{size}})",
+		"removeModels": "Usuń modele",
+		"removingModels": "Usuwanie…",
+		"confirmRemoveModels": "Usunąć pobrane modele mowy ({{size}})? Automatyczna transkrypcja zostanie wyłączona.",
+		"removeModelsFailed": "Nie udało się usunąć modeli mowy",
+		"confirmDownload": "Transkrypcja wymaga pobrania modeli rozpoznawania mowy i wykrywania głosu (około {{size}}) z Hugging Face. Pobrać je teraz?"
 	},
 	"cpuCompositor": {
 		"notice": "Działa bez zgodnej karty graficznej — renderowanie na procesorze, więc odtwarzanie jest wolniejsze.",

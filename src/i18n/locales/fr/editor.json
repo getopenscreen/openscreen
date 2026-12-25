@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "Transcription",
 		"autoLabel": "Transcription automatique",
-		"auto": "Transcrire automatiquement les nouveaux médias"
+		"auto": "Transcrire automatiquement les nouveaux médias",
+		"modelsLabel": "Modèles vocaux",
+		"modelsDownloaded": "Téléchargé ({{size}})",
+		"modelsNotDownloaded": "Non téléchargé (environ {{size}})",
+		"removeModels": "Supprimer les modèles",
+		"removingModels": "Suppression…",
+		"confirmRemoveModels": "Supprimer les modèles vocaux téléchargés ({{size}}) ? La transcription automatique sera désactivée.",
+		"removeModelsFailed": "Impossible de supprimer les modèles vocaux",
+		"confirmDownload": "La transcription doit télécharger des modèles de reconnaissance vocale et de détection de la voix (environ {{size}}) depuis Hugging Face. Les télécharger maintenant ?"
 	},
 	"cpuCompositor": {
 		"notice": "Aucun GPU compatible — rendu sur CPU, la lecture est donc plus lente.",

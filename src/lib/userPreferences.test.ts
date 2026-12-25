@@ -134,19 +134,19 @@ describe("user preferences", () => {
 		expect(loadUserPreferences().hideSoftwareEncoderFallbackNotice).toBe(false);
 	});
 
-	it("transcribes new media automatically unless told otherwise", () => {
-		expect(loadUserPreferences().autoTranscribe).toBe(true);
-	});
-
-	it("persists turning automatic transcription off", () => {
-		saveUserPreferences({ autoTranscribe: false });
-
+	it("keeps automatic transcription off by default", () => {
 		expect(loadUserPreferences().autoTranscribe).toBe(false);
 	});
 
-	it("falls back to automatic transcription for invalid stored values", () => {
-		localStorage.setItem("openscreen_user_preferences", JSON.stringify({ autoTranscribe: "no" }));
+	it("persists turning automatic transcription on", () => {
+		saveUserPreferences({ autoTranscribe: true });
 
 		expect(loadUserPreferences().autoTranscribe).toBe(true);
+	});
+
+	it("falls back to automatic transcription off for invalid stored values", () => {
+		localStorage.setItem("openscreen_user_preferences", JSON.stringify({ autoTranscribe: "yes" }));
+
+		expect(loadUserPreferences().autoTranscribe).toBe(false);
 	});
 });

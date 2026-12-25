@@ -503,7 +503,15 @@
 	"transcriptionSettings": {
 		"title": "Transcriptie",
 		"autoLabel": "Automatische transcriptie",
-		"auto": "Nieuwe media automatisch transcriberen"
+		"auto": "Nieuwe media automatisch transcriberen",
+		"modelsLabel": "Spraakmodellen",
+		"modelsDownloaded": "Gedownload ({{size}})",
+		"modelsNotDownloaded": "Niet gedownload (ongeveer {{size}})",
+		"removeModels": "Modellen verwijderen",
+		"removingModels": "Verwijderen…",
+		"confirmRemoveModels": "Gedownloade spraakmodellen verwijderen ({{size}})? Automatische transcriptie wordt uitgeschakeld.",
+		"removeModelsFailed": "Kan de spraakmodellen niet verwijderen",
+		"confirmDownload": "Voor transcriptie moeten modellen voor spraakherkenning en stemdetectie (ongeveer {{size}}) van Hugging Face worden gedownload. Nu downloaden?"
 	},
 	"cpuCompositor": {
 		"notice": "Zonder compatibele GPU: renderen op de CPU, dus het afspelen is trager.",

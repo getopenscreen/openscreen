@@ -71,6 +71,7 @@ import {
 import type { CursorTelemetryReader } from "../ai-edition/deep-agent/service";
 import { DocumentService } from "../ai-edition/document-service";
 import { LlmConfigStore } from "../ai-edition/llm-config-store";
+import { readEditableProjectForImport } from "../ai-edition/project-import";
 import { StylePresetService } from "../ai-edition/style-preset-service";
 import { AppSettingsStore } from "../app-settings";
 import { writeFileReplacing } from "../atomic-rename";
@@ -5113,6 +5114,69 @@ export function registerIpcHandlers(
 
 	ipcMain.handle("load-project-file", async (event, projectFolder?: string) => {
 		return loadProjectFile(projectFolder, BrowserWindow.fromWebContents(event.sender));
+	});
+
+	// Import is read-only until the renderer commits its single merged document write.
+	// In particular, do not update currentProjectPath or the pending recording session.
+	ipcMain.handle("read-project-for-import", async (event): Promise<ProjectFileResult> => {
+		try {
+			const result = await showOpenDialogOver(BrowserWindow.fromWebContents(event.sender), {
+				title: "Import project",
+				defaultPath: path.join(app.getPath("userData"), "projects"),
+				filters: [{ name: "OpenScreen project", extensions: ["openscreen"] }],
+				properties: ["openFile"],
+			});
+			if (result.canceled || result.filePaths.length === 0) {
+				return { success: false, canceled: true };
+			}
+			const filePath = result.filePaths[0];
+			const trustedDirs = [...getAllowedReadDirs(), path.dirname(path.resolve(filePath))];
+			for (const dir of [...trustedDirs]) {
+				const realDir = await fs.realpath(dir).catch(() => null);
+				if (realDir) trustedDirs.push(realDir);
+			}
+			const pickedMedia = new Set<string>();
+			// The editor's own project files carry the same media grants as a normal
+			// project open; external project files stay confined to approved folders.
+			const ownProject = isPathWithinDir(filePath, path.join(app.getPath("userData"), "projects"));
+			const project = await readEditableProjectForImport(
+				filePath,
+				DEFAULT_RECORDINGS_DIR,
+				(mediaPath) =>
+					ownProject ||
+					pickedMedia.has(path.resolve(mediaPath)) ||
+					isPathAllowed(mediaPath) ||
+					trustedDirs.some((dir) => isPathWithinDir(mediaPath, dir)),
+				{
+					locateMedia: async (declaredPath, kind) => {
+						const located = await showOpenDialogOver(BrowserWindow.fromWebContents(event.sender), {
+							title: `Locate ${kind}: ${path.basename(declaredPath)}`,
+							defaultPath: path.dirname(path.resolve(filePath)),
+							properties: ["openFile"],
+						});
+						if (located.canceled || !located.filePaths[0]) return null;
+						const selected = path.resolve(located.filePaths[0]);
+						pickedMedia.add(selected);
+						const realPath = await fs.realpath(selected).catch(() => null);
+						if (realPath) pickedMedia.add(realPath);
+						return selected;
+					},
+					probeVideoDuration: async (mediaPath) => {
+						const opened = await openVideoInHiddenWindow(mediaPath);
+						try {
+							return opened.durationSec;
+						} finally {
+							opened.close();
+						}
+					},
+				},
+			);
+			// Approval happens only after every required source file has passed validation.
+			approveDocumentMedia(project);
+			return { success: true, path: filePath, project };
+		} catch (error) {
+			return { success: false, message: error instanceof Error ? error.message : String(error) };
+		}
 	});
 
 	async function loadProjectFile(

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { VOCABULARY_MAX_CHARS, withVocabulary } from "@/lib/ai-edition/document/transcript";
 import {
@@ -88,6 +89,18 @@ describe("addSelectedAssetToTimeline", () => {
 
 		expect(onAdd).not.toHaveBeenCalled();
 		expect(onSuccess).not.toHaveBeenCalled();
+	});
+});
+
+describe("import button disabled styling", () => {
+	const css = fs.readFileSync(new URL("./EditorShellV4.module.css", import.meta.url), "utf8");
+
+	it("dims the disabled import button and removes its hover highlight", () => {
+		expect(css).toMatch(
+			/\.importBtn:disabled\s*\{[^}]*opacity:\s*0\.5;[^}]*cursor:\s*not-allowed;/,
+		);
+		expect(css).toContain(".importBtn:not(:disabled):hover");
+		expect(css).not.toMatch(/\.importBtn:hover\s*\{/);
 	});
 });
 

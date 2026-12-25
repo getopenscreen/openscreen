@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "そのフォルダーに切り替えられませんでした"
 	},
 	"mediaStage": {
-		"openProjectFirst": "先にプロジェクトを開いてください",
+		"noProjectTitle": "プロジェクトがまだありません",
+		"noProjectDescription": "メディアをインポートすると、新しいプロジェクトが自動的に作成されます。",
+		"importMediaAndCreate": "メディアをインポートしてプロジェクトを作成",
+		"newProject": "新規プロジェクト…",
+		"openProject": "プロジェクトを開く…",
+		"importFailedProjectKept": "新しいプロジェクトを削除できなかったため、空のまま保持されています。",
 		"couldNotAddAsset": "アセットを追加できませんでした",
 		"searchPlaceholder": "メディアを検索…",
 		"dragHint": "クリップを下のタイムラインにドラッグして追加します",

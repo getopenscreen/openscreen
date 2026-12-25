@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Não foi possível mudar para essa pasta"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Abra um projeto primeiro",
+		"noProjectTitle": "Nenhum projeto ainda",
+		"noProjectDescription": "Importar mídia cria um novo projeto automaticamente.",
+		"importMediaAndCreate": "Importar mídia e criar projeto",
+		"newProject": "Novo projeto…",
+		"openProject": "Abrir projeto…",
+		"importFailedProjectKept": "O novo projeto foi mantido porque não pôde ser removido.",
 		"couldNotAddAsset": "Não foi possível adicionar o arquivo",
 		"searchPlaceholder": "Pesquisar mídia…",
 		"dragHint": "Arraste um clipe para a linha do tempo abaixo para adicioná-lo",

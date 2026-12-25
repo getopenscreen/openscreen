@@ -16,6 +16,7 @@ const bridgeMocks = vi.hoisted(() => ({
 	create: vi.fn(),
 	save: vi.fn(),
 	addAsset: vi.fn(),
+	delete: vi.fn(),
 	loadProjectFile: vi.fn(),
 	loadProjectFileFromPath: vi.fn(),
 	getPathForFile: vi.fn(),
@@ -75,9 +76,26 @@ vi.mock("@/native/client", () => ({
 			create: bridgeMocks.create,
 			save: bridgeMocks.save,
 			addAsset: bridgeMocks.addAsset,
+			delete: bridgeMocks.delete,
 		},
 	},
 }));
+
+function documentWithAsset(path: string, label: string): AxcutDocument {
+	return {
+		...sampleDoc,
+		assets: [
+			{
+				id: "asset_1",
+				kind: "video",
+				label,
+				originalPath: path,
+				cameraTrack: null,
+			},
+		],
+		project: { ...sampleDoc.project, primaryAssetId: "asset_1" },
+	};
+}
 
 vi.mock("@/lib/ai-edition/document/migrate", () => ({
 	migrateProjectDataToAxcutDocument: (project: unknown) => ({
@@ -96,6 +114,7 @@ describe("EditorEmptyState (new editor)", () => {
 		for (const mock of Object.values(bridgeMocks)) {
 			mock.mockReset();
 		}
+		bridgeMocks.delete.mockResolvedValue({ success: true });
 	});
 
 	afterEach(() => {
@@ -168,18 +187,7 @@ describe("EditorEmptyState (new editor)", () => {
 		});
 		bridgeMocks.addAsset.mockResolvedValue({
 			assetId: "asset_1",
-			document: {
-				...sampleDoc,
-				assets: [
-					{
-						id: "asset_1",
-						kind: "video",
-						label: "recording.mp4",
-						originalPath: "/tmp/recording.mp4",
-					},
-				],
-				project: { ...sampleDoc.project, primaryAssetId: "asset_1" },
-			},
+			document: documentWithAsset("/tmp/recording.mp4", "recording.mp4"),
 		});
 
 		renderWithI18n(<EditorEmptyState hasProject={true} />);
@@ -207,7 +215,10 @@ describe("EditorEmptyState (new editor)", () => {
 			path: still,
 			name: "logo.png",
 		});
-		bridgeMocks.addAsset.mockResolvedValue({ assetId: "asset_1", document: sampleDoc });
+		bridgeMocks.addAsset.mockResolvedValue({
+			assetId: "asset_1",
+			document: documentWithAsset(still, "logo.png"),
+		});
 
 		renderWithI18n(<EditorEmptyState hasProject={false} />);
 		await act(async () => {
@@ -243,7 +254,7 @@ describe("EditorEmptyState (new editor)", () => {
 		});
 		bridgeMocks.addAsset.mockResolvedValue({
 			assetId: "asset_1",
-			document: sampleDoc,
+			document: documentWithAsset("/tmp/recording.mp4", "recording.mp4"),
 		});
 
 		renderWithI18n(<EditorEmptyState hasProject={false} />);
@@ -260,6 +271,48 @@ describe("EditorEmptyState (new editor)", () => {
 				"recording.mp4",
 			);
 		});
+	});
+
+	it("names the auto-created project with the shared default title", async () => {
+		bridgeMocks.create.mockResolvedValue({ success: true, document: sampleDoc });
+		bridgeMocks.openVideoFilePicker.mockResolvedValue({
+			success: true,
+			path: "/tmp/recording.mp4",
+		});
+		bridgeMocks.addAsset.mockResolvedValue({
+			assetId: "asset_1",
+			document: documentWithAsset("/tmp/recording.mp4", "recording.mp4"),
+		});
+
+		renderWithI18n(<EditorEmptyState hasProject={false} />);
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: /import a video/i }));
+		});
+
+		await waitFor(() => {
+			expect(bridgeMocks.create).toHaveBeenCalledWith("Untitled project");
+		});
+	});
+
+	it("cleans up the auto-created project when adding the video fails", async () => {
+		bridgeMocks.create.mockResolvedValue({ success: true, document: sampleDoc });
+		bridgeMocks.openVideoFilePicker.mockResolvedValue({
+			success: true,
+			path: "/tmp/broken.mp4",
+		});
+		bridgeMocks.addAsset.mockRejectedValue(new Error("Could not read the file"));
+
+		renderWithI18n(<EditorEmptyState hasProject={false} />);
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: /import a video/i }));
+		});
+
+		await waitFor(() => {
+			expect(bridgeMocks.delete).toHaveBeenCalledWith("proj_test", "keep");
+		});
+		expect(useProjectStore.getState().projectId).toBeNull();
 	});
 
 	it("opens a .openscreen project file via the load button", async () => {

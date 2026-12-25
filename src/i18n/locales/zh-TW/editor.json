@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "無法切換到該資料夾"
 	},
 	"mediaStage": {
-		"openProjectFirst": "請先開啟專案",
+		"noProjectTitle": "還沒有專案",
+		"noProjectDescription": "匯入媒體會自動建立一個新專案。",
+		"importMediaAndCreate": "匯入媒體並建立新專案",
+		"newProject": "建立新專案…",
+		"openProject": "開啟專案…",
+		"importFailedProjectKept": "新建立的專案無法刪除，已保留為空專案。",
 		"couldNotAddAsset": "無法新增素材",
 		"searchPlaceholder": "搜尋媒體…",
 		"dragHint": "將片段拖曳至下方時間軸以新增",

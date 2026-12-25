@@ -155,6 +155,7 @@ describe("importPendingRecording", () => {
 		await expect(importPendingRecording()).resolves.toBe(true);
 
 		expect(createProject).toHaveBeenCalledTimes(1);
+		expect(createProject).toHaveBeenCalledWith("Untitled project");
 		expect(addAsset).toHaveBeenCalledWith("C:\\recordings\\recording-1.mp4", "recording-1.mp4");
 		expect(api.setCurrentRecordingSession).toHaveBeenCalledWith(null);
 	});

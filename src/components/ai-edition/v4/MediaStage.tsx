@@ -1,9 +1,20 @@
-import { ArrowDown, Film, Image as ImageIcon, Plus, RotateCw, Search, X } from "lucide-react";
+import {
+	ArrowDown,
+	Film,
+	FolderOpen,
+	FolderPlus,
+	Image as ImageIcon,
+	Plus,
+	RotateCw,
+	Search,
+	X,
+} from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { VOCABULARY_MAX_CHARS, withVocabulary } from "@/lib/ai-edition/document/transcript";
+import { importMediaWithProject } from "@/lib/ai-edition/importMedia";
 import type { AxcutAsset, AxcutTranscript, TranscriptLanguageCode } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import {
@@ -62,14 +73,17 @@ export async function addSelectedAssetToTimeline(
 
 export function MediaStage({
 	onAddToTimeline,
+	onNewProject,
+	onOpenProject,
 }: {
 	onAddToTimeline: (assetId: string) => Promise<void>;
+	onNewProject?: () => void;
+	onOpenProject?: () => void;
 }) {
 	const t = useScopedT("editor");
 	const { locale } = useI18n();
 	const projectId = useProjectStore((s) => s.projectId);
 	const document = useProjectStore((s) => s.document);
-	const addAsset = useProjectStore((s) => s.addAsset);
 	const saveDocument = useProjectStore((s) => s.saveDocument);
 	const vocabularySave = useRef<Promise<boolean>>(undefined);
 	// Transcripts are produced in the background as soon as a media lands here
@@ -115,26 +129,28 @@ export function MediaStage({
 		: null;
 
 	const handleImport = async () => {
-		if (!projectId) {
-			toast.error(t("mediaStage.openProjectFirst"));
-			return;
-		}
-		const picker = await window.electronAPI?.openVideoFilePicker();
-		if (picker && !picker.success && picker.message) {
-			// An image that could not be made into a clip, or a file that cannot be read.
-			toast.error(t("mediaStage.couldNotAddAsset"), { description: picker.message });
-			return;
-		}
-		if (!picker?.success || !picker.path) return;
 		setBusy(true);
 		try {
-			const label = picker.name || basename(picker.path);
-			await addAsset(picker.path, label);
-			toast.success(t("mediaStage.added", { label }));
-		} catch (err) {
-			toast.error(t("mediaStage.couldNotAddAsset"), {
-				description: err instanceof Error ? err.message : String(err),
-			});
+			const outcome = await importMediaWithProject();
+			if (outcome.status === "picker-failed") {
+				// An image that could not be made into a clip, or a file that cannot be read.
+				toast.error(t("mediaStage.couldNotAddAsset"), { description: outcome.message });
+				return;
+			}
+			if (outcome.status === "imported") {
+				toast.success(t("mediaStage.added", { label: outcome.label }));
+				return;
+			}
+			if (outcome.status === "failed") {
+				const message =
+					outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+				toast.error(t("mediaStage.couldNotAddAsset"), {
+					description:
+						outcome.createdProject && !outcome.cleanedUp
+							? `${message} ${t("mediaStage.importFailedProjectKept")}`
+							: message,
+				});
+			}
 		} finally {
 			setBusy(false);
 		}
@@ -150,6 +166,49 @@ export function MediaStage({
 			toast.success(t("mediaStage.addedToTimeline", { label }));
 		}).catch(() => undefined);
 	};
+
+	if (!projectId) {
+		return (
+			<div className={styles.mediaStage}>
+				<div className={styles.mediaInner} style={{ maxWidth: 900 }}>
+					<div className={styles.mediaNoProject}>
+						<FolderPlus size={40} strokeWidth={1.6} className={styles.mediaNoProjectIcon} />
+						<h2 className={styles.mediaNoProjectTitle}>{t("mediaStage.noProjectTitle")}</h2>
+						<p className={styles.mediaNoProjectDescription}>
+							{t("mediaStage.noProjectDescription")}
+						</p>
+						<div className={styles.mediaNoProjectActions}>
+							<button
+								type="button"
+								className={styles.mediaNoProjectPrimary}
+								onClick={() => void handleImport()}
+								disabled={busy}
+							>
+								<Plus size={14} />
+								{t("mediaStage.importMediaAndCreate")}
+							</button>
+							<button
+								type="button"
+								className={styles.mediaNoProjectSecondary}
+								onClick={() => onNewProject?.()}
+							>
+								<FolderPlus size={14} />
+								{t("mediaStage.newProject")}
+							</button>
+							<button
+								type="button"
+								className={styles.mediaNoProjectLink}
+								onClick={() => onOpenProject?.()}
+							>
+								<FolderOpen size={14} />
+								{t("mediaStage.openProject")}
+							</button>
+						</div>
+					</div>
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div className={styles.mediaStage}>
@@ -241,7 +300,7 @@ export function MediaStage({
 							type="button"
 							className={styles.importBtn}
 							onClick={handleImport}
-							disabled={!projectId || busy}
+							disabled={busy}
 						>
 							<Plus size={14} />
 							{t("mediaStage.importMedia")}

@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "无法切换到该文件夹"
 	},
 	"mediaStage": {
-		"openProjectFirst": "请先打开一个项目",
+		"noProjectTitle": "还没有项目",
+		"noProjectDescription": "导入媒体会自动创建一个新项目。",
+		"importMediaAndCreate": "导入媒体并新建项目",
+		"newProject": "新建项目…",
+		"openProject": "打开项目…",
+		"importFailedProjectKept": "新建的项目无法删除，已保留为空项目。",
 		"couldNotAddAsset": "无法添加素材",
 		"searchPlaceholder": "搜索媒体…",
 		"dragHint": "将片段拖到下方时间轴上以添加",

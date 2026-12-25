@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "No se pudo cambiar a esa carpeta"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Abre un proyecto primero",
+		"noProjectTitle": "Aún no hay proyecto",
+		"noProjectDescription": "Importar medios crea un proyecto nuevo automáticamente.",
+		"importMediaAndCreate": "Importar medios y crear proyecto",
+		"newProject": "Nuevo proyecto…",
+		"openProject": "Abrir proyecto…",
+		"importFailedProjectKept": "El proyecto nuevo se conservó porque no se pudo eliminar.",
 		"couldNotAddAsset": "No se pudo añadir el archivo",
 		"searchPlaceholder": "Buscar contenido…",
 		"dragHint": "Arrastra un clip a la línea de tiempo de abajo para añadirlo",

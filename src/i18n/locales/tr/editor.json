@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "O klasöre geçilemedi"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Önce bir proje açın",
+		"noProjectTitle": "Henüz proje yok",
+		"noProjectDescription": "Medya içe aktarmak otomatik olarak yeni bir proje oluşturur.",
+		"importMediaAndCreate": "Medya içe aktar ve proje oluştur",
+		"newProject": "Yeni proje…",
+		"openProject": "Proje aç…",
+		"importFailedProjectKept": "Yeni proje kaldırılamadığı için boş olarak korundu.",
 		"couldNotAddAsset": "Öğe eklenemedi",
 		"searchPlaceholder": "Medya ara…",
 		"dragHint": "Eklemek için bir klibi aşağıdaki zaman çizelgesine sürükleyin",

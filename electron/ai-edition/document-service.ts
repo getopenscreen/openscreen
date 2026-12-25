@@ -524,7 +524,7 @@ export class DocumentService {
 		// Every new project comes through here — the New dialog, the empty state and a finished
 		// recording alike — so this is the one place it takes the user's look.
 		const doc: AxcutDocument = {
-			...createEmptyDocument({ projectId, title: title?.trim() || "Untitled Project" }),
+			...createEmptyDocument({ projectId, title: title?.trim() || "Untitled project" }),
 			legacyEditor: await this.newProjectLook(),
 		};
 		await this.writeProject(doc);

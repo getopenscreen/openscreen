@@ -60,9 +60,9 @@ describe("DocumentService", () => {
 			});
 		});
 
-		it("falls back to 'Untitled Project' for empty titles", async () => {
+		it("falls back to 'Untitled project' for empty titles", async () => {
 			const doc = await service.createProject("   ");
-			expect(doc.project.title).toBe("Untitled Project");
+			expect(doc.project.title).toBe("Untitled project");
 		});
 
 		describe("the look a new project starts from", () => {

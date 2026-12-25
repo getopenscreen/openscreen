@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Couldn't switch to that folder"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Open a project first",
+		"noProjectTitle": "No project yet",
+		"noProjectDescription": "Importing media creates a new project automatically.",
+		"importMediaAndCreate": "Import media and create project",
+		"newProject": "New project…",
+		"openProject": "Open project…",
+		"importFailedProjectKept": "The new project was kept because it could not be removed.",
 		"couldNotAddAsset": "Could not add asset",
 		"searchPlaceholder": "Search media…",
 		"dragHint": "Drag a clip onto the timeline below to add it",

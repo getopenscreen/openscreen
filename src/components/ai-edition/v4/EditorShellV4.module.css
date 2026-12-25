@@ -823,10 +823,112 @@
 	cursor: pointer;
 	transition: border-color var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease);
 }
-.importBtn:hover {
+.importBtn:not(:disabled):hover {
 	border-color: var(--accent);
 	color: var(--accent);
 	background: var(--accent-wash);
+}
+.importBtn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+.mediaNoProject {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	padding: 24px;
+	text-align: center;
+}
+.mediaNoProjectIcon {
+	color: var(--muted);
+	margin-bottom: 4px;
+}
+.mediaNoProjectTitle {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 650;
+	color: var(--fg-emphasis);
+}
+.mediaNoProjectDescription {
+	margin: 0;
+	max-width: 360px;
+	font-size: 13px;
+	line-height: 1.5;
+	color: var(--muted);
+}
+.mediaNoProjectActions {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 8px;
+	width: 100%;
+	max-width: 280px;
+	margin-top: 10px;
+}
+.mediaNoProjectPrimary {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	height: 40px;
+	padding: 0 16px;
+	border: 1px solid var(--accent);
+	border-radius: 10px;
+	background: var(--accent);
+	color: var(--accent-on);
+	font-size: 13px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background var(--motion-fast) var(--ease);
+}
+.mediaNoProjectPrimary:hover {
+	background: var(--brand-lo);
+}
+.mediaNoProjectPrimary:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+.mediaNoProjectSecondary {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	height: 38px;
+	padding: 0 16px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--surface-1);
+	color: var(--fg-2);
+	font-size: 13px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: border-color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease);
+}
+.mediaNoProjectSecondary:hover {
+	border-color: var(--border-hi);
+	background: var(--surface-2);
+}
+.mediaNoProjectLink {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 6px;
+	border: 0;
+	background: transparent;
+	color: var(--muted);
+	font-size: 12.5px;
+	font-weight: 500;
+	cursor: pointer;
+	transition: color var(--motion-fast) var(--ease);
+}
+.mediaNoProjectLink:hover {
+	color: var(--fg);
+	text-decoration: underline;
+	text-underline-offset: 3px;
 }
 .mediaDetail {
 	width: 400px;

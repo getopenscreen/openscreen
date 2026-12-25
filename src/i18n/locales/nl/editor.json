@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Kon niet overschakelen naar die map"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Open eerst een project",
+		"noProjectTitle": "Nog geen project",
+		"noProjectDescription": "Bij het importeren van media wordt automatisch een nieuw project gemaakt.",
+		"importMediaAndCreate": "Media importeren en project maken",
+		"newProject": "Nieuw project…",
+		"openProject": "Project openen…",
+		"importFailedProjectKept": "Het nieuwe project is behouden omdat het niet kon worden verwijderd.",
 		"couldNotAddAsset": "Kon het item niet toevoegen",
 		"searchPlaceholder": "Media zoeken…",
 		"dragHint": "Sleep een clip naar de timeline hieronder om hem toe te voegen",

@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Не удалось переключиться на эту папку"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Сначала откройте проект",
+		"noProjectTitle": "Проекта пока нет",
+		"noProjectDescription": "При импорте медиафайлов новый проект создаётся автоматически.",
+		"importMediaAndCreate": "Импортировать медиа и создать проект",
+		"newProject": "Новый проект…",
+		"openProject": "Открыть проект…",
+		"importFailedProjectKept": "Новый проект сохранён, так как его не удалось удалить.",
 		"couldNotAddAsset": "Не удалось добавить файл",
 		"searchPlaceholder": "Поиск медиа…",
 		"dragHint": "Перетащите клип на таймлайн ниже, чтобы добавить его",

@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "تعذّر التبديل إلى هذا المجلد"
 	},
 	"mediaStage": {
-		"openProjectFirst": "افتح مشروعًا أولاً",
+		"noProjectTitle": "لا يوجد مشروع بعد",
+		"noProjectDescription": "يؤدي استيراد الوسائط إلى إنشاء مشروع جديد تلقائيًا.",
+		"importMediaAndCreate": "استيراد الوسائط وإنشاء مشروع",
+		"newProject": "مشروع جديد…",
+		"openProject": "فتح مشروع…",
+		"importFailedProjectKept": "تم الاحتفاظ بالمشروع الجديد لأنه تعذرت إزالته.",
 		"couldNotAddAsset": "تعذّرت إضافة الملف",
 		"searchPlaceholder": "بحث في الوسائط...",
 		"dragHint": "اسحب مقطعًا إلى المخطط الزمني أدناه لإضافته",

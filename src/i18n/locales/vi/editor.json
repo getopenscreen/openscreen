@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Không thể chuyển sang thư mục đó"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Hãy mở một dự án trước",
+		"noProjectTitle": "Chưa có dự án",
+		"noProjectDescription": "Nhập phương tiện sẽ tự động tạo một dự án mới.",
+		"importMediaAndCreate": "Nhập phương tiện và tạo dự án",
+		"newProject": "Dự án mới…",
+		"openProject": "Mở dự án…",
+		"importFailedProjectKept": "Dự án mới được giữ lại vì không thể xóa.",
 		"couldNotAddAsset": "Không thể thêm tệp",
 		"searchPlaceholder": "Tìm kiếm media…",
 		"dragHint": "Kéo một clip vào dòng thời gian bên dưới để thêm",

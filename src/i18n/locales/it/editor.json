@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Impossibile passare a quella cartella"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Apri prima un progetto",
+		"noProjectTitle": "Nessun progetto",
+		"noProjectDescription": "Importare contenuti multimediali crea automaticamente un nuovo progetto.",
+		"importMediaAndCreate": "Importa contenuti e crea progetto",
+		"newProject": "Nuovo progetto…",
+		"openProject": "Apri progetto…",
+		"importFailedProjectKept": "Il nuovo progetto è stato mantenuto perché non è stato possibile rimuoverlo.",
 		"couldNotAddAsset": "Impossibile aggiungere il file",
 		"searchPlaceholder": "Cerca media…",
 		"dragHint": "Trascina una clip sulla timeline qui sotto per aggiungerla",

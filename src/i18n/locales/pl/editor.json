@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Nie udało się przełączyć na ten folder"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Najpierw otwórz projekt",
+		"noProjectTitle": "Brak projektu",
+		"noProjectDescription": "Importowanie multimediów automatycznie tworzy nowy projekt.",
+		"importMediaAndCreate": "Importuj multimedia i utwórz projekt",
+		"newProject": "Nowy projekt…",
+		"openProject": "Otwórz projekt…",
+		"importFailedProjectKept": "Nowy projekt został zachowany, ponieważ nie można go było usunąć.",
 		"couldNotAddAsset": "Nie udało się dodać zasobu",
 		"searchPlaceholder": "Szukaj w multimediach…",
 		"dragHint": "Przeciągnij klip na oś czasu poniżej, aby go dodać",

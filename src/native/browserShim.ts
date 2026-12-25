@@ -509,7 +509,7 @@ function createShimBridgeClient() {
 					schemaVersion: axcutSchemaVersion,
 					project: {
 						id: `proj_${Math.random().toString(36).slice(2, 10)}`,
-						title: title || "Untitled Project",
+						title: title || "Untitled project",
 						createdAt: new Date().toISOString(),
 						updatedAt: new Date().toISOString(),
 					},

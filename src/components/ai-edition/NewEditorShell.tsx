@@ -1875,7 +1875,11 @@ export function NewEditorShell() {
 							/>
 						</>
 					) : mode === "media" ? (
-						<MediaStage onAddToTimeline={handleDropAsset} />
+						<MediaStage
+							onAddToTimeline={handleDropAsset}
+							onNewProject={() => void requestProjectDialog("new")}
+							onOpenProject={() => void requestProjectDialog("open")}
+						/>
 					) : (
 						<RecStage
 							onStartRecording={() => void handleNewRecording()}

@@ -21,6 +21,7 @@ import {
 	insertAssetClip,
 	PLACEHOLDER_DURATION_SEC,
 } from "@/lib/ai-edition/document/timeline";
+import { defaultProjectTitle } from "@/lib/ai-edition/importMedia";
 import type { AxcutDocument } from "@/lib/ai-edition/schema";
 import {
 	DOCUMENT_SAVES_WAIT_TIMEOUT_MS,
@@ -405,9 +406,7 @@ export async function importPendingRecording(
 		const screenDurationMs = result.session?.screenDurationMs;
 
 		const label = screenPath.split(/[\\/]/).pop() || "Recording";
-		const created = await useProjectStore
-			.getState()
-			.createProject(`Recording ${new Date().toLocaleString()}`);
+		const created = await useProjectStore.getState().createProject(defaultProjectTitle());
 		if (pending) pending.projectId = created.project.id;
 		const { addAsset } = useProjectStore.getState();
 		// A native take already carries its duration. Waiting for the browser to

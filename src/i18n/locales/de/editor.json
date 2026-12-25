@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Wechsel zu diesem Ordner fehlgeschlagen"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Öffne zuerst ein Projekt",
+		"noProjectTitle": "Noch kein Projekt",
+		"noProjectDescription": "Beim Importieren von Medien wird automatisch ein neues Projekt erstellt.",
+		"importMediaAndCreate": "Medien importieren und Projekt erstellen",
+		"newProject": "Neues Projekt…",
+		"openProject": "Projekt öffnen…",
+		"importFailedProjectKept": "Das neue Projekt wurde behalten, da es nicht entfernt werden konnte.",
 		"couldNotAddAsset": "Asset konnte nicht hinzugefügt werden",
 		"searchPlaceholder": "Medien durchsuchen…",
 		"dragHint": "Zieh einen Clip auf die Timeline unten, um ihn hinzuzufügen",

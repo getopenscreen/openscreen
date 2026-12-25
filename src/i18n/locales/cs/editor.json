@@ -148,7 +148,12 @@
 		"recordingsFolderFailed": "Přepnutí do této složky se nezdařilo"
 	},
 	"mediaStage": {
-		"openProjectFirst": "Nejprve otevřete projekt",
+		"noProjectTitle": "Zatím žádný projekt",
+		"noProjectDescription": "Import médií automaticky vytvoří nový projekt.",
+		"importMediaAndCreate": "Importovat média a vytvořit projekt",
+		"newProject": "Nový projekt…",
+		"openProject": "Otevřít projekt…",
+		"importFailedProjectKept": "Nový projekt byl ponechán, protože jej nebylo možné odstranit.",
 		"couldNotAddAsset": "Nepodařilo se přidat médium",
 		"searchPlaceholder": "Hledat média…",
 		"dragHint": "Přetáhněte klip na níže uvedenou časovou osu pro přidání",

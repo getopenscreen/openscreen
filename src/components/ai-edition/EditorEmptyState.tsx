@@ -12,8 +12,10 @@
 
 import { AlertCircle, Circle, Film, FolderOpen, Upload, X } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useScopedT } from "@/contexts/I18nContext";
+import { importMediaWithProject } from "@/lib/ai-edition/importMedia";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { importProjectFile } from "./importProjectFile";
 import styles from "./NewEditorShell.module.css";
@@ -45,34 +47,26 @@ export function EditorEmptyState({
 	}
 
 	const recordLeads = !hasProject && onRecord !== undefined;
-	const createProject = useProjectStore((s) => s.createProject);
-	const addAsset = useProjectStore((s) => s.addAsset);
 	const loadProject = useProjectStore((s) => s.loadProject);
 
-	const ensureProject = useCallback(async (): Promise<string | null> => {
-		const existing = useProjectStore.getState().projectId;
-		if (existing) return existing;
-		const doc = await createProject(`Project ${new Date().toLocaleString()}`);
-		return doc.project.id;
-	}, [createProject]);
-
 	const handleImportVideo = useCallback(async () => {
-		const result = await window.electronAPI?.openVideoFilePicker?.();
-		// An image that could not be made into a clip, or a file that cannot be read.
-		if (result && !result.success && result.message) setDropError("load-failed");
-		if (!result || result.canceled || !result.success || !result.path) return;
-		try {
-			const projectId = await ensureProject();
-			if (!projectId) return;
-			const label = result.name || result.path.split(/[\\/]/).pop() || "Recording";
-			await addAsset(result.path, label);
-		} catch (err) {
+		const outcome = await importMediaWithProject();
+		if (outcome.status === "picker-failed") {
+			// An image that could not be made into a clip, or a file that cannot be read.
+			setDropError("load-failed");
+			return;
+		}
+		if (outcome.status === "imported") {
+			toast.success(t("mediaStage.added", { label: outcome.label }));
+			return;
+		}
+		if (outcome.status === "failed") {
 			setDropError("load-failed");
 			// ponytail: surface as a console message only — the dialog above
 			// already tells the user something went wrong.
-			console.error("Failed to import video", err);
+			console.error("Failed to import video", outcome.error);
 		}
-	}, [addAsset, ensureProject]);
+	}, [t]);
 
 	// What the open-file dialog or a drop read: see importProjectFile.
 	const openLoadedProject = useCallback(

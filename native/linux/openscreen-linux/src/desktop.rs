@@ -830,6 +830,8 @@ const GNOME_ACTIVATE_CMD: &str = "gdbus call --session --dest com.getopenscreen.
 
 static GNOME_SHORTCUT_REGISTERED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static X11_SHORTCUTS_SHUTDOWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn parse_gsettings_string_list(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
@@ -929,8 +931,10 @@ fn install_gnome_open_shortcut() -> bool {
     true
 }
 
-/// Remove only OpenScreen's own GNOME custom keybinding entry on clean app shutdown.
+/// Remove only OpenScreen's own GNOME custom keybinding entry on clean app shutdown,
+/// and signal any X11 fallback listener loop to exit cleanly.
 pub fn cleanup_gnome_custom_shortcut() {
+    X11_SHORTCUTS_SHUTDOWN.store(true, std::sync::atomic::Ordering::SeqCst);
     if !GNOME_SHORTCUT_REGISTERED.swap(false, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -978,6 +982,7 @@ where
             libc::c_int,
         ) -> libc::c_int;
         type XSelectInputFn = unsafe extern "C" fn(*mut libc::c_void, libc::c_ulong, libc::c_long) -> libc::c_int;
+        type XPendingFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
         type XNextEventFn = unsafe extern "C" fn(*mut libc::c_void, *mut u8) -> libc::c_int;
         type XFlushFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
         type XErrorHandlerFn = unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> libc::c_int;
@@ -1004,6 +1009,7 @@ where
         let x_keysym_to_code: XKeysymToKeycodeFn = load_sym!(c"XKeysymToKeycode", XKeysymToKeycodeFn);
         let x_grab_key: XGrabKeyFn = load_sym!(c"XGrabKey", XGrabKeyFn);
         let x_select_input: XSelectInputFn = load_sym!(c"XSelectInput", XSelectInputFn);
+        let x_pending: XPendingFn = load_sym!(c"XPending", XPendingFn);
         let x_next_event: XNextEventFn = load_sym!(c"XNextEvent", XNextEventFn);
         let x_flush: XFlushFn = load_sym!(c"XFlush", XFlushFn);
         let x_set_error_handler: XSetErrorHandlerFn = load_sym!(c"XSetErrorHandler", XSetErrorHandlerFn);
@@ -1063,8 +1069,13 @@ where
             keycode: libc::c_uint,
         }
 
+        X11_SHORTCUTS_SHUTDOWN.store(false, std::sync::atomic::Ordering::SeqCst);
         let mut ev_buf = [0u64; 24];
-        loop {
+        while !X11_SHORTCUTS_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
+            if x_pending(dpy) == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                continue;
+            }
             let _ = x_next_event(dpy, ev_buf.as_mut_ptr() as *mut u8);
             let kev = &*(ev_buf.as_ptr() as *const XKeyEventPrefix);
             if kev.kind == KEY_PRESS_EVENT && (kev.state & base_mod) == base_mod {

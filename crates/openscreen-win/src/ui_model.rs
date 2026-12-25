@@ -17840,7 +17840,7 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
         ),
         btn(
             "hud.mic",
-            if fr { "Microphone" } else { "Microphone" },
+            "Microphone",
             hud.mic_btn,
             Some(hud.mic_enabled.to_string()),
         ),

@@ -31,7 +31,7 @@ pub enum Command {
 }
 use Command::*;
 
-#[derive(Default, PartialEq, Clone, Copy)]
+#[derive(Debug, Default, PartialEq, Clone, Copy)]
 enum Page {
     #[default]
     Recap,
@@ -97,6 +97,10 @@ impl Review {
 
     pub fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
+
+    pub fn reset_to_recap(&mut self) {
+        self.page = Page::Recap;
     }
 
     pub fn reading(&self) -> bool {

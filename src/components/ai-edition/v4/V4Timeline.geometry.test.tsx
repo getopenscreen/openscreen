@@ -18,6 +18,8 @@ const i18n = vi.hoisted(() => ({
 		| ((namespace: string, key: string, vars?: Record<string, string | number>) => string),
 }));
 vi.mock("@/contexts/I18nContext", () => ({
+	// The timeline reads the locale to write the Cut silences toast's numbers.
+	useI18n: () => ({ locale: "en", setLocale: vi.fn() }),
 	useScopedT: (namespace: string) => (key: string, vars?: Record<string, string | number>) =>
 		i18n.translate ? i18n.translate(namespace, key, vars) : key,
 }));

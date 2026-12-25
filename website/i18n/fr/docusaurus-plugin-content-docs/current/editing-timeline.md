@@ -42,8 +42,9 @@ Sélectionner une région sur la timeline (un bloc de zoom, de coupe, d'annotati
 
 ## Barre d'outils de la timeline {#timeline-toolbar}
 
-- **Amélioration auto** (icône baguette) : un menu qui propose deux traitements à lancer ponctuellement :
+- **Amélioration auto** (icône baguette) : un menu qui propose trois traitements à lancer ponctuellement :
   - **Zooms automatiques** : lit les clics enregistrés et zoome dessus. Pas de réseau, pas de modèle. [Zoom automatique](/features/auto-zoom/) explique comment les zooms sont placés.
+  - **Couper les silences** : lit l'audio enregistré et coupe les pauses d'au moins une demi-seconde sous la forme de [régions de coupe](#trim-regions), sauf là où les coupes que vous avez déjà ou le bord d'un clip laissent moins d'un cinquième de seconde d'une pause à couper. Une pause se juge par rapport au bruit de fond propre à cet enregistrement, et un court instant de son reste de chaque côté d'une coupe qui touche du son. Les coupes que vous avez déjà sont conservées : un second passage n'ajoute donc rien, et aucun clip n'est jamais coupé en entier. Pas de réseau, pas de modèle. L'entrée n'apparaît pas quand aucun clip ne lit de son enregistré, ni quand la timeline contient une voix off, car les pauses se jugent sur le son propre de l'enregistrement et non sur la narration. Un enregistrement sans piste audio n'est considéré comme sans son qu'une fois que sa transcription l'a constaté : jusque-là, l'entrée apparaît encore, et l'exécuter indique qu'il n'y a pas de son enregistré dont couper les silences.
   - **Coupes intelligentes** (avec la mention *Avec l'IA*) : confie plutôt la tâche à l'agent IA, qui a besoin d'un [fournisseur connecté](./ai-editing.md).
 - **Vitesse** (`S`) : ajoute une région de changement de vitesse à la tête de lecture.
 - **Commentaire** (`A`) : ajoute une annotation à la tête de lecture.
@@ -68,7 +69,7 @@ Les régions de zoom placées par **Amélioration auto → Zooms automatiques** 
 
 ### Régions de coupe {#trim-regions}
 
-Un passage coupé est retiré de la lecture et de l'export. L'inspecteur indique la durée de source que masque la coupe et propose une seule action, **Restaurer (supprimer le découpage)**, qui la supprime ; vous pouvez aussi appuyer sur `Del`. Les mêmes coupes peuvent aussi se faire depuis le texte, dans la [transcription](./captions.md#transcript-editing).
+Un passage coupé est retiré de la lecture et de l'export. L'inspecteur indique la durée de source que masque la coupe et propose une seule action, **Restaurer (supprimer le découpage)**, qui la supprime ; vous pouvez aussi appuyer sur `Del`. Les mêmes coupes peuvent aussi se faire depuis le texte, dans la [transcription](./captions.md#transcript-editing). **Amélioration auto → Couper les silences** écrit aussi des régions de coupe : redimensionnez-les ou supprimez-les une à une, et une seule annulation retire tout le lot.
 
 ### Régions de vitesse {#speed-regions}
 

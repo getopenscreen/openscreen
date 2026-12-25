@@ -413,6 +413,9 @@ interface Window {
 			filePath: string,
 			durationSec: number,
 		) => Promise<import("./media/audioPeaks").AudioPeaksResult>;
+		detectSilences: (
+			filePath: string,
+		) => Promise<import("./media/silenceDetection").DetectSilencesResult>;
 		readFileChunk: (
 			filePath: string,
 			offset: number,

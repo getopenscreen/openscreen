@@ -12,8 +12,13 @@ vi.mock("../media/audioPeaks", () => ({
 	mediaClockAudioArgs: (...args: unknown[]) => audioArgsMock(...args),
 }));
 
-const { extractMono16kPcm, FfmpegUnavailableError, MediaUnreadableError, NoAudioTrackError } =
-	await import("./extractAudio");
+const {
+	extractMono16kPcm,
+	FfmpegUnavailableError,
+	MediaUnreadableError,
+	NoAudioTrackError,
+	streamMono16kPcm,
+} = await import("./extractAudio");
 const { STT_MEDIA_UNREADABLE } = await import("./transcriptionContract");
 
 /** A stand-in for the ffmpeg child: two pipes and a close event, nothing more. */
@@ -221,5 +226,125 @@ describe("extractMono16kPcm", () => {
 			extractMono16kPcm("/tmp/a.mp3", { signal: controller.signal }),
 		).rejects.toMatchObject({ name: "AbortError" });
 		expect(spawnMock).not.toHaveBeenCalled();
+	});
+});
+
+describe("streamMono16kPcm", () => {
+	it("hands over each chunk as it arrives and resolves with the sample count", async () => {
+		const child = fakeChild();
+		spawnMock.mockReturnValue(child);
+		const seen: number[][] = [];
+		const promise = streamMono16kPcm("/tmp/a.mp3", (chunk) => seen.push(Array.from(chunk)));
+		await spawned();
+		const bytes = f32le([0.25, -0.5, 1]);
+		// The second chunk starts inside the second float: the carry has to join the halves.
+		child.stdout.write(bytes.subarray(0, 6));
+		child.stdout.write(bytes.subarray(6));
+		child.stdout.end();
+		child.emit("close", 0);
+
+		expect(await promise).toBe(3);
+		expect(seen.flat()).toEqual([0.25, -0.5, 1]);
+		expect(seen.length).toBeGreaterThan(1);
+	});
+
+	// `requireCleanExit` is silence detection's: it measures the whole file or says it could not.
+	// Without it a non-zero exit after samples keeps them, which transcription relies on: see
+	// "keeps the samples when ffmpeg exits non-zero AFTER writing audio" above.
+	describe("requireCleanExit", () => {
+		const ignoreSamples = (): void => undefined;
+
+		it("rejects when ffmpeg exits non-zero after audio came out, with the path, the code and why", async () => {
+			const child = fakeChild();
+			spawnMock.mockReturnValue(child);
+			const promise = streamMono16kPcm("/tmp/truncated.mp3", ignoreSamples, {
+				requireCleanExit: true,
+			});
+			await spawned();
+			child.stderr.end(
+				"[aac @ 0x1] Error while decoding\n[out#0/f32le @ 0x2] Conversion failed!\n",
+			);
+			child.stdout.end(f32le(new Array(8000).fill(0.1))); // half a second
+			child.emit("close", 1);
+
+			const error = await promise.then(
+				() => {
+					throw new Error("expected a rejection");
+				},
+				(e: Error) => e,
+			);
+			expect(error).not.toBeInstanceOf(NoAudioTrackError);
+			// The last stderr line, without ffmpeg's `[out#0/f32le @ 0x2]` prefix.
+			expect(error.message).toBe(
+				"ffmpeg exited with code 1 after decoding 0.5 s of /tmp/truncated.mp3: Conversion failed!",
+			);
+		});
+
+		it("rejects when ffmpeg was killed from outside after audio came out", async () => {
+			const child = fakeChild();
+			spawnMock.mockReturnValue(child);
+			const promise = streamMono16kPcm("/tmp/a.mp3", ignoreSamples, { requireCleanExit: true });
+			await spawned();
+			child.stdout.end(f32le([0.1]));
+			child.emit("close", null);
+
+			await expect(promise).rejects.toThrow(/\/tmp\/a\.mp3.*killed|killed.*\/tmp\/a\.mp3/);
+		});
+
+		it("still resolves when ffmpeg exits cleanly", async () => {
+			const child = fakeChild();
+			spawnMock.mockReturnValue(child);
+			const promise = streamMono16kPcm("/tmp/a.mp3", ignoreSamples, { requireCleanExit: true });
+			await spawned();
+			child.stdout.end(f32le([0.1, 0.2, 0.3]));
+			child.emit("close", 0);
+
+			expect(await promise).toBe(3);
+		});
+
+		it("keeps reporting nothing decoded as NoAudioTrackError, not as a partial decode", async () => {
+			const child = fakeChild();
+			spawnMock.mockReturnValue(child);
+			const promise = streamMono16kPcm("/tmp/silent.mp4", ignoreSamples, {
+				requireCleanExit: true,
+			});
+			await spawned();
+			child.stderr.end("Output file does not contain any stream");
+			child.stdout.end();
+			child.emit("close", 1);
+
+			await expect(promise).rejects.toBeInstanceOf(NoAudioTrackError);
+		});
+	});
+
+	it("stops the decode and rejects when the consumer throws, instead of throwing from the pipe", async () => {
+		const child = fakeChild();
+		spawnMock.mockReturnValue(child);
+		const promise = streamMono16kPcm("/tmp/a.mp3", () => {
+			throw new Error("consumer failed");
+		});
+		await spawned();
+		child.stdout.write(f32le([0.5]));
+
+		await expect(promise).rejects.toThrow("consumer failed");
+		expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+	});
+
+	it("does not call the consumer again once it has rejected", async () => {
+		const child = fakeChild();
+		spawnMock.mockReturnValue(child);
+		let calls = 0;
+		const promise = streamMono16kPcm("/tmp/a.mp3", () => {
+			calls++;
+			throw new Error("consumer failed");
+		});
+		const settled = promise.catch(() => undefined);
+		await spawned();
+		child.stdout.write(f32le([0.5]));
+		child.stdout.write(f32le([0.25]));
+		await settled;
+		await new Promise((resolve) => setImmediate(resolve));
+
+		expect(calls).toBe(1);
 	});
 });

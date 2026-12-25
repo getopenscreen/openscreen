@@ -211,6 +211,46 @@ cut. The plans are then settled over the whole timeline, every recording at once
 zooms must leave a wide shot between them, even across a cut, and the edit's first and
 last seconds stay wide.
 
+### Silence cuts are ordinary trims, found in source time
+
+Auto-enhance → Cut silences detects in the main process: the `detect-silences` IPC (approved
+paths only) runs [`silenceDetection.ts`](../../electron/media/silenceDetection.ts), which
+streams the file through `streamMono16kPcm`
+([`extractAudio.ts`](../../electron/stt/extractAudio.ts)), the transcript's decode on the
+media-clock ffmpeg arguments it shares with the waveform, so the times are on the media
+clock. The threshold is derived per recording from one level per 20 ms window: the floor is
+the 5th percentile of the levels above -90 dBFS, the loud end the 99th, and the threshold
+sits a quarter of the spread above the floor, kept between 6 and 10 dB. Under 15 dB of spread nothing is a pause against the rest, and only
+digital silence is reported. Detection fails rather than reporting no silences when the decode
+is partial (ffmpeg exits non-zero after some audio) or ffmpeg exits with no stated reason; only
+its explicit "no audio stream" means there is nothing to cut.
+
+The answer is in the file's own seconds, which a reorder or a trim cannot move, so unlike the
+zooms above nothing is collected twice. `silenceCutsForDocument`
+([`silence-cuts.ts`](../../src/lib/ai-edition/timeline/silence-cuts.ts)) runs at write time
+against the document the store holds then and appends ordinary `trimRanges` rows (a trim names
+one clip, see "Trims carry a clip anchor too"), with `reason: "silence"` and `origin: "user"`.
+A silence is at least 0.5 s, and each edge that touches sound is pulled in by `SILENCE_AIR_SEC`
+(0.15 s) so a breath of sound stays; an edge at the file's start or end is not. The padded span
+is clipped to each clip's played source range, whose end is `resolveClipSourceEndSec`
+([`clipDuration.ts`](../../src/lib/ai-edition/timeline/clipDuration.ts)), the bound playback
+uses. The clip's existing trims are subtracted, and every remaining piece of at least
+`MIN_SILENCE_CUT_SEC` (0.2 s) becomes its own row, so one silence can give several rows on one
+clip, and a shorter piece is skipped. A clip the cuts would leave under two frames gets none.
+A second run adds nothing, and no rendering path changes.
+
+`addSilenceCuts` rechecks the fresh document for a voiceover track and refuses the whole batch
+if one was added while detection ran ("No silences cut: the timeline now has a voiceover"). It
+refuses the same way when a recording was added while detection ran, since that recording was
+never analysed: nothing is written, and the toast reads "No silences cut: a recording was added
+during the analysis. Run Cut silences again".
+
+The menu row is offered only when some clip draws on a recording that can carry recorded audio,
+so a recording already known to have no sound, the `no-audio` result that transcription persists
+on the asset, does not count. A video-only recording without that verdict yet still shows the
+row, and running it ends with "No recorded sound to cut silences from" instead of
+"No silences to cut": every analysed recording decoded no audio, so the answer is "no-sound".
+
 ### The same ambiguity in the transcript pane
 
 Two clips over one media do not only share a source coordinate space — they share the

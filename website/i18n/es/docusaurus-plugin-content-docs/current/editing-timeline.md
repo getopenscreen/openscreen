@@ -42,8 +42,9 @@ Al seleccionar una región en la línea de tiempo (un bloque de zoom, recorte, a
 
 ## Barra de herramientas de la línea de tiempo {#timeline-toolbar}
 
-- **Mejora automática** (ícono de varita): un menú con dos pasadas que se ejecutan una sola vez:
+- **Mejora automática** (ícono de varita): un menú con tres pasadas que se ejecutan una sola vez:
   - **Zooms automáticos**: lee los clics grabados y hace zoom en ellos. Sin red ni modelo. [Zoom automático](/features/auto-zoom/) explica cómo se colocan los zooms.
+  - **Cortar silencios**: lee el audio grabado y corta las pausas de al menos medio segundo como [regiones de recorte](#trim-regions), salvo donde los cortes que ya tienes o el borde de un clip dejan menos de un quinto de segundo de una pausa por cortar. Una pausa se mide frente al propio ruido de sala de esa grabación, y a cada lado de un corte que linda con sonido queda un breve tramo de sonido. Los cortes que ya tienes se conservan, así que una segunda ejecución no añade nada, y ningún clip se corta nunca por completo. Sin red ni modelo. La opción no aparece cuando ningún clip reproduce sonido grabado, ni cuando la línea de tiempo tiene una voz en off, porque las pausas se miden en el propio sonido de la grabación y no en la narración. Una grabación sin pista de audio solo se considera sin sonido cuando su transcripción lo ha detectado: hasta entonces la opción sigue apareciendo, y al ejecutarla indica que no hay sonido grabado del que cortar silencios.
   - **Cortes inteligentes** (marcado *Con IA*): en su lugar, le encarga el trabajo al agente de IA, que necesita un [proveedor conectado](./ai-editing.md).
 - **Velocidad** (`S`): agrega una región de cambio de velocidad en el cabezal de reproducción.
 - **Comentario** (`A`): agrega una anotación en el cabezal de reproducción.
@@ -68,7 +69,7 @@ Las regiones de zoom colocadas con **Mejora automática → Zooms automáticos**
 
 ### Regiones de recorte {#trim-regions}
 
-Un tramo recortado se elimina de la reproducción y de la exportación. El inspector muestra cuánto material de origen oculta y una sola acción, **Restaurar (eliminar recorte)**, que elimina el recorte; o presiona `Del`. Los mismos cortes también pueden hacerse desde el texto, en la [transcripción](./captions.md#transcript-editing).
+Un tramo recortado se elimina de la reproducción y de la exportación. El inspector muestra cuánto material de origen oculta y una sola acción, **Restaurar (eliminar recorte)**, que elimina el recorte; o presiona `Del`. Los mismos cortes también pueden hacerse desde el texto, en la [transcripción](./captions.md#transcript-editing). **Mejora automática → Cortar silencios** también escribe regiones de recorte: cambia el tamaño de cualquiera de ellas o elimínala, y un solo deshacer quita todo el lote.
 
 ### Regiones de velocidad {#speed-regions}
 

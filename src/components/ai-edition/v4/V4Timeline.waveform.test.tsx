@@ -22,6 +22,8 @@ const LOUD = 0.5;
 const QUIET = 0.1;
 
 vi.mock("@/contexts/I18nContext", () => ({
+	// The timeline reads the locale to write the Cut silences toast's numbers.
+	useI18n: () => ({ locale: "en", setLocale: vi.fn() }),
 	useScopedT: () => (key: string) => key,
 }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }));

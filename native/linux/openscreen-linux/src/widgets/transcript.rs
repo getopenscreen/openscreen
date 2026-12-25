@@ -84,7 +84,7 @@ struct Pane {
     history: Rc<RefCell<CommandHistory>>,
     catalog: Rc<RefCell<LocaleCatalog>>,
     settings: PathBuf,
-    open_preferences: Rc<dyn Fn()>,
+    open_preferences: Rc<dyn Fn() -> libadwaita::Dialog>,
     vault: Rc<LinuxSecretServiceStore>,
     audio: Rc<LiveAudioWorker>,
     seek: Rc<dyn Fn(f64)>,
@@ -177,7 +177,7 @@ impl TranscriptPaneWidget {
         on_doc_changed: Rc<dyn Fn()>,
         vault: Rc<LinuxSecretServiceStore>,
         audio: Rc<LiveAudioWorker>,
-        open_preferences: Rc<dyn Fn()>,
+        open_preferences: Rc<dyn Fn() -> libadwaita::Dialog>,
     ) -> Self {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         root.set_vexpand(true);
@@ -206,7 +206,7 @@ impl TranscriptPaneWidget {
         preferences.set_tooltip_text(Some("Voice & Lip-Sync"));
         set_interactive_cursor(&preferences);
         let on_settings = Rc::clone(&open_preferences);
-        preferences.connect_clicked(move |_| on_settings());
+        preferences.connect_clicked(move |_| drop(on_settings()));
         let more = gtk4::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .build();

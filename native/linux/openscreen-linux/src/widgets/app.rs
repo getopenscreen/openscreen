@@ -1480,7 +1480,7 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let open_preferences_on_tab: Rc<dyn Fn(AiSettingsTab)> = {
+        let open_preferences_on_tab: Rc<dyn Fn(AiSettingsTab) -> adw::Dialog> = {
             let win_ref = window.clone();
             let v_ref = Rc::clone(&vault);
             let s_ref = Rc::clone(&settings);
@@ -1518,12 +1518,13 @@ impl OpenScreenAppWindow {
                     }
                 });
                 present_responsive_dialog(&dlg, &win_ref);
-                *ad_ref.borrow_mut() = Some(dlg);
+                *ad_ref.borrow_mut() = Some(dlg.clone());
+                dlg
             })
         };
         let open_preferences: Rc<dyn Fn()> = {
             let open_tab = Rc::clone(&open_preferences_on_tab);
-            Rc::new(move || open_tab(AiSettingsTab::Chat))
+            Rc::new(move || drop(open_tab(AiSettingsTab::Chat)))
         };
 
         let open_edit_clip: Rc<dyn Fn(String)> = {

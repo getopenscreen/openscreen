@@ -33,6 +33,7 @@
 		"failedToSave": "Échec de l'enregistrement du projet",
 		"savedTo": "Projet enregistré dans {{path}}",
 		"failedToLoad": "Échec du chargement du projet",
+		"openFailed": "Impossible d'ouvrir le projet",
 		"invalidFormat": "Format de fichier projet invalide",
 		"loadedFrom": "Projet chargé depuis {{path}}"
 	},

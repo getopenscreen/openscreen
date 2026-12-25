@@ -27,6 +27,7 @@
 		"failedToSave": "Error al guardar el proyecto",
 		"savedTo": "Proyecto guardado en {{path}}",
 		"failedToLoad": "Error al cargar el proyecto",
+		"openFailed": "No se pudo abrir el proyecto",
 		"invalidFormat": "Formato de archivo de proyecto no válido",
 		"loadedFrom": "Proyecto cargado desde {{path}}"
 	},

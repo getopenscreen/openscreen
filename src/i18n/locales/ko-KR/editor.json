@@ -35,6 +35,7 @@
 		"failedToSave": "프로젝트 저장에 실패했습니다",
 		"savedTo": "프로젝트가 {{path}}에 저장되었습니다",
 		"failedToLoad": "프로젝트 불러오기에 실패했습니다",
+		"openFailed": "프로젝트를 열 수 없습니다",
 		"invalidFormat": "유효하지 않은 프로젝트 파일 형식입니다",
 		"loadedFrom": "{{path}}에서 프로젝트를 불러왔습니다"
 	},

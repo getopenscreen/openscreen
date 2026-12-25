@@ -35,6 +35,7 @@
 		"failedToSave": "儲存專案失敗",
 		"savedTo": "專案已儲存至 {{path}}",
 		"failedToLoad": "載入專案失敗",
+		"openFailed": "無法開啟專案",
 		"invalidFormat": "無效的專案檔案格式",
 		"loadedFrom": "專案已從 {{path}} 載入"
 	},

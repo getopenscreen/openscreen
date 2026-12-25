@@ -35,6 +35,7 @@
 		"failedToSave": "فشل حفظ المشروع",
 		"savedTo": "تم حفظ المشروع في {{path}}",
 		"failedToLoad": "فشل تحميل المشروع",
+		"openFailed": "تعذر فتح المشروع",
 		"invalidFormat": "تنسيق ملف المشروع غير صالح",
 		"loadedFrom": "تم تحميل المشروع من {{path}}"
 	},

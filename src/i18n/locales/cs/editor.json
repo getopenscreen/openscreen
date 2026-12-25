@@ -35,6 +35,7 @@
 		"failedToSave": "Nepodařilo se uložit projekt",
 		"savedTo": "Projekt uložen do {{path}}",
 		"failedToLoad": "Nepodařilo se načíst projekt",
+		"openFailed": "Projekt se nepodařilo otevřít",
 		"invalidFormat": "Neplatný formát souboru projektu",
 		"loadedFrom": "Projekt načten z {{path}}"
 	},

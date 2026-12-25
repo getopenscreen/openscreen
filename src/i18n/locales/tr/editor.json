@@ -27,6 +27,7 @@
 		"failedToSave": "Proje kaydedilemedi",
 		"savedTo": "Proje şuraya kaydedildi: {{path}}",
 		"failedToLoad": "Proje yüklenemedi",
+		"openFailed": "Proje açılamadı",
 		"invalidFormat": "Geçersiz proje dosyası biçimi",
 		"loadedFrom": "Proje şuradan yüklendi: {{path}}"
 	},

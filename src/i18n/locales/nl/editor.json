@@ -35,6 +35,7 @@
 		"failedToSave": "Kon het project niet opslaan",
 		"savedTo": "Project opgeslagen in {{path}}",
 		"failedToLoad": "Kon het project niet laden",
+		"openFailed": "Kan het project niet openen",
 		"invalidFormat": "Ongeldig formaat van projectbestand",
 		"loadedFrom": "Project geladen uit {{path}}"
 	},

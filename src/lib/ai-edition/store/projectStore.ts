@@ -17,6 +17,9 @@ const documentSavesIdle: Array<() => void> = [];
 let liveEditRevision = 0;
 // Native removals not returned yet: the store still holds the asset they are deleting.
 let assetRemovalsInFlight = 0;
+// Which project switch is the latest one. A failed `loadProject` restores the state it
+// found only while it is still that switch; a newer load, create or clear supersedes it.
+let projectLoadAttempt = 0;
 
 /** Outcome of `waitForDocumentSaves`: saves drained, or the wait gave up. */
 export type DocumentSavesWait = "idle" | "timeout";
@@ -160,6 +163,11 @@ export interface ProjectState {
 	/** Timestamp of the most recent successful save (used by the titlebar indicator). */
 	lastSavedAt: Date | null;
 
+	/**
+	 * Open a project by id. Rejects when the project cannot be read or fails validation,
+	 * leaving the project already on screen untouched so the caller can report the error
+	 * without the editor looking like the switch succeeded.
+	 */
 	loadProject: (projectId: string) => Promise<void>;
 	createProject: (title: string) => Promise<AxcutDocument>;
 	refresh: () => Promise<void>;
@@ -292,6 +300,18 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	lastSavedAt: null,
 
 	async loadProject(projectId) {
+		const previous = get();
+		const snapshot = {
+			projectId: previous.projectId,
+			document: previous.document,
+			revision: previous.revision,
+			status: previous.status,
+			error: previous.error,
+			dirty: previous.dirty,
+			lastSavedAt: previous.lastSavedAt,
+			selectedAudioTrackId: previous.selectedAudioTrackId,
+		};
+		const attempt = ++projectLoadAttempt;
 		set({ status: "loading", error: null });
 		try {
 			const result = await nativeBridgeClient.aiEdition.get(projectId);
@@ -311,14 +331,18 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			});
 			clearHistory();
 		} catch (error) {
-			set({
-				status: "error",
-				error: error instanceof Error ? error.message : String(error),
-			});
+			// A failed open must not leave the current project marked as errored or half
+			// switched: restore what was on screen before this attempt, unless a newer
+			// switch superseded it, then rethrow so the caller can tell the user.
+			if (attempt === projectLoadAttempt) {
+				set(snapshot);
+			}
+			throw error;
 		}
 	},
 
 	async createProject(title) {
+		projectLoadAttempt += 1;
 		set({ status: "loading", error: null });
 		try {
 			const result = await nativeBridgeClient.aiEdition.create(title);
@@ -730,6 +754,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		// snapshot whose `projectId` does not match the store's, and after this `set`
 		// there is no `projectId` at all -- so a stale stack could only leak up to
 		// MAX_HISTORY cloned documents until the next project load, never restore one.
+		projectLoadAttempt += 1;
 		clearHistory();
 		set({
 			projectId: null,

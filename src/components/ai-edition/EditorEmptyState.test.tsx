@@ -16,6 +16,7 @@ const bridgeMocks = vi.hoisted(() => ({
 	create: vi.fn(),
 	save: vi.fn(),
 	addAsset: vi.fn(),
+	get: vi.fn(),
 	loadProjectFile: vi.fn(),
 	loadProjectFileFromPath: vi.fn(),
 	getPathForFile: vi.fn(),
@@ -75,6 +76,7 @@ vi.mock("@/native/client", () => ({
 			create: bridgeMocks.create,
 			save: bridgeMocks.save,
 			addAsset: bridgeMocks.addAsset,
+			get: bridgeMocks.get,
 		},
 	},
 }));
@@ -279,6 +281,40 @@ describe("EditorEmptyState (new editor)", () => {
 			expect(bridgeMocks.loadProjectFile).toHaveBeenCalledTimes(1);
 			expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
 		});
+	});
+
+	it("keeps the current project and shows the error dialog when the opened project fails to load", async () => {
+		const currentDoc = { ...sampleDoc, project: { ...sampleDoc.project, id: "proj_current" } };
+		useProjectStore.setState({
+			projectId: "proj_current",
+			document: currentDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+			sourceDurationSec: 0,
+			currentTimeSec: 0,
+			dirty: false,
+			lastSavedAt: new Date(),
+		});
+		bridgeMocks.loadProjectFile.mockResolvedValue({
+			success: true,
+			project: { id: "broken", title: "Broken" },
+		});
+		bridgeMocks.save.mockResolvedValue({ success: true, document: sampleDoc });
+		bridgeMocks.get.mockResolvedValue({ success: false, error: "not found" });
+
+		renderWithI18n(<EditorEmptyState hasProject={false} />);
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: /open project/i }));
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText(/couldn't open this project/i)).toBeInTheDocument();
+		});
+		expect(useProjectStore.getState().projectId).toBe("proj_current");
+		expect(useProjectStore.getState().document).toBe(currentDoc);
+		expect(useProjectStore.getState().status).toBe("ready");
 	});
 
 	it("shows the unsupported-format dialog when a non-.openscreen file is dropped", async () => {

@@ -35,6 +35,7 @@
 		"failedToSave": "Failed to save project",
 		"savedTo": "Project saved to {{path}}",
 		"failedToLoad": "Failed to load project",
+		"openFailed": "Could not open project",
 		"invalidFormat": "Invalid project file format",
 		"loadedFrom": "Project loaded from {{path}}"
 	},

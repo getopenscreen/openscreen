@@ -35,6 +35,7 @@
 		"failedToSave": "Lưu dự án thất bại",
 		"savedTo": "Đã lưu dự án vào {{path}}",
 		"failedToLoad": "Tải dự án thất bại",
+		"openFailed": "Không thể mở dự án",
 		"invalidFormat": "Định dạng tệp dự án không hợp lệ",
 		"loadedFrom": "Đã tải dự án từ {{path}}"
 	},

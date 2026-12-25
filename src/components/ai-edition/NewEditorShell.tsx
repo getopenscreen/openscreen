@@ -462,27 +462,35 @@ export function NewEditorShell() {
 			// consumed on import, it is also what reopening the editor after a
 			// recording lands on: the project that recording went into, settings and
 			// all, instead of a second project on the same file.
+			let projects: AiEditionProjectSummary[];
 			try {
-				const projects = await nativeBridgeClient.aiEdition.listProjects();
+				projects = await nativeBridgeClient.aiEdition.listProjects();
 				console.info("[editor] listProjects returned", projects);
-				if (projects.length > 0) {
-					console.info("[editor] auto-loading project", projects[0].id);
-					await loadProject(projects[0].id);
-					const state = useProjectStore.getState();
-					console.info(
-						"[editor] post-loadProject status=",
-						state.status,
-						"error=",
-						JSON.stringify(state.error),
-						"doc=",
-						state.document ? "loaded" : "null",
-					);
-				}
+			} catch (e) {
+				console.warn("[editor] listProjects failed", e);
+				return;
+			}
+			if (projects.length === 0) return;
+			console.info("[editor] auto-loading project", projects[0].id);
+			try {
+				await loadProject(projects[0].id);
+				const state = useProjectStore.getState();
+				console.info(
+					"[editor] post-loadProject status=",
+					state.status,
+					"error=",
+					JSON.stringify(state.error),
+					"doc=",
+					state.document ? "loaded" : "null",
+				);
 			} catch (e) {
 				console.warn("[editor] auto-load failed", e);
+				toast.error(te("project.openFailed"), {
+					description: e instanceof Error ? e.message : String(e),
+				});
 			}
 		})();
-	}, [loadProject]);
+	}, [loadProject, te]);
 
 	// Warn on close when dirty
 	useEffect(() => {
@@ -751,11 +759,11 @@ export function NewEditorShell() {
 			await loadProject(projectId);
 			toast.success(legacy ? "Legacy project migrated and loaded" : "Project opened");
 		} catch (err) {
-			toast.error("Could not load project", {
+			toast.error(te("project.openFailed"), {
 				description: err instanceof Error ? err.message : String(err),
 			});
 		}
-	}, [loadProject]);
+	}, [loadProject, te]);
 
 	// ponytail: transcript-pane → timeline skip ranges. The right pane's
 	// contentEditable region converts user Backspace/Delete into a new
@@ -916,12 +924,12 @@ export function NewEditorShell() {
 			try {
 				await loadProject(id);
 			} catch (err) {
-				toast.error("Could not open project", {
+				toast.error(te("project.openFailed"), {
 					description: err instanceof Error ? err.message : String(err),
 				});
 			}
 		},
-		[loadProject],
+		[loadProject, te],
 	);
 
 	// The dialog's starting point picks the tab the fresh project opens on:

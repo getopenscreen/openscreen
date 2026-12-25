@@ -114,14 +114,151 @@ describe("useProjectStore", () => {
 		expect(state.status).toBe("ready");
 	});
 
-	it("loadProject handles a failed bridge response by setting error status", async () => {
-		bridgeMocks.get.mockResolvedValue({ success: false, error: "not found" });
+	describe("loadProject failures", () => {
+		const currentDoc = {
+			...sampleDoc,
+			project: { ...sampleDoc.project, id: "proj_current", title: "Current" },
+		};
 
-		await useProjectStore.getState().loadProject("proj_x");
+		function seedCurrentProject() {
+			const lastSavedAt = new Date("2026-06-25T11:00:00.000Z");
+			useProjectStore.setState({
+				projectId: "proj_current",
+				document: currentDoc,
+				revision: 4,
+				status: "ready",
+				error: null,
+				sourceDurationSec: 12,
+				currentTimeSec: 3,
+				selectedAudioTrackId: "track_1",
+				playing: true,
+				dirty: true,
+				lastSavedAt,
+			});
+			return lastSavedAt;
+		}
 
-		const state = useProjectStore.getState();
-		expect(state.status).toBe("error");
-		expect(state.error).toBe("not found");
+		function expectCurrentProjectIntact(lastSavedAt: Date) {
+			const state = useProjectStore.getState();
+			expect(state.projectId).toBe("proj_current");
+			expect(state.document).toBe(currentDoc);
+			expect(state.revision).toBe(4);
+			expect(state.status).toBe("ready");
+			expect(state.error).toBeNull();
+			expect(state.sourceDurationSec).toBe(12);
+			expect(state.currentTimeSec).toBe(3);
+			expect(state.selectedAudioTrackId).toBe("track_1");
+			expect(state.playing).toBe(true);
+			expect(state.dirty).toBe(true);
+			expect(state.lastSavedAt).toBe(lastSavedAt);
+		}
+
+		it("rejects a failed bridge response and keeps the current project intact", async () => {
+			const lastSavedAt = seedCurrentProject();
+			bridgeMocks.get.mockResolvedValue({ success: false, error: "not found" });
+
+			await expect(useProjectStore.getState().loadProject("proj_x")).rejects.toThrow("not found");
+
+			expectCurrentProjectIntact(lastSavedAt);
+		});
+
+		it("rejects a corrupt document and keeps the current project intact", async () => {
+			const lastSavedAt = seedCurrentProject();
+			bridgeMocks.get.mockResolvedValue({
+				success: true,
+				document: { schemaVersion: 9, project: { id: "proj_broken" } },
+			});
+
+			await expect(useProjectStore.getState().loadProject("proj_broken")).rejects.toThrow();
+
+			expectCurrentProjectIntact(lastSavedAt);
+		});
+
+		it("rejects an unreadable project when the bridge call itself fails", async () => {
+			const lastSavedAt = seedCurrentProject();
+			bridgeMocks.get.mockRejectedValue(new Error("EACCES: permission denied"));
+
+			await expect(useProjectStore.getState().loadProject("proj_x")).rejects.toThrow("EACCES");
+
+			expectCurrentProjectIntact(lastSavedAt);
+		});
+
+		it("leaves an empty editor idle when the first project fails to load", async () => {
+			bridgeMocks.get.mockResolvedValue({ success: false, error: "not found" });
+
+			await expect(useProjectStore.getState().loadProject("proj_x")).rejects.toThrow("not found");
+
+			const state = useProjectStore.getState();
+			expect(state.projectId).toBeNull();
+			expect(state.document).toBeNull();
+			expect(state.status).toBe("idle");
+			expect(state.error).toBeNull();
+		});
+
+		it("does not restore a stale project when the load fails after clear()", async () => {
+			seedCurrentProject();
+			let rejectLoad!: (error: Error) => void;
+			bridgeMocks.get.mockReturnValue(
+				new Promise((_, reject) => {
+					rejectLoad = reject;
+				}),
+			);
+			const pending = useProjectStore.getState().loadProject("proj_x");
+
+			useProjectStore.getState().clear();
+			rejectLoad(new Error("not found"));
+
+			await expect(pending).rejects.toThrow("not found");
+			const state = useProjectStore.getState();
+			expect(state.projectId).toBeNull();
+			expect(state.document).toBeNull();
+			expect(state.status).toBe("idle");
+		});
+
+		it("does not clobber a newer project when an older load fails", async () => {
+			seedCurrentProject();
+			let rejectOld!: (error: Error) => void;
+			bridgeMocks.get.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						rejectOld = reject;
+					}),
+			);
+			const otherDoc = {
+				...sampleDoc,
+				project: { ...sampleDoc.project, id: "proj_other", title: "Other" },
+			};
+			bridgeMocks.get.mockResolvedValueOnce({ success: true, document: otherDoc });
+
+			const oldLoad = useProjectStore.getState().loadProject("proj_old");
+			await useProjectStore.getState().loadProject("proj_other");
+			rejectOld(new Error("not found"));
+
+			await expect(oldLoad).rejects.toThrow("not found");
+			const state = useProjectStore.getState();
+			expect(state.projectId).toBe("proj_other");
+			expect(state.document?.project.id).toBe("proj_other");
+			expect(state.status).toBe("ready");
+		});
+
+		it("still installs the document and resets selection on success", async () => {
+			seedCurrentProject();
+			const otherDoc = {
+				...sampleDoc,
+				project: { ...sampleDoc.project, id: "proj_other", title: "Other" },
+			};
+			bridgeMocks.get.mockResolvedValue({ success: true, document: otherDoc });
+
+			await useProjectStore.getState().loadProject("proj_other");
+
+			const state = useProjectStore.getState();
+			expect(state.projectId).toBe("proj_other");
+			expect(state.document?.project.id).toBe("proj_other");
+			expect(state.status).toBe("ready");
+			expect(state.error).toBeNull();
+			expect(state.dirty).toBe(false);
+			expect(state.selectedAudioTrackId).toBeNull();
+		});
 	});
 
 	it("addAsset replaces the document and bumps revision", async () => {

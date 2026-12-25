@@ -35,6 +35,7 @@
 		"failedToSave": "保存项目失败",
 		"savedTo": "项目已保存至 {{path}}",
 		"failedToLoad": "加载项目失败",
+		"openFailed": "无法打开项目",
 		"invalidFormat": "无效的项目文件格式",
 		"loadedFrom": "项目已从 {{path}} 加载"
 	},

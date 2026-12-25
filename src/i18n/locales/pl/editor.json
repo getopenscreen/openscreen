@@ -35,6 +35,7 @@
 		"failedToSave": "Nie udało się zapisać projektu",
 		"savedTo": "Projekt zapisano w {{path}}",
 		"failedToLoad": "Nie udało się wczytać projektu",
+		"openFailed": "Nie udało się otworzyć projektu",
 		"invalidFormat": "Nieprawidłowy format pliku projektu",
 		"loadedFrom": "Projekt wczytano z {{path}}"
 	},

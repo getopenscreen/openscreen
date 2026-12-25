@@ -35,6 +35,7 @@
 		"failedToSave": "プロジェクトの保存に失敗しました",
 		"savedTo": "プロジェクトを保存しました: {{path}}",
 		"failedToLoad": "プロジェクトの読み込みに失敗しました",
+		"openFailed": "プロジェクトを開けませんでした",
 		"invalidFormat": "無効なプロジェクトファイル形式です",
 		"loadedFrom": "プロジェクトを読み込みました: {{path}}"
 	},

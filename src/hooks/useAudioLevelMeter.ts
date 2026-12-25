@@ -1,17 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { recordingGainScalar } from "../lib/audioMix";
 
 export interface AudioLevelMeterOptions {
 	enabled: boolean;
 	deviceId?: string;
 	smoothingFactor?: number;
+	/** Pre-recording trim applied to the metering signal, so the bar shows what will be recorded. */
+	gainDb?: number;
 }
 
 export function useAudioLevelMeter(options: AudioLevelMeterOptions) {
 	const [level, setLevel] = useState(0);
 	const audioContextRef = useRef<AudioContext | null>(null);
 	const analyserRef = useRef<AnalyserNode | null>(null);
+	// The trim belongs on the signal, before the analyser reads it. getByteFrequencyData
+	// returns dB-scaled bytes, so multiplying those bytes by a linear gain would
+	// saturate the bar far too early (CodeRabbit on #1631).
+	const gainNodeRef = useRef<GainNode | null>(null);
 	const streamRef = useRef<MediaStream | null>(null);
 	const animationFrameRef = useRef<number | null>(null);
+	// Keep the trim in a ref: moving the slider must rescale the bar, not tear down
+	// and reopen getUserMedia on every 1 dB step.
+	const gainDbRef = useRef(options.gainDb ?? 0);
+
+	useEffect(() => {
+		gainDbRef.current = options.gainDb ?? 0;
+		// Live update: a slider step must not tear down getUserMedia.
+		if (gainNodeRef.current) {
+			gainNodeRef.current.gain.value = recordingGainScalar(gainDbRef.current);
+		}
+	}, [options.gainDb]);
 
 	const cleanup = useCallback(() => {
 		if (animationFrameRef.current) {
@@ -21,6 +39,10 @@ export function useAudioLevelMeter(options: AudioLevelMeterOptions) {
 		if (streamRef.current) {
 			streamRef.current.getTracks().forEach((track) => track.stop());
 			streamRef.current = null;
+		}
+		if (gainNodeRef.current) {
+			gainNodeRef.current.disconnect();
+			gainNodeRef.current = null;
 		}
 		if (audioContextRef.current) {
 			audioContextRef.current.close();
@@ -66,7 +88,11 @@ export function useAudioLevelMeter(options: AudioLevelMeterOptions) {
 				analyserRef.current = analyser;
 
 				const source = audioContext.createMediaStreamSource(stream);
-				source.connect(analyser);
+				const gainNode = audioContext.createGain();
+				gainNode.gain.value = recordingGainScalar(gainDbRef.current);
+				source.connect(gainNode);
+				gainNode.connect(analyser);
+				gainNodeRef.current = gainNode;
 
 				const dataArray = new Uint8Array(analyser.frequencyBinCount);
 
@@ -80,6 +106,8 @@ export function useAudioLevelMeter(options: AudioLevelMeterOptions) {
 						sum += dataArray[i] * dataArray[i];
 					}
 					const rms = Math.sqrt(sum / dataArray.length);
+					// The trim is already in the signal via gainNode; these bytes are the
+					// analyser's post-gain reading, so no second multiplication here.
 					const normalizedLevel = Math.min(100, (rms / 255) * 100 * 2);
 
 					setLevel(normalizedLevel);

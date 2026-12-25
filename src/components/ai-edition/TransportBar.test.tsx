@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { ShortcutsProvider } from "@/contexts/ShortcutsContext";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
+import { saveUserPreferences } from "@/lib/userPreferences";
 import { TransportBar } from "./TransportBar";
 
 vi.mock("@/native/client", () => ({
@@ -64,7 +65,14 @@ describe("TransportBar reads the playhead from the store", () => {
 		function Parent() {
 			parentRenders++;
 			return (
-				<TransportBar playing={false} overrideTimeSec={null} clips={clips} onTogglePlay={noop} />
+				<TransportBar
+					playing={false}
+					overrideTimeSec={null}
+					clips={clips}
+					trimRanges={[]}
+					speedRegions={[]}
+					onTogglePlay={noop}
+				/>
 			);
 		}
 
@@ -86,10 +94,119 @@ describe("TransportBar reads the playhead from the store", () => {
 		useProjectStore.setState({ currentTimeSec: 12.3 });
 		render(
 			providers(
-				<TransportBar playing={false} overrideTimeSec={4.5} clips={clips} onTogglePlay={noop} />,
+				<TransportBar
+					playing={false}
+					overrideTimeSec={4.5}
+					clips={clips}
+					trimRanges={[]}
+					speedRegions={[]}
+					onTogglePlay={noop}
+				/>,
 			),
 		);
 		expect(screen.getByText("0:04.5")).toBeInTheDocument();
+	});
+});
+
+describe("TransportBar clock switch", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		vi.stubGlobal("ResizeObserver", StubResizeObserver);
+		useProjectStore.setState({ currentTimeSec: 25 });
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+		localStorage.clear();
+		// A click puts jsdom's :focus-visible heuristic into pointer mode for the whole document,
+		// and the tooltip trigger only opens on a focus that is visible. A key press restores
+		// keyboard mode, so the tooltip tests that follow can still open theirs by focus.
+		fireEvent.keyDown(document.body, { key: "Tab" });
+	});
+
+	// A 5s cut at 10..15 and 2x over 20..30 make the 30s clip a 20s video. At raw 25 the video
+	// is at 17.5: 10s kept, 5s kept after the cut, then 5s at 2x is 2.5s.
+	const trimRanges = [
+		{
+			id: "trim_1",
+			assetId: "asset_1",
+			clipId: "clip_a",
+			startSec: 10,
+			endSec: 15,
+			origin: "user" as const,
+			reason: "",
+		},
+	];
+	const speedRegions = [{ startMs: 20_000, endMs: 30_000, speed: 2 }];
+
+	function renderEdited() {
+		render(
+			providers(
+				<TransportBar
+					playing={false}
+					overrideTimeSec={null}
+					clips={clips}
+					trimRanges={trimRanges}
+					speedRegions={speedRegions}
+					onTogglePlay={noop}
+				/>,
+			),
+		);
+		return screen.getByRole("button", { name: "Exported video time" });
+	}
+
+	// The role=tooltip node is Radix's screen-reader copy: the text alone, without the visible copy.
+	async function tooltipText(button: HTMLElement) {
+		act(() => button.focus());
+		return (await screen.findByRole("tooltip")).textContent;
+	}
+
+	it("reads the timeline's clock by default, and gives the exported video's on hover", async () => {
+		const clock = renderEdited();
+		expect(clock).toHaveAttribute("aria-pressed", "false");
+		expect(clock).toHaveAccessibleDescription("0:25.0/0:30.0");
+		expect(screen.queryByText("Output")).toBeNull();
+		expect(await tooltipText(clock)).toBe(
+			"In the exported video: 0:17.5 / 0:20.0. Click to show this time instead",
+		);
+	});
+
+	it("switches to the exported video's clock on a click, and back on the next", () => {
+		const clock = renderEdited();
+		act(() => clock.click());
+		expect(clock).toHaveAttribute("aria-pressed", "true");
+		expect(clock).toHaveTextContent("Output0:17.5/0:20.0");
+		expect(clock).toHaveAccessibleDescription("0:17.5/0:20.0");
+
+		act(() => {
+			useProjectStore.getState().setCurrentTime(12);
+		});
+		// Inside the cut: the video is at the edge of what it kept before it.
+		expect(clock).toHaveTextContent("Output0:10.0/0:20.0");
+
+		act(() => clock.click());
+		expect(clock).toHaveAttribute("aria-pressed", "false");
+		expect(clock).toHaveTextContent("0:12.0/0:30.0");
+	});
+
+	// Starts on the exported video's clock rather than clicking to it: after a click, focus is not
+	// :focus-visible, so the tooltip would not open on it.
+	it("explains the exported video's clock while it is shown", async () => {
+		saveUserPreferences({ transportClock: "output" });
+		const clock = renderEdited();
+		expect(await tooltipText(clock)).toBe(
+			"Time in the exported video, after cuts and speed changes. Click to show timeline time",
+		);
+	});
+
+	it("remembers the clock it was switched to", () => {
+		const first = renderEdited();
+		act(() => first.click());
+		cleanup();
+		const clock = renderEdited();
+		expect(clock).toHaveAttribute("aria-pressed", "true");
+		expect(clock).toHaveTextContent("Output0:17.5/0:20.0");
 	});
 });
 
@@ -107,7 +224,14 @@ describe("TransportBar play button", () => {
 	function renderTransport(playing: boolean) {
 		render(
 			providers(
-				<TransportBar playing={playing} overrideTimeSec={null} clips={clips} onTogglePlay={noop} />,
+				<TransportBar
+					playing={playing}
+					overrideTimeSec={null}
+					clips={clips}
+					trimRanges={[]}
+					speedRegions={[]}
+					onTogglePlay={noop}
+				/>,
 			),
 		);
 	}

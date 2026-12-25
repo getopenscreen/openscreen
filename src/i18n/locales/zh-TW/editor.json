@@ -421,7 +421,11 @@
 		"playbackControls": "播放控制項",
 		"play": "播放",
 		"pause": "暫停",
-		"loop": "循環"
+		"loop": "循環",
+		"output": "輸出",
+		"outputClock": "匯出影片的時間",
+		"outputClockHint": "匯出影片中：{{position}} / {{length}}。按一下改為顯示此時間",
+		"timelineClockHint": "套用剪下與變速後，匯出影片中的時間。按一下改為顯示時間軸時間"
 	},
 	"shell": {
 		"aiEditor": "AI 編輯器",

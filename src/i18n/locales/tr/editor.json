@@ -421,7 +421,11 @@
 		"playbackControls": "Oynatma denetimleri",
 		"play": "Oynat",
 		"pause": "Duraklat",
-		"loop": "Döngü"
+		"loop": "Döngü",
+		"output": "Çıktı",
+		"outputClock": "Dışa aktarılan videodaki süre",
+		"outputClockHint": "Dışa aktarılan videoda: {{position}} / {{length}}. Bu süreyi göstermek için tıklayın",
+		"timelineClockHint": "Kesmeler ve hız değişiklikleri sonrasında dışa aktarılan videodaki süre. Zaman çizelgesi süresini göstermek için tıklayın"
 	},
 	"shell": {
 		"aiEditor": "Yapay zekâ düzenleyici",

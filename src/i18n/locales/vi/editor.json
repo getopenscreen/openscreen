@@ -421,7 +421,11 @@
 		"playbackControls": "Điều khiển phát lại",
 		"play": "Phát",
 		"pause": "Tạm dừng",
-		"loop": "Lặp lại"
+		"loop": "Lặp lại",
+		"output": "Đầu ra",
+		"outputClock": "Thời gian trong video xuất ra",
+		"outputClockHint": "Trong video xuất ra: {{position}} / {{length}}. Nhấp để hiển thị thời gian này",
+		"timelineClockHint": "Thời gian trong video xuất ra, sau khi cắt và đổi tốc độ. Nhấp để hiển thị thời gian của dòng thời gian"
 	},
 	"shell": {
 		"aiEditor": "Trình biên tập AI",

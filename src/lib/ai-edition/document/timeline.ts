@@ -381,6 +381,23 @@ export function projectPlaybackSecToRawTimeline(
 	return lastRawEnd + Math.max(0, outSec - outCursor);
 }
 
+/**
+ * How long the finished film runs: every kept stretch of every clip, each played at its speed.
+ * The timeline's own total is the sum of its clips' lengths on the raw ruler, which still counts
+ * what a cut removed and plays a sped-up stretch at 1x. This is the length the export comes out
+ * at, to within a frame (`sceneDescription.test.ts` holds the two together).
+ */
+export function programmeDurationSec(
+	clips: AxcutClip[],
+	trimRanges: AxcutTrimRange[],
+	speedRegions: PlaybackSpeedRegion[] = [],
+): number {
+	return keptRawSpans(clips, trimRanges).reduce(
+		(sec, span) => sec + outputDurationOfRawSpan(span.startSec, span.endSec, speedRegions),
+		0,
+	);
+}
+
 export function invertIntervals(intervals: Interval[], durationSec: number): Interval[] {
 	const cuts: Interval[] = [];
 	let cursor = 0;

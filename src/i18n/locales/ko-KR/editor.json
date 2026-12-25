@@ -421,7 +421,11 @@
 		"playbackControls": "재생 컨트롤",
 		"play": "재생",
 		"pause": "일시정지",
-		"loop": "반복"
+		"loop": "반복",
+		"output": "출력",
+		"outputClock": "내보낸 영상 기준 시간",
+		"outputClockHint": "내보낸 영상: {{position}} / {{length}}. 클릭하면 이 시간을 표시합니다",
+		"timelineClockHint": "컷과 속도 변경을 반영한 내보낸 영상의 시간. 클릭하면 타임라인 시간을 표시합니다"
 	},
 	"shell": {
 		"aiEditor": "AI 편집기",

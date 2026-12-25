@@ -421,7 +421,11 @@
 		"playbackControls": "播放控件",
 		"play": "播放",
 		"pause": "暂停",
-		"loop": "循环"
+		"loop": "循环",
+		"output": "输出",
+		"outputClock": "导出视频的时间",
+		"outputClockHint": "导出视频中：{{position}} / {{length}}。点击改为显示此时间",
+		"timelineClockHint": "应用剪切和变速后，导出视频中的时间。点击改为显示时间轴时间"
 	},
 	"shell": {
 		"aiEditor": "AI 编辑器",

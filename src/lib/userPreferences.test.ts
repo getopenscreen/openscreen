@@ -149,4 +149,18 @@ describe("user preferences", () => {
 
 		expect(loadUserPreferences().autoTranscribe).toBe(true);
 	});
+
+	it("reads the timeline's clock until told to read the exported video's", () => {
+		expect(loadUserPreferences().transportClock).toBe("timeline");
+		saveUserPreferences({ transportClock: "output" });
+		expect(loadUserPreferences().transportClock).toBe("output");
+	});
+
+	it("falls back to the timeline's clock for invalid stored values", () => {
+		localStorage.setItem(
+			"openscreen_user_preferences",
+			JSON.stringify({ transportClock: "export" }),
+		);
+		expect(loadUserPreferences().transportClock).toBe("timeline");
+	});
 });

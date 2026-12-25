@@ -545,6 +545,8 @@ pub struct RecordingPrefs {
     pub countdown_sec: u8,
     #[serde(default)]
     pub recordings_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_locale: Option<String>,
 }
 
 pub const EDITOR_WINDOW_FILE: &str = "editor-window.json";
@@ -635,6 +637,7 @@ impl Default for RecordingPrefs {
             hide_desktop_icons: false,
             countdown_sec: 0,
             recordings_dir: None,
+            ui_locale: None,
         }
     }
 }
@@ -699,6 +702,8 @@ struct PersistedRecordingSettings {
     successful_exports: u32,
     #[serde(default)]
     star_prompt_dismissed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_locale: Option<String>,
 }
 
 const RECORDING_CONFIG_FILE: &str = "recording-settings.json";
@@ -900,6 +905,7 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
                 hide_desktop_icons: parsed.hide_desktop_icons,
                 countdown_sec: parsed.rec_countdown_sec,
                 recordings_dir: parsed.recordings_dir,
+                ui_locale: parsed.ui_locale,
             };
             out.successful_exports = parsed.successful_exports;
             out.star_prompt_dismissed = parsed.star_prompt_dismissed;
@@ -973,6 +979,7 @@ pub fn save_persisted_settings(
             hide_desktop_icons: settings.recording_prefs.hide_desktop_icons,
             successful_exports: settings.successful_exports,
             star_prompt_dismissed: settings.star_prompt_dismissed,
+            ui_locale: settings.recording_prefs.ui_locale.clone(),
         })?,
     )?;
     let loc_path = config_dir.join(RECORDINGS_LOCATION_FILE);
@@ -5814,6 +5821,7 @@ mod tests {
                 hide_desktop_icons: true,
                 countdown_sec: 3,
                 recordings_dir: Some("D:\\Captures".into()),
+                ui_locale: Some("fr".into()),
             },
             ..Default::default()
         };

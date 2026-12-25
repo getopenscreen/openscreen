@@ -83,7 +83,9 @@ pub fn tool_callback(
         Tool::Layout => {
             let edit = Rc::clone(&edit);
             let dialog = adw::Dialog::new();
-            dialog.set_title("Change layout here");
+            let cat = super::catalog();
+            let title_text = cat.t_or("timeline.layouts.changeHere", "Change layout here");
+            dialog.set_title(&title_text);
             dialog.set_content_width(340);
 
             let card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -92,20 +94,20 @@ pub fn tool_callback(
             card.set_margin_start(20);
             card.set_margin_end(20);
 
-            let title = gtk4::Label::new(Some("Change layout here"));
+            let title = gtk4::Label::new(Some(&title_text));
             title.add_css_class("title-4");
             title.set_xalign(0.0);
             card.append(&title);
 
             let presets = [
-                (LayoutPreset::PictureInPicture, "Picture in picture"),
-                (LayoutPreset::DualFrame, "Dual frame"),
-                (LayoutPreset::VerticalStack, "Vertical stack"),
-                (LayoutPreset::CameraOnly, "Camera only"),
-                (LayoutPreset::NoWebcam, "No webcam"),
+                (LayoutPreset::PictureInPicture, cat.t_or("timeline.layouts.picture-in-picture", "Picture in picture")),
+                (LayoutPreset::DualFrame, cat.t_or("timeline.layouts.dual-frame", "Dual frame")),
+                (LayoutPreset::VerticalStack, cat.t_or("timeline.layouts.vertical-stack", "Vertical stack")),
+                (LayoutPreset::CameraOnly, cat.t_or("timeline.layouts.camera-only", "Camera only")),
+                (LayoutPreset::NoWebcam, cat.t_or("timeline.layouts.no-webcam", "No webcam")),
             ];
             for (preset, label) in presets {
-                let b = gtk4::Button::with_label(label);
+                let b = gtk4::Button::with_label(&label);
                 b.add_css_class("openscreen-seg-btn");
                 let edit_c = Rc::clone(&edit);
                 let dlg = dialog.clone();
@@ -116,7 +118,7 @@ pub fn tool_callback(
                 card.append(&b);
             }
 
-            let cancel = gtk4::Button::with_label("Cancel");
+            let cancel = gtk4::Button::with_label(&cat.t_or("settings.cancel", "Cancel"));
             cancel.add_css_class("flat");
             {
                 let dlg = dialog.clone();

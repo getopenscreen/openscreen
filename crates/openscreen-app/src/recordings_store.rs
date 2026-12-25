@@ -49,6 +49,10 @@ pub struct DiagnosticsSnapshot {
     pub audio_tracks: usize,
     pub wallpaper: String,
     pub captions_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_backend: Option<String>,
 }
 
 /// Default folder for saved screen/audio recordings:
@@ -648,8 +652,26 @@ pub fn build_zip_store_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// Pack `diagnostics.json`, `settings-redacted.json`, and `project-summary.json` into a ZIP.
 pub fn build_diagnostics_zip_from_snapshot(snap: &DiagnosticsSnapshot) -> Vec<u8> {
+    let commit_sha = snap
+        .commit_sha
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(env!("OPENSCREEN_GIT_SHA"));
+    let gpu_backend = snap
+        .gpu_backend
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(if cfg!(target_os = "macos") {
+            "Metal / VideoToolbox"
+        } else if cfg!(target_os = "linux") {
+            "GTK4 / VAAPI"
+        } else {
+            "Direct3D 11"
+        });
     let diag = serde_json::json!({
         "appVersion": snap.app_version,
+        "commitSha": commit_sha,
+        "gpuBackend": gpu_backend,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "onnxReady": snap.onnx_ready,

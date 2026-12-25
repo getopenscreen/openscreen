@@ -915,16 +915,29 @@ public enum CaptionFileExportService {
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.nameFieldStringValue = suggestedFilename(
+        let extType = UTType(filenameExtension: format.rawValue) ?? .plainText
+        panel.allowedContentTypes = [extType]
+        let suggested = suggestedFilename(
             projectTitle: projectTitle,
             languageCode: languageCode,
             format: format
         )
-        let extType = UTType(filenameExtension: format.rawValue) ?? .plainText
-        panel.allowedContentTypes = [extType]
+        // macOS NSSavePanel appends the dynamic UTI extension (e.g. `.srt`) when `allowedContentTypes`
+        // uses a dynamic UTType; stripping the matching suffix prevents `*.srt.srt` double extensions.
+        let extSuffix = ".\(format.rawValue)"
+        if extType.isDynamic, suggested.lowercased().hasSuffix(extSuffix) {
+            panel.nameFieldStringValue = String(suggested.dropLast(extSuffix.count))
+        } else {
+            panel.nameFieldStringValue = suggested
+        }
 
-        guard panel.runModal() == .OK, let destination = panel.url else {
+        guard panel.runModal() == .OK, var destination = panel.url else {
             return .success(nil)
+        }
+        let doubled = ".\(format.rawValue).\(format.rawValue)"
+        if destination.lastPathComponent.lowercased().hasSuffix(doubled) {
+            let fixedName = String(destination.lastPathComponent.dropLast(extSuffix.count))
+            destination = destination.deletingLastPathComponent().appendingPathComponent(fixedName)
         }
         do {
             try content.write(to: destination, atomically: true, encoding: .utf8)

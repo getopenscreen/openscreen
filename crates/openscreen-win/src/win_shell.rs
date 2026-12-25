@@ -393,6 +393,14 @@ pub fn set_hud_click_through(hwnd: HWND, click_through: bool) {
     }
 }
 
+fn default_hud_source_label(locale: &str) -> String {
+    if locale.starts_with("fr") {
+        "Écran".into()
+    } else {
+        "Screen".into()
+    }
+}
+
 fn format_hud_source_label(raw: &str) -> String {
     let base = raw.split(" · ").next().unwrap_or("Screen").trim();
     if base.is_empty() {
@@ -406,6 +414,25 @@ fn format_hud_source_label(raw: &str) -> String {
         s.push('…');
         s
     }
+}
+
+fn sync_hud_locale_and_persist(ctx: &mut EditorWindowCtx, code: &str) {
+    ctx.state.set_locale(code);
+    ctx.hud.active_locale = ctx.state.locale.clone();
+    ctx.hud.locale_label = ctx
+        .state
+        .locale
+        .split('-')
+        .next()
+        .unwrap_or("en")
+        .to_ascii_uppercase();
+    if !ctx.hud.source_chosen {
+        ctx.hud.source_label = default_hud_source_label(&ctx.hud.active_locale);
+    }
+    ctx.hud.recompute_layout();
+    ctx.hud_needs_paint = true;
+    ctx.needs_render = true;
+    persist_editor_settings(&ctx.state);
 }
 
 pub(crate) const OFFICIAL_APP_ICON_PNG: &[u8] = include_bytes!("../../../public/openscreen.png");
@@ -2240,6 +2267,9 @@ impl Win32PilotSession {
                 hud.source_label = format_hud_source_label(&src.label);
                 hud.recompute_layout();
             }
+        } else {
+            hud.source_label = default_hud_source_label(&hud.active_locale);
+            hud.recompute_layout();
         }
         let hud_px_x = (hud.bounds.x * init_scale).round() as i32;
         let hud_px_y = (hud.bounds.y * init_scale).round() as i32;
@@ -8822,7 +8852,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.app_menu_lang_scroll = 0.0;
                 }
                 AppMenuAction::SelectLocale(code) => {
-                    ctx.state.set_locale(code);
+                    sync_hud_locale_and_persist(ctx, code);
                     ctx.state.app_menu_lang_open = false;
                     ctx.state.app_menu_open = false;
                 }
@@ -11573,10 +11603,7 @@ fn execute_dropdown_action(
             );
         }
         DropdownOptionAction::SelectLocale(code) => {
-            ctx.state.set_locale(&code);
-            ctx.hud.active_locale = ctx.state.locale.clone();
-            ctx.hud.recompute_layout();
-            ctx.hud_needs_paint = true;
+            sync_hud_locale_and_persist(ctx, &code);
         }
         DropdownOptionAction::SelectLlmModel(model) => {
             ctx.state.focused_input = None;
@@ -13959,17 +13986,9 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 }
             }
             HudPopoverAction::SelectLocale(code) => {
-                ctx.state.set_locale(&code);
-                ctx.hud.active_locale = code.clone();
-                ctx.hud.locale_label = code
-                    .split('-')
-                    .next()
-                    .unwrap_or("en")
-                    .to_ascii_uppercase();
+                sync_hud_locale_and_persist(ctx, &code);
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
-                ctx.hud_needs_paint = true;
-                ctx.needs_render = true;
             }
         },
     }

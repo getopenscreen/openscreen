@@ -498,6 +498,8 @@ fn s08_s09_media_theme_18_locales_shortcuts_and_diagnostics_zip() {
         audio_tracks: 0,
         wallpaper: "/wallpapers/wallpaper9.jpg".into(),
         captions_enabled: false,
+        commit_sha: None,
+        gpu_backend: None,
     });
     assert!(zip_bytes.starts_with(b"PK\x03\x04"), "valid ZIP header");
     let _ = fs::remove_dir_all(&tmp);

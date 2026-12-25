@@ -134,6 +134,22 @@ impl EditorPilotState {
             self.dialog = ActiveDialog::TranscriptReview;
             return Ok(());
         }
+        if self.transcript_review.page == Page::ConfirmRestore {
+            match cmd {
+                ConfirmRestore => {
+                    let mut next = self.doc.clone();
+                    review::restore(&mut next)?;
+                    self.commit_transcript_review(next, "Restore original transcript");
+                    return Ok(());
+                }
+                Back => {
+                    self.transcript_review.page = Page::Recap;
+                    self.dialog = ActiveDialog::None;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         self.transcript_review.refresh(&self.doc)?;
         let r = &mut self.transcript_review;
         let (selection, reading) = (r.selection(), r.reading());
@@ -171,11 +187,6 @@ impl EditorPilotState {
                 r.advanced = false;
                 (r.voice, r.camera) = (true, true);
                 return r.refresh(&self.doc);
-            }
-            ConfirmRestore if r.page == Page::ConfirmRestore => {
-                let mut next = self.doc.clone();
-                review::restore(&mut next)?;
-                self.commit_transcript_review(next, "Restore original transcript");
             }
             // Escape closes the passage menu before it leaves the page.
             Back if reading && !selection.is_empty() => r.anchor = r.caret,
@@ -588,5 +599,27 @@ mod tests {
         assert_eq!(plan.source(), &state.doc);
         assert!(plan.choices().iter().any(|c| c.0 == Choice::Keep));
         assert!(plan.choices().iter().any(|c| c.0 == Choice::Remove));
+    }
+
+    #[test]
+    fn confirm_restore_works_even_with_stale_plan_from_other_project() {
+        let mut state = editor();
+        // Prime `transcript_review.plan` with project A, then load project B.
+        state.open_transcript_review().unwrap();
+        let mut doc_b = state.doc.clone();
+        doc_b.project.id = "proj_other_b".into();
+        let original_word = doc_b.transcripts[0].words[0].text.clone();
+        doc_b.original_narration = serde_json::to_string(&doc_b).ok().map(Into::into);
+        doc_b.transcripts[0].words[0].text = "Modifie".into();
+        state.doc = doc_b;
+        state.scene_dirty = true;
+
+        state.apply_review_command(Restore).unwrap();
+        assert_eq!(state.transcript_review.page, Page::ConfirmRestore);
+        assert_eq!(state.dialog, ActiveDialog::TranscriptReview);
+
+        state.apply_review_command(ConfirmRestore).unwrap();
+        assert_eq!(state.dialog, ActiveDialog::None);
+        assert_eq!(state.doc.transcripts[0].words[0].text, original_word);
     }
 }

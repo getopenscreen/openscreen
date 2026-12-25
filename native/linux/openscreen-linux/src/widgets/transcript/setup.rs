@@ -49,6 +49,7 @@ fn device_row(title: &str, labels: &[String], empty_fallback: &str) -> (gtk4::Bo
     let dd = gtk4::DropDown::from_strings(&display);
     dd.set_hexpand(true);
     dd.set_sensitive(!labels.is_empty());
+    dd.set_cursor_from_name(Some("pointer"));
     row.append(&lbl);
     row.append(&dd);
     (row, dd)
@@ -217,6 +218,7 @@ pub(in crate::widgets) fn build_inline_reference_card(
     let record_btn = gtk4::Button::new();
     record_btn.set_hexpand(true);
     record_btn.set_sensitive(!cameras.is_empty());
+    record_btn.set_cursor_from_name(Some("pointer"));
 
     let import_btn = gtk4::Button::with_label(if fr {
         "Importer une voix…"
@@ -224,9 +226,11 @@ pub(in crate::widgets) fn build_inline_reference_card(
         "Import voice…"
     });
     import_btn.add_css_class("openscreen-seg-btn");
+    import_btn.set_cursor_from_name(Some("pointer"));
 
     let delete_btn = gtk4::Button::with_label(if fr { "Supprimer" } else { "Delete" });
     delete_btn.add_css_class("destructive-action");
+    delete_btn.set_cursor_from_name(Some("pointer"));
 
     idle_actions.append(&record_btn);
     idle_actions.append(&import_btn);
@@ -252,8 +256,10 @@ pub(in crate::widgets) fn build_inline_reference_card(
     });
     stop_save_btn.add_css_class("openscreen-export-btn");
     stop_save_btn.set_hexpand(true);
+    stop_save_btn.set_cursor_from_name(Some("pointer"));
     let cancel_rec_btn = gtk4::Button::with_label(if fr { "Annuler" } else { "Cancel" });
     cancel_rec_btn.add_css_class("openscreen-seg-btn");
+    cancel_rec_btn.set_cursor_from_name(Some("pointer"));
     rec_actions.append(&stop_save_btn);
     rec_actions.append(&cancel_rec_btn);
     rec_col.append(&rec_actions);

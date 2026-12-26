@@ -1405,7 +1405,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 DropdownKind::SettingsFalVideoModel,
                             ),
                         });
-                        y += 40.0;
+                        y += 38.0;
 
                         // Resolution segmented row (`480p` | `720p` | `1080p`)
                         let lbl_w = 112.0_f32;
@@ -1445,7 +1445,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 ),
                             });
                         }
-                        y += 36.0;
+                        y += 34.0;
 
                         // Sync Mode segmented row (`Bounce` | `Loop` | `Cut off`) for Video-to-Video Sync Lipsync
                         let is_sync_lipsync =
@@ -1510,7 +1510,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                     ),
                                 });
                             }
-                            y += 34.0;
+                            y += 32.0;
                             let sync_hint = match state.fal_lipsync_mode.as_str() {
                                 "loop" => state.tr_bi(
                                     "settings.tts.syncLoopHint",
@@ -1534,7 +1534,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                     x: seg_x,
                                     y,
                                     width: iw - lbl_w - 8.0,
-                                    height: 18.0,
+                                    height: 20.0,
                                 },
                                 kind: PanelControlKind::SectionHeader,
                                 label: sync_hint.to_string(),
@@ -1545,7 +1545,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 visual: ControlVisual::Default,
                                 action: InspectorControlAction::None,
                             });
-                            y += 20.0;
+                            y += 26.0;
                         }
 
                         if !state.settings_status_line.is_empty() {

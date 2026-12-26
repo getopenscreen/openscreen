@@ -22,9 +22,12 @@ private final class PresenterSampleWriter: NSObject, @unchecked Sendable,
 
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
+    private var pixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var audioInput: AVAssetWriterInput?
     private var startedSession = false
-    private var firstPTS: CMTime?
+    private var sessionStartUptime: TimeInterval?
+    private var lastVideoPTS: CMTime = .invalid
+    private var audioSamplesAppended: Int64?
     private var finished = false
     private var cancelled = false
 
@@ -62,6 +65,7 @@ private final class PresenterSampleWriter: NSObject, @unchecked Sendable,
         guard pts.isValid, !pts.isIndefinite else { return }
 
         let isVideo = output is AVCaptureVideoDataOutput
+        let nowUptime = ProcessInfo.processInfo.systemUptime
 
         if !startedSession {
             guard isVideo, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
@@ -77,6 +81,7 @@ private final class PresenterSampleWriter: NSObject, @unchecked Sendable,
                 )
                 try? FileManager.default.removeItem(at: outputURL)
                 let assetWriter = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+                assetWriter.movieTimeScale = 600
 
                 let vSettings: [String: Any] = [
                     AVVideoCodecKey: AVVideoCodecType.h264,
@@ -89,6 +94,12 @@ private final class PresenterSampleWriter: NSObject, @unchecked Sendable,
                 ]
                 let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: vSettings)
                 vIn.expectsMediaDataInRealTime = true
+                let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                    assetWriterInput: vIn,
+                    sourcePixelBufferAttributes: [
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    ]
+                )
                 guard assetWriter.canAdd(vIn) else {
                     throw NSError(
                         domain: "PresenterCapture",
@@ -120,11 +131,14 @@ private final class PresenterSampleWriter: NSObject, @unchecked Sendable,
                         userInfo: [NSLocalizedDescriptionKey: "Failed to start reference capture writer."]
                     )
                 }
-                assetWriter.startSession(atSourceTime: pts)
+                assetWriter.startSession(atSourceTime: .zero)
                 self.writer = assetWriter
                 self.videoInput = vIn
+                self.pixelBufferAdaptor = adaptor
                 self.audioInput = assetWriter.inputs.contains(aIn) ? aIn : nil
-                self.firstPTS = pts
+                self.sessionStartUptime = nowUptime
+                self.lastVideoPTS = .invalid
+                self.audioSamplesAppended = nil
                 self.startedSession = true
             } catch {
                 finished = true
@@ -141,24 +155,68 @@ private final class PresenterSampleWriter: NSObject, @unchecked Sendable,
             return
         }
 
+        guard let startUptime = sessionStartUptime else { return }
+        let elapsed = max(0.0, nowUptime - startUptime)
+
         if isVideo {
-            if let vIn = videoInput, vIn.isReadyForMoreMediaData {
-                vIn.append(sampleBuffer)
-            }
-            if let start = firstPTS {
-                let elapsed = max(0, CMTimeGetSeconds(CMTimeSubtract(pts, start)))
-                onProgress(elapsed)
-                if elapsed >= targetSeconds {
-                    finishOnQueue(cancelled: false)
+            if let vIn = videoInput,
+               let adaptor = pixelBufferAdaptor,
+               vIn.isReadyForMoreMediaData,
+               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer)
+            {
+                var framePTS = CMTime(seconds: elapsed, preferredTimescale: 600)
+                if lastVideoPTS.isValid, CMTimeCompare(framePTS, lastVideoPTS) <= 0 {
+                    framePTS = CMTimeAdd(lastVideoPTS, CMTime(value: 1, timescale: 600))
+                }
+                if adaptor.append(pixelBuffer, withPresentationTime: framePTS) {
+                    lastVideoPTS = framePTS
                 }
             }
+            onProgress(elapsed)
+            if elapsed >= targetSeconds {
+                finishOnQueue(cancelled: false)
+            }
         } else {
-            if let aIn = audioInput, aIn.isReadyForMoreMediaData,
-               let start = firstPTS, CMTimeCompare(pts, start) >= 0
-            {
-                aIn.append(sampleBuffer)
+            let numSamples = CMSampleBufferGetNumSamples(sampleBuffer)
+            guard numSamples > 0,
+                  let aIn = audioInput,
+                  aIn.isReadyForMoreMediaData
+            else {
+                return
+            }
+            let startSample: Int64
+            if let existing = audioSamplesAppended {
+                startSample = existing
+            } else {
+                startSample = Int64((elapsed * 48_000.0).rounded())
+            }
+            if let retimed = Self.retimeAudioSampleBuffer(sampleBuffer, startSample: startSample, sampleRate: 48_000) {
+                if aIn.append(retimed) {
+                    audioSamplesAppended = startSample + Int64(numSamples)
+                }
             }
         }
+    }
+
+    private static func retimeAudioSampleBuffer(
+        _ sampleBuffer: CMSampleBuffer,
+        startSample: Int64,
+        sampleRate: Int32
+    ) -> CMSampleBuffer? {
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: sampleRate),
+            presentationTimeStamp: CMTime(value: startSample, timescale: sampleRate),
+            decodeTimeStamp: .invalid
+        )
+        var copy: CMSampleBuffer?
+        let status = CMSampleBufferCreateCopyWithNewTiming(
+            allocator: kCFAllocatorDefault,
+            sampleBuffer: sampleBuffer,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleBufferOut: &copy
+        )
+        return status == noErr ? copy : nil
     }
 
     private func finishOnQueue(cancelled: Bool) {
@@ -302,6 +360,10 @@ private final class PresenterCapture: NSObject, ObservableObject {
     @Published var profile: NativePresenter?
     var onSaved: (() -> Void)?
 
+    private static let hardwareQueue = DispatchQueue(
+        label: "com.getopenscreen.presenter.hardware",
+        qos: .userInitiated
+    )
     private var session: AVCaptureSession?
     private var sampleWriter: PresenterSampleWriter?
     private var fallbackTimer: Timer?
@@ -419,6 +481,15 @@ private final class PresenterCapture: NSObject, ObservableObject {
                 captureSession.addOutput(videoOut)
 
                 let audioOut = AVCaptureAudioDataOutput()
+                audioOut.audioSettings = [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: 1,
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false,
+                ]
                 audioOut.setSampleBufferDelegate(writer, queue: writer.queue)
                 guard captureSession.canAddOutput(audioOut) else {
                     captureSession.commitConfiguration()
@@ -431,8 +502,9 @@ private final class PresenterCapture: NSObject, ObservableObject {
                 captureSession.addOutput(audioOut)
                 captureSession.commitConfiguration()
 
-                // Bind the preview layer BEFORE dispatching `startRunning()` on the capture queue so
-                // AVFCapture's connection graph is never mutated concurrently while `_setRunning:` enumerates it.
+                // Bind the preview layer BEFORE dispatching `startRunning()` on the hardware queue so
+                // AVFCapture's connection graph is never mutated concurrently while `_setRunning:` enumerates it,
+                // and serialize startRunning() behind any prior session's stopRunning().
                 let boundPreviewLayer = AVCaptureVideoPreviewLayer(session: captureSession)
                 boundPreviewLayer.videoGravity = .resizeAspectFill
 
@@ -443,7 +515,7 @@ private final class PresenterCapture: NSObject, ObservableObject {
                 self.startDate = Date()
 
                 nonisolated(unsafe) let sessionToStart = captureSession
-                writer.queue.async {
+                Self.hardwareQueue.async {
                     sessionToStart.startRunning()
                 }
 
@@ -529,7 +601,6 @@ private final class PresenterCapture: NSObject, ObservableObject {
     private func stopCaptureHardware() {
         let activeSession = session
         let activeLayer = previewLayer
-        let activeQueue = sampleWriter?.queue
         session = nil
         sampleWriter = nil
         previewLayer = nil
@@ -537,14 +608,9 @@ private final class PresenterCapture: NSObject, ObservableObject {
         if let activeSession {
             nonisolated(unsafe) let sessionToStop = activeSession
             nonisolated(unsafe) let layerToDetach = activeLayer
-            let stopBlock: @Sendable () -> Void = {
+            Self.hardwareQueue.async {
                 sessionToStop.stopRunning()
                 layerToDetach?.session = nil
-            }
-            if let activeQueue {
-                activeQueue.async(execute: stopBlock)
-            } else {
-                stopBlock()
             }
         }
     }

@@ -14,7 +14,7 @@
 		},
 		{
 			"id": "os-updater-package",
-			"description": "Use native package formats (notarized DMG/ZIP on macOS, signed NSIS/EXE on Windows, AppImage/DEB on Linux) reading latest-v3.json."
+			"description": "Use native package formats (notarized DMG/ZIP on macOS, Microsoft Store or standalone NSIS/EXE on Windows without requiring a third-party Authenticode certificate on standalone builds, AppImage/DEB on Linux) reading latest-v3.json."
 		},
 		{
 			"id": "os-cursor-api",

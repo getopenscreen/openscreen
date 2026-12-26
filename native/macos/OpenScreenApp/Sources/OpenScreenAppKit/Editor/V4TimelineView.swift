@@ -957,7 +957,7 @@ public struct V4TimelineView: View {
                 palette: p
             )
             .frame(width: tbLayout.zoomSliderWidth)
-            .help(osNative: String(format: "%.1f×", viewport.zoomMultiplier))
+            .help(osNative: isFrench ? "Zoom de la timeline" : "Timeline zoom")
 
             Button {
                 viewport.zoomIn(anchorViewportFrac: playheadViewportAnchorFrac())

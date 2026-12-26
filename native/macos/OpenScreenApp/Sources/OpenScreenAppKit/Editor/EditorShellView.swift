@@ -2296,6 +2296,12 @@ private final class FallbackToolTipOwnerProxy: NSObject, NSViewToolTipOwner {
         point: NSPoint,
         userData data: UnsafeMutableRawPointer?
     ) -> String {
+        let windowPoint = view.convert(point, to: nil)
+        if let anchorTip = container?.toolTipText(atWindowPoint: windowPoint),
+           !anchorTip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return anchorTip
+        }
         if let staticString, !staticString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return staticString
         }
@@ -2317,8 +2323,7 @@ private final class FallbackToolTipOwnerProxy: NSObject, NSViewToolTipOwner {
                 return native
             }
         }
-        let windowPoint = view.convert(point, to: nil)
-        return container?.toolTipText(atWindowPoint: windowPoint) ?? ""
+        return ""
     }
 }
 
@@ -2680,8 +2685,10 @@ final class EditorToolTipContainerView: NSView, OSNativeToolTipHost {
             }
             let centerInContainer = NSPoint(x: containerRect.midX, y: containerRect.midY)
             let hitView = hostingView.hitTest(centerInContainer)
+            // Never treat `hostingView.toolTip` (managed by this container in `mouseMoved`) as a
+            // competing dedicated native tooltip, or hover-dwell sync wipes all SwiftUI anchors.
             let hasDedicatedNativeToolTip = (hitView is NarrationTextView)
-                || !((hitView?.toolTip ?? "").isEmpty)
+                || (hitView != nil && hitView !== hostingView && !((hitView?.toolTip ?? "").isEmpty))
             if hasDedicatedNativeToolTip {
                 rejNative += 1
                 continue

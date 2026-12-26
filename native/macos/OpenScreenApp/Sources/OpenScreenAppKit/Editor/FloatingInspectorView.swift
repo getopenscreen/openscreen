@@ -3341,6 +3341,8 @@ public struct V4SliderView: View {
             )
         }
         .frame(height: 18)
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(String(format: "%.2f", value))
     }
 }
 

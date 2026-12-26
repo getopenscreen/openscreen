@@ -1624,9 +1624,33 @@ final class InteractionBehaviorTests: XCTestCase {
             "Inspector Panel help tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
         )
 
+        XCTAssertTrue(
+            texts.contains(i18n.string("timeline.addZoom")),
+            "Timeline Add zoom tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
+        )
+        XCTAssertTrue(
+            texts.contains(i18n.string("facet.effects")),
+            "Right Rail Composition tooltip must be registered (\(windowController.lastToolTipSyncDiagnostics))"
+        )
+        XCTAssertFalse(
+            texts.contains("1.0×"),
+            "Zoom slider must not leak a bare 1.0× tooltip onto the window (\(windowController.lastToolTipSyncDiagnostics))"
+        )
+
         // Second sync with unchanged layout must be idempotent (never drops or churns tooltip tags)
         windowController.syncToolTipsImmediatelyForTesting()
         XCTAssertEqual(windowController.registeredToolTipCount, firstCount)
+
+        // Regression (J8): setting `hostingView.toolTip` during hover dwell must never cause
+        // `syncToolTipsNow()` to reject all SwiftUI anchors via `hitView?.toolTip`.
+        win.contentView?.subviews.first?.toolTip = i18n.string("topbar.aiChat")
+        windowController.syncToolTipsImmediatelyForTesting()
+        XCTAssertEqual(
+            windowController.registeredToolTipCount,
+            firstCount,
+            "Active hostingView.toolTip must never wipe registered SwiftUI tooltips (\(windowController.lastToolTipSyncDiagnostics))"
+        )
+        win.contentView?.subviews.first?.toolTip = nil
 
         // Overlay layer isolation: opening Export modal must only expose layer-2 modal tooltips,
         // never leaking base Editor tooltips behind the dark scrim.

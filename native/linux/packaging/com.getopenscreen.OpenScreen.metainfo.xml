@@ -35,6 +35,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.11" date="2026-12-26">
+      <description>
+        <p>Fix macOS 10-second Voice and Video Reference capture on virtual and multi-channel audio/video devices via monotonic pixel-buffer timing, explicit mono 48 kHz LinearPCM audio conversion, serialized session teardown, and CFR VideoToolbox muxing.</p>
+        <p>Fix macOS Studio native hover tooltip persistence and remove the leaked 1.0x slider tooltip, and tighten Windows AI Settings Voice and Lip-Sync bottom spacing at 960x680.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.10" date="2026-12-25">
       <description>
         <p>Fix Transcript V3 Restore originals after split or duplicated clips across Windows, macOS, and Linux, and fix Windows ConfirmRestore state handling.</p>

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 3.0.0-rc.10 or 3.0.0)"
+        description: "Release version without leading v (e.g. 3.0.0-rc.11 or 3.0.0)"
         required: true
         type: string
       notarize_macos:
@@ -70,7 +70,7 @@ jobs:
         run: |
           node scripts/package-windows-preview.mjs --output release/v3-win
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/package-windows-nsis.mjs --output release/v3-win --version "${{ inputs.version || '3.0.0-rc.10' }}"
+          node scripts/package-windows-nsis.mjs --output release/v3-win --version "${{ inputs.version || '3.0.0-rc.11' }}"
       - uses: actions/upload-artifact@v7
         with:
           name: v3-release-windows-x64
@@ -178,7 +178,7 @@ jobs:
           fi
           bash native/macos/scripts/package-macos-native.sh \
             --skip-rust \
-            --version "${{ inputs.version || '3.0.0-rc.10' }}" \
+            --version "${{ inputs.version || '3.0.0-rc.11' }}" \
             --out-dir "${RUNNER_TEMP}/v3-mac" \
             "${EXTRA_ARGS[@]}"
       - name: Delete temporary signing keychain
@@ -269,11 +269,11 @@ jobs:
         run: |
           TAG="${{ inputs.tag_name }}"
           if [[ -z "$TAG" ]]; then
-            TAG="v${{ inputs.version || '3.0.0-rc.10' }}"
+            TAG="v${{ inputs.version || '3.0.0-rc.11' }}"
           fi
           node scripts/generate-v3-update-manifest.mjs \
             --dir release-bundle \
-            --version "${{ inputs.version || '3.0.0-rc.10' }}" \
+            --version "${{ inputs.version || '3.0.0-rc.11' }}" \
             --tag-name "$TAG" \
             --base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}" \
             --release-url "https://github.com/${{ github.repository }}/releases/tag/${TAG}" \
@@ -281,6 +281,6 @@ jobs:
           cat release-bundle/latest-v3.json
       - uses: actions/upload-artifact@v7
         with:
-          name: v3-release-manifest-${{ inputs.version || '3.0.0-rc.10' }}
+          name: v3-release-manifest-${{ inputs.version || '3.0.0-rc.11' }}
           if-no-files-found: error
           path: release-bundle/latest-v3.json

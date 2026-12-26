@@ -4687,7 +4687,7 @@ impl EditorPilotState {
         let cursor_size_pct = legacy
             .and_then(|m| m.get("cursorSize"))
             .and_then(|v| v.as_f64())
-            .map(|c| ((c as f32) * 50.0).clamp(75.0, 300.0))
+            .map(|c| ((c as f32) * 50.0).clamp(25.0, 300.0))
             .unwrap_or(180.0);
         let legacy_stt_vocab = legacy
             .and_then(|m| m.get("sttVocabulary"))
@@ -4713,7 +4713,7 @@ impl EditorPilotState {
             dialog: ActiveDialog::None,
             settings_tab: SettingsTab::Llm,
             whisper_model_idx: 1,
-            auto_transcribe_import: true,
+            auto_transcribe_import: false,
             timeline_sec: 0.0,
             playing: false,
             dirty: false,
@@ -7133,7 +7133,7 @@ impl EditorPilotState {
         {
             self.cursor_theme = t.to_owned();
         }
-        self.cursor_size_pct = a.cursor_size.clamp(75.0, 300.0);
+        self.cursor_size_pct = a.cursor_size.clamp(25.0, 300.0);
         self.cursor_smoothing = a.cursor_smooth;
         self.cursor_3d = a.cursor_3d;
         self.cursor_click_bounce = a.click_bounce;
@@ -7810,7 +7810,7 @@ impl EditorPilotState {
             .unwrap_or("default")
             .to_string();
         if let Some(csz) = legacy.and_then(|m| m.get("cursorSize")).and_then(|v| v.as_f64()) {
-            self.cursor_size_pct = ((csz as f32) * 50.0).clamp(75.0, 300.0);
+            self.cursor_size_pct = ((csz as f32) * 50.0).clamp(25.0, 300.0);
         } else {
             self.cursor_size_pct = 180.0;
         }
@@ -8733,7 +8733,7 @@ impl EditorPilotState {
                 self.scene_dirty = true;
             }
             InspectorControlAction::SetCursorSize(v) => {
-                self.cursor_size_pct = v.clamp(75.0, 300.0);
+                self.cursor_size_pct = v.clamp(25.0, 300.0);
                 set_legacy_editor_field(
                     &mut self.doc,
                     "cursorSize",
@@ -15697,7 +15697,7 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
         InspectorControlAction::SetAudioTrackFadeOutMs(_) => {
             Some(InspectorControlAction::SetAudioTrackFadeOutMs((frac * 5000.0).round() as u32))
         }
-        InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(75.0 + frac * 225.0)),
+        InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(25.0 + frac * 275.0)),
         InspectorControlAction::SetCursorMotionBlur(_) => {
             Some(InspectorControlAction::SetCursorMotionBlur(frac * 100.0))
         }

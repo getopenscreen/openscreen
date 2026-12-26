@@ -25,6 +25,25 @@ bool succeeded(HRESULT hr, const char* label) {
     return false;
 }
 
+const char* initializeLabelForEndpoint(WasapiCaptureEndpoint endpoint) {
+    return endpoint == WasapiCaptureEndpoint::SystemLoopback
+        ? "IAudioClient::Initialize(loopback)"
+        : "IAudioClient::Initialize(microphone)";
+}
+
+bool checkEndpointResult(WasapiCaptureEndpoint endpoint, HRESULT hr, const char* label) {
+    if (SUCCEEDED(hr)) {
+        return true;
+    }
+    if (endpoint == WasapiCaptureEndpoint::Microphone && hr == E_ACCESSDENIED) {
+        std::cerr << "ERROR: Microphone access denied by Windows privacy settings (hr=0x"
+                  << std::hex << static_cast<unsigned long>(hr) << std::dec << ")"
+                  << std::endl;
+        return false;
+    }
+    return succeeded(hr, label);
+}
+
 GUID audioSubtypeFromFormat(WAVEFORMATEX* format) {
     if (format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
         return MFAudioFormat_Float;
@@ -238,12 +257,12 @@ bool WasapiLoopbackCapture::initialize(WasapiCaptureEndpoint endpoint, const std
     selectedDeviceName_ = getDeviceFriendlyName(device_.Get());
 
     hr = device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &audioClient_);
-    if (!succeeded(hr, "IMMDevice::Activate(IAudioClient)")) {
+    if (!checkEndpointResult(endpoint, hr, "IMMDevice::Activate(IAudioClient)")) {
         return false;
     }
 
     hr = audioClient_->GetMixFormat(&mixFormat_);
-    if (!succeeded(hr, "IAudioClient::GetMixFormat") || !mixFormat_) {
+    if (!checkEndpointResult(endpoint, hr, "IAudioClient::GetMixFormat") || !mixFormat_) {
         return false;
     }
 
@@ -254,6 +273,7 @@ bool WasapiLoopbackCapture::initialize(WasapiCaptureEndpoint endpoint, const std
 
     const DWORD baseFlags =
         endpoint == WasapiCaptureEndpoint::SystemLoopback ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0;
+    const char* initLabel = initializeLabelForEndpoint(endpoint);
     useEventCallback_ = false;
     if (audioEvent_) {
         CloseHandle(audioEvent_);
@@ -276,18 +296,24 @@ bool WasapiLoopbackCapture::initialize(WasapiCaptureEndpoint endpoint, const std
                 std::cerr << "WARNING: IAudioClient::SetEventHandle failed (hr=0x" << std::hex
                           << hr << std::dec << "); falling back to 5ms polling" << std::endl;
                 audioClient_.Reset();
-                if (!succeeded(device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &audioClient_),
-                               "IMMDevice::Activate(IAudioClient fallback)")) {
+                if (!checkEndpointResult(
+                        endpoint,
+                        device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &audioClient_),
+                        "IMMDevice::Activate(IAudioClient fallback)")) {
                     return false;
                 }
             }
+        } else if (endpoint == WasapiCaptureEndpoint::Microphone && hr == E_ACCESSDENIED) {
+            return checkEndpointResult(endpoint, hr, initLabel);
         } else {
             std::cerr << "INFO: WASAPI AUDCLNT_STREAMFLAGS_EVENTCALLBACK unavailable (hr=0x"
                       << std::hex << hr << std::dec << "); falling back to 5ms polling"
                       << std::endl;
             audioClient_.Reset();
-            if (!succeeded(device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &audioClient_),
-                           "IMMDevice::Activate(IAudioClient fallback)")) {
+            if (!checkEndpointResult(
+                    endpoint,
+                    device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &audioClient_),
+                    "IMMDevice::Activate(IAudioClient fallback)")) {
                 return false;
             }
         }
@@ -305,7 +331,7 @@ bool WasapiLoopbackCapture::initialize(WasapiCaptureEndpoint endpoint, const std
             0,
             mixFormat_,
             nullptr);
-        if (!succeeded(hr, "IAudioClient::Initialize(loopback)")) {
+        if (!checkEndpointResult(endpoint, hr, initLabel)) {
             return false;
         }
     }

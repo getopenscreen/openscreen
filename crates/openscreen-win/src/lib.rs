@@ -2620,9 +2620,47 @@ mod tests {
             "E-5: ApplyStudioPreset must write legacyEditor.shadowIntensity"
         );
 
-        // E-6: Cursor size defaults to 180.0 (3.60x) and ResetCursorSize writes 3.6.
+        // E-6: Cursor size defaults to 180.0 (3.60x), allows down to 25.0 (0.50x, #1847),
+        // and ResetCursorSize writes 3.6.
         let fresh = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
         assert!((fresh.cursor_size_pct - 180.0).abs() < 1e-4, "E-6 default cursor_size_pct=180.0");
+        assert!(
+            !fresh.auto_transcribe_import,
+            "#1733: auto_transcribe_import must default to false (opt-in STT download)"
+        );
+        state.apply_panel_action(InspectorControlAction::SetCursorSize(25.0));
+        assert!((state.cursor_size_pct - 25.0).abs() < 1e-4, "#1847 min cursor size 0.50x");
+        assert!(
+            (state.doc.legacy_editor.as_ref().unwrap()["cursorSize"].as_f64().unwrap() - 0.5).abs()
+                < 1e-4
+        );
+        state.apply_panel_action(InspectorControlAction::SetCursorSize(10.0));
+        assert!((state.cursor_size_pct - 25.0).abs() < 1e-4, "#1847 clamp below 0.50x");
+        state.facet = InspectorFacet::Cursor;
+        let cur_layout = compute_editor_layout(&state, 1280.0, 800.0);
+        let cur_slider = cur_layout
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "cur.size")
+            .expect("cur.size slider");
+        assert_eq!(cur_slider.value_label, "0.50×");
+        assert!(cur_slider.slider_frac.abs() < 1e-4);
+        assert_eq!(
+            crate::ui_model::slider_value_from_x(
+                cur_slider.rect,
+                cur_slider.rect.x,
+                &InspectorControlAction::SetCursorSize(180.0)
+            ),
+            Some(InspectorControlAction::SetCursorSize(25.0))
+        );
+        assert_eq!(
+            crate::ui_model::slider_value_from_x(
+                cur_slider.rect,
+                cur_slider.rect.x + cur_slider.rect.width,
+                &InspectorControlAction::SetCursorSize(180.0)
+            ),
+            Some(InspectorControlAction::SetCursorSize(300.0))
+        );
         state.apply_panel_action(InspectorControlAction::SetCursorSize(250.0));
         state.apply_panel_action(InspectorControlAction::ResetCursorSize);
         assert!((state.cursor_size_pct - 180.0).abs() < 1e-4);

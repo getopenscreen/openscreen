@@ -1,10 +1,144 @@
 # MCP server
 
-## Native V3 transcript and media
+## Native V3 live MCP, perception, media & skills
 
-The native server edits saved [Transcript V3](transcript-v3.md) projects. The desktop, CLI and
-MCP share the document projection, edit commands, media planner and renderer. The Electron
-transport and tool reference further down describes the 2.5 release.
+The native Rust MCP server (`openscreen-mcp`, wired into `openscreen-app` and `openscreen-cli`)
+provides **100% v2.5 tool parity plus all V3 native Transcript, Shader Effects, and Embedded
+Skills tools**. The desktop shells (Windows, macOS, Linux), CLI, in-app ACP Chat (`AcpChatController`
+bound automatically to ephemeral loopback Live MCP), and external MCP clients all share the exact
+same tool registry, schemas, document projection, perception pipeline, media planner, and
+compositor renderer.
+
+### Live Mode vs Closed-Project Mode
+
+OpenScreen V3 operates in two modes transparently across both the in-app loopback HTTP server
+(`http://127.0.0.1:<port>/mcp`) and the stdio launcher (`openscreen-mcp` / `openscreen-cli mcp`):
+
+| Aspect | Live Mode (project open in desktop editor) | Closed-Project Mode (disk project / headless) |
+|---|---|---|
+| `projectId` parameter | **Optional** — omit `projectId` (or pass the open project's ID) to target the live open editor document directly. | Required when no live editor is open (`listProjects` lists available IDs). |
+| Checkpoints | Optional — every mutating call applies through `LiveEditorHost` as **one undo step** (`Ctrl+Z` / `Cmd+Z`). | **Required** — call `createCheckpoint` first; `restoreCheckpoint` rolls back disk edits. |
+| Concurrency guard | Optimistic revision guard (`expectedRevision` checked inside `LiveEditorHost::apply`); concurrent user edits return a conflict telling the client to re-read. | Per-project atomic persistence + stale-revision checks on `editNarration`. |
+| Undo & persistence | Live edits appear immediately in the editor canvas/timeline and push onto `CommandHistory` (Windows Win32 `WinLiveEditorHost`, macOS Swift `FfiLiveEditorHost`, Linux GTK4 `LinuxLiveEditorHost`). | Atomic write via `ProjectStore::save_project`. |
+
+### Local App Channel (`mcp-app.json` + Named Pipe / Unix Socket)
+
+When any native desktop shell runs, `McpRuntimeController::start_app_channel()` starts an
+authenticated local IPC server (`openscreen_app::app_channel`) and writes
+`<config_dir>/mcp-app.json` (`{ pid, endpoint, token }`, mode `0600` on Unix):
+
+- **Windows**: Named Pipe `\\.\pipe\openscreen-mcp-<pid>-<nonce>`
+- **macOS & Linux**: Unix domain socket `<config_dir>/mcp-<pid>.sock` (mode `0600`)
+
+Every connection authenticates with the per-launch bearer token from `mcp-app.json`. When an
+external client launches `openscreen-mcp` or `openscreen-cli mcp` over stdio, the stdio process
+discovers the live desktop via `mcp-app.json` (ignoring stale files whose PID is dead) and
+forwards JSON-RPC calls to the running app so live editing, undo history, checkpoints, and live
+capture stay unified in one authority. When no desktop app is running, stdio falls back cleanly
+to headless disk mode.
+
+### Multimodal Visual & Audio Perception
+
+Six pure-Rust perception tools (`crates/openscreen-mcp/src/tools/perception.rs`, backed by
+`AppMcpPerceptionBackend` in `crates/openscreen-app/src/mcp_runtime.rs`) let agents inspect
+video, cursor telemetry, and audio mixes without guessing:
+
+- **`getFrames`**: Renders up to 12 frames (`maxWidth` up to 1280 px, or full-resolution `region`
+  crop `{ x, y, width, height }` in normalized `[0, 1]` coordinates) from the project timeline or
+  a local video file and returns MCP `image` (`image/jpeg`, base64) content blocks alongside
+  timestamp captions. Never fabricates placeholder frames.
+- **`getContactSheet`**: Renders up to 36 timestamped tiles in a single 1280 px `image/jpeg`
+  contact sheet (`compose_contact_sheet`).
+- **`getBeforeAfter`**: Compares up to 6 moments between a named/latest checkpoint and the
+  current document, returning a 2-column paired `image/jpeg` sheet plus per-moment
+  `changedRegion` bounding boxes and changed-pixel fractions (`compose_before_after_sheet`).
+- **`getCursorTrack`**: Reads `.cursor.json` telemetry (`read_document_cursor_track`) with
+  honest `ok` / `no-sidecar` / `unavailable` status reporting and optional `maxPoints` sampling.
+- **`getAudioReport`**: Measures integrated loudness (LUFS, ITU-R BS.1770-4 / EBU R128), true
+  peak (dBTP), RMS (dBFS), and silence spans (`>= 0.5 s` below `-60 dBFS`, mapped back to ruler
+  seconds) on the project mix, a solo `audioId`, or a standalone media file.
+- **`exportAudio`**: Exports the project mix or a single `audioId` track atomically to an unused
+  absolute path (`.wav`, `.mp3`, `.m4a`, `.aac`, `.flac`, `.ogg`; gated by edit permission).
+
+### Self-Sufficient Embedded Skills (`listSkills` / `getSkill`)
+
+All 9 workflow Markdown guides from `plugin/skills/openscreen-*/` (including the WGSL
+`openscreen-effects/references/cookbook.md`) are compiled directly into `openscreen-mcp` via
+`include_str!`:
+
+- **`listSkills`**: Lists all 8 embedded OpenScreen guides (`openscreen-demo`,
+  `openscreen-capture`, `openscreen-motion`, `openscreen-effects`, `openscreen-sound`,
+  `openscreen-review`, `openscreen-deliver`, `openscreen-avatar`) with titles, summaries, and
+  reference files.
+- **`getSkill`**: Returns the full Markdown workflow guide or reference (e.g.
+  `{ "name": "openscreen-effects", "reference": "references/cookbook.md" }`).
+
+Because the guides are embedded in the MCP binary, sandboxed or ACP agents running with
+filesystem access disabled still have the complete editing, capture, review, sound, avatar, and
+WGSL effect cookbook at runtime.
+
+### Complete Native Tool Catalog & 3-OS Live Capture
+
+The native server exposes the full **v2.5 + V3** toolset (verified automatically by
+`crates/openscreen-mcp/tests/plugin_parity_contract.rs` against `plugin/evals/mocks/openscreen/_tools.json`
+and all `plugin/skills/openscreen-*/SKILL.md` files), with optional `projectId` on every
+project-scoped tool:
+
+- **Projects, Checkpoints & Media**: `listProjects`, `createProject` (blank or from `videoPath`
+  with auto-probe & auto-zooms), `setProjectInfo`, `getCurrentDocument`, `getProjectSummary`,
+  `validateDocument`, `buildScene`, `createCheckpoint`, `restoreCheckpoint`, `readCheckpoint`,
+  `importRecording`, `importMedia` (video, audio, and `.png`/`.jpg`/`.jpeg`/`.webp` converted to
+  a silent `.still.mp4` clip via FFmpeg), `removeMedia`, `setPointerTrack`.
+- **Perception & Exports**: `getFrames`, `getContactSheet`, `getBeforeAfter`, `getCursorTrack`,
+  `getAudioReport`, `exportAudio`, `exportVideo`, `exportCaptions`.
+- **Timeline, Motion, Look & Shaders**: `addZooms`, `addAutoZooms`, `setZoom`, `addZoom`,
+  `moveZoom`, `addTrims`, `setTrim`, `addTrim`, `removeTrim`, `setClipRange`, `moveClip`,
+  `insertClip`, `duplicateClip`, `removeClip`, `replaceTimeline`, `addSpeed`, `setSpeed`,
+  `addAnnotation`, `setAnnotation`, `moveAnnotation`, `addLayoutChange`, `setLayoutPreset`,
+  `moveLayoutBoundary`, `setLayoutRegion`, `addAudio`, `setAudio`, `setAspectRatio`,
+  `setEditorSettings`, `listStylePresets`, `applyStylePreset`, `removeModifier`, `addEffect`,
+  `setEffect`, `setEffectDefinition`, `getEffect`, `checkShaderEffect` (plus
+  `openscreen://effects/contract` and `openscreen://schema/v9` MCP resources).
+- **Transcript V3, Captions & Avatar**: `getNarration`, `editNarration`, `reviewNarration`,
+  `generateNarration` (explicit user approval gate: `reviewId` + `allowPaid: true`),
+  `transcribe`, `transcribeClip`, `transcribeFile`, `getTranscriptWords`, `setWordText`,
+  `removeWords`, `getCaptions`, `getCaptionSettings`, `setCaptionSettings`, `updateCaptions`,
+  `getCaptionTranslationUnits`, `putCaptionTranslation`, `removeCaptionTranslation`,
+  `setVocabulary`, `getAudioProviders`, `setAudioSettings`, `insertTranscriptSpeech`,
+  `generateTranscriptVoice`, `getAvatarStatus`, `configureAvatar`, `ensureAvatarIdleLoop`,
+  `generateAvatarTimeline`, `generateAvatarClip`, `switchClipCameraSource`.
+- **Embedded Skills**: `listSkills`, `getSkill`.
+
+### Native V3 transcript and media
+
+Transcript V3 narration (`getNarration`, `editNarration`, `reviewNarration`, `generateNarration`),
+local Whisper (`transcribe`, `transcribeClip`, `transcribeFile`), captions (`getCaptions`,
+`getCaptionTranslationUnits`, `putCaptionTranslation`, `removeCaptionTranslation`, `setVocabulary`,
+`exportCaptions`), and Avatar/Voice tools (`getAvatarStatus`, `configureAvatar`,
+`ensureAvatarIdleLoop`, `generateAvatarTimeline`, `generateAvatarClip`, `switchClipCameraSource`)
+all share the same approval-gated planner and document mutators across Live Mode and Closed-Project
+Mode. Any paid `fal.ai` generation requires an explicit prior `reviewNarration` + user approval
+(`reviewId` + `allowPaid: true`).
+
+- **Live Capture (`listSources`, `startRecording`, `stopRecording`, `waitForRecording`)**:
+  Routed through `LiveCaptureHost` when a desktop shell is running; in pure headless stdio mode
+  with no desktop app connected, these tools return a structured `desktop_app_required` error
+  rather than simulating capture:
+  - **Windows (`WinLiveEditorHost` in `crates/openscreen-win/src/win_shell.rs`)**: Enumerates
+    displays, open windows, WASAPI microphones, and DirectShow/MF cameras via
+    `WM_APP_MCP_LIVE`, drives `wgc-capture.exe` + `cursor-sampler.exe`, and synchronizes
+    `stopRecording` / `waitForRecording` via a completion `Condvar` until the project and
+    auto-zooms are saved.
+  - **macOS (`AppServicesStore.swift` via `os_app_mcp_set_live_host`)**: Bridges onto
+    `NativeScreenCaptureManager.shared` and `WebcamCaptureManager.shared`. Verifies
+    `CGPreflightScreenCaptureAccess()` and macOS 15.2+ system picker requirements, returning
+    explicit permission/picker guidance when Screen Recording access or source selection is
+    missing.
+  - **Linux (`LinuxLiveEditorHost` in `native/linux/openscreen-linux/src/widgets/app.rs`)**:
+    Dispatches on the GTK4 main loop to enumerate GDK monitors, PipeWire/PulseAudio microphones,
+    and V4L2 cameras, launches `openscreen-pipewire-helper` via the HUD, explicitly flags
+    Wayland XDG `ScreenCast` portal confirmation when on Wayland, and refuses cleanly in
+    headless sessions without a display server.
 
 ### Start the native server
 

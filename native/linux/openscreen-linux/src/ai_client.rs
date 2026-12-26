@@ -1,9 +1,12 @@
 //! Real `HttpsSseTransport` wiring for `ChatStripPanelWidget` using
 //! `openscreen_core::ai_http` and `LinuxSecretServiceStore`.
 
+use std::path::Path;
+
 use anyhow::Result;
+use openscreen_app::agent_host::{run_mcp_chat_turn, DEFAULT_CHAT_MAX_TURNS};
 use openscreen_core::ai::{
-    get_provider_definition, run_agent_loop, AgentLoopConfig, AgentRunResult, ChatMessage,
+    get_provider_definition, AgentLoopConfig, AgentRunResult, ChatMessage,
 };
 use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig, TextDeltaCallback};
 use openscreen_core::document::AxcutDocument;
@@ -51,8 +54,10 @@ pub fn resolve_provider_auth(
 }
 
 /// Execute one agent turn against a real `HttpsSseTransport` endpoint (HTTPS via curl on Linux
-/// or plain HTTP loopback `http://127.0.0.1:<port>` for local gateways and integration tests).
+/// or plain HTTP loopback `http://127.0.0.1:<port>` for local gateways and integration tests)
+/// backed by the SSOT `openscreen-mcp` tool host.
 pub fn run_live_https_agent_turn(
+    config_dir: &Path,
     doc: &AxcutDocument,
     history: &[ChatMessage],
     user_prompt: &str,
@@ -77,9 +82,9 @@ pub fn run_live_https_agent_turn(
         model: auth.model.clone(),
         allow_agent_edits,
         reasoning_effort: None,
-        max_turns: 8,
+        max_turns: DEFAULT_CHAT_MAX_TURNS,
     };
-    run_agent_loop(doc, history, user_prompt, &loop_cfg, &mut transport)
+    run_mcp_chat_turn(config_dir, doc, history, user_prompt, &loop_cfg, &mut transport)
 }
 
 #[cfg(test)]
@@ -144,7 +149,8 @@ mod tests {
         assert_eq!(auth.source, CredentialSource::Vault);
 
         let doc = create_empty_document("ai_http", "AI HTTP", "2026-01-01T00:00:00Z");
-        let res = run_live_https_agent_turn(&doc, &[], "Summarize", &auth, true, None).unwrap();
+        let tmp = std::env::temp_dir().join("openscreen_linux_ai_client_test");
+        let res = run_live_https_agent_turn(&tmp, &doc, &[], "Summarize", &auth, true, None).unwrap();
         assert_eq!(res.answer, "Applied cut.");
         assert_eq!(res.final_history.len(), 2);
         server.join().unwrap();

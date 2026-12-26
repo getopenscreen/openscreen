@@ -331,7 +331,8 @@ public final class AppDocumentController: ObservableObject {
     private var commandHistory = OpenScreenCommandHistory()
 
     private var isHydratingComposition = false
-    private var documentRevision: UInt64 = 0
+    /// Monotonic document revision bumped on every mutation, undo/redo, or project load.
+    public private(set) var documentRevision: UInt64 = 1
     private var cachedKeptRawSpans: [(start: Double, end: Double)]?
     private var cachedSortedClips: [AxcutClipModel]?
     private var cachedAudioBoundaries: [Double]?
@@ -1455,6 +1456,69 @@ public final class AppDocumentController: ObservableObject {
             lastError = error.localizedDescription
             return nil
         }
+    }
+
+    /// Serialize the current in-memory document and revision for the native MCP live editor host.
+    public func liveEditorSnapshotJSON() -> String? {
+        guard !document.project.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        guard let docJSON = try? makeSnapshot() else { return nil }
+        let payload: [String: Any] = [
+            "projectId": document.project.id,
+            "revision": documentRevision,
+            "documentJson": docJSON,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else {
+            return nil
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Revision-guarded live MCP mutation pushing ONE atomic Undo step (`Cmd+Z`) and
+    /// refreshing Metal preview, timeline, composition, audio, and narration immediately.
+    public func applyLiveMcpDocument(
+        expectedRevision: UInt64,
+        nextDocJSON: String,
+        summary: String
+    ) -> String {
+        if expectedRevision != documentRevision {
+            return "{\"status\":\"stale_revision\",\"currentRevision\":\(documentRevision)}"
+        }
+        do {
+            try applyAgentDocumentJSON(nextDocJSON)
+            let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastCommandLabel = trimmed.isEmpty ? "MCP Edit" : "MCP: \(trimmed)"
+            return "{\"status\":\"applied\",\"newRevision\":\(documentRevision)}"
+        } catch {
+            let payload: [String: Any] = [
+                "status": "failed",
+                "message": error.localizedDescription,
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload) {
+                return String(decoding: data, as: UTF8.self)
+            }
+            return "{\"status\":\"failed\",\"message\":\"Live MCP apply failed\"}"
+        }
+    }
+
+    /// Apply a mutated `AxcutDocument` JSON produced by the SSOT MCP chat turn
+    /// (`os_app_ai_chat_turn_json`), updating undo history, legacy composition state,
+    /// live audio engine assets, and Transcript V3 narration projection.
+    public func applyAgentDocumentJSON(_ json: String) throws {
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        let decoded = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
+        undoSources.append(.localSnapshot(document))
+        redoSources.removeAll()
+        document = decoded
+        dirty = true
+        hydrateCompositionFromLegacyEditor()
+        syncCoreDocumentFromModel()
+        syncAudioAssetsToEngine()
+        syncTransportAfterEdit()
+        narration.reload(self)
     }
 
     public func transcribeCoreLoopback(request: SttTranscribeRequestDTO) -> SttTranscribeResponseDTO? {

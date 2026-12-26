@@ -1545,10 +1545,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "openscreen-acp"
+version = "3.0.0-rc.11"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openscreen-app"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
+ "image",
  "openscreen-compositor",
  "openscreen-core",
  "openscreen-mcp",

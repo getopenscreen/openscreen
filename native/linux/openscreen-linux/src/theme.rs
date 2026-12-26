@@ -864,6 +864,15 @@ switch:checked {{
     font-size: 11px;
     padding: 2px 8px;
 }}
+.openscreen-badge-saved {{
+    background-color: {surface_2};
+    color: {fg_2};
+    border: {panel_border_w} solid {border_hi};
+    border-radius: {r_badge}px;
+    font-weight: 500;
+    font-size: 11px;
+    padding: 2px 8px;
+}}
 .openscreen-badge-warn {{
     background-color: {warn_soft};
     color: {warn};

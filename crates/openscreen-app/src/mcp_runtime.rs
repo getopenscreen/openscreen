@@ -21,14 +21,20 @@ use openscreen_core::secrets::{
 };
 use openscreen_core::store::{next_unique_id, ProjectStore};
 use openscreen_mcp::http::McpHttpServer;
+pub use openscreen_mcp::tools::{
+    LiveApplyResult, LiveCaptureHost, LiveEditorHost, LiveEditorSnapshot,
+};
 use openscreen_mcp::tools::{
-    McpAvatarReference, McpAvatarStatus, McpAvatarTimelineSegmentResolved, McpConfigureAvatarRequest,
-    McpEnsureAvatarIdleLoopOutcome, McpEnsureAvatarIdleLoopRequest, McpGenerateAvatarClipOutcome,
-    McpGenerateAvatarClipRequest, McpGenerateAvatarTimelineOutcome,
-    McpGenerateAvatarTimelineRequest, McpInsertSpeechOutcome, McpInsertSpeechRequest,
-    McpSpeechBackend,
+    McpAvatarReference, McpAvatarStatus, McpAvatarTimelineSegmentResolved,
+    McpBeforeAfterPair, McpBeforeAfterSheet, McpConfigureAvatarRequest, McpContactSheetTile,
+    McpEnsureAvatarIdleLoopOutcome, McpEnsureAvatarIdleLoopRequest, McpExtractedFrame,
+    McpFrameRegion, McpGenerateAvatarClipOutcome, McpGenerateAvatarClipRequest,
+    McpGenerateAvatarTimelineOutcome, McpGenerateAvatarTimelineRequest, McpInsertSpeechOutcome,
+    McpInsertSpeechRequest, McpPerceptionBackend, McpProbedMedia, McpSpeechBackend, McpStillClip,
 };
 use openscreen_mcp::McpServer;
+
+use crate::app_channel::AppChannelServer;
 
 const VAULT_MCP_TOKEN_ACCOUNT: &str = "openscreen.mcp.token";
 
@@ -201,10 +207,36 @@ pub fn export_snapshot(
         matches!(format.as_str(), "mp4" | "gif"),
         "Choose an MP4 or GIF output"
     );
+    let raw_quality = options.quality.as_deref().unwrap_or("balanced");
+    let (quality, default_dims) = match raw_quality {
+        "balanced" => ("balanced", None),
+        "high" => ("high", None),
+        "medium" => ("balanced", Some(openscreen_core::scene::compute_export_dimensions(doc, "medium", None))),
+        "good" => ("balanced", Some(openscreen_core::scene::compute_export_dimensions(doc, "good", None))),
+        "source" => ("high", Some(openscreen_core::scene::compute_export_dimensions(doc, "source", None))),
+        _ => anyhow::bail!("Invalid quality"),
+    };
+    let (default_w, default_h) = if format == "gif" && options.width.is_none() && options.height.is_none() {
+        let max_h: u32 = match options.gif_size.as_deref().unwrap_or("medium") {
+            "small" => 480,
+            "large" => 1080,
+            "original" => 2160,
+            _ => 720,
+        };
+        let (bw, bh) = openscreen_core::scene::compute_export_dimensions(doc, "good", None);
+        if bh > max_h && bh > 0 {
+            let scaled_w = (((u64::from(bw) * u64::from(max_h)) / u64::from(bh)) as u32).max(VideoExport::MIN_SIDE);
+            (scaled_w + (scaled_w % 2), max_h + (max_h % 2))
+        } else {
+            (bw, bh)
+        }
+    } else {
+        default_dims.unwrap_or((1920, 1080))
+    };
     let (width, height, fps) = (
-        options.width.unwrap_or(1920),
-        options.height.unwrap_or(1080),
-        options.fps.unwrap_or(30),
+        options.width.unwrap_or(default_w),
+        options.height.unwrap_or(default_h),
+        options.fps.unwrap_or(if format == "gif" { 15 } else { 30 }),
     );
     let sides = VideoExport::MIN_SIDE..=VideoExport::MAX_SIDE;
     ensure!(
@@ -215,8 +247,6 @@ pub fn export_snapshot(
         format != "gif" || (5..=30).contains(&fps),
         "GIF accepts 5 to 30 fps"
     );
-    let quality = options.quality.as_deref().unwrap_or("balanced");
-    ensure!(matches!(quality, "balanced" | "high"), "Invalid quality");
     openscreen_core::document::validate_document(doc)?;
     ensure!(!doc.timeline.clips.is_empty(), "No footage to export");
     ensure!(
@@ -285,8 +315,357 @@ pub fn headless_server(store: ProjectStore, allow_edits: bool) -> McpServer {
         server.ctx.exporter = Some(export_snapshot);
         server.ctx.shader_checker = Some(check_shader_effect_native);
     }
+    server.ctx.perception = Some(perception_backend(config_dir.clone()));
     server.ctx.speech_backend = Some(narration_backend(config_dir, None));
     server
+}
+
+/// Pure-Rust perception, audio, media probing, style-preset, and auto-zoom backend shared by
+/// headless stdio MCP, loopback HTTP MCP, the local app channel, and in-app AI Chat.
+pub fn perception_backend(config_dir: PathBuf) -> Arc<dyn McpPerceptionBackend> {
+    Arc::new(AppMcpPerceptionBackend { config_dir })
+}
+
+pub struct AppMcpPerceptionBackend {
+    config_dir: PathBuf,
+}
+
+impl AppMcpPerceptionBackend {
+    fn still_frame_size(width: u32, height: u32) -> (Option<(u32, u32)>, u32, u32) {
+        const MAX_W: f64 = 3840.0;
+        const MAX_H: f64 = 2160.0;
+        let k = (MAX_W / f64::from(width.max(1))).min(MAX_H / f64::from(height.max(1)));
+        let scaled = if k < 1.0 {
+            Some((
+                ((f64::from(width) * k).round() as u32).max(2),
+                ((f64::from(height) * k).round() as u32).max(2),
+            ))
+        } else {
+            None
+        };
+        let (w, h) = scaled.unwrap_or((width.max(2), height.max(2)));
+        (scaled, w + (w % 2), h + (h % 2))
+    }
+
+    fn probe_image_dimensions(ffmpeg: &Path, image_path: &Path) -> anyhow::Result<(u32, u32)> {
+        if let Ok(reader) = image::ImageReader::open(image_path) {
+            if let Ok(guessed) = reader.with_guessed_format() {
+                if let Ok((w, h)) = guessed.into_dimensions() {
+                    if w > 0 && h > 0 {
+                        return Ok((w, h));
+                    }
+                }
+            }
+        }
+        // Fallback via FFmpeg (covers formats like WebP or EXIF-rotated photos).
+        let mut cmd = std::process::Command::new(ffmpeg);
+        settings_store::configure_hidden_command(&mut cmd);
+        let out = cmd
+            .args(["-hide_banner", "-nostdin", "-i"])
+            .arg(image_path)
+            .args(["-frames:v", "1", "-vf", "showinfo", "-f", "null", "-"])
+            .output()
+            .context("failed to probe image dimensions via FFmpeg")?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        for line in stderr.lines() {
+            if line.contains("Parsed_showinfo") {
+                if let Some(after) = line.split(" s:").nth(1) {
+                    if let Some(tok) = after.split_whitespace().next() {
+                        if let Some((ws, hs)) = tok.split_once('x') {
+                            if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
+                                if w > 0 && h > 0 {
+                                    return Ok((w, h));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(probe) = crate::media_probe::parse_ffmpeg_probe_output(&stderr) {
+            if probe.width > 0 && probe.height > 0 {
+                return Ok((probe.width, probe.height));
+            }
+        }
+        anyhow::bail!("\"{}\" could not be read as an image.", image_path.display())
+    }
+}
+
+impl McpPerceptionBackend for AppMcpPerceptionBackend {
+    fn render_project_frames(
+        &self,
+        doc: &AxcutDocument,
+        ruler_times: &[f64],
+        max_width: u32,
+    ) -> anyhow::Result<Vec<McpExtractedFrame>> {
+        let frames = crate::frame_extract::render_project_frames(doc, ruler_times, max_width)?;
+        Ok(frames
+            .into_iter()
+            .map(|f| McpExtractedFrame {
+                sec: f.sec,
+                width: f.width,
+                height: f.height,
+                jpeg: f.jpeg,
+            })
+            .collect())
+    }
+
+    fn extract_video_file_frames(
+        &self,
+        path: &Path,
+        times: &[f64],
+        max_width: u32,
+    ) -> anyhow::Result<Vec<McpExtractedFrame>> {
+        let frames = crate::frame_extract::extract_video_file_frames(path, times, max_width)?;
+        Ok(frames
+            .into_iter()
+            .map(|f| McpExtractedFrame {
+                sec: f.sec,
+                width: f.width,
+                height: f.height,
+                jpeg: f.jpeg,
+            })
+            .collect())
+    }
+
+    fn crop_jpeg(
+        &self,
+        jpeg: &[u8],
+        region: &McpFrameRegion,
+        max_width: u32,
+    ) -> anyhow::Result<Vec<u8>> {
+        crate::contact_sheet::crop_jpeg(
+            jpeg,
+            &crate::contact_sheet::FrameRegion {
+                x: region.x,
+                y: region.y,
+                width: region.width,
+                height: region.height,
+            },
+            max_width,
+        )
+    }
+
+    fn compose_contact_sheet(
+        &self,
+        tiles: &[McpContactSheetTile],
+        columns: usize,
+    ) -> anyhow::Result<(Vec<u8>, u32, u32)> {
+        let native_tiles: Vec<crate::contact_sheet::ContactSheetTile> = tiles
+            .iter()
+            .map(|t| crate::contact_sheet::ContactSheetTile {
+                jpeg: t.jpeg.clone(),
+                label: t.label.clone(),
+            })
+            .collect();
+        crate::contact_sheet::compose_contact_sheet(&native_tiles, columns)
+    }
+
+    fn compose_before_after_sheet(
+        &self,
+        pairs: &[McpBeforeAfterPair],
+        region: Option<&McpFrameRegion>,
+    ) -> anyhow::Result<McpBeforeAfterSheet> {
+        let native_pairs: Vec<crate::contact_sheet::BeforeAfterPair> = pairs
+            .iter()
+            .map(|p| crate::contact_sheet::BeforeAfterPair {
+                sec: p.sec,
+                before_jpeg: p.before_jpeg.clone(),
+                after_jpeg: p.after_jpeg.clone(),
+            })
+            .collect();
+        let native_region = region.map(|r| crate::contact_sheet::FrameRegion {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        });
+        let sheet = crate::contact_sheet::compose_before_after_sheet(
+            &native_pairs,
+            native_region.as_ref(),
+        )?;
+        Ok(McpBeforeAfterSheet {
+            jpeg: sheet.jpeg,
+            width: sheet.width,
+            height: sheet.height,
+            moments: serde_json::to_value(&sheet.moments)?,
+        })
+    }
+
+    fn read_document_cursor_track(
+        &self,
+        doc: &AxcutDocument,
+        asset_id: Option<&str>,
+        max_points: Option<usize>,
+    ) -> anyhow::Result<Value> {
+        let resolved_id = asset_id
+            .or(doc.project.primary_asset_id.as_deref())
+            .or_else(|| doc.assets.first().map(|a| a.id.as_str()))
+            .unwrap_or("");
+        let status = crate::cursor_track::read_document_cursor_track_with_max_points(
+            doc, asset_id, max_points,
+        )?;
+        Ok(status.to_tool_json(resolved_id))
+    }
+
+    fn probe_asset_cursor_telemetry(&self, video_path: Option<&Path>) -> Option<bool> {
+        crate::cursor_track::probe_asset_cursor_telemetry(video_path)
+    }
+
+    fn measure_document_audio(
+        &self,
+        doc: &AxcutDocument,
+        audio_id: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        let report = crate::audio_report::measure_document_audio(doc, audio_id)?;
+        Ok(serde_json::to_value(report)?)
+    }
+
+    fn measure_media_audio(&self, path: &Path) -> anyhow::Result<Value> {
+        let report = crate::audio_report::measure_media_audio(path)?;
+        Ok(serde_json::to_value(report)?)
+    }
+
+    fn export_audio_track_file(
+        &self,
+        doc: &AxcutDocument,
+        output_path: &Path,
+        format: &str,
+        audio_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        crate::audio_report::export_audio_track_file(doc, output_path, format, audio_id)
+    }
+
+    fn probe_media(&self, path: &Path) -> Option<McpProbedMedia> {
+        let info = crate::media_probe::probe_media_metadata(path)?;
+        Some(McpProbedMedia {
+            duration_sec: info.duration_sec,
+            width: info.width,
+            height: info.height,
+            fps: info.fps,
+            codec: info.codec,
+            has_audio: info.has_audio,
+            audio: info.audio,
+        })
+    }
+
+    fn make_still_clip(&self, image_path: &Path, hold_sec: f64) -> anyhow::Result<McpStillClip> {
+        let ffmpeg = settings_store::resolve_ffmpeg_executable()
+            .or_else(settings_store::find_ffmpeg_binary)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "OpenScreen found no FFmpeg executable to convert the image into a silent video clip."
+                )
+            })?;
+        let (img_w, img_h) = Self::probe_image_dimensions(&ffmpeg, image_path)?;
+        let (scaled, out_w, out_h) = Self::still_frame_size(img_w, img_h);
+
+        let stills_dir = self.config_dir.join("stills");
+        fs::create_dir_all(&stills_dir)?;
+        let stem = image_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("still");
+        let meta = fs::metadata(image_path)?;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        image_path.to_string_lossy().hash(&mut hasher);
+        mtime.hash(&mut hasher);
+        meta.len().hash(&mut hasher);
+        hold_sec.to_bits().hash(&mut hasher);
+        let hash8 = format!("{:08x}", (hasher.finish() & 0xffff_ffff) as u32);
+        let hold_ms = (hold_sec * 1000.0).round() as u64;
+        let out_path = stills_dir.join(format!("{stem}_{hash8}_{hold_ms}.still.mp4"));
+
+        if !out_path.is_file() {
+            let part_path = stills_dir.join(format!(
+                ".{stem}_{hash8}_{}.partial.mp4",
+                next_unique_id("still")
+            ));
+            let size_filter = match scaled {
+                Some((sw, sh)) => format!("scale={sw}:{sh}:flags=lanczos,"),
+                None => String::new(),
+            };
+            let vf = format!("{size_filter}pad={out_w}:{out_h}:0:0:black,format=yuv420p");
+            let enc_args = settings_store::select_h264_encoder_args(&ffmpeg);
+            let mut cmd = std::process::Command::new(&ffmpeg);
+            settings_store::configure_hidden_command(&mut cmd);
+            cmd.args([
+                "-y",
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-loop",
+                "1",
+                "-framerate",
+                "30",
+                "-i",
+            ])
+            .arg(image_path)
+            .args(["-t", &format!("{hold_sec:.3}"), "-an", "-vf", &vf])
+            .args(enc_args)
+            .args(["-g", "60", "-movflags", "+faststart", "-f", "mp4"])
+            .arg(&part_path);
+            let output = cmd.output().context("failed to run FFmpeg for image still clip")?;
+            if !output.status.success() {
+                let _ = fs::remove_file(&part_path);
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                anyhow::bail!(
+                    "FFmpeg failed converting image \"{}\" to a still clip: {}",
+                    image_path.display(),
+                    if stderr.is_empty() {
+                        format!("exit status {}", output.status)
+                    } else {
+                        stderr
+                    }
+                );
+            }
+            if let Err(err) = fs::rename(&part_path, &out_path) {
+                let _ = fs::remove_file(&part_path);
+                return Err(err).context("failed moving generated still clip into place");
+            }
+        }
+        let size_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+        Ok(McpStillClip {
+            path: out_path.to_string_lossy().into_owned(),
+            width: out_w,
+            height: out_h,
+            duration_sec: hold_sec,
+            size_bytes,
+        })
+    }
+
+    fn list_style_presets(&self) -> Vec<Value> {
+        crate::presets_store::StylePresetStore::new(&self.config_dir)
+            .list()
+            .into_iter()
+            .filter_map(|entry| serde_json::to_value(entry).ok())
+            .collect()
+    }
+
+    fn plan_auto_zooms_for_clip(
+        &self,
+        cursor_path: &Path,
+        clip_duration_ms: f64,
+        clip_id: &str,
+        clip_timeline_start_sec: f64,
+        clip_source_start_sec: f64,
+    ) -> Vec<openscreen_core::document::AxcutZoomRegion> {
+        crate::auto_zoom::plan_auto_zooms_from_cursor_json(
+            cursor_path,
+            clip_duration_ms,
+            clip_id,
+            clip_timeline_start_sec,
+            clip_source_start_sec,
+        )
+    }
 }
 
 #[cfg(feature = "compositor-bridge")]
@@ -1385,6 +1764,112 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
     }
 }
 
+struct DynamicLiveEditorHost {
+    inner: std::sync::RwLock<Option<Arc<dyn LiveEditorHost>>>,
+}
+
+impl DynamicLiveEditorHost {
+    fn new() -> Self {
+        Self {
+            inner: std::sync::RwLock::new(None),
+        }
+    }
+
+    fn set(&self, host: Option<Arc<dyn LiveEditorHost>>) {
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = host;
+        }
+    }
+}
+
+impl LiveEditorHost for DynamicLiveEditorHost {
+    fn snapshot(&self) -> Option<LiveEditorSnapshot> {
+        let host = self.inner.read().ok().and_then(|g| g.clone())?;
+        host.snapshot()
+    }
+
+    fn apply(
+        &self,
+        expected_revision: u64,
+        next_doc: AxcutDocument,
+        summary: &str,
+    ) -> LiveApplyResult {
+        let host = self.inner.read().ok().and_then(|g| g.clone());
+        match host {
+            Some(h) => h.apply(expected_revision, next_doc, summary),
+            None => LiveApplyResult::NoEditor,
+        }
+    }
+}
+
+struct DynamicLiveCaptureHost {
+    inner: std::sync::RwLock<Option<Arc<dyn LiveCaptureHost>>>,
+}
+
+impl DynamicLiveCaptureHost {
+    fn new() -> Self {
+        Self {
+            inner: std::sync::RwLock::new(None),
+        }
+    }
+
+    fn set(&self, host: Option<Arc<dyn LiveCaptureHost>>) {
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = host;
+        }
+    }
+}
+
+impl LiveCaptureHost for DynamicLiveCaptureHost {
+    fn list_sources(&self) -> anyhow::Result<Value> {
+        let host = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .context("Live screen capture is unavailable (no desktop capture host attached)")?;
+        host.list_sources()
+    }
+
+    fn start_recording(&self, request: &Value) -> anyhow::Result<Value> {
+        let host = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .context("Live screen capture is unavailable (no desktop capture host attached)")?;
+        host.start_recording(request)
+    }
+
+    fn stop_recording(&self, title: Option<&str>) -> anyhow::Result<Value> {
+        let host = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .context("Live screen capture is unavailable (no desktop capture host attached)")?;
+        host.stop_recording(title)
+    }
+
+    fn wait_for_recording(&self, timeout_ms: u64) -> anyhow::Result<Value> {
+        let host = self
+            .inner
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .context("Live screen capture is unavailable (no desktop capture host attached)")?;
+        host.wait_for_recording(timeout_ms)
+    }
+
+    fn is_recording(&self) -> bool {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|h| h.is_recording())
+    }
+}
+
 pub struct McpRuntimeController {
     projects_dir: PathBuf,
     config_dir: PathBuf,
@@ -1392,6 +1877,9 @@ pub struct McpRuntimeController {
     open_avatar_studio_flag: Arc<AtomicBool>,
     avatar_changed_flag: Arc<AtomicBool>,
     mutated_project_id: Arc<std::sync::Mutex<Option<String>>>,
+    live_editor: Arc<DynamicLiveEditorHost>,
+    live_capture: Arc<DynamicLiveCaptureHost>,
+    app_channel: Option<AppChannelServer>,
     shutdown: Option<Arc<AtomicBool>>,
     thread: Option<JoinHandle<()>>,
     status: McpRuntimeStatus,
@@ -1406,6 +1894,9 @@ impl McpRuntimeController {
             open_avatar_studio_flag: Arc::new(AtomicBool::new(false)),
             avatar_changed_flag: Arc::new(AtomicBool::new(false)),
             mutated_project_id: Arc::new(std::sync::Mutex::new(None)),
+            live_editor: Arc::new(DynamicLiveEditorHost::new()),
+            live_capture: Arc::new(DynamicLiveCaptureHost::new()),
+            app_channel: None,
             shutdown: None,
             thread: None,
             status: McpRuntimeStatus::default(),
@@ -1414,6 +1905,10 @@ impl McpRuntimeController {
 
     pub fn projects_dir(&self) -> &Path {
         &self.projects_dir
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
     }
 
     pub fn take_open_avatar_studio_request(&self) -> bool {
@@ -1444,10 +1939,77 @@ impl McpRuntimeController {
         self.projects_dir = projects_dir;
     }
 
+    /// Attach or detach the live native editor host. Takes effect immediately for both the
+    /// loopback HTTP MCP server and the local `app_channel` without restarting transports.
+    pub fn set_live_editor(&mut self, host: Option<Arc<dyn LiveEditorHost>>) {
+        self.live_editor.set(host);
+    }
+
+    /// Attach or detach the live native capture host. Takes effect immediately for both
+    /// transports without restarting them.
+    pub fn set_live_capture(&mut self, host: Option<Arc<dyn LiveCaptureHost>>) {
+        self.live_capture.set(host);
+    }
+
+    fn build_mcp_server(&self, allow_edits: bool) -> McpServer {
+        let store = ProjectStore::new(&self.projects_dir);
+        let mut srv = McpServer::new(store, allow_edits);
+        srv.ctx.media_probe = Some(crate::media_probe::prepare_document);
+        #[cfg(feature = "compositor-bridge")]
+        {
+            srv.ctx.exporter = Some(export_snapshot);
+            srv.ctx.shader_checker = Some(check_shader_effect_native);
+        }
+        let mutated_slot = Arc::clone(&self.mutated_project_id);
+        srv.ctx.on_project_saved = Some(Arc::new(move |pid: &str| {
+            if let Ok(mut guard) = mutated_slot.lock() {
+                *guard = Some(pid.to_owned());
+            }
+        }));
+        srv.ctx.perception = Some(perception_backend(self.config_dir.clone()));
+        srv.ctx.speech_backend = Some(Arc::new(AppMcpSpeechBackend {
+            config_dir: self.config_dir.clone(),
+            vault: self.vault.clone(),
+            open_avatar_studio_flag: Some(Arc::clone(&self.open_avatar_studio_flag)),
+            avatar_changed_flag: Arc::clone(&self.avatar_changed_flag),
+        }));
+        srv.ctx.live_editor = Some(Arc::clone(&self.live_editor) as Arc<dyn LiveEditorHost>);
+        srv.ctx.live_capture = Some(Arc::clone(&self.live_capture) as Arc<dyn LiveCaptureHost>);
+        srv
+    }
+
+    /// Start the local authenticated app channel (`<config_dir>/mcp-app.json` + Named Pipe /
+    /// Unix socket) so `openscreen-mcp` stdio clients can edit the live open project directly.
+    /// Always runs with `edits_enabled = true` (same-user local stdio rights), independent of
+    /// the optional HTTP port toggle.
+    pub fn start_app_channel(&mut self) -> anyhow::Result<()> {
+        self.start_app_channel_in(self.config_dir.clone())
+    }
+
+    pub fn start_app_channel_in(&mut self, config_dir: PathBuf) -> anyhow::Result<()> {
+        self.stop_app_channel();
+        let server = Arc::new(self.build_mcp_server(true));
+        let channel =
+            AppChannelServer::start(config_dir, Some(self.projects_dir.clone()), server)?;
+        self.app_channel = Some(channel);
+        Ok(())
+    }
+
+    pub fn stop_app_channel(&mut self) {
+        if let Some(mut ch) = self.app_channel.take() {
+            ch.close();
+        }
+    }
+
+    pub fn app_channel_endpoint(&self) -> Option<&str> {
+        self.app_channel.as_ref().map(AppChannelServer::endpoint)
+    }
+
     pub fn status(&self) -> &McpRuntimeStatus {
         &self.status
     }
 
+    /// Stop the optional loopback HTTP MCP server (leaving any local app channel running).
     pub fn stop(&mut self) {
         if let Some(flag) = self.shutdown.take() {
             flag.store(true, Ordering::Relaxed);
@@ -1456,6 +2018,12 @@ impl McpRuntimeController {
             let _ = handle.join();
         }
         self.status.running = false;
+    }
+
+    /// Stop both the optional HTTP MCP server and the local app channel (`mcp-app.json`).
+    pub fn stop_all(&mut self) {
+        self.stop();
+        self.stop_app_channel();
     }
 
     pub fn apply_settings(&mut self, settings: &McpSettings, token: &str) -> McpRuntimeStatus {
@@ -1481,27 +2049,7 @@ impl McpRuntimeController {
             return self.status.clone();
         }
 
-        let store = ProjectStore::new(&self.projects_dir);
-        let mut srv = McpServer::new(store, settings.allow_edits);
-        srv.ctx.media_probe = Some(crate::media_probe::prepare_document);
-        #[cfg(feature = "compositor-bridge")]
-        {
-            srv.ctx.exporter = Some(export_snapshot);
-            srv.ctx.shader_checker = Some(check_shader_effect_native);
-        }
-        let mutated_slot = Arc::clone(&self.mutated_project_id);
-        srv.ctx.on_project_saved = Some(Arc::new(move |pid: &str| {
-            if let Ok(mut guard) = mutated_slot.lock() {
-                *guard = Some(pid.to_owned());
-            }
-        }));
-        srv.ctx.speech_backend = Some(Arc::new(AppMcpSpeechBackend {
-            config_dir: self.config_dir.clone(),
-            vault: self.vault.clone(),
-            open_avatar_studio_flag: Some(Arc::clone(&self.open_avatar_studio_flag)),
-            avatar_changed_flag: Arc::clone(&self.avatar_changed_flag),
-        }));
-        let server = Arc::new(srv);
+        let server = Arc::new(self.build_mcp_server(settings.allow_edits));
         match McpHttpServer::bind(requested_port, active_token, server) {
             Ok(http) => {
                 let bound_port = http.port();
@@ -1538,7 +2086,7 @@ impl McpRuntimeController {
 
 impl Drop for McpRuntimeController {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_all();
     }
 }
 
@@ -2098,6 +2646,525 @@ mod tests {
         );
         let unchanged = store.get_project("p_fx_native").unwrap();
         assert!(unchanged.shader_effects.as_deref().unwrap_or(&[]).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_test_wav_with_silence(path: &Path) {
+        let sample_rate = 48_000u32;
+        let total_samples = (sample_rate as usize * 3) / 2; // 1.5 s mono
+        let mut pcm = Vec::with_capacity(total_samples * 2);
+        for i in 0..total_samples {
+            let t = i as f64 / f64::from(sample_rate);
+            let sample = if t < 0.45 || t >= 1.15 {
+                let amp = 0.25 * 32_767.0;
+                (amp * (2.0 * std::f64::consts::PI * 440.0 * t).sin()) as i16
+            } else {
+                0i16 // 0.7 s silence span (>= 0.5 s threshold)
+            };
+            pcm.extend_from_slice(&sample.to_le_bytes());
+        }
+        let data_len = pcm.len() as u32;
+        let mut wav = Vec::with_capacity(44 + pcm.len());
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.extend_from_slice(&pcm);
+        fs::write(path, wav).unwrap();
+    }
+
+    fn rpc_call(srv: &McpServer, id: i64, name: &str, args: Value) -> Value {
+        let raw = srv
+            .handle_json_str(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": args }
+                })
+                .to_string(),
+            )
+            .expect("RPC response");
+        serde_json::from_str(&raw).expect("valid JSON-RPC response")
+    }
+
+    fn first_text_json(resp: &Value) -> Value {
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("expected text content in {resp}"));
+        serde_json::from_str(text).unwrap_or_else(|e| panic!("expected JSON text ({e}): {text}"))
+    }
+
+    #[test]
+    fn mcp_perception_audio_presets_skills_and_media_end_to_end() {
+        let dir = std::env::temp_dir().join(format!(
+            "os_mcp_e2e_v25_{}",
+            next_unique_id("t")
+        ));
+        let config_dir = dir.join("config");
+        let projects_dir = dir.join("projects");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(&projects_dir).unwrap();
+
+        // Save a custom user Style Preset in config_dir so listStylePresets / applyStylePreset see it.
+        let mut custom_appearance = crate::presets_store::builtin_style_presets()[0].appearance.clone();
+        custom_appearance.padding_pct = 14.0;
+        custom_appearance.roundness_px = 20.0;
+        let saved_preset = crate::presets_store::StylePresetStore::new(&config_dir)
+            .create("Brand Mint", custom_appearance)
+            .unwrap();
+
+        // Build an MCP server wired exactly like McpRuntimeController / headless_server.
+        let mut srv = McpServer::new(ProjectStore::new(&projects_dir), true);
+        srv.ctx.media_probe = Some(crate::media_probe::prepare_document);
+        srv.ctx.perception = Some(perception_backend(config_dir.clone()));
+        srv.ctx.speech_backend = Some(narration_backend(config_dir.clone(), None));
+
+        // 1. Embedded Skills (`listSkills` + `getSkill` including WGSL cookbook).
+        let skills_resp = rpc_call(&srv, 1, "listSkills", json!({}));
+        assert_ne!(skills_resp["result"]["isError"], true);
+        let skills_payload = first_text_json(&skills_resp);
+        assert_eq!(skills_payload["skills"].as_array().unwrap().len(), 8);
+
+        let cookbook_resp = rpc_call(
+            &srv,
+            2,
+            "getSkill",
+            json!({ "name": "openscreen-effects", "reference": "references/cookbook.md" }),
+        );
+        assert_ne!(cookbook_resp["result"]["isError"], true);
+        let cookbook_payload = first_text_json(&cookbook_resp);
+        assert!(
+            cookbook_payload["content"]
+                .as_str()
+                .unwrap()
+                .contains("fn effect("),
+            "cookbook must contain real WGSL effect recipes"
+        );
+
+        // 2. Project creation + Style Presets (`listStylePresets` returns saved user preset + `applyStylePreset`).
+        let created = first_text_json(&rpc_call(
+            &srv,
+            3,
+            "createProject",
+            json!({ "title": "Audio & Media E2E" }),
+        ));
+        let pid = created["projectId"].as_str().unwrap().to_owned();
+        let _cp = first_text_json(&rpc_call(
+            &srv,
+            4,
+            "createCheckpoint",
+            json!({ "projectId": pid }),
+        ));
+
+        let presets_payload = first_text_json(&rpc_call(
+            &srv,
+            5,
+            "listStylePresets",
+            json!({ "projectId": pid }),
+        ));
+        let presets_arr = presets_payload["presets"].as_array().unwrap();
+        assert!(
+            presets_arr
+                .iter()
+                .any(|p| p["id"].as_str() == Some(saved_preset.id.as_str())),
+            "saved user preset must appear in listStylePresets: {presets_payload}"
+        );
+        let applied_preset = rpc_call(
+            &srv,
+            6,
+            "applyStylePreset",
+            json!({ "projectId": pid, "presetId": saved_preset.id }),
+        );
+        assert_ne!(
+            applied_preset["result"]["isError"], true,
+            "applyStylePreset failed: {applied_preset}"
+        );
+
+        // 3. Real WAV -> `importMedia`, `getAudioReport` (file + project mix), `exportAudio`, `removeMedia` guard.
+        let wav_path = dir.join("tone_and_silence.wav");
+        write_test_wav_with_silence(&wav_path);
+
+        let imported_audio = first_text_json(&rpc_call(
+            &srv,
+            7,
+            "importMedia",
+            json!({ "projectId": pid, "path": wav_path.to_string_lossy() }),
+        ));
+        assert_eq!(imported_audio["ok"], true);
+        assert_eq!(imported_audio["kind"], "audio");
+        let audio_asset_id = imported_audio["assetId"].as_str().unwrap().to_owned();
+
+        // Direct file audio report
+        let file_audio_report = first_text_json(&rpc_call(
+            &srv,
+            8,
+            "getAudioReport",
+            json!({ "path": wav_path.to_string_lossy() }),
+        ));
+        assert!(
+            file_audio_report["integratedLufs"].as_f64().is_some(),
+            "expected LUFS in file audio report: {file_audio_report}"
+        );
+        assert!(
+            !file_audio_report["silences"].as_array().unwrap().is_empty(),
+            "expected detected silence span in WAV: {file_audio_report}"
+        );
+
+        // Place a 3.0 s timeline clip on `pid` (still MP4 if FFmpeg is present, else a clip record)
+        // so `addAudio` has a valid timeline span `[0.0..3.0]` to anchor onto.
+        let ffmpeg_bin = settings_store::resolve_ffmpeg_executable()
+            .or_else(settings_store::find_ffmpeg_binary);
+        let clip_video_path = if let Some(ref ffmpeg) = ffmpeg_bin {
+            let p = dir.join("base_clip.mp4");
+            let mut cmd = std::process::Command::new(ffmpeg);
+            settings_store::configure_hidden_command(&mut cmd);
+            let st = cmd
+                .args([
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=0x1e293b:s=320x180:r=15:d=3",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                ])
+                .arg(&p)
+                .status()
+                .unwrap();
+            assert!(st.success(), "FFmpeg failed creating base silent MP4");
+            p
+        } else {
+            let p = dir.join("base_clip_stub.mp4");
+            fs::write(&p, b"stub").unwrap();
+            p
+        };
+        {
+            let store = ProjectStore::new(&projects_dir);
+            let mut d = store.get_project(&pid).unwrap();
+            d.project.primary_asset_id = Some("a_base".into());
+            d.assets.push(
+                serde_json::from_value(json!({
+                    "id": "a_base",
+                    "kind": "video",
+                    "label": "base_clip.mp4",
+                    "originalPath": clip_video_path.to_string_lossy(),
+                    "durationSec": 3.0,
+                    "video": { "width": 320, "height": 180, "fps": 15.0 }
+                }))
+                .unwrap(),
+            );
+            d.timeline.clips.push(
+                serde_json::from_value(json!({
+                    "id": "c_base",
+                    "assetId": "a_base",
+                    "sourceStartSec": 0.0,
+                    "sourceEndSec": 3.0,
+                    "timelineStartSec": 0.0,
+                    "timelineEndSec": 3.0,
+                    "origin": "user"
+                }))
+                .unwrap(),
+            );
+            store.save_project(d).unwrap();
+        }
+        let _cp_after_clip = first_text_json(&rpc_call(
+            &srv,
+            80,
+            "createCheckpoint",
+            json!({ "projectId": pid }),
+        ));
+
+        // Place audio track on timeline so `removeMedia` refuses while referenced and project `getAudioReport`/`exportAudio` work.
+        let added_track = first_text_json(&rpc_call(
+            &srv,
+            9,
+            "addAudio",
+            json!({
+                "projectId": pid,
+                "assetId": audio_asset_id,
+                "startSec": 0.0,
+                "endSec": 1.5
+            }),
+        ));
+        let track_id = added_track["id"].as_str().unwrap().to_owned();
+
+        let proj_audio_report = first_text_json(&rpc_call(
+            &srv,
+            10,
+            "getAudioReport",
+            json!({ "projectId": pid, "audioId": track_id }),
+        ));
+        assert!(proj_audio_report["truePeakDbtp"].as_f64().is_some());
+
+        let exported_wav = dir.join("mix_export.wav");
+        let export_audio_resp = rpc_call(
+            &srv,
+            11,
+            "exportAudio",
+            json!({
+                "projectId": pid,
+                "audioId": track_id,
+                "outputPath": exported_wav.to_string_lossy()
+            }),
+        );
+        assert_ne!(
+            export_audio_resp["result"]["isError"], true,
+            "exportAudio failed: {export_audio_resp}"
+        );
+        assert!(exported_wav.is_file() && fs::metadata(&exported_wav).unwrap().len() > 44);
+        // Existing destination must be refused cleanly.
+        let export_overwrite = rpc_call(
+            &srv,
+            111,
+            "exportAudio",
+            json!({
+                "projectId": pid,
+                "audioId": track_id,
+                "outputPath": exported_wav.to_string_lossy()
+            }),
+        );
+        assert_eq!(export_overwrite["result"]["isError"], true);
+
+        // `removeMedia` must refuse while referenced by audio track.
+        let remove_busy = rpc_call(
+            &srv,
+            12,
+            "removeMedia",
+            json!({ "projectId": pid, "assetId": audio_asset_id }),
+        );
+        assert_eq!(remove_busy["result"]["isError"], true);
+
+        // Remove audio track, then `removeMedia` succeeds without deleting file on disk!
+        let rm_track = rpc_call(
+            &srv,
+            13,
+            "removeModifier",
+            json!({ "projectId": pid, "kind": "audio", "id": track_id }),
+        );
+        assert_ne!(rm_track["result"]["isError"], true, "removeModifier(audio) failed: {rm_track}");
+        let remove_ok = rpc_call(
+            &srv,
+            14,
+            "removeMedia",
+            json!({ "projectId": pid, "assetId": audio_asset_id }),
+        );
+        assert_ne!(remove_ok["result"]["isError"], true, "removeMedia failed: {remove_ok}");
+        assert!(wav_path.is_file(), "removeMedia must NEVER delete media on disk");
+
+        // 4. Cursor track (`no-sidecar` -> `setPointerTrack` -> `ok` with sampled points).
+        let fake_video = dir.join("cursor_take.mp4");
+        fs::write(&fake_video, b"not-decoded-for-cursor-only").unwrap();
+        let store = ProjectStore::new(&projects_dir);
+        let mut cursor_doc = openscreen_core::document::create_empty_document(
+            "p_cursor_e2e",
+            "Cursor E2E",
+            "2026-12-26T00:00:00Z",
+        );
+        cursor_doc.project.primary_asset_id = Some("a_cur".into());
+        cursor_doc.assets.push(
+            serde_json::from_value(json!({
+                "id": "a_cur",
+                "kind": "video",
+                "label": "cursor_take.mp4",
+                "originalPath": fake_video.to_string_lossy(),
+                "durationSec": 4.0,
+                "video": { "width": 1280, "height": 720, "fps": 30.0 }
+            }))
+            .unwrap(),
+        );
+        cursor_doc.timeline.clips.push(
+            serde_json::from_value(json!({
+                "id": "c_cur",
+                "assetId": "a_cur",
+                "sourceStartSec": 0.0,
+                "sourceEndSec": 4.0,
+                "timelineStartSec": 0.0,
+                "timelineEndSec": 4.0,
+                "origin": "user"
+            }))
+            .unwrap(),
+        );
+        store.save_project(cursor_doc).unwrap();
+        let _ = rpc_call(&srv, 15, "createCheckpoint", json!({ "projectId": "p_cursor_e2e" }));
+        let no_sc = first_text_json(&rpc_call(
+            &srv,
+            16,
+            "getCursorTrack",
+            json!({ "projectId": "p_cursor_e2e" }),
+        ));
+        assert_eq!(no_sc["available"], false);
+        assert_eq!(no_sc["reason"], "no-sidecar");
+
+        let set_ptr = rpc_call(
+            &srv,
+            17,
+            "setPointerTrack",
+            json!({
+                "projectId": "p_cursor_e2e",
+                "recordingStartedAt": 1000.0,
+                "events": [
+                    { "type": "move", "x": 0.2, "y": 0.3, "at": 1500.0 },
+                    { "type": "click", "x": 0.6, "y": 0.5, "at": 2500.0 }
+                ]
+            }),
+        );
+        assert_ne!(set_ptr["result"]["isError"], true, "setPointerTrack failed: {set_ptr}");
+        let has_sc = first_text_json(&rpc_call(
+            &srv,
+            18,
+            "getCursorTrack",
+            json!({ "projectId": "p_cursor_e2e", "maxPoints": 8 }),
+        ));
+        assert_eq!(has_sc["available"], true);
+        assert!(has_sc["points"].as_array().is_some_and(|s| !s.is_empty()));
+
+        // 5. Real FFmpeg multimodal visual tools: image `importMedia` (still MP4), `getFrames`,
+        //    `getContactSheet`, and `getBeforeAfter` with real pixel diff!
+        if let Some(ffmpeg) = settings_store::resolve_ffmpeg_executable()
+            .or_else(settings_store::find_ffmpeg_binary)
+        {
+            // Create a real PNG image and verify `importMedia` turns it into a silent `.still.mp4`.
+            let png_path = dir.join("slide.png");
+            let img = image::RgbImage::from_fn(160, 90, |x, y| {
+                image::Rgb([(x as u8).wrapping_mul(2), (y as u8).wrapping_mul(2), 180])
+            });
+            img.save(&png_path).unwrap();
+            let still_import = first_text_json(&rpc_call(
+                &srv,
+                19,
+                "importMedia",
+                json!({ "projectId": pid, "path": png_path.to_string_lossy(), "holdSec": 2.0 }),
+            ));
+            assert_eq!(still_import["ok"], true, "still import failed: {still_import}");
+            assert_eq!(still_import["still"], true);
+            assert_eq!(still_import["width"], 160);
+            assert_eq!(still_import["height"], 90);
+
+            // Generate a real synthetic 2.0 s MP4 video via FFmpeg.
+            let mp4_path = dir.join("synthetic.mp4");
+            let mut cmd = std::process::Command::new(&ffmpeg);
+            settings_store::configure_hidden_command(&mut cmd);
+            let st = cmd
+                .args([
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=320x180:rate=15:duration=2",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                ])
+                .arg(&mp4_path)
+                .status()
+                .unwrap();
+            assert!(st.success(), "FFmpeg failed creating synthetic MP4");
+
+            let vis_proj = first_text_json(&rpc_call(
+                &srv,
+                20,
+                "createProject",
+                json!({ "title": "Visual Perception E2E", "videoPath": mp4_path.to_string_lossy() }),
+            ));
+            let vis_pid = vis_proj["projectId"].as_str().unwrap().to_owned();
+            let vis_cp = vis_proj["checkpointId"].as_str().unwrap().to_owned();
+
+            // `getFrames` returns real base64 JPEG `image` content blocks.
+            let frames_resp = rpc_call(
+                &srv,
+                21,
+                "getFrames",
+                json!({ "projectId": vis_pid, "count": 2, "maxWidth": 320 }),
+            );
+            assert_ne!(frames_resp["result"]["isError"], true, "getFrames failed: {frames_resp}");
+            let content = frames_resp["result"]["content"].as_array().unwrap();
+            let image_blocks: Vec<&Value> = content
+                .iter()
+                .filter(|b| b["type"].as_str() == Some("image"))
+                .collect();
+            assert_eq!(image_blocks.len(), 2, "expected 2 JPEG image blocks: {frames_resp}");
+            assert_eq!(image_blocks[0]["mimeType"], "image/jpeg");
+            assert!(
+                image_blocks[0]["data"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("/9j/"),
+                "JPEG base64 must start with /9j/ (SOI 0xFF 0xD8 0xFF)"
+            );
+
+            // `getContactSheet` returns a single 2x2 JPEG contact sheet image block.
+            let sheet_resp = rpc_call(
+                &srv,
+                22,
+                "getContactSheet",
+                json!({ "projectId": vis_pid, "count": 4, "columns": 2 }),
+            );
+            assert_ne!(
+                sheet_resp["result"]["isError"], true,
+                "getContactSheet failed: {sheet_resp}"
+            );
+            let sheet_imgs: Vec<&Value> = sheet_resp["result"]["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|b| b["type"].as_str() == Some("image"))
+                .collect();
+            assert_eq!(sheet_imgs.len(), 1);
+            assert!(sheet_imgs[0]["data"].as_str().unwrap().starts_with("/9j/"));
+
+            // Mutate document (add zoom) and run `getBeforeAfter` against the initial checkpoint!
+            let z_resp = rpc_call(
+                &srv,
+                23,
+                "addZooms",
+                json!({
+                    "projectId": vis_pid,
+                    "zooms": [{ "startSec": 0.2, "endSec": 1.6, "depth": 2, "cx": 0.3, "cy": 0.3 }]
+                }),
+            );
+            assert_ne!(z_resp["result"]["isError"], true, "addZooms failed: {z_resp}");
+
+            let ba_resp = rpc_call(
+                &srv,
+                24,
+                "getBeforeAfter",
+                json!({ "projectId": vis_pid, "checkpointId": vis_cp, "atSec": [0.5, 1.2] }),
+            );
+            assert_ne!(ba_resp["result"]["isError"], true, "getBeforeAfter failed: {ba_resp}");
+            let ba_blocks = ba_resp["result"]["content"].as_array().unwrap();
+            let ba_img = ba_blocks
+                .iter()
+                .find(|b| b["type"].as_str() == Some("image"))
+                .expect("expected before/after JPEG image block");
+            assert!(ba_img["data"].as_str().unwrap().starts_with("/9j/"));
+            let ba_meta: Value = serde_json::from_str(
+                ba_blocks[1]["text"]
+                    .as_str()
+                    .expect("expected JSON metadata block in getBeforeAfter"),
+            )
+            .unwrap();
+            assert_eq!(ba_meta["moments"].as_array().unwrap().len(), 2);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

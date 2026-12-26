@@ -285,6 +285,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         if let theme = launchArgs.themeOverride {
             services.darkMode = (theme != "light")
         }
+        services.startMcpAppChannel()
 
         // Exclude HUD, Notes, FloatingCameraPreview, and Countdown via `SCContentFilter(excludingWindows:)`
         // rather than `NSWindow.sharingType = .none` (macOS 26+ Tahoe safety).
@@ -735,6 +736,8 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         DesktopIconsOverlayController.shared.hide()
+        AppServicesStore.shared.detachLiveEditorController()
+        AppServicesStore.shared.stopMcpAppChannel()
         AppServicesStore.shared.stopMcpServer()
         EditorMainWindowController.shared.controller.perfTelemetry.flush()
     }

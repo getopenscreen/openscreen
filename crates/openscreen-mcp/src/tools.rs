@@ -6,8 +6,10 @@
 //! - Mandatory checkpoint requirement before mutating a closed project on disk
 //! - Optimistic concurrency (`save_project_if_unchanged` + `open-in-editor` guard)
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -23,7 +25,13 @@ use openscreen_core::scene::{build_scene_description, SceneOutput};
 use openscreen_core::store::{next_unique_id, ProjectStore, SaveIfUnchangedOutcome};
 use openscreen_core::timeline::{pills, resequence_clips, SpanBounds};
 
+mod captions;
+mod document_view;
+mod editing;
+mod media;
 mod narration;
+mod perception;
+mod skills;
 mod timeline;
 mod transcript;
 
@@ -110,17 +118,43 @@ pub struct McpToolDefinition {
     pub annotations: McpToolAnnotations,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct McpTextContent {
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub text: String,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum McpContent {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl McpContent {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into() }
+    }
+
+    pub fn image(data: impl Into<String>, mime_type: impl Into<String>) -> Self {
+        Self::Image {
+            data: data.into(),
+            mime_type: mime_type.into(),
+        }
+    }
+
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text } => Some(text.as_str()),
+            Self::Image { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct McpCallToolResult {
-    pub content: Vec<McpTextContent>,
+    pub content: Vec<McpContent>,
     #[serde(default)]
     pub is_error: bool,
 }
@@ -128,32 +162,101 @@ pub struct McpCallToolResult {
 impl McpCallToolResult {
     pub fn ok_json(value: &impl Serialize) -> Result<Self> {
         Ok(Self {
-            content: vec![McpTextContent {
-                kind: "text".to_string(),
-                text: serde_json::to_string(value)?,
-            }],
+            content: vec![McpContent::text(serde_json::to_string(value)?)],
             is_error: false,
         })
     }
 
+    pub fn ok_text(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![McpContent::text(text)],
+            is_error: false,
+        }
+    }
+
+    pub fn ok_contents(content: Vec<McpContent>) -> Self {
+        Self {
+            content,
+            is_error: false,
+        }
+    }
+
+    pub fn image_block(base64_data: impl Into<String>, mime_type: impl Into<String>) -> McpContent {
+        McpContent::image(base64_data, mime_type)
+    }
+
     pub fn err(message: impl Into<String>) -> Self {
         Self {
-            content: vec![McpTextContent {
-                kind: "text".to_string(),
-                text: message.into(),
-            }],
+            content: vec![McpContent::text(message)],
             is_error: true,
         }
     }
 
+    pub fn err_text(message: impl Into<String>) -> Self {
+        Self::err(message)
+    }
+
     pub fn err_json(value: &impl Serialize) -> Result<Self> {
         Ok(Self {
-            content: vec![McpTextContent {
-                kind: "text".to_string(),
-                text: serde_json::to_string(value)?,
-            }],
+            content: vec![McpContent::text(serde_json::to_string(value)?)],
             is_error: true,
         })
+    }
+
+    pub fn first_text(&self) -> String {
+        self.content
+            .iter()
+            .find_map(McpContent::as_text)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    pub fn joined_text(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(McpContent::as_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Snapshot of the document currently open in a running native OpenScreen editor window.
+#[derive(Debug, Clone)]
+pub struct LiveEditorSnapshot {
+    pub project_id: String,
+    pub revision: u64,
+    pub document: AxcutDocument,
+}
+
+/// Result of applying a revision-guarded MCP mutation to a running native editor window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveApplyResult {
+    Applied { new_revision: u64 },
+    StaleRevision { current_revision: u64 },
+    NoEditor,
+    Timeout,
+    Failed(String),
+}
+
+/// Bridge from `openscreen-mcp` to the active GUI editor's in-memory document and Undo stack.
+pub trait LiveEditorHost: Send + Sync {
+    fn snapshot(&self) -> Option<LiveEditorSnapshot>;
+    fn apply(
+        &self,
+        expected_revision: u64,
+        next_doc: AxcutDocument,
+        summary: &str,
+    ) -> LiveApplyResult;
+}
+
+/// Bridge from `openscreen-mcp` to a running desktop shell's native screen capture subsystem.
+pub trait LiveCaptureHost: Send + Sync {
+    fn list_sources(&self) -> Result<Value>;
+    fn start_recording(&self, request: &Value) -> Result<Value>;
+    fn stop_recording(&self, title: Option<&str>) -> Result<Value>;
+    fn wait_for_recording(&self, timeout_ms: u64) -> Result<Value>;
+    fn is_recording(&self) -> bool {
+        false
     }
 }
 
@@ -424,16 +527,148 @@ pub type ShaderEffectChecker = fn(
     bool,
 ) -> std::result::Result<openscreen_core::document::ShaderEffectCost, String>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpFrameRegion {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpExtractedFrame {
+    pub sec: f64,
+    pub width: u32,
+    pub height: u32,
+    pub jpeg: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpContactSheetTile {
+    pub jpeg: Option<Vec<u8>>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpBeforeAfterPair {
+    pub sec: f64,
+    pub before_jpeg: Option<Vec<u8>>,
+    pub after_jpeg: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpBeforeAfterSheet {
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub moments: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpProbedMedia {
+    pub duration_sec: Option<f64>,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub codec: String,
+    pub has_audio: bool,
+    pub audio: Option<openscreen_core::document::AxcutAssetAudio>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpStillClip {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub duration_sec: f64,
+    pub size_bytes: u64,
+}
+
+/// Optional perception, audio, media-probing, style-preset, and auto-zoom backend
+/// injected by `openscreen-app` so `openscreen-mcp` never depends on `openscreen-app`.
+pub trait McpPerceptionBackend: Send + Sync {
+    fn render_project_frames(
+        &self,
+        doc: &AxcutDocument,
+        ruler_times: &[f64],
+        max_width: u32,
+    ) -> Result<Vec<McpExtractedFrame>>;
+
+    fn extract_video_file_frames(
+        &self,
+        path: &Path,
+        times: &[f64],
+        max_width: u32,
+    ) -> Result<Vec<McpExtractedFrame>>;
+
+    fn crop_jpeg(&self, jpeg: &[u8], region: &McpFrameRegion, max_width: u32) -> Result<Vec<u8>>;
+
+    fn compose_contact_sheet(
+        &self,
+        tiles: &[McpContactSheetTile],
+        columns: usize,
+    ) -> Result<(Vec<u8>, u32, u32)>;
+
+    fn compose_before_after_sheet(
+        &self,
+        pairs: &[McpBeforeAfterPair],
+        region: Option<&McpFrameRegion>,
+    ) -> Result<McpBeforeAfterSheet>;
+
+    fn read_document_cursor_track(
+        &self,
+        doc: &AxcutDocument,
+        asset_id: Option<&str>,
+        max_points: Option<usize>,
+    ) -> Result<Value>;
+
+    fn probe_asset_cursor_telemetry(&self, video_path: Option<&Path>) -> Option<bool>;
+
+    fn measure_document_audio(&self, doc: &AxcutDocument, audio_id: Option<&str>) -> Result<Value>;
+
+    fn measure_media_audio(&self, path: &Path) -> Result<Value>;
+
+    fn export_audio_track_file(
+        &self,
+        doc: &AxcutDocument,
+        output_path: &Path,
+        format: &str,
+        audio_id: Option<&str>,
+    ) -> Result<()>;
+
+    fn probe_media(&self, path: &Path) -> Option<McpProbedMedia>;
+
+    fn make_still_clip(&self, image_path: &Path, hold_sec: f64) -> Result<McpStillClip>;
+
+    fn list_style_presets(&self) -> Vec<Value>;
+
+    fn plan_auto_zooms_for_clip(
+        &self,
+        cursor_path: &Path,
+        clip_duration_ms: f64,
+        clip_id: &str,
+        clip_timeline_start_sec: f64,
+        clip_source_start_sec: f64,
+    ) -> Vec<AxcutZoomRegion>;
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoExport {
+    #[serde(alias = "path")]
     pub output_path: std::path::PathBuf,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    #[serde(alias = "gifFrameRate")]
     pub fps: Option<u32>,
     pub mute_recording: Option<bool>,
     pub gif_loop: Option<bool>,
     pub quality: Option<String>,
+    #[serde(default)]
+    pub gif_size: Option<String>,
 }
 
 impl VideoExport {
@@ -452,7 +687,19 @@ pub struct McpCoreContext {
     pub mcp_edits_enabled: Arc<AtomicBool>,
     pub require_checkpoint_for_closed: bool,
     pub speech_backend: Option<Arc<dyn McpSpeechBackend>>,
+    pub perception: Option<Arc<dyn McpPerceptionBackend>>,
     pub on_project_saved: Option<ProjectSavedCallback>,
+    /// Recorded take start timestamps keyed by video path (used by `setPointerTrack`).
+    pub recording_starts: Arc<Mutex<HashMap<String, f64>>>,
+    /// Optional in-process live editor document used by the internal AI Chat panel.
+    /// When `Some`, project reads and mutations operate directly on this in-memory document
+    /// without touching `<projectId>.openscreen` on disk or requiring disk checkpoints.
+    pub live_document: Option<Arc<Mutex<AxcutDocument>>>,
+    /// Optional bridge to a running native GUI editor window so MCP clients can read and
+    /// atomically edit the currently open project (pushing one Undo step per call).
+    pub live_editor: Option<Arc<dyn LiveEditorHost>>,
+    /// Optional bridge to a running native GUI shell's screen capture subsystem.
+    pub live_capture: Option<Arc<dyn LiveCaptureHost>>,
 }
 
 impl McpCoreContext {
@@ -462,14 +709,62 @@ impl McpCoreContext {
             mcp_edits_enabled: Arc::new(AtomicBool::new(edits_enabled)),
             require_checkpoint_for_closed: true,
             speech_backend: None,
+            perception: None,
             exporter: None,
             shader_checker: None,
             media_probe: None,
             on_project_saved: None,
+            recording_starts: Arc::new(Mutex::new(HashMap::new())),
+            live_document: None,
+            live_editor: None,
+            live_capture: None,
         }
     }
 
-    fn read_project(&self, id: &str) -> Result<AxcutDocument> {
+    pub fn with_live_document(mut self, doc: Arc<Mutex<AxcutDocument>>) -> Self {
+        self.live_document = Some(doc);
+        self
+    }
+
+    pub fn with_live_editor(mut self, host: Arc<dyn LiveEditorHost>) -> Self {
+        self.live_editor = Some(host);
+        self
+    }
+
+    pub fn with_live_capture(mut self, host: Arc<dyn LiveCaptureHost>) -> Self {
+        self.live_capture = Some(host);
+        self
+    }
+
+    pub(crate) fn read_project(&self, id: &str) -> Result<AxcutDocument> {
+        if let Some(live) = self.live_document.as_ref() {
+            let guard = live
+                .lock()
+                .map_err(|_| anyhow::anyhow!("live document lock poisoned"))?;
+            if guard.project.id != id {
+                bail!(
+                    "project `{id}` does not match the active open project `{}`",
+                    guard.project.id
+                );
+            }
+            let mut doc = guard.clone();
+            drop(guard);
+            if let Some(resolve) = self.media_probe {
+                resolve(&mut doc);
+            }
+            return Ok(doc);
+        }
+        if let Some(host) = self.live_editor.as_ref() {
+            if let Some(snapshot) = host.snapshot() {
+                if snapshot.project_id == id {
+                    let mut doc = snapshot.document;
+                    if let Some(resolve) = self.media_probe {
+                        resolve(&mut doc);
+                    }
+                    return Ok(doc);
+                }
+            }
+        }
         let mut doc = self.store.get_project(id)?;
         if let Some(resolve) = self.media_probe {
             resolve(&mut doc);
@@ -479,6 +774,11 @@ impl McpCoreContext {
 
     pub fn with_speech_backend(mut self, backend: Arc<dyn McpSpeechBackend>) -> Self {
         self.speech_backend = Some(backend);
+        self
+    }
+
+    pub fn with_perception_backend(mut self, backend: Arc<dyn McpPerceptionBackend>) -> Self {
+        self.perception = Some(backend);
         self
     }
 
@@ -496,10 +796,52 @@ impl McpCoreContext {
     }
 }
 
+pub(crate) fn project_id_property() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "description": "Project ID from listProjects. Omit to target the project currently open in the OpenScreen editor."
+    })
+}
+
+pub(crate) fn resolve_project_id(ctx: &McpCoreContext, args: &Value) -> Result<String> {
+    if let Some(id) = args
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(id.to_owned());
+    }
+    if let Some(live) = ctx.live_document.as_ref() {
+        let guard = live
+            .lock()
+            .map_err(|_| anyhow::anyhow!("live document lock poisoned"))?;
+        if !guard.project.id.trim().is_empty() {
+            return Ok(guard.project.id.clone());
+        }
+    }
+    if let Some(host) = ctx.live_editor.as_ref() {
+        if let Some(snapshot) = host.snapshot() {
+            if !snapshot.project_id.trim().is_empty() {
+                return Ok(snapshot.project_id);
+            }
+        }
+    }
+    bail!("Missing projectId and no project is currently open in the OpenScreen editor. Pass projectId from listProjects or open a project.")
+}
+
 pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
+    let project_id = project_id_property();
     let mut tools = Vec::from(narration::definitions());
     tools.extend(transcript::definitions());
     tools.extend(timeline::definitions());
+    tools.extend(document_view::definitions());
+    tools.extend(editing::definitions());
+    tools.extend(captions::definitions());
+    tools.extend(perception::definitions());
+    tools.extend(media::definitions());
+    tools.extend(skills::definitions());
     tools.extend([
         McpToolDefinition {
             name: "listProjects",
@@ -516,8 +858,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             description: "Return document metadata, asset inventory, timeline counts, and transcript status.",
             input_schema: json!({
                 "type": "object",
-                "properties": { "projectId": { "type": "string" } },
-                "required": ["projectId"]
+                "properties": { "projectId": project_id }
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: true,
@@ -527,11 +868,11 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "validateDocument",
-            description: "Validate an inline `document` JSON object or a stored `projectId` against schema v9.",
+            description: "Validate an inline `document` JSON object or a stored/open `projectId` against schema v9.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "document": { "type": "object" }
                 }
             }),
@@ -543,11 +884,11 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "buildScene",
-            description: "Build the compositor SceneDescription JSON from a project or inline document.",
+            description: "Build the compositor SceneDescription JSON from an open/stored project or inline document.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "document": { "type": "object" },
                     "width": { "type": "integer", "minimum": 1, "default": 1920 },
                     "height": { "type": "integer", "minimum": 1, "default": 1080 },
@@ -562,20 +903,22 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "exportVideo",
-            description: "Export a saved project through the same native renderer as the editor, including clip timing, voice and camera. Requires edits enabled and a new absolute .mp4 or .gif outputPath. No provider calls.",
+            description: "Export a project through the same native renderer as the editor, including clip timing, voice and camera. Requires edits enabled and a new absolute .mp4 or .gif outputPath (or path). No provider calls.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
                 "properties":{
-                    "projectId":{"type":"string"},
+                    "projectId":project_id,
                     "outputPath":{"type":"string","minLength":1},
+                    "path":{"type":"string","minLength":1},
                     "width":{"type":"integer","minimum":VideoExport::MIN_SIDE,"maximum":VideoExport::MAX_SIDE,"default":1920},
                     "height":{"type":"integer","minimum":VideoExport::MIN_SIDE,"maximum":VideoExport::MAX_SIDE,"default":1080},
                     "fps":{"type":"integer","minimum":1,"maximum":120,"default":30},
-                    "quality":{"enum":["balanced","high"],"default":"balanced"},
+                    "gifFrameRate":{"type":"integer","minimum":5,"maximum":30,"default":15},
+                    "quality":{"enum":["balanced","high","medium","good","source"],"default":"balanced"},
+                    "gifSize":{"enum":["small","medium","large","original"],"default":"medium"},
                     "muteRecording":{"type":"boolean","default":false},
                     "gifLoop":{"type":"boolean","default":true}
-                },
-                "required":["projectId","outputPath"]
+                }
             }),
             annotations: McpToolAnnotations { read_only_hint:false,destructive_hint:false,open_world_hint:false },
         },
@@ -585,10 +928,9 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "checkpointId": { "type": "string" }
-                },
-                "required": ["projectId"]
+                }
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: true,
@@ -602,10 +944,9 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "label": { "type": "string" }
-                },
-                "required": ["projectId"]
+                }
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -619,10 +960,9 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "checkpointId": { "type": "string" }
-                },
-                "required": ["projectId"]
+                }
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -636,11 +976,10 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "title": { "type": "string" },
                     "vocabulary": { "type": ["string", "null"] }
-                },
-                "required": ["projectId"]
+                }
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -654,13 +993,13 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "assetId": { "type": "string" },
                     "startSec": { "type": "number", "minimum": 0 },
                     "endSec": { "type": "number", "exclusiveMinimum": 0 },
                     "reason": { "type": "string" }
                 },
-                "required": ["projectId", "startSec", "endSec"]
+                "required": ["startSec", "endSec"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -674,10 +1013,10 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "trimId": { "type": "string" }
                 },
-                "required": ["projectId", "trimId"]
+                "required": ["trimId"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -691,14 +1030,14 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "startMs": { "type": "number", "minimum": 0 },
                     "endMs": { "type": "number", "exclusiveMinimum": 0 },
                     "depth": { "type": "integer", "minimum": 1, "maximum": 6, "default": 2 },
                     "cx": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
                     "cy": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
                 },
-                "required": ["projectId", "startMs", "endMs"]
+                "required": ["startMs", "endMs"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -708,15 +1047,15 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "removeModifier",
-            description: "Remove a timeline trim, zoom region, annotation, or shader effect range by its modifier `id` (pruning unused shader definitions).",
+            description: "Remove a timeline trim, zoom, speed, annotation, layout change, audio track, or shader effect modifier by its `id` (pruning unused shader definitions).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "id": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["trim", "zoom", "annotation", "shaderEffect"] }
+                    "kind": { "type": "string", "enum": ["trim", "zoom", "speed", "annotation", "layout", "audio", "shaderEffect"] }
                 },
-                "required": ["projectId", "id"]
+                "required": ["id"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -730,7 +1069,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "startSec": { "type": "number" },
                     "endSec": { "type": "number" },
                     "effectId": { "type": "string" },
@@ -740,7 +1079,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                             "name": { "type": "string" },
                             "description": { "type": "string" },
                             "code": { "type": "string" },
-                            "params": { "type": "array" },
+                            "params": shader_effect_params_schema(),
                             "image": { "type": ["string", "object"] }
                         },
                         "required": ["name", "code"]
@@ -749,7 +1088,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                     "animate": { "type": "object" },
                     "target": { "type": "string", "enum": ["image", "text", "both"] }
                 },
-                "required": ["projectId", "startSec", "endSec"]
+                "required": ["startSec", "endSec"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -763,7 +1102,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "effectRegionId": { "type": "string" },
                     "startSec": { "type": "number" },
                     "endSec": { "type": "number" },
@@ -771,7 +1110,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                     "animate": { "type": "object" },
                     "target": { "type": "string", "enum": ["image", "text", "both"] }
                 },
-                "required": ["projectId", "effectRegionId"]
+                "required": ["effectRegionId"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -785,15 +1124,15 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "effectId": { "type": "string" },
                     "name": { "type": "string" },
                     "description": { "type": "string" },
                     "code": { "type": "string" },
-                    "params": { "type": "array" },
+                    "params": shader_effect_params_schema(),
                     "image": { "type": ["string", "object", "null"] }
                 },
-                "required": ["projectId", "effectId"]
+                "required": ["effectId"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -807,10 +1146,10 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "effectId": { "type": "string" }
                 },
-                "required": ["projectId", "effectId"]
+                "required": ["effectId"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: true,
@@ -842,7 +1181,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "assetId": { "type": "string" },
                     "clipId": { "type": "string" },
                     "edits": {
@@ -857,7 +1196,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                         }
                     }
                 },
-                "required": ["projectId", "edits"]
+                "required": ["edits"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -881,7 +1220,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "muteRecording": { "type": "boolean" },
                     "outputGainDb": { "type": "number", "minimum": -60, "maximum": 24 },
                     "voiceEnhance": {
@@ -892,8 +1231,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                             "preset": { "type": "string" }
                         }
                     }
-                },
-                "required": ["projectId"]
+                }
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -907,13 +1245,12 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "provider": { "type": "string", "enum": ["fal", "elevenlabs", "kokoro", "piper", "gemini", "heygen"], "default": "fal" },
                     "text": { "type": "string" },
                     "startMs": { "type": "number", "minimum": 0, "default": 0 },
                     "endMs": { "type": "number", "exclusiveMinimum": 0 }
-                },
-                "required": ["projectId"]
+                }
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -927,7 +1264,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "text": { "type": "string" },
                     "provider": { "type": "string", "enum": ["fal", "elevenlabs", "kokoro", "piper", "gemini", "heygen"], "default": "fal" },
                     "voice": { "type": "string" },
@@ -937,7 +1274,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                     "side": { "type": "string", "enum": ["before", "after"], "default": "after" },
                     "webcamMode": { "type": "string", "enum": ["hide-webcam", "animate-pip"], "default": "hide-webcam" }
                 },
-                "required": ["projectId", "text"]
+                "required": ["text"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -987,7 +1324,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "script": { "type": "string", "description": "Exact spoken text the avatar will deliver (required unless fromClipAudio is true)." },
                     "fromClipAudio": { "type": "boolean", "default": false, "description": "When true, animate the avatar directly from targetClipId's existing recorded audio track as a camera_overlay (no TTS)." },
                     "mode": { "type": "string", "enum": ["append_clip", "prepend_clip", "camera_overlay"], "default": "append_clip" },
@@ -996,8 +1333,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                     "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"] },
                     "prompt": { "type": "string", "description": "Optional subtle visual/lighting guidance." },
                     "language": { "type": "string", "default": "en" }
-                },
-                "required": ["projectId"]
+                }
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -1027,7 +1363,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "clipId": { "type": "string", "description": "Optional target clip ID (defaults to first non-synth clip). Scoped strictly to this single clip." },
                     "segments": {
                         "type": "array",
@@ -1047,7 +1383,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                     "prompt": { "type": "string", "description": "Optional subtle visual/lighting guidance." },
                     "language": { "type": "string", "default": "en" }
                 },
-                "required": ["projectId", "segments"]
+                "required": ["segments"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -1061,11 +1397,11 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "clipId": { "type": "string", "description": "Optional target clip ID (defaults to first non-synth clip)." },
                     "source": { "type": "string", "enum": ["recorded", "avatar"] }
                 },
-                "required": ["projectId", "source"]
+                "required": ["source"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -1106,8 +1442,8 @@ fn resolve_inline_or_stored_doc(ctx: &McpCoreContext, args: &Value) -> Result<Ax
         let raw = serde_json::to_string(inline)?;
         return parse_document_file(&raw);
     }
-    let project_id = require_str(args, "projectId")?;
-    ctx.read_project(project_id)
+    let project_id = resolve_project_id(ctx, args)?;
+    ctx.read_project(&project_id)
 }
 
 fn apply_project_mutation<F>(
@@ -1123,6 +1459,79 @@ where
     if !ctx.edits_enabled() {
         return consent_refusal(tool_name);
     }
+    // Live in-process editor Chat mode: apply mutations directly to the in-memory
+    // AxcutDocument without clobbering `<projectId>.openscreen` on disk. The Chat panel
+    // captures a pre-turn Undo AI snapshot before every turn, so disk checkpoints are
+    // bypassed here while consent and paid-provider review gates stay strictly enforced.
+    if let Some(live) = ctx.live_document.as_ref() {
+        let mut doc = {
+            let guard = live
+                .lock()
+                .map_err(|_| anyhow::anyhow!("live document lock poisoned"))?;
+            if guard.project.id != project_id {
+                bail!(
+                    "project `{project_id}` does not match the active open project `{}`",
+                    guard.project.id
+                );
+            }
+            guard.clone()
+        };
+        if let Some(resolve) = ctx.media_probe {
+            resolve(&mut doc);
+        }
+        let summary_payload = mutate(&mut doc)?;
+        validate_document(&doc)?;
+        let mut guard = live
+            .lock()
+            .map_err(|_| anyhow::anyhow!("live document lock poisoned"))?;
+        *guard = doc;
+        return McpCallToolResult::ok_json(&summary_payload);
+    }
+
+    // Live native GUI editor mode: when `project_id` targets the project currently open
+    // in the running OpenScreen editor, apply the edit directly against its in-memory
+    // document with revision-guarded atomic Undo (`Ctrl+Z` / `Cmd+Z`), bypassing disk
+    // checkpoints and the closed-project `project_open_in_editor` refusal.
+    if let Some(host) = ctx.live_editor.as_ref() {
+        if let Some(snapshot) = host.snapshot() {
+            if snapshot.project_id == project_id {
+                let mut doc = snapshot.document;
+                if let Some(resolve) = ctx.media_probe {
+                    resolve(&mut doc);
+                }
+                let summary_payload = mutate(&mut doc)?;
+                validate_document(&doc)?;
+                return match host.apply(snapshot.revision, doc, tool_name) {
+                    LiveApplyResult::Applied { .. } => McpCallToolResult::ok_json(&summary_payload),
+                    LiveApplyResult::StaleRevision { current_revision } => {
+                        McpCallToolResult::err_json(&json!({
+                            "error": "stale_revision",
+                            "projectId": project_id,
+                            "expectedRevision": snapshot.revision,
+                            "currentRevision": current_revision,
+                            "message": "The open project changed in the editor while this tool ran (stale revision). Read the document again and retry."
+                        }))
+                    }
+                    LiveApplyResult::NoEditor => McpCallToolResult::err_json(&json!({
+                        "error": "no_editor",
+                        "projectId": project_id,
+                        "message": "The editor closed while this tool ran."
+                    })),
+                    LiveApplyResult::Timeout => McpCallToolResult::err_json(&json!({
+                        "error": "editor_timeout",
+                        "projectId": project_id,
+                        "message": "Timed out waiting for the OpenScreen editor to apply the edit."
+                    })),
+                    LiveApplyResult::Failed(msg) => McpCallToolResult::err_json(&json!({
+                        "error": "live_apply_failed",
+                        "projectId": project_id,
+                        "message": msg
+                    })),
+                };
+            }
+        }
+    }
+
     if require_checkpoint
         && ctx.require_checkpoint_for_closed
         && !ctx.store.has_checkpoint(project_id)
@@ -1191,8 +1600,19 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         | "setCaptionSettings" | "exportCaptions" => transcript::call(ctx, name, args),
         "addAnnotation" | "moveAnnotation" | "moveZoom" | "setLayoutRegion"
         | "removeLayoutRegion" => timeline::call(ctx, name, args),
+        "getCurrentDocument" => document_view::call(ctx, name, args),
+        n if editing::EDITING_TOOL_NAMES.contains(&n) => editing::call(ctx, name, args),
+        n if captions::CAPTION_V25_TOOL_NAMES.contains(&n) => captions::call(ctx, name, args),
+        n if perception::PERCEPTION_TOOL_NAMES.contains(&n) => perception::call(ctx, name, args),
+        n if media::MEDIA_TOOL_NAMES.contains(&n) => media::call(ctx, name, args),
+        n if skills::SKILLS_TOOL_NAMES.contains(&n) => skills::call(ctx, name, args),
         "listProjects" => {
-            let open_id = ctx.store.project_open_in_editor()?;
+            let live_open_id = ctx
+                .live_editor
+                .as_ref()
+                .and_then(|h| h.snapshot())
+                .map(|s| s.project_id);
+            let open_id = live_open_id.or(ctx.store.project_open_in_editor()?);
             let projects: Vec<Value> = ctx
                 .store
                 .list_projects()?
@@ -1210,18 +1630,36 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "getProjectSummary" => {
-            let project_id = require_str(args, "projectId")?;
-            let doc = ctx.read_project(project_id)?;
+            let project_id = resolve_project_id(ctx, args)?;
+            let doc = ctx.read_project(&project_id)?;
             let primary = doc
                 .project
                 .primary_asset_id
                 .as_deref()
                 .and_then(|pid| doc.assets.iter().find(|a| a.id == pid))
                 .or_else(|| doc.assets.first());
+            let timeline_end_sec = doc
+                .timeline
+                .clips
+                .iter()
+                .map(|c| c.timeline_end_sec)
+                .fold(0.0_f64, f64::max);
+            let layout_regions: Vec<Value> = openscreen_core::layout_regions::layout_runs(&doc)
+                .into_iter()
+                .map(|r| {
+                    json!({
+                        "id": r.ids.first().cloned().unwrap_or_else(|| r.member.id.clone()),
+                        "startSec": r.start,
+                        "endSec": r.end,
+                        "preset": r.member.preset,
+                    })
+                })
+                .collect();
             let (effects, effect_definitions) = openscreen_core::ai::shader_effect_summary_json(&doc);
             McpCallToolResult::ok_json(&json!({
                 "project": doc.project,
                 "schemaVersion": doc.schema_version,
+                "timelineEndSec": timeline_end_sec,
                 "assets": doc.assets.iter().map(|a| json!({
                     "id": a.id,
                     "kind": a.kind,
@@ -1232,6 +1670,20 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                         || doc.transcript.as_ref().is_some_and(|t| t.asset_id == a.id),
                 })).collect::<Vec<_>>(),
                 "primaryAssetId": primary.map(|a| &a.id),
+                "clips": doc.timeline.clips.iter().map(|c| json!({
+                    "id": c.id,
+                    "assetId": c.asset_id,
+                    "timelineStartSec": c.timeline_start_sec,
+                    "timelineEndSec": c.timeline_end_sec,
+                    "sourceStartSec": c.source_start_sec,
+                    "sourceEndSec": c.resolved_source_end_sec(),
+                    "wordCount": c.word_refs.len(),
+                    "reason": c.reason,
+                })).collect::<Vec<_>>(),
+                "trimRanges": doc.timeline.trim_ranges,
+                "zoomRanges": doc.zoom_ranges,
+                "annotations": doc.annotations,
+                "layoutRegions": layout_regions,
                 "effects": effects,
                 "effectDefinitions": effect_definitions,
                 "counts": {
@@ -1280,7 +1732,8 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let export = ctx.exporter.ok_or_else(|| {
                 anyhow::anyhow!("This build does not include the native compositor")
             })?;
-            let doc = ctx.read_project(require_str(args, "projectId")?)?;
+            let project_id = resolve_project_id(ctx, args)?;
+            let doc = ctx.read_project(&project_id)?;
             let options: VideoExport = serde_json::from_value(args.clone())?;
             if !options.output_path.is_absolute() {
                 bail!("Choose an absolute outputPath")
@@ -1288,9 +1741,9 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             McpCallToolResult::ok_json(&export(&doc, &options)?)
         }
         "readCheckpoint" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let ckpt_id = args.get("checkpointId").and_then(Value::as_str);
-            match ctx.store.read_checkpoint(project_id, ckpt_id)? {
+            match ctx.store.read_checkpoint(&project_id, ckpt_id)? {
                 Some(doc) => McpCallToolResult::ok_json(&json!({
                     "found": true,
                     "projectId": doc.project.id,
@@ -1304,12 +1757,34 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "createCheckpoint" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let label = args
                 .get("label")
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
-            let doc = ctx.store.get_project(project_id)?;
+            // Capture the exact unprobed snapshot (matching disk or live in-memory state)
+            // so `restoreCheckpoint` reverts verbatim to the pre-edit document.
+            let doc = if let Some(live) = ctx.live_document.as_ref() {
+                let guard = live
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("live document lock poisoned"))?;
+                if guard.project.id != project_id {
+                    bail!(
+                        "project `{project_id}` does not match the active open project `{}`",
+                        guard.project.id
+                    );
+                }
+                guard.clone()
+            } else if let Some(snap) = ctx
+                .live_editor
+                .as_ref()
+                .and_then(|h| h.snapshot())
+                .filter(|s| s.project_id == project_id)
+            {
+                snap.document
+            } else {
+                ctx.store.get_project(&project_id)?
+            };
             let summary = ctx.store.create_checkpoint(&doc, label)?;
             McpCallToolResult::ok_json(&summary)
         }
@@ -1318,9 +1793,50 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             if !ctx.edits_enabled() {
                 return consent_refusal("restoreCheckpoint");
             }
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let ckpt_id = args.get("checkpointId").and_then(Value::as_str);
-            let (current_doc, version) = ctx.store.get_project_for_update(project_id)?;
+            if let Some(host) = ctx.live_editor.as_ref() {
+                if let Some(snapshot) = host.snapshot() {
+                    if snapshot.project_id == project_id {
+                        let restored = ctx.store.restore_checkpoint(&snapshot.document, ckpt_id)?;
+                        let payload = json!({
+                            "restored": true,
+                            "projectId": restored.project.id,
+                            "title": restored.project.title,
+                            "trims": restored.timeline.trim_ranges.len(),
+                            "zooms": restored.zoom_ranges.len(),
+                        });
+                        return match host.apply(snapshot.revision, restored, "restoreCheckpoint") {
+                            LiveApplyResult::Applied { .. } => McpCallToolResult::ok_json(&payload),
+                            LiveApplyResult::StaleRevision { current_revision } => {
+                                McpCallToolResult::err_json(&json!({
+                                    "error": "stale_revision",
+                                    "projectId": project_id,
+                                    "expectedRevision": snapshot.revision,
+                                    "currentRevision": current_revision,
+                                    "message": "The open project changed in the editor while this tool ran (stale revision). Read the document again and retry."
+                                }))
+                            }
+                            LiveApplyResult::NoEditor => McpCallToolResult::err_json(&json!({
+                                "error": "no_editor",
+                                "projectId": project_id,
+                                "message": "The editor closed while this tool ran."
+                            })),
+                            LiveApplyResult::Timeout => McpCallToolResult::err_json(&json!({
+                                "error": "editor_timeout",
+                                "projectId": project_id,
+                                "message": "Timed out waiting for the OpenScreen editor to apply the edit."
+                            })),
+                            LiveApplyResult::Failed(msg) => McpCallToolResult::err_json(&json!({
+                                "error": "live_apply_failed",
+                                "projectId": project_id,
+                                "message": msg
+                            })),
+                        };
+                    }
+                }
+            }
+            let (current_doc, version) = ctx.store.get_project_for_update(&project_id)?;
             let restored = ctx.store.restore_checkpoint(&current_doc, ckpt_id)?;
             match ctx.store.save_project_if_unchanged(restored, &version)? {
                 SaveIfUnchangedOutcome::Saved(saved) => McpCallToolResult::ok_json(&json!({
@@ -1342,7 +1858,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "setProjectInfo" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let title = args
                 .get("title")
                 .and_then(Value::as_str)
@@ -1352,7 +1868,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 .get("vocabulary")
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 if let Some(t) = title {
                     if t.is_empty() {
                         bail!("project title cannot be empty");
@@ -1371,7 +1887,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "addTrim" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let start_sec = args
                 .get("startSec")
                 .and_then(Value::as_f64)
@@ -1393,7 +1909,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 .unwrap_or("mcp trim")
                 .to_string();
 
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 let source_trim = requested_asset.is_some() || doc.timeline.clips.is_empty();
                 let asset_id = requested_asset
                     .or_else(|| doc.project.primary_asset_id.clone())
@@ -1437,9 +1953,9 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "removeTrim" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let trim_id = require_str(args, "trimId")?;
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 if !pills::remove_trim_pill(doc, trim_id) {
                     bail!("trim `{trim_id}` not found");
                 }
@@ -1448,7 +1964,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "addZoom" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let start_ms = args
                 .get("startMs")
                 .and_then(Value::as_f64)
@@ -1464,7 +1980,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let cx = args.get("cx").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
             let cy = args.get("cy").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
 
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 let zoom_id = next_unique_id("zoom");
                 let zoom = AxcutZoomRegion {
                     id: zoom_id.clone(),
@@ -1505,22 +2021,89 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "removeModifier" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let id = require_str(args, "id")?;
             let kind = args.get("kind").and_then(Value::as_str);
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 let mut removed = false;
-                let mut removed_shader = false;
-                if matches!(kind, None | Some("trim")) {
-                    removed |= pills::remove_trim_pill(doc, id);
+                let mut matched_kind: Option<&'static str> = None;
+                let mut removed_ids: Vec<String> = Vec::new();
+
+                if matches!(kind, None | Some("trim")) && pills::remove_trim_pill(doc, id) {
+                    removed = true;
+                    matched_kind = Some("trim");
+                    removed_ids.push(id.to_owned());
                 }
-                if matches!(kind, None | Some("zoom")) {
-                    removed |= pills::remove_region_pill(&mut doc.zoom_ranges, id);
+                if !removed && matches!(kind, None | Some("zoom")) && pills::remove_region_pill(&mut doc.zoom_ranges, id) {
+                    removed = true;
+                    matched_kind = Some("zoom");
+                    removed_ids.push(id.to_owned());
                 }
-                if matches!(kind, None | Some("annotation")) {
-                    removed |= pills::remove_region_pill(&mut doc.annotations, id);
+                if !removed && matches!(kind, None | Some("speed")) {
+                    if let Some(idx) = id.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
+                        if idx < doc.timeline.speed_ranges.len() {
+                            doc.timeline.speed_ranges.remove(idx);
+                            removed = true;
+                            matched_kind = Some("speed");
+                            removed_ids.push(id.to_owned());
+                        }
+                    }
+                    if !removed {
+                        if let Some(arr) = doc
+                            .legacy_editor
+                            .as_mut()
+                            .and_then(Value::as_object_mut)
+                            .and_then(|o| o.get_mut("speedRegions"))
+                            .and_then(Value::as_array_mut)
+                        {
+                            let before = arr.len();
+                            arr.retain(|entry| entry.get("id").and_then(Value::as_str) != Some(id));
+                            if arr.len() != before {
+                                removed = true;
+                                matched_kind = Some("speed");
+                                removed_ids.push(id.to_owned());
+                            }
+                        }
+                    }
                 }
-                if matches!(kind, None | Some("shaderEffect")) {
+                if !removed && matches!(kind, None | Some("annotation")) && pills::remove_region_pill(&mut doc.annotations, id) {
+                    removed = true;
+                    matched_kind = Some("annotation");
+                    removed_ids.push(id.to_owned());
+                }
+                if !removed && matches!(kind, None | Some("layout")) {
+                    let has_layout = doc
+                        .layout_regions
+                        .as_ref()
+                        .is_some_and(|regs| regs.iter().any(|r| r.id == id));
+                    if has_layout {
+                        openscreen_core::commands::apply_command_raw(
+                            doc,
+                            openscreen_core::commands::DocumentCommand::RemoveLayoutChange {
+                                id: id.to_owned(),
+                            },
+                        )?;
+                        removed = true;
+                        matched_kind = Some("layout");
+                        removed_ids.push(id.to_owned());
+                    }
+                }
+                if !removed && matches!(kind, None | Some("audio")) {
+                    let matched: Vec<String> = doc
+                        .audio_tracks
+                        .iter()
+                        .filter(|t| t.id == id || t.track_id.as_deref() == Some(id))
+                        .map(|t| t.id.clone())
+                        .collect();
+                    if !matched.is_empty() {
+                        doc.audio_tracks
+                            .retain(|t| t.id != id && t.track_id.as_deref() != Some(id));
+                        removed = true;
+                        matched_kind = Some("audio");
+                        removed_ids = matched;
+                    }
+                }
+                if !removed && matches!(kind, None | Some("shaderEffect")) {
                     let hit = doc
                         .shader_effect_ranges
                         .as_mut()
@@ -1528,17 +2111,18 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     if hit {
                         openscreen_core::ai::prune_unused_shader_effects(doc);
                         removed = true;
-                        removed_shader = true;
+                        matched_kind = Some("shaderEffect");
+                        removed_ids.push(id.to_owned());
                     }
                 }
                 if !removed {
                     bail!("modifier `{id}` not found");
                 }
-                if removed_shader {
-                    Ok(json!({ "removed": id, "kind": "shaderEffect" }))
-                } else {
-                    Ok(json!({ "removed": id }))
-                }
+                Ok(json!({
+                    "removed": id,
+                    "removedIds": removed_ids,
+                    "kind": matched_kind,
+                }))
             })
         }
 
@@ -1569,8 +2153,8 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "getEffect" => {
-            let project_id = require_str(args, "projectId")?;
-            let doc = ctx.read_project(project_id)?;
+            let project_id = resolve_project_id(ctx, args)?;
+            let doc = ctx.read_project(&project_id)?;
             let args_json = serde_json::to_string(args)?;
             let exec = openscreen_core::ai::execute_agent_tool(&doc, "getEffect", &args_json, false);
             let val: Value =
@@ -1583,10 +2167,10 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "addEffect" | "setEffect" | "setEffectDefinition" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let args_json = serde_json::to_string(args)?;
             let checker_fn = ctx.shader_checker;
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 let checker_ref: Option<&openscreen_core::ai::ShaderEffectChecker<'_>> =
                     checker_fn.as_ref().map(|f| f as &openscreen_core::ai::ShaderEffectChecker<'_>);
                 let exec = openscreen_core::ai::execute_agent_tool_with_checker(
@@ -1619,7 +2203,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 word_id: String,
                 text: String,
             }
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let asset_id = args.get("assetId").and_then(Value::as_str).map(ToString::to_string);
             let edits_val = args
                 .get("edits")
@@ -1629,7 +2213,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 bail!("`edits` array must not be empty");
             }
 
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 use openscreen_core::commands::{apply_command_raw, DocumentCommand};
                 let asset_id = if let Some(id) = args.get("clipId") {
                     let id = id
@@ -1719,14 +2303,14 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "setAudioSettings" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let mute_rec = args.get("muteRecording").and_then(Value::as_bool);
             let gain_db = args.get("outputGainDb").and_then(Value::as_f64);
             let voice_enhance = args.get("voiceEnhance").cloned();
             if mute_rec.is_none() && gain_db.is_none() && voice_enhance.is_none() {
                 bail!("at least one audio setting field must be specified");
             }
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 if !doc.legacy_editor.as_ref().is_some_and(Value::is_object) {
                     doc.legacy_editor = Some(json!({}));
                 }
@@ -1753,7 +2337,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "generateTranscriptVoice" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let provider = args
                 .get("provider")
                 .and_then(Value::as_str)
@@ -1785,13 +2369,13 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 .max(0.0);
             let req_end_ms = args.get("endMs").and_then(Value::as_f64);
 
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 narration::schedule_voice(ctx, doc, explicit_text, start_ms, req_end_ms)
             })
         }
 
         "insertTranscriptSpeech" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let text = require_str(args, "text")?.trim().to_owned();
             if text.is_empty() {
                 bail!("`text` must not be empty");
@@ -1867,7 +2451,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 animate_webcam_pip,
             };
 
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 if let Some(backend) = ctx.speech_backend.as_ref() {
                     let out = backend.insert_speech_into_doc(doc, &req)?;
                     return Ok(serde_json::to_value(out)?);
@@ -2062,7 +2646,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "generateAvatarClip" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let from_clip_audio = args
                 .get("fromClipAudio")
                 .and_then(Value::as_bool)
@@ -2131,7 +2715,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     .map(str::to_owned),
             };
             let backend = Arc::clone(backend);
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 let out = backend.generate_avatar_clip_into_doc(doc, &req)?;
                 Ok(serde_json::to_value(out)?)
             })
@@ -2173,7 +2757,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "generateAvatarTimeline" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let segs_arr = args
                 .get("segments")
                 .and_then(Value::as_array)
@@ -2244,14 +2828,14 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     .map(str::to_owned),
             };
             let backend = Arc::clone(backend);
-            apply_project_mutation(ctx, name, project_id, true, |doc| {
+            apply_project_mutation(ctx, name, &project_id, true, |doc| {
                 let out = backend.generate_avatar_timeline_into_doc(doc, &req)?;
                 Ok(serde_json::to_value(out)?)
             })
         }
 
         "switchClipCameraSource" => {
-            let project_id = require_str(args, "projectId")?;
+            let project_id = resolve_project_id(ctx, args)?;
             let source_str = require_str(args, "source")?;
             let target = match source_str.to_ascii_lowercase().as_str() {
                 "recorded" => openscreen_core::document::CameraTrackSource::Recorded,
@@ -2270,7 +2854,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 }));
             };
             let backend = Arc::clone(backend);
-            apply_project_mutation(ctx, name, project_id, false, |doc| {
+            apply_project_mutation(ctx, name, &project_id, false, |doc| {
                 backend.switch_clip_camera_source_in_doc(doc, clip_id.as_deref(), target)
             })
         }
@@ -2296,8 +2880,8 @@ mod tests {
         let ctx = McpCoreContext::new(ProjectStore::new(&dir), false);
         let prov = call_tool(&ctx, "getAudioProviders", &json!({}));
         assert!(!prov.is_error);
-        assert!(prov.content[0].text.contains("heygen"));
-        assert!(prov.content[0].text.contains("kokoro"));
+        assert!(prov.first_text().contains("heygen"));
+        assert!(prov.first_text().contains("kokoro"));
 
         // Consent refusal when mcpEditsEnabled is false
         let denied = call_tool(
@@ -2306,7 +2890,7 @@ mod tests {
             &json!({ "projectId": "p1", "muteRecording": true }),
         );
         assert!(denied.is_error);
-        assert!(denied.content[0].text.contains("consent_required"));
+        assert!(denied.first_text().contains("consent_required"));
 
         // Enable edits without checkpoint -> checkpoint_required (with active provider `fal`)
         ctx.set_edits_enabled(true);
@@ -2316,7 +2900,7 @@ mod tests {
             &json!({ "projectId": "p1", "provider": "fal", "text": "Bonjour" }),
         );
         assert!(no_ckpt.is_error);
-        assert!(no_ckpt.content[0].text.contains("checkpoint_required"));
+        assert!(no_ckpt.first_text().contains("checkpoint_required"));
 
         // Create checkpoint and run both mutating tools
         assert!(!call_tool(&ctx, "createCheckpoint", &json!({ "projectId": "p1" })).is_error);
@@ -2330,7 +2914,7 @@ mod tests {
                 "voiceEnhance": { "enabled": true, "strength": 0.8, "preset": "studio" }
             }),
         );
-        assert!(!upd.is_error, "{}", upd.content[0].text);
+        assert!(!upd.is_error, "{}", upd.first_text());
 
         // Disabled providers (`elevenlabs`, `heygen`) return clear message
         let disabled_el = call_tool(
@@ -2339,7 +2923,7 @@ mod tests {
             &json!({ "projectId": "p1", "provider": "elevenlabs", "text": "Hello from ElevenLabs" }),
         );
         assert!(disabled_el.is_error);
-        assert!(disabled_el.content[0].text.contains("Temporarily disabled; use fal"));
+        assert!(disabled_el.first_text().contains("Temporarily disabled; use fal"));
 
         let disabled_hg = call_tool(
             &ctx,
@@ -2347,7 +2931,7 @@ mod tests {
             &json!({ "projectId": "p1", "provider": "heygen", "text": "Hello from HeyGen" }),
         );
         assert!(disabled_hg.is_error);
-        assert!(disabled_hg.content[0].text.contains("Temporarily disabled; use fal"));
+        assert!(disabled_hg.first_text().contains("Temporarily disabled; use fal"));
 
         let gen = call_tool(
             &ctx,
@@ -2363,7 +2947,7 @@ mod tests {
         // A project without footage cannot take an overtype. In particular
         // never manufacture a voiceover with an asset ID and no backing file.
         assert!(gen.is_error);
-        assert!(gen.content[0].text.contains("footage"));
+        assert!(gen.first_text().contains("footage"));
         let saved = store.get_project("p1").unwrap();
         assert!(saved.audio_tracks.is_empty());
         assert_eq!(
@@ -2436,7 +3020,7 @@ mod tests {
             .with_speech_backend(Arc::new(MockSpeechBackend));
         let provs = call_tool(&ctx, "getAudioProviders", &json!({}));
         assert!(!provs.is_error);
-        let prov_json: Value = serde_json::from_str(&provs.content[0].text).unwrap();
+        let prov_json: Value = serde_json::from_str(&provs.first_text()).unwrap();
         assert_eq!(prov_json["defaultProvider"], "fal");
         let list = prov_json["providers"].as_array().unwrap();
         let fal = list.iter().find(|p| p["id"] == "fal").unwrap();
@@ -2451,7 +3035,7 @@ mod tests {
         assert_eq!(gem["configured"], Value::Bool(false));
         let hg = list.iter().find(|p| p["id"] == "heygen").unwrap();
         assert_eq!(hg["enabled"], Value::Bool(false));
-        assert!(!provs.content[0].text.contains("sk_"));
+        assert!(!provs.first_text().contains("sk_"));
 
         // 2. Consent gate enforced when allowEdits is OFF
         let blocked = call_tool(
@@ -2460,7 +3044,7 @@ mod tests {
             &json!({ "projectId": "p_r15", "text": "Missed sentence" }),
         );
         assert!(blocked.is_error);
-        assert!(blocked.content[0].text.contains("consent_required"));
+        assert!(blocked.first_text().contains("consent_required"));
 
         // 3. Disabled ElevenLabs/Gemini rejected cleanly while enabled `fal` succeeds with ZERO layout_regions
         ctx.set_edits_enabled(true);
@@ -2476,7 +3060,7 @@ mod tests {
             }),
         );
         assert!(gem_denied.is_error);
-        assert!(gem_denied.content[0].text.contains("Temporarily disabled; use fal"));
+        assert!(gem_denied.first_text().contains("Temporarily disabled; use fal"));
         let el_denied = call_tool(
             &ctx,
             "insertTranscriptSpeech",
@@ -2487,7 +3071,7 @@ mod tests {
             }),
         );
         assert!(el_denied.is_error);
-        assert!(el_denied.content[0].text.contains("Temporarily disabled; use fal"));
+        assert!(el_denied.first_text().contains("Temporarily disabled; use fal"));
         let ins = call_tool(
             &ctx,
             "insertTranscriptSpeech",
@@ -2497,7 +3081,7 @@ mod tests {
                 "webcamMode": "hide-webcam"
             }),
         );
-        assert!(!ins.is_error, "{}", ins.content[0].text);
+        assert!(!ins.is_error, "{}", ins.first_text());
         let saved = store.get_project("p_r15").unwrap();
         assert_eq!(saved.timeline.clips.len(), 1);
         assert!(saved.timeline.clips[0].is_synth_speech());
@@ -2549,7 +3133,7 @@ mod tests {
             "checkShaderEffect",
             &json!({ "code": "fn effect(uv: vec2<f32>) -> vec4<f32> { return frame(uv); }" }),
         );
-        assert!(!check.is_error, "checkShaderEffect failed: {}", check.content[0].text);
+        assert!(!check.is_error, "checkShaderEffect failed: {}", check.first_text());
 
         let add = call_tool(
             &ctx,
@@ -2565,14 +3149,14 @@ mod tests {
                 }
             }),
         );
-        assert!(!add.is_error, "addEffect failed: {}", add.content[0].text);
-        let add_val: Value = serde_json::from_str(&add.content[0].text).unwrap();
+        assert!(!add.is_error, "addEffect failed: {}", add.first_text());
+        let add_val: Value = serde_json::from_str(&add.first_text()).unwrap();
         let effect_id = add_val["effectId"].as_str().unwrap().to_owned();
         let region_id = add_val["effectRegionId"].as_str().unwrap().to_owned();
 
         let summary = call_tool(&ctx, "getProjectSummary", &json!({ "projectId": "p_fx" }));
         assert!(!summary.is_error);
-        let summary_val: Value = serde_json::from_str(&summary.content[0].text).unwrap();
+        let summary_val: Value = serde_json::from_str(&summary.first_text()).unwrap();
         assert_eq!(summary_val["effects"].as_array().unwrap().len(), 1);
         assert_eq!(summary_val["effectDefinitions"].as_array().unwrap().len(), 1);
 
@@ -2582,14 +3166,14 @@ mod tests {
             &json!({ "projectId": "p_fx", "effectId": effect_id }),
         );
         assert!(!got.is_error);
-        assert!(got.content[0].text.contains("Sepia"));
+        assert!(got.first_text().contains("Sepia"));
 
         let removed = call_tool(
             &ctx,
             "removeModifier",
             &json!({ "projectId": "p_fx", "id": region_id, "kind": "shaderEffect" }),
         );
-        assert!(!removed.is_error, "removeModifier failed: {}", removed.content[0].text);
+        assert!(!removed.is_error, "removeModifier failed: {}", removed.first_text());
         let final_doc = store.get_project("p_fx").unwrap();
         assert!(final_doc.shader_effect_ranges.as_deref().unwrap_or(&[]).is_empty());
         assert!(final_doc.shader_effects.as_deref().unwrap_or(&[]).is_empty());
@@ -2661,8 +3245,8 @@ mod tests {
         // Custom-filename project works through listProjects, getProjectSummary,
         // validateDocument, buildScene, and createCheckpoint.
         let listed = call_tool(&ctx, "listProjects", &json!({}));
-        assert!(!listed.is_error, "{}", listed.content[0].text);
-        let listed_val: Value = serde_json::from_str(&listed.content[0].text).unwrap();
+        assert!(!listed.is_error, "{}", listed.first_text());
+        let listed_val: Value = serde_json::from_str(&listed.first_text()).unwrap();
         assert_eq!(
             listed_val["projects"][0]["filePath"].as_str().unwrap(),
             custom_path.to_string_lossy().as_ref()
@@ -2688,8 +3272,8 @@ mod tests {
                 "height": 12
             }),
         );
-        assert!(!ann_text.is_error, "{}", ann_text.content[0].text);
-        let text_id = serde_json::from_str::<Value>(&ann_text.content[0].text).unwrap()
+        assert!(!ann_text.is_error, "{}", ann_text.first_text());
+        let text_id = serde_json::from_str::<Value>(&ann_text.first_text()).unwrap()
             ["annotationId"]
             .as_str()
             .unwrap()
@@ -2706,7 +3290,7 @@ mod tests {
                 "figureData": { "arrowDirection": "up-right", "color": "#ff0000", "strokeWidth": 6 }
             }),
         );
-        assert!(!ann_fig.is_error, "{}", ann_fig.content[0].text);
+        assert!(!ann_fig.is_error, "{}", ann_fig.first_text());
 
         let ann_blur = call_tool(
             &ctx,
@@ -2719,7 +3303,7 @@ mod tests {
                 "blurData": { "type": "blur", "shape": "oval", "color": "black", "intensity": 18, "blockSize": 10 }
             }),
         );
-        assert!(!ann_blur.is_error, "{}", ann_blur.content[0].text);
+        assert!(!ann_blur.is_error, "{}", ann_blur.first_text());
 
         let ann_img = call_tool(
             &ctx,
@@ -2732,7 +3316,7 @@ mod tests {
                 "content": "https://example.com/logo.png"
             }),
         );
-        assert!(!ann_img.is_error, "{}", ann_img.content[0].text);
+        assert!(!ann_img.is_error, "{}", ann_img.first_text());
 
         // moveAnnotation updates range + position + size + content.
         let moved_ann = call_tool(
@@ -2750,8 +3334,8 @@ mod tests {
                 "content": "Moved!"
             }),
         );
-        assert!(!moved_ann.is_error, "{}", moved_ann.content[0].text);
-        let moved_ann_val: Value = serde_json::from_str(&moved_ann.content[0].text).unwrap();
+        assert!(!moved_ann.is_error, "{}", moved_ann.first_text());
+        let moved_ann_val: Value = serde_json::from_str(&moved_ann.first_text()).unwrap();
         assert_eq!(moved_ann_val["startMs"], 1500.0);
         assert_eq!(moved_ann_val["endMs"], 4500.0);
         assert_eq!(moved_ann_val["position"]["x"], 40.0);
@@ -2763,8 +3347,8 @@ mod tests {
             "addZoom",
             &json!({ "projectId": "proj_custom", "startMs": 1000, "endMs": 2000, "depth": 2 }),
         );
-        assert!(!added_zoom.is_error, "{}", added_zoom.content[0].text);
-        let zoom_id = serde_json::from_str::<Value>(&added_zoom.content[0].text).unwrap()["zoomId"]
+        assert!(!added_zoom.is_error, "{}", added_zoom.first_text());
+        let zoom_id = serde_json::from_str::<Value>(&added_zoom.first_text()).unwrap()["zoomId"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -2782,8 +3366,8 @@ mod tests {
                 "rotationPreset": "orbit"
             }),
         );
-        assert!(!moved_zoom.is_error, "{}", moved_zoom.content[0].text);
-        let moved_zoom_val: Value = serde_json::from_str(&moved_zoom.content[0].text).unwrap();
+        assert!(!moved_zoom.is_error, "{}", moved_zoom.first_text());
+        let moved_zoom_val: Value = serde_json::from_str(&moved_zoom.first_text()).unwrap();
         assert_eq!(moved_zoom_val["startMs"], 2500.0);
         assert_eq!(moved_zoom_val["endMs"], 5500.0);
         assert_eq!(moved_zoom_val["depth"], 4);
@@ -2801,8 +3385,8 @@ mod tests {
                 "preset": "camera-only"
             }),
         );
-        assert!(!set_lr.is_error, "{}", set_lr.content[0].text);
-        let lr_val: Value = serde_json::from_str(&set_lr.content[0].text).unwrap();
+        assert!(!set_lr.is_error, "{}", set_lr.first_text());
+        let lr_val: Value = serde_json::from_str(&set_lr.first_text()).unwrap();
         let lr_id = lr_val["layoutRegionId"].as_str().unwrap().to_owned();
         assert_eq!(lr_val["startSec"], 2.0);
         assert_eq!(lr_val["endSec"], 6.0);
@@ -2818,8 +3402,8 @@ mod tests {
                 "preset": "dual-frame"
             }),
         );
-        assert!(!upd_lr.is_error, "{}", upd_lr.content[0].text);
-        let upd_lr_val: Value = serde_json::from_str(&upd_lr.content[0].text).unwrap();
+        assert!(!upd_lr.is_error, "{}", upd_lr.first_text());
+        let upd_lr_val: Value = serde_json::from_str(&upd_lr.first_text()).unwrap();
         assert_eq!(upd_lr_val["preset"], "dual-frame");
 
         // removeLayoutRegion removes the layout change.
@@ -2828,7 +3412,7 @@ mod tests {
             "removeLayoutRegion",
             &json!({ "projectId": "proj_custom", "id": lr_id }),
         );
-        assert!(!rem_lr.is_error, "{}", rem_lr.content[0].text);
+        assert!(!rem_lr.is_error, "{}", rem_lr.first_text());
 
         // All changes persisted to the custom filename without creating proj_custom.openscreen.
         assert!(custom_path.is_file());
@@ -2859,6 +3443,292 @@ mod tests {
             }),
         );
         assert!(bad_ann.is_error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_document_mode_mutates_in_memory_without_touching_disk_and_enforces_consent() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_mcp_live_doc_{}",
+            next_unique_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ProjectStore::new(&dir);
+        let mut disk_doc = openscreen_core::document::create_empty_document(
+            "proj_live",
+            "On Disk Original",
+            "2026-12-26T00:00:00Z",
+        );
+        disk_doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        store.save_project(disk_doc.clone()).unwrap();
+
+        let mut in_mem = disk_doc.clone();
+        in_mem.project.title = "Unsaved Live Title".into();
+        let live_arc = Arc::new(Mutex::new(in_mem));
+
+        // 1. Consent disabled -> read works from live doc, mutation refused cleanly.
+        let ctx = McpCoreContext::new(ProjectStore::new(&dir), false)
+            .with_live_document(Arc::clone(&live_arc));
+        let summary = call_tool(&ctx, "getProjectSummary", &json!({ "projectId": "proj_live" }));
+        assert!(!summary.is_error, "{}", summary.first_text());
+        let summary_val: Value = serde_json::from_str(&summary.first_text()).unwrap();
+        assert_eq!(summary_val["project"]["title"], "Unsaved Live Title");
+        assert_eq!(summary_val["timelineEndSec"], 12.0);
+        assert_eq!(summary_val["clips"].as_array().unwrap().len(), 1);
+
+        let denied = call_tool(
+            &ctx,
+            "addZoom",
+            &json!({ "projectId": "proj_live", "startMs": 1000, "endMs": 3000, "depth": 2 }),
+        );
+        assert!(denied.is_error);
+        assert!(denied.first_text().contains("consent_required"));
+
+        // 2. Consent enabled -> mutates in memory WITHOUT needing createCheckpoint and
+        //    WITHOUT overwriting the `.openscreen` file on disk.
+        ctx.set_edits_enabled(true);
+        let added = call_tool(
+            &ctx,
+            "addZoom",
+            &json!({ "projectId": "proj_live", "startMs": 1000, "endMs": 3000, "depth": 3 }),
+        );
+        assert!(!added.is_error, "{}", added.first_text());
+        assert_eq!(live_arc.lock().unwrap().zoom_ranges.len(), 1);
+
+        // Disk copy MUST remain completely untouched!
+        let disk_after = store.get_project("proj_live").unwrap();
+        assert_eq!(disk_after.project.title, "On Disk Original");
+        assert!(disk_after.zoom_ranges.is_empty());
+
+        // Mismatched projectId is rejected cleanly.
+        let wrong_id = call_tool(&ctx, "getProjectSummary", &json!({ "projectId": "other_proj" }));
+        assert!(wrong_id.is_error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multimodal_content_image_and_mixed_blocks_serialize_per_mcp_2024_11_05() {
+        let res = McpCallToolResult::ok_contents(vec![
+            McpContent::text("Frame 0 at 1.25s"),
+            McpCallToolResult::image_block("iVBORw0KGgo=", "image/png"),
+            McpContent::text("Frame 1 at 2.50s"),
+        ]);
+        assert!(!res.is_error);
+        assert_eq!(res.first_text(), "Frame 0 at 1.25s");
+        assert_eq!(res.joined_text(), "Frame 0 at 1.25s\nFrame 1 at 2.50s");
+
+        let val = serde_json::to_value(&res).unwrap();
+        assert_eq!(val["isError"], false);
+        assert_eq!(
+            val["content"],
+            json!([
+                { "type": "text", "text": "Frame 0 at 1.25s" },
+                { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" },
+                { "type": "text", "text": "Frame 1 at 2.50s" }
+            ])
+        );
+        let roundtrip: McpCallToolResult = serde_json::from_value(val).unwrap();
+        assert_eq!(roundtrip, res);
+    }
+
+    #[test]
+    fn live_editor_host_routes_omitted_and_explicit_ids_checks_stale_revision_and_undoes() {
+        use openscreen_core::commands::CommandHistory;
+
+        struct MockEditorState {
+            doc: AxcutDocument,
+            revision: u64,
+            history: CommandHistory,
+            bump_before_apply: bool,
+        }
+
+        struct MockLiveEditorHost {
+            state: Mutex<MockEditorState>,
+        }
+
+        impl LiveEditorHost for MockLiveEditorHost {
+            fn snapshot(&self) -> Option<LiveEditorSnapshot> {
+                let g = self.state.lock().unwrap();
+                Some(LiveEditorSnapshot {
+                    project_id: g.doc.project.id.clone(),
+                    revision: g.revision,
+                    document: g.doc.clone(),
+                })
+            }
+
+            fn apply(
+                &self,
+                expected_revision: u64,
+                next_doc: AxcutDocument,
+                summary: &str,
+            ) -> LiveApplyResult {
+                let mut g = self.state.lock().unwrap();
+                if g.bump_before_apply {
+                    g.bump_before_apply = false;
+                    g.revision += 1;
+                }
+                if g.revision != expected_revision {
+                    return LiveApplyResult::StaleRevision {
+                        current_revision: g.revision,
+                    };
+                }
+                let prev = g.doc.clone();
+                g.history.push_snapshot(format!("MCP: {summary}"), prev);
+                g.doc = next_doc;
+                g.revision += 1;
+                LiveApplyResult::Applied {
+                    new_revision: g.revision,
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_mcp_live_host_{}",
+            next_unique_id("t")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ProjectStore::new(&dir);
+
+        // Save BOTH an open project and a second closed project on disk, and mark open project
+        // with the editor marker file to verify live routing bypasses `project_open_in_editor`.
+        let mut open_disk = create_empty_document("proj_open", "Disk Title", "2026-12-26T00:00:00Z");
+        open_disk.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        store.save_project(open_disk.clone()).unwrap();
+        store
+            .mark_open_in_editor(Some("proj_open"), std::process::id())
+            .unwrap();
+
+        let mut closed_disk = create_empty_document("proj_closed", "Closed Project", "2026-12-26T00:00:00Z");
+        closed_disk.timeline.clips.push(open_disk.timeline.clips[0].clone());
+        store.save_project(closed_disk).unwrap();
+
+        let mut open_mem = open_disk.clone();
+        open_mem.project.title = "Unsaved Live Title".into();
+        let host = Arc::new(MockLiveEditorHost {
+            state: Mutex::new(MockEditorState {
+                doc: open_mem,
+                revision: 1,
+                history: CommandHistory::new(20),
+                bump_before_apply: false,
+            }),
+        });
+
+        let ctx = McpCoreContext::new(ProjectStore::new(&dir), false)
+            .with_live_editor(Arc::clone(&host) as Arc<dyn LiveEditorHost>);
+
+        // 1. Omitting projectId reads live in-memory snapshot (never stale disk data).
+        let summary = call_tool(&ctx, "getProjectSummary", &json!({}));
+        assert!(!summary.is_error, "{}", summary.first_text());
+        let summary_val: Value = serde_json::from_str(&summary.first_text()).unwrap();
+        assert_eq!(summary_val["project"]["id"], "proj_open");
+        assert_eq!(summary_val["project"]["title"], "Unsaved Live Title");
+
+        // 2. allow_edits = false still refuses live mutations cleanly.
+        let refused = call_tool(
+            &ctx,
+            "addZoom",
+            &json!({ "startMs": 1000, "endMs": 3000, "depth": 2 }),
+        );
+        assert!(refused.is_error);
+        assert!(refused.first_text().contains("consent_required"));
+
+        // 3. Enabling edits lets omitted projectId mutate live without createCheckpoint
+        //    and without triggering project_open_in_editor.
+        ctx.set_edits_enabled(true);
+        let z1 = call_tool(
+            &ctx,
+            "addZoom",
+            &json!({ "startMs": 1000, "endMs": 3000, "depth": 3 }),
+        );
+        assert!(!z1.is_error, "{}", z1.first_text());
+        assert_eq!(host.state.lock().unwrap().doc.zoom_ranges.len(), 1);
+        assert_eq!(host.state.lock().unwrap().revision, 2);
+
+        // 4. Explicit matching projectId also routes through LiveEditorHost (no checkpoint needed).
+        let t1 = call_tool(
+            &ctx,
+            "addTrim",
+            &json!({ "projectId": "proj_open", "startSec": 4.0, "endSec": 5.0 }),
+        );
+        assert!(!t1.is_error, "{}", t1.first_text());
+        assert_eq!(host.state.lock().unwrap().doc.timeline.trim_ranges.len(), 1);
+        assert_eq!(host.state.lock().unwrap().revision, 3);
+
+        // 5. Simulated Ctrl+Z undo reverts the live MCP edit cleanly in 1 step!
+        {
+            let mut g = host.state.lock().unwrap();
+            let mut doc_copy = g.doc.clone();
+            let undone = g.history.undo(&mut doc_copy);
+            assert!(undone.is_some());
+            g.doc = doc_copy;
+            g.revision += 1;
+            assert_eq!(g.doc.timeline.trim_ranges.len(), 0);
+            assert_eq!(g.doc.zoom_ranges.len(), 1);
+        }
+
+        // 6. StaleRevision conflict returns clear error without overwriting concurrent edit.
+        host.state.lock().unwrap().bump_before_apply = true;
+        let stale = call_tool(
+            &ctx,
+            "setCaptionSettings",
+            &json!({ "enabled": true }),
+        );
+        assert!(stale.is_error);
+        let stale_val: Value = serde_json::from_str(&stale.first_text()).unwrap();
+        assert_eq!(stale_val["error"], "stale_revision");
+
+        // 7. Closed project (different projectId) STILL requires createCheckpoint and uses disk store.
+        let closed_no_ckpt = call_tool(
+            &ctx,
+            "addZoom",
+            &json!({ "projectId": "proj_closed", "startMs": 500, "endMs": 1500 }),
+        );
+        assert!(closed_no_ckpt.is_error);
+        assert!(closed_no_ckpt.first_text().contains("checkpoint_required"));
+        assert!(!call_tool(&ctx, "createCheckpoint", &json!({ "projectId": "proj_closed" })).is_error);
+        let closed_ok = call_tool(
+            &ctx,
+            "addZoom",
+            &json!({ "projectId": "proj_closed", "startMs": 500, "endMs": 1500 }),
+        );
+        assert!(!closed_ok.is_error, "{}", closed_ok.first_text());
+        assert_eq!(store.get_project("proj_closed").unwrap().zoom_ranges.len(), 1);
+
+        // 8. Missing projectId when no editor is open returns clear guidance error.
+        let no_host_ctx = McpCoreContext::new(ProjectStore::new(&dir), true);
+        let missing = call_tool(&no_host_ctx, "getProjectSummary", &json!({}));
+        assert!(missing.is_error);
+        assert!(missing.first_text().contains("Missing projectId"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

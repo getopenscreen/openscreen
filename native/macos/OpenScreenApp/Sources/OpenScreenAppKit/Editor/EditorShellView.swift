@@ -2839,6 +2839,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
             existing.acceptsMouseMovedEvents = true
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            AppServicesStore.shared.attachLiveEditorController(controller)
             toolTipContainerView?.scheduleToolTipSync(delay: 0.12)
             return
         }
@@ -2903,6 +2904,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = win
+        AppServicesStore.shared.attachLiveEditorController(controller)
         self.themeCancellable = AppServicesStore.shared.$darkMode.sink { [weak win] isDark in
             Task { @MainActor [weak win] in
                 win?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
@@ -2911,6 +2913,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     }
 
     public func hide() {
+        AppServicesStore.shared.detachLiveEditorController(controller)
         window?.orderOut(nil)
     }
 
@@ -2980,6 +2983,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
 
     public func windowWillClose(_ notification: Notification) {
         window?.saveFrame(usingName: NSWindow.FrameAutosaveName("OpenScreenStudioWindow"))
+        AppServicesStore.shared.detachLiveEditorController(controller)
         controller.playing = false
         LiveAudioEngine.shared.stopEngine()
     }

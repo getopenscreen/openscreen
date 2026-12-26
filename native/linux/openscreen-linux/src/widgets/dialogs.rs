@@ -2938,6 +2938,102 @@ pub enum AiSettingsTab {
     Voice,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderBadgeState {
+    Active,
+    KeySaved,
+    ApiKey,
+}
+
+pub fn provider_badge_state(
+    provider_id: &str,
+    active_provider: &str,
+    is_configured: bool,
+) -> ProviderBadgeState {
+    if !is_configured {
+        ProviderBadgeState::ApiKey
+    } else if active_provider == provider_id {
+        ProviderBadgeState::Active
+    } else {
+        ProviderBadgeState::KeySaved
+    }
+}
+
+pub fn provider_badge_label(state: ProviderBadgeState, fr: bool) -> &'static str {
+    match (state, fr) {
+        (ProviderBadgeState::Active, true) => "✓ Actif",
+        (ProviderBadgeState::Active, false) => "✓ Active",
+        (ProviderBadgeState::KeySaved, true) => "Clé enregistrée",
+        (ProviderBadgeState::KeySaved, false) => "Key saved",
+        (ProviderBadgeState::ApiKey, true) => "··· Clé API",
+        (ProviderBadgeState::ApiKey, false) => "··· API key",
+    }
+}
+
+pub fn provider_badge_css_class(state: ProviderBadgeState) -> &'static str {
+    match state {
+        ProviderBadgeState::Active => "openscreen-badge-accent",
+        ProviderBadgeState::KeySaved => "openscreen-badge-saved",
+        ProviderBadgeState::ApiKey => "openscreen-badge-muted",
+    }
+}
+
+pub fn is_local_openai_compatible_config(cfg: &openscreen_core::secrets::LlmConfig) -> bool {
+    if cfg.provider != "openai-compatible" {
+        return false;
+    }
+    cfg.base_url.as_deref().map(str::trim).is_some_and(|u| {
+        let lower = u.to_ascii_lowercase();
+        lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost")
+    })
+}
+
+pub fn is_provider_key_configured(vault: &dyn SecretStore, provider_id: &str) -> bool {
+    let env_keys = get_provider_definition(provider_id)
+        .map(|d| d.env_keys)
+        .unwrap_or(&[]);
+    resolve_provider_api_key(vault, provider_id, env_keys)
+        .ok()
+        .and_then(|(s, _)| s)
+        .is_some_and(|s| !s.is_empty())
+}
+
+pub fn is_active_chat_provider_configured(
+    vault: &dyn SecretStore,
+    cfg: &openscreen_core::secrets::LlmConfig,
+) -> bool {
+    if is_local_openai_compatible_config(cfg) {
+        return true;
+    }
+    is_provider_key_configured(vault, &cfg.provider)
+}
+
+/// True when the active Chat LLM provider has no configured credential (and is not a local
+/// custom `openai-compatible` URL) while a `fal.ai` key is already saved in vault/env.
+pub fn has_saved_fal_key_for_chat_cta(
+    vault: &dyn SecretStore,
+    cfg: &openscreen_core::secrets::LlmConfig,
+) -> bool {
+    if is_active_chat_provider_configured(vault, cfg) {
+        return false;
+    }
+    is_provider_key_configured(vault, "fal")
+}
+
+/// Explicitly confirm & activate `fal.ai` (`google/gemini-4-hydrogen`) for Chat AI and persist.
+pub fn activate_fal_for_chat(
+    settings: &mut PersistedNativeSettings,
+    config_dir: &Path,
+) -> anyhow::Result<()> {
+    let default_model = get_provider_definition("fal")
+        .map(|d| d.default_model)
+        .unwrap_or("google/gemini-4-hydrogen");
+    settings.llm_config.provider = "fal".to_string();
+    settings.llm_config.model = default_model.to_string();
+    settings.llm_config.base_url = None;
+    save_persisted_settings(config_dir, settings)
+}
+
 /// Dependencies for the 4-Tab AI Settings dialog.
 pub struct AiSettingsDialogDeps {
     pub vault: Rc<LinuxSecretServiceStore>,
@@ -2947,6 +3043,7 @@ pub struct AiSettingsDialogDeps {
     pub doc: Rc<RefCell<AxcutDocument>>,
     pub config_dir: PathBuf,
     pub on_doc_changed: Rc<dyn Fn()>,
+    pub on_ai_settings_changed: Rc<dyn Fn()>,
     pub initial_tab: AiSettingsTab,
 }
 
@@ -2962,6 +3059,7 @@ pub fn build_ai_settings_dialog(
     let doc = deps.doc;
     let config_dir = deps.config_dir;
     let on_doc_changed = deps.on_doc_changed;
+    let on_ai_settings_changed = deps.on_ai_settings_changed;
     let initial_tab = deps.initial_tab;
 
     let fr = catalog.locale.starts_with("fr");
@@ -3401,11 +3499,10 @@ pub fn build_ai_settings_dialog(
     tab_stack.add_named(&wrap_tab(&mcp_box), Some("mcp"));
 
     // =========================================================================
-    // TAB 2: Chat AI (`dlg.settings.chat_ai`: curated models + Refresh + Test + Clear + Reasoning)
+    // TAB 2: Chat AI (`dlg.settings.chat_ai`: featured fal.ai banner + 8 BYOK providers)
     // =========================================================================
     let chat_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    let display_order = [
-        "fal",
+    let byok_display_order = [
         "anthropic",
         "openai",
         "google",
@@ -3424,6 +3521,7 @@ pub fn build_ai_settings_dialog(
     let chat_syncing = Rc::new(Cell::new(false));
     let available_models: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let testing_llm = Rc::new(Cell::new(false));
+    let sync_voice_fal_slot: RebuildSlot = Rc::new(RefCell::new(None));
 
     let editor_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     editor_card.add_css_class("openscreen-card");
@@ -3569,16 +3667,96 @@ pub fn build_ai_settings_dialog(
     editor_card.append(&save_key_row);
     editor_card.append(&key_status);
 
-    type ProviderCardRow = (&'static str, gtk4::Button, gtk4::Label);
+    type ProviderCardRow = (&'static str, gtk4::Widget, gtk4::Label);
     let provider_cards: Rc<RefCell<Vec<ProviderCardRow>>> = Rc::new(RefCell::new(Vec::new()));
-    let pill_connected = format!(
-        "✓ {}",
-        catalog.t_or("editor.providerSettings.pillConnected", "Connected")
-    );
-    let pill_apikey = format!(
-        "··· {}",
-        catalog.t_or("editor.providerSettings.pillApiKey", "API key")
-    );
+
+    // Featured `fal.ai (All-in-One)` banner above the 8 BYOK provider cards
+    let fal_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    fal_banner.add_css_class("openscreen-card");
+    fal_banner.set_valign(gtk4::Align::Center);
+
+    let fal_banner_btn = gtk4::Button::new();
+    fal_banner_btn.add_css_class("flat");
+    fal_banner_btn.set_hexpand(true);
+    let fal_v = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    let fal_top_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let fal_label = LLM_PROVIDER_SPECS
+        .iter()
+        .find(|&&(id, _)| id == "fal")
+        .map(|&(_, l)| l)
+        .unwrap_or("fal.ai (All-in-One)");
+    let fal_name_l = gtk4::Label::new(Some(fal_label));
+    fal_name_l.add_css_class("heading");
+    fal_name_l.set_xalign(0.0);
+    fal_name_l.set_hexpand(true);
+    let fal_badge = gtk4::Label::new(None);
+    fal_top_r.append(&fal_name_l);
+    fal_top_r.append(&fal_badge);
+    let fal_def_model = curated_models_for_provider("fal")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "google/gemini-4-hydrogen".to_string());
+    let fal_mod_l = gtk4::Label::new(Some(&fal_def_model));
+    fal_mod_l.add_css_class("caption");
+    fal_mod_l.add_css_class("openscreen-muted");
+    fal_mod_l.set_xalign(0.0);
+    fal_v.append(&fal_top_r);
+    fal_v.append(&fal_mod_l);
+    fal_banner_btn.set_child(Some(&fal_v));
+
+    let use_fal_for_chat_btn = gtk4::Button::with_label(if fr {
+        "Utiliser pour le Chat"
+    } else {
+        "Use for Chat"
+    });
+    use_fal_for_chat_btn.add_css_class("openscreen-export-btn");
+    use_fal_for_chat_btn.set_valign(gtk4::Align::Center);
+    use_fal_for_chat_btn.set_visible(false);
+
+    fal_banner.append(&fal_banner_btn);
+    fal_banner.append(&use_fal_for_chat_btn);
+    provider_cards
+        .borrow_mut()
+        .push(("fal", fal_banner.clone().upcast::<gtk4::Widget>(), fal_badge));
+
+    let refresh_provider_cards: Rc<dyn Fn()> = {
+        let vault_ref = Rc::clone(&vault);
+        let settings_ref = Rc::clone(&settings);
+        let cards_ref = Rc::clone(&provider_cards);
+        let use_fal_btn = use_fal_for_chat_btn.clone();
+        Rc::new(move || {
+            let llm_cfg = settings_ref.borrow().llm_config.clone();
+            let active_pid = llm_cfg.provider.as_str();
+            for &(cid, ref card_w, ref badge) in cards_ref.borrow().iter() {
+                let configured = if cid == "openai-compatible"
+                    && active_pid == "openai-compatible"
+                    && is_local_openai_compatible_config(&llm_cfg)
+                {
+                    true
+                } else {
+                    is_provider_key_configured(vault_ref.as_ref(), cid)
+                };
+                let bstate = provider_badge_state(cid, active_pid, configured);
+                badge.set_text(provider_badge_label(bstate, fr));
+                badge.remove_css_class("openscreen-badge-accent");
+                badge.remove_css_class("openscreen-badge-saved");
+                badge.remove_css_class("openscreen-badge-muted");
+                badge.add_css_class(provider_badge_css_class(bstate));
+
+                card_w.remove_css_class("openscreen-card");
+                card_w.remove_css_class("openscreen-card-active");
+                card_w.add_css_class(if bstate == ProviderBadgeState::Active {
+                    "openscreen-card-active"
+                } else {
+                    "openscreen-card"
+                });
+
+                if cid == "fal" {
+                    use_fal_btn.set_visible(bstate == ProviderBadgeState::KeySaved);
+                }
+            }
+        })
+    };
 
     let populate_model_dropdown = {
         let avail_ref = Rc::clone(&available_models);
@@ -3605,7 +3783,7 @@ pub fn build_ai_settings_dialog(
     let load_provider_editor = {
         let vault_ref = Rc::clone(&vault);
         let settings_ref = Rc::clone(&settings);
-        let cards_ref = Rc::clone(&provider_cards);
+        let refresh_cards = Rc::clone(&refresh_provider_cards);
         let pop_models = Rc::clone(&populate_model_dropdown);
         let title_ref = ed_title.clone();
         let k_ref = key_entry.clone();
@@ -3621,19 +3799,18 @@ pub fn build_ai_settings_dialog(
                 .map(|&(_, l)| l)
                 .unwrap_or(pid);
             title_ref.set_text(&format!("{label} · Configuration"));
-            for &(cid, ref btn, _) in cards_ref.borrow().iter() {
-                btn.remove_css_class("openscreen-card");
-                btn.remove_css_class("openscreen-card-active");
-                btn.add_css_class(if cid == pid {
-                    "openscreen-card-active"
-                } else {
-                    "openscreen-card"
-                });
-            }
+            refresh_cards();
             let existing = vault_ref
                 .get_secret(&llm_secret_account(pid))
                 .ok()
                 .flatten()
+                .or_else(|| {
+                    if pid == "fal" {
+                        vault_ref.get_secret("openscreen.tts.fal").ok().flatten()
+                    } else {
+                        None
+                    }
+                })
                 .map(|s| s.expose().to_string())
                 .unwrap_or_default();
             let mut curated = curated_models_for_provider(pid);
@@ -3679,17 +3856,44 @@ pub fn build_ai_settings_dialog(
         })
     };
 
-    for (idx, &pid) in display_order.iter().enumerate() {
+    // Wire `fal.ai` banner click (edit) and explicit `Use for Chat` button
+    {
+        let sel_ref = Rc::clone(&selected_pid);
+        let load_fn = Rc::clone(&load_provider_editor);
+        fal_banner_btn.connect_clicked(move |_| {
+            *sel_ref.borrow_mut() = "fal".to_string();
+            load_fn("fal");
+        });
+    }
+    {
+        let sel_ref = Rc::clone(&selected_pid);
+        let settings_ref = Rc::clone(&settings);
+        let dir_ref = config_dir.clone();
+        let load_fn = Rc::clone(&load_provider_editor);
+        let st_ref = key_status.clone();
+        let on_changed = Rc::clone(&on_ai_settings_changed);
+        use_fal_for_chat_btn.connect_clicked(move |_| {
+            {
+                let mut s = settings_ref.borrow_mut();
+                let _ = activate_fal_for_chat(&mut s, &dir_ref);
+            }
+            *sel_ref.borrow_mut() = "fal".to_string();
+            load_fn("fal");
+            st_ref.set_text(if fr {
+                "fal.ai (google/gemini-4-hydrogen) activé pour le Chat IA."
+            } else {
+                "Activated fal.ai (google/gemini-4-hydrogen) for Chat AI."
+            });
+            on_changed();
+        });
+    }
+
+    for (idx, &pid) in byok_display_order.iter().enumerate() {
         let label = LLM_PROVIDER_SPECS
             .iter()
             .find(|&&(id, _)| id == pid)
             .map(|&(_, l)| l)
             .unwrap_or(pid);
-        let has_key = vault
-            .get_secret(&llm_secret_account(pid))
-            .ok()
-            .flatten()
-            .is_some_and(|s| !s.is_empty());
         let def_model = if pid == "openrouter" {
             "anthropic/claude-3.5-sonnet".to_string()
         } else {
@@ -3700,27 +3904,14 @@ pub fn build_ai_settings_dialog(
         };
 
         let card_btn = gtk4::Button::new();
-        card_btn.add_css_class(if settings.borrow().llm_config.provider == pid {
-            "openscreen-card-active"
-        } else {
-            "openscreen-card"
-        });
+        card_btn.add_css_class("openscreen-card");
         let box_v = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         let top_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let name_l = gtk4::Label::new(Some(label));
         name_l.add_css_class("heading");
         name_l.set_xalign(0.0);
         name_l.set_hexpand(true);
-        let badge = gtk4::Label::new(Some(if has_key {
-            &pill_connected
-        } else {
-            &pill_apikey
-        }));
-        badge.add_css_class(if has_key {
-            "openscreen-badge-accent"
-        } else {
-            "openscreen-badge-muted"
-        });
+        let badge = gtk4::Label::new(None);
         top_r.append(&name_l);
         top_r.append(&badge);
 
@@ -3734,7 +3925,7 @@ pub fn build_ai_settings_dialog(
 
         provider_cards
             .borrow_mut()
-            .push((pid, card_btn.clone(), badge));
+            .push((pid, card_btn.clone().upcast::<gtk4::Widget>(), badge));
 
         {
             let sel_ref = Rc::clone(&selected_pid);
@@ -3863,7 +4054,9 @@ pub fn build_ai_settings_dialog(
         let sel_ref = Rc::clone(&selected_pid);
         let vault_ref = Rc::clone(&vault);
         let settings_ref = Rc::clone(&settings);
-        let cards_ref = Rc::clone(&provider_cards);
+        let refresh_cards = Rc::clone(&refresh_provider_cards);
+        let sync_voice = Rc::clone(&sync_voice_fal_slot);
+        let on_changed = Rc::clone(&on_ai_settings_changed);
         let k_ref = key_entry.clone();
         let m_ref = model_entry.clone();
         let u_ref = base_url_entry.clone();
@@ -3871,12 +4064,9 @@ pub fn build_ai_settings_dialog(
         let edits_sw = allow_edits_sw.clone();
         let st_ref = key_status.clone();
         let dir_ref = config_dir.clone();
-        let p_conn = pill_connected.clone();
-        let p_key = pill_apikey.clone();
         save_key_btn.connect_clicked(move |_| {
             let pid = sel_ref.borrow().clone();
             let key_val = k_ref.text().trim().to_string();
-            let has_key = !key_val.is_empty();
             let _ = vault_ref.set_secret(&llm_secret_account(&pid), &SecretString::new(key_val));
             let chosen_effort = if provider_supports_reasoning(&pid) {
                 r_dd.selected()
@@ -3896,18 +4086,11 @@ pub fn build_ai_settings_dialog(
                 s.llm_config.allow_agent_edits = Some(edits_sw.is_active());
                 let _ = save_persisted_settings(&dir_ref, &s);
             }
-            for &(cid, _, ref badge) in cards_ref.borrow().iter() {
-                if cid == pid {
-                    badge.set_text(if has_key { &p_conn } else { &p_key });
-                    badge.remove_css_class("openscreen-badge-accent");
-                    badge.remove_css_class("openscreen-badge-muted");
-                    badge.add_css_class(if has_key {
-                        "openscreen-badge-accent"
-                    } else {
-                        "openscreen-badge-muted"
-                    });
-                }
+            refresh_cards();
+            if let Some(cb) = sync_voice.borrow().as_ref() {
+                cb();
             }
+            on_changed();
             st_ref.set_text(&if fr {
                 format!("{pid} enregistré.")
             } else {
@@ -4037,10 +4220,11 @@ pub fn build_ai_settings_dialog(
     {
         let sel_ref = Rc::clone(&selected_pid);
         let vault_ref = Rc::clone(&vault);
-        let cards_ref = Rc::clone(&provider_cards);
+        let refresh_cards = Rc::clone(&refresh_provider_cards);
+        let sync_voice = Rc::clone(&sync_voice_fal_slot);
+        let on_changed = Rc::clone(&on_ai_settings_changed);
         let k_ref = key_entry.clone();
         let st_ref = key_status.clone();
-        let p_key = pill_apikey.clone();
         clear_key_btn.connect_clicked(move |_| {
             let pid = sel_ref.borrow().clone();
             let _ = vault_ref.delete_secret(&llm_secret_account(&pid));
@@ -4048,13 +4232,11 @@ pub fn build_ai_settings_dialog(
                 let _ = vault_ref.delete_secret("openscreen.tts.fal");
             }
             k_ref.set_text("");
-            for &(cid, _, ref badge) in cards_ref.borrow().iter() {
-                if cid == pid {
-                    badge.set_text(&p_key);
-                    badge.remove_css_class("openscreen-badge-accent");
-                    badge.add_css_class("openscreen-badge-muted");
-                }
+            refresh_cards();
+            if let Some(cb) = sync_voice.borrow().as_ref() {
+                cb();
             }
+            on_changed();
             st_ref.set_text(&if fr {
                 format!("Clé effacée pour {pid}.")
             } else {
@@ -4063,6 +4245,7 @@ pub fn build_ai_settings_dialog(
         });
     }
 
+    chat_box.append(&fal_banner);
     chat_box.append(&grid);
     chat_box.append(&editor_card);
     tab_stack.add_named(&wrap_tab(&chat_box), Some("chat"));
@@ -4745,8 +4928,40 @@ pub fn build_ai_settings_dialog(
         (true, false) => "fal.ai key stored · type to replace",
         (false, false) => "Paste your fal.ai API key…",
     }));
+    let fal_shared_note = gtk4::Label::new(Some(if fr {
+        "Partagée avec le Chat IA. La génération voix & synchro labiale demande toujours confirmation avant de se lancer."
+    } else {
+        "Shared with Chat AI. Voice & lip-sync generation always asks for confirmation before running."
+    }));
+    fal_shared_note.add_css_class("caption");
+    fal_shared_note.add_css_class("openscreen-muted");
+    fal_shared_note.set_wrap(true);
+    fal_shared_note.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    fal_shared_note.set_xalign(0.0);
+    fal_shared_note.set_visible(fal_present);
     fal_card.append(&fal_key_lbl);
     fal_card.append(&fal_key_entry);
+    fal_card.append(&fal_shared_note);
+
+    let sync_fal_voice_ui: VoidCallback = {
+        let v_ref = Rc::clone(&vault);
+        let key_ref = fal_key_entry.clone();
+        let note_ref = fal_shared_note.clone();
+        Rc::new(move || {
+            let present = matches!(
+                settings_store::resolve_tts_api_key(v_ref.as_ref(), "fal"),
+                Ok((Some(_), _))
+            );
+            key_ref.set_placeholder_text(Some(match (present, fr) {
+                (true, true) => "Clé fal.ai configurée · saisir pour modifier",
+                (false, true) => "Saisir votre clé API fal.ai…",
+                (true, false) => "fal.ai key stored · type to replace",
+                (false, false) => "Paste your fal.ai API key…",
+            }));
+            note_ref.set_visible(present);
+        })
+    };
+    *sync_voice_fal_slot.borrow_mut() = Some(Rc::clone(&sync_fal_voice_ui));
 
     let cur_audio = settings.borrow().tts_audio_config.clone();
 
@@ -4895,23 +5110,18 @@ pub fn build_ai_settings_dialog(
         let v_ref = Rc::clone(&vault);
         let s_ref = Rc::clone(&settings);
         let dir_ref = config_dir.clone();
-        let cards_ref = Rc::clone(&provider_cards);
+        let refresh_cards = Rc::clone(&refresh_provider_cards);
+        let sync_voice = Rc::clone(&sync_fal_voice_ui);
+        let on_changed = Rc::clone(&on_ai_settings_changed);
         let key_ref = fal_key_entry.clone();
         let vm_ref = vm_dd.clone();
         let vidm_ref = vidm_dd.clone();
         let st_ref = fal_status_lbl.clone();
-        let p_conn = pill_connected.clone();
         fal_save_btn.connect_clicked(move |_| {
             let key_txt = key_ref.text().trim().to_string();
             if !key_txt.is_empty() {
                 let _ = v_ref.set_secret(&tts_secret_account("fal"), &SecretString::new(key_txt));
-                for &(cid, _, ref badge) in cards_ref.borrow().iter() {
-                    if cid == "fal" {
-                        badge.set_text(&p_conn);
-                        badge.remove_css_class("openscreen-badge-muted");
-                        badge.add_css_class("openscreen-badge-accent");
-                    }
-                }
+                key_ref.set_text("");
             }
             let sel_res = res_buttons
                 .iter()
@@ -4939,6 +5149,9 @@ pub fn build_ai_settings_dialog(
                 s.tts_audio_config.fal_lipsync_mode = sel_mode.to_string();
                 let _ = save_persisted_settings(&dir_ref, &s);
             }
+            refresh_cards();
+            sync_voice();
+            on_changed();
             st_ref.set_text(if fr {
                 "Réglages fal.ai enregistrés."
             } else {
@@ -4950,26 +5163,18 @@ pub fn build_ai_settings_dialog(
     // Wire Clear fal.ai Key button
     {
         let v_ref = Rc::clone(&vault);
-        let cards_ref = Rc::clone(&provider_cards);
+        let refresh_cards = Rc::clone(&refresh_provider_cards);
+        let sync_voice = Rc::clone(&sync_fal_voice_ui);
+        let on_changed = Rc::clone(&on_ai_settings_changed);
         let key_ref = fal_key_entry.clone();
         let st_ref = fal_status_lbl.clone();
-        let p_key = pill_apikey;
         fal_clear_key_btn.connect_clicked(move |_| {
             let _ = v_ref.delete_secret(&tts_secret_account("fal"));
             let _ = v_ref.delete_secret("openscreen.tts.fal");
             key_ref.set_text("");
-            key_ref.set_placeholder_text(Some(if fr {
-                "Saisir votre clé API fal.ai…"
-            } else {
-                "Paste your fal.ai API key…"
-            }));
-            for &(cid, _, ref badge) in cards_ref.borrow().iter() {
-                if cid == "fal" {
-                    badge.set_text(&p_key);
-                    badge.remove_css_class("openscreen-badge-accent");
-                    badge.add_css_class("openscreen-badge-muted");
-                }
-            }
+            refresh_cards();
+            sync_voice();
+            on_changed();
             st_ref.set_text(if fr {
                 "Clé API fal.ai effacée."
             } else {
@@ -6268,5 +6473,95 @@ mod tests {
         assert!(!record_successful_export_and_check_star_prompt(&cfg2));
         let _ = std::fs::remove_dir_all(&cfg);
         let _ = std::fs::remove_dir_all(&cfg2);
+    }
+
+    #[test]
+    fn fal_saved_key_badge_states_detection_and_explicit_activation() {
+        use super::{
+            activate_fal_for_chat, has_saved_fal_key_for_chat_cta,
+            is_active_chat_provider_configured, provider_badge_css_class, provider_badge_label,
+            provider_badge_state, ProviderBadgeState,
+        };
+        use openscreen_core::secrets::InMemorySecretStore;
+
+        // 1. 3-state provider badge helper (Active vs Key saved vs API key) in EN & FR.
+        assert_eq!(
+            provider_badge_state("fal", "fal", true),
+            ProviderBadgeState::Active
+        );
+        assert_eq!(
+            provider_badge_state("fal", "google", true),
+            ProviderBadgeState::KeySaved
+        );
+        assert_eq!(
+            provider_badge_state("google", "google", false),
+            ProviderBadgeState::ApiKey
+        );
+        assert_eq!(provider_badge_label(ProviderBadgeState::Active, false), "✓ Active");
+        assert_eq!(provider_badge_label(ProviderBadgeState::Active, true), "✓ Actif");
+        assert_eq!(provider_badge_label(ProviderBadgeState::KeySaved, false), "Key saved");
+        assert_eq!(provider_badge_label(ProviderBadgeState::KeySaved, true), "Clé enregistrée");
+        assert_eq!(provider_badge_label(ProviderBadgeState::ApiKey, false), "··· API key");
+        assert_eq!(provider_badge_label(ProviderBadgeState::ApiKey, true), "··· Clé API");
+        assert_eq!(
+            provider_badge_css_class(ProviderBadgeState::Active),
+            "openscreen-badge-accent"
+        );
+        assert_eq!(
+            provider_badge_css_class(ProviderBadgeState::KeySaved),
+            "openscreen-badge-saved"
+        );
+        assert_eq!(
+            provider_badge_css_class(ProviderBadgeState::ApiKey),
+            "openscreen-badge-muted"
+        );
+
+        // 2. Saved fal key while active Chat provider is unconfigured `google` does NOT auto-activate.
+        let cfg_dir = std::env::temp_dir().join(format!("os_linux_fal_ux_{}", next_unique_id("f")));
+        let vault = InMemorySecretStore::new();
+        let mut settings = PersistedNativeSettings::default();
+        assert_eq!(settings.llm_config.provider, "google");
+        assert!(!is_active_chat_provider_configured(&vault, &settings.llm_config));
+        assert!(!has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
+
+        vault
+            .set_secret(&tts_secret_account("fal"), &SecretString::new("fal-linux-key-1234"))
+            .unwrap();
+        assert!(!is_active_chat_provider_configured(&vault, &settings.llm_config));
+        assert!(has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
+        assert_eq!(
+            provider_badge_state("fal", &settings.llm_config.provider, true),
+            ProviderBadgeState::KeySaved
+        );
+
+        // 3. Explicit activation switches provider to `fal` + `google/gemini-4-hydrogen` and persists.
+        activate_fal_for_chat(&mut settings, &cfg_dir).unwrap();
+        assert_eq!(settings.llm_config.provider, "fal");
+        assert_eq!(settings.llm_config.model, "google/gemini-4-hydrogen");
+        assert!(is_active_chat_provider_configured(&vault, &settings.llm_config));
+        assert!(!has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
+        assert_eq!(
+            provider_badge_state("fal", &settings.llm_config.provider, true),
+            ProviderBadgeState::Active
+        );
+        let reloaded = load_persisted_settings(&cfg_dir);
+        assert_eq!(reloaded.llm_config.provider, "fal");
+        assert_eq!(reloaded.llm_config.model, "google/gemini-4-hydrogen");
+
+        // 4. Legacy `openscreen.tts.fal` fallback and local `openai-compatible` URL guard.
+        vault.delete_secret(&tts_secret_account("fal")).unwrap();
+        vault
+            .set_secret("openscreen.tts.fal", &SecretString::new("fal-legacy-linux"))
+            .unwrap();
+        settings.llm_config.provider = "anthropic".into();
+        assert!(!is_active_chat_provider_configured(&vault, &settings.llm_config));
+        assert!(has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
+
+        settings.llm_config.provider = "openai-compatible".into();
+        settings.llm_config.base_url = Some("http://127.0.0.1:11434/v1".into());
+        assert!(is_active_chat_provider_configured(&vault, &settings.llm_config));
+        assert!(!has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
+
+        let _ = std::fs::remove_dir_all(&cfg_dir);
     }
 }

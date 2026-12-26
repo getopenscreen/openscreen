@@ -7249,4 +7249,184 @@ mod tests {
             media_layout.track_viewport.y + 10.0,
         ));
     }
+
+    #[test]
+    fn fal_saved_key_chat_cta_three_state_badges_and_explicit_activation() {
+        use crate::settings_store::{load_persisted_settings, tts_secret_account};
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, ActiveDialog, ControlVisual,
+            EditorPilotState, InspectorControlAction, ProviderCardBadgeState, SettingsTab,
+            UiControlHit,
+        };
+        use openscreen_core::secrets::{InMemorySecretStore, SecretStore, SecretString};
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "openscreen_win_fal_ux_{}",
+            openscreen_core::store::next_unique_id("t")
+        ));
+        let vault = InMemorySecretStore::new();
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.hydrate_settings(temp_dir.clone(), &vault);
+        state.chat_open = true;
+        state.chat_history.clear();
+
+        // Initially unconfigured `google` with no `fal` key saved.
+        assert_eq!(state.provider_id, "google");
+        assert_eq!(state.settings_api_key_status, "Not set");
+        assert!(!state.is_chat_provider_configured());
+        assert!(!state.fal_key_saved_for_chat_cta());
+
+        // Save `fal` key via Voice & Lip-Sync account: must NOT silently switch Chat off `google`.
+        vault
+            .set_secret(&tts_secret_account("fal"), &SecretString::new("fal-voice-key-1234"))
+            .unwrap();
+        state.refresh_credential_statuses(&vault);
+        assert_eq!(state.provider_id, "google");
+        assert_eq!(state.settings_api_key_status, "Not set");
+        assert!(!state.is_chat_provider_configured());
+        assert!(state.fal_key_saved_for_chat_cta());
+
+        // Chat welcome exposes primary (`ActivateFalForChat`) and secondary (`OpenSettingsFromChat`) buttons.
+        for (w, h) in [(1440.0_f32, 900.0_f32), (1024.0_f32, 768.0_f32)] {
+            let lay = compute_editor_layout(&state, w, h);
+            let pri = lay
+                .chat_fal_primary_btn
+                .expect("primary fal chat CTA must be laid out");
+            let sec = lay
+                .chat_fal_secondary_btn
+                .expect("secondary choose-provider CTA must be laid out");
+            assert!(
+                sec.y + sec.height <= lay.chat_input_rect.y,
+                "At {w}x{h} fal CTA buttons must not overlap composer"
+            );
+            assert_eq!(
+                hit_test_editor_ui(&state, &lay, pri.x + pri.width * 0.5, pri.y + pri.height * 0.5),
+                Some(UiControlHit::PanelControl(
+                    InspectorControlAction::ActivateFalForChat
+                ))
+            );
+            assert_eq!(
+                hit_test_editor_ui(&state, &lay, sec.x + sec.width * 0.5, sec.y + sec.height * 0.5),
+                Some(UiControlHit::PanelControl(
+                    InspectorControlAction::OpenSettingsFromChat
+                ))
+            );
+        }
+
+        // AI Settings -> Chat AI tab shows 3 distinct badge states + 1-click `Use for Chat` on fal banner.
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = SettingsTab::Llm;
+        let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let fal_card = set_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.llm.prov.fal")
+            .expect("fal banner card");
+        assert!(matches!(
+            fal_card.visual,
+            ControlVisual::ProviderCard {
+                badge_state: ProviderCardBadgeState::KeySaved,
+                connected: false,
+                ..
+            }
+        ));
+        assert_eq!(fal_card.value_label, "Key saved");
+        let use_btn = set_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.llm.useFalForChat")
+            .expect("Use for Chat button must appear when fal key is saved but inactive");
+        assert_eq!(use_btn.action, InspectorControlAction::ActivateFalForChat);
+        assert!(
+            fal_card.rect.x + fal_card.rect.width <= use_btn.rect.x,
+            "fal banner and Use for Chat button must not overlap"
+        );
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &set_lay,
+                use_btn.rect.x + use_btn.rect.width * 0.5,
+                use_btn.rect.y + use_btn.rect.height * 0.5
+            ),
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::ActivateFalForChat
+            ))
+        );
+        let google_card = set_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.llm.prov.google")
+            .expect("google card");
+        assert!(matches!(
+            google_card.visual,
+            ControlVisual::ProviderCard {
+                badge_state: ProviderCardBadgeState::NotConfigured,
+                ..
+            }
+        ));
+
+        // Voice & Lip-Sync tab shows shared-key confirmation note when fal key is present.
+        state.settings_tab = SettingsTab::VoiceLipSync;
+        let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let note = voice_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.tts.falSharedNote")
+            .expect("Voice & Lip-Sync shared key helper note");
+        assert!(note.label.contains("Shared with Chat AI"));
+
+        // Explicit `ActivateFalForChat` activates fal + default model, refreshes status, and persists llm-config.json.
+        state.activate_fal_for_chat(&vault).unwrap();
+        assert_eq!(state.provider_id, "fal");
+        assert_eq!(state.model_id, "google/gemini-4-hydrogen");
+        assert_ne!(state.settings_api_key_status, "Not set");
+        assert!(state.is_chat_provider_configured());
+        assert!(!state.fal_key_saved_for_chat_cta());
+
+        let persisted = load_persisted_settings(&temp_dir);
+        assert_eq!(persisted.llm_config.provider, "fal");
+        assert_eq!(persisted.llm_config.model, "google/gemini-4-hydrogen");
+
+        // Chat AI tab now marks fal as Active and hides `Use for Chat`.
+        state.settings_tab = SettingsTab::Llm;
+        let active_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let fal_active_card = active_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.llm.prov.fal")
+            .expect("fal active card");
+        assert!(matches!(
+            fal_active_card.visual,
+            ControlVisual::ProviderCard {
+                badge_state: ProviderCardBadgeState::Active,
+                connected: true,
+                ..
+            }
+        ));
+        assert!(
+            !active_lay
+                .dialog_controls
+                .iter()
+                .any(|c| c.id == "dlg.set.llm.useFalForChat"),
+            "Use for Chat button must hide once fal is active"
+        );
+
+        // Legacy `openscreen.tts.fal` fallback is also recognized when `openscreen.llm.fal` is absent.
+        vault.delete_secret(&tts_secret_account("fal")).unwrap();
+        vault
+            .set_secret("openscreen.tts.fal", &SecretString::new("fal-legacy-5678"))
+            .unwrap();
+        state.provider_id = "google".into();
+        state.refresh_credential_statuses(&vault);
+        assert!(state.fal_key_saved_for_chat_cta());
+
+        // Local custom `openai-compatible` URL counts as configured and suppresses the fal CTA.
+        state.provider_id = "openai-compatible".into();
+        state.llm_base_url = "http://127.0.0.1:11434/v1".into();
+        state.refresh_credential_statuses(&vault);
+        assert!(state.is_chat_provider_configured());
+        assert!(!state.fal_key_saved_for_chat_cta());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

@@ -27,6 +27,13 @@ const CAPTION_BOX_LINES: f32 = 3.0;
 const CAPTION_LANDSCAPE_ASPECT: f32 = 1.5;
 
 pub const CAPTION_STYLE_NAMES: &[&str] = &["classic", "bold", "minimal", "light"];
+pub const VOCABULARY_MAX_CHARS: usize = 600;
+const UNIT_BREAK_GAP_SEC: f64 = 0.6;
+const UNIT_MAX_WORDS: usize = 40;
+const MIN_TEXT_CONTRAST: f64 = 4.5;
+const TEXT_PALETTE: &[&str] = &[
+    "#ffffff", "#fde047", "#86efac", "#7dd3fc", "#111111", "#1d4ed8", "#b91c1c", "#166534",
+];
 
 fn default_font_size() -> f32 {
     48.0
@@ -257,6 +264,198 @@ pub fn apply_named_caption_style(settings: &mut CaptionSettings, style_id: &str)
     }
 }
 
+/// Named caption plate matching `captionPlateOf` in v2.5 (`none`, `dark`, `light`, `custom`).
+pub fn caption_plate_of(settings: &CaptionSettings) -> &'static str {
+    if !settings.background_enabled {
+        return "none";
+    }
+    let color = settings.background_color.trim().to_ascii_lowercase();
+    if color == "#000000" {
+        "dark"
+    } else if color == "#ffffff" {
+        "light"
+    } else {
+        "custom"
+    }
+}
+
+fn parse_rgb_hex(raw: &str) -> Option<(u8, u8, u8)> {
+    let s = raw.trim().strip_prefix('#')?;
+    if s.len() == 6 {
+        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+        Some((r, g, b))
+    } else if s.len() == 3 {
+        let mut chars = s.chars();
+        let d = |c: char| -> Option<u8> {
+            let v = c.to_digit(16)? as u8;
+            Some(v * 17)
+        };
+        Some((d(chars.next()?)?, d(chars.next()?)?, d(chars.next()?)?))
+    } else {
+        None
+    }
+}
+
+fn relative_luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    let ch = |v: u8| {
+        let c = f64::from(v) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+}
+
+fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Ensure caption text color meets WCAG 2 AA contrast against `plate_hex` (`textForPlate`).
+pub fn text_color_for_plate(current_color: &str, plate_hex: &str) -> String {
+    let Some(bg) = parse_rgb_hex(plate_hex) else {
+        return current_color.to_owned();
+    };
+    if let Some(fg) = parse_rgb_hex(current_color) {
+        if contrast_ratio(fg, bg) >= MIN_TEXT_CONTRAST {
+            return current_color.to_owned();
+        }
+    }
+    TEXT_PALETTE
+        .iter()
+        .copied()
+        .max_by(|a, b| {
+            let ra = parse_rgb_hex(a).map_or(0.0, |c| contrast_ratio(c, bg));
+            let rb = parse_rgb_hex(b).map_or(0.0, |c| contrast_ratio(c, bg));
+            ra.total_cmp(&rb)
+        })
+        .unwrap_or("#ffffff")
+        .to_owned()
+}
+
+/// Apply a named caption plate (`none`, `dark`, `light`), adjusting text color for legibility.
+pub fn apply_caption_plate(settings: &mut CaptionSettings, plate: &str) {
+    match plate.trim().to_ascii_lowercase().as_str() {
+        "none" => {
+            settings.background_enabled = false;
+        }
+        "light" => {
+            settings.background_enabled = true;
+            settings.background_color = "#ffffff".to_owned();
+            settings.color = text_color_for_plate(&settings.color, "#ffffff");
+        }
+        _ => {
+            // "dark"
+            settings.background_enabled = true;
+            settings.background_color = "#000000".to_owned();
+            settings.color = text_color_for_plate(&settings.color, "#000000");
+        }
+    }
+}
+
+/// A phrase-level translatable caption unit (`captionTranslationUnits` in v2.5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionTranslationUnit {
+    pub id: String,
+    pub segment_ids: Vec<String>,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
+fn ends_sentence(text: &str) -> bool {
+    let trimmed = text
+        .trim_end()
+        .trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')', ']']);
+    trimmed.ends_with(['.', '!', '?', '\u{2026}', '\u{3002}', '\u{ff01}', '\u{ff1f}'])
+}
+
+/// Group a transcript's non-empty segments into stable phrase-level translation units (`u:<firstSegId>`).
+pub fn caption_translation_units(transcript: &AxcutTranscript) -> Vec<CaptionTranslationUnit> {
+    let mut segments: Vec<&crate::document::AxcutTranscriptSegment> = transcript
+        .segments
+        .iter()
+        .filter(|s| !s.text.trim().is_empty())
+        .collect();
+    segments.sort_by(|a, b| {
+        a.start_sec
+            .total_cmp(&b.start_sec)
+            .then_with(|| a.end_sec.total_cmp(&b.end_sec))
+    });
+
+    let mut units = Vec::new();
+    let mut current: Option<CaptionTranslationUnit> = None;
+    let mut word_count: usize = 0;
+
+    for seg in segments {
+        let text = seg.text.trim();
+        let seg_words = text.split_whitespace().count();
+        let should_start_new = match &current {
+            None => true,
+            Some(cur) => seg.start_sec - cur.end_sec >= UNIT_BREAK_GAP_SEC,
+        };
+        if should_start_new {
+            if let Some(done) = current.take() {
+                units.push(done);
+            }
+            current = Some(CaptionTranslationUnit {
+                id: format!("u:{}", seg.id),
+                segment_ids: vec![seg.id.clone()],
+                start_sec: seg.start_sec,
+                end_sec: seg.end_sec,
+                text: text.to_owned(),
+            });
+            word_count = seg_words;
+            continue;
+        }
+        if let Some(cur) = current.as_mut() {
+            cur.segment_ids.push(seg.id.clone());
+            cur.end_sec = cur.end_sec.max(seg.end_sec);
+            cur.text.push(' ');
+            cur.text.push_str(text);
+            word_count += seg_words;
+            if ends_sentence(&cur.text) || word_count >= UNIT_MAX_WORDS {
+                if let Some(done) = current.take() {
+                    units.push(done);
+                }
+                word_count = 0;
+            }
+        }
+    }
+    if let Some(done) = current {
+        units.push(done);
+    }
+    units
+}
+
+/// Translation coverage `(translated, total)` for one asset and language layer.
+pub fn translation_coverage(
+    transcript: &AxcutTranscript,
+    translations: &BTreeMap<String, CaptionTranslation>,
+    language: &str,
+) -> (usize, usize) {
+    let units = caption_translation_units(transcript);
+    let total = units.len();
+    let done = translations
+        .get(language)
+        .and_then(|tr| tr.by_asset.get(&transcript.asset_id));
+    let translated = units
+        .iter()
+        .filter(|u| {
+            done.and_then(|m| m.get(&u.id))
+                .is_some_and(|text| !text.trim().is_empty())
+        })
+        .count();
+    (translated, total)
+}
+
 /// Non-destructive per-language translation entry stored in `legacyEditor.captionTranslations`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -330,7 +529,7 @@ pub fn write_caption_translation(
         });
     entry.label = label.to_owned();
     entry.model = model;
-    entry.updated_at = "2026-12-12T00:00:00Z".to_owned();
+    entry.updated_at = crate::store::now_iso8601();
     let asset_map = entry.by_asset.entry(asset_id.to_owned()).or_default();
     for (k, v) in segments {
         asset_map.insert(k, v);
@@ -499,9 +698,39 @@ fn transcript_tokens_for_window(
     };
     let mut out = Vec::new();
     if let Some(tr_map) = translated_segs {
-        // Emit translated segments where available, falling back word-by-word otherwise.
+        // Emit unit-level translations (`u:<firstSegId>`) first, then legacy per-segment
+        // translations (`seg.id`), falling back word-by-word for untranslated passages.
         let mut covered_segments = std::collections::HashSet::new();
+        let seg_by_id: HashMap<&str, &crate::document::AxcutTranscriptSegment> = transcript
+            .segments
+            .iter()
+            .map(|s| (s.id.as_str(), s))
+            .collect();
+        for unit in caption_translation_units(transcript) {
+            if let Some(tr_text) = tr_map.get(&unit.id) {
+                let text = tr_text.trim();
+                let words_ok = unit.segment_ids.iter().all(|sid| {
+                    seg_by_id
+                        .get(sid.as_str())
+                        .is_none_or(|s| segment_words_match_text(transcript, s))
+                });
+                if text.is_empty()
+                    || unit.end_sec <= win_start_sec
+                    || unit.start_sec >= win_end_sec
+                    || !words_ok
+                {
+                    continue;
+                }
+                for sid in unit.segment_ids {
+                    covered_segments.insert(sid);
+                }
+                tokens_for_segment(&mut out, text, unit.start_sec, unit.end_sec);
+            }
+        }
         for seg in &transcript.segments {
+            if covered_segments.contains(seg.id.as_str()) {
+                continue;
+            }
             if let Some(tr_text) = tr_map.get(&seg.id) {
                 let text = tr_text.trim();
                 if text.is_empty()
@@ -511,7 +740,7 @@ fn transcript_tokens_for_window(
                 {
                     continue;
                 }
-                covered_segments.insert(seg.id.as_str());
+                covered_segments.insert(seg.id.clone());
                 tokens_for_segment(&mut out, text, seg.start_sec, seg.end_sec);
             }
         }
@@ -1183,5 +1412,43 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(orig_joined, "Hello galaxie native captions");
+    }
+
+    #[test]
+    fn caption_plate_contrast_and_unit_level_translations_roundtrip() {
+        let mut settings = CaptionSettings::default();
+        assert_eq!(caption_plate_of(&settings), "dark");
+        apply_caption_plate(&mut settings, "light");
+        assert_eq!(caption_plate_of(&settings), "light");
+        assert_eq!(settings.background_color, "#ffffff");
+        // White text on light plate must automatically switch to a high-contrast dark color.
+        assert_ne!(settings.color.to_ascii_lowercase(), "#ffffff");
+        apply_caption_plate(&mut settings, "none");
+        assert_eq!(caption_plate_of(&settings), "none");
+        assert!(!settings.background_enabled);
+
+        let mut doc = sample_doc_with_transcript();
+        let units = caption_translation_units(&doc.transcripts[0]);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].id, "u:seg1");
+
+        let mut map = BTreeMap::new();
+        map.insert(units[0].id.clone(), "Bonjour depuis les sous-titres".to_owned());
+        write_caption_translation(&mut doc, "fr", "Français", "a1", map, None);
+        let trs = read_caption_translations(&doc);
+        assert!(!trs["fr"].updated_at.is_empty());
+        assert_eq!(translation_coverage(&doc.transcripts[0], &trs, "fr"), (1, 1));
+
+        let cues = derive_caption_cues(
+            &doc,
+            &CaptionSettings {
+                enabled: true,
+                language: Some("fr".to_owned()),
+                max_words_per_line: 8,
+                ..Default::default()
+            },
+        );
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "Bonjour depuis les sous-titres");
     }
 }

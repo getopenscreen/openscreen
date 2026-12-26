@@ -340,8 +340,7 @@ final class NarrationModel: ObservableObject {
             let document = try OpenScreenDocument(json: controller.makeSnapshot())
             _ = try NarrationCursor().step(document: document, request: planRequest(["apply": true]))
             if plan.needsGeneration {
-                let key = (try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = OpenScreenSecretAccounts.resolveFalKey(in: store)?.key ?? ""
                 jobs = key.isEmpty ? Self.makeMissingProviderReview(fr: fr) :
                     try JSONDecoder().decode(NarrationReview.self, from: Data(
                         NativeNarrationBatch().run(document: document, key: key, fr: fr).utf8))
@@ -527,7 +526,7 @@ final class NarrationModel: ObservableObject {
         let priorURL = controller.currentProjectURL
         do {
             let reviewedDocument = controller.document
-            let key = try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")) ?? ""
+            let key = OpenScreenSecretAccounts.resolveFalKey(in: store)?.key ?? ""
             operation = jobs.summary ?? (fr ? "Préparation…" : "Preparing…")
             let worker = NativeNarrationBatch { [weak self] phase in
                 Task { @MainActor in

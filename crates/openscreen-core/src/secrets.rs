@@ -280,6 +280,13 @@ pub fn resolve_provider_api_key(
             return Ok((Some(secret), CredentialSource::Vault));
         }
     }
+    if provider_id == "fal" {
+        if let Some(secret) = vault.get_secret("openscreen.tts.fal")? {
+            if !secret.is_empty() {
+                return Ok((Some(secret), CredentialSource::Vault));
+            }
+        }
+    }
     Ok((None, CredentialSource::None))
 }
 
@@ -882,5 +889,30 @@ mod tests {
             "AIzaSy-test-key"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_provider_api_key_falls_back_to_legacy_tts_fal_account() {
+        let vault = InMemorySecretStore::new();
+        vault
+            .set_secret("openscreen.tts.fal", &SecretString::new("fal-legacy-key-99"))
+            .unwrap();
+
+        let (fal_sec, fal_src) = resolve_provider_api_key(&vault, "fal", &[]).unwrap();
+        assert_eq!(fal_src, CredentialSource::Vault);
+        assert_eq!(fal_sec.unwrap().expose(), "fal-legacy-key-99");
+
+        // Primary `openscreen.llm.fal` takes precedence over legacy `openscreen.tts.fal`.
+        vault
+            .set_secret(&llm_secret_account("fal"), &SecretString::new("fal-primary-key-11"))
+            .unwrap();
+        let (prim_sec, prim_src) = resolve_provider_api_key(&vault, "fal", &[]).unwrap();
+        assert_eq!(prim_src, CredentialSource::Vault);
+        assert_eq!(prim_sec.unwrap().expose(), "fal-primary-key-11");
+
+        // Other providers do not fall back to `openscreen.tts.fal`.
+        let (other_sec, other_src) = resolve_provider_api_key(&vault, "google", &[]).unwrap();
+        assert_eq!(other_src, CredentialSource::None);
+        assert!(other_sec.is_none());
     }
 }

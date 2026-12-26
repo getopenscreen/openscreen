@@ -653,9 +653,12 @@ private struct EditorTopBarContentView: View, Equatable {
                 } label: {
                     HStack(spacing: 5) {
                         LucideIconView("download", size: 14, strokeWidth: 2.2, fallback: "arrow.down.circle.fill")
-                        Text(snapshot.locale.hasPrefix("fr")
-                            ? "Maj v\(preparedVersion)"
-                            : "Update v\(preparedVersion)")
+                        Text(LocalizationManager.pick(
+                            locale: snapshot.locale,
+                            en: "Update v\(preparedVersion)",
+                            fr: "Maj v\(preparedVersion)",
+                            fa: "به‌روزرسانی v\(preparedVersion)"
+                        ))
                             .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -670,9 +673,12 @@ private struct EditorTopBarContentView: View, Equatable {
                     )
                 }
                 .buttonStyle(.osPlain)
-                .help(osNative: snapshot.locale.hasPrefix("fr")
-                    ? "Installer OpenScreen v\(preparedVersion)"
-                    : "Install OpenScreen v\(preparedVersion)")
+                .help(osNative: LocalizationManager.pick(
+                    locale: snapshot.locale,
+                    en: "Install OpenScreen v\(preparedVersion)",
+                    fr: "Installer OpenScreen v\(preparedVersion)",
+                    fa: "نصب OpenScreen v\(preparedVersion)"
+                ))
             }
 
             // Sole solid mint CTA: Export (disabled when project has no clips)
@@ -855,7 +861,11 @@ public struct WordmarkAppMenuView: View {
                 onClose()
                 onNewProjectModal()
             } else {
-                controller.createProject(title: i18n.currentLocale.hasPrefix("fr") ? "Projet sans titre" : "Untitled project")
+                controller.createProject(title: i18n.pick(
+                    en: "Untitled project",
+                    fr: "Projet sans titre",
+                    fa: "پروژهٔ بدون عنوان"
+                ))
                 onClose()
             }
         case .openProject:

@@ -101,6 +101,17 @@ public final class LocalizationManager: ObservableObject {
         return fallback ?? key
     }
 
+    /// Selects an inline localized label when a view string is not yet in the JSON bundles.
+    public func pick(en: String, fr: String, fa: String) -> String {
+        Self.pick(locale: currentLocale, en: en, fr: fr, fa: fa)
+    }
+
+    public nonisolated static func pick(locale: String, en: String, fr: String, fa: String) -> String {
+        if locale.hasPrefix("fr") { return fr }
+        if locale.hasPrefix("fa") { return fa }
+        return en
+    }
+
     public func layoutPresetLabel(_ preset: LayoutPresetModel) -> String {
         switch preset {
         case .pictureInPicture: return string("layout.pictureInPicture")

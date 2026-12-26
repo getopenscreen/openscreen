@@ -268,8 +268,11 @@ public final class CountdownOverlayController {
         }
 
         let state = CountdownModel(total: seconds, remaining: seconds)
-        let isFrench = LocalizationManager.shared.currentLocale.hasPrefix("fr")
-        let cancelHint = isFrench ? "Échap pour annuler" : "Press Esc to cancel"
+        let cancelHint = LocalizationManager.shared.pick(
+            en: "Press Esc to cancel",
+            fr: "Échap pour annuler",
+            fa: "برای لغو، Esc را بزنید"
+        )
 
         let targetScreen = CountdownOverlayGeometry.resolveTargetScreen(
             displayID: targetDisplayID ?? NativeScreenCaptureManager.shared.selectedSource?.displayID,
@@ -1311,7 +1314,7 @@ private struct NotesTeleprompterView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("Mirror")
+                        Text(i18n.pick(en: "Mirror", fr: "Miroir", fa: "آینه‌ای"))
                             .font(.system(size: 11, weight: .medium))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -1386,7 +1389,7 @@ private struct NotesTeleprompterView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.counterclockwise")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("Top")
+                        Text(i18n.pick(en: "Top", fr: "Début", fa: "ابتدا"))
                             .font(.system(size: 11, weight: .medium))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)

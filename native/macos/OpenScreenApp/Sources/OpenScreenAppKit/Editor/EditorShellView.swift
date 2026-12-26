@@ -799,7 +799,7 @@ public struct EditorShellView: View {
         .ignoresSafeArea(.all)
         .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(services.darkMode ? .dark : .light)
-        .alert(i18n.currentLocale.hasPrefix("fr") ? "Ajout impossible" : "Cannot add video", isPresented: Binding(
+        .alert(i18n.pick(en: "Cannot add video", fr: "Ajout impossible", fa: "افزودن ویدیو ممکن نشد"), isPresented: Binding(
             get: { controller.mediaError != nil },
             set: { if !$0 { controller.mediaError = nil } }
         )) {
@@ -808,7 +808,7 @@ public struct EditorShellView: View {
             Text(controller.mediaError ?? "")
         }
         .alert(
-            i18n.currentLocale.hasPrefix("fr") ? "Supprimer du projet ?" : "Delete from project?",
+            i18n.pick(en: "Delete from project?", fr: "Supprimer du projet ?", fa: "از پروژه حذف شود؟"),
             isPresented: Binding(
                 get: { assetPendingDelete != nil },
                 set: { if !$0 { assetPendingDelete = nil } }
@@ -826,9 +826,11 @@ public struct EditorShellView: View {
                 assetPendingDelete = nil
             }
         } message: { target in
-            Text(i18n.currentLocale.hasPrefix("fr")
-                ? "Retirer « \(target.label) » du projet et de la timeline ? Le fichier d’origine sur le disque est conservé."
-                : "Remove \"\(target.label)\" from this project and timeline? The original file on disk will not be deleted.")
+            Text(i18n.pick(
+                en: "Remove \"\(target.label)\" from this project and timeline? The original file on disk will not be deleted.",
+                fr: "Retirer « \(target.label) » du projet et de la timeline ? Le fichier d’origine sur le disque est conservé.",
+                fa: "«\(target.label)» از این پروژه و خط زمان حذف شود؟ فایل اصلی روی دیسک پاک نمی‌شود."
+            ))
         }
     }
 
@@ -1212,7 +1214,11 @@ public struct EditorShellView: View {
 
         guard let snapshot = try? controller.makeSnapshot() else {
             mediaTranscribingAssetId = nil
-            mediaTranscribeError = isFr ? "Impossible de préparer le projet." : "Could not prepare project snapshot."
+            mediaTranscribeError = i18n.pick(
+                en: "Could not prepare project snapshot.",
+                fr: "Impossible de préparer le projet.",
+                fa: "آماده‌سازی نسخهٔ موقت پروژه ممکن نشد."
+            )
             return
         }
 
@@ -1355,13 +1361,13 @@ public struct EditorShellView: View {
                     // Metadata chips (Resolution, Duration, FPS, File Size)
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                         if let v = asset.video {
-                            mediaMetaTile(title: isFr ? "Résolution" : "Resolution", value: "\(v.width) × \(v.height)", palette: p)
+                            mediaMetaTile(title: i18n.pick(en: "Resolution", fr: "Résolution", fa: "وضوح"), value: "\(v.width) × \(v.height)", palette: p)
                             mediaMetaTile(title: "FPS", value: String(format: "%.0f fps", v.fps), palette: p)
                         }
-                        mediaMetaTile(title: isFr ? "Durée" : "Duration", value: formatMediaDuration(asset.durationSec ?? 0), palette: p)
+                        mediaMetaTile(title: i18n.pick(en: "Duration", fr: "Durée", fa: "مدت زمان"), value: formatMediaDuration(asset.durationSec ?? 0), palette: p)
                         if let sz = asset.sizeBytes {
                             mediaMetaTile(
-                                title: isFr ? "Taille" : "Size",
+                                title: i18n.pick(en: "Size", fr: "Taille", fa: "حجم"),
                                 value: ByteCountFormatter.string(fromByteCount: Int64(clamping: sz), countStyle: .file),
                                 palette: p
                             )
@@ -1376,7 +1382,7 @@ public struct EditorShellView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     LucideIconView("plus", size: 14, strokeWidth: 2.1, fallback: "plus")
-                                    Text(isFr ? "Ajouter au montage" : "Add to Timeline")
+                                    Text(i18n.pick(en: "Add to Timeline", fr: "Ajouter au montage", fa: "افزودن به خط زمان"))
                                 }
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(p.accentOn)
@@ -1393,7 +1399,7 @@ public struct EditorShellView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     LucideIconView("folder-open", size: 13, strokeWidth: 2.0, fallback: "folder")
-                                    Text(isFr ? "Afficher dans le Finder" : "Reveal in Finder")
+                                    Text(i18n.pick(en: "Reveal in Finder", fr: "Afficher dans le Finder", fa: "نمایش در Finder"))
                                         .lineLimit(1)
                                 }
                                 .font(.system(size: 11.5, weight: .medium))
@@ -1410,7 +1416,7 @@ public struct EditorShellView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     LucideIconView("trash-2", size: 13, strokeWidth: 2.0, fallback: "trash")
-                                    Text(isFr ? "Supprimer" : "Delete")
+                                    Text(i18n.pick(en: "Delete", fr: "Supprimer", fa: "حذف"))
                                         .lineLimit(1)
                                 }
                                 .font(.system(size: 11.5, weight: .medium))
@@ -1421,7 +1427,7 @@ public struct EditorShellView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.danger.opacity(0.35), lineWidth: 1))
                             }
                             .buttonStyle(.osPlain)
-                            .help(osNative: isFr ? "Supprimer du projet" : "Delete from Project")
+                            .help(osNative: i18n.pick(en: "Delete from Project", fr: "Supprimer du projet", fa: "حذف از پروژه"))
                         }
                     }
 
@@ -1430,21 +1436,21 @@ public struct EditorShellView: View {
                     // Transcription Status, Vocabulary ("Names & terms") & Regenerate
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
-                            Text(isFr ? "Transcription" : "Transcription")
+                            Text(i18n.pick(en: "Transcription", fr: "Transcription", fa: "رونویسی"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(p.fg2)
                             Spacer()
                             if isGenerating {
                                 HStack(spacing: 5) {
                                     ProgressView().controlSize(.mini)
-                                    Text(isFr ? "Génération…" : "Generating…")
+                                    Text(i18n.pick(en: "Generating…", fr: "Génération…", fa: "در حال تولید…"))
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(p.warn)
                                 }
                             } else if isTranscribed {
                                 HStack(spacing: 5) {
                                     Circle().fill(p.brand).frame(width: 6, height: 6)
-                                    Text(isFr ? "Transcrit" : "Transcribed")
+                                    Text(i18n.pick(en: "Transcribed", fr: "Transcrit", fa: "رونویسی‌شده"))
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(p.brand)
                                     if let lang = transcript?.language, !lang.isEmpty {
@@ -1459,14 +1465,14 @@ public struct EditorShellView: View {
                             } else if hasFailure {
                                 HStack(spacing: 5) {
                                     Circle().fill(p.danger).frame(width: 6, height: 6)
-                                    Text(isFr ? "Échec" : "Failed")
+                                    Text(i18n.pick(en: "Failed", fr: "Échec", fa: "ناموفق"))
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(p.danger)
                                 }
                             } else {
                                 HStack(spacing: 5) {
                                     Circle().fill(p.muted.opacity(0.6)).frame(width: 6, height: 6)
-                                    Text(isFr ? "Non transcrit" : "Not transcribed")
+                                    Text(i18n.pick(en: "Not transcribed", fr: "Non transcrit", fa: "رونویسی نشده"))
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(p.muted)
                                 }
@@ -1474,11 +1480,11 @@ public struct EditorShellView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(isFr ? "Noms et termes" : "Names & terms")
+                            Text(i18n.pick(en: "Names & terms", fr: "Noms et termes", fa: "نام‌ها و اصطلاحات"))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(p.muted)
                             TextField(
-                                isFr ? "ex. OpenScreen, Metal, Whisper…" : "e.g. OpenScreen, Metal, Whisper…",
+                                i18n.pick(en: "e.g. OpenScreen, Metal, Whisper…", fr: "ex. OpenScreen, Metal, Whisper…", fa: "مثلاً OpenScreen، Metal، Whisper…"),
                                 text: $mediaVocabDraft
                             )
                             .textFieldStyle(.plain)
@@ -1502,7 +1508,7 @@ public struct EditorShellView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(isFr ? "Régénérer en" : "Regenerate as")
+                            Text(i18n.pick(en: "Regenerate as", fr: "Régénérer en", fa: "بازتولید با زبان"))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(p.muted)
                             HStack(spacing: 8) {
@@ -1525,7 +1531,7 @@ public struct EditorShellView: View {
                                         } else {
                                             LucideIconView("refresh-cw", size: 12, strokeWidth: 2.0, fallback: "arrow.clockwise")
                                         }
-                                        Text(isFr ? "Régénérer" : "Regenerate")
+                                        Text(i18n.pick(en: "Regenerate", fr: "Régénérer", fa: "بازتولید"))
                                     }
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(isGenerating ? p.muted : p.fgEmphasis)
@@ -1552,12 +1558,12 @@ public struct EditorShellView: View {
                     // Read-only Source Transcript Preview
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(isFr ? "Aperçu de la transcription" : "Transcript preview")
+                            Text(i18n.pick(en: "Transcript preview", fr: "Aperçu de la transcription", fa: "پیش‌نمایش متن گفتار"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(p.fg2)
                             Spacer()
                             if let tr = transcript, !tr.words.isEmpty {
-                                Text("\(tr.words.count) " + (isFr ? "mots" : "words"))
+                                Text("\(tr.words.count) " + i18n.pick(en: "words", fr: "mots", fa: "واژه"))
                                     .font(.system(size: 10.5, design: .monospaced))
                                     .foregroundStyle(p.muted)
                             }
@@ -1566,7 +1572,7 @@ public struct EditorShellView: View {
                         if isGenerating {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
-                                Text(isFr ? "Transcription locale en cours…" : "Transcribing locally…")
+                                Text(i18n.pick(en: "Transcribing locally…", fr: "Transcription locale en cours…", fa: "در حال رونویسی محلی…"))
                                     .font(.system(size: 12))
                                     .foregroundStyle(p.muted)
                             }
@@ -1725,7 +1731,7 @@ public struct EditorShellView: View {
                             Circle()
                                 .fill(Color.white)
                                 .frame(width: 7, height: 7)
-                            Text(isFr ? "Nouvel enregistrement" : "New recording")
+                            Text(i18n.pick(en: "New recording", fr: "Nouvel enregistrement", fa: "ضبط جدید"))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -1767,8 +1773,8 @@ public struct EditorShellView: View {
                                                 .background(.black.opacity(0.65), in: Circle())
                                         }
                                         .buttonStyle(.osPlain)
-                                        .help(osNative: isFr ? "Ajouter au montage" : "Add to timeline")
-                                        .accessibilityLabel(isFr ? "Ajouter au montage" : "Add to timeline")
+                                        .help(osNative: i18n.pick(en: "Add to timeline", fr: "Ajouter au montage", fa: "افزودن به خط زمان"))
+                                        .accessibilityLabel(i18n.pick(en: "Add to timeline", fr: "Ajouter au montage", fa: "افزودن به خط زمان"))
                                         .padding(12)
                                     }
                             }
@@ -2005,7 +2011,7 @@ public struct EditorShellView: View {
                         recPickerRow(
                             icon: "clock",
                             fallback: "timer",
-                            title: i18n.currentLocale.hasPrefix("fr") ? "Compte à rebours" : "Countdown",
+                            title: i18n.pick(en: "Countdown", fr: "Compte à rebours", fa: "شمارش معکوس"),
                             value: recCountdownSec > 0 ? "\(recCountdownSec)s" : i18n.string("rec.off"),
                             palette: p
                         ) {
@@ -2060,7 +2066,7 @@ public struct EditorShellView: View {
                             }
                             .buttonStyle(.osPlain)
                             .disabled(!hasCustomFolder)
-                            .help(osNative: i18n.currentLocale.hasPrefix("fr") ? "Réinitialiser le dossier des enregistrements" : "Reset recordings folder")
+                            .help(osNative: i18n.pick(en: "Reset recordings folder", fr: "Réinitialiser le dossier des enregistrements", fa: "بازنشانی پوشهٔ ضبط‌ها"))
                         }
                         .padding(.horizontal, 16)
                         .frame(height: 54)
@@ -2069,7 +2075,7 @@ public struct EditorShellView: View {
                         recToggleRow(
                             icon: "plus",
                             fallback: "plus.circle",
-                            title: i18n.currentLocale.hasPrefix("fr") ? "Ajouter au projet actuel" : "Add to current project",
+                            title: i18n.pick(en: "Add to current project", fr: "Ajouter au projet actuel", fa: "افزودن به پروژهٔ فعلی"),
                             isOn: $recAppendToCurrentProject,
                             palette: p
                         )
@@ -2923,25 +2929,29 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
 
     /// Asks before the open project closes. `false` keeps it open.
     public func confirmClosing() -> Bool {
-        let isFr = LocalizationManager.shared.currentLocale.hasPrefix("fr")
+        let i18n = LocalizationManager.shared
         return Self.confirmUnsavedChanges(
             in: controller,
-            saveTitle: isFr ? "Enregistrer et fermer" : "Save & Close",
-            warning: isFr
-                ? "Vos modifications non enregistrées seront perdues si vous fermez sans enregistrer."
-                : "Your unsaved changes will be lost if you close without saving."
+            saveTitle: i18n.pick(en: "Save & Close", fr: "Enregistrer et fermer", fa: "ذخیره و بستن"),
+            warning: i18n.pick(
+                en: "Your unsaved changes will be lost if you close without saving.",
+                fr: "Vos modifications non enregistrées seront perdues si vous fermez sans enregistrer.",
+                fa: "اگر بدون ذخیره ببندید، تغییرات ذخیره‌نشده از بین می‌روند."
+            )
         )
     }
 
     /// Asks before another project replaces the open one. `false` keeps the open project.
     public func confirmReplacingProject() -> Bool {
-        let isFr = LocalizationManager.shared.currentLocale.hasPrefix("fr")
+        let i18n = LocalizationManager.shared
         return Self.confirmUnsavedChanges(
             in: controller,
-            saveTitle: isFr ? "Enregistrer et continuer" : "Save & Continue",
-            warning: isFr
-                ? "Vos modifications non enregistrées seront perdues si vous continuez sans enregistrer."
-                : "Your unsaved changes will be lost if you continue without saving."
+            saveTitle: i18n.pick(en: "Save & Continue", fr: "Enregistrer et continuer", fa: "ذخیره و ادامه"),
+            warning: i18n.pick(
+                en: "Your unsaved changes will be lost if you continue without saving.",
+                fr: "Vos modifications non enregistrées seront perdues si vous continuez sans enregistrer.",
+                fa: "اگر بدون ذخیره ادامه دهید، تغییرات ذخیره‌نشده از بین می‌روند."
+            )
         )
     }
 
@@ -2953,15 +2963,16 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     ) -> Bool {
         guard controller.dirty else { return true }
         let i18n = LocalizationManager.shared
-        let isFr = i18n.currentLocale.hasPrefix("fr")
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = isFr
-            ? "Enregistrer les modifications de « \(controller.document.project.title) » ?"
-            : "Save changes to \"\(controller.document.project.title)\"?"
+        alert.messageText = i18n.pick(
+            en: "Save changes to \"\(controller.document.project.title)\"?",
+            fr: "Enregistrer les modifications de « \(controller.document.project.title) » ?",
+            fa: "تغییرات پروژهٔ «\(controller.document.project.title)» ذخیره شود؟"
+        )
         alert.informativeText = warning
         alert.addButton(withTitle: saveTitle)
-        alert.addButton(withTitle: isFr ? "Ne pas enregistrer" : "Discard")
+        alert.addButton(withTitle: i18n.pick(en: "Discard", fr: "Ne pas enregistrer", fa: "صرف‌نظر از ذخیره"))
         alert.addButton(withTitle: i18n.string("settings.cancel"))
         switch runAlert(alert) {
         case .alertFirstButtonReturn:

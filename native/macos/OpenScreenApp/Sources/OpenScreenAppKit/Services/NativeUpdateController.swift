@@ -340,10 +340,12 @@ public final class NativeUpdateController: ObservableObject {
             if !silent {
                 let alert = NSAlert()
                 alert.alertStyle = .warning
-                let isFr = LocalizationManager.shared.currentLocale.hasPrefix("fr")
-                alert.messageText = isFr
-                    ? "Impossible de vérifier les mises à jour"
-                    : "Could not check for updates"
+                let i18n = LocalizationManager.shared
+                alert.messageText = i18n.pick(
+                    en: "Could not check for updates",
+                    fr: "Impossible de vérifier les mises à jour",
+                    fa: "بررسی به‌روزرسانی‌ها ممکن نشد"
+                )
                 alert.informativeText = error.localizedDescription
                 alert.addButton(withTitle: "OK")
                 alert.runModal()
@@ -359,24 +361,30 @@ public final class NativeUpdateController: ObservableObject {
             if let prepared {
                 let alert = NSAlert()
                 alert.alertStyle = .informational
-                alert.messageText = isFr
-                    ? "Mise à jour disponible : v\(prepared.version)"
-                    : "Update available: v\(prepared.version)"
+                alert.messageText = i18n.pick(
+                    en: "Update available: v\(prepared.version)",
+                    fr: "Mise à jour disponible : v\(prepared.version)",
+                    fa: "به‌روزرسانی جدید موجود است: v\(prepared.version)"
+                )
                 if prepared.state == .ready && Self.isInApplicationsFolder() {
-                    alert.informativeText = isFr
-                        ? "v\(prepared.version) est téléchargée et vérifiée (actuelle : v\(prepared.currentVersion)). Redémarrer pour l'installer ?"
-                        : "v\(prepared.version) is downloaded and verified (current: v\(prepared.currentVersion)). Restart to install now?"
-                    alert.addButton(withTitle: isFr ? "Installer et redémarrer" : "Install & Restart")
-                    alert.addButton(withTitle: isFr ? "Plus tard" : "Later")
+                    alert.informativeText = i18n.pick(
+                        en: "v\(prepared.version) is downloaded and verified (current: v\(prepared.currentVersion)). Restart to install now?",
+                        fr: "v\(prepared.version) est téléchargée et vérifiée (actuelle : v\(prepared.currentVersion)). Redémarrer pour l'installer ?",
+                        fa: "نسخهٔ v\(prepared.version) دانلود و تأیید شده است (نسخهٔ فعلی: v\(prepared.currentVersion)). برای نصب اکنون راه‌اندازی دوباره شود؟"
+                    )
+                    alert.addButton(withTitle: i18n.pick(en: "Install & Restart", fr: "Installer et redémarrer", fa: "نصب و راه‌اندازی دوباره"))
+                    alert.addButton(withTitle: i18n.pick(en: "Later", fr: "Plus tard", fa: "بعداً"))
                     if alert.runModal() == .alertFirstButtonReturn {
                         await installPreparedUpdate(skipConfirmation: true, i18n: i18n)
                     }
                 } else {
-                    alert.informativeText = isFr
-                        ? "Vous utilisez actuellement la version v\(prepared.currentVersion)."
-                        : "You are currently running v\(prepared.currentVersion)."
-                    alert.addButton(withTitle: isFr ? "Télécharger" : "Open Release Page")
-                    alert.addButton(withTitle: isFr ? "Plus tard" : "Later")
+                    alert.informativeText = i18n.pick(
+                        en: "You are currently running v\(prepared.currentVersion).",
+                        fr: "Vous utilisez actuellement la version v\(prepared.currentVersion).",
+                        fa: "هم‌اکنون از نسخهٔ v\(prepared.currentVersion) استفاده می‌کنید."
+                    )
+                    alert.addButton(withTitle: i18n.pick(en: "Open Release Page", fr: "Télécharger", fa: "باز کردن صفحهٔ انتشار"))
+                    alert.addButton(withTitle: i18n.pick(en: "Later", fr: "Plus tard", fa: "بعداً"))
                     if alert.runModal() == .alertFirstButtonReturn, let dl = URL(string: prepared.releaseURL) {
                         NSWorkspace.shared.open(dl)
                     }
@@ -384,10 +392,12 @@ public final class NativeUpdateController: ObservableObject {
             } else if !isChecking {
                 let alert = NSAlert()
                 alert.alertStyle = .informational
-                alert.messageText = isFr ? "OpenScreen est à jour" : "You are up to date"
-                alert.informativeText = isFr
-                    ? "Version actuelle : v\(AppVersion.current)."
-                    : "Current version: v\(AppVersion.current)."
+                alert.messageText = i18n.pick(en: "You are up to date", fr: "OpenScreen est à jour", fa: "OpenScreen به‌روز است")
+                alert.informativeText = i18n.pick(
+                    en: "Current version: v\(AppVersion.current).",
+                    fr: "Version actuelle : v\(AppVersion.current).",
+                    fa: "نسخهٔ فعلی: v\(AppVersion.current)."
+                )
                 alert.addButton(withTitle: "OK")
                 alert.runModal()
             }
@@ -425,8 +435,8 @@ public final class NativeUpdateController: ObservableObject {
             confirm.informativeText = isFr
                 ? "OpenScreen va redémarrer pour appliquer la mise à jour. Vos projets et enregistrements sont conservés."
                 : "OpenScreen will restart to apply the update. Your projects and recordings are preserved."
-            confirm.addButton(withTitle: isFr ? "Redémarrer et installer" : "Restart & Install")
-            confirm.addButton(withTitle: isFr ? "Plus tard" : "Later")
+            confirm.addButton(withTitle: i18n.pick(en: "Restart & Install", fr: "Redémarrer et installer", fa: "راه‌اندازی دوباره و نصب"))
+            confirm.addButton(withTitle: i18n.pick(en: "Later", fr: "Plus tard", fa: "بعداً"))
             guard confirm.runModal() == .alertFirstButtonReturn else { return }
         }
 

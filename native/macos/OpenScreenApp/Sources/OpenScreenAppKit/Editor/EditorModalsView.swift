@@ -410,15 +410,15 @@ public struct ShortcutsModalView: View {
     private func actionLabel(_ action: ShortcutActionIdDTO) -> String {
         switch action {
         case .addAudio:
-            return isFr ? "Importer musique ou effets sonores" : "Import music or sound effects"
+            return i18n.pick(en: "Import music or sound effects", fr: "Importer musique ou effets sonores", fa: "وارد کردن موسیقی یا افکت صوتی")
         case .recordVoiceover:
-            return isFr ? "Enregistrer une voix dans la transcription" : "Record voice in Transcript"
+            return i18n.pick(en: "Record voice in Transcript", fr: "Enregistrer une voix dans la transcription", fa: "ضبط صدا در بخش متن گفتار")
         case .duplicate:
-            return isFr ? "Dupliquer la sélection" : "Duplicate Selected"
+            return i18n.pick(en: "Duplicate Selected", fr: "Dupliquer la sélection", fa: "تکثیر مورد انتخاب‌شده")
         case .splitClip:
-            return isFr ? "Changer la disposition ici" : "Change Layout Here"
+            return i18n.pick(en: "Change Layout Here", fr: "Changer la disposition ici", fa: "تغییر چیدمان در این نقطه")
         case .playPause:
-            return isFr ? "Lecture / Pause" : "Play / Pause"
+            return i18n.pick(en: "Play / Pause", fr: "Lecture / Pause", fa: "پخش / مکث")
         case .copy:
             return i18n.string("menu.copy")
         case .paste:
@@ -466,7 +466,7 @@ public struct ShortcutsModalView: View {
                         .foregroundStyle(p.fgEmphasis)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
-                    Button(isFr ? "Échanger" : "Swap") {
+                    Button(i18n.pick(en: "Swap", fr: "Échanger", fa: "جابه‌جایی")) {
                         performSwap(conflict)
                     }
                     .buttonStyle(.osBorderedProminent)
@@ -550,7 +550,7 @@ public struct ShortcutsModalView: View {
                                 }
                                 .buttonStyle(.osPlain)
                                 .disabled(!isCustomized)
-                                .help(osNative: isFr ? "Réinitialiser ce raccourci (\(defaultVal.macOSKeycap))" : "Reset to default (\(defaultVal.macOSKeycap))")
+                                .help(osNative: i18n.pick(en: "Reset to default (\(defaultVal.macOSKeycap))", fr: "Réinitialiser ce raccourci (\(defaultVal.macOSKeycap))", fa: "بازنشانی به پیش‌فرض (\(defaultVal.macOSKeycap))"))
                             }
                             .padding(.vertical, 2)
                         }
@@ -566,11 +566,11 @@ public struct ShortcutsModalView: View {
                         fixedShortcutRow(i18n.string("topbar.undo"), keycap: "Cmd + Z", palette: p)
                         fixedShortcutRow(i18n.string("topbar.redo"), keycap: "Cmd + Shift + Z / Cmd + Y", palette: p)
                         fixedShortcutRow(i18n.string("menu.saveProject"), keycap: "Cmd + S", palette: p)
-                        fixedShortcutRow(isFr ? "Enregistrer sous…" : "Save Project As", keycap: "Cmd + Shift + S", palette: p)
+                        fixedShortcutRow(i18n.pick(en: "Save Project As", fr: "Enregistrer sous…", fa: "ذخیرهٔ پروژه با نام دیگر…"), keycap: "Cmd + Shift + S", palette: p)
                         fixedShortcutRow(i18n.string("menu.openProject"), keycap: "Cmd + O", palette: p)
-                        fixedShortcutRow(isFr ? "Supprimer la sélection" : "Delete Selected", keycap: "Delete / Backspace", palette: p)
-                        fixedShortcutRow(isFr ? "Annuler / Désélectionner" : "Cancel / Deselect", keycap: "Esc", palette: p)
-                        fixedShortcutRow(isFr ? "Avancer / reculer d'une image" : "Step Frame", keycap: "Left / Right", palette: p)
+                        fixedShortcutRow(i18n.pick(en: "Delete Selected", fr: "Supprimer la sélection", fa: "حذف مورد انتخاب‌شده"), keycap: "Delete / Backspace", palette: p)
+                        fixedShortcutRow(i18n.pick(en: "Cancel / Deselect", fr: "Annuler / Désélectionner", fa: "لغو / لغو انتخاب"), keycap: "Esc", palette: p)
+                        fixedShortcutRow(i18n.pick(en: "Step Frame", fr: "Avancer / reculer d'une image", fa: "جلو / عقب بردن یک فریم"), keycap: "Left / Right", palette: p)
                         fixedShortcutRow("Timeline \(i18n.string("timeline.pan"))", keycap: "Shift + Scroll", palette: p)
                         fixedShortcutRow("Timeline \(i18n.string("timeline.zoom"))", keycap: "Cmd + Scroll", palette: p)
                     }
@@ -888,7 +888,7 @@ public struct ManageRecordingsModalView: View {
                     } label: {
                         HStack(spacing: 5) {
                             LucideIconView("folder-pen", size: 12.5, strokeWidth: 2.0, fallback: "folder.badge.gearshape")
-                            Text(isFr ? "Changer de dossier…" : "Change Folder…")
+                            Text(i18n.pick(en: "Change Folder…", fr: "Changer de dossier…", fa: "تغییر پوشه…"))
                         }
                     }
                     .buttonStyle(.osBordered)
@@ -899,7 +899,7 @@ public struct ManageRecordingsModalView: View {
                     } label: {
                         HStack(spacing: 5) {
                             LucideIconView("folder-open", size: 12.5, strokeWidth: 2.0, fallback: "folder")
-                            Text(isFr ? "Ouvrir le dossier" : "Open Folder")
+                            Text(i18n.pick(en: "Open Folder", fr: "Ouvrir le dossier", fa: "باز کردن پوشه"))
                         }
                     }
                     .buttonStyle(.osBordered)
@@ -918,7 +918,7 @@ public struct ManageRecordingsModalView: View {
 
                     Spacer()
 
-                    Button(isFr ? "Sélectionner inutilisés (\(unusedEntries.count))" : "Select Unused (\(unusedEntries.count))") {
+                    Button(i18n.pick(en: "Select Unused (\(unusedEntries.count))", fr: "Sélectionner inutilisés (\(unusedEntries.count))", fa: "انتخاب استفاده‌نشده‌ها (\(unusedEntries.count))")) {
                         selectedPaths = Set(unusedEntries.map(\.id))
                     }
                     .buttonStyle(.osBordered)
@@ -926,8 +926,8 @@ public struct ManageRecordingsModalView: View {
                     .disabled(unusedEntries.isEmpty)
 
                     Button(allSelectableSelected
-                        ? (isFr ? "Tout désélectionner" : "Deselect All")
-                        : (isFr ? "Tout sélectionner" : "Select All")) {
+                        ? i18n.pick(en: "Deselect All", fr: "Tout désélectionner", fa: "لغو انتخاب همه")
+                        : i18n.pick(en: "Select All", fr: "Tout sélectionner", fa: "انتخاب همه")) {
                         if allSelectableSelected {
                             selectedPaths.removeAll()
                         } else {
@@ -1018,7 +1018,7 @@ public struct ManageRecordingsModalView: View {
 
                                     Spacer()
 
-                                    Button(isFr ? "Afficher" : "Reveal") {
+                                    Button(i18n.pick(en: "Reveal", fr: "Afficher", fa: "نمایش")) {
                                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.primaryPath)])
                                     }
                                     .buttonStyle(.osBordered)
@@ -1047,7 +1047,7 @@ public struct ManageRecordingsModalView: View {
             reload()
         }
         .alert(
-            isFr ? "Déplacer vers la Corbeille ?" : "Move to Trash?",
+            i18n.pick(en: "Move to Trash?", fr: "Déplacer vers la Corbeille ?", fa: "به سطل زباله منتقل شود؟"),
             isPresented: $showDeleteConfirmation
         ) {
             Button(i18n.string("settings.cancel"), role: .cancel) {}
@@ -1073,7 +1073,7 @@ public struct ManageRecordingsModalView: View {
             let files: String = isFr
                 ? "Inclut \(sidecars) fichier(s) associé(s)."
                 : "Includes \(sidecars) associated file(s)."
-            let usedBy: String = isFr ? "Utilisé par : \(users)" : "Used by: \(users)"
+            let usedBy: String = i18n.pick(en: "Used by: \(users)", fr: "Utilisé par : \(users)", fa: "مورد استفاده در: \(users)")
             let lines: [String] = [question, sidecars == 0 ? "" : files, users.isEmpty ? "" : usedBy]
             Text(lines.filter { !$0.isEmpty }.joined(separator: "\n"))
         }
@@ -1086,14 +1086,14 @@ public struct ManageRecordingsModalView: View {
     private func details(_ entry: ManagedRecordingDTO) -> String {
         var parts = [fileSize(entry.totalSizeBytes)]
         if !entry.sidecars.isEmpty {
-            parts.append(isFr ? "+\(entry.sidecars.count) fichier(s) associé(s)" : "+\(entry.sidecars.count) sidecar")
+            parts.append(i18n.pick(en: "+\(entry.sidecars.count) sidecar", fr: "+\(entry.sidecars.count) fichier(s) associé(s)", fa: "+\(entry.sidecars.count) فایل همراه"))
         }
         if entry.inOpenProject {
-            parts.append(isFr ? "Projet ouvert" : "In open project")
+            parts.append(i18n.pick(en: "In open project", fr: "Projet ouvert", fa: "در پروژهٔ باز"))
         } else if entry.usedBy.isEmpty {
-            parts.append(isFr ? "Inutilisé" : "Unused")
+            parts.append(i18n.pick(en: "Unused", fr: "Inutilisé", fa: "استفاده‌نشده"))
         } else {
-            parts.append((isFr ? "Utilisé par " : "Used by ") + entry.usedBy.joined(separator: ", "))
+            parts.append(i18n.pick(en: "Used by ", fr: "Utilisé par ", fa: "مورد استفاده در ") + entry.usedBy.joined(separator: ", "))
         }
         return parts.joined(separator: " · ")
     }
@@ -1104,7 +1104,7 @@ public struct ManageRecordingsModalView: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.directoryURL = services.recordingsDirectory
-        panel.title = isFr ? "Choisir le dossier des enregistrements" : "Choose Recordings Folder"
+        panel.title = i18n.pick(en: "Choose Recordings Folder", fr: "Choisir le dossier des enregistrements", fa: "انتخاب پوشهٔ ضبط‌ها")
         if panel.runModal() == .OK, let dir = panel.url {
             services.settings.recordingsDir = dir.path
             services.saveSettings()
@@ -1611,7 +1611,7 @@ public struct EditClipModalView: View {
                 } label: {
                     HStack(spacing: 5) {
                         LucideIconView(isPlaying ? "pause" : "play", size: 12.5, strokeWidth: 2.2, fallback: isPlaying ? "pause.fill" : "play.fill")
-                        Text(isPlaying ? (isFr ? "Pause" : "Pause") : (isFr ? "Lire" : "Play"))
+                        Text(isPlaying ? i18n.pick(en: "Pause", fr: "Pause", fa: "مکث") : i18n.pick(en: "Play", fr: "Lire", fa: "پخش"))
                     }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(isPlaying ? p.accentOn : p.fgEmphasis)
@@ -1650,7 +1650,7 @@ public struct EditClipModalView: View {
                         .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.osPlain)
-                .help(osNative: isMuted ? (isFr ? "Activer le son" : "Unmute preview") : (isFr ? "Couper le son" : "Mute preview"))
+                .help(osNative: isMuted ? i18n.pick(en: "Unmute preview", fr: "Activer le son", fa: "وصل صدای پیش‌نمایش") : i18n.pick(en: "Mute preview", fr: "Couper le son", fa: "بی‌صدا کردن پیش‌نمایش"))
             }
 
             // Duration / Trim Range / Final Duration readout row
@@ -1659,7 +1659,7 @@ public struct EditClipModalView: View {
                 statBlock("\(formatTime(sourceStartSec))–\(formatTime(sourceEndSec))", label: i18n.string("clip.trimRange"), palette: p)
                 statBlock(formatTime(max(0, sourceEndSec - sourceStartSec)), label: i18n.string("clip.finalDuration"), palette: p)
                 Spacer()
-                Text(isFr ? "Glissez les poignées Début / Fin pour rogner" : "Drag In & Out handles to trim")
+                Text(i18n.pick(en: "Drag In & Out handles to trim", fr: "Glissez les poignées Début / Fin pour rogner", fa: "برای برش، دستگیره‌های شروع و پایان را بکشید"))
                     .font(.system(size: 11))
                     .foregroundStyle(p.muted)
                     .lineLimit(1)
@@ -1737,7 +1737,7 @@ public struct EditClipModalView: View {
                                 }
                                 .onEnded { _ in trimInDragOrigin = nil }
                         )
-                        .help(osNative: isFr ? "Poignée de début (In)" : "Trim In handle")
+                        .help(osNative: i18n.pick(en: "Trim In handle", fr: "Poignée de début (In)", fa: "دستگیرهٔ شروع برش"))
                         .offset(x: x0 - 4)
 
                         // Right Out trim handle
@@ -1769,7 +1769,7 @@ public struct EditClipModalView: View {
                                 }
                                 .onEnded { _ in trimOutDragOrigin = nil }
                         )
-                        .help(osNative: isFr ? "Poignée de fin (Out)" : "Trim Out handle")
+                        .help(osNative: i18n.pick(en: "Trim Out handle", fr: "Poignée de fin (Out)", fa: "دستگیرهٔ پایان برش"))
                         .offset(x: max(x0 + handleW, x0 + bw - handleW) - 4)
 
                         // Playhead needle
@@ -2169,7 +2169,7 @@ public struct UnsavedChangesModalView: View {
             HStack(spacing: 10) {
                 LucideIconView("alert-triangle", size: 20, strokeWidth: 2.0, fallback: "exclamationmark.triangle.fill")
                     .foregroundStyle(p.warn)
-                Text(isFr ? "Modifications non enregistrées" : "Unsaved Changes")
+                Text(i18n.pick(en: "Unsaved Changes", fr: "Modifications non enregistrées", fa: "تغییرات ذخیره‌نشده"))
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(p.fgEmphasis)
                 Spacer()
@@ -2205,7 +2205,7 @@ public struct UnsavedChangesModalView: View {
                 Button {
                     onDiscard()
                 } label: {
-                    Text(isFr ? "Ne pas enregistrer" : "Discard")
+                    Text(i18n.pick(en: "Discard", fr: "Ne pas enregistrer", fa: "صرف‌نظر از ذخیره"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(p.danger)
                         .padding(.horizontal, 12)
@@ -2234,7 +2234,7 @@ public struct UnsavedChangesModalView: View {
                 Button {
                     onSaveAndContinue()
                 } label: {
-                    Text(isFr ? "Enregistrer et continuer" : "Save & Continue")
+                    Text(i18n.pick(en: "Save & Continue", fr: "Enregistrer et continuer", fa: "ذخیره و ادامه"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(p.accentOn)
                         .padding(.horizontal, 16)
@@ -2302,7 +2302,7 @@ public struct NewProjectModalView: View {
 
     private var resolvedTitle: String {
         let trimmed = projectTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? (isFr ? "Projet sans titre" : "Untitled project") : trimmed
+        return trimmed.isEmpty ? i18n.pick(en: "Untitled project", fr: "Projet sans titre", fa: "پروژهٔ بدون عنوان") : trimmed
     }
 
     public var body: some View {
@@ -2314,10 +2314,10 @@ public struct NewProjectModalView: View {
                     LucideIconView("file-plus", size: 18, strokeWidth: 2.0, fallback: "doc.badge.plus")
                         .foregroundStyle(p.brand)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(isFr ? "Nouveau projet" : "New Project")
+                        Text(i18n.pick(en: "New Project", fr: "Nouveau projet", fa: "پروژهٔ جدید"))
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(p.fgEmphasis)
-                        Text(isFr ? "Nommez votre projet et choisissez comment commencer." : "Name your project and pick how to get started.")
+                        Text(i18n.pick(en: "Name your project and pick how to get started.", fr: "Nommez votre projet et choisissez comment commencer.", fa: "نام پروژه را وارد کنید و نحوهٔ شروع را انتخاب کنید."))
                             .font(.system(size: 12))
                             .foregroundStyle(p.muted)
                     }
@@ -2334,10 +2334,10 @@ public struct NewProjectModalView: View {
                 Divider().overlay(p.borderSoft)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(isFr ? "Nom du projet" : "Project Name")
+                    Text(i18n.pick(en: "Project Name", fr: "Nom du projet", fa: "نام پروژه"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(p.fg2)
-                    TextField(isFr ? "Projet sans titre" : "Untitled project", text: $projectTitleDraft)
+                    TextField(i18n.pick(en: "Untitled project", fr: "Projet sans titre", fa: "پروژهٔ بدون عنوان"), text: $projectTitleDraft)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13.5))
                         .foregroundStyle(p.fgEmphasis)
@@ -2354,7 +2354,7 @@ public struct NewProjectModalView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(isFr ? "Point de départ" : "Starting Point")
+                    Text(i18n.pick(en: "Starting Point", fr: "Point de départ", fa: "نقطهٔ شروع"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(p.fg2)
 
@@ -2363,24 +2363,24 @@ public struct NewProjectModalView: View {
                             action: .empty,
                             icon: "folder-plus",
                             fallback: "doc",
-                            title: isFr ? "Projet vide" : "Empty Project",
-                            subtitle: isFr ? "Ouvrir l'éditeur vide" : "Blank editor workspace",
+                            title: i18n.pick(en: "Empty Project", fr: "Projet vide", fa: "پروژهٔ خالی"),
+                            subtitle: i18n.pick(en: "Blank editor workspace", fr: "Ouvrir l'éditeur vide", fa: "محیط ویرایشگر خالی"),
                             palette: p
                         )
                         startOptionCard(
                             action: .importMedia,
                             icon: "upload",
                             fallback: "film",
-                            title: isFr ? "Importer un média" : "Import Media",
-                            subtitle: isFr ? "Choisir une vidéo" : "Pick a video file",
+                            title: i18n.pick(en: "Import Media", fr: "Importer un média", fa: "وارد کردن رسانه"),
+                            subtitle: i18n.pick(en: "Pick a video file", fr: "Choisir une vidéo", fa: "انتخاب یک فایل ویدیویی"),
                             palette: p
                         )
                         startOptionCard(
                             action: .recordScreen,
                             icon: "video",
                             fallback: "record.circle",
-                            title: isFr ? "Enregistrer l'écran" : "Screen Recording",
-                            subtitle: isFr ? "Ouvrir l'onglet Enregistrer" : "Open Record mode",
+                            title: i18n.pick(en: "Screen Recording", fr: "Enregistrer l'écran", fa: "ضبط صفحه‌نمایش"),
+                            subtitle: i18n.pick(en: "Open Record mode", fr: "Ouvrir l'onglet Enregistrer", fa: "باز کردن حالت ضبط"),
                             palette: p
                         )
                     }
@@ -2406,7 +2406,7 @@ public struct NewProjectModalView: View {
                     Button {
                         requestCreate()
                     } label: {
-                        Text(isFr ? "Créer le projet" : "Create Project")
+                        Text(i18n.pick(en: "Create Project", fr: "Créer le projet", fa: "ایجاد پروژه"))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(p.accentOn)
                             .padding(.horizontal, 16)
@@ -2443,7 +2443,7 @@ public struct NewProjectModalView: View {
         .frame(width: bounds.width, height: bounds.height ?? 348)
         .background(p.surface1)
         .onAppear {
-            projectTitleDraft = isFr ? "Projet sans titre" : "Untitled project"
+            projectTitleDraft = i18n.pick(en: "Untitled project", fr: "Projet sans titre", fa: "پروژهٔ بدون عنوان")
             titleFieldFocused = true
         }
     }
@@ -2613,7 +2613,7 @@ public struct OpenProjectModalView: View {
                 HStack(spacing: 8) {
                     LucideIconView("search", size: 13.5, strokeWidth: 2.0, fallback: "magnifyingglass")
                         .foregroundStyle(p.muted)
-                    TextField(isFr ? "Rechercher un projet…" : "Search projects…", text: $searchQuery)
+                    TextField(i18n.pick(en: "Search projects…", fr: "Rechercher un projet…", fa: "جست‌وجو در پروژه‌ها…"), text: $searchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
                         .foregroundStyle(p.fg)
@@ -2626,7 +2626,7 @@ public struct OpenProjectModalView: View {
                                 .foregroundStyle(p.muted)
                         }
                         .buttonStyle(.osPlain)
-                        .help(osNative: isFr ? "Effacer la recherche" : "Clear search")
+                        .help(osNative: i18n.pick(en: "Clear search", fr: "Effacer la recherche", fa: "پاک کردن جست‌وجو"))
                     }
                 }
                 .padding(.horizontal, 10)
@@ -2646,7 +2646,7 @@ public struct OpenProjectModalView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if filteredProjects.isEmpty {
                     VStack(spacing: 8) {
-                        Text(isFr ? "Aucun projet ne correspond à « \(searchQuery) »." : "No projects matching \"\(searchQuery)\".")
+                        Text(i18n.pick(en: "No projects matching \"\(searchQuery)\".", fr: "Aucun projet ne correspond à « \(searchQuery) ».", fa: "هیچ پروژه‌ای مطابق «\(searchQuery)» پیدا نشد."))
                             .foregroundStyle(p.muted)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2667,7 +2667,7 @@ public struct OpenProjectModalView: View {
                                                         .foregroundStyle(p.fg)
                                                         .lineLimit(1)
                                                     if current {
-                                                        Text(isFr ? "Ouvert" : "Current")
+                                                        Text(i18n.pick(en: "Current", fr: "Ouvert", fa: "باز"))
                                                             .font(.system(size: 10, weight: .semibold))
                                                             .foregroundStyle(p.brand)
                                                             .padding(.horizontal, 6)
@@ -2702,8 +2702,8 @@ public struct OpenProjectModalView: View {
                                     .buttonStyle(.osPlain)
                                     .disabled(current)
                                     .help(osNative: current
-                                        ? (isFr ? "Impossible de supprimer le projet ouvert" : "Cannot delete the currently open project")
-                                        : (isFr ? "Supprimer le projet" : "Delete project"))
+                                        ? i18n.pick(en: "Cannot delete the currently open project", fr: "Impossible de supprimer le projet ouvert", fa: "حذف پروژهٔ در حال باز بودن ممکن نیست")
+                                        : i18n.pick(en: "Delete project", fr: "Supprimer le projet", fa: "حذف پروژه"))
                                 }
                                 .padding(12)
                                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
@@ -2753,7 +2753,7 @@ public struct OpenProjectModalView: View {
         let recordings = pendingDeleteDetails?.ownedRecordings ?? []
         let shared = pendingDeleteDetails?.sharedRecordingsCount ?? 0
         return VStack(alignment: .leading, spacing: 14) {
-            Text(isFr ? "Mettre « \(target.title) » à la Corbeille ?" : "Move \"\(target.title)\" to Trash?")
+            Text(i18n.pick(en: "Move \"\(target.title)\" to Trash?", fr: "Mettre « \(target.title) » à la Corbeille ?", fa: "«\(target.title)» به سطل زباله منتقل شود؟"))
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(p.fgEmphasis)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2786,7 +2786,7 @@ public struct OpenProjectModalView: View {
                 Button(i18n.string("settings.cancel")) { projectPendingDelete = nil }
                     .buttonStyle(.osBordered)
                     .keyboardShortcut(.cancelAction)
-                Button(isFr ? "Mettre à la Corbeille" : "Move to Trash") {
+                Button(i18n.pick(en: "Move to Trash", fr: "Mettre à la Corbeille", fa: "انتقال به سطل زباله")) {
                     do {
                         try controller.deleteProject(
                             id: target.id,

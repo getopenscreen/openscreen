@@ -387,7 +387,7 @@ public struct FloatingInspectorView: View {
                         .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.osPlain)
-                .help(osNative: fr ? "Paramètres IA · Voix & Synchro labiale" : "AI Settings · Voice & Lip-Sync")
+                .help(osNative: i18n.pick(en: "AI Settings · Voice & Lip-Sync", fr: "Paramètres IA · Voix & Synchro labiale", fa: "تنظیمات هوش مصنوعی · صدا و همگام‌سازی لب"))
             }
 
             if isCaptions {
@@ -412,7 +412,7 @@ public struct FloatingInspectorView: View {
                         .background(showFacetHelpPopover ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.osPlain)
-                .help(osNative: fr ? "Aide du panneau" : "Panel help")
+                .help(osNative: i18n.pick(en: "Panel help", fr: "Aide du panneau", fa: "راهنمای پنل"))
                 .popover(isPresented: $showFacetHelpPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(facetHelpTitle(for: controller.selectedFacet))
@@ -491,7 +491,7 @@ public struct FloatingInspectorView: View {
             case .audioTrack: return ("music", i18n.string("inspector.audioTrack"))
             case .clip: return ("film", i18n.string("inspector.clip"))
             case .trim: return ("scissors", i18n.string("inspector.trim"))
-            case .speed: return ("clock", i18n.currentLocale.hasPrefix("fr") ? "Vitesse" : "Speed")
+            case .speed: return ("clock", i18n.pick(en: "Speed", fr: "Vitesse", fa: "سرعت"))
             case .layoutRegion: return ("camera", i18n.string("facet.layout"))
             }
         }()
@@ -2270,7 +2270,7 @@ public struct FloatingInspectorView: View {
                     }
                     if canDelete {
                         deleteElementButton(
-                            isFrench ? "Retirer ce changement" : "Remove this change",
+                            i18n.pick(en: "Remove this change", fr: "Retirer ce changement", fa: "حذف این تغییر"),
                             palette: p
                         ) {
                             controller.deleteLayoutRegion(id: id)
@@ -2342,7 +2342,7 @@ public struct FloatingInspectorView: View {
                 // Custom scale slider + stepper (`1.00×`..`5.00×`)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        Text(isFrench ? "Échelle personnalisée" : "Custom scale")
+                        Text(i18n.pick(en: "Custom scale", fr: "Échelle personnalisée", fa: "مقیاس سفارشی"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(p.fg2)
                         Spacer()
@@ -2358,7 +2358,7 @@ public struct FloatingInspectorView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
                         }
                         .buttonStyle(.osPlain)
-                        .help(osNative: isFrench ? "Diminuer le zoom" : "Decrease zoom scale")
+                        .help(osNative: i18n.pick(en: "Decrease zoom scale", fr: "Diminuer le zoom", fa: "کاهش مقیاس بزرگ‌نمایی"))
 
                         Button {
                             let stepped = min(5.0, ((zoom.effectiveScale + 0.10) * 20.0).rounded() / 20.0)
@@ -2372,7 +2372,7 @@ public struct FloatingInspectorView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
                         }
                         .buttonStyle(.osPlain)
-                        .help(osNative: isFrench ? "Augmenter le zoom" : "Increase zoom scale")
+                        .help(osNative: i18n.pick(en: "Increase zoom scale", fr: "Augmenter le zoom", fa: "افزایش مقیاس بزرگ‌نمایی"))
 
                         if zoom.customScale != nil {
                             Button {
@@ -2383,7 +2383,7 @@ public struct FloatingInspectorView: View {
                                     .frame(width: 20, height: 20)
                             }
                             .buttonStyle(.osPlain)
-                            .help(osNative: isFrench ? "Réinitialiser l’échelle personnalisée" : "Reset custom scale")
+                            .help(osNative: i18n.pick(en: "Reset custom scale", fr: "Réinitialiser l’échelle personnalisée", fa: "بازنشانی مقیاس سفارشی"))
                         }
                     }
 
@@ -2521,8 +2521,8 @@ public struct FloatingInspectorView: View {
     ) -> some View {
         let isFrench = i18n.currentLocale.hasPrefix("fr")
         let kindLabel = track.kind == .music
-            ? (isFrench ? "Musique" : "Music")
-            : (isFrench ? "Voix off" : "Voiceover")
+            ? i18n.pick(en: "Music", fr: "Musique", fa: "موسیقی")
+            : i18n.pick(en: "Voiceover", fr: "Voix off", fa: "صداگذاری")
         let fadeInSec = min(5.0, Double(track.fadeInMs) / 1000.0)
         let fadeOutSec = min(5.0, Double(track.fadeOutMs) / 1000.0)
         let shownGain = abs(track.gainDb) < 0.05 ? 0.0 : track.gainDb
@@ -2567,7 +2567,7 @@ public struct FloatingInspectorView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.osPlain)
-                    .help(osNative: isFrench ? "Réinitialiser le gain" : "Reset gain")
+                    .help(osNative: i18n.pick(en: "Reset gain", fr: "Réinitialiser le gain", fa: "بازنشانی تقویت صدا"))
                 }
                 V4SliderView(
                     value: Binding(
@@ -2591,7 +2591,7 @@ public struct FloatingInspectorView: View {
             // Fade In (`0.0s` .. `5.0s`)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(i18n.string("settings.audioTrack.fadeIn", fallback: isFrench ? "Fondu d’entrée" : "Fade in"))
+                    Text(i18n.string("settings.audioTrack.fadeIn", fallback: i18n.pick(en: "Fade in", fr: "Fondu d’entrée", fa: "محو شدن ورودی")))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(p.fg2)
                     Spacer()
@@ -2606,7 +2606,7 @@ public struct FloatingInspectorView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.osPlain)
-                    .help(osNative: isFrench ? "Réinitialiser le fondu d’entrée" : "Reset fade in")
+                    .help(osNative: i18n.pick(en: "Reset fade in", fr: "Réinitialiser le fondu d’entrée", fa: "بازنشانی محو شدن ورودی"))
                 }
                 V4SliderView(
                     value: Binding(
@@ -2631,7 +2631,7 @@ public struct FloatingInspectorView: View {
             // Fade Out (`0.0s` .. `5.0s`)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(i18n.string("settings.audioTrack.fadeOut", fallback: isFrench ? "Fondu de sortie" : "Fade out"))
+                    Text(i18n.string("settings.audioTrack.fadeOut", fallback: i18n.pick(en: "Fade out", fr: "Fondu de sortie", fa: "محو شدن خروجی")))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(p.fg2)
                     Spacer()
@@ -2646,7 +2646,7 @@ public struct FloatingInspectorView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.osPlain)
-                    .help(osNative: isFrench ? "Réinitialiser le fondu de sortie" : "Reset fade out")
+                    .help(osNative: i18n.pick(en: "Reset fade out", fr: "Réinitialiser le fondu de sortie", fa: "بازنشانی محو شدن خروجی"))
                 }
                 V4SliderView(
                     value: Binding(
@@ -2685,7 +2685,7 @@ public struct FloatingInspectorView: View {
             }
 
             HStack {
-                Text(i18n.string("settings.audioTrack.loop", fallback: isFrench ? "Boucle" : "Loop"))
+                Text(i18n.string("settings.audioTrack.loop", fallback: i18n.pick(en: "Loop", fr: "Boucle", fa: "تکرار حلقه")))
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(p.fg2)
                 Spacer()
@@ -2906,9 +2906,9 @@ public struct FloatingInspectorView: View {
 
                         let isFr = i18n.currentLocale.hasPrefix("fr")
                         ForEach([
-                            ("left", "text.alignleft", isFr ? "Aligner à gauche" : "Align left"),
-                            ("center", "text.aligncenter", isFr ? "Centrer" : "Align center"),
-                            ("right", "text.alignright", isFr ? "Aligner à droite" : "Align right"),
+                            ("left", "text.alignleft", i18n.pick(en: "Align left", fr: "Aligner à gauche", fa: "چپ‌چین")),
+                            ("center", "text.aligncenter", i18n.pick(en: "Align center", fr: "Centrer", fa: "وسط‌چین")),
+                            ("right", "text.alignright", i18n.pick(en: "Align right", fr: "Aligner à droite", fa: "راست‌چین")),
                         ], id: \.0) { align, sym, alignHelp in
                             let active = (ann.style.textAlign ?? "center") == align
                             Button {
@@ -3621,14 +3621,14 @@ private struct CustomGradientPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(isFrench ? "Créateur de dégradé" : "Gradient creator")
+                Text(i18n.pick(en: "Gradient creator", fr: "Créateur de dégradé", fa: "سازندهٔ طیف رنگی"))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(p.fg)
                 Spacer()
                 Button {
                     onChange(endHex, startHex, angleDeg)
                 } label: {
-                    Label(isFrench ? "Inverser" : "Swap", systemImage: "arrow.left.arrow.right")
+                    Label(i18n.pick(en: "Swap", fr: "Inverser", fa: "جابه‌جایی"), systemImage: "arrow.left.arrow.right")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(p.fg2)
                         .padding(.horizontal, 8)
@@ -3649,14 +3649,14 @@ private struct CustomGradientPopoverView: View {
 
             // Start color stop
             stopRow(
-                label: isFrench ? "Début" : "Start",
+                label: i18n.pick(en: "Start", fr: "Début", fa: "شروع"),
                 hex: startHex,
                 onPick: { onChange($0, endHex, angleDeg) }
             )
 
             // End color stop
             stopRow(
-                label: isFrench ? "Fin" : "End",
+                label: i18n.pick(en: "End", fr: "Fin", fa: "پایان"),
                 hex: endHex,
                 onPick: { onChange(startHex, $0, angleDeg) }
             )
@@ -3664,7 +3664,7 @@ private struct CustomGradientPopoverView: View {
             // Angle control + quick pills
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(isFrench ? "Angle" : "Angle")
+                    Text(i18n.pick(en: "Angle", fr: "Angle", fa: "زاویه"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(p.fg2)
                     Spacer()

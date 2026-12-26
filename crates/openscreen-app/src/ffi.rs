@@ -1038,10 +1038,8 @@ impl LiveEditorHost for FfiLiveEditorHost {
         let revision = val.get("revision")?.as_u64()?;
         let doc_json = if let Some(s) = val.get("documentJson").and_then(serde_json::Value::as_str) {
             s.to_owned()
-        } else if let Some(obj) = val.get("document") {
-            serde_json::to_string(obj).ok()?
         } else {
-            return None;
+            serde_json::to_string(val.get("document")?).ok()?
         };
         let document = openscreen_core::document::parse_document_file(&doc_json).ok()?;
         Some(LiveEditorSnapshot {

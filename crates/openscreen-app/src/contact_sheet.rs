@@ -439,12 +439,14 @@ pub fn compose_before_after_sheet(
         );
     }
 
+    type DecodedSide = (Option<Bitmap>, Option<(u32, u32)>);
+    type DecodedPair = (Option<Bitmap>, Option<Bitmap>, Option<(u32, u32)>);
+
     let tile_width = tile_width_for(2);
-    let mut decoded_pairs: Vec<(Option<Bitmap>, Option<Bitmap>, Option<(u32, u32)>)> =
-        Vec::with_capacity(pairs.len());
+    let mut decoded_pairs: Vec<DecodedPair> = Vec::with_capacity(pairs.len());
 
     for pair in pairs {
-        let decode_side = |opt: Option<&Vec<u8>>| -> Result<(Option<Bitmap>, Option<(u32, u32)>)> {
+        let decode_side = |opt: Option<&Vec<u8>>| -> Result<DecodedSide> {
             let Some(bytes) = opt else {
                 return Ok((None, None));
             };
@@ -689,6 +691,7 @@ mod tests {
 
     fn flat_bitmap(width: u32, height: u32, r: u8, g: u8, b: u8) -> Bitmap {
         let mut pixels = vec![255u8; (width as usize) * (height as usize) * 4];
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         for px in pixels.chunks_exact_mut(4) {
             px[0] = r;
             px[1] = g;

@@ -420,8 +420,11 @@ mod platform {
 
     use crate::mcp_runtime::generate_secure_token;
 
+    #[allow(clippy::upper_case_acronyms)]
     type HANDLE = *mut c_void;
+    #[allow(clippy::upper_case_acronyms)]
     type BOOL = i32;
+    #[allow(clippy::upper_case_acronyms)]
     type DWORD = u32;
 
     const INVALID_HANDLE_VALUE: HANDLE = (-1isize) as HANDLE;
@@ -447,6 +450,7 @@ mod platform {
     const STILL_ACTIVE: DWORD = 259;
 
     #[repr(C)]
+    #[allow(clippy::upper_case_acronyms)]
     struct OVERLAPPED {
         internal: usize,
         internal_high: usize,

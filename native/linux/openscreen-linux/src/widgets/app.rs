@@ -294,6 +294,7 @@ fn is_text_input_focused(window: &adw::ApplicationWindow) -> bool {
         || focus.is::<gtk4::Editable>()
 }
 
+#[allow(clippy::large_enum_variant)]
 enum LinuxMcpLiveRequest {
     Snapshot {
         reply: std::sync::mpsc::SyncSender<Option<LiveEditorSnapshot>>,
@@ -413,8 +414,11 @@ impl LinuxMcpCaptureShared {
 
 static LINUX_LIVE_HOST_NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+type LinuxLiveHandler = Rc<dyn Fn(LinuxMcpLiveRequest)>;
+type OptionalVoidCallbackSlot = Rc<RefCell<Option<VoidCallback>>>;
+
 thread_local! {
-    static LINUX_LIVE_HANDLERS: RefCell<HashMap<u64, Rc<dyn Fn(LinuxMcpLiveRequest)>>> =
+    static LINUX_LIVE_HANDLERS: RefCell<HashMap<u64, LinuxLiveHandler>> =
         RefCell::new(HashMap::new());
 }
 
@@ -625,7 +629,7 @@ pub struct OpenScreenAppWindow {
     guard_unsaved: UnsavedGuard,
     show_document: Rc<dyn Fn(AxcutDocument, Option<PathBuf>)>,
     mcp_capture_shared: Arc<LinuxMcpCaptureShared>,
-    mcp_capture_stop_cb: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    mcp_capture_stop_cb: OptionalVoidCallbackSlot,
 }
 
 impl OpenScreenAppWindow {
@@ -1168,7 +1172,7 @@ impl OpenScreenAppWindow {
         // document directly with revision guards and 1-step Ctrl+Z undo, and enumerate/control
         // Linux PipeWire/V4L2 live capture.
         let mcp_capture_shared = Arc::new(LinuxMcpCaptureShared::default());
-        let mcp_capture_stop_cb: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        let mcp_capture_stop_cb: OptionalVoidCallbackSlot = Rc::new(RefCell::new(None));
         let linux_live_host = {
             let host_id = LINUX_LIVE_HOST_NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let alive = Arc::new(AtomicBool::new(true));

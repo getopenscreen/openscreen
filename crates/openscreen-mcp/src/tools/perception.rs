@@ -418,6 +418,7 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+#[allow(clippy::large_enum_variant)]
 enum FrameTarget {
     Project { doc: AxcutDocument, ruler_end: f64 },
     VideoFile { path: std::path::PathBuf, duration_sec: Option<f64> },
@@ -707,7 +708,7 @@ fn get_before_after(ctx: &McpCoreContext, args: &Value) -> Result<McpCallToolRes
             .collect();
         let rendered = perception.render_project_frames(doc, &query_times, render_width)?;
         let mut out = vec![None; times.len()];
-        for (&slot, frame) in in_range_idx.iter().zip(rendered.into_iter()) {
+        for (&slot, frame) in in_range_idx.iter().zip(rendered) {
             out[slot] = Some(frame.jpeg);
         }
         Ok(out)

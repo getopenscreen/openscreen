@@ -74,6 +74,9 @@ struct LiveWidgets {
     thought_label: gtk4::Label,
 }
 
+type VoidCallbackSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+type ConnectHarnessSlot = Rc<RefCell<Option<Rc<dyn Fn(String, bool)>>>>;
+
 #[derive(Clone)]
 struct AcpPanelCtx {
     stack: gtk4::Stack,
@@ -121,8 +124,8 @@ struct AcpPanelCtx {
     connect_gen: Arc<AtomicU64>,
     shutting_down: Arc<AtomicBool>,
     // Re-entrant rebuild callbacks
-    rebuild_wizard_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
-    connect_harness_slot: Rc<RefCell<Option<Rc<dyn Fn(String, bool)>>>>,
+    rebuild_wizard_slot: VoidCallbackSlot,
+    connect_harness_slot: ConnectHarnessSlot,
 }
 
 impl AcpPanelCtx {
@@ -1824,14 +1827,7 @@ fn rebuild_wizard_cards(ctx: &AcpPanelCtx) {
         if let Some(detail) = &vm.detail_text {
             let d_lbl = gtk4::Label::new(Some(detail));
             d_lbl.add_css_class("caption");
-            if matches!(
-                vm.badge_kind,
-                HarnessBadgeKind::MissingAdapter | HarnessBadgeKind::SandboxBlocked
-            ) {
-                d_lbl.add_css_class("openscreen-muted");
-            } else {
-                d_lbl.add_css_class("openscreen-muted");
-            }
+            d_lbl.add_css_class("openscreen-muted");
             d_lbl.set_xalign(0.0);
             d_lbl.set_wrap(true);
             d_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
@@ -2477,6 +2473,7 @@ fn refresh_auth_banner(ctx: &AcpPanelCtx) {
     apply_interactive_cursors(&ctx.banner_box);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_tool_status_row(
     title: &str,
     name: &str,
@@ -2817,7 +2814,7 @@ fn refresh_chat_messages(ctx: &AcpPanelCtx) {
         if !turn.plan.is_empty() {
             let plan_box = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
             plan_box.add_css_class("openscreen-plan-box");
-            let plan_hdr = gtk4::Label::new(Some(if fr { "Plan" } else { "Plan" }));
+            let plan_hdr = gtk4::Label::new(Some("Plan"));
             plan_hdr.add_css_class("caption-heading");
             plan_hdr.set_xalign(0.0);
             plan_box.append(&plan_hdr);

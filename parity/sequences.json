@@ -1185,7 +1185,7 @@
 					"id": "plat-install",
 					"type": "launch",
 					"description": "Install and launch packaged artifact (EXE/NSIS, DMG/ZIP, AppImage/DEB)",
-					"expect": "Launches cleanly with zero missing DLL/dylib/so errors and valid signature"
+					"expect": "Launches cleanly with zero missing DLL/dylib/so errors; macOS Developer ID + Apple notarization valid; Windows prioritizes Microsoft Store (standalone NSIS/EXE unsigned by policy)"
 				},
 				{
 					"id": "plat-perms",
@@ -1204,6 +1204,10 @@
 				{
 					"platform": "macos",
 					"reason": "Developer ID signed & Apple notarized DMG/ZIP verified via spctl --assess."
+				},
+				{
+					"platform": "windows",
+					"reason": "Windows distribution prioritizes Microsoft Store packaging (Store-signed); standalone NSIS/EXE installers do not require a third-party Authenticode certificate."
 				}
 			],
 			"rubric": ["os-updater-package", "os-capture-api"]

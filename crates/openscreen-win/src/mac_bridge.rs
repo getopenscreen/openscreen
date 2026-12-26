@@ -754,10 +754,18 @@ pub unsafe extern "C" fn os_mac_presenter(
                 .arg(&voice)
                 .args([
                     "-an",
+                    "-fps_mode",
+                    "cfr",
+                    "-r",
+                    "30",
+                    "-video_track_timescale",
+                    "30000",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:v",
                     "h264_videotoolbox",
+                    "-allow_sw",
+                    "1",
                     "-b:v",
                     "5M",
                     "-movflags",

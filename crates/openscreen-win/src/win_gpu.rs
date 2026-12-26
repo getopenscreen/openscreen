@@ -4394,8 +4394,20 @@ impl ZeroCopyGpuPipeline {
                     DWRITE_FONT_WEIGHT_MEDIUM
                 };
                 let align = match cap_cfg.anchor_h.as_str() {
-                    "left" => TextAlignKind::Natural,
-                    "right" => TextAlignKind::Trailing,
+                    "left" => {
+                        if is_rtl_locale(&state.locale) {
+                            TextAlignKind::Trailing
+                        } else {
+                            TextAlignKind::Natural
+                        }
+                    }
+                    "right" => {
+                        if is_rtl_locale(&state.locale) {
+                            TextAlignKind::Natural
+                        } else {
+                            TextAlignKind::Trailing
+                        }
+                    }
                     _ => TextAlignKind::Center,
                 };
                 self.draw_text(
@@ -11741,22 +11753,13 @@ impl ZeroCopyGpuPipeline {
             } else {
                 DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
             })?;
+            // DirectWrite alignment is already logical relative to reading direction:
+            // under DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, LEADING is the right edge
+            // and TRAILING is the left edge.
             let text_align = match align {
                 TextAlignKind::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                TextAlignKind::Trailing => {
-                    if rtl {
-                        DWRITE_TEXT_ALIGNMENT_LEADING
-                    } else {
-                        DWRITE_TEXT_ALIGNMENT_TRAILING
-                    }
-                }
-                TextAlignKind::Natural => {
-                    if rtl {
-                        DWRITE_TEXT_ALIGNMENT_TRAILING
-                    } else {
-                        DWRITE_TEXT_ALIGNMENT_LEADING
-                    }
-                }
+                TextAlignKind::Trailing => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                TextAlignKind::Natural => DWRITE_TEXT_ALIGNMENT_LEADING,
             };
             layout.SetTextAlignment(text_align)?;
             match wrap_mode {

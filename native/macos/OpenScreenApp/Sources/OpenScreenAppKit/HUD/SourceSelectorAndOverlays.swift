@@ -151,6 +151,7 @@ public struct SourceSelectorView: View {
         }
         .padding(20)
         .frame(width: 600, height: 450)
+        .environment(\.layoutDirection, i18n.layoutDirection)
         .osDefaultCursor()
         .task {
             await capture.refreshShareableSources()
@@ -1248,6 +1249,7 @@ private struct TeleprompterTextView: NSViewRepresentable {
 
 private struct NotesTeleprompterView: View {
     @ObservedObject var controller: NotesWindowController
+    @ObservedObject var i18n: LocalizationManager = .shared
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
     private let mint = Color(hex: "#10b981")
@@ -1411,6 +1413,7 @@ private struct NotesTeleprompterView: View {
         }
         .frame(minWidth: 460, idealWidth: 484, minHeight: 280, idealHeight: 348)
         .background(Color(hex: "#0a0d12"))
+        .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(.dark)
         .osDefaultCursor()
         .onReceive(timer) { _ in

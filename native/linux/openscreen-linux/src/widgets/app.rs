@@ -2747,6 +2747,7 @@ impl OpenScreenAppWindow {
                     let reg_ref = Rc::clone(&app_locale_reg);
                     Rc::new(move |code| {
                         let next = LocaleCatalog::load_default(&code);
+                        apply_gtk_locale_direction(&next);
                         *rtl_ref.borrow_mut() = next.rtl;
                         *cat_ref.borrow_mut() = next.clone();
                         reg_ref.apply(&next);

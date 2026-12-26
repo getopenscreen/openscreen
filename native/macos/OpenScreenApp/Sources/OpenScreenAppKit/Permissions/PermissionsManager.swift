@@ -481,6 +481,7 @@ public struct PermissionsView: View {
         .padding(24)
         .frame(width: 600)
         .fixedSize(horizontal: false, vertical: true)
+        .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(services.darkMode ? .dark : .light)
         .osDefaultCursor()
         .onAppear {

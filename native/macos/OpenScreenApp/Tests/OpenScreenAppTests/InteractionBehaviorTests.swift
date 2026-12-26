@@ -82,6 +82,271 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(lanes().first?.muted, true)
     }
 
+    func testLevelLinesContextMenuResolvesVolumeMenuWithoutHoverAfterResizeAndFallsBackCleanly() throws {
+        _ = NSApplication.shared
+        let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
+        let i18n = LocalizationManager(locale: "en")
+        let clipId = try XCTUnwrap(controller.document.timeline.clips.first?.id)
+        controller.mode = .edit
+
+        let fallbackMenuBuilder: @MainActor () -> NSMenu = {
+            LevelNativeMenuItem.buildMenu(items: [
+                LevelNativeMenuItem(title: "Edit clip…") {},
+                LevelNativeMenuItem(title: "Duplicate") {},
+                LevelNativeMenuItem(title: "Remove clip", isDestructive: true) {},
+            ])
+        }
+
+        // Host AnchorNSView inside an offscreen NSWindow matching a 1000×100 clip card.
+        // In unflipped AppKit window coords (origin bottom-left):
+        // - Top strip is window y in [82, 100] (card top-down y in [0, 18], since clipGrip(100) == 18).
+        // - AnchorNSView covers the volume curve zone at (0, 0, 1000, 82) (card top-down y in [18, 100]).
+        let initialCardSize = CGSize(width: 1000, height: 100)
+        let initialGrip = LevelLane.clipGrip(initialCardSize.height)
+        XCTAssertEqual(initialGrip, 18.0, accuracy: 0.001)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: initialCardSize.width, height: initialCardSize.height),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.alphaValue = 0
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(origin: .zero, size: initialCardSize))
+        let anchorView = LevelContextClickAnchor.AnchorNSView(
+            frame: NSRect(x: 0, y: 0, width: initialCardSize.width, height: initialCardSize.height - initialGrip)
+        )
+        container.addSubview(anchorView)
+        window.contentView = container
+        window.orderBack(nil)
+        defer {
+            window.orderOut(nil)
+        }
+
+        // AnchorNSView must never interfere with SwiftUI DragGesture / hover / cursor hit-testing.
+        XCTAssertNil(anchorView.hitTest(NSPoint(x: 200, y: 40)))
+
+        func makeSnapshot(
+            size: CGSize,
+            showing: ClosedRange<Double>,
+            interactive: Bool = true,
+            isOverlayActive: Bool = false,
+            isClip: Bool = true,
+            id: String = clipId,
+            trimInset: CGFloat = 0
+        ) -> LevelContextSnapshot {
+            let grip = isClip ? LevelLane.clipGrip(size.height) : LevelLane.trackGrip
+            return LevelContextSnapshot(
+                controller: controller,
+                narration: controller.narration,
+                i18n: i18n,
+                id: id,
+                isClip: isClip,
+                size: size,
+                showing: showing,
+                interactive: interactive,
+                isOverlayActive: isOverlayActive,
+                isDragging: false,
+                gripHeight: grip,
+                trimInset: trimInset,
+                buildFallbackContextMenu: fallbackMenuBuilder,
+                onMenuOpenChanged: { _ in },
+                publishHelp: { _ in }
+            )
+        }
+
+        let coordinator = LevelContextClickAnchor.Coordinator(
+            snapshot: makeSnapshot(size: initialCardSize, showing: 0.0...1.0)
+        )
+        coordinator.attach(to: anchorView)
+        defer { coordinator.detach() }
+
+        // 1. Right-click inside the volume curve zone WITHOUT prior hover resolves the Volume menu.
+        let volumeWinPt = NSPoint(x: 500, y: 40)
+        let rclick = try XCTUnwrap(
+            coordinator.resolveContextMenu(
+                windowPoint: volumeWinPt,
+                eventWindow: window,
+                eventType: .rightMouseDown,
+                modifierFlags: []
+            )
+        )
+        guard case let .volume(volMenu) = rclick.resolution else {
+            return XCTFail("Expected Volume menu for right-click in volume zone, got fallback")
+        }
+        let volTitles = volMenu.items.map(\.title)
+        XCTAssertEqual(volTitles.first, "Volume, Clip sound")
+        XCTAssertTrue(volTitles.contains("Select a part to mute"), "Got: \(volTitles)")
+        XCTAssertTrue(volTitles.contains("Add a volume point here"), "Got: \(volTitles)")
+
+        // 2. macOS Control+Click (.leftMouseDown + .control) inside volume zone ALSO resolves Volume menu.
+        let ctrlClick = try XCTUnwrap(
+            coordinator.resolveContextMenu(
+                windowPoint: volumeWinPt,
+                eventWindow: window,
+                eventType: .leftMouseDown,
+                modifierFlags: [.control]
+            )
+        )
+        guard case let .volume(ctrlVolMenu) = ctrlClick.resolution else {
+            return XCTFail("Expected Volume menu for Ctrl+click in volume zone, got fallback")
+        }
+        XCTAssertEqual(ctrlVolMenu.items.first?.title, "Volume, Clip sound")
+
+        // Plain left-click must never be intercepted by the context-click resolver.
+        XCTAssertNil(
+            coordinator.resolveContextMenu(
+                windowPoint: volumeWinPt,
+                eventWindow: window,
+                eventType: .leftMouseDown,
+                modifierFlags: []
+            )
+        )
+
+        // 3. Top strip (y < clipGrip, i.e., window y = 92 > 82) must NOT hit the volume zone,
+        // leaving SwiftUI's clipTopStrip Clip context menu untouched.
+        let topStripWinPt = NSPoint(x: 500, y: 92)
+        XCTAssertNil(
+            coordinator.resolveContextMenu(
+                windowPoint: topStripWinPt,
+                eventWindow: window,
+                eventType: .rightMouseDown,
+                modifierFlags: []
+            )
+        )
+        XCTAssertNil(
+            coordinator.resolveContextMenu(
+                windowPoint: topStripWinPt,
+                eventWindow: window,
+                eventType: .leftMouseDown,
+                modifierFlags: [.control]
+            )
+        )
+
+        // 4. Simulate opening Chat panel / resizing window / zooming & scrolling by updating the
+        //    same Coordinator snapshot (as `updateNSView` does) and resizing `anchorView`.
+        let resizedSize = CGSize(width: 600, height: 80)
+        let resizedGrip = LevelLane.clipGrip(resizedSize.height)
+        window.setContentSize(resizedSize)
+        container.frame = NSRect(origin: .zero, size: resizedSize)
+        anchorView.frame = NSRect(x: 0, y: 0, width: resizedSize.width, height: resizedSize.height - resizedGrip)
+        coordinator.snapshot = makeSnapshot(size: resizedSize, showing: 0.2...0.8)
+
+        let resizedVolPt = NSPoint(x: 300, y: 30)
+        let resizedRes = try XCTUnwrap(
+            coordinator.resolveContextMenu(
+                windowPoint: resizedVolPt,
+                eventWindow: window,
+                eventType: .rightMouseDown,
+                modifierFlags: []
+            )
+        )
+        guard case let .volume(resizedVolMenu) = resizedRes.resolution else {
+            return XCTFail("Expected Volume menu after resize and showing range update")
+        }
+        XCTAssertEqual(resizedVolMenu.items.first?.title, "Volume, Clip sound")
+        // Verify retained NSMenuItem target invokes "Add a volume point here" cleanly.
+        let addPointIdx = try XCTUnwrap(resizedVolMenu.items.firstIndex { $0.title == "Add a volume point here" })
+        resizedVolMenu.performActionForItem(at: addPointIdx)
+        XCTAssertNotNil(controller.document.timeline.clips.first?.sound)
+
+        // Click outside the visible horizontally clipped slice (`x = 40 < 0.2 * 600 = 120`) passes through.
+        XCTAssertNil(
+            coordinator.resolveContextMenu(
+                windowPoint: NSPoint(x: 40, y: 30),
+                eventWindow: window,
+                eventType: .rightMouseDown,
+                modifierFlags: []
+            )
+        )
+
+        // 5. Active in-window modal / top-bar menu overlay blocks timeline right-click interception.
+        coordinator.snapshot = makeSnapshot(size: resizedSize, showing: 0.2...0.8, isOverlayActive: true)
+        XCTAssertNil(
+            coordinator.resolveContextMenu(
+                windowPoint: resizedVolPt,
+                eventWindow: window,
+                eventType: .rightMouseDown,
+                modifierFlags: []
+            )
+        )
+
+        // 6. Muted curve outside speaker falls back cleanly to the native Clip context menu.
+        coordinator.snapshot = makeSnapshot(size: resizedSize, showing: 0.0...1.0)
+        let volume = try XCTUnwrap(controller.clipVolumes(clipId).first)
+        controller.toggleClipMute(clipId, volume: volume)
+        let mutedRes = try XCTUnwrap(
+            coordinator.resolveContextMenu(
+                windowPoint: NSPoint(x: 360, y: 30),
+                eventWindow: window,
+                eventType: .rightMouseDown,
+                modifierFlags: []
+            )
+        )
+        guard case let .fallback(clipMenu) = mutedRes.resolution else {
+            return XCTFail("Expected fallback Clip menu on muted curve outside speaker")
+        }
+        XCTAssertEqual(clipMenu.items.map(\.title), ["Edit clip…", "Duplicate", "Remove clip"])
+        controller.undo()
+
+        // 7. Audio track preserves left/right trim handles (`LevelHitArea`) while resolving Volume menu in body.
+        let assetId = try XCTUnwrap(controller.document.assets.first?.id)
+        controller.mutate { doc in
+            doc.audioTracks.append(AxcutAudioTrackModel(
+                id: "track_bgm",
+                startMs: 0,
+                endMs: 6_000,
+                assetId: assetId,
+                kind: .music,
+                durationSec: 6.0,
+                offsetMs: 0,
+                gainDb: 0.0,
+                loopEnabled: false,
+                fadeInMs: 0,
+                fadeOutMs: 0,
+                muted: false,
+                label: "Intro Music",
+                origin: .user
+            ))
+        }
+        let trackSize = CGSize(width: 400, height: 34)
+        let trackGrip = LevelLane.trackGrip
+        window.setContentSize(trackSize)
+        container.frame = NSRect(origin: .zero, size: trackSize)
+        anchorView.frame = NSRect(x: 0, y: 0, width: trackSize.width, height: trackSize.height - trackGrip)
+        coordinator.snapshot = makeSnapshot(
+            size: trackSize,
+            showing: 0.0...1.0,
+            isClip: false,
+            id: "track_bgm",
+            trimInset: LevelLane.trackTrimMargin
+        )
+
+        let trackVolRes = try XCTUnwrap(
+            coordinator.resolveContextMenu(
+                windowPoint: NSPoint(x: 200, y: 12),
+                eventWindow: window,
+                eventType: .rightMouseDown,
+                modifierFlags: []
+            )
+        )
+        guard case let .volume(trackVolMenu) = trackVolRes.resolution else {
+            return XCTFail("Expected Volume menu for audio track body")
+        }
+        XCTAssertEqual(trackVolMenu.items.first?.title, "Volume, Intro Music")
+
+        // Left trim edge (`x = 3 < 8pt`, away from end keyframe) passes through to resize handle menu.
+        XCTAssertNil(
+            coordinator.resolveContextMenu(
+                windowPoint: NSPoint(x: 3, y: 2),
+                eventWindow: window,
+                eventType: .rightMouseDown,
+                modifierFlags: []
+            )
+        )
+    }
+
     // MARK: - Helpers
 
     @MainActor

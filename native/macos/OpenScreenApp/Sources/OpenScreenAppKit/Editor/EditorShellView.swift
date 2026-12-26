@@ -639,6 +639,7 @@ public struct EditorShellView: View {
                         controller: controller,
                         i18n: i18n,
                         services: services,
+                        isOverlayActive: activeModal != .none || openMenu != .none,
                         onEditClip: { clipId in activeModal = .editClip(clipId, dragged: false) }
                     )
                         .frame(height: controller.mode == .media

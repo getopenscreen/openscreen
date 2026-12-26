@@ -316,11 +316,15 @@
 			"gate": "release-blocker",
 			"watchPaths": [
 				"crates/openscreen-core/src/timeline.rs",
+				"crates/openscreen-core/src/level_lane.rs",
 				"crates/openscreen-win/src/clip_reorder.rs",
 				"crates/openscreen-win/src/dialogs_layout.rs",
 				"crates/openscreen-win/src/gpu_dialogs.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/src/ui_model.rs",
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
-				"native/linux/openscreen-linux/src/widgets/timeline/**"
+				"native/linux/openscreen-linux/src/widgets/timeline/**",
+				"native/linux/openscreen-linux/src/widgets/timeline.rs"
 			],
 			"platforms": ["macos", "windows", "linux"],
 			"preconditions": {
@@ -333,6 +337,12 @@
 					"type": "click",
 					"description": "Select a clip on a multi-clip project and inspect Edit (pencil) and Trash badges",
 					"expect": "Edit pencil and Trash delete badges render crisply on active clip"
+				},
+				{
+					"id": "j5-volume-context-menu",
+					"type": "click",
+					"description": "Right-click (or Ctrl+click on macOS) in the clip's volume curve zone — including after opening the Chat panel or resizing the timeline — then right-click on the clip's top grip strip",
+					"expect": "Volume curve zone opens the Volume context menu ('Volume, ...': Select a part to mute, Add a volume point here) and never the Clip menu; top grip strip opens the Clip context menu (Edit clip, Duplicate, Remove clip)"
 				},
 				{
 					"id": "j5-edit-modal",
@@ -359,7 +369,7 @@
 					"expect": "Target clip removes cleanly without triggering scrub or reorder"
 				}
 			],
-			"rubric": ["pills-clips-no-regression", "modals-responsive-unclipped"],
+			"rubric": ["pills-clips-no-regression", "modals-responsive-unclipped", "os-chrome"],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 3

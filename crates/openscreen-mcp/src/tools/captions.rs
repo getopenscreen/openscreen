@@ -1220,8 +1220,10 @@ mod tests {
         }
     }
 
+    type SpeechCallRecord = (String, Option<String>, Option<String>);
+
     struct MockSpeechBackend {
-        calls: Mutex<Vec<(String, Option<String>, Option<String>)>>,
+        calls: Mutex<Vec<SpeechCallRecord>>,
     }
 
     impl MockSpeechBackend {

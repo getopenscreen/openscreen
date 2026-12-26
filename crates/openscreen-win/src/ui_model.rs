@@ -12950,7 +12950,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                         height: plan_h,
                     },
                     kind: PanelControlKind::SectionHeader,
-                    label: if fr { "Plan".into() } else { "Plan".into() },
+                    label: "Plan".into(),
                     value_label: format!("{}", state.acp.active_plan.len()),
                     active: true,
                     slider_frac: 0.0,

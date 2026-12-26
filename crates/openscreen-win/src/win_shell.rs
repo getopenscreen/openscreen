@@ -147,6 +147,7 @@ const TRAY_UID: u32 = 1;
 const COUNTDOWN_W_DIP: f32 = 420.0;
 const COUNTDOWN_H_DIP: f32 = 260.0;
 
+#[allow(clippy::large_enum_variant)]
 enum McpLiveRequest {
     Snapshot {
         reply: std::sync::mpsc::SyncSender<Option<crate::mcp_runtime::LiveEditorSnapshot>>,

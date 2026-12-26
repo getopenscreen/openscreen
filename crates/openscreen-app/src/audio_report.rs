@@ -399,7 +399,7 @@ pub fn read_wav_layout(header: &[u8], file_bytes: u64) -> Result<WavLayout> {
             if tag != WAVE_FORMAT_PCM && tag != WAVE_FORMAT_FLOAT {
                 bail!("Unsupported WAV encoding (format {tag})");
             }
-            if bits % 8 != 0 {
+            if !bits.is_multiple_of(8) {
                 bail!("Unsupported WAV sample format");
             }
             format = Some((
@@ -415,7 +415,7 @@ pub fn read_wav_layout(header: &[u8], file_bytes: u64) -> Result<WavLayout> {
             let supported = if is_float {
                 matches!(bytes_per_sample, 4 | 8)
             } else {
-                matches!(bytes_per_sample, 1 | 2 | 3 | 4)
+                matches!(bytes_per_sample, 1..=4)
             };
             if !supported || channels < 1 || sample_rate < 1 {
                 bail!("Unsupported WAV sample format");
@@ -491,7 +491,7 @@ fn read_wav_layout_from_file(file: &mut File, file_bytes: u64) -> Result<WavLayo
             if tag != WAVE_FORMAT_PCM && tag != WAVE_FORMAT_FLOAT {
                 bail!("Unsupported WAV encoding (format {tag})");
             }
-            if bits % 8 != 0 {
+            if !bits.is_multiple_of(8) {
                 bail!("Unsupported WAV sample format");
             }
             format = Some((
@@ -507,7 +507,7 @@ fn read_wav_layout_from_file(file: &mut File, file_bytes: u64) -> Result<WavLayo
             let supported = if is_float {
                 matches!(bytes_per_sample, 4 | 8)
             } else {
-                matches!(bytes_per_sample, 1 | 2 | 3 | 4)
+                matches!(bytes_per_sample, 1..=4)
             };
             if !supported || channels < 1 || sample_rate < 1 {
                 bail!("Unsupported WAV sample format");
@@ -592,9 +592,9 @@ pub fn measure_wav(path: &Path) -> Result<AudioReport> {
         let whole = filled - (filled % frame_bytes);
         let mut at = 0usize;
         while at < whole {
-            for c in 0..usize::from(layout.channels) {
+            for (c, sample) in frame.iter_mut().enumerate().take(usize::from(layout.channels)) {
                 let off = at + c * layout.bytes_per_sample;
-                frame[c] = decode_sample(layout, &chunk[off..off + layout.bytes_per_sample]);
+                *sample = decode_sample(layout, &chunk[off..off + layout.bytes_per_sample]);
             }
             meter.push(&frame);
             at += frame_bytes;
@@ -1108,6 +1108,7 @@ fn decode_file_to_stereo_48k(path: &Path) -> Result<Option<StereoPcm48k>> {
     let frame_count = out.stdout.len() / 8;
     let mut left = Vec::with_capacity(frame_count);
     let mut right = Vec::with_capacity(frame_count);
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     for chunk in out.stdout.chunks_exact(8) {
         left.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
         right.push(f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));

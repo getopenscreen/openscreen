@@ -1226,7 +1226,7 @@ pub(super) fn plan_auto_zooms_for_clip(
     }
     fn fit_depth(min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> Option<u8> {
         let size = (max_x - min_x).max(max_y - min_y) + 2.0 * SHOT_FIT_MARGIN;
-        [1u8, 2, 3].into_iter().filter(|&d| depth_scale(d) * size <= 1.0).last()
+        [1u8, 2, 3].into_iter().rfind(|&d| depth_scale(d) * size <= 1.0)
     }
 
     let clip_src_start_ms = clip.source_start_sec * 1000.0;
@@ -4030,13 +4030,13 @@ pub(super) fn validate_wallpaper_value(value: &str, key: &str) -> Result<String>
     }
 
     let trimmed = value.trim();
-    if trimmed.len() <= CSS_WALLPAPER_MAX_LEN && !trimmed.to_ascii_lowercase().contains("url(") {
-        if is_valid_hex_color(trimmed)
+    if trimmed.len() <= CSS_WALLPAPER_MAX_LEN
+        && !trimmed.to_ascii_lowercase().contains("url(")
+        && (is_valid_hex_color(trimmed)
             || is_valid_css_color_fn(trimmed)
-            || is_valid_css_gradient(trimmed)
-        {
-            return Ok(trimmed.to_owned());
-        }
+            || is_valid_css_gradient(trimmed))
+    {
+        return Ok(trimmed.to_owned());
     }
 
     bail!(

@@ -92,7 +92,7 @@ public struct TranscriptEditorView: View {
         let activeStyleId = cap.activeStyleId
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(i18n.string("settings.captions.show", fallback: fr ? "Afficher les sous-titres" : "Show captions"))
+                Text(i18n.string("settings.captions.show", fallback: i18n.pick(en: "Show captions", fr: "Afficher les sous-titres", fa: "نمایش زیرنویس")))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(p.fg2)
                 Spacer()
@@ -108,11 +108,11 @@ public struct TranscriptEditorView: View {
                 .tint(p.brand)
                 .osInteractiveCursor(enabled: hasTranscript)
                 .disabled(!hasTranscript)
-                .help(osNative: fr ? "Afficher ou masquer les sous-titres" : "Show or hide captions")
+                .help(osNative: i18n.pick(en: "Show or hide captions", fr: "Afficher ou masquer les sous-titres", fa: "نمایش یا پنهان کردن زیرنویس"))
             }
 
             if !hasTranscript {
-                Text(fr ? "Transcrivez la vidéo pour afficher les sous-titres." : "Transcribe this video to turn on captions.")
+                Text(i18n.pick(en: "Transcribe this video to turn on captions.", fr: "Transcrivez la vidéo pour afficher les sous-titres.", fa: "برای فعال کردن زیرنویس، ابتدا متن ویدیو را رونویسی کنید."))
                     .font(.system(size: 12))
                     .foregroundStyle(p.muted)
                     .lineSpacing(2)
@@ -124,7 +124,7 @@ public struct TranscriptEditorView: View {
                     )
             } else if cap.enabled {
                 let cueCount = controller.previewPlan?.cues.count ?? controller.captionExportCues().count
-                Text(fr ? "\(cueCount) lignes de sous-titres synchronisées avec la transcription." : "\(cueCount) caption lines derived live from transcript.")
+                Text(i18n.pick(en: "\(cueCount) caption lines derived live from transcript.", fr: "\(cueCount) lignes de sous-titres synchronisées avec la transcription.", fa: "\(cueCount) خط زیرنویس همگام با متن گفتار."))
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.muted)
             }
@@ -135,10 +135,10 @@ public struct TranscriptEditorView: View {
                     .foregroundStyle(p.fg2)
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                     ForEach([
-                        ("classic", fr ? "Classique" : "Classic"),
-                        ("bold", fr ? "Gras" : "Bold"),
+                        ("classic", i18n.pick(en: "Classic", fr: "Classique", fa: "کلاسیک")),
+                        ("bold", i18n.pick(en: "Bold", fr: "Gras", fa: "ضخیم")),
                         ("minimal", "Minimal"),
-                        ("light", fr ? "Clair" : "Light"),
+                        ("light", i18n.pick(en: "Light", fr: "Clair", fa: "نازک")),
                     ], id: \.0) { styleId, styleLabel in
                         let active = activeStyleId == styleId
                         Button {
@@ -176,7 +176,7 @@ public struct TranscriptEditorView: View {
         palette p: ResolvedThemePalette
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(fr ? "Position" : "Position")
+            Text(i18n.pick(en: "Position", fr: "Position", fa: "موقعیت"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.fg2)
 
@@ -207,8 +207,8 @@ public struct TranscriptEditorView: View {
 
             captionSliderRow(
                 cap.anchorV.lowercased() == "top"
-                    ? (fr ? "Marge supérieure" : "Vertical inset (top)")
-                    : (fr ? "Marge inférieure" : "Vertical inset (bottom)"),
+                    ? i18n.pick(en: "Vertical inset (top)", fr: "Marge supérieure", fa: "فاصله از بالا")
+                    : i18n.pick(en: "Vertical inset (bottom)", fr: "Marge inférieure", fa: "فاصله از پایین"),
                 value: Binding(
                     get: { cap.insetY },
                     set: { val in
@@ -223,7 +223,7 @@ public struct TranscriptEditorView: View {
             )
 
             captionSliderRow(
-                fr ? "Marge horizontale" : "Horizontal inset",
+                i18n.pick(en: "Horizontal inset", fr: "Marge horizontale", fa: "فاصلهٔ افقی"),
                 value: Binding(
                     get: { cap.insetX },
                     set: { val in
@@ -253,7 +253,7 @@ public struct TranscriptEditorView: View {
                     Image(systemName: customizeCaptionsExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(p.muted)
-                    Text(i18n.string("settings.captions.customize", fallback: fr ? "Personnaliser" : "Customize"))
+                    Text(i18n.string("settings.captions.customize", fallback: i18n.pick(en: "Customize", fr: "Personnaliser", fa: "سفارشی‌سازی")))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(p.fg2)
                     Spacer()
@@ -264,11 +264,11 @@ public struct TranscriptEditorView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.osPlain)
-            .help(osNative: fr ? "Afficher ou masquer les options de style" : "Show or hide style options")
+            .help(osNative: i18n.pick(en: "Show or hide style options", fr: "Afficher ou masquer les options de style", fa: "نمایش یا پنهان کردن گزینه‌های سبک"))
 
             if customizeCaptionsExpanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(fr ? "Police" : "Font family")
+                    Text(i18n.pick(en: "Font family", fr: "Police", fa: "نوع قلم"))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(p.fg2)
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
@@ -290,7 +290,7 @@ public struct TranscriptEditorView: View {
                 }
 
                 captionSliderRow(
-                    i18n.string("inspector.fontSize", fallback: fr ? "Taille de police" : "Font size"),
+                    i18n.string("inspector.fontSize", fallback: i18n.pick(en: "Font size", fr: "Taille de police", fa: "اندازهٔ قلم")),
                     value: Binding(
                         get: { cap.fontSize },
                         set: { val in
@@ -304,7 +304,7 @@ public struct TranscriptEditorView: View {
                 )
 
                 HStack {
-                    Text(i18n.string("settings.captions.bold", fallback: fr ? "Texte en gras" : "Bold text"))
+                    Text(i18n.string("settings.captions.bold", fallback: i18n.pick(en: "Bold text", fr: "Texte en gras", fa: "متن ضخیم")))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(p.fg2)
                     Spacer()
@@ -323,7 +323,7 @@ public struct TranscriptEditorView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text(i18n.string("inspector.textColor", fallback: fr ? "Couleur du texte" : "Text color"))
+                        Text(i18n.string("inspector.textColor", fallback: i18n.pick(en: "Text color", fr: "Couleur du texte", fa: "رنگ متن")))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(p.fg2)
                         Spacer()
@@ -354,7 +354,7 @@ public struct TranscriptEditorView: View {
                 captionsPlateControls(cap: cap, palette: p)
 
                 captionSliderRow(
-                    i18n.string("settings.captions.minWords", fallback: fr ? "Mots min. par ligne" : "Min words"),
+                    i18n.string("settings.captions.minWords", fallback: i18n.pick(en: "Min words", fr: "Mots min. par ligne", fa: "حداقل واژه در خط")),
                     value: Binding(
                         get: { Double(cap.minWordsPerLine) },
                         set: { val in
@@ -374,7 +374,7 @@ public struct TranscriptEditorView: View {
                 )
 
                 captionSliderRow(
-                    i18n.string("settings.captions.maxWords", fallback: fr ? "Mots max. par ligne" : "Max words"),
+                    i18n.string("settings.captions.maxWords", fallback: i18n.pick(en: "Max words", fr: "Mots max. par ligne", fa: "حداکثر واژه در خط")),
                     value: Binding(
                         get: { Double(cap.maxWordsPerLine) },
                         set: { val in
@@ -403,7 +403,7 @@ public struct TranscriptEditorView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(i18n.string("inspector.backgroundPlate", fallback: fr ? "Fond" : "Background plate"))
+                Text(i18n.string("inspector.backgroundPlate", fallback: i18n.pick(en: "Background plate", fr: "Fond", fa: "کادر پس‌زمینه")))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(p.fg2)
                 Spacer()
@@ -422,7 +422,7 @@ public struct TranscriptEditorView: View {
 
             if cap.backgroundEnabled {
                 HStack(spacing: 6) {
-                    Text(fr ? "Couleur du fond" : "Plate color")
+                    Text(i18n.pick(en: "Plate color", fr: "Couleur du fond", fa: "رنگ کادر"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(p.muted)
                     Spacer()
@@ -454,7 +454,7 @@ public struct TranscriptEditorView: View {
                 }
 
                 captionSliderRow(
-                    i18n.string("settings.captions.backgroundOpacity", fallback: fr ? "Opacité du fond" : "Plate opacity"),
+                    i18n.string("settings.captions.backgroundOpacity", fallback: i18n.pick(en: "Plate opacity", fr: "Opacité du fond", fa: "شفافیت کادر")),
                     value: Binding(
                         get: { cap.backgroundOpacity },
                         set: { val in
@@ -487,7 +487,7 @@ public struct TranscriptEditorView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 8) {
-            Text(fr ? "Langue et traduction" : "Language & Translation")
+            Text(i18n.pick(en: "Language & Translation", fr: "Langue et traduction", fa: "زبان و ترجمه"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.fg2)
 
@@ -534,11 +534,11 @@ public struct TranscriptEditorView: View {
                         if isTranslatingCaptions {
                             ProgressView()
                                 .controlSize(.mini)
-                            Text(fr ? "Traduction…" : "Translating…")
+                            Text(i18n.pick(en: "Translating…", fr: "Traduction…", fa: "در حال ترجمه…"))
                                 .font(.system(size: 11.5, weight: .semibold))
                         } else {
                             LucideIconView("languages", size: 13, strokeWidth: 1.9, fallback: "globe")
-                            Text(fr ? "Traduire" : "Translate")
+                            Text(i18n.pick(en: "Translate", fr: "Traduire", fa: "ترجمه"))
                                 .font(.system(size: 12, weight: .semibold))
                         }
                     }
@@ -556,21 +556,21 @@ public struct TranscriptEditorView: View {
                 }
                 .buttonStyle(.osPlain)
                 .disabled(!hasTranscript || isTranslatingCaptions)
-                .help(osNative: fr ? "Traduire les sous-titres vers la langue sélectionnée" : "Translate captions into the selected language")
+                .help(osNative: i18n.pick(en: "Translate captions into the selected language", fr: "Traduire les sous-titres vers la langue sélectionnée", fa: "ترجمهٔ زیرنویس‌ها به زبان انتخاب‌شده"))
             }
 
             if !savedTranslationCodes.isEmpty || cap.language != nil {
                 HStack(spacing: 6) {
-                    Text(fr ? "Affichée :" : "Showing:")
+                    Text(i18n.pick(en: "Showing:", fr: "Affichée :", fa: "در حال نمایش:"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(p.muted)
                     Menu {
                         Button {
                             controller.revertCaptionTranslation()
-                            captionStatusNotice = fr ? "Sous-titres revenus à l’original." : "Reverted captions to original transcript."
+                            captionStatusNotice = i18n.pick(en: "Reverted captions to original transcript.", fr: "Sous-titres revenus à l’original.", fa: "زیرنویس‌ها به متن اصلی بازگردانده شدند.")
                         } label: {
                             HStack {
-                                Text(fr ? "Original (transcription)" : "Original (transcript)")
+                                Text(i18n.pick(en: "Original (transcript)", fr: "Original (transcription)", fa: "اصلی (متن گفتار)"))
                                 if cap.language == nil {
                                     Image(systemName: "checkmark")
                                 }
@@ -617,7 +617,7 @@ public struct TranscriptEditorView: View {
                     if let activeCode = cap.language {
                         Button {
                             controller.deleteCaptionTranslation(language: activeCode)
-                            captionStatusNotice = fr ? "Traduction supprimée." : "Deleted translation."
+                            captionStatusNotice = i18n.pick(en: "Deleted translation.", fr: "Traduction supprimée.", fa: "ترجمه حذف شد.")
                         } label: {
                             LucideIconView("trash-2", size: 12, strokeWidth: 2.0, fallback: "trash")
                                 .foregroundStyle(p.danger)
@@ -625,7 +625,7 @@ public struct TranscriptEditorView: View {
                                 .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
                         }
                         .buttonStyle(.osPlain)
-                        .help(osNative: fr ? "Supprimer cette traduction" : "Delete this translation")
+                        .help(osNative: i18n.pick(en: "Delete this translation", fr: "Supprimer cette traduction", fa: "حذف این ترجمه"))
                     }
                 }
 
@@ -633,11 +633,11 @@ public struct TranscriptEditorView: View {
                     Button {
                         controller.revertCaptionTranslation()
                         translationError = nil
-                        captionStatusNotice = fr ? "Sous-titres revenus à l’original." : "Reverted captions to original transcript."
+                        captionStatusNotice = i18n.pick(en: "Reverted captions to original transcript.", fr: "Sous-titres revenus à l’original.", fa: "زیرنویس‌ها به متن اصلی بازگردانده شدند.")
                     } label: {
                         HStack(spacing: 5) {
                             LucideIconView("rotate-ccw", size: 12, strokeWidth: 2.0, fallback: "arrow.uturn.backward")
-                            Text(fr ? "Revenir à l’original" : "Revert to Original")
+                            Text(i18n.pick(en: "Revert to Original", fr: "Revenir à l’original", fa: "بازگشت به متن اصلی"))
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                         .foregroundStyle(p.fg2)
@@ -647,7 +647,7 @@ public struct TranscriptEditorView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.osPlain)
-                    .help(osNative: fr ? "Revenir aux sous-titres originaux" : "Revert to original captions")
+                    .help(osNative: i18n.pick(en: "Revert to original captions", fr: "Revenir aux sous-titres originaux", fa: "بازگشت به زیرنویس‌های اصلی"))
                 }
             }
 
@@ -683,7 +683,7 @@ public struct TranscriptEditorView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text(fr ? "Les traductions conservent le texte original et ses repères temporels." : "Translations preserve the original words and timings.")
+            Text(i18n.pick(en: "Translations preserve the original words and timings.", fr: "Les traductions conservent le texte original et ses repères temporels.", fa: "ترجمه‌ها واژه‌ها و زمان‌بندی اصلی را حفظ می‌کنند."))
                 .font(.system(size: 11))
                 .foregroundStyle(p.muted)
                 .lineSpacing(2)
@@ -696,7 +696,7 @@ public struct TranscriptEditorView: View {
         palette p: ResolvedThemePalette
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(fr ? "Exporter les sous-titres" : "Export subtitles")
+            Text(i18n.pick(en: "Export subtitles", fr: "Exporter les sous-titres", fa: "خروجی زیرنویس"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.fg2)
 
@@ -706,7 +706,7 @@ public struct TranscriptEditorView: View {
                 } label: {
                     HStack(spacing: 5) {
                         LucideIconView("download", size: 12, strokeWidth: 2.0, fallback: "arrow.down.doc")
-                        Text(fr ? "Exporter SRT" : "Export SRT")
+                        Text(i18n.pick(en: "Export SRT", fr: "Exporter SRT", fa: "خروجی SRT"))
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .foregroundStyle(hasTranscript ? p.fg : p.muted)
@@ -716,14 +716,14 @@ public struct TranscriptEditorView: View {
                 }
                 .buttonStyle(.osPlain)
                 .disabled(!hasTranscript)
-                .help(osNative: fr ? "Exporter les sous-titres au format SRT" : "Export subtitles as SRT")
+                .help(osNative: i18n.pick(en: "Export subtitles as SRT", fr: "Exporter les sous-titres au format SRT", fa: "ذخیرهٔ زیرنویس با فرمت SRT"))
 
                 Button {
                     exportSubtitles(format: .vtt)
                 } label: {
                     HStack(spacing: 5) {
                         LucideIconView("download", size: 12, strokeWidth: 2.0, fallback: "arrow.down.doc")
-                        Text(fr ? "Exporter WebVTT" : "Export WebVTT")
+                        Text(i18n.pick(en: "Export WebVTT", fr: "Exporter WebVTT", fa: "خروجی WebVTT"))
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .foregroundStyle(hasTranscript ? p.fg : p.muted)
@@ -733,7 +733,7 @@ public struct TranscriptEditorView: View {
                 }
                 .buttonStyle(.osPlain)
                 .disabled(!hasTranscript)
-                .help(osNative: fr ? "Exporter les sous-titres au format WebVTT" : "Export subtitles as WebVTT")
+                .help(osNative: i18n.pick(en: "Export subtitles as WebVTT", fr: "Exporter les sous-titres au format WebVTT", fa: "ذخیرهٔ زیرنویس با فرمت WebVTT"))
             }
         }
     }

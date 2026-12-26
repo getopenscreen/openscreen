@@ -366,21 +366,63 @@ public struct PermissionsView: View {
 
     private var rows: [(kind: PermissionKind, title: String, subtitle: String, icon: String, level: PermissionLevel)] {
         let first: (PermissionKind, String, String, String, PermissionLevel) = manager.snapshot.screenRequired
-            ? (.screen, "Screen Recording", "Capture displays, windows, and system audio via ScreenCaptureKit.", "display", .required)
-            : (.systemAudio, "System Audio", "Capture desktop audio alongside Apple's system picker (macOS 15.2+).", "speaker.wave.2", .optional)
+            ? (
+                .screen,
+                i18n.pick(en: "Screen Recording", fr: "Screen Recording", fa: "ضبط صفحه‌نمایش"),
+                i18n.pick(en: "Capture displays, windows, and system audio via ScreenCaptureKit.", fr: "Capture displays, windows, and system audio via ScreenCaptureKit.", fa: "ضبط نمایشگرها، پنجره‌ها و صدای سیستم از طریق ScreenCaptureKit."),
+                "display",
+                .required
+            )
+            : (
+                .systemAudio,
+                i18n.pick(en: "System Audio", fr: "System Audio", fa: "صدای سیستم"),
+                i18n.pick(en: "Capture desktop audio alongside Apple's system picker (macOS 15.2+).", fr: "Capture desktop audio alongside Apple's system picker (macOS 15.2+).", fa: "ضبط صدای دسکتاپ همراه با انتخابگر سیستم اپل (macOS 15.2 به بالا)."),
+                "speaker.wave.2",
+                .optional
+            )
         return [
             first,
-            (.accessibility, "Accessibility", "Track cursor clicks and global shortcut Cmd+Shift+O for smart auto-zoom.", "accessibility", .recommended),
-            (.microphone, "Microphone", "Record narration and voiceovers synchronized to the timeline.", "mic.fill", .optional),
-            (.camera, "Camera", "Show live webcam PiP overlay and record camera sidecar track.", "video.fill", .optional),
+            (
+                .accessibility,
+                i18n.pick(en: "Accessibility", fr: "Accessibility", fa: "دسترس‌پذیری"),
+                i18n.pick(en: "Track cursor clicks and global shortcut Cmd+Shift+O for smart auto-zoom.", fr: "Track cursor clicks and global shortcut Cmd+Shift+O for smart auto-zoom.", fa: "ردیابی کلیک‌های نشانگر و میان‌بر سراسری Cmd+Shift+O برای بزرگ‌نمایی خودکار هوشمند."),
+                "accessibility",
+                .recommended
+            ),
+            (
+                .microphone,
+                i18n.pick(en: "Microphone", fr: "Microphone", fa: "میکروفون"),
+                i18n.pick(en: "Record narration and voiceovers synchronized to the timeline.", fr: "Record narration and voiceovers synchronized to the timeline.", fa: "ضبط روایت و صداگذاری همگام با خط زمان."),
+                "mic.fill",
+                .optional
+            ),
+            (
+                .camera,
+                i18n.pick(en: "Camera", fr: "Camera", fa: "دوربین"),
+                i18n.pick(en: "Show live webcam PiP overlay and record camera sidecar track.", fr: "Show live webcam PiP overlay and record camera sidecar track.", fa: "نمایش تصویر زندهٔ وب‌کم به‌صورت تصویر در تصویر و ضبط فایل جداگانهٔ دوربین."),
+                "video.fill",
+                .optional
+            ),
         ]
+    }
+
+    private func levelLabel(_ level: PermissionLevel) -> String {
+        switch level {
+        case .required: return i18n.pick(en: "Required", fr: "Required", fa: "الزامی")
+        case .recommended: return i18n.pick(en: "Recommended", fr: "Recommended", fa: "پیشنهادی")
+        case .optional: return i18n.pick(en: "Optional", fr: "Optional", fa: "اختیاری")
+        }
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(i18n.string("permissions.title"))
                 .font(.title3.weight(.semibold))
-            Text("Grant native macOS access for capture, cursor telemetry, mic, and camera. OpenScreen excludes its own HUD via SCContentFilter(excludingWindows:) without hiding windows.")
+            Text(i18n.pick(
+                en: "Grant native macOS access for capture, cursor telemetry, mic, and camera. OpenScreen excludes its own HUD via SCContentFilter(excludingWindows:) without hiding windows.",
+                fr: "Grant native macOS access for capture, cursor telemetry, mic, and camera. OpenScreen excludes its own HUD via SCContentFilter(excludingWindows:) without hiding windows.",
+                fa: "دسترسی‌های بومی macOS را برای ضبط، ردیابی نشانگر، میکروفون و دوربین فعال کنید. OpenScreen نوار ضبط خود را بدون پنهان کردن پنجره‌ها از تصویر ضبط‌شده حذف می‌کند."
+            ))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
@@ -399,7 +441,7 @@ public struct PermissionsView: View {
                             Text(row.title)
                                 .font(.headline)
                                 .lineLimit(1)
-                            Text(row.level.rawValue.capitalized)
+                            Text(levelLabel(row.level))
                                 .font(.caption2.weight(.medium))
                                 .lineLimit(1)
                                 .padding(.horizontal, 6)
@@ -416,31 +458,31 @@ public struct PermissionsView: View {
 
                     Group {
                         if status == .granted {
-                            Label("Granted", systemImage: "checkmark.circle.fill")
+                            Label(i18n.pick(en: "Granted", fr: "Granted", fa: "مجاز"), systemImage: "checkmark.circle.fill")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.green)
                         } else if status == .requested {
                             HStack(spacing: 8) {
-                                Label("Requested", systemImage: "checkmark.circle")
+                                Label(i18n.pick(en: "Requested", fr: "Requested", fa: "درخواست شده"), systemImage: "checkmark.circle")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.teal)
-                                Button("Open Settings") {
+                                Button(i18n.pick(en: "Open Settings", fr: "Open Settings", fa: "باز کردن تنظیمات")) {
                                     manager.openSystemSettings(for: row.kind)
                                 }
                                 .buttonStyle(.osBordered)
                                 .controlSize(.small)
                             }
                         } else if status == .denied {
-                            Button("Open Settings") {
+                            Button(i18n.pick(en: "Open Settings", fr: "Open Settings", fa: "باز کردن تنظیمات")) {
                                 manager.openSystemSettings(for: row.kind)
                             }
                             .buttonStyle(.osBordered)
                         } else if status == .restricted {
-                            Text("Restricted")
+                            Text(i18n.pick(en: "Restricted", fr: "Restricted", fa: "محدودشده"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                         } else {
-                            Button("Grant Access") {
+                            Button(i18n.pick(en: "Grant Access", fr: "Grant Access", fa: "اعطای دسترسی")) {
                                 Task { await manager.request(row.kind) }
                             }
                             .buttonStyle(.osBorderedProminent)
@@ -457,7 +499,11 @@ public struct PermissionsView: View {
                     Image(systemName: "arrow.clockwise.circle.fill")
                         .foregroundStyle(.green)
                         .padding(.top, 1)
-                    Text("Screen Recording is granted. Quit and reopen OpenScreen for macOS to apply the new permission.")
+                    Text(i18n.pick(
+                        en: "Screen Recording is granted. Quit and reopen OpenScreen for macOS to apply the new permission.",
+                        fr: "Screen Recording is granted. Quit and reopen OpenScreen for macOS to apply the new permission.",
+                        fa: "مجوز ضبط صفحه‌نمایش داده شد. برای اعمال آن، OpenScreen را ببندید و دوباره باز کنید."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
@@ -469,7 +515,11 @@ public struct PermissionsView: View {
                     Image(systemName: "info.circle")
                         .foregroundStyle(.orange)
                         .padding(.top, 1)
-                    Text("macOS 15+: System Audio uses macOS's 'System Audio Recording Only' list (macOS does not expose a live read-back API). Once enabled in System Settings, audio records normally.")
+                    Text(i18n.pick(
+                        en: "macOS 15+: System Audio uses macOS's 'System Audio Recording Only' list (macOS does not expose a live read-back API). Once enabled in System Settings, audio records normally.",
+                        fr: "macOS 15+: System Audio uses macOS's 'System Audio Recording Only' list (macOS does not expose a live read-back API). Once enabled in System Settings, audio records normally.",
+                        fa: "در macOS 15 و بالاتر، صدای سیستم از فهرست «فقط ضبط صدای سیستم» استفاده می‌کند. پس از فعال‌سازی در تنظیمات سیستم، صدا به‌درستی ضبط می‌شود."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)

@@ -497,6 +497,34 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(i18n.string("mode.edit"), "Edit")
     }
 
+    @MainActor
+    func testPersianLocaleCoversAllBuiltInKeys() {
+        let en = LocalizationManager(locale: "en")
+        let fa = LocalizationManager(locale: "fa")
+        XCTAssertTrue(fa.isRTL)
+        XCTAssertEqual(fa.layoutDirection, .rightToLeft)
+        XCTAssertEqual(fa.string("mode.media"), "رسانه")
+        XCTAssertEqual(fa.string("mode.edit"), "ویرایش")
+        XCTAssertEqual(fa.string("mode.rec"), "ضبط")
+        XCTAssertEqual(fa.string("topbar.undo"), "واگرد")
+        XCTAssertEqual(fa.string("facet.transcript"), "متن گفتار")
+        XCTAssertEqual(fa.string("acp.wizard.title"), "اتصال یک عامل هوش مصنوعی")
+        XCTAssertEqual(fa.string("export.exportMp4"), "خروجی MP4")
+        XCTAssertEqual(fa.string("settings.mcpTitle"), "سرور MCP")
+        XCTAssertEqual(fa.string("inspector.customColor"), "رنگ سفارشی")
+        for key in [
+            "rec.source", "rec.chooseSource", "rec.picker.share", "topbar.presets",
+            "empty.title", "menu.newProject", "presets.title", "inspector.editClip",
+            "layout.pictureInPicture", "timeline.arrangeClips", "hud.deviceSettings",
+            "export.quality", "settings.aiTitle", "acp.chat.placeholder",
+            "acp.permission.allow", "shortcuts.resetDefaults", "recordings.refresh",
+            "clip.trimRange", "media.import",
+        ] {
+            XCTAssertNotEqual(fa.string(key), key, key)
+            XCTAssertNotEqual(fa.string(key), en.string(key), key)
+        }
+    }
+
     func testSystemPickerExcludesOpenScreenOverlaysBeforeSharing() throws {
         guard #available(macOS 14.0, *) else { throw XCTSkip("No system picker") }
         let bundleID = "com.getopenscreen.OpenScreen"

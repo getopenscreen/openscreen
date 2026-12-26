@@ -35,6 +35,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.12" date="2026-12-26">
+      <description>
+        <p>Replace the legacy LLM chat loop with a unified ACP Harness Wizard, ACP Chat Panel, and ephemeral Live MCP host across Windows, macOS, and Linux, and fix timeline volume curve right-click menus.</p>
+        <p>Add mid-take quit confirmation guards, bidirectional opt-in Whisper model downloads, and a 0.5x cursor minimum across all three platforms, plus macOS 44.1 kHz audio grid alignment and Notes light/dark sync, Windows blocked-microphone privacy UX, Linux project load error toasts and Voice settings return flow, and Arabic localization refinements.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.11" date="2026-12-26">
       <description>
         <p>Fix macOS 10-second Voice and Video Reference capture on virtual and multi-channel audio/video devices via monotonic pixel-buffer timing, explicit mono 48 kHz LinearPCM audio conversion, serialized session teardown, and CFR VideoToolbox muxing.</p>

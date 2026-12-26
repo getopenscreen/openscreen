@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "3.0.0-rc.11",
+  "version": "3.0.0-rc.12",
   "surfaces": [
     {
       "id": "hud",

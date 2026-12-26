@@ -44,12 +44,7 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertNoThrow(try OpenScreenEngine.validateZeroCopySurface(valid))
     }
 
-    func testAIProvidersAndSTTManifestDecoding() throws {
-        let providers = try OpenScreenEngine.aiProviders()
-        XCTAssertTrue(providers.contains(where: { $0.id == "anthropic" }))
-        XCTAssertTrue(providers.contains(where: { $0.id == "openai" }))
-        XCTAssertTrue(providers.contains(where: { $0.id == "google" }))
-
+    func testSTTManifestDecoding() throws {
         let manifest = try OpenScreenEngine.sttModelManifest()
         XCTAssertFalse(manifest.models.isEmpty)
         XCTAssertFalse(manifest.ctcAligners.isEmpty)
@@ -192,8 +187,8 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertTrue(plan.ffmpegArgs.contains("/tmp/out.mp4"))
     }
 
-    func testCoreSttAndAiTurnLoopbackBridges() throws {
-        let readyExp = expectation(description: "STT/AI loopback ready")
+    func testCoreSttLoopbackBridge() throws {
+        let readyExp = expectation(description: "STT loopback ready")
         let listener = try NWListener(using: .tcp, on: .any)
         var port: UInt16 = 0
         listener.stateUpdateHandler = { state in
@@ -204,16 +199,9 @@ final class BridgeContractTests: XCTestCase {
         }
         listener.newConnectionHandler = { conn in
             conn.start(queue: .global())
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-                let req = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                let resp: String
-                if req.contains("/inference") {
-                    let body = #"{"text":"Core STT","language":"en","segments":[{"id":0,"start":0.0,"end":1.0,"text":"Core STT","words":[{"word":"Core","start":0.0,"end":0.4,"probability":0.99},{"word":"STT","start":0.5,"end":1.0,"probability":0.99}]}]}"#
-                    resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-                } else {
-                    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from Rust core\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-                    resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(sse.utf8.count)\r\nConnection: close\r\n\r\n\(sse)"
-                }
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                let body = #"{"text":"Core STT","language":"en","segments":[{"id":0,"start":0.0,"end":1.0,"text":"Core STT","words":[{"word":"Core","start":0.0,"end":0.4,"probability":0.99},{"word":"STT","start":0.5,"end":1.0,"probability":0.99}]}]}"#
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                 conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in
                     conn.cancel()
                 })
@@ -232,22 +220,6 @@ final class BridgeContractTests: XCTestCase {
         )
         XCTAssertEqual(stt.detectedLanguage, "en")
         XCTAssertEqual(stt.segments.first?.words.map(\.text), ["Core", "STT"])
-
-        let doc = try OpenScreenDocument(json: """
-        {"schemaVersion":9,"project":{"id":"p_ai","title":"AI","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"},"assets":[],"timeline":{"clips":[],"gaps":[],"trimRanges":[],"muteRanges":[],"speedRanges":[],"captionRanges":[]},"annotations":[],"zoomRanges":[],"audioTracks":[]}
-        """)
-        let aiRes = try doc.runAiChatTurn(
-            AiChatTurnRequestDTO(
-                provider: "openai",
-                model: "gpt-4o",
-                apiKey: "test-key",
-                baseUrl: "http://127.0.0.1:\(port)",
-                prompt: "Say hello",
-                allowAgentEdits: false
-            )
-        )
-        XCTAssertEqual(aiRes.answer, "Hello from Rust core")
-        XCTAssertFalse(aiRes.mutated)
     }
 
     func testPerfTelemetryAndPlaybackClockFFI() throws {

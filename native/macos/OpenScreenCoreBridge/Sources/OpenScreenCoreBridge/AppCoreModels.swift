@@ -494,12 +494,29 @@ public struct ChatSessionRecordDTO: Codable, Equatable, Identifiable, Sendable {
     public var title: String
     public var updatedAt: String
     public var messages: [ChatSessionMessageDTO]
+    public var harnessId: String?
+    public var acpSessionId: String?
+    public var modelId: String?
+    public var uiEntries: [PersistedChatEntryDTO]?
 
-    public init(id: String, title: String, updatedAt: String, messages: [ChatSessionMessageDTO] = []) {
+    public init(
+        id: String,
+        title: String,
+        updatedAt: String,
+        messages: [ChatSessionMessageDTO] = [],
+        harnessId: String? = nil,
+        acpSessionId: String? = nil,
+        modelId: String? = nil,
+        uiEntries: [PersistedChatEntryDTO]? = nil
+    ) {
         self.id = id
         self.title = title
         self.updatedAt = updatedAt
         self.messages = messages
+        self.harnessId = harnessId
+        self.acpSessionId = acpSessionId
+        self.modelId = modelId
+        self.uiEntries = uiEntries
     }
 }
 

@@ -8,7 +8,7 @@ use openscreen_core::document::{
     LayoutPreset, RegionOrigin, Rotation3DPreset, AXCUT_SCHEMA_VERSION,
 };
 use openscreen_core::ffi_abi::{
-    os_ai_providers_json, os_audio_resolve_mix_json, os_command_apply_json, os_core_version,
+    os_audio_resolve_mix_json, os_command_apply_json, os_core_version,
     os_document_build_scene_json, os_document_destroy, os_document_parse,
     os_document_resolve_native_position, os_document_to_json, os_engine_create, os_engine_destroy,
     os_export_plan_json, os_history_create, os_history_destroy, os_migrate_safestorage_json,
@@ -725,12 +725,6 @@ fn scene_builder_and_c_abi_roundtrip() {
         let st_surf = os_surface_validate_zero_copy(&surf_desc);
         assert_eq!(st_surf.code, OsStatusCode::Ok);
         os_str_free(st_surf.message);
-
-        let mut providers_json = OsOwnedStr::empty();
-        let st_prov = os_ai_providers_json(&mut providers_json);
-        assert_eq!(st_prov.code, OsStatusCode::Ok);
-        os_str_free(providers_json);
-        os_str_free(st_prov.message);
 
         let empty_dir = std::env::temp_dir().join("openscreen_ffi_empty_mig");
         let empty_dir_str = empty_dir.to_string_lossy().into_owned();

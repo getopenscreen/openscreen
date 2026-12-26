@@ -9,6 +9,7 @@ style = "both"
 [export]
 include = [
     "OsMcpRuntime",
+    "OsAcpController",
 ]
 
 [parse]

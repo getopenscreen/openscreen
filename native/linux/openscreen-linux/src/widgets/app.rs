@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use adw::prelude::*;
 use gtk4::gdk;
 use libadwaita as adw;
+use openscreen_app::acp_runtime::load_acp_config;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::mcp_runtime::{
     load_or_create_mcp_token, LiveApplyResult, LiveCaptureHost, LiveEditorHost,
@@ -57,7 +58,7 @@ use crate::ui_state::{
     TimelineSelection,
 };
 use crate::video_player::AsyncVideoDecodeWorker;
-use crate::widgets::chat_panel::ChatStripPanelWidget;
+use crate::widgets::chat_panel::{ChatPanelDeps, ChatStripPanelWidget};
 use crate::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_export_hook,
     build_recordings_manager_dialog, build_shortcuts_dialog, gdk_key_to_keycode,
@@ -1444,7 +1445,11 @@ impl OpenScreenAppWindow {
         {
             let host_close = Arc::clone(&linux_live_host);
             let mcp_close = Rc::clone(&mcp_runtime);
+            let chat_close = Rc::clone(&chat_slot);
             window.connect_destroy(move |_| {
+                if let Some(chat) = chat_close.borrow().as_ref() {
+                    chat.shutdown();
+                }
                 host_close.detach();
                 let mut rt = mcp_close.borrow_mut();
                 rt.set_live_editor(None);
@@ -1453,7 +1458,11 @@ impl OpenScreenAppWindow {
             });
             let host_shut = Arc::clone(&linux_live_host);
             let mcp_shut = Rc::clone(&mcp_runtime);
+            let chat_shut = Rc::clone(&chat_slot);
             app.connect_shutdown(move |_| {
+                if let Some(chat) = chat_shut.borrow().as_ref() {
+                    chat.shutdown();
+                }
                 host_shut.detach();
                 let mut rt = mcp_shut.borrow_mut();
                 rt.set_live_editor(None);
@@ -2282,7 +2291,10 @@ impl OpenScreenAppWindow {
                 })
             },
             on_open_edit_clip: Rc::clone(&open_edit_clip),
-            on_open_preferences: Rc::clone(&open_preferences),
+            on_open_preferences: {
+                let open_tab = Rc::clone(&open_preferences_on_tab);
+                Rc::new(move || open_tab(AiSettingsTab::Voice))
+            },
             on_doc_changed: Rc::clone(&on_doc_changed),
             on_toggle_mute: Rc::clone(&do_toggle_mute),
             on_voice_enhance: {
@@ -2388,15 +2400,22 @@ impl OpenScreenAppWindow {
         ));
         *timeline_slot.borrow_mut() = Some(Rc::clone(&timeline));
 
-        let chat = Rc::new(ChatStripPanelWidget::new(
-            Rc::clone(&doc),
-            Rc::clone(&catalog),
-            Rc::clone(&vault),
-            Rc::clone(&settings),
-            config_dir.clone(),
-            Rc::clone(&on_doc_changed),
-            Rc::clone(&open_preferences),
-        ));
+        let live_mcp_handle = mcp_runtime.borrow().acp_live_handle();
+        let open_voice_for_chat: Rc<dyn Fn()> = {
+            let open_tab = Rc::clone(&open_preferences_on_tab);
+            Rc::new(move || open_tab(AiSettingsTab::Voice))
+        };
+        let chat = Rc::new(ChatStripPanelWidget::new(ChatPanelDeps {
+            doc: Rc::clone(&doc),
+            catalog: Rc::clone(&catalog),
+            vault: Rc::clone(&vault),
+            mcp_runtime: Rc::clone(&mcp_runtime),
+            live_mcp: live_mcp_handle,
+            config_dir: config_dir.clone(),
+            on_doc_mutated: Rc::clone(&on_doc_changed),
+            on_open_preferences: Rc::clone(&open_preferences),
+            on_open_voice_settings: open_voice_for_chat,
+        }));
         *chat_slot.borrow_mut() = Some(Rc::clone(&chat));
 
         // Mode Stack: Edit | Media | Record
@@ -2617,6 +2636,7 @@ impl OpenScreenAppWindow {
                 let d = doc_ref.borrow();
                 let m = mcp_ref.borrow().status().clone();
                 let s = s_ref.borrow();
+                let acp_cfg = load_acp_config(&cfg_dir);
                 DiagnosticsSnapshot {
                     app_version: env!("CARGO_PKG_VERSION").to_string(),
                     onnx_ready: onnx_segmentation_ready(),
@@ -2635,9 +2655,11 @@ impl OpenScreenAppWindow {
                     .display()
                     .to_string(),
                     settings_dir: cfg_dir.display().to_string(),
-                    llm_provider: s.llm_config.provider.clone(),
-                    model_id: s.llm_config.model.clone(),
-                    allow_agent_edits: s.llm_config.allow_agent_edits.unwrap_or(true),
+                    llm_provider: acp_cfg
+                        .harness_id
+                        .unwrap_or_else(|| "acp:unconfigured".to_string()),
+                    model_id: acp_cfg.model_id.unwrap_or_default(),
+                    allow_agent_edits: acp_cfg.allow_openscreen_edits,
                     tts_provider_idx: 5,
                     tts_voice: s.tts_audio_config.tts_voice.clone(),
                     stt_language: s.tts_audio_config.stt_language.clone(),

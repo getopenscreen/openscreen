@@ -522,9 +522,8 @@ public struct TranslationBatchCollection: Equatable, Sendable {
 
 public enum CaptionTranslationError: Error, LocalizedError, Sendable {
     case noTranscriptSegments
-    case unknownProvider(String)
-    case missingEndpoint(String)
-    case missingApiKey(String)
+    case missingFalApiKey
+    case invalidEndpoint(String)
     case httpError(Int, String)
     case invalidResponse(String)
 
@@ -532,12 +531,10 @@ public enum CaptionTranslationError: Error, LocalizedError, Sendable {
         switch self {
         case .noTranscriptSegments:
             return "No transcript segments available to translate."
-        case let .unknownProvider(id):
-            return "Unknown AI provider '\(id)'. Check AI settings."
-        case let .missingEndpoint(label):
-            return "\(label) requires a Base URL in AI settings."
-        case let .missingApiKey(label):
-            return "Configure an API key for \(label) in AI settings to translate captions."
+        case .missingFalApiKey:
+            return "Configure a fal.ai API key in Settings → Voice, Lip-Sync & Translation to translate captions."
+        case let .invalidEndpoint(raw):
+            return "Invalid fal.ai translation endpoint: \(raw)"
         case let .httpError(status, detail):
             if detail.isEmpty {
                 return "Translation request failed with HTTP \(status)."
@@ -549,9 +546,13 @@ public enum CaptionTranslationError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Real async LLM caption translation client sharing the exact configured provider, Keychain credentials,
-/// wire protocol, and JSON segment-map schema used by `openscreen-app::transcript_ops::translate_segments_via_llm`.
+/// Clean one-shot `fal.ai` subtitle translation client matching
+/// `openscreen-app::transcript_ops::translate_segments_via_fal`
+/// (`Authorization: Key <FAL_KEY>`, ZERO tools, ZERO agent loop).
 public enum CaptionLLMTranslationService {
+    public static let falOpenRouterBaseURL = "https://fal.run/openrouter/router/openai/v1"
+    public static let defaultFalModel = "google/gemini-4-hydrogen"
+
     public static func collectUntranslatedSegments(
         document: AxcutDocumentModel,
         existingTranslations: [String: CaptionTranslationModel],
@@ -618,51 +619,17 @@ public enum CaptionLLMTranslationService {
         return TranslationBatchCollection(batches: batches, alreadyTranslatedCount: alreadyCount)
     }
 
-    public static func resolveEndpointURL(
-        provider: AIProviderDefinitionDTO,
-        baseUrlOverride: String?
-    ) -> URL? {
-        let overrideTrimmed = baseUrlOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawBase: String?
-        if let overrideTrimmed, !overrideTrimmed.isEmpty {
-            rawBase = overrideTrimmed
-        } else {
-            rawBase = provider.baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard var base = rawBase, !base.isEmpty else { return nil }
-        while base.hasSuffix("/") {
-            base.removeLast()
-        }
-        let endpoint: String
-        switch provider.wireProtocol {
-        case .anthropic:
-            if base.hasSuffix("/v1/messages") {
-                endpoint = base
-            } else if base.hasSuffix("/v1") {
-                endpoint = "\(base)/messages"
-            } else {
-                endpoint = "\(base)/v1/messages"
-            }
-        case .openAi:
-            if base.hasSuffix("/chat/completions") {
-                endpoint = base
-            } else {
-                endpoint = "\(base)/chat/completions"
-            }
-        }
-        return URL(string: endpoint)
-    }
-
-    public static func buildRequest(
-        provider: AIProviderDefinitionDTO,
-        model: String,
+    public static func buildFalRequest(
         apiKey: String,
-        baseUrlOverride: String?,
+        model: String? = nil,
+        baseUrl: String = falOpenRouterBaseURL,
         targetLanguageLabel: String,
         segments: [TranslatableSegment]
     ) throws -> URLRequest {
-        guard let url = resolveEndpointURL(provider: provider, baseUrlOverride: baseUrlOverride) else {
-            throw CaptionTranslationError.missingEndpoint(provider.label)
+        let trimmedBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let endpointString = trimmedBase.hasSuffix("/chat/completions") ? trimmedBase : "\(trimmedBase)/chat/completions"
+        guard let url = URL(string: endpointString) else {
+            throw CaptionTranslationError.invalidEndpoint(endpointString)
         }
 
         let payloadArray = segments.map { ["id": $0.id, "text": $0.text] }
@@ -673,91 +640,52 @@ public enum CaptionLLMTranslationService {
         You are a concise subtitle translator. Translate every JSON item's `text` into \(targetLanguageLabel). Reply ONLY with a single raw JSON object mapping each `id` to its translated string, with no markdown fences.
         """
 
-        let resolvedModel = model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? provider.defaultModel
-            : model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModel: String = {
+            if let m = model?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+                return m
+            }
+            return defaultFalModel
+        }()
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Key \(apiKey)", forHTTPHeaderField: "Authorization")
 
-        switch provider.wireProtocol {
-        case .anthropic:
-            if !apiKey.isEmpty {
-                request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-            }
-            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            let body: [String: Any] = [
-                "model": resolvedModel,
-                "max_tokens": 4096,
-                "stream": false,
-                "system": systemPrompt,
-                "messages": [
-                    ["role": "user", "content": payloadJSON],
-                ],
-            ]
-            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-
-        case .openAi:
-            if !apiKey.isEmpty {
-                let isFal = provider.id == "fal" || url.absoluteString.lowercased().contains("fal.run")
-                request.setValue(isFal ? "Key \(apiKey)" : "Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-            }
-            let body: [String: Any] = [
-                "model": resolvedModel,
-                "stream": false,
-                "temperature": 0.2,
-                "messages": [
-                    ["role": "system", "content": systemPrompt],
-                    ["role": "user", "content": payloadJSON],
-                ],
-            ]
-            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-        }
-
+        let body: [String: Any] = [
+            "model": resolvedModel,
+            "stream": false,
+            "temperature": 0.2,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": payloadJSON],
+            ],
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
         return request
     }
 
-    public static func extractResponseText(
-        data: Data,
-        wireProtocol: WireProtocolDTO
-    ) throws -> String {
+    public static func extractFalResponseText(data: Data) throws -> String {
         guard let root = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
             throw CaptionTranslationError.invalidResponse("Expected JSON response object.")
         }
-        switch wireProtocol {
-        case .anthropic:
-            if let content = root["content"] as? [[String: Any]] {
-                let parts = content.compactMap { block -> String? in
-                    guard (block["type"] as? String) == "text" else { return nil }
-                    return block["text"] as? String
-                }
-                let joined = parts.joined()
+        if let choices = root["choices"] as? [[String: Any]],
+           let first = choices.first,
+           let message = first["message"] as? [String: Any] {
+            if let text = message["content"] as? String,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
+            if let parts = message["content"] as? [[String: Any]] {
+                let joined = parts.compactMap { $0["text"] as? String }.joined()
                 if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     return joined
                 }
             }
-            throw CaptionTranslationError.invalidResponse("Anthropic response contained no text block.")
-
-        case .openAi:
-            if let choices = root["choices"] as? [[String: Any]],
-               let first = choices.first,
-               let message = first["message"] as? [String: Any] {
-                if let text = message["content"] as? String,
-                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return text
-                }
-                if let parts = message["content"] as? [[String: Any]] {
-                    let joined = parts.compactMap { $0["text"] as? String }.joined()
-                    if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        return joined
-                    }
-                }
-            }
-            throw CaptionTranslationError.invalidResponse("OpenAI response contained no message content.")
         }
+        throw CaptionTranslationError.invalidResponse("fal.ai response contained no message content.")
     }
 
     public static func parseTranslationMap(from rawText: String) throws -> [String: String] {
@@ -802,46 +730,28 @@ public enum CaptionLLMTranslationService {
         }
     }
 
-    public static func translateBatches(
+    public static func translateBatchesViaFal(
         batches: [TranslatableAssetBatch],
         targetLanguageLabel: String,
-        llmConfig: LlmConfigDTO,
-        providers: [AIProviderDefinitionDTO],
-        secretStore: SecretStoreProtocol
+        model: String? = nil,
+        baseUrl: String = falOpenRouterBaseURL,
+        secretStore: SecretStoreProtocol,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) async throws -> [String: [String: String]] {
         guard !batches.isEmpty else {
             throw CaptionTranslationError.noTranscriptSegments
         }
-
-        let providerId = llmConfig.provider.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let provider = providers.first(where: { $0.id == providerId }) else {
-            throw CaptionTranslationError.unknownProvider(providerId.isEmpty ? "(none)" : providerId)
-        }
-
-        let keychainKey = (try? secretStore.getSecret(account: OpenScreenSecretAccounts.llmProvider(provider.id)))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let envKey = provider.envKeys
-            .compactMap { ProcessInfo.processInfo.environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty })
-        let apiKey = (keychainKey?.isEmpty == false ? keychainKey : nil) ?? envKey ?? ""
-
-        guard let endpointURL = resolveEndpointURL(provider: provider, baseUrlOverride: llmConfig.baseUrl) else {
-            throw CaptionTranslationError.missingEndpoint(provider.label)
-        }
-
-        let hostLower = endpointURL.host?.lowercased() ?? ""
-        let isLocalEndpoint = hostLower == "localhost" || hostLower == "127.0.0.1" || hostLower == "::1"
-        if apiKey.isEmpty && !isLocalEndpoint {
-            throw CaptionTranslationError.missingApiKey(provider.label)
+        guard let resolved = OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment),
+              !resolved.key.isEmpty else {
+            throw CaptionTranslationError.missingFalApiKey
         }
 
         var translatedByAsset: [String: [String: String]] = [:]
         for batch in batches {
-            let request = try buildRequest(
-                provider: provider,
-                model: llmConfig.model,
-                apiKey: apiKey,
-                baseUrlOverride: llmConfig.baseUrl,
+            let request = try buildFalRequest(
+                apiKey: resolved.key,
+                model: model,
+                baseUrl: baseUrl,
                 targetLanguageLabel: targetLanguageLabel,
                 segments: batch.segments
             )
@@ -851,7 +761,7 @@ public enum CaptionLLMTranslationService {
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 throw CaptionTranslationError.httpError(http.statusCode, String(rawErr.prefix(200)))
             }
-            let responseText = try extractResponseText(data: data, wireProtocol: provider.wireProtocol)
+            let responseText = try extractFalResponseText(data: data)
             let segMap = try parseTranslationMap(from: responseText)
             translatedByAsset[batch.assetId] = segMap
         }

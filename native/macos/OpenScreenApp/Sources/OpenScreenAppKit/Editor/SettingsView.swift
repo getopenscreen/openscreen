@@ -5,7 +5,7 @@ import SwiftUI
 
 public enum SettingsTab: String, CaseIterable, Identifiable, Equatable, Sendable {
     case mcp
-    case chatAI
+    case acpHarness
     case transcription
     case voiceLipSync
 
@@ -36,14 +36,6 @@ public struct AudioTTSHeyGenPreferences: Codable, Equatable, Sendable {
     public var mcpPort: UInt16 = 47821
 
     public init() {}
-}
-
-public struct LLMProviderCardSpec: Identifiable, Equatable, Sendable {
-    public let id: String
-    public let label: String
-    public let defaultModel: String
-    public let requiresBaseUrl: Bool
-    public let supportsReasoning: Bool
 }
 
 public struct WhisperModelOption: Identifiable, Equatable, Sendable {
@@ -79,44 +71,6 @@ public struct FalMediaModelOption: Identifiable, Equatable, Sendable {
 
 @MainActor
 public final class SettingsViewModel: ObservableObject {
-    public static let featuredFalProvider = LLMProviderCardSpec(
-        id: "fal",
-        label: "fal.ai (All-in-One)",
-        defaultModel: "google/gemini-4-hydrogen",
-        requiresBaseUrl: false,
-        supportsReasoning: true
-    )
-
-    public enum ProviderCardBadgeState: Equatable, Sendable {
-        case active
-        case keySaved
-        case notConfigured
-    }
-
-    public static func providerCardBadgeState(
-        providerId: String,
-        activeProvider: String,
-        isConfigured: Bool
-    ) -> ProviderCardBadgeState {
-        guard isConfigured else { return .notConfigured }
-        return activeProvider == providerId ? .active : .keySaved
-    }
-
-    public static let canonicalEightProviders: [LLMProviderCardSpec] = [
-        LLMProviderCardSpec(id: "anthropic", label: "Claude API", defaultModel: "claude-haiku-4-5", requiresBaseUrl: false, supportsReasoning: true),
-        LLMProviderCardSpec(id: "openai", label: "OpenAI API", defaultModel: "gpt-4o", requiresBaseUrl: false, supportsReasoning: true),
-        LLMProviderCardSpec(id: "google", label: "Gemini API", defaultModel: "gemini-3-flash-preview", requiresBaseUrl: false, supportsReasoning: true),
-        LLMProviderCardSpec(id: "mistral", label: "Mistral API", defaultModel: "mistral-large-latest", requiresBaseUrl: false, supportsReasoning: false),
-        LLMProviderCardSpec(id: "openrouter", label: "OpenRouter API", defaultModel: "anthropic/claude-3.5-sonnet", requiresBaseUrl: false, supportsReasoning: true),
-        LLMProviderCardSpec(id: "minimax", label: "MiniMax API", defaultModel: "MiniMax-M3", requiresBaseUrl: false, supportsReasoning: false),
-        LLMProviderCardSpec(id: "minimax-token-plan", label: "MiniMax Token Plan", defaultModel: "MiniMax-M3", requiresBaseUrl: false, supportsReasoning: false),
-        LLMProviderCardSpec(id: "openai-compatible", label: "OpenAI Compatible", defaultModel: "llama3.2", requiresBaseUrl: true, supportsReasoning: false),
-    ]
-
-    public static var allProviderSpecs: [LLMProviderCardSpec] {
-        [featuredFalProvider] + canonicalEightProviders
-    }
-
     public static let sileroVadFileName = "ggml-silero-v6.2.0.bin"
 
     public static let whisperModels: [WhisperModelOption] = {
@@ -211,33 +165,7 @@ public final class SettingsViewModel: ObservableObject {
         ("pt", "PT"),
     ]
 
-    /// Pure subtitle resolver preventing stale cross-provider models (e.g. `deepseek-v4-pro` on `OpenAI API`)
-    /// from appearing on provider cards.
-    public static func displayModel(
-        for spec: LLMProviderCardSpec,
-        activeProvider: String,
-        activeModel: String,
-        isConfigured: Bool
-    ) -> String {
-        let trimmed = activeModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard activeProvider == spec.id, isConfigured, !trimmed.isEmpty else {
-            return spec.defaultModel
-        }
-        if spec.id == "openai" && trimmed.lowercased().contains("deepseek") {
-            return spec.defaultModel
-        }
-        return trimmed
-    }
-
-    @Published public var providers: [AIProviderDefinitionDTO] = []
     @Published public var sttManifest: STTModelManifestDTO?
-    @Published public var selectedProviderId: String = "anthropic"
-    @Published public var editingProviderId: String?
-    @Published public var apiKeyInput: String = ""
-    @Published public var modelInput: String = ""
-    @Published public var baseUrlInput: String = ""
-    @Published public var reasoningEffort: String = "medium"
-    @Published public var allowAgentEdits: Bool = true
     @Published public var ttsApiKeyInput: String = ""
     @Published public var heygenApiKeyInput: String = ""
     @Published public var falKeyInput: String = ""
@@ -270,21 +198,9 @@ public final class SettingsViewModel: ObservableObject {
         self.secretStore = secretStore
         self.services = services
         self.environment = environment
-        self.providers = (try? OpenScreenEngine.aiProviders()) ?? []
         self.sttManifest = try? OpenScreenEngine.sttModelManifest()
 
-        var persisted = services.settings
-        if persisted.llmConfig.provider == "openai" && persisted.llmConfig.model.lowercased().contains("deepseek") {
-            persisted.llmConfig.model = "gpt-4o"
-            services.settings = persisted
-            services.saveSettings()
-        }
-
-        self.selectedProviderId = persisted.llmConfig.provider
-        self.modelInput = persisted.llmConfig.model
-        self.baseUrlInput = persisted.llmConfig.baseUrl ?? ""
-        self.reasoningEffort = persisted.llmConfig.reasoningEffort ?? "medium"
-        self.allowAgentEdits = persisted.llmConfig.allowAgentEdits ?? true
+        let persisted = services.settings
         self.prefs.autoTranscribe = persisted.ttsAudioConfig.autoTranscribeImport
         self.prefs.voiceEnhanceEnabled = persisted.ttsAudioConfig.voiceEnhanceEnabled
         self.prefs.muteRecording = persisted.ttsAudioConfig.muteRecording
@@ -309,27 +225,8 @@ public final class SettingsViewModel: ObservableObject {
         refreshInstalledWhisperModels()
     }
 
-    public func isProviderConfigured(_ providerId: String) -> Bool {
-        if providerId == "fal" {
-            return OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) != nil
-        }
-        if providerId == "openai-compatible",
-           services.settings.llmConfig.provider == "openai-compatible",
-           let rawUrl = services.settings.llmConfig.baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
-           rawUrl.lowercased().hasPrefix("http://127.0.0.1") || rawUrl.lowercased().hasPrefix("http://localhost") {
-            return true
-        }
-        let acct = OpenScreenSecretAccounts.llmProvider(providerId)
-        if let key = try? secretStore.getSecret(account: acct),
-           !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        if let def = providers.first(where: { $0.id == providerId }) {
-            return def.envKeys.contains {
-                !(environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            }
-        }
-        return false
+    public var hasFalKey: Bool {
+        OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) != nil
     }
 
     public func maskedPreview(for account: String) -> String {
@@ -342,58 +239,6 @@ public final class SettingsViewModel: ObservableObject {
         }
         let preview = OpenScreenSecretAccounts.maskedPreview(resolved.key)
         return resolved.fromEnv ? "Env (\(preview))" : "Keychain (\(preview))"
-    }
-
-    public func openProviderForm(_ spec: LLMProviderCardSpec) {
-        selectedProviderId = spec.id
-        editingProviderId = spec.id
-        apiKeyInput = ""
-        if services.settings.llmConfig.provider == spec.id {
-            modelInput = Self.displayModel(
-                for: spec,
-                activeProvider: services.settings.llmConfig.provider,
-                activeModel: services.settings.llmConfig.model,
-                isConfigured: isProviderConfigured(spec.id)
-            )
-            baseUrlInput = services.settings.llmConfig.baseUrl ?? ""
-        } else {
-            modelInput = services.curatedModels(for: spec.id).first ?? spec.defaultModel
-            baseUrlInput = providers.first(where: { $0.id == spec.id })?.baseUrl ?? ""
-        }
-    }
-
-    public func saveSelectedProviderKey() {
-        let account = OpenScreenSecretAccounts.llmProvider(selectedProviderId)
-        let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            if !trimmed.isEmpty {
-                try secretStore.setSecret(account: account, value: trimmed)
-            }
-            apiKeyInput = ""
-            let fallbackModel = Self.allProviderSpecs.first(where: { $0.id == selectedProviderId })?.defaultModel ?? ""
-            services.settings.llmConfig = LlmConfigDTO(
-                provider: selectedProviderId,
-                model: modelInput.isEmpty ? fallbackModel : modelInput,
-                baseUrl: baseUrlInput.isEmpty ? nil : baseUrlInput,
-                reasoningEffort: reasoningEffort,
-                allowAgentEdits: allowAgentEdits
-            )
-            services.saveSettings()
-            services.notifyCredentialsChanged()
-            statusBanner = "Saved \(selectedProviderId) configuration in macOS Keychain."
-        } catch {
-            statusBanner = error.localizedDescription
-        }
-    }
-
-    public func disconnectSelectedProvider() {
-        let account = OpenScreenSecretAccounts.llmProvider(selectedProviderId)
-        try? secretStore.deleteSecret(account: account)
-        if selectedProviderId == "fal" {
-            try? secretStore.deleteSecret(account: OpenScreenSecretAccounts.legacyTtsFal)
-        }
-        services.notifyCredentialsChanged()
-        statusBanner = "Removed \(selectedProviderId) key from macOS Keychain."
     }
 
     public func saveFalKey() {
@@ -416,23 +261,6 @@ public final class SettingsViewModel: ObservableObject {
         try? secretStore.deleteSecret(account: OpenScreenSecretAccounts.legacyTtsFal)
         services.notifyCredentialsChanged()
         statusBanner = "Removed fal.ai API key from macOS Keychain."
-    }
-
-    public func activateFalForChat() {
-        let defaultModel = Self.featuredFalProvider.defaultModel
-        selectedProviderId = "fal"
-        modelInput = defaultModel
-        baseUrlInput = ""
-        services.settings.llmConfig = LlmConfigDTO(
-            provider: "fal",
-            model: defaultModel,
-            baseUrl: nil,
-            reasoningEffort: services.settings.llmConfig.reasoningEffort ?? reasoningEffort,
-            allowAgentEdits: services.settings.llmConfig.allowAgentEdits ?? allowAgentEdits
-        )
-        services.saveSettings()
-        services.notifyCredentialsChanged()
-        statusBanner = "Activated fal.ai (\(defaultModel)) for Chat AI."
     }
 
     public func persistFalMediaPreferences() {
@@ -600,8 +428,8 @@ public final class SettingsViewModel: ObservableObject {
     }
 }
 
-/// V3 4-tab AI Settings modal (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`)
-/// matching Windows native parity without vertical clipping on Port 47821 or MCP URL.
+/// V3 4-tab AI Settings modal (`MCP` | `ACP Harness` | `Transcription` | `Voice, Lip-Sync & Translation`)
+/// without vertical clipping on Port 47821 or MCP URL.
 public struct SettingsView: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
@@ -612,6 +440,11 @@ public struct SettingsView: View {
     @State private var showKeychainMigration: Bool = false
     @State private var showSyncModeHelpPopover: Bool = false
     @State private var importedHandoffJSON: String = ""
+    @State private var customAcpCommandDraft: String = ""
+    @State private var customAcpArgsDraft: String = ""
+    @State private var showAcpRegistry: Bool = false
+    @State private var acpRegistrySearch: String = ""
+    @State private var copiedAcpTag: String?
     @Environment(\.dismiss) private var dismiss
     public let controller: AppDocumentController?
     public var hostSize: CGSize?
@@ -622,7 +455,7 @@ public struct SettingsView: View {
         i18n: LocalizationManager = .shared,
         services: AppServicesStore = .shared,
         secretStore: SecretStoreProtocol = KeychainSecretStore(),
-        initialTab: SettingsTab = .chatAI,
+        initialTab: SettingsTab = .acpHarness,
         controller: AppDocumentController? = nil,
         hostSize: CGSize? = nil,
         onClose: (() -> Void)? = nil
@@ -639,7 +472,7 @@ public struct SettingsView: View {
     private func tabTitle(_ tab: SettingsTab) -> String {
         switch tab {
         case .mcp: return i18n.string("settings.tab.mcp")
-        case .chatAI: return i18n.string("settings.tab.chatAi")
+        case .acpHarness: return i18n.string("settings.tab.acpHarness")
         case .transcription: return i18n.string("settings.tab.transcription")
         case .voiceLipSync: return i18n.string("settings.tab.voiceLipSync")
         }
@@ -648,7 +481,7 @@ public struct SettingsView: View {
     private func tabIcon(_ tab: SettingsTab) -> (lucide: String, fallback: String) {
         switch tab {
         case .mcp: return ("plug", "network")
-        case .chatAI: return ("sparkles", "sparkles")
+        case .acpHarness: return ("sparkles", "sparkles")
         case .transcription: return ("file-text", "captions.bubble")
         case .voiceLipSync: return ("audio-lines", "waveform")
         }
@@ -682,23 +515,20 @@ public struct SettingsView: View {
             .padding(.top, 18)
             .padding(.bottom, 12)
 
-            // V3 4-Tab Bar (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`)
+            // V3 4-Tab Bar (`MCP` | `ACP Harness` | `Transcription` | `Voice, Lip-Sync & Translation`)
             HStack(spacing: 4) {
                 ForEach(SettingsTab.allCases) { tab in
                     let active = selectedTab == tab
                     let icon = tabIcon(tab)
                     Button {
                         selectedTab = tab
-                        if tab != .chatAI {
-                            vm.editingProviderId = nil
-                        }
                     } label: {
                         HStack(spacing: 5) {
                             LucideIconView(icon.lucide, size: 13.0, strokeWidth: 2.0, fallback: icon.fallback)
                             Text(tabTitle(tab))
                                 .font(.system(size: 12.0, weight: active ? .semibold : .medium))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                                .minimumScaleFactor(0.8)
                         }
                         .foregroundStyle(active ? p.fgEmphasis : p.muted)
                         .frame(maxWidth: .infinity, minHeight: 34)
@@ -726,8 +556,8 @@ public struct SettingsView: View {
                     switch selectedTab {
                     case .mcp:
                         mcpServerSection(palette: p)
-                    case .chatAI:
-                        chatAiTabContent(palette: p)
+                    case .acpHarness:
+                        acpHarnessTabContent(palette: p)
                     case .transcription:
                         transcriptionSection(palette: p)
                     case .voiceLipSync:
@@ -757,302 +587,517 @@ public struct SettingsView: View {
         .osDefaultCursor()
         .onAppear {
             mcpPortDraft = String(services.settings.mcpSettings.port)
+            customAcpCommandDraft = services.acpConfig.customCommand ?? ""
+            customAcpArgsDraft = AcpWizardHelper.formatCustomArgs(services.acpConfig.customArgs)
             vm.refreshVoiceCloneStatus()
             vm.refreshInstalledWhisperModels()
             services.refreshSttProbe()
+            services.refreshAcpDetection()
         }
     }
 
-    // MARK: - Tab 2: Chat AI (Featured fal.ai + 8 LLM Provider Cards)
+    // MARK: - Tab 2: ACP Harness (OpenCode + fal.ai, Host CLIs, Managed Install, Custom ACP & Permissions)
 
-    @ViewBuilder
-    private func chatAiTabContent(palette p: ResolvedThemePalette) -> some View {
-        if let editId = vm.editingProviderId,
-           let spec = SettingsViewModel.allProviderSpecs.first(where: { $0.id == editId }) {
-            providerFormView(spec, palette: p)
-        } else {
-            featuredFalCard(palette: p)
-            providerGridView(palette: p)
+    private func copyAcpSnippet(_ text: String, tag: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copiedAcpTag = tag
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if copiedAcpTag == tag {
+                copiedAcpTag = nil
+            }
         }
     }
 
-    private func providerBadgePill(
-        for state: SettingsViewModel.ProviderCardBadgeState,
-        palette p: ResolvedThemePalette
-    ) -> some View {
-        let text: String
-        let fg: Color
-        let bg: Color
-        let border: Color
-        switch state {
-        case .active:
-            text = "✓ \(i18n.string("settings.active"))"
-            fg = p.brand
-            bg = p.accentSoft
-            border = p.brand.opacity(0.45)
-        case .keySaved:
-            text = i18n.string("settings.keySaved")
-            fg = p.fg2
-            bg = p.surface2
-            border = p.border
-        case .notConfigured:
-            text = i18n.string("settings.apiKeyChip")
-            fg = p.muted
-            bg = p.surface2
-            border = Color.clear
-        }
-        return Text(text)
-            .font(.system(size: 11, weight: state == .active ? .semibold : .medium))
-            .foregroundStyle(fg)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(bg, in: Capsule())
-            .overlay(Capsule().stroke(border, lineWidth: state == .notConfigured ? 0 : 1))
-    }
-
-    private func featuredFalCard(palette p: ResolvedThemePalette) -> some View {
+    private func acpHarnessTabContent(palette p: ResolvedThemePalette) -> some View {
         let _ = services.credentialsRevision
-        let spec = SettingsViewModel.featuredFalProvider
-        let isReady = vm.isProviderConfigured(spec.id)
-        let badgeState = SettingsViewModel.providerCardBadgeState(
-            providerId: spec.id,
-            activeProvider: services.settings.llmConfig.provider,
-            isConfigured: isReady
-        )
-        let modelLabel = SettingsViewModel.displayModel(
-            for: spec,
-            activeProvider: services.settings.llmConfig.provider,
-            activeModel: services.settings.llmConfig.model,
-            isConfigured: isReady
-        )
-        return HStack(spacing: 12) {
-            Button {
-                vm.openProviderForm(spec)
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
+        let detection = services.acpDetection
+        let harnesses = detection?.harnesses ?? []
+        let hasFal = vm.hasFalKey || services.hasFalApiKey
+        let isSandboxed = detection?.sandboxKind.blocksHostHarnesses == true
+        let activeHarnessId = services.acpConfig.harnessId
+        let activeLabel = services.acpChat.activeAgentName
+            ?? activeHarnessId.flatMap { id in harnesses.first(where: { $0.id == id })?.label }
+            ?? activeHarnessId
+            ?? i18n.string("acp.wizard.notConnected")
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // Connection status header card
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        Text(spec.label)
+                        Circle()
+                            .fill(services.acpIsConnected ? p.brand : (services.acpIsConnecting ? p.warn : p.muted))
+                            .frame(width: 8, height: 8)
+                        Text(activeLabel)
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(p.fgEmphasis)
-                        Text(modelLabel)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(badgeState == .active ? p.brand : p.muted)
-                            .lineLimit(1)
                     }
-                    Text(i18n.string("settings.allInOneDesc"))
-                        .font(.system(size: 12))
+                    Text(services.acpIsConnected
+                         ? (services.acpConnectOutcome?.mcpUrl ?? i18n.string("acp.wizard.connected"))
+                         : i18n.string("acp.wizard.subtitle"))
+                        .font(.system(size: 11.5, design: services.acpIsConnected ? .monospaced : .default))
                         .foregroundStyle(p.muted)
+                        .lineLimit(2)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.osPlain)
-
-            HStack(spacing: 8) {
-                providerBadgePill(for: badgeState, palette: p)
-                if badgeState == .keySaved {
-                    Button {
-                        vm.activateFalForChat()
-                    } label: {
-                        Text(i18n.string("settings.useForChat"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(p.accentOn)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.osPlain)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(badgeState == .active ? p.brand : p.border, lineWidth: badgeState == .active ? 1.5 : 1)
-        )
-    }
-
-    private func providerGridView(palette p: ResolvedThemePalette) -> some View {
-        let _ = services.credentialsRevision
-        let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-        return LazyVGrid(columns: cols, spacing: 10) {
-            ForEach(SettingsViewModel.canonicalEightProviders) { spec in
-                let isReady = vm.isProviderConfigured(spec.id)
-                let badgeState = SettingsViewModel.providerCardBadgeState(
-                    providerId: spec.id,
-                    activeProvider: services.settings.llmConfig.provider,
-                    isConfigured: isReady
-                )
-                let modelLabel = SettingsViewModel.displayModel(
-                    for: spec,
-                    activeProvider: services.settings.llmConfig.provider,
-                    activeModel: services.settings.llmConfig.model,
-                    isConfigured: isReady
-                )
+                Spacer()
 
                 Button {
-                    vm.openProviderForm(spec)
+                    services.refreshAcpDetection()
                 } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(spec.label)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(p.fgEmphasis)
-                            Spacer()
-                            providerBadgePill(for: badgeState, palette: p)
-                        }
-                        Text(modelLabel)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(p.muted)
-                            .lineLimit(1)
+                    HStack(spacing: 5) {
+                        LucideIconView("rotate-ccw", size: 12, strokeWidth: 2.0, fallback: "arrow.clockwise")
+                        Text(i18n.string("acp.wizard.checkAgain"))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(badgeState == .active ? p.brand : p.border, lineWidth: badgeState == .active ? 1.5 : 1)
-                    )
-                }
-                .buttonStyle(.osPlain)
-            }
-        }
-    }
-
-    private func providerFormView(_ spec: LLMProviderCardSpec, palette p: ResolvedThemePalette) -> some View {
-        let _ = services.credentialsRevision
-        let curated = services.curatedModels(for: spec.id)
-        let isReady = vm.isProviderConfigured(spec.id)
-        let badgeState = SettingsViewModel.providerCardBadgeState(
-            providerId: spec.id,
-            activeProvider: services.settings.llmConfig.provider,
-            isConfigured: isReady
-        )
-        let preview = vm.maskedPreview(for: OpenScreenSecretAccounts.llmProvider(spec.id))
-        let placeholder: String = {
-            if spec.id == "fal", let falHint = vm.falMaskedPlaceholder() {
-                return falHint
-            }
-            return preview.isEmpty ? i18n.string("settings.enterApiKey") : "Keychain (\(preview))"
-        }()
-
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Button {
-                    vm.editingProviderId = nil
-                } label: {
-                    HStack(spacing: 4) {
-                        LucideIconView("chevron-left", size: 14, strokeWidth: 2.0, fallback: "chevron.left")
-                        Text(i18n.string("settings.back"))
-                    }
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(p.fg2)
+                    .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.osBordered)
                 .controlSize(.small)
 
-                Text(spec.label)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(p.fgEmphasis)
-
-                Spacer()
-
-                if badgeState == .notConfigured {
-                    Text(i18n.string("settings.notSet"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(p.muted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(p.surface2, in: Capsule())
-                } else {
-                    providerBadgePill(for: badgeState, palette: p)
+                if services.acpIsConnected {
+                    Button(i18n.string("acp.wizard.disconnect")) {
+                        services.disconnectAcp()
+                    }
+                    .buttonStyle(.osBordered)
+                    .foregroundStyle(p.danger)
+                    .controlSize(.small)
                 }
             }
+            .padding(14)
+            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(services.acpIsConnected ? p.brand : p.border, lineWidth: 1))
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(i18n.string("settings.apiKey"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(p.muted)
-                SecureField(placeholder, text: $vm.apiKeyInput)
-                    .textFieldStyle(.roundedBorder)
-                    .osTextCursor()
-            }
-
-            if spec.requiresBaseUrl {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(i18n.string("settings.baseUrl"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(p.muted)
-                    TextField("http://127.0.0.1:11434/v1", text: $vm.baseUrlInput)
-                        .textFieldStyle(.roundedBorder)
-                        .osTextCursor()
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(i18n.string("settings.model"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(p.muted)
-                HStack(spacing: 8) {
-                    TextField(spec.defaultModel, text: $vm.modelInput)
-                        .textFieldStyle(.roundedBorder)
-                        .osTextCursor()
-                    if !curated.isEmpty {
-                        Menu(i18n.string("settings.curated")) {
-                            ForEach(curated, id: \.self) { m in
-                                Button(m) { vm.modelInput = m }
-                            }
+            if isSandboxed {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.shield.fill")
+                            .foregroundStyle(p.warn)
+                        Text(i18n.string("acp.wizard.sandboxTitle"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        Spacer()
+                        Button {
+                            copyAcpSnippet(
+                                AcpWizardHelper.mcpHttpConfigSnippet(
+                                    url: services.mcpStatus.url,
+                                    token: services.mcpStatus.token
+                                ),
+                                tag: "settings-sandbox-mcp"
+                            )
+                        } label: {
+                            Text(copiedAcpTag == "settings-sandbox-mcp"
+                                 ? i18n.string("acp.wizard.copied")
+                                 : i18n.string("acp.wizard.copyMcpSnippet"))
                         }
-                        .fixedSize()
-                        .osInteractiveCursor()
+                        .buttonStyle(.osBordered)
+                        .controlSize(.small)
+                    }
+                    Text(i18n.string("acp.wizard.sandboxBody"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .background(p.warnSoft, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.warn.opacity(0.45), lineWidth: 1))
+            }
+
+            if let err = services.acpConnectionError, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.danger)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.danger.opacity(0.4), lineWidth: 1))
+            }
+
+            // OpenCode 1st-class card (Use fal.ai key + Managed install + Connect)
+            if let openCode = harnesses.first(where: { $0.id == "opencode" }) {
+                settingsOpenCodeCard(openCode, hasFalKey: hasFal, palette: p)
+            }
+
+            // Built-in host CLI harnesses (2-column grid)
+            let otherBuiltins = harnesses.filter { $0.id != "opencode" && $0.id != "custom" }
+            if !otherBuiltins.isEmpty {
+                let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                LazyVGrid(columns: cols, spacing: 10) {
+                    ForEach(otherBuiltins) { entry in
+                        settingsHarnessCard(entry, palette: p)
                     }
                 }
             }
 
-            if spec.supportsReasoning {
-                Picker(i18n.string("settings.reasoningEffort"), selection: $vm.reasoningEffort) {
-                    Text("Low").tag("low")
-                    Text("Medium").tag("medium")
-                    Text("High").tag("high")
-                }
-                .pickerStyle(.segmented)
-                .osInteractiveCursor()
-            }
+            // Custom ACP command & args + Opt-in Registry
+            settingsCustomAcpCard(palette: p)
 
-            Toggle(i18n.string("settings.allowAgentEdits"), isOn: $vm.allowAgentEdits)
+            // Auto-allow OpenScreen MCP edits toggle
+            HStack(alignment: .top, spacing: 14) {
+                Toggle("", isOn: Binding(
+                    get: { services.acpConfig.allowOpenscreenEdits },
+                    set: { val in
+                        services.acpConfig.allowOpenscreenEdits = val
+                        services.saveAcpConfig()
+                    }
+                ))
+                .labelsHidden()
                 .toggleStyle(.switch)
                 .tint(p.brand)
                 .osInteractiveCursor()
 
-            HStack {
-                if vm.isProviderConfigured(spec.id) {
-                    Button(i18n.string("settings.disconnect")) {
-                        vm.disconnectSelectedProvider()
-                        vm.editingProviderId = nil
-                    }
-                    .buttonStyle(.osBordered)
-                    .foregroundStyle(p.danger)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(i18n.string("acp.settings.allowEdits"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.fgEmphasis)
+                    Text(i18n.string("acp.settings.allowEditsDesc"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Button(i18n.string("settings.cancel")) {
-                    vm.editingProviderId = nil
+            }
+            .padding(14)
+            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+        }
+    }
+
+    private func settingsAcpBadge(_ badge: AcpWizardBadgeKind, palette p: ResolvedThemePalette) -> some View {
+        let label: String
+        let fg: Color
+        let bg: Color
+        switch badge {
+        case .ready:
+            label = i18n.string("acp.wizard.badge.ready")
+            fg = p.brand
+            bg = p.accentSoft
+        case .missingAdapter:
+            label = i18n.string("acp.wizard.badge.missingAdapter")
+            fg = p.warn
+            bg = p.warnSoft
+        case .notInstalled:
+            label = i18n.string("acp.wizard.badge.notInstalled")
+            fg = p.muted
+            bg = p.surface2
+        case .sandboxBlocked:
+            label = i18n.string("acp.wizard.badge.sandbox")
+            fg = p.warn
+            bg = p.warnSoft
+        }
+        return Text(label)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(bg, in: Capsule())
+    }
+
+    private func settingsOpenCodeCard(
+        _ entry: AcpHarnessEntryDTO,
+        hasFalKey: Bool,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let badge = AcpWizardHelper.badgeKind(for: entry)
+        let isActive = services.acpIsConnected && services.acpConfig.harnessId == "opencode"
+        let canConnect = AcpWizardHelper.canConnect(
+            entry: entry,
+            config: services.acpConfig,
+            hasFalKey: hasFalKey
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(entry.label)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        Text(i18n.string("acp.wizard.zeroNode"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(p.brand)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(p.accentSoft, in: Capsule())
+                    }
+                    Text(entry.tagline)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.muted)
+                }
+                Spacer()
+                settingsAcpBadge(badge, palette: p)
+            }
+
+            HStack(spacing: 12) {
+                Toggle(
+                    i18n.string("acp.wizard.useFalKey"),
+                    isOn: Binding(
+                        get: { services.acpConfig.useFalWithOpencode },
+                        set: { val in
+                            services.acpConfig.useFalWithOpencode = val
+                            services.saveAcpConfig()
+                        }
+                    )
+                )
+                .toggleStyle(.switch)
+                .tint(p.brand)
+                .font(.system(size: 12.5, weight: .medium))
+                .osInteractiveCursor()
+
+                Spacer()
+
+                if hasFalKey {
+                    Text(vm.falMaskedPlaceholder() ?? i18n.string("acp.wizard.falKeyReady"))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(p.brand)
+                } else {
+                    Button {
+                        selectedTab = .voiceLipSync
+                    } label: {
+                        Text(i18n.string("acp.wizard.openFalSettings"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.brand)
+                    }
+                    .buttonStyle(.osPlain)
+                }
+            }
+            .padding(10)
+            .background(p.surface2.opacity(0.65), in: RoundedRectangle(cornerRadius: 9))
+
+            if let managedPath = services.acpConfig.managedOpencodePath, !managedPath.isEmpty {
+                HStack(spacing: 6) {
+                    Text("\(i18n.string("acp.settings.managedBinary")):")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(p.muted)
+                    Text(managedPath)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.fg2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            HStack(spacing: 10) {
+                if !badge.isReady {
+                    Button {
+                        services.installManagedOpenCode()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if services.acpManagedInstallInProgress {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(services.acpManagedInstallInProgress
+                                 ? i18n.string("acp.wizard.installingOpencode")
+                                 : i18n.string("acp.wizard.installOpencode"))
+                        }
+                    }
+                    .buttonStyle(.osBorderedProminent)
+                    .tint(p.brand)
+                    .disabled(services.acpManagedInstallInProgress)
+                } else {
+                    Button {
+                        Task {
+                            await services.connectAcp(
+                                harnessId: "opencode",
+                                useFalWithOpencode: services.acpConfig.useFalWithOpencode,
+                                controller: controller
+                            )
+                        }
+                    } label: {
+                        Text(isActive ? i18n.string("acp.wizard.connected") : i18n.string("acp.wizard.connect"))
+                    }
+                    .buttonStyle(.osBorderedProminent)
+                    .tint(p.brand)
+                    .disabled(!canConnect || services.acpIsConnecting)
+                }
+                Spacer()
+            }
+
+            if let installErr = services.acpManagedInstallError {
+                Text(installErr)
+                    .font(.caption)
+                    .foregroundStyle(p.danger)
+            }
+        }
+        .padding(15)
+        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(isActive ? p.brand : p.accentBorder, lineWidth: isActive ? 1.5 : 1))
+    }
+
+    private func settingsHarnessCard(
+        _ entry: AcpHarnessEntryDTO,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let badge = AcpWizardHelper.badgeKind(for: entry)
+        let isActive = services.acpIsConnected && services.acpConfig.harnessId == entry.id
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(entry.label)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                Spacer()
+                settingsAcpBadge(badge, palette: p)
+            }
+            Text(entry.tagline)
+                .font(.system(size: 11.2))
+                .foregroundStyle(p.muted)
+                .lineLimit(2)
+
+            switch badge {
+            case .ready:
+                Button {
+                    Task {
+                        await services.connectAcp(harnessId: entry.id, controller: controller)
+                    }
+                } label: {
+                    Text(isActive ? i18n.string("acp.wizard.connected") : i18n.string("acp.wizard.connect"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isActive ? p.brand : p.accentOn)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background(isActive ? p.accentSoft : p.brand, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.osPlain)
+                .disabled(services.acpIsConnecting)
+
+            case let .missingAdapter(_, missingDetail, installHint):
+                Text(missingDetail)
+                    .font(.system(size: 10.8))
+                    .foregroundStyle(p.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !installHint.isEmpty {
+                    Text(installHint)
+                        .font(.system(size: 10.2, design: .monospaced))
+                        .foregroundStyle(p.fg2)
+                        .textSelection(.enabled)
+                }
+
+            case let .notInstalled(steps, _):
+                if let first = steps.first {
+                    Text(first)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                        .textSelection(.enabled)
+                        .lineLimit(3)
+                }
+
+            case let .sandboxBlocked(reason, _):
+                Text(reason)
+                    .font(.system(size: 10.8))
+                    .foregroundStyle(p.warn)
+                    .lineLimit(3)
+            }
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(isActive ? p.brand : p.border, lineWidth: isActive ? 1.5 : 1))
+    }
+
+    private func settingsCustomAcpCard(palette p: ResolvedThemePalette) -> some View {
+        let trimmedCmd = customAcpCommandDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredAgents = services.acpRegistryCatalog.filter { agent in
+            let q = acpRegistrySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !q.isEmpty else { return true }
+            return agent.name.lowercased().contains(q) || agent.id.lowercased().contains(q)
+        }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(i18n.string("acp.wizard.customTitle"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                Spacer()
+                Button {
+                    showAcpRegistry.toggle()
+                    if showAcpRegistry && services.acpRegistryCatalog.isEmpty && !services.acpRegistryLoading {
+                        services.fetchAcpRegistryCatalog()
+                    }
+                } label: {
+                    Text(i18n.string("acp.wizard.browseRegistry"))
                 }
                 .buttonStyle(.osBordered)
+                .controlSize(.small)
+            }
 
-                Button(i18n.string("settings.save")) {
-                    vm.saveSelectedProviderKey()
-                    vm.editingProviderId = nil
+            HStack(spacing: 8) {
+                TextField(i18n.string("acp.wizard.customCommand"), text: $customAcpCommandDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .osTextCursor()
+                TextField(i18n.string("acp.wizard.customArgs"), text: $customAcpArgsDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .osTextCursor()
+            }
+
+            HStack(spacing: 8) {
+                Button(i18n.string("acp.wizard.saveCustom")) {
+                    services.acpConfig.customCommand = trimmedCmd.isEmpty ? nil : trimmedCmd
+                    services.acpConfig.customArgs = AcpWizardHelper.parseCustomArgs(customAcpArgsDraft)
+                    services.saveAcpConfig()
+                    services.refreshAcpDetectionSync()
+                }
+                .buttonStyle(.osBordered)
+                .controlSize(.small)
+
+                Button(i18n.string("acp.wizard.connect")) {
+                    services.acpConfig.customCommand = trimmedCmd.isEmpty ? nil : trimmedCmd
+                    services.acpConfig.customArgs = AcpWizardHelper.parseCustomArgs(customAcpArgsDraft)
+                    services.saveAcpConfig()
+                    Task {
+                        await services.connectAcp(harnessId: "custom", controller: controller)
+                    }
                 }
                 .buttonStyle(.osBorderedProminent)
                 .tint(p.brand)
+                .controlSize(.small)
+                .disabled(trimmedCmd.isEmpty || services.acpIsConnecting)
+                Spacer()
+            }
+
+            if showAcpRegistry {
+                Divider().overlay(p.borderSoft)
+                if services.acpRegistryLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(i18n.string("acp.wizard.loadingRegistry"))
+                            .font(.caption)
+                            .foregroundStyle(p.muted)
+                    }
+                } else if let err = services.acpRegistryError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(p.danger)
+                } else {
+                    TextField(i18n.string("acp.wizard.registrySearch"), text: $acpRegistrySearch)
+                        .textFieldStyle(.roundedBorder)
+                        .osTextCursor()
+                    ForEach(filteredAgents.prefix(12)) { agent in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(agent.name)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(p.fgEmphasis)
+                                Text("\(agent.command) \(agent.args.joined(separator: " "))")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(p.muted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button(i18n.string("acp.wizard.useAgent")) {
+                                services.selectRegistryAgent(agent)
+                                customAcpCommandDraft = agent.command
+                                customAcpArgsDraft = AcpWizardHelper.formatCustomArgs(agent.args)
+                            }
+                            .buttonStyle(.osBordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                }
             }
         }
-        .padding(16)
+        .padding(14)
         .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
     }
@@ -1394,7 +1439,7 @@ public struct SettingsView: View {
     private func voiceLipSyncSection(palette p: ResolvedThemePalette) -> some View {
         let _ = services.credentialsRevision
         let isFr = i18n.currentLocale.hasPrefix("fr")
-        let falConfigured = vm.isProviderConfigured("fal")
+        let falConfigured = vm.hasFalKey
         let falPlaceholder = vm.falMaskedPlaceholder()
         let usesCloning = AvatarProfileRecord.voiceModelUsesCloning(vm.falVoiceModel)
 

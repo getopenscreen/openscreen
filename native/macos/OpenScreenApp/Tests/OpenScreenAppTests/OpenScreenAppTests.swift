@@ -760,13 +760,13 @@ final class OpenScreenAppTests: XCTestCase {
     @MainActor
     func testSafeStorageMigrationAndSettingsViewModel() throws {
         let store = InMemorySecretStore()
-        let vm = SettingsViewModel(secretStore: store)
-        XCTAssertFalse(vm.providers.isEmpty)
+        let vm = SettingsViewModel(secretStore: store, environment: [:])
+        XCTAssertFalse(vm.hasFalKey)
 
-        vm.selectedProviderId = "openai"
-        vm.apiKeyInput = "sk-test-openai-9999"
-        vm.saveSelectedProviderKey()
-        XCTAssertTrue(vm.isProviderConfigured("openai"))
+        vm.falKeyInput = "fal-test-key-9999"
+        vm.saveFalKey()
+        XCTAssertTrue(vm.hasFalKey)
+        XCTAssertEqual(try store.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")), "fal-test-key-9999")
 
         vm.prefs.preferredTTSProvider = .elevenLabs
         vm.ttsApiKeyInput = "el-secret-123456"
@@ -803,56 +803,39 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
-    func testSSEStreamParserAndAgentToolExecutor() async {
-        // OpenAI SSE incremental streaming + tool_calls accumulation
-        let openAIParser = SSEStreamParser(protocolKind: .openAi)
-        let e1 = openAIParser.feedLine(#"data: {"choices":[{"delta":{"content":"Hello "}}]}"#)
-        XCTAssertEqual(e1, [.textDelta("Hello ")])
-
-        let _ = openAIParser.feedLine(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"addZoom","arguments":"{\"startSec\":1,"}}]}}]}"#)
-        let e2 = openAIParser.feedLine(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"endSec\":4,\"depth\":3}"}}]},"finish_reason":"tool_calls"}]}"#)
-        XCTAssertEqual(
-            e2,
-            [.toolCallReady(ParsedToolCall(id: "call_1", name: "addZoom", argumentsJSON: "{\"startSec\":1,\"endSec\":4,\"depth\":3}"))]
-        )
-
-        // Anthropic SSE streaming
-        let anthropicParser = SSEStreamParser(protocolKind: .anthropic)
-        XCTAssertEqual(
-            anthropicParser.feedLine(#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}"#),
-            [.textDelta("Hi")]
-        )
-        XCTAssertEqual(anthropicParser.feedLine(#"data: {"type":"message_stop"}"#), [.done])
-
-        // Tool executor mutates AppDocumentController
+    func testAcpChatStoreSessionIsolationAndRewind() {
         let controller = AppDocumentController(document: AppDocumentController.makeSampleDemoDocument())
-        let beforeZooms = controller.document.zoomRanges.count
-        if case let .toolCallReady(tc) = e2.first {
-            let summary = AgentToolExecutor.execute(tc, on: controller)
-            XCTAssertTrue(summary.contains("Added zoom"))
-            XCTAssertEqual(controller.document.zoomRanges.count, beforeZooms + 1)
-        } else {
-            XCTFail("Expected toolCallReady")
-        }
-
-        // ChatViewModel offline execution + rewind (isolated config dir so tests never pollute user data)
         let tmpChatDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("openscreen_chat_test_\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tmpChatDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpChatDir) }
 
         let store = InMemorySecretStore()
-        let isolatedServices = AppServicesStore(configDir: tmpChatDir, secretStore: store)
-        let chat = ChatAgentViewModel(secretStore: store, services: isolatedServices)
-        let zoomsBeforeChat = controller.document.zoomRanges.count
-        chat.draftPrompt = "Add a zoom here"
-        await chat.sendPrompt(controller: controller)
-        XCTAssertEqual(controller.document.zoomRanges.count, beforeZooms + 2)
-        XCTAssertEqual(chat.messages.count, 3)
+        let isolatedServices = AppServicesStore(configDir: tmpChatDir, secretStore: store, environment: [:])
+        isolatedServices.openAcpProject(id: "proj_rewind")
 
-        chat.rewind(toMessageId: chat.messages[1].id, controller: controller)
-        XCTAssertEqual(chat.messages.count, 2)
-        XCTAssertEqual(controller.document.zoomRanges.count, zoomsBeforeChat, "the forgotten reply's edit is undone")
+        let zoomsBefore = controller.document.zoomRanges.count
+        let preSnapshot = controller.document
+        let turnId = isolatedServices.acpChat.beginUserPrompt("Add a zoom here")
+        controller.addZoomRegion(at: 1.0, durationSec: 2.0, depth: 2)
+        isolatedServices.acpChat.apply(event: .textDelta(text: "Added zoom at 1.0s."))
+        isolatedServices.acpChat.apply(event: .turnComplete(stopReason: "end_turn"))
+        isolatedServices.acpChat.recordUndoSnapshotIfMutated(
+            turnId: turnId,
+            summary: "Add a zoom here",
+            before: preSnapshot,
+            after: controller.document
+        )
+        isolatedServices.persistActiveAcpSession()
+
+        XCTAssertEqual(controller.document.zoomRanges.count, zoomsBefore + 1)
+        XCTAssertEqual(isolatedServices.acpChat.turns.count, 2)
+        XCTAssertTrue(isolatedServices.acpChat.canUndoLastAiEdit)
+
+        let userTurnId = isolatedServices.acpChat.turns[0].id
+        isolatedServices.rewindAcpChat(toTurnId: userTurnId, controller: controller)
+        XCTAssertEqual(isolatedServices.acpChat.turns.count, 1)
+        XCTAssertEqual(controller.document.zoomRanges.count, zoomsBefore, "the forgotten reply's edit is undone")
     }
 
     @MainActor
@@ -1329,13 +1312,16 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(services.shortcuts.binding(for: .addTrim)?.macOSKeycap, "Cmd + Shift + K")
         services.resetShortcuts()
 
-        // S10: AI Settings Modal — 8 LLM providers, curated models, transcription toggle, Live MCP loopback HTTP server
-        XCTAssertEqual(SettingsViewModel.canonicalEightProviders.count, 8)
-        let settingsVM = SettingsViewModel(secretStore: store, services: services)
-        settingsVM.openProviderForm(SettingsViewModel.canonicalEightProviders[0])
-        settingsVM.apiKeyInput = "sk-ant-m4-verify"
-        settingsVM.saveSelectedProviderKey()
-        XCTAssertTrue(settingsVM.isProviderConfigured("anthropic"))
+        // S10: AI Settings Modal — ACP Harness config, fal.ai key in Voice/Lip-Sync, transcription toggle, Live MCP loopback HTTP server
+        let settingsVM = SettingsViewModel(secretStore: store, services: services, environment: [:])
+        settingsVM.falKeyInput = "fal-m4-verify-key"
+        settingsVM.saveFalKey()
+        XCTAssertTrue(settingsVM.hasFalKey)
+        services.acpConfig.harnessId = "opencode"
+        services.acpConfig.useFalWithOpencode = true
+        services.saveAcpConfig()
+        services.refreshAcpDetectionSync()
+        XCTAssertEqual(services.acpDetection?.hasFalKey, true)
 
         services.settings.mcpSettings = McpSettingsDTO(enabled: true, port: 0, allowEdits: true)
         let mcp = services.applyMcpSettings()
@@ -1344,26 +1330,23 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertFalse(mcp.token.isEmpty)
         services.stopMcpServer()
 
-        // S11: Left AI Chat Panel — Dock toggle, multi-session creation, switching, compaction (`os_app_chat_*`)
+        // S11: Left ACP Chat Panel — Dock toggle, multi-session creation, switching, project isolation
         controller.chatOpen = true
         XCTAssertTrue(controller.chatOpen)
-        let chatVM = ChatAgentViewModel(secretStore: InMemorySecretStore(), services: services)
+        services.openAcpProject(id: "proj_a")
         let sessions0 = services.chatStore.sessions.count
-        chatVM.createNewSession()
+        services.createNewAcpSession()
         XCTAssertGreaterThanOrEqual(services.chatStore.sessions.count, sessions0)
-        chatVM.draftPrompt = "Add a zoom here"
-        await chatVM.sendPrompt(controller: controller)
-        chatVM.compactActiveSession()
-        XCTAssertNotNil(chatVM.compactionBanner)
+        _ = services.acpChat.beginUserPrompt("Add a zoom here")
+        services.acpChat.apply(event: .textDelta(text: "Done."))
+        services.acpChat.apply(event: .turnComplete(stopReason: "end_turn"))
+        services.persistActiveAcpSession()
 
         // Each project keeps its own conversations.
-        chatVM.openProject(id: "proj_a")
-        chatVM.draftPrompt = "Add a zoom here"
-        await chatVM.sendPrompt(controller: controller)
-        chatVM.openProject(id: "proj_b")
-        XCTAssertTrue(chatVM.messages.isEmpty)
-        chatVM.openProject(id: "proj_a")
-        XCTAssertEqual(chatVM.messages.first?.content, "Add a zoom here")
+        services.openAcpProject(id: "proj_b")
+        XCTAssertTrue(services.acpChat.turns.isEmpty)
+        services.openAcpProject(id: "proj_a")
+        XCTAssertEqual(services.acpChat.turns.first?.text, "Add a zoom here")
 
         // Copy and paste a timeline region.
         controller.selection = controller.document.zoomRanges.first.map { .zoom(id: $0.id) }
@@ -1503,116 +1486,47 @@ final class OpenScreenAppTests: XCTestCase {
     }
 
     @MainActor
-    func testFalSavedKeyDoesNotAutoActivateChatAndExplicitConfirmActivates() throws {
+    func testFalKeySharedWithAcpOpenCodeAndCredentialsRevision() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("openscreen_fal_ux_\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        XCTAssertTrue(SettingsViewModel.featuredFalProvider.supportsReasoning)
-
         let store = InMemorySecretStore()
-        let services = AppServicesStore(configDir: tmpDir, secretStore: store)
-        services.settings.llmConfig = LlmConfigDTO(
-            provider: "anthropic",
-            model: "claude-haiku-4-5",
-            baseUrl: nil,
-            reasoningEffort: "medium",
-            allowAgentEdits: true
-        )
-        services.saveSettings()
-
+        let services = AppServicesStore(configDir: tmpDir, secretStore: store, environment: [:])
         let settingsVM = SettingsViewModel(secretStore: store, services: services, environment: [:])
-        let chatVM = ChatAgentViewModel(secretStore: store, services: services, environment: [:])
         let initialRev = services.credentialsRevision
 
-        XCTAssertFalse(chatVM.hasConfiguredCredential)
-        XCTAssertFalse(chatVM.hasSavedFalKey)
-        XCTAssertFalse(chatVM.canOfferSavedFalForChat)
+        XCTAssertFalse(services.hasFalApiKey)
+        XCTAssertFalse(settingsVM.hasFalKey)
+        XCTAssertTrue(AcpWizardHelper.shouldShowFalKeyMissingHint(useFalWithOpencode: true, hasFalKey: services.hasFalApiKey))
 
-        // Saving a fal.ai key in Voice & Lip-Sync must NOT silently switch Chat LLM off anthropic.
+        // Saving a fal.ai key in Voice, Lip-Sync & Translation updates credentialsRevision & OpenCode fal detection
         settingsVM.falKeyInput = "fal-voice-shared-9999"
         settingsVM.saveFalKey()
         XCTAssertEqual(services.credentialsRevision, initialRev + 1)
-        XCTAssertEqual(services.settings.llmConfig.provider, "anthropic")
-        XCTAssertTrue(settingsVM.isProviderConfigured("fal"))
+        XCTAssertTrue(settingsVM.hasFalKey)
+        XCTAssertTrue(services.hasFalApiKey)
+        XCTAssertFalse(AcpWizardHelper.shouldShowFalKeyMissingHint(useFalWithOpencode: true, hasFalKey: services.hasFalApiKey))
 
-        chatVM.syncSettingsFromStore()
-        XCTAssertEqual(chatVM.credentialsRevision, services.credentialsRevision)
-        XCTAssertFalse(chatVM.hasConfiguredCredential)
-        XCTAssertTrue(chatVM.hasSavedFalKey)
-        XCTAssertTrue(chatVM.canOfferSavedFalForChat)
-        XCTAssertEqual(
-            SettingsViewModel.providerCardBadgeState(
-                providerId: "fal",
-                activeProvider: services.settings.llmConfig.provider,
-                isConfigured: true
-            ),
-            .keySaved
-        )
-        XCTAssertEqual(
-            SettingsViewModel.providerCardBadgeState(
-                providerId: "anthropic",
-                activeProvider: services.settings.llmConfig.provider,
-                isConfigured: false
-            ),
-            .notConfigured
-        )
-
-        // Explicit confirmation activates fal + canonical default model and persists settings.
-        chatVM.activateSavedFalForChat()
-        XCTAssertEqual(services.settings.llmConfig.provider, "fal")
-        XCTAssertEqual(services.settings.llmConfig.model, "google/gemini-4-hydrogen")
-        XCTAssertEqual(chatVM.selectedProviderId, "fal")
-        XCTAssertEqual(chatVM.selectedModel, "google/gemini-4-hydrogen")
-        XCTAssertTrue(chatVM.hasConfiguredCredential)
-        XCTAssertFalse(chatVM.canOfferSavedFalForChat)
-        XCTAssertEqual(
-            SettingsViewModel.providerCardBadgeState(
-                providerId: "fal",
-                activeProvider: services.settings.llmConfig.provider,
-                isConfigured: true
-            ),
-            .active
-        )
-
-        let reloaded = try OpenScreenAppServices.loadSettings(configDir: tmpDir)
-        XCTAssertEqual(reloaded.llmConfig.provider, "fal")
-        XCTAssertEqual(reloaded.llmConfig.model, "google/gemini-4-hydrogen")
-
-        // Removing the fal key increments credentialsRevision and clears configured status.
+        // Removing the fal key increments credentialsRevision and clears fal availability
         let revBeforeRemove = services.credentialsRevision
         settingsVM.removeFalKey()
         XCTAssertEqual(services.credentialsRevision, revBeforeRemove + 1)
-        chatVM.syncSettingsFromStore()
-        XCTAssertFalse(chatVM.hasConfiguredCredential)
-        XCTAssertFalse(chatVM.hasSavedFalKey)
+        XCTAssertFalse(services.hasFalApiKey)
+        XCTAssertFalse(settingsVM.hasFalKey)
 
         // Legacy `openscreen.tts.fal` fallback and `FAL_KEY` env check are both recognized.
         try store.setSecret(account: OpenScreenSecretAccounts.legacyTtsFal, value: "fal-legacy-1234")
-        XCTAssertTrue(chatVM.hasSavedFalKey)
-        XCTAssertTrue(chatVM.hasConfiguredCredential)
+        XCTAssertTrue(services.hasFalApiKey)
         try store.deleteSecret(account: OpenScreenSecretAccounts.legacyTtsFal)
-        XCTAssertFalse(chatVM.hasSavedFalKey)
+        XCTAssertFalse(services.hasFalApiKey)
 
-        let envChatVM = ChatAgentViewModel(
+        let envServices = AppServicesStore(
+            configDir: tmpDir,
             secretStore: store,
-            services: services,
             environment: ["FAL_KEY": "fal-env-key-5678"]
         )
-        XCTAssertTrue(envChatVM.hasSavedFalKey)
-        XCTAssertTrue(envChatVM.hasConfiguredCredential)
-
-        // Local custom openai-compatible URL counts as configured and does not show fal CTA.
-        services.settings.llmConfig = LlmConfigDTO(
-            provider: "openai-compatible",
-            model: "llama3.2",
-            baseUrl: "http://127.0.0.1:11434/v1",
-            reasoningEffort: nil,
-            allowAgentEdits: true
-        )
-        envChatVM.syncSettingsFromStore()
-        XCTAssertTrue(envChatVM.hasConfiguredCredential)
-        XCTAssertFalse(envChatVM.canOfferSavedFalForChat)
+        XCTAssertTrue(envServices.hasFalApiKey)
     }
 }

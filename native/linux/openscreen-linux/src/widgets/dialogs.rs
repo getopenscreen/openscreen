@@ -1,8 +1,10 @@
 //! Native Libadwaita Dialogs matching v2.5.0 / V3 parity:
-//! - V3 4-Tab **AI Settings** dialog (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`):
+//! - V3 4-Tab **AI Settings** dialog (`MCP` | `Chat AI (ACP)` | `Transcription` | `Voice & Lip-Sync`):
 //!   - **MCP**: Enable, Allow edits, Port + Apply, Reveal/Copy/Regenerate token, Copy Claude & Codex snippets.
-//!   - **Chat AI**: 9-provider grid, curated Model picker + live Refresh, custom Model ID, Base URL,
-//!     Reasoning Effort dropdown, async Test Connection probe, Save & use, Clear Key.
+//!   - **Chat AI (ACP)**: OpenCode featured card (`Use my fal.ai key` + opt-in `Install OpenCode`),
+//!     Claude Code, Codex, Antigravity, DeepSeek Harness, Custom ACP (command + args), opt-in
+//!     `Browse ACP Registry`, Flatpak/Snap sandbox warning + Live MCP HTTP snippet copy, `Check again`,
+//!     and `Allow OpenScreen edits` toggle.
 //!   - **Transcription**: Auto-transcribe switch, full Whisper Model Manager (`tiny`, `base`, `small`,
 //!     `medium`, `large-v3-turbo`) with installed state & disk size, background Download + live progress
 //!     + Cancel, Activate, Delete, 102-language Whisper dropdown, Custom Vocabulary input, runtime probe.
@@ -31,8 +33,12 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk4::gdk;
 use libadwaita as adw;
+use openscreen_acp::RegistryAgentSpec;
+use openscreen_app::acp_runtime::{
+    detect_harnesses_for_app, fetch_registry_catalog, install_managed_opencode, load_acp_config,
+    save_acp_config, AcpDetectionSnapshot,
+};
 use openscreen_app::avatar_store;
-use openscreen_app::chat_store::{curated_models_for_provider, list_provider_models};
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::mcp_runtime::{
     claude_code_command, codex_command, load_or_create_mcp_token, mask_token, regenerate_mcp_token,
@@ -45,25 +51,26 @@ use openscreen_app::recordings_store::{
 use openscreen_app::settings_store::{
     self, default_app_config_dir, default_stt_models_dir, delete_whisper_model_by_index,
     download_whisper_model_by_index, load_persisted_settings, offers_star_prompt,
-    probe_stt_runtime, provider_supports_reasoning, save_persisted_settings, tts_secret_account,
-    PersistedNativeSettings, FAL_LIPSYNC_MODES, FAL_VIDEO_MODELS, FAL_VIDEO_RESOLUTIONS,
-    FAL_VOICE_MODELS, LLM_PROVIDER_SPECS, REASONING_EFFORTS,
+    probe_stt_runtime, save_persisted_settings, tts_secret_account, PersistedNativeSettings,
+    FAL_LIPSYNC_MODES, FAL_VIDEO_MODELS, FAL_VIDEO_RESOLUTIONS, FAL_VOICE_MODELS,
 };
 use openscreen_app::shortcuts_store::{
     fixed_shortcut_conflict_label, KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap,
     FIXED_SHORTCUTS,
 };
-use openscreen_core::ai::{get_provider_definition, run_agent_loop, AgentLoopConfig};
-use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
-use openscreen_core::secrets::{
-    llm_secret_account, resolve_provider_api_key, SecretStore, SecretString,
-};
+use openscreen_core::secrets::{SecretStore, SecretString};
 use openscreen_core::stt::{
     resolve_model_paths, WhisperCatalogEntry, SILERO_VAD_MODEL, WHISPER_DOWNLOAD_CATALOG,
     WHISPER_LANGUAGES, WHISPER_MODEL,
 };
+
+use crate::acp_ui::{
+    build_live_mcp_http_snippet, build_sandbox_warning_text, format_custom_args,
+    harness_display_label, map_harness_entry_to_view_model, parse_custom_args, HarnessBadgeKind,
+};
+use crate::ai_client::has_fal_api_key;
 
 use crate::audio::LiveAudioWorker;
 use crate::capture::resolve_effective_recordings_dir;
@@ -2938,102 +2945,6 @@ pub enum AiSettingsTab {
     Voice,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderBadgeState {
-    Active,
-    KeySaved,
-    ApiKey,
-}
-
-pub fn provider_badge_state(
-    provider_id: &str,
-    active_provider: &str,
-    is_configured: bool,
-) -> ProviderBadgeState {
-    if !is_configured {
-        ProviderBadgeState::ApiKey
-    } else if active_provider == provider_id {
-        ProviderBadgeState::Active
-    } else {
-        ProviderBadgeState::KeySaved
-    }
-}
-
-pub fn provider_badge_label(state: ProviderBadgeState, fr: bool) -> &'static str {
-    match (state, fr) {
-        (ProviderBadgeState::Active, true) => "✓ Actif",
-        (ProviderBadgeState::Active, false) => "✓ Active",
-        (ProviderBadgeState::KeySaved, true) => "Clé enregistrée",
-        (ProviderBadgeState::KeySaved, false) => "Key saved",
-        (ProviderBadgeState::ApiKey, true) => "··· Clé API",
-        (ProviderBadgeState::ApiKey, false) => "··· API key",
-    }
-}
-
-pub fn provider_badge_css_class(state: ProviderBadgeState) -> &'static str {
-    match state {
-        ProviderBadgeState::Active => "openscreen-badge-accent",
-        ProviderBadgeState::KeySaved => "openscreen-badge-saved",
-        ProviderBadgeState::ApiKey => "openscreen-badge-muted",
-    }
-}
-
-pub fn is_local_openai_compatible_config(cfg: &openscreen_core::secrets::LlmConfig) -> bool {
-    if cfg.provider != "openai-compatible" {
-        return false;
-    }
-    cfg.base_url.as_deref().map(str::trim).is_some_and(|u| {
-        let lower = u.to_ascii_lowercase();
-        lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost")
-    })
-}
-
-pub fn is_provider_key_configured(vault: &dyn SecretStore, provider_id: &str) -> bool {
-    let env_keys = get_provider_definition(provider_id)
-        .map(|d| d.env_keys)
-        .unwrap_or(&[]);
-    resolve_provider_api_key(vault, provider_id, env_keys)
-        .ok()
-        .and_then(|(s, _)| s)
-        .is_some_and(|s| !s.is_empty())
-}
-
-pub fn is_active_chat_provider_configured(
-    vault: &dyn SecretStore,
-    cfg: &openscreen_core::secrets::LlmConfig,
-) -> bool {
-    if is_local_openai_compatible_config(cfg) {
-        return true;
-    }
-    is_provider_key_configured(vault, &cfg.provider)
-}
-
-/// True when the active Chat LLM provider has no configured credential (and is not a local
-/// custom `openai-compatible` URL) while a `fal.ai` key is already saved in vault/env.
-pub fn has_saved_fal_key_for_chat_cta(
-    vault: &dyn SecretStore,
-    cfg: &openscreen_core::secrets::LlmConfig,
-) -> bool {
-    if is_active_chat_provider_configured(vault, cfg) {
-        return false;
-    }
-    is_provider_key_configured(vault, "fal")
-}
-
-/// Explicitly confirm & activate `fal.ai` (`google/gemini-4-hydrogen`) for Chat AI and persist.
-pub fn activate_fal_for_chat(
-    settings: &mut PersistedNativeSettings,
-    config_dir: &Path,
-) -> anyhow::Result<()> {
-    let default_model = get_provider_definition("fal")
-        .map(|d| d.default_model)
-        .unwrap_or("google/gemini-4-hydrogen");
-    settings.llm_config.provider = "fal".to_string();
-    settings.llm_config.model = default_model.to_string();
-    settings.llm_config.base_url = None;
-    save_persisted_settings(config_dir, settings)
-}
-
 /// Dependencies for the 4-Tab AI Settings dialog.
 pub struct AiSettingsDialogDeps {
     pub vault: Rc<LinuxSecretServiceStore>,
@@ -3112,33 +3023,33 @@ pub fn build_ai_settings_dialog(
     hdr_row.append(&close_ai);
     outer.append(&hdr_row);
 
-    // V3 4-tab bar: MCP | Chat AI | Transcription | Voice & Lip-Sync
+    // Canonical 4-tab bar: ACP Harness | MCP | Transcription | Voice, Lip-Sync & Translation
     let tabs_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     tabs_bar.add_css_class("openscreen-mode-pill");
+    let tab_chat = gtk4::ToggleButton::with_label(if fr { "Agent ACP" } else { "ACP Harness" });
     let tab_mcp = gtk4::ToggleButton::with_label("MCP");
-    let tab_chat = gtk4::ToggleButton::with_label(if fr { "Chat IA" } else { "Chat AI" });
     let tab_trans = gtk4::ToggleButton::with_label(
         &catalog.t_or("editor.transcriptionSettings.title", "Transcription"),
     );
     let tab_voice = gtk4::ToggleButton::with_label(if fr {
-        "Voix & Lip-Sync"
+        "Voix, Lip-Sync & Traduction"
     } else {
-        "Voice & Lip-Sync"
+        "Voice, Lip-Sync & Translation"
     });
-    for b in [&tab_mcp, &tab_chat, &tab_trans, &tab_voice] {
+    for b in [&tab_chat, &tab_mcp, &tab_trans, &tab_voice] {
         b.set_hexpand(true);
     }
-    tab_chat.set_group(Some(&tab_mcp));
-    tab_trans.set_group(Some(&tab_mcp));
-    tab_voice.set_group(Some(&tab_mcp));
+    tab_mcp.set_group(Some(&tab_chat));
+    tab_trans.set_group(Some(&tab_chat));
+    tab_voice.set_group(Some(&tab_chat));
     match initial_tab {
         AiSettingsTab::Mcp => tab_mcp.set_active(true),
         AiSettingsTab::Chat => tab_chat.set_active(true),
         AiSettingsTab::Transcription => tab_trans.set_active(true),
         AiSettingsTab::Voice => tab_voice.set_active(true),
     }
-    tabs_bar.append(&tab_mcp);
     tabs_bar.append(&tab_chat);
+    tabs_bar.append(&tab_mcp);
     tabs_bar.append(&tab_trans);
     tabs_bar.append(&tab_voice);
     outer.append(&tabs_bar);
@@ -3499,755 +3410,784 @@ pub fn build_ai_settings_dialog(
     tab_stack.add_named(&wrap_tab(&mcp_box), Some("mcp"));
 
     // =========================================================================
-    // TAB 2: Chat AI (`dlg.settings.chat_ai`: featured fal.ai banner + 8 BYOK providers)
+    // TAB 2: ACP Harness Settings (`dlg.settings.chat_ai`)
     // =========================================================================
-    let chat_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    let byok_display_order = [
-        "anthropic",
-        "openai",
-        "google",
-        "mistral",
-        "openrouter",
-        "minimax",
-        "minimax-token-plan",
-        "openai-compatible",
-    ];
-    let grid = gtk4::Grid::new();
-    grid.set_column_spacing(10);
-    grid.set_row_spacing(10);
-    grid.set_column_homogeneous(true);
+    let chat_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    chat_box.set_widget_name("settings-acp-harness");
 
-    let selected_pid = Rc::new(RefCell::new(settings.borrow().llm_config.provider.clone()));
-    let chat_syncing = Rc::new(Cell::new(false));
-    let available_models: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
-    let testing_llm = Rc::new(Cell::new(false));
-    let sync_voice_fal_slot: RebuildSlot = Rc::new(RefCell::new(None));
-
-    let editor_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    editor_card.add_css_class("openscreen-card");
-    let ed_title = gtk4::Label::new(Some(if fr {
-        "Configuration du fournisseur"
+    let acp_hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let acp_hdr = gtk4::Label::new(Some(if fr {
+        "Agents de codage IA (ACP)"
     } else {
-        "Selected Provider Configuration"
+        "ACP Coding Agents"
     }));
-    ed_title.add_css_class("heading");
-    ed_title.set_xalign(0.0);
+    acp_hdr.add_css_class("title-4");
+    acp_hdr.set_xalign(0.0);
+    acp_hdr.set_hexpand(true);
 
-    let key_lbl = gtk4::Label::new(Some(
-        &catalog.t_or("editor.providerSettings.apiKeyLabel", "API key"),
-    ));
-    key_lbl.add_css_class("caption");
-    key_lbl.set_xalign(0.0);
-    let key_entry = gtk4::PasswordEntry::new();
-    key_entry.set_show_peek_icon(true);
-    key_entry.set_placeholder_text(Some(if fr {
-        "Coller la clé API…"
-    } else {
-        "Paste API key…"
-    }));
-
-    // Curated Model picker + Refresh models button + custom Model ID input
-    let mod_lbl = gtk4::Label::new(Some(
-        &catalog.t_or("editor.providerSettings.modelLabel", "Model"),
-    ));
-    mod_lbl.add_css_class("caption");
-    mod_lbl.set_xalign(0.0);
-
-    let model_picker_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let model_dropdown = gtk4::DropDown::from_strings(&[]);
-    model_dropdown.set_hexpand(true);
-    let refresh_models_btn = gtk4::Button::new();
-    refresh_models_btn.add_css_class("openscreen-seg-btn");
-    let ref_mod_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    ref_mod_box.append(&lucide_image(
+    let acp_check_btn = gtk4::Button::new();
+    acp_check_btn.add_css_class("openscreen-seg-btn");
+    let acp_chk_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    acp_chk_box.append(&lucide_image(
         VectorIcon::RefreshCw,
         14,
         "#10b981",
         "view-refresh-symbolic",
     ));
-    ref_mod_box.append(&gtk4::Label::new(Some(if fr {
-        "Actualiser"
+    acp_chk_box.append(&gtk4::Label::new(Some(if fr {
+        "Vérifier à nouveau"
     } else {
-        "Refresh"
+        "Check again"
     })));
-    refresh_models_btn.set_child(Some(&ref_mod_box));
-    model_picker_row.append(&model_dropdown);
-    model_picker_row.append(&refresh_models_btn);
-
-    let model_entry = gtk4::Entry::new();
-    model_entry.set_placeholder_text(Some("Model ID"));
-
-    let url_lbl = gtk4::Label::new(Some(
-        &catalog.t_or("editor.providerSettings.baseUrlLabel", "Base URL"),
-    ));
-    url_lbl.add_css_class("caption");
-    url_lbl.set_xalign(0.0);
-    let base_url_entry = gtk4::Entry::new();
-    base_url_entry.set_placeholder_text(Some(&catalog.t_or(
-        "editor.providerSettings.baseUrlHint",
-        "Leave empty to use the provider default.",
-    )));
-
-    // Reasoning Effort dropdown (`Default (Auto)` | `Low` | `Medium` | `High`)
-    let reasoning_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let reasoning_lbl = gtk4::Label::new(Some(if fr {
-        "Effort de raisonnement"
+    acp_check_btn.set_child(Some(&acp_chk_box));
+    acp_check_btn.set_tooltip_text(Some(if fr {
+        "Re-détecter les agents ACP sur ce système"
     } else {
-        "Reasoning effort"
+        "Re-detect installed ACP harnesses on this system"
     }));
-    reasoning_lbl.set_hexpand(true);
-    reasoning_lbl.set_xalign(0.0);
-    let mut reasoning_labels: Vec<&str> = vec![if fr { "Par défaut" } else { "Default" }];
-    reasoning_labels.extend(REASONING_EFFORTS.iter().map(|&(_, lbl)| lbl));
-    let reasoning_dd = gtk4::DropDown::from_strings(&reasoning_labels);
-    let cur_effort = settings.borrow().llm_config.reasoning_effort.clone();
-    let effort_idx = cur_effort
-        .as_deref()
-        .and_then(|eff| REASONING_EFFORTS.iter().position(|&(id, _)| id == eff))
-        .map(|i| (i + 1) as u32)
-        .unwrap_or(0);
-    reasoning_dd.set_selected(effort_idx);
-    reasoning_row.append(&reasoning_lbl);
-    reasoning_row.append(&reasoning_dd);
 
-    let allow_edits_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let allow_edits_lbl = gtk4::Label::new(Some(&catalog.t_or(
-        "editor.providerSettings.allowAgentEdits",
-        "Allow agent to edit project",
-    )));
-    allow_edits_lbl.set_hexpand(true);
-    allow_edits_lbl.set_xalign(0.0);
-    let allow_edits_sw = gtk4::Switch::new();
-    allow_edits_sw.set_active(
-        settings
-            .borrow()
-            .llm_config
-            .allow_agent_edits
-            .unwrap_or(true),
-    );
-    allow_edits_row.append(&allow_edits_lbl);
-    allow_edits_row.append(&allow_edits_sw);
-
-    // Action row: [Save & use] [Test Connection] [Clear Key]
-    let save_key_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let save_key_btn =
-        gtk4::Button::with_label(&catalog.t_or("editor.providerSettings.saveAndUse", "Save & use"));
-    save_key_btn.add_css_class("openscreen-export-btn");
-
-    let test_conn_btn = gtk4::Button::with_label(if fr {
-        "Tester la connexion"
+    let acp_registry_btn = gtk4::Button::with_label(if fr {
+        "Parcourir le registre ACP"
     } else {
-        "Test Connection"
+        "Browse ACP Registry"
     });
-    test_conn_btn.add_css_class("openscreen-seg-btn");
+    acp_registry_btn.add_css_class("openscreen-seg-btn");
 
-    let clear_key_btn = gtk4::Button::with_label(if fr { "Effacer la clé" } else { "Clear Key" });
-    clear_key_btn.add_css_class("openscreen-danger-btn");
+    acp_hdr_row.append(&acp_hdr);
+    acp_hdr_row.append(&acp_check_btn);
+    acp_hdr_row.append(&acp_registry_btn);
+    chat_box.append(&acp_hdr_row);
 
-    save_key_row.append(&save_key_btn);
-    save_key_row.append(&test_conn_btn);
-    save_key_row.append(&clear_key_btn);
-
-    let key_status = gtk4::Label::new(None);
-    key_status.add_css_class("caption");
-    key_status.add_css_class("openscreen-muted");
-    key_status.set_wrap(true);
-    key_status.set_xalign(0.0);
-
-    editor_card.append(&ed_title);
-    editor_card.append(&key_lbl);
-    editor_card.append(&key_entry);
-    editor_card.append(&mod_lbl);
-    editor_card.append(&model_picker_row);
-    editor_card.append(&model_entry);
-    editor_card.append(&url_lbl);
-    editor_card.append(&base_url_entry);
-    editor_card.append(&reasoning_row);
-    editor_card.append(&allow_edits_row);
-    editor_card.append(&save_key_row);
-    editor_card.append(&key_status);
-
-    type ProviderCardRow = (&'static str, gtk4::Widget, gtk4::Label);
-    let provider_cards: Rc<RefCell<Vec<ProviderCardRow>>> = Rc::new(RefCell::new(Vec::new()));
-
-    // Featured `fal.ai (All-in-One)` banner above the 8 BYOK provider cards
-    let fal_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    fal_banner.add_css_class("openscreen-card");
-    fal_banner.set_valign(gtk4::Align::Center);
-
-    let fal_banner_btn = gtk4::Button::new();
-    fal_banner_btn.add_css_class("flat");
-    fal_banner_btn.set_hexpand(true);
-    let fal_v = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    let fal_top_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    let fal_label = LLM_PROVIDER_SPECS
-        .iter()
-        .find(|&&(id, _)| id == "fal")
-        .map(|&(_, l)| l)
-        .unwrap_or("fal.ai (All-in-One)");
-    let fal_name_l = gtk4::Label::new(Some(fal_label));
-    fal_name_l.add_css_class("heading");
-    fal_name_l.set_xalign(0.0);
-    fal_name_l.set_hexpand(true);
-    let fal_badge = gtk4::Label::new(None);
-    fal_top_r.append(&fal_name_l);
-    fal_top_r.append(&fal_badge);
-    let fal_def_model = curated_models_for_provider("fal")
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| "google/gemini-4-hydrogen".to_string());
-    let fal_mod_l = gtk4::Label::new(Some(&fal_def_model));
-    fal_mod_l.add_css_class("caption");
-    fal_mod_l.add_css_class("openscreen-muted");
-    fal_mod_l.set_xalign(0.0);
-    fal_v.append(&fal_top_r);
-    fal_v.append(&fal_mod_l);
-    fal_banner_btn.set_child(Some(&fal_v));
-
-    let use_fal_for_chat_btn = gtk4::Button::with_label(if fr {
-        "Utiliser pour le Chat"
+    let acp_desc = gtk4::Label::new(Some(if fr {
+        "Choisissez l'agent ACP utilisé par le panneau Chat. OpenScreen y connecte automatiquement son serveur Live MCP."
     } else {
-        "Use for Chat"
-    });
-    use_fal_for_chat_btn.add_css_class("openscreen-export-btn");
-    use_fal_for_chat_btn.set_valign(gtk4::Align::Center);
-    use_fal_for_chat_btn.set_visible(false);
+        "Choose the ACP harness powering OpenScreen Chat. OpenScreen attaches its Live MCP tools automatically."
+    }));
+    acp_desc.add_css_class("caption");
+    acp_desc.add_css_class("openscreen-muted");
+    acp_desc.set_wrap(true);
+    acp_desc.set_xalign(0.0);
+    chat_box.append(&acp_desc);
 
-    fal_banner.append(&fal_banner_btn);
-    fal_banner.append(&use_fal_for_chat_btn);
-    provider_cards
-        .borrow_mut()
-        .push(("fal", fal_banner.clone().upcast::<gtk4::Widget>(), fal_badge));
+    let acp_edits_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let acp_edits_lbl = gtk4::Label::new(Some(if fr {
+        "Autoriser l'agent ACP à modifier le projet OpenScreen"
+    } else {
+        "Allow OpenScreen edits"
+    }));
+    acp_edits_lbl.set_hexpand(true);
+    acp_edits_lbl.set_xalign(0.0);
+    acp_edits_lbl.set_wrap(true);
+    let acp_edits_sw = gtk4::Switch::new();
+    acp_edits_sw.set_active(load_acp_config(&config_dir).allow_openscreen_edits);
+    {
+        let dir_ref = config_dir.clone();
+        let on_changed = Rc::clone(&on_ai_settings_changed);
+        acp_edits_sw.connect_active_notify(move |sw| {
+            let mut cfg = load_acp_config(&dir_ref);
+            cfg.allow_openscreen_edits = sw.is_active();
+            let _ = save_acp_config(&dir_ref, &cfg);
+            on_changed();
+        });
+    }
+    acp_edits_row.append(&acp_edits_lbl);
+    acp_edits_row.append(&acp_edits_sw);
+    chat_box.append(&acp_edits_row);
+
+    let acp_status_lbl = gtk4::Label::new(None);
+    acp_status_lbl.add_css_class("caption");
+    acp_status_lbl.add_css_class("openscreen-muted");
+    acp_status_lbl.set_xalign(0.0);
+    acp_status_lbl.set_wrap(true);
+    acp_status_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    chat_box.append(&acp_status_lbl);
+
+    let acp_sandbox_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    acp_sandbox_box.set_visible(false);
+    chat_box.append(&acp_sandbox_box);
+
+    let acp_cards_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    chat_box.append(&acp_cards_box);
+
+    let acp_registry_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    acp_registry_box.set_visible(false);
+    chat_box.append(&acp_registry_box);
+
+    let acp_detection: Rc<RefCell<AcpDetectionSnapshot>> = Rc::new(RefCell::new(
+        detect_harnesses_for_app(&config_dir, has_fal_api_key(vault.as_ref())),
+    ));
+    let acp_registry_items: Rc<RefCell<Vec<RegistryAgentSpec>>> = Rc::new(RefCell::new(Vec::new()));
+    let acp_installing = Rc::new(Cell::new(false));
+    let acp_fetching_reg = Rc::new(Cell::new(false));
+    let rebuild_acp_slot: RebuildSlot = Rc::new(RefCell::new(None));
+
+    let rebuild_acp_cards: Rc<dyn Fn()> = {
+        let vault_ref = Rc::clone(&vault);
+        let dir_ref = config_dir.clone();
+        let det_ref = Rc::clone(&acp_detection);
+        let sb_box = acp_sandbox_box.clone();
+        let cards_b = acp_cards_box.clone();
+        let st_lbl = acp_status_lbl.clone();
+        let inst_flag = Rc::clone(&acp_installing);
+        let on_changed = Rc::clone(&on_ai_settings_changed);
+        let tok_fn = Rc::clone(&resolve_active_mcp_token);
+        let url_fn = Rc::clone(&resolve_active_mcp_url);
+        let tab_v_btn = tab_voice.clone();
+        let self_slot = Rc::clone(&rebuild_acp_slot);
+        let d_weak = dialog.downgrade();
+
+        Rc::new(move || {
+            while let Some(ch) = sb_box.first_child() {
+                sb_box.remove(&ch);
+            }
+            while let Some(ch) = cards_b.first_child() {
+                cards_b.remove(&ch);
+            }
+            let cfg = load_acp_config(&dir_ref);
+            let snap = det_ref.borrow().clone();
+
+            if let Some(warn_text) = build_sandbox_warning_text(snap.sandbox_kind, fr) {
+                let sb_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                sb_card.add_css_class("openscreen-card-warn");
+                let sb_hdr = gtk4::Label::new(Some(&if fr {
+                    format!("⚠ Confinement {}", snap.sandbox_kind.label())
+                } else {
+                    format!("⚠ {} Sandbox Confinement", snap.sandbox_kind.label())
+                }));
+                sb_hdr.add_css_class("heading");
+                sb_hdr.set_xalign(0.0);
+                let sb_body = gtk4::Label::new(Some(&warn_text));
+                sb_body.add_css_class("caption");
+                sb_body.set_xalign(0.0);
+                sb_body.set_wrap(true);
+                let copy_mcp = gtk4::Button::with_label(if fr {
+                    "Copier la config Live MCP HTTP"
+                } else {
+                    "Copy Live MCP HTTP config"
+                });
+                copy_mcp.add_css_class("openscreen-seg-btn");
+                {
+                    let tf = Rc::clone(&tok_fn);
+                    let uf = Rc::clone(&url_fn);
+                    let sl = st_lbl.clone();
+                    copy_mcp.connect_clicked(move |_| {
+                        let snippet = build_live_mcp_http_snippet(&uf(), &tf());
+                        if copy_to_clipboard(&snippet) {
+                            sl.set_text(if fr {
+                                "Configuration Live MCP HTTP copiée."
+                            } else {
+                                "Copied Live MCP HTTP snippet to clipboard."
+                            });
+                        }
+                    });
+                }
+                sb_card.append(&sb_hdr);
+                sb_card.append(&sb_body);
+                sb_card.append(&copy_mcp);
+                sb_box.append(&sb_card);
+                sb_box.set_visible(true);
+            } else {
+                sb_box.set_visible(false);
+            }
+
+            let has_fal = has_fal_api_key(vault_ref.as_ref());
+
+            for entry in &snap.harnesses {
+                let vm = map_harness_entry_to_view_model(entry, snap.sandbox_kind, fr);
+                let is_active = cfg.harness_id.as_deref() == Some(vm.id.as_str());
+
+                let card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                if is_active {
+                    card.add_css_class("openscreen-card-active");
+                } else if vm.featured {
+                    card.add_css_class("openscreen-card-featured");
+                } else {
+                    card.add_css_class("openscreen-card");
+                }
+
+                let top_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                let name_l = gtk4::Label::new(Some(&vm.label));
+                name_l.add_css_class("heading");
+                name_l.set_xalign(0.0);
+                name_l.set_hexpand(true);
+                top_r.append(&name_l);
+
+                if vm.zero_node_badge {
+                    let zn = gtk4::Label::new(Some(if fr {
+                        "Sans Node.js"
+                    } else {
+                        "Zero Node.js"
+                    }));
+                    zn.add_css_class("openscreen-badge-ai");
+                    top_r.append(&zn);
+                }
+                if is_active {
+                    let act = gtk4::Label::new(Some(if fr { "✓ Sélectionné" } else { "✓ Active" }));
+                    act.add_css_class("openscreen-badge-accent");
+                    top_r.append(&act);
+                }
+                let st_badge = gtk4::Label::new(Some(&vm.badge_label));
+                st_badge.add_css_class(vm.badge_css_class);
+                top_r.append(&st_badge);
+                card.append(&top_r);
+
+                let tag_l = gtk4::Label::new(Some(&vm.tagline));
+                tag_l.add_css_class("caption");
+                tag_l.add_css_class("openscreen-muted");
+                tag_l.set_xalign(0.0);
+                tag_l.set_wrap(true);
+                card.append(&tag_l);
+
+                if let Some(detail) = &vm.detail_text {
+                    let dl = gtk4::Label::new(Some(detail));
+                    dl.add_css_class("caption");
+                    dl.add_css_class("openscreen-muted");
+                    dl.set_xalign(0.0);
+                    dl.set_wrap(true);
+                    dl.set_selectable(true);
+                    card.append(&dl);
+                }
+
+                if let Some(hint) = &vm.install_hint {
+                    let hl = gtk4::Label::new(Some(hint));
+                    hl.add_css_class("caption");
+                    hl.add_css_class("monospace");
+                    hl.set_xalign(0.0);
+                    hl.set_wrap(true);
+                    hl.set_selectable(true);
+                    card.append(&hl);
+                }
+
+                if vm.supports_fal_option {
+                    let fal_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let fal_l = gtk4::Label::new(Some(if fr {
+                        "Utiliser ma clé fal.ai avec OpenCode"
+                    } else {
+                        "Use my fal.ai key with OpenCode"
+                    }));
+                    fal_l.add_css_class("caption");
+                    fal_l.set_hexpand(true);
+                    fal_l.set_xalign(0.0);
+
+                    let fal_pill = gtk4::Label::new(Some(match (has_fal, fr) {
+                        (true, true) => "Clé fal.ai configurée",
+                        (true, false) => "fal.ai key configured",
+                        (false, true) => "Clé fal.ai absente",
+                        (false, false) => "fal.ai key missing",
+                    }));
+                    fal_pill.add_css_class(if has_fal {
+                        "openscreen-badge-accent"
+                    } else {
+                        "openscreen-badge-muted"
+                    });
+
+                    let fal_sw = gtk4::Switch::new();
+                    fal_sw.set_active(cfg.use_fal_with_opencode);
+                    {
+                        let dc = dir_ref.clone();
+                        let ch = Rc::clone(&on_changed);
+                        fal_sw.connect_active_notify(move |sw| {
+                            let mut next = load_acp_config(&dc);
+                            next.use_fal_with_opencode = sw.is_active();
+                            let _ = save_acp_config(&dc, &next);
+                            ch();
+                        });
+                    }
+                    fal_r.append(&fal_l);
+                    fal_r.append(&fal_pill);
+                    fal_r.append(&fal_sw);
+                    card.append(&fal_r);
+
+                    if !has_fal {
+                        let go_voice = gtk4::Button::with_label(if fr {
+                            "Ouvrir Voix & Lip-Sync pour ajouter la clé fal.ai"
+                        } else {
+                            "Open Voice & Lip-Sync to add fal.ai key"
+                        });
+                        go_voice.add_css_class("flat");
+                        go_voice.set_halign(gtk4::Align::Start);
+                        {
+                            let tv = tab_v_btn.clone();
+                            go_voice.connect_clicked(move |_| tv.set_active(true));
+                        }
+                        card.append(&go_voice);
+                    }
+                }
+
+                if vm.id == "custom" {
+                    let cmd_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                    let cmd_e = gtk4::Entry::new();
+                    cmd_e.set_hexpand(true);
+                    cmd_e.set_placeholder_text(Some(if fr {
+                        "Commande ACP (ex. /usr/local/bin/mon-agent)"
+                    } else {
+                        "ACP command or absolute path"
+                    }));
+                    if let Some(c) = &cfg.custom_command {
+                        cmd_e.set_text(c);
+                    }
+                    let args_e = gtk4::Entry::new();
+                    args_e.set_hexpand(true);
+                    args_e.set_placeholder_text(Some(if fr {
+                        "Arguments (ex. acp --stdio)"
+                    } else {
+                        "Arguments (e.g. acp --stdio)"
+                    }));
+                    if !cfg.custom_args.is_empty() {
+                        args_e.set_text(&format_custom_args(&cfg.custom_args));
+                    }
+                    let save_c = gtk4::Button::with_label(if fr { "Enregistrer" } else { "Save" });
+                    save_c.add_css_class("openscreen-seg-btn");
+                    {
+                        let dc = dir_ref.clone();
+                        let vr = Rc::clone(&vault_ref);
+                        let dr = Rc::clone(&det_ref);
+                        let ce = cmd_e.clone();
+                        let ae = args_e.clone();
+                        let ch = Rc::clone(&on_changed);
+                        let sl = st_lbl.clone();
+                        let slot = Rc::clone(&self_slot);
+                        save_c.connect_clicked(move |_| {
+                            let mut next = load_acp_config(&dc);
+                            let ct = ce.text().trim().to_string();
+                            next.custom_command = (!ct.is_empty()).then_some(ct);
+                            next.custom_args = parse_custom_args(&ae.text());
+                            let _ = save_acp_config(&dc, &next);
+                            *dr.borrow_mut() =
+                                detect_harnesses_for_app(&dc, has_fal_api_key(vr.as_ref()));
+                            sl.set_text(if fr {
+                                "Commande Custom ACP enregistrée."
+                            } else {
+                                "Saved Custom ACP command."
+                            });
+                            ch();
+                            if let Some(f) = slot.borrow().clone() {
+                                f();
+                            }
+                        });
+                    }
+                    cmd_row.append(&cmd_e);
+                    cmd_row.append(&args_e);
+                    cmd_row.append(&save_c);
+                    card.append(&cmd_row);
+                }
+
+                if vm.badge_kind == HarnessBadgeKind::NotInstalled
+                    && !vm.install_commands.is_empty()
+                    && vm.id != "custom"
+                {
+                    let il = gtk4::Label::new(Some(&vm.install_commands.join("\n")));
+                    il.add_css_class("caption");
+                    il.add_css_class("monospace");
+                    il.add_css_class("openscreen-muted");
+                    il.set_xalign(0.0);
+                    il.set_wrap(true);
+                    il.set_selectable(true);
+                    card.append(&il);
+                }
+
+                let act_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                if vm.can_connect {
+                    let sel_btn = gtk4::Button::with_label(if is_active {
+                        if fr { "Actif" } else { "Active" }
+                    } else if fr {
+                        "Utiliser cet agent"
+                    } else {
+                        "Use this harness"
+                    });
+                    sel_btn.add_css_class(if is_active {
+                        "openscreen-seg-btn"
+                    } else {
+                        "openscreen-export-btn"
+                    });
+                    {
+                        let dc = dir_ref.clone();
+                        let hid = vm.id.clone();
+                        let sl = st_lbl.clone();
+                        let ch = Rc::clone(&on_changed);
+                        let slot = Rc::clone(&self_slot);
+                        sel_btn.connect_clicked(move |_| {
+                            let mut next = load_acp_config(&dc);
+                            next.harness_id = Some(hid.clone());
+                            let _ = save_acp_config(&dc, &next);
+                            sl.set_text(&if fr {
+                                format!("{} sélectionné pour le Chat ACP.", harness_display_label(&hid))
+                            } else {
+                                format!("Selected {} for ACP Chat.", harness_display_label(&hid))
+                            });
+                            ch();
+                            if let Some(f) = slot.borrow().clone() {
+                                f();
+                            }
+                        });
+                    }
+                    act_r.append(&sel_btn);
+                }
+
+                if vm.supports_managed_install && vm.badge_kind == HarnessBadgeKind::NotInstalled {
+                    let inst_btn = gtk4::Button::with_label(if inst_flag.get() {
+                        if fr { "Installation…" } else { "Installing…" }
+                    } else if fr {
+                        "Installer OpenCode"
+                    } else {
+                        "Install OpenCode"
+                    });
+                    inst_btn.add_css_class("openscreen-export-btn");
+                    inst_btn.set_sensitive(!inst_flag.get());
+                    {
+                        let dc = dir_ref.clone();
+                        let vr = Rc::clone(&vault_ref);
+                        let dr = Rc::clone(&det_ref);
+                        let fl = Rc::clone(&inst_flag);
+                        let sl = st_lbl.clone();
+                        let ch = Rc::clone(&on_changed);
+                        let slot = Rc::clone(&self_slot);
+                        let dw = d_weak.clone();
+                        inst_btn.connect_clicked(move |_| {
+                            if fl.get() {
+                                return;
+                            }
+                            fl.set(true);
+                            sl.set_text(if fr {
+                                "Téléchargement et vérification SHA-256 d'OpenCode…"
+                            } else {
+                                "Downloading & verifying OpenCode (SHA-256)…"
+                            });
+                            if let Some(f) = slot.borrow().clone() {
+                                f();
+                            }
+                            let dir_w = dc.clone();
+                            let (tx, rx) = mpsc::channel::<Result<PathBuf, String>>();
+                            std::thread::spawn(move || {
+                                let res =
+                                    install_managed_opencode(&dir_w).map_err(|e| format!("{e:#}"));
+                                let _ = tx.send(res);
+                            });
+                            let dc_p = dc.clone();
+                            let vr_p = Rc::clone(&vr);
+                            let dr_p = Rc::clone(&dr);
+                            let fl_p = Rc::clone(&fl);
+                            let sl_p = sl.clone();
+                            let ch_p = Rc::clone(&ch);
+                            let slot_p = Rc::clone(&slot);
+                            let dw_p = dw.clone();
+                            gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+                                if dw_p.upgrade().is_none() {
+                                    return gtk4::glib::ControlFlow::Break;
+                                }
+                                match rx.try_recv() {
+                                    Ok(Ok(path)) => {
+                                        fl_p.set(false);
+                                        let mut next = load_acp_config(&dc_p);
+                                        next.managed_opencode_path =
+                                            Some(path.to_string_lossy().into_owned());
+                                        let _ = save_acp_config(&dc_p, &next);
+                                        *dr_p.borrow_mut() = detect_harnesses_for_app(
+                                            &dc_p,
+                                            has_fal_api_key(vr_p.as_ref()),
+                                        );
+                                        sl_p.set_text(if fr {
+                                            "✓ OpenCode installé et vérifié."
+                                        } else {
+                                            "✓ OpenCode installed and SHA-256 verified."
+                                        });
+                                        ch_p();
+                                        if let Some(f) = slot_p.borrow().clone() {
+                                            f();
+                                        }
+                                        gtk4::glib::ControlFlow::Break
+                                    }
+                                    Ok(Err(err)) => {
+                                        fl_p.set(false);
+                                        sl_p.set_text(&err);
+                                        if let Some(f) = slot_p.borrow().clone() {
+                                            f();
+                                        }
+                                        gtk4::glib::ControlFlow::Break
+                                    }
+                                    Err(mpsc::TryRecvError::Empty) => {
+                                        gtk4::glib::ControlFlow::Continue
+                                    }
+                                    Err(mpsc::TryRecvError::Disconnected) => {
+                                        fl_p.set(false);
+                                        gtk4::glib::ControlFlow::Break
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    act_r.append(&inst_btn);
+                }
+
+                if let Some(cmd_copy) = vm.copyable_command {
+                    let cp_btn = gtk4::Button::with_label(if fr {
+                        "Copier la commande"
+                    } else {
+                        "Copy command"
+                    });
+                    cp_btn.add_css_class("openscreen-seg-btn");
+                    {
+                        let sl = st_lbl.clone();
+                        cp_btn.connect_clicked(move |_| {
+                            if copy_to_clipboard(&cmd_copy) {
+                                sl.set_text(if fr {
+                                    "Commande copiée."
+                                } else {
+                                    "Copied command to clipboard."
+                                });
+                            }
+                        });
+                    }
+                    act_r.append(&cp_btn);
+                }
+
+                if vm.suggest_external_mcp_http {
+                    let mcp_btn = gtk4::Button::with_label(if fr {
+                        "Copier Live MCP HTTP"
+                    } else {
+                        "Copy Live MCP HTTP"
+                    });
+                    mcp_btn.add_css_class("openscreen-seg-btn");
+                    {
+                        let tf = Rc::clone(&tok_fn);
+                        let uf = Rc::clone(&url_fn);
+                        let sl = st_lbl.clone();
+                        mcp_btn.connect_clicked(move |_| {
+                            let snippet = build_live_mcp_http_snippet(&uf(), &tf());
+                            if copy_to_clipboard(&snippet) {
+                                sl.set_text(if fr {
+                                    "Configuration Live MCP HTTP copiée."
+                                } else {
+                                    "Copied Live MCP HTTP snippet."
+                                });
+                            }
+                        });
+                    }
+                    act_r.append(&mcp_btn);
+                }
+
+                if act_r.first_child().is_some() {
+                    card.append(&act_r);
+                }
+                cards_b.append(&card);
+            }
+            apply_interactive_cursors(&sb_box);
+            apply_interactive_cursors(&cards_b);
+        })
+    };
+    *rebuild_acp_slot.borrow_mut() = Some(Rc::clone(&rebuild_acp_cards));
+    rebuild_acp_cards();
+
+    // Wire `Check again` in ACP Settings tab (worker thread)
+    {
+        let dir_ref = config_dir.clone();
+        let vault_ref = Rc::clone(&vault);
+        let det_ref = Rc::clone(&acp_detection);
+        let btn_ref = acp_check_btn.clone();
+        let st_ref = acp_status_lbl.clone();
+        let reb = Rc::clone(&rebuild_acp_cards);
+        let d_weak = dialog.downgrade();
+        acp_check_btn.connect_clicked(move |_| {
+            btn_ref.set_sensitive(false);
+            st_ref.set_text(if fr {
+                "Détection des agents ACP…"
+            } else {
+                "Detecting ACP harnesses…"
+            });
+            let dir_w = dir_ref.clone();
+            let fal_ok = has_fal_api_key(vault_ref.as_ref());
+            let (tx, rx) = mpsc::channel::<AcpDetectionSnapshot>();
+            std::thread::spawn(move || {
+                let _ = tx.send(detect_harnesses_for_app(&dir_w, fal_ok));
+            });
+            let det_p = Rc::clone(&det_ref);
+            let btn_p = btn_ref.clone();
+            let st_p = st_ref.clone();
+            let reb_p = Rc::clone(&reb);
+            let dw = d_weak.clone();
+            gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
+                if dw.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                match rx.try_recv() {
+                    Ok(snap) => {
+                        *det_p.borrow_mut() = snap;
+                        btn_p.set_sensitive(true);
+                        st_p.set_text(if fr {
+                            "Détection ACP actualisée."
+                        } else {
+                            "ACP harness detection refreshed."
+                        });
+                        reb_p();
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        btn_p.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                }
+            });
+        });
+    }
+
+    // Wire opt-in `Browse ACP Registry` button (worker thread)
+    {
+        let reg_box = acp_registry_box.clone();
+        let reg_items = Rc::clone(&acp_registry_items);
+        let busy = Rc::clone(&acp_fetching_reg);
+        let btn_ref = acp_registry_btn.clone();
+        let st_ref = acp_status_lbl.clone();
+        let dir_ref = config_dir.clone();
+        let vault_ref = Rc::clone(&vault);
+        let det_ref = Rc::clone(&acp_detection);
+        let on_changed = Rc::clone(&on_ai_settings_changed);
+        let reb = Rc::clone(&rebuild_acp_cards);
+        let d_weak = dialog.downgrade();
+        acp_registry_btn.connect_clicked(move |_| {
+            if busy.get() {
+                return;
+            }
+            busy.set(true);
+            btn_ref.set_sensitive(false);
+            st_ref.set_text(if fr {
+                "Chargement du registre ACP…"
+            } else {
+                "Fetching ACP Registry catalog…"
+            });
+            let (tx, rx) = mpsc::channel::<Result<Vec<RegistryAgentSpec>, String>>();
+            std::thread::spawn(move || {
+                let _ = tx.send(fetch_registry_catalog().map_err(|e| format!("{e:#}")));
+            });
+            let rb = reg_box.clone();
+            let ri = Rc::clone(&reg_items);
+            let bz = Rc::clone(&busy);
+            let bp = btn_ref.clone();
+            let sp = st_ref.clone();
+            let dc = dir_ref.clone();
+            let vr = Rc::clone(&vault_ref);
+            let dr = Rc::clone(&det_ref);
+            let ch = Rc::clone(&on_changed);
+            let rp = Rc::clone(&reb);
+            let dw = d_weak.clone();
+            gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
+                if dw.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                match rx.try_recv() {
+                    Ok(Ok(specs)) => {
+                        bz.set(false);
+                        bp.set_sensitive(true);
+                        let count = specs.len();
+                        *ri.borrow_mut() = specs.clone();
+                        while let Some(c) = rb.first_child() {
+                            rb.remove(&c);
+                        }
+                        let hdr = gtk4::Label::new(Some(&if fr {
+                            format!("Registre ACP ({count} agents)")
+                        } else {
+                            format!("ACP Registry ({count} agents)")
+                        }));
+                        hdr.add_css_class("heading");
+                        hdr.set_xalign(0.0);
+                        rb.append(&hdr);
+                        for spec in specs.iter().take(24) {
+                            let rcard = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            rcard.add_css_class("openscreen-card");
+                            let info = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                            info.set_hexpand(true);
+                            let nl = gtk4::Label::new(Some(&spec.name));
+                            nl.add_css_class("heading");
+                            nl.set_xalign(0.0);
+                            let cl = gtk4::Label::new(Some(&format!(
+                                "{} {}",
+                                spec.command,
+                                format_custom_args(&spec.args)
+                            )));
+                            cl.add_css_class("caption");
+                            cl.add_css_class("monospace");
+                            cl.add_css_class("openscreen-muted");
+                            cl.set_xalign(0.0);
+                            cl.set_wrap(true);
+                            info.append(&nl);
+                            info.append(&cl);
+                            let use_b = gtk4::Button::with_label(if fr {
+                                "Utiliser"
+                            } else {
+                                "Use as Custom"
+                            });
+                            use_b.add_css_class("openscreen-seg-btn");
+                            use_b.set_valign(gtk4::Align::Center);
+                            {
+                                let d2 = dc.clone();
+                                let v2 = Rc::clone(&vr);
+                                let det2 = Rc::clone(&dr);
+                                let ch2 = Rc::clone(&ch);
+                                let r2 = Rc::clone(&rp);
+                                let s2 = sp.clone();
+                                let cmd2 = spec.command.clone();
+                                let args2 = spec.args.clone();
+                                let nm2 = spec.name.clone();
+                                use_b.connect_clicked(move |_| {
+                                    let mut next = load_acp_config(&d2);
+                                    next.custom_command = Some(cmd2.clone());
+                                    next.custom_args = args2.clone();
+                                    let _ = save_acp_config(&d2, &next);
+                                    *det2.borrow_mut() = detect_harnesses_for_app(
+                                        &d2,
+                                        has_fal_api_key(v2.as_ref()),
+                                    );
+                                    s2.set_text(&if fr {
+                                        format!("{nm2} enregistré dans Custom ACP.")
+                                    } else {
+                                        format!("Saved {nm2} to Custom ACP.")
+                                    });
+                                    ch2();
+                                    r2();
+                                });
+                            }
+                            rcard.append(&info);
+                            rcard.append(&use_b);
+                            rb.append(&rcard);
+                        }
+                        rb.set_visible(!specs.is_empty());
+                        apply_interactive_cursors(&rb);
+                        sp.set_text(&if fr {
+                            format!("{count} agents ACP chargés.")
+                        } else {
+                            format!("Loaded {count} ACP Registry agents.")
+                        });
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Ok(Err(err)) => {
+                        bz.set(false);
+                        bp.set_sensitive(true);
+                        sp.set_text(&err);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        bz.set(false);
+                        bp.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                }
+            });
+        });
+    }
 
     let refresh_provider_cards: Rc<dyn Fn()> = {
+        let dir_ref = config_dir.clone();
         let vault_ref = Rc::clone(&vault);
-        let settings_ref = Rc::clone(&settings);
-        let cards_ref = Rc::clone(&provider_cards);
-        let use_fal_btn = use_fal_for_chat_btn.clone();
+        let det_ref = Rc::clone(&acp_detection);
+        let reb = Rc::clone(&rebuild_acp_cards);
         Rc::new(move || {
-            let llm_cfg = settings_ref.borrow().llm_config.clone();
-            let active_pid = llm_cfg.provider.as_str();
-            for &(cid, ref card_w, ref badge) in cards_ref.borrow().iter() {
-                let configured = if cid == "openai-compatible"
-                    && active_pid == "openai-compatible"
-                    && is_local_openai_compatible_config(&llm_cfg)
-                {
-                    true
-                } else {
-                    is_provider_key_configured(vault_ref.as_ref(), cid)
-                };
-                let bstate = provider_badge_state(cid, active_pid, configured);
-                badge.set_text(provider_badge_label(bstate, fr));
-                badge.remove_css_class("openscreen-badge-accent");
-                badge.remove_css_class("openscreen-badge-saved");
-                badge.remove_css_class("openscreen-badge-muted");
-                badge.add_css_class(provider_badge_css_class(bstate));
-
-                card_w.remove_css_class("openscreen-card");
-                card_w.remove_css_class("openscreen-card-active");
-                card_w.add_css_class(if bstate == ProviderBadgeState::Active {
-                    "openscreen-card-active"
-                } else {
-                    "openscreen-card"
-                });
-
-                if cid == "fal" {
-                    use_fal_btn.set_visible(bstate == ProviderBadgeState::KeySaved);
-                }
-            }
+            *det_ref.borrow_mut() =
+                detect_harnesses_for_app(&dir_ref, has_fal_api_key(vault_ref.as_ref()));
+            reb();
         })
     };
 
-    let populate_model_dropdown = {
-        let avail_ref = Rc::clone(&available_models);
-        let sync_ref = Rc::clone(&chat_syncing);
-        let dd_ref = model_dropdown.clone();
-        Rc::new(move |mut list: Vec<String>, selected_model: &str| {
-            let trimmed = selected_model.trim();
-            if !trimmed.is_empty() && !list.iter().any(|m| m == trimmed) {
-                list.insert(0, trimmed.to_string());
-            }
-            if list.is_empty() {
-                list.push("default-model".to_string());
-            }
-            let refs: Vec<&str> = list.iter().map(String::as_str).collect();
-            let pos = list.iter().position(|m| m == trimmed).unwrap_or(0) as u32;
-            let prev = sync_ref.replace(true);
-            dd_ref.set_model(Some(&gtk4::StringList::new(&refs)));
-            dd_ref.set_selected(pos);
-            sync_ref.set(prev);
-            *avail_ref.borrow_mut() = list;
-        })
-    };
-
-    let load_provider_editor = {
-        let vault_ref = Rc::clone(&vault);
-        let settings_ref = Rc::clone(&settings);
-        let refresh_cards = Rc::clone(&refresh_provider_cards);
-        let pop_models = Rc::clone(&populate_model_dropdown);
-        let title_ref = ed_title.clone();
-        let k_ref = key_entry.clone();
-        let m_ref = model_entry.clone();
-        let u_ref = base_url_entry.clone();
-        let r_row = reasoning_row.clone();
-        let r_dd = reasoning_dd.clone();
-        let sync_ref = Rc::clone(&chat_syncing);
-        Rc::new(move |pid: &str| {
-            let label = LLM_PROVIDER_SPECS
-                .iter()
-                .find(|&&(id, _)| id == pid)
-                .map(|&(_, l)| l)
-                .unwrap_or(pid);
-            title_ref.set_text(&format!("{label} · Configuration"));
-            refresh_cards();
-            let existing = vault_ref
-                .get_secret(&llm_secret_account(pid))
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    if pid == "fal" {
-                        vault_ref.get_secret("openscreen.tts.fal").ok().flatten()
-                    } else {
-                        None
-                    }
-                })
-                .map(|s| s.expose().to_string())
-                .unwrap_or_default();
-            let mut curated = curated_models_for_provider(pid);
-            if pid == "openrouter" {
-                let preferred = "anthropic/claude-3.5-sonnet";
-                if let Some(pos) = curated.iter().position(|m| m == preferred) {
-                    let m = curated.remove(pos);
-                    curated.insert(0, m);
-                } else {
-                    curated.insert(0, preferred.to_string());
-                }
-            }
-            let s = settings_ref.borrow();
-            let (chosen_model, chosen_url, chosen_effort) = if s.llm_config.provider == pid {
-                (
-                    s.llm_config.model.clone(),
-                    s.llm_config.base_url.as_deref().unwrap_or("").to_string(),
-                    s.llm_config.reasoning_effort.clone(),
-                )
-            } else {
-                (
-                    curated.first().cloned().unwrap_or_default(),
-                    String::new(),
-                    None,
-                )
-            };
-            drop(s);
-
-            let prev = sync_ref.replace(true);
-            k_ref.set_text(&existing);
-            m_ref.set_text(&chosen_model);
-            u_ref.set_text(&chosen_url);
-            r_row.set_visible(provider_supports_reasoning(pid));
-            let eff_pos = chosen_effort
-                .as_deref()
-                .and_then(|e| REASONING_EFFORTS.iter().position(|&(id, _)| id == e))
-                .map(|i| (i + 1) as u32)
-                .unwrap_or(0);
-            r_dd.set_selected(eff_pos);
-            sync_ref.set(prev);
-
-            pop_models(curated, &chosen_model);
-        })
-    };
-
-    // Wire `fal.ai` banner click (edit) and explicit `Use for Chat` button
-    {
-        let sel_ref = Rc::clone(&selected_pid);
-        let load_fn = Rc::clone(&load_provider_editor);
-        fal_banner_btn.connect_clicked(move |_| {
-            *sel_ref.borrow_mut() = "fal".to_string();
-            load_fn("fal");
-        });
-    }
-    {
-        let sel_ref = Rc::clone(&selected_pid);
-        let settings_ref = Rc::clone(&settings);
-        let dir_ref = config_dir.clone();
-        let load_fn = Rc::clone(&load_provider_editor);
-        let st_ref = key_status.clone();
-        let on_changed = Rc::clone(&on_ai_settings_changed);
-        use_fal_for_chat_btn.connect_clicked(move |_| {
-            {
-                let mut s = settings_ref.borrow_mut();
-                let _ = activate_fal_for_chat(&mut s, &dir_ref);
-            }
-            *sel_ref.borrow_mut() = "fal".to_string();
-            load_fn("fal");
-            st_ref.set_text(if fr {
-                "fal.ai (google/gemini-4-hydrogen) activé pour le Chat IA."
-            } else {
-                "Activated fal.ai (google/gemini-4-hydrogen) for Chat AI."
-            });
-            on_changed();
-        });
-    }
-
-    for (idx, &pid) in byok_display_order.iter().enumerate() {
-        let label = LLM_PROVIDER_SPECS
-            .iter()
-            .find(|&&(id, _)| id == pid)
-            .map(|&(_, l)| l)
-            .unwrap_or(pid);
-        let def_model = if pid == "openrouter" {
-            "anthropic/claude-3.5-sonnet".to_string()
-        } else {
-            curated_models_for_provider(pid)
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| "—".to_string())
-        };
-
-        let card_btn = gtk4::Button::new();
-        card_btn.add_css_class("openscreen-card");
-        let box_v = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-        let top_r = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let name_l = gtk4::Label::new(Some(label));
-        name_l.add_css_class("heading");
-        name_l.set_xalign(0.0);
-        name_l.set_hexpand(true);
-        let badge = gtk4::Label::new(None);
-        top_r.append(&name_l);
-        top_r.append(&badge);
-
-        let mod_l = gtk4::Label::new(Some(&def_model));
-        mod_l.add_css_class("caption");
-        mod_l.add_css_class("openscreen-muted");
-        mod_l.set_xalign(0.0);
-        box_v.append(&top_r);
-        box_v.append(&mod_l);
-        card_btn.set_child(Some(&box_v));
-
-        provider_cards
-            .borrow_mut()
-            .push((pid, card_btn.clone().upcast::<gtk4::Widget>(), badge));
-
-        {
-            let sel_ref = Rc::clone(&selected_pid);
-            let load_fn = Rc::clone(&load_provider_editor);
-            card_btn.connect_clicked(move |_| {
-                *sel_ref.borrow_mut() = pid.to_string();
-                load_fn(pid);
-            });
-        }
-        grid.attach(&card_btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
-    }
-
-    load_provider_editor(&selected_pid.borrow());
-
-    // Selecting from curated Model dropdown syncs to `model_entry`
-    {
-        let avail_ref = Rc::clone(&available_models);
-        let sync_ref = Rc::clone(&chat_syncing);
-        let m_ref = model_entry.clone();
-        model_dropdown.connect_selected_notify(move |dd| {
-            if sync_ref.get() {
-                return;
-            }
-            if let Some(model_id) = avail_ref.borrow().get(dd.selected() as usize) {
-                m_ref.set_text(model_id);
-            }
-        });
-    }
-
-    // Reasoning effort change persists immediately when editing the active provider
-    {
-        let sel_ref = Rc::clone(&selected_pid);
-        let s_ref = Rc::clone(&settings);
-        let dir_ref = config_dir.clone();
-        let sync_ref = Rc::clone(&chat_syncing);
-        reasoning_dd.connect_selected_notify(move |dd| {
-            if sync_ref.get() {
-                return;
-            }
-            let pid = sel_ref.borrow().clone();
-            let chosen = dd
-                .selected()
-                .checked_sub(1)
-                .and_then(|i| REASONING_EFFORTS.get(i as usize))
-                .map(|&(id, _)| id.to_string());
-            let mut s = s_ref.borrow_mut();
-            if s.llm_config.provider == pid {
-                s.llm_config.reasoning_effort = chosen;
-                let _ = save_persisted_settings(&dir_ref, &s);
-            }
-        });
-    }
-
-    // Refresh models button (async background query via `list_provider_models`)
-    {
-        let sel_ref = Rc::clone(&selected_pid);
-        let vault_ref = Rc::clone(&vault);
-        let k_ref = key_entry.clone();
-        let u_ref = base_url_entry.clone();
-        let m_ref = model_entry.clone();
-        let st_ref = key_status.clone();
-        let pop_models = Rc::clone(&populate_model_dropdown);
-        let btn_ref = refresh_models_btn.clone();
-        let d_weak = dialog.downgrade();
-        refresh_models_btn.connect_clicked(move |_| {
-            let pid = sel_ref.borrow().clone();
-            let env_keys = get_provider_definition(&pid)
-                .map(|d| d.env_keys)
-                .unwrap_or(&[]);
-            let draft_key = k_ref.text().trim().to_string();
-            let api_key = if !draft_key.is_empty() {
-                Some(draft_key)
-            } else {
-                resolve_provider_api_key(vault_ref.as_ref(), &pid, env_keys)
-                    .ok()
-                    .and_then(|(s, _)| s)
-                    .map(|s| s.expose().to_string())
-            };
-            let base_override = {
-                let u = u_ref.text().trim().to_string();
-                (!u.is_empty()).then_some(u)
-            };
-            btn_ref.set_sensitive(false);
-            st_ref.set_text(&if fr {
-                format!("Actualisation des modèles pour {pid}…")
-            } else {
-                format!("Refreshing models for {pid}…")
-            });
-
-            let (tx, rx) = mpsc::channel::<Vec<String>>();
-            let pid_w = pid.clone();
-            std::thread::spawn(move || {
-                let models =
-                    list_provider_models(&pid_w, base_override.as_deref(), api_key.as_deref());
-                let _ = tx.send(models);
-            });
-
-            let pop_p = Rc::clone(&pop_models);
-            let m_p = m_ref.clone();
-            let st_p = st_ref.clone();
-            let btn_p = btn_ref.clone();
-            let dw = d_weak.clone();
-            gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
-                if dw.upgrade().is_none() {
-                    return gtk4::glib::ControlFlow::Break;
-                }
-                if let Ok(models) = rx.try_recv() {
-                    let count = models.len();
-                    let cur_m = m_p.text().to_string();
-                    pop_p(models, &cur_m);
-                    btn_p.set_sensitive(true);
-                    st_p.set_text(&if fr {
-                        format!("{count} modèles chargés pour {pid}.")
-                    } else {
-                        format!("Loaded {count} models for {pid}.")
-                    });
-                    return gtk4::glib::ControlFlow::Break;
-                }
-                gtk4::glib::ControlFlow::Continue
-            });
-        });
-    }
-
-    // Save & use button
-    {
-        let sel_ref = Rc::clone(&selected_pid);
-        let vault_ref = Rc::clone(&vault);
-        let settings_ref = Rc::clone(&settings);
-        let refresh_cards = Rc::clone(&refresh_provider_cards);
-        let sync_voice = Rc::clone(&sync_voice_fal_slot);
-        let on_changed = Rc::clone(&on_ai_settings_changed);
-        let k_ref = key_entry.clone();
-        let m_ref = model_entry.clone();
-        let u_ref = base_url_entry.clone();
-        let r_dd = reasoning_dd.clone();
-        let edits_sw = allow_edits_sw.clone();
-        let st_ref = key_status.clone();
-        let dir_ref = config_dir.clone();
-        save_key_btn.connect_clicked(move |_| {
-            let pid = sel_ref.borrow().clone();
-            let key_val = k_ref.text().trim().to_string();
-            let _ = vault_ref.set_secret(&llm_secret_account(&pid), &SecretString::new(key_val));
-            let chosen_effort = if provider_supports_reasoning(&pid) {
-                r_dd.selected()
-                    .checked_sub(1)
-                    .and_then(|i| REASONING_EFFORTS.get(i as usize))
-                    .map(|&(id, _)| id.to_string())
-            } else {
-                None
-            };
-            {
-                let mut s = settings_ref.borrow_mut();
-                s.llm_config.provider = pid.clone();
-                s.llm_config.model = m_ref.text().trim().to_string();
-                let u = u_ref.text().to_string();
-                s.llm_config.base_url = (!u.trim().is_empty()).then(|| u.trim().to_string());
-                s.llm_config.reasoning_effort = chosen_effort;
-                s.llm_config.allow_agent_edits = Some(edits_sw.is_active());
-                let _ = save_persisted_settings(&dir_ref, &s);
-            }
-            refresh_cards();
-            if let Some(cb) = sync_voice.borrow().as_ref() {
-                cb();
-            }
-            on_changed();
-            st_ref.set_text(&if fr {
-                format!("{pid} enregistré.")
-            } else {
-                format!("Saved {pid} to system keyring & settings.")
-            });
-        });
-    }
-
-    // Test Connection button (async probe via `HttpsSseTransport` + `run_agent_loop`)
-    {
-        let sel_ref = Rc::clone(&selected_pid);
-        let vault_ref = Rc::clone(&vault);
-        let doc_ref = Rc::clone(&doc);
-        let k_ref = key_entry.clone();
-        let m_ref = model_entry.clone();
-        let u_ref = base_url_entry.clone();
-        let st_ref = key_status.clone();
-        let testing_ref = Rc::clone(&testing_llm);
-        let btn_ref = test_conn_btn.clone();
-        let d_weak = dialog.downgrade();
-        test_conn_btn.connect_clicked(move |_| {
-            if testing_ref.get() {
-                return;
-            }
-            let pid = sel_ref.borrow().clone();
-            let env_keys = get_provider_definition(&pid)
-                .map(|d| d.env_keys)
-                .unwrap_or(&[]);
-            let draft_key = k_ref.text().trim().to_string();
-            let api_key = if !draft_key.is_empty() {
-                SecretString::new(draft_key)
-            } else {
-                resolve_provider_api_key(vault_ref.as_ref(), &pid, env_keys)
-                    .ok()
-                    .and_then(|(s, _)| s)
-                    .unwrap_or_default()
-            };
-            let base_override = {
-                let u = u_ref.text().trim().to_string();
-                (!u.is_empty()).then_some(u)
-            };
-            let local_url = pid == "openai-compatible"
-                && base_override.as_deref().is_some_and(|u| {
-                    u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")
-                });
-            if api_key.is_empty() && !local_url {
-                st_ref.set_text(&if fr {
-                    format!("Clé API manquante pour {pid}.")
-                } else {
-                    format!("Missing API key for {pid} — paste a key first.")
-                });
-                return;
-            }
-            let cfg =
-                match HttpsTransportConfig::for_provider(&pid, api_key, base_override.as_deref()) {
-                    Ok(c) => c,
-                    Err(err) => {
-                        st_ref.set_text(&format!("Config error: {err:#}"));
-                        return;
-                    }
-                };
-            let model_id = {
-                let m = m_ref.text().trim().to_string();
-                if m.is_empty() {
-                    curated_models_for_provider(&pid)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default()
-                } else {
-                    m
-                }
-            };
-
-            testing_ref.set(true);
-            btn_ref.set_sensitive(false);
-            st_ref.set_text(&if fr {
-                format!("Test de connexion {pid}…")
-            } else {
-                format!("Testing connection to {pid}…")
-            });
-
-            let (tx, rx) = mpsc::channel::<Result<String, String>>();
-            let doc_snap = doc_ref.borrow().clone();
-            let pid_w = pid.clone();
-            std::thread::spawn(move || {
-                let mut transport = HttpsSseTransport::new(cfg);
-                let loop_cfg = AgentLoopConfig {
-                    provider_id: pid_w.clone(),
-                    model: model_id,
-                    allow_agent_edits: false,
-                    reasoning_effort: None,
-                    max_turns: 1,
-                };
-                let outcome =
-                    match run_agent_loop(&doc_snap, &[], "Reply OK.", &loop_cfg, &mut transport) {
-                        Ok(out) => {
-                            let snippet: String = out.answer.trim().chars().take(48).collect();
-                            Ok(format!("✓ Connected {pid_w}: {snippet}"))
-                        }
-                        Err(err) => Err(format!("✗ Connection failed: {err:#}")),
-                    };
-                let _ = tx.send(outcome);
-            });
-
-            let testing_p = Rc::clone(&testing_ref);
-            let btn_p = btn_ref.clone();
-            let st_p = st_ref.clone();
-            let dw = d_weak.clone();
-            gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
-                if dw.upgrade().is_none() {
-                    return gtk4::glib::ControlFlow::Break;
-                }
-                if let Ok(res) = rx.try_recv() {
-                    testing_p.set(false);
-                    btn_p.set_sensitive(true);
-                    match res {
-                        Ok(msg) | Err(msg) => st_p.set_text(&msg),
-                    }
-                    return gtk4::glib::ControlFlow::Break;
-                }
-                gtk4::glib::ControlFlow::Continue
-            });
-        });
-    }
-
-    // Clear Key button
-    {
-        let sel_ref = Rc::clone(&selected_pid);
-        let vault_ref = Rc::clone(&vault);
-        let refresh_cards = Rc::clone(&refresh_provider_cards);
-        let sync_voice = Rc::clone(&sync_voice_fal_slot);
-        let on_changed = Rc::clone(&on_ai_settings_changed);
-        let k_ref = key_entry.clone();
-        let st_ref = key_status.clone();
-        clear_key_btn.connect_clicked(move |_| {
-            let pid = sel_ref.borrow().clone();
-            let _ = vault_ref.delete_secret(&llm_secret_account(&pid));
-            if pid == "fal" {
-                let _ = vault_ref.delete_secret("openscreen.tts.fal");
-            }
-            k_ref.set_text("");
-            refresh_cards();
-            if let Some(cb) = sync_voice.borrow().as_ref() {
-                cb();
-            }
-            on_changed();
-            st_ref.set_text(&if fr {
-                format!("Clé effacée pour {pid}.")
-            } else {
-                format!("Cleared API key for {pid}.")
-            });
-        });
-    }
-
-    chat_box.append(&fal_banner);
-    chat_box.append(&grid);
-    chat_box.append(&editor_card);
     tab_stack.add_named(&wrap_tab(&chat_box), Some("chat"));
 
     // =========================================================================
@@ -4879,9 +4819,9 @@ pub fn build_ai_settings_dialog(
     // =========================================================================
     let voice_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     let voice_hdr = gtk4::Label::new(Some(if fr {
-        "Voix et synchronisation labiale · fal.ai"
+        "Voix, synchronisation labiale & traduction · fal.ai"
     } else {
-        "Voice & Lip-Sync · fal.ai"
+        "Voice, Lip-Sync & Translation · fal.ai"
     }));
     voice_hdr.add_css_class("title-4");
     voice_hdr.set_xalign(0.0);
@@ -4929,9 +4869,9 @@ pub fn build_ai_settings_dialog(
         (false, false) => "Paste your fal.ai API key…",
     }));
     let fal_shared_note = gtk4::Label::new(Some(if fr {
-        "Partagée avec le Chat IA. La génération voix & synchro labiale demande toujours confirmation avant de se lancer."
+        "Partagée avec OpenCode (ACP) et la traduction des sous-titres. La génération voix & synchro labiale demande toujours confirmation avant de se lancer."
     } else {
-        "Shared with Chat AI. Voice & lip-sync generation always asks for confirmation before running."
+        "Shared with OpenCode (ACP) and caption translation. Voice & lip-sync generation always asks for confirmation before running."
     }));
     fal_shared_note.add_css_class("caption");
     fal_shared_note.add_css_class("openscreen-muted");
@@ -4961,7 +4901,6 @@ pub fn build_ai_settings_dialog(
             note_ref.set_visible(present);
         })
     };
-    *sync_voice_fal_slot.borrow_mut() = Some(Rc::clone(&sync_fal_voice_ui));
 
     let cur_audio = settings.borrow().tts_audio_config.clone();
 
@@ -6476,91 +6415,39 @@ mod tests {
     }
 
     #[test]
-    fn fal_saved_key_badge_states_detection_and_explicit_activation() {
-        use super::{
-            activate_fal_for_chat, has_saved_fal_key_for_chat_cta,
-            is_active_chat_provider_configured, provider_badge_css_class, provider_badge_label,
-            provider_badge_state, ProviderBadgeState,
+    fn acp_harness_settings_config_and_fal_key_sharing_roundtrip() {
+        use super::{has_fal_api_key, tts_secret_account};
+        use openscreen_app::acp_runtime::{
+            detect_harnesses_for_app, load_acp_config, save_acp_config, AcpHarnessConfig,
         };
-        use openscreen_core::secrets::InMemorySecretStore;
+        use openscreen_core::secrets::{InMemorySecretStore, SecretStore, SecretString};
 
-        // 1. 3-state provider badge helper (Active vs Key saved vs API key) in EN & FR.
-        assert_eq!(
-            provider_badge_state("fal", "fal", true),
-            ProviderBadgeState::Active
-        );
-        assert_eq!(
-            provider_badge_state("fal", "google", true),
-            ProviderBadgeState::KeySaved
-        );
-        assert_eq!(
-            provider_badge_state("google", "google", false),
-            ProviderBadgeState::ApiKey
-        );
-        assert_eq!(provider_badge_label(ProviderBadgeState::Active, false), "✓ Active");
-        assert_eq!(provider_badge_label(ProviderBadgeState::Active, true), "✓ Actif");
-        assert_eq!(provider_badge_label(ProviderBadgeState::KeySaved, false), "Key saved");
-        assert_eq!(provider_badge_label(ProviderBadgeState::KeySaved, true), "Clé enregistrée");
-        assert_eq!(provider_badge_label(ProviderBadgeState::ApiKey, false), "··· API key");
-        assert_eq!(provider_badge_label(ProviderBadgeState::ApiKey, true), "··· Clé API");
-        assert_eq!(
-            provider_badge_css_class(ProviderBadgeState::Active),
-            "openscreen-badge-accent"
-        );
-        assert_eq!(
-            provider_badge_css_class(ProviderBadgeState::KeySaved),
-            "openscreen-badge-saved"
-        );
-        assert_eq!(
-            provider_badge_css_class(ProviderBadgeState::ApiKey),
-            "openscreen-badge-muted"
-        );
-
-        // 2. Saved fal key while active Chat provider is unconfigured `google` does NOT auto-activate.
-        let cfg_dir = std::env::temp_dir().join(format!("os_linux_fal_ux_{}", next_unique_id("f")));
+        let cfg_dir = std::env::temp_dir().join(format!("os_linux_acp_dlg_{}", next_unique_id("a")));
         let vault = InMemorySecretStore::new();
-        let mut settings = PersistedNativeSettings::default();
-        assert_eq!(settings.llm_config.provider, "google");
-        assert!(!is_active_chat_provider_configured(&vault, &settings.llm_config));
-        assert!(!has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
+        assert_eq!(load_acp_config(&cfg_dir).harness_id, None);
 
         vault
             .set_secret(&tts_secret_account("fal"), &SecretString::new("fal-linux-key-1234"))
             .unwrap();
-        assert!(!is_active_chat_provider_configured(&vault, &settings.llm_config));
-        assert!(has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
-        assert_eq!(
-            provider_badge_state("fal", &settings.llm_config.provider, true),
-            ProviderBadgeState::KeySaved
-        );
+        assert!(has_fal_api_key(&vault));
 
-        // 3. Explicit activation switches provider to `fal` + `google/gemini-4-hydrogen` and persists.
-        activate_fal_for_chat(&mut settings, &cfg_dir).unwrap();
-        assert_eq!(settings.llm_config.provider, "fal");
-        assert_eq!(settings.llm_config.model, "google/gemini-4-hydrogen");
-        assert!(is_active_chat_provider_configured(&vault, &settings.llm_config));
-        assert!(!has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
-        assert_eq!(
-            provider_badge_state("fal", &settings.llm_config.provider, true),
-            ProviderBadgeState::Active
-        );
-        let reloaded = load_persisted_settings(&cfg_dir);
-        assert_eq!(reloaded.llm_config.provider, "fal");
-        assert_eq!(reloaded.llm_config.model, "google/gemini-4-hydrogen");
+        let acp_cfg = AcpHarnessConfig {
+            harness_id: Some("opencode".into()),
+            use_fal_with_opencode: true,
+            allow_openscreen_edits: true,
+            ..Default::default()
+        };
+        save_acp_config(&cfg_dir, &acp_cfg).unwrap();
+        let reloaded = load_acp_config(&cfg_dir);
+        assert_eq!(reloaded.harness_id.as_deref(), Some("opencode"));
+        assert!(reloaded.use_fal_with_opencode);
+        assert!(reloaded.allow_openscreen_edits);
 
-        // 4. Legacy `openscreen.tts.fal` fallback and local `openai-compatible` URL guard.
-        vault.delete_secret(&tts_secret_account("fal")).unwrap();
-        vault
-            .set_secret("openscreen.tts.fal", &SecretString::new("fal-legacy-linux"))
-            .unwrap();
-        settings.llm_config.provider = "anthropic".into();
-        assert!(!is_active_chat_provider_configured(&vault, &settings.llm_config));
-        assert!(has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
-
-        settings.llm_config.provider = "openai-compatible".into();
-        settings.llm_config.base_url = Some("http://127.0.0.1:11434/v1".into());
-        assert!(is_active_chat_provider_configured(&vault, &settings.llm_config));
-        assert!(!has_saved_fal_key_for_chat_cta(&vault, &settings.llm_config));
+        let snap = detect_harnesses_for_app(&cfg_dir, has_fal_api_key(&vault));
+        assert!(snap.has_fal_key);
+        assert!(snap.harnesses.iter().any(|h| h.id == "opencode"));
+        assert!(snap.harnesses.iter().any(|h| h.id == "claude-code"));
+        assert!(snap.harnesses.iter().any(|h| h.id == "custom"));
 
         let _ = std::fs::remove_dir_all(&cfg_dir);
     }

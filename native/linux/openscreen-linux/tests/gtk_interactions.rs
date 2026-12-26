@@ -411,7 +411,112 @@ fn gtk4_interactive_behaviors_under_xvfb() {
     check_transcript_selection_and_writing_surface(&app);
     check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(&app);
     check_responsive_window_resize_and_dialogs_across_resolutions(&app);
+    check_acp_chat_panel_and_settings_wizard(&app);
     check_restart_keeps_the_take_until_the_next_one_records(&app);
+}
+
+fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
+    let root = std::env::temp_dir().join(format!("os_gtk_acp_{}", next_unique_id("a")));
+    let cfg = root.join("config");
+    let catalog = LocaleCatalog::load_default("en");
+    let doc = make_two_clip_transcribed_doc();
+    let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
+
+    // 1. Canonical ACP GTK4 widget handles exist with stable widget names for parity checks.
+    assert_eq!(win.chat.acp_wizard_root.widget_name(), "chat-acp-wizard");
+    assert_eq!(
+        win.chat.acp_model_mode_row.widget_name(),
+        "chat-acp-model-mode"
+    );
+    assert_eq!(
+        win.chat.acp_auth_banner_box.widget_name(),
+        "chat-acp-auth-banner"
+    );
+    assert_eq!(
+        win.chat.acp_permission_box.widget_name(),
+        "chat-acp-permission-box"
+    );
+    assert!(!win.chat.acp_permission_box.get_visible());
+    assert!(!win.chat.acp_auth_banner_box.get_visible());
+    assert!(!win.chat.acp_model_mode_row.get_visible());
+
+    // 2. Wizard displays the canonical 6 harnesses (OpenCode featured first) and toggles cleanly.
+    let mut wiz_widgets = Vec::new();
+    collect_widgets(&win.chat.acp_wizard_root, &mut wiz_widgets);
+    let labels: Vec<String> = wiz_widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk4::Label>().map(|l| l.text().to_string()))
+        .collect();
+    for expected in [
+        "OpenCode",
+        "Claude Code",
+        "Codex",
+        "Antigravity (agy)",
+        "DeepSeek Harness (dsh)",
+        "Custom ACP Agent",
+    ] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "ACP Wizard missing canonical harness `{expected}`; found labels: {labels:?}"
+        );
+    }
+
+    // 3. AI Settings dialog exposes the 4 canonical tabs (ACP Harness, MCP, Transcription,
+    //    Voice, Lip-Sync & Translation) and the `settings-acp-harness` container.
+    let vault = Rc::new(LinuxSecretServiceStore::new(
+        "openscreen-gtk-acp-test",
+        root.join("vault.json"),
+    ));
+    let settings = Rc::new(RefCell::new(PersistedNativeSettings::default()));
+    let legacy_bundle = Rc::new(RefCell::new(LinuxPreferencesBundle::default()));
+    let mcp = Rc::new(RefCell::new(McpRuntimeController::new(root.clone())));
+    let ai_dlg = build_ai_settings_dialog(
+        AiSettingsDialogDeps {
+            vault: Rc::clone(&vault),
+            settings: Rc::clone(&settings),
+            legacy_bundle,
+            mcp_runtime: mcp,
+            doc: Rc::clone(&win.doc),
+            config_dir: cfg.clone(),
+            on_doc_changed: Rc::new(|| {}),
+            on_ai_settings_changed: Rc::new(|| {}),
+            initial_tab: Default::default(),
+        },
+        &catalog,
+    );
+    let child = ai_dlg.child().expect("AiSettingsDialog child");
+    let mut dlg_widgets = Vec::new();
+    collect_widgets(&child, &mut dlg_widgets);
+    assert!(
+        dlg_widgets
+            .iter()
+            .any(|w| w.widget_name() == "settings-acp-harness"),
+        "AiSettingsDialog must expose `settings-acp-harness`"
+    );
+    let tab_labels: Vec<String> = dlg_widgets
+        .iter()
+        .filter_map(|w| {
+            w.downcast_ref::<gtk4::ToggleButton>()
+                .and_then(|b| b.label().map(|s| s.to_string()))
+        })
+        .collect();
+    for expected_tab in [
+        "ACP Harness",
+        "MCP",
+        "Transcription",
+        "Voice, Lip-Sync & Translation",
+    ] {
+        assert!(
+            tab_labels.iter().any(|l| l == expected_tab),
+            "AiSettingsDialog missing canonical tab `{expected_tab}`; got: {tab_labels:?}"
+        );
+    }
+    finish_unpresented_dialog(ai_dlg);
+
+    // 4. Clean disconnect & shutdown are idempotent with zero panics or leaks.
+    win.chat.disconnect();
+    win.chat.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Drives the real HUD against a stand-in for the capture helper.
@@ -714,6 +819,7 @@ fn check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(app: &a
             doc: Rc::clone(&win.doc),
             config_dir: cfg.clone(),
             on_doc_changed: Rc::new(|| {}),
+            on_ai_settings_changed: Rc::new(|| {}),
             initial_tab: Default::default(),
         },
         &catalog,
@@ -1598,6 +1704,7 @@ fn check_responsive_window_resize_and_dialogs_across_resolutions(app: &adw::Appl
                     doc: Rc::clone(&win.doc),
                     config_dir: cfg.clone(),
                     on_doc_changed: Rc::new(|| {}),
+                    on_ai_settings_changed: Rc::new(|| {}),
                     initial_tab: Default::default(),
                 },
                 &catalog,

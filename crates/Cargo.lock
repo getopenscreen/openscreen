@@ -1559,6 +1559,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
  "image",
+ "openscreen-acp",
  "openscreen-compositor",
  "openscreen-core",
  "openscreen-mcp",
@@ -1652,6 +1653,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "image",
+ "openscreen-acp",
  "openscreen-app",
  "openscreen-compositor",
  "openscreen-core",

@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use openscreen_core::ai::get_provider_definition;
 use openscreen_core::secrets::{
     resolve_provider_api_key, AudioConfig, CredentialSource, LlmConfig, McpSettings, SecretStore,
     SecretString, AUDIO_CONFIG_FILE, LLM_CONFIG_FILE, MCP_SETTINGS_FILE,
@@ -21,9 +20,7 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const TTS_CONFIG_FILE: &str = "tts-config.json";
 pub const RECORDINGS_LOCATION_FILE: &str = "recordings-location.json";
 
-/// Canonical LLM provider specs matching `openscreen_core::ai::PROVIDER_DEFINITIONS`.
-/// Index 0 remains `"google"` for persisted-settings compatibility; `"fal"` is appended at index 8
-/// and highlighted first in the Chat AI UI while preserving all 8 existing BYOK providers.
+/// Legacy LLM provider specs retained for persisted-settings backwards compatibility.
 pub const LLM_PROVIDER_SPECS: &[(&str, &str)] = &[
     ("google", "Gemini API"),
     ("openai", "OpenAI API"),
@@ -710,13 +707,10 @@ const RECORDING_CONFIG_FILE: &str = "recording-settings.json";
 
 impl Default for PersistedNativeSettings {
     fn default() -> Self {
-        let default_model = get_provider_definition("google")
-            .map(|d| d.default_model)
-            .unwrap_or("gemini-3-flash-preview");
         Self {
             llm_config: LlmConfig {
                 provider: "google".to_string(),
-                model: default_model.to_string(),
+                model: "gemini-3-flash-preview".to_string(),
                 base_url: None,
                 reasoning_effort: None,
                 allow_agent_edits: Some(true),

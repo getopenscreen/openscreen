@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use openscreen_core::ai::{run_agent_loop, AgentLoopConfig, AgentTransport, ChatMessage};
+use openscreen_core::ai::ChatMessage;
 use openscreen_core::audio_live::{resolve_audio_mix, AudioMixerPlan};
 use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
@@ -830,8 +830,8 @@ pub enum DropdownKind {
     CaptionDisplayLang,
     WhisperModel,
     Locale,
-    LlmModel,
-    ReasoningEffort,
+    AcpModel,
+    AcpMode,
     MediaTranscriptLang,
     TimelineContext,
     MediaCardContext,
@@ -856,8 +856,8 @@ pub enum DropdownOptionAction {
     SelectCaptionDisplayLang(Option<String>),
     SelectWhisperModel(usize),
     SelectLocale(String),
-    SelectLlmModel(String),
-    SelectReasoningEffort(String),
+    AcpSelectModel(String),
+    AcpSelectMode(String),
     SelectMediaTranscriptLang(String),
     ContextDeleteItem(String),
     ContextDuplicateItem(String),
@@ -1077,10 +1077,32 @@ pub enum ControlVisual {
     },
     ExportFormatCard(crate::lucide_data::VectorIcon),
     ExportQualityCard,
-    ProviderCard {
-        model: String,
+    AcpHarnessCard {
+        tagline: String,
+        badge_kind: crate::acp_ui::AcpBadgeKind,
+        badge_label: String,
+        selected: bool,
         connected: bool,
-        badge_state: ProviderCardBadgeState,
+    },
+    AcpStatusBanner {
+        tone: crate::acp_ui::AcpBannerTone,
+        subtitle: String,
+    },
+    AcpPermissionCard {
+        scope: openscreen_acp::PermissionScope,
+        tool_name: String,
+        description: String,
+    },
+    AcpToolCard {
+        status: crate::acp_ui::AcpToolCallStatus,
+        scope: openscreen_acp::PermissionScope,
+        summary: String,
+    },
+    AcpThoughtToggle {
+        expanded: bool,
+    },
+    AcpPlanStrip {
+        entries: Vec<(String, String)>,
     },
     PrimaryIconButton(crate::lucide_data::VectorIcon),
     SettingsToggleRow {
@@ -1280,19 +1302,37 @@ pub enum InspectorControlAction {
     DialogCancel,
     DialogSettingsTab(SettingsTab),
     DialogToggleAgentEdits,
-    SelectLlmProvider(usize),
     SelectWhisperModel(usize),
-    SelectReasoningEffort(String),
     SelectMediaTranscriptLang(String),
     OpenDropdown(DropdownKind),
     ToggleAutoTranscribe,
     SelectSttLanguage(&'static str),
     TranscribeActiveClip,
     FocusSettingsField(InputFocusTarget),
-    SaveLlmApiKey,
-    ClearLlmApiKey,
-    TestLlmConnection,
-    ActivateFalForChat,
+    AcpSelectHarness(String),
+    AcpToggleUseFalWithOpenCode,
+    AcpOpenFalVoiceSettings,
+    AcpInstallManagedOpenCode,
+    AcpRecheckHarnesses,
+    AcpBrowseRegistry,
+    AcpSelectRegistryAgent(usize),
+    AcpSaveCustomHarness,
+    AcpToggleAllowEdits,
+    AcpConnect,
+    AcpDisconnect,
+    AcpOpenWizard,
+    AcpSwitchToOpenCodeFal,
+    AcpCopyInstallCommand,
+    AcpCopyLiveMcpSnippet,
+    AcpCopyAuthLoginCommand,
+    AcpDismissAuthBanner,
+    AcpToggleThought(usize),
+    AcpRespondPermission {
+        request_id: String,
+        allow: bool,
+    },
+    AcpSelectModel(String),
+    AcpSelectMode(String),
     SaveTtsApiKey,
     ClearTtsApiKey,
     ToggleMcpServer,
@@ -1314,8 +1354,6 @@ pub enum InspectorControlAction {
     ChatCancelTurn,
     ChatUndoBatch,
     ChatSummarize,
-    RefreshLlmModels,
-    SelectLlmModel(String),
     ApplyStylePresetById(String),
     PresetStartCreate,
     PresetSubmitCreate,
@@ -1377,8 +1415,6 @@ pub enum InspectorControlAction {
     ManageRecReveal(PathBuf),
     ManageRecDelete(PathBuf),
     ShortcutBeginCapture(crate::shortcuts_store::ShortcutActionId),
-    SettingsOpenProvider(usize),
-    SettingsBackToProviders,
     ToggleAudioTts,
     PresetRequestDelete(String),
     PresetCancelDelete,
@@ -1659,11 +1695,10 @@ pub struct EditorLayout {
     pub chat_settings_btn: RectF,
     pub chat_history_btn: RectF,
     pub chat_new_btn: RectF,
-    pub chat_onboarding_btn: RectF,
-    pub chat_fal_primary_btn: Option<RectF>,
-    pub chat_fal_secondary_btn: Option<RectF>,
+    pub chat_harness_pill_rect: RectF,
     pub topbar_update_btn: RectF,
     pub chat_model_pill_rect: RectF,
+    pub chat_mode_pill_rect: RectF,
     pub chat_content_height: f32,
     pub auto_enhance_popover_panel: Option<RectF>,
     pub auto_enhance_popover_controls: Vec<PanelControl>,
@@ -3255,8 +3290,19 @@ pub fn find_editable_text_box_at(
             && !layout.chat_send_btn.contains(px, py)
             && !(layout.chat_model_pill_rect.width > 0.0
                 && layout.chat_model_pill_rect.contains(px, py))
+            && !(layout.chat_mode_pill_rect.width > 0.0
+                && layout.chat_mode_pill_rect.contains(px, py))
         {
             return Some(chat_g);
+        }
+    }
+    if layout.chat_panel.is_some() && layout.chat_messages_rect.contains(px, py) {
+        for ctrl in layout.chat_controls.iter().rev() {
+            if ctrl.rect.contains(px, py) {
+                if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                    return Some(geom);
+                }
+            }
         }
     }
     if state.mode == EditorWorkspaceMode::Edit
@@ -3285,6 +3331,15 @@ pub fn find_editable_text_box_for_target(
     }
     if state.dialog != ActiveDialog::None {
         for ctrl in &layout.dialog_controls {
+            if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+                if g.target == target {
+                    return Some(g);
+                }
+            }
+        }
+    }
+    if layout.chat_panel.is_some() {
+        for ctrl in &layout.chat_controls {
             if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
                 if g.target == target {
                     return Some(g);
@@ -3878,14 +3933,6 @@ pub const COLOR_PALETTE: &[(&str, u32)] = &[
 
 pub const ASPECT_PRESETS: &[&str] = &["Auto", "16:9", "9:16", "1:1", "4:3", "4:5", "16:10", "10:16"];
 
-pub const LLM_PROVIDERS: &[&str] = &[
-    "Gemini",
-    "OpenAI",
-    "Claude",
-    "Mistral",
-    "OpenRouter",
-    "Custom / Ollama",
-];
 pub const WHISPER_MODELS: &[&str] = &["Tiny", "Base", "Small", "Medium", "Large v3 Turbo"];
 pub const TTS_PROVIDERS: &[&str] =
     &["Gemini", "ElevenLabs", "Kokoro (Local)", "Piper (Local)", "HeyGen", "fal.ai"];
@@ -3930,9 +3977,8 @@ pub enum InputFocusTarget {
     ChatInput,
     MediaSearch,
     ProjectTitle,
-    SettingsApiKey,
-    SettingsModel,
-    SettingsBaseUrl,
+    AcpCustomCommand,
+    AcpCustomArgs,
     SettingsTtsApiKey,
     SettingsTtsVoice,
     McpPortInput,
@@ -3969,7 +4015,6 @@ pub struct EditorPilotState {
     pub presets_menu_open: bool,
     pub dialog: ActiveDialog,
     pub settings_tab: SettingsTab,
-    pub llm_provider_idx: usize,
     pub whisper_model_idx: usize,
     pub auto_transcribe_import: bool,
     pub timeline_sec: f64,
@@ -3977,9 +4022,8 @@ pub struct EditorPilotState {
     pub dirty: bool,
     pub mute_recording: bool,
     pub selected_id: Option<String>,
-    pub provider_id: String,
-    pub model_id: String,
     pub allow_agent_edits: bool,
+    pub acp: crate::acp_ui::AcpUiState,
     pub chat_history: Vec<ChatMessage>,
     pub chat_messages: Vec<String>,
     pub bg_tab: BgTabKind,
@@ -4066,13 +4110,11 @@ pub struct EditorPilotState {
     pub preset_expanded_id: Option<String>,
     pub preset_confirm_delete_id: Option<String>,
     pub dialog_scroll_y: f32,
-    pub settings_provider_detail_open: bool,
     pub clip_picker_open: bool,
     pub panel_sizes: crate::panel_resize::PanelSizes,
     pub audio_tts_expanded: bool,
     pub chat_sessions: crate::chat_store::ChatSessionStore,
     pub chat_undo_batch_doc: Option<AxcutDocument>,
-    pub available_llm_models: Vec<String>,
     pub export_running: bool,
     pub export_last_output_path: Option<PathBuf>,
     pub rec_system_audio: bool,
@@ -4143,14 +4185,9 @@ pub struct EditorPilotState {
     pub edit_clip_video_w: u32,
     pub edit_clip_video_h: u32,
     // Persisted AI / STT / TTS Settings
-    pub llm_base_url: String,
-    pub settings_api_key_draft: String,
-    pub settings_api_key_status: String,
-    /// True when a `fal.ai` key exists in vault (`openscreen.llm.fal` / legacy `openscreen.tts.fal`)
+    /// True when a `fal.ai` key exists in vault (`openscreen.tts.fal` / `openscreen.llm.fal`)
     /// or env (`FAL_KEY` / `FAL_API_KEY`), refreshed by `refresh_credential_statuses`.
     pub fal_key_saved: bool,
-    /// Set of LLM provider IDs that currently have a configured credential in vault/env.
-    pub configured_llm_providers: std::collections::BTreeSet<String>,
     pub stt_language: String,
     pub stt_status: String,
     pub tts_voice: String,
@@ -4165,8 +4202,6 @@ pub struct EditorPilotState {
     pub open_dropdown: Option<OpenDropdownState>,
     /// Reusable floating `216 px` ColorField / Custom Gradient popover (`#229`).
     pub color_picker: Option<ColorPickerPopoverState>,
-    /// LLM reasoning effort (`"low"` | `"medium"` | `"high"`) persisted in `LlmConfig` (`B-8`).
-    pub reasoning_effort: String,
     /// Language selected in Media Stage for regenerating clip transcripts (`B-9`).
     pub media_transcript_lang: String,
     /// Latest release download URL populated by real HTTPS `CheckForUpdates` (`D-7`).
@@ -4236,8 +4271,6 @@ pub struct EditorPilotState {
     pub caption_translating: bool,
     pub caption_translate_error: Option<String>,
     pub preset_form_error: Option<String>,
-    pub settings_testing_llm: bool,
-    pub settings_loading_models: bool,
     pub available_update_version: Option<String>,
     pub gpu_backend_label: String,
     pub cursor_click_sound: bool,
@@ -4646,7 +4679,6 @@ impl EditorPilotState {
         let settings_dir = crate::settings_store::default_app_config_dir();
         let style_presets = crate::presets_store::StylePresetStore::new(&settings_dir).list();
         let chat_sessions = crate::chat_store::ChatSessionStore::load(&settings_dir, &doc.project.id);
-        let available_llm_models = crate::chat_store::curated_models_for_provider("google");
         let initial_rec_add_to_project = !doc.timeline.clips.is_empty();
         let voice_enhance_enabled = legacy
             .and_then(|m| m.get("voiceEnhance"))
@@ -4680,7 +4712,6 @@ impl EditorPilotState {
             presets_menu_open: false,
             dialog: ActiveDialog::None,
             settings_tab: SettingsTab::Llm,
-            llm_provider_idx: 0,
             whisper_model_idx: 1,
             auto_transcribe_import: true,
             timeline_sec: 0.0,
@@ -4688,9 +4719,8 @@ impl EditorPilotState {
             dirty: false,
             mute_recording,
             selected_id: None,
-            provider_id: "google".into(),
-            model_id: "gemini-3-flash-preview".into(),
             allow_agent_edits: true,
+            acp: crate::acp_ui::AcpUiState::default(),
             chat_history: Vec::new(),
             chat_messages: vec![welcome],
             bg_tab,
@@ -4783,13 +4813,11 @@ impl EditorPilotState {
             preset_expanded_id: None,
             preset_confirm_delete_id: None,
             dialog_scroll_y: 0.0,
-            settings_provider_detail_open: false,
             clip_picker_open: false,
             panel_sizes: Default::default(),
             audio_tts_expanded: false,
             chat_sessions,
             chat_undo_batch_doc: None,
-            available_llm_models,
             export_running: false,
             export_last_output_path: None,
             rec_system_audio: false,
@@ -4858,11 +4886,7 @@ impl EditorPilotState {
             edit_clip_crop_ratio: None,
             edit_clip_video_w: 1920,
             edit_clip_video_h: 1080,
-            llm_base_url: String::new(),
-            settings_api_key_draft: String::new(),
-            settings_api_key_status: "Not set".into(),
             fal_key_saved: false,
-            configured_llm_providers: std::collections::BTreeSet::new(),
             stt_language: "auto".into(),
             stt_status: "Not checked".into(),
             tts_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
@@ -4874,7 +4898,6 @@ impl EditorPilotState {
             clipboard_region: None,
             open_dropdown: None,
             color_picker: None,
-            reasoning_effort: "medium".into(),
             media_transcript_lang: "auto".into(),
             available_update_url: None,
             available_update_staged_path: None,
@@ -4931,8 +4954,6 @@ impl EditorPilotState {
             caption_translating: false,
             caption_translate_error: None,
             preset_form_error: None,
-            settings_testing_llm: false,
-            settings_loading_models: false,
             available_update_version: None,
             gpu_backend_label: "Direct3D 11 Hardware".into(),
             cursor_click_sound,
@@ -5532,7 +5553,7 @@ impl EditorPilotState {
                 digits_only: None,
                 hex_only: false,
             },
-            InputFocusTarget::SettingsApiKey | InputFocusTarget::SettingsTtsApiKey => {
+            InputFocusTarget::SettingsTtsApiKey => {
                 TextInputSpec {
                     multiline: false,
                     secret_mask: true,
@@ -5571,9 +5592,8 @@ impl EditorPilotState {
             InputFocusTarget::ChatInput => self.ime.committed.clone(),
             InputFocusTarget::MediaSearch => self.media_search_query.clone(),
             InputFocusTarget::ProjectTitle => self.doc.project.title.clone(),
-            InputFocusTarget::SettingsApiKey => self.settings_api_key_draft.clone(),
-            InputFocusTarget::SettingsModel => self.model_id.clone(),
-            InputFocusTarget::SettingsBaseUrl => self.llm_base_url.clone(),
+            InputFocusTarget::AcpCustomCommand => self.acp.custom_command_draft.clone(),
+            InputFocusTarget::AcpCustomArgs => self.acp.custom_args_draft.clone(),
             InputFocusTarget::SettingsTtsApiKey => self.settings_tts_key_draft.clone(),
             InputFocusTarget::SettingsTtsVoice => self.tts_voice.clone(),
             InputFocusTarget::McpPortInput => self.mcp_port_draft.clone(),
@@ -5616,9 +5636,8 @@ impl EditorPilotState {
                 Some(&mut self.media_search_query)
             }
             InputFocusTarget::ProjectTitle => Some(&mut self.doc.project.title),
-            InputFocusTarget::SettingsApiKey => Some(&mut self.settings_api_key_draft),
-            InputFocusTarget::SettingsModel => Some(&mut self.model_id),
-            InputFocusTarget::SettingsBaseUrl => Some(&mut self.llm_base_url),
+            InputFocusTarget::AcpCustomCommand => Some(&mut self.acp.custom_command_draft),
+            InputFocusTarget::AcpCustomArgs => Some(&mut self.acp.custom_args_draft),
             InputFocusTarget::SettingsTtsApiKey => Some(&mut self.settings_tts_key_draft),
             InputFocusTarget::SettingsTtsVoice => Some(&mut self.tts_voice),
             InputFocusTarget::McpPortInput => Some(&mut self.mcp_port_draft),
@@ -6737,28 +6756,6 @@ impl EditorPilotState {
         self.settings_dir = config_dir.clone();
         self.panel_sizes = crate::panel_resize::PanelSizes::load(&config_dir);
         let loaded = crate::settings_store::load_persisted_settings(&config_dir);
-        let canonical = crate::settings_store::normalize_llm_provider_id(&loaded.llm_config.provider);
-        self.provider_id = canonical.to_string();
-        self.llm_provider_idx = crate::settings_store::LLM_PROVIDER_SPECS
-            .iter()
-            .position(|(id, _)| *id == canonical)
-            .unwrap_or(0);
-        self.model_id = if loaded.llm_config.model.trim().is_empty() {
-            openscreen_core::ai::get_provider_definition(canonical)
-                .map(|d| d.default_model.to_string())
-                .unwrap_or_else(|| "gemini-3-flash-preview".to_string())
-        } else {
-            loaded.llm_config.model.clone()
-        };
-        self.llm_base_url = loaded.llm_config.base_url.clone().unwrap_or_default();
-        self.reasoning_effort = loaded
-            .llm_config
-            .reasoning_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("medium")
-            .to_string();
         self.allow_agent_edits = loaded
             .llm_config
             .allow_agent_edits
@@ -6839,8 +6836,6 @@ impl EditorPilotState {
             crate::mcp_runtime::load_or_create_mcp_token(vault, &config_dir);
         self.style_presets = crate::presets_store::StylePresetStore::new(&config_dir).list();
         self.load_project_chat();
-        self.available_llm_models =
-            crate::chat_store::curated_models_for_provider(&self.provider_id);
         self.shortcuts = crate::shortcuts_store::ShortcutMap::load(&config_dir);
         self.recordings_dir_override = loaded
             .recordings_dir
@@ -6890,6 +6885,8 @@ impl EditorPilotState {
             self.set_locale(loc);
         }
         self.refresh_credential_statuses(vault);
+        self.acp.hydrate(&config_dir, self.fal_key_saved);
+        self.allow_agent_edits = self.acp.config.allow_openscreen_edits;
     }
 
     /// Canonical output gain in dB (`-12.0..=+12.0 dB`), matching `compositor::audio::finish_audio`
@@ -6921,80 +6918,46 @@ impl EditorPilotState {
         self.recordings_entries = crate::recordings_store::scan_recordings_dir(&dir);
     }
 
-    pub fn is_local_openai_compatible(&self) -> bool {
-        if self.provider_id != "openai-compatible" {
-            return false;
-        }
-        let u = self.llm_base_url.trim().to_ascii_lowercase();
-        u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")
+    pub fn is_acp_ready_or_connected(&self) -> bool {
+        self.acp.is_ready_or_connected()
     }
 
-    pub fn is_chat_provider_configured(&self) -> bool {
-        if self.is_local_openai_compatible() {
-            return true;
-        }
-        self.settings_api_key_status != "Not set"
-            && self.settings_api_key_status != "Vault error"
-    }
-
-    /// True when the active Chat provider is unconfigured (and not a local custom URL),
-    /// yet a `fal.ai` key is already saved for Voice & Lip-Sync / env.
-    pub fn fal_key_saved_for_chat_cta(&self) -> bool {
-        !self.is_chat_provider_configured() && self.fal_key_saved
-    }
-
-    pub fn is_llm_provider_configured(&self, provider_id: &str) -> bool {
-        if provider_id == "openai-compatible" && self.is_local_openai_compatible() {
-            return true;
-        }
-        if self.configured_llm_providers.contains(provider_id) {
-            return true;
-        }
-        if provider_id == "fal" && self.fal_key_saved {
-            return true;
-        }
-        provider_id == self.provider_id && self.is_chat_provider_configured()
-    }
-
-    pub fn activate_fal_for_chat(
+    /// Apply one normalized [`openscreen_acp::AcpEvent`] from `AcpChatController::poll_events()`,
+    /// synchronizing `chat_running`, persisting completed/errored turns to `chat_sessions`,
+    /// and returning the reducer side-effect.
+    pub fn apply_acp_event(
         &mut self,
-        vault: &dyn openscreen_core::secrets::SecretStore,
-    ) -> Result<()> {
-        self.apply_panel_action(InspectorControlAction::ActivateFalForChat);
-        self.refresh_credential_statuses(vault);
-        crate::settings_store::save_persisted_settings(
-            &self.settings_dir,
-            &self.to_persisted_settings(),
-        )
+        ev: openscreen_acp::AcpEvent,
+    ) -> crate::acp_ui::AcpReduceEffect {
+        let eff = self.acp.apply_event(ev);
+        self.chat_running = self.acp.streaming;
+        if matches!(eff, crate::acp_ui::AcpReduceEffect::TurnFinalized { .. }) {
+            let now = crate::capture::utc_iso_now();
+            self.acp
+                .sync_to_session_record(self.chat_sessions.active_session_mut(), &now);
+            self.chat_history = self.chat_sessions.active_session().messages.clone();
+            if let Err(err) = self.chat_sessions.save(&self.settings_dir) {
+                eprintln!("[ui_model] chat_sessions save failed: {err:#}");
+            }
+        }
+        eff
     }
 
     pub fn refresh_credential_statuses(&mut self, vault: &dyn openscreen_core::secrets::SecretStore) {
-        let env_keys = openscreen_core::ai::get_provider_definition(&self.provider_id)
-            .map(|d| d.env_keys)
-            .unwrap_or(&[]);
-        self.settings_api_key_status = match openscreen_core::secrets::resolve_provider_api_key(
+        let has_fal_tts = crate::settings_store::resolve_tts_api_key(vault, "fal")
+            .ok()
+            .and_then(|(s, _)| s)
+            .is_some_and(|s| !s.expose().trim().is_empty());
+        let has_fal_legacy = openscreen_core::secrets::resolve_provider_api_key(
             vault,
-            &self.provider_id,
-            env_keys,
-        ) {
-            Ok((sec, src)) => crate::settings_store::format_credential_status(&sec, src),
-            Err(_) => "Vault error".into(),
-        };
-
-        self.configured_llm_providers.clear();
-        for &(pid, _) in crate::settings_store::LLM_PROVIDER_SPECS {
-            let p_env = openscreen_core::ai::get_provider_definition(pid)
-                .map(|d| d.env_keys)
-                .unwrap_or(&[]);
-            if openscreen_core::secrets::resolve_provider_api_key(vault, pid, p_env)
-                .ok()
-                .and_then(|(s, _)| s)
-                .is_some_and(|s| !s.is_empty())
-            {
-                self.configured_llm_providers.insert(pid.to_string());
-            }
-        }
-        self.fal_key_saved = self.configured_llm_providers.contains("fal");
+            "fal",
+            &["FAL_KEY", "FAL_API_KEY"],
+        )
+        .ok()
+        .and_then(|(s, _)| s)
+        .is_some_and(|s| !s.expose().trim().is_empty());
+        self.fal_key_saved = has_fal_tts || has_fal_legacy;
+        self.acp.detection.has_fal_key = self.fal_key_saved;
 
         let (tts_id, _, _, is_local) = crate::settings_store::TTS_PROVIDER_SPECS
             [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()];
@@ -7017,13 +6980,21 @@ impl EditorPilotState {
             [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()];
         crate::settings_store::PersistedNativeSettings {
             llm_config: openscreen_core::secrets::LlmConfig {
-                provider: self.provider_id.clone(),
-                model: self.model_id.clone(),
-                base_url: (!self.llm_base_url.trim().is_empty())
-                    .then(|| self.llm_base_url.trim().to_string()),
-                reasoning_effort: crate::settings_store::provider_supports_reasoning(&self.provider_id)
-                    .then(|| self.reasoning_effort.clone()),
-                allow_agent_edits: Some(self.allow_agent_edits),
+                provider: self
+                    .acp
+                    .config
+                    .harness_id
+                    .clone()
+                    .unwrap_or_else(|| "opencode".into()),
+                model: self
+                    .acp
+                    .active_model_id
+                    .clone()
+                    .or_else(|| self.acp.config.model_id.clone())
+                    .unwrap_or_default(),
+                base_url: None,
+                reasoning_effort: None,
+                allow_agent_edits: Some(self.acp.config.allow_openscreen_edits),
             },
             mcp_settings: openscreen_core::secrets::McpSettings {
                 enabled: self.mcp_server_enabled,
@@ -7093,25 +7064,6 @@ impl EditorPilotState {
             successful_exports: self.successful_exports,
             star_prompt_dismissed: self.star_prompt_dismissed,
         }
-    }
-
-    fn apply_llm_provider_selection(&mut self, idx: usize) {
-        let specs = crate::settings_store::LLM_PROVIDER_SPECS;
-        self.llm_provider_idx = idx % specs.len();
-        let (canonical, _) = specs[self.llm_provider_idx];
-        self.provider_id = canonical.to_string();
-        if canonical == "openai-compatible" {
-            if self.llm_base_url.trim().is_empty() {
-                self.llm_base_url = "http://127.0.0.1:11434/v1".into();
-            }
-            if self.model_id.trim().is_empty() || !self.model_id.contains(':') {
-                self.model_id = "qwen2.5:7b".into();
-            }
-        } else if let Some(def) = openscreen_core::ai::get_provider_definition(canonical) {
-            self.model_id = def.default_model.to_string();
-            self.llm_base_url.clear();
-        }
-        self.available_llm_models = crate::chat_store::curated_models_for_provider(canonical);
     }
 
     pub fn sync_caption_settings_to_doc(&mut self) {
@@ -8031,33 +7983,6 @@ impl EditorPilotState {
             self.bump_doc_revision();
         }
         res
-    }
-
-    /// Execute one chat/agent turn over any [`AgentTransport`] (`HttpsSseTransport` or mock),
-    /// updating `doc`, `chat_history`, and `chat_messages`.
-    pub fn trigger_chat_turn(
-        &mut self,
-        prompt: &str,
-        transport: &mut dyn AgentTransport,
-    ) -> Result<String> {
-        self.chat_messages.push(format!("User: {prompt}"));
-        let cfg = AgentLoopConfig {
-            provider_id: self.provider_id.clone(),
-            model: self.model_id.clone(),
-            allow_agent_edits: self.allow_agent_edits,
-            reasoning_effort: None,
-            max_turns: 8,
-        };
-        let res = run_agent_loop(&self.doc, &self.chat_history, prompt, &cfg, transport)?;
-        if res.mutated {
-            self.doc = res.after;
-            self.dirty = true;
-            self.scene_dirty = true;
-        }
-        self.chat_history = res.final_history;
-        let reply = res.answer;
-        self.chat_messages.push(format!("Assistant: {reply}"));
-        Ok(reply)
     }
 
     /// Update the free-aspect webcam crop `[x, y, width, height]` and keep legacy mirror fields in sync.
@@ -9432,7 +9357,6 @@ impl EditorPilotState {
                 self.dialog = ActiveDialog::Settings;
                 self.settings_tab = SettingsTab::VoiceLipSync;
                 self.dialog_scroll_y = 0.0;
-                self.settings_provider_detail_open = false;
                 self.open_dropdown = None;
                 self.focused_input = None;
             }
@@ -9900,7 +9824,6 @@ impl EditorPilotState {
                 self.edit_clip_playing = false;
                 self.dialog = self.transcript_review.after(self.dialog);
                 self.dialog_scroll_y = 0.0;
-                self.settings_provider_detail_open = false;
                 self.settings_sync_help_open = false;
                 self.capturing_shortcut = None;
                 self.focused_input = None;
@@ -10008,22 +9931,10 @@ impl EditorPilotState {
             InspectorControlAction::DialogSettingsTab(tab) => {
                 self.settings_tab = tab;
                 self.dialog_scroll_y = 0.0;
-                self.settings_provider_detail_open = false;
                 self.settings_sync_help_open = false;
                 self.settings_status_line.clear();
                 self.focused_input = None;
                 self.open_dropdown = None;
-            }
-            InspectorControlAction::SettingsOpenProvider(idx) => {
-                self.apply_llm_provider_selection(idx);
-                self.settings_provider_detail_open = true;
-                self.dialog_scroll_y = 0.0;
-                self.focused_input = None;
-            }
-            InspectorControlAction::SettingsBackToProviders => {
-                self.settings_provider_detail_open = false;
-                self.dialog_scroll_y = 0.0;
-                self.focused_input = None;
             }
             InspectorControlAction::ToggleAudioTts => {
                 self.audio_tts_expanded = !self.audio_tts_expanded;
@@ -10032,8 +9943,84 @@ impl EditorPilotState {
                 self.dialog = ActiveDialog::ChatHistory;
                 self.dialog_scroll_y = 0.0;
             }
-            InspectorControlAction::DialogToggleAgentEdits => {
-                self.allow_agent_edits = !self.allow_agent_edits;
+            InspectorControlAction::DialogToggleAgentEdits
+            | InspectorControlAction::AcpToggleAllowEdits => {
+                self.acp.config.allow_openscreen_edits = !self.acp.config.allow_openscreen_edits;
+                self.allow_agent_edits = self.acp.config.allow_openscreen_edits;
+                let _ = self.acp.persist_config(&self.settings_dir);
+            }
+            InspectorControlAction::AcpSelectHarness(id) => {
+                self.acp.select_harness(&id);
+                self.focused_input = None;
+            }
+            InspectorControlAction::AcpToggleUseFalWithOpenCode => {
+                self.acp.config.use_fal_with_opencode = !self.acp.config.use_fal_with_opencode;
+                let _ = self.acp.persist_config(&self.settings_dir);
+            }
+            InspectorControlAction::AcpOpenFalVoiceSettings => {
+                self.dialog = ActiveDialog::Settings;
+                self.settings_tab = SettingsTab::VoiceLipSync;
+                self.dialog_scroll_y = 0.0;
+                self.focused_input = None;
+                self.open_dropdown = None;
+            }
+            InspectorControlAction::AcpSaveCustomHarness => {
+                self.acp.sync_custom_draft_to_config();
+                self.acp.selected_harness_id = openscreen_acp::HarnessId::Custom.as_str().to_string();
+                let _ = self.acp.persist_config(&self.settings_dir);
+                self.acp.detection = crate::acp_runtime::detect_harnesses_for_app(
+                    &self.settings_dir,
+                    self.fal_key_saved,
+                );
+            }
+            InspectorControlAction::AcpSelectRegistryAgent(idx) => {
+                if let Some(name) = self.acp.apply_registry_agent(idx) {
+                    let _ = self.acp.persist_config(&self.settings_dir);
+                    self.acp.detection = crate::acp_runtime::detect_harnesses_for_app(
+                        &self.settings_dir,
+                        self.fal_key_saved,
+                    );
+                    let msg = format!("Selected ACP Registry agent: {name}");
+                    self.acp.status_message = Some(msg.clone());
+                    self.status_banner = Some(msg);
+                }
+            }
+            InspectorControlAction::AcpOpenWizard => {
+                self.chat_open = true;
+                self.acp.wizard_override = true;
+                self.chat_scroll_y = 0.0;
+            }
+            InspectorControlAction::AcpDisconnect => {
+                self.acp.mark_disconnected(true);
+                self.chat_running = false;
+                self.acp.status_message = Some("Disconnected ACP harness".into());
+            }
+            InspectorControlAction::AcpDismissAuthBanner => {
+                self.acp.auth_banner = None;
+            }
+            InspectorControlAction::AcpToggleThought(idx) => {
+                self.acp.toggle_thought(idx);
+            }
+            InspectorControlAction::AcpSelectModel(model_id) => {
+                self.acp.active_model_id = Some(model_id.clone());
+                self.acp.config.model_id = Some(model_id);
+                let _ = self.acp.persist_config(&self.settings_dir);
+            }
+            InspectorControlAction::AcpSelectMode(mode_id) => {
+                self.acp.active_mode_id = Some(mode_id.clone());
+                self.acp.config.mode_id = Some(mode_id);
+                let _ = self.acp.persist_config(&self.settings_dir);
+            }
+            InspectorControlAction::AcpInstallManagedOpenCode
+            | InspectorControlAction::AcpRecheckHarnesses
+            | InspectorControlAction::AcpBrowseRegistry
+            | InspectorControlAction::AcpConnect
+            | InspectorControlAction::AcpSwitchToOpenCodeFal
+            | InspectorControlAction::AcpCopyInstallCommand
+            | InspectorControlAction::AcpCopyLiveMcpSnippet
+            | InspectorControlAction::AcpCopyAuthLoginCommand
+            | InspectorControlAction::AcpRespondPermission { .. } => {
+                // Handled in `win_shell.rs` with live controller / background worker / clipboard.
             }
             InspectorControlAction::ApplyStudioPreset(idx) => {
                 let preset = STUDIO_PRESETS[idx % STUDIO_PRESETS.len()];
@@ -10075,14 +10062,8 @@ impl EditorPilotState {
                 self.scene_dirty = true;
                 self.status_banner = Some(format!("Preset applied: {}", preset.label));
             }
-            InspectorControlAction::SelectLlmProvider(idx) => {
-                self.apply_llm_provider_selection(idx);
-            }
             InspectorControlAction::SelectWhisperModel(idx) => {
                 self.whisper_model_idx = idx % openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG.len();
-            }
-            InspectorControlAction::SelectReasoningEffort(eff) => {
-                self.reasoning_effort = eff;
             }
             InspectorControlAction::SelectMediaTranscriptLang(lang) => {
                 self.media_transcript_lang = lang.clone();
@@ -10231,38 +10212,21 @@ impl EditorPilotState {
             InspectorControlAction::OpenSettingsFromChat => {
                 self.dialog = ActiveDialog::Settings;
                 self.settings_tab = SettingsTab::Llm;
-                self.settings_provider_detail_open = false;
                 self.dialog_scroll_y = 0.0;
             }
-            InspectorControlAction::ActivateFalForChat => {
-                let fal_idx = crate::settings_store::LLM_PROVIDER_SPECS
-                    .iter()
-                    .position(|(id, _)| *id == "fal")
-                    .unwrap_or(8);
-                self.apply_llm_provider_selection(fal_idx);
-                self.settings_provider_detail_open = false;
-                let msg = if self.locale.starts_with("fr") {
-                    format!("fal.ai ({}) activé pour le Chat IA", self.model_id)
-                } else {
-                    format!("Activated fal.ai ({}) for Chat AI", self.model_id)
-                };
-                self.settings_status_line = msg.clone();
-                self.status_banner = Some(msg);
-            }
             InspectorControlAction::ChatNewConversation => {
-                let rec_title = self.chat_sessions.create_session().title.clone();
+                let _ = self.chat_sessions.create_session();
                 if let Err(err) = self.chat_sessions.save(&self.settings_dir) {
                     eprintln!("[ui_model] chat_sessions save failed: {err:#}");
                 }
                 self.chat_history.clear();
-                self.chat_messages = vec![format!(
-                    "[{rec_title}] {}",
-                    self.tr_bi(
-                        "editor.chat.welcome",
-                        "Ask AI Editor to add zooms, cut pauses, or polish captions.",
-                        "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
-                    )
-                )];
+                self.chat_messages.clear();
+                self.chat_checkpoints.clear();
+                self.chat_undo_batch_doc = None;
+                self.acp.items.clear();
+                self.acp.active_plan.clear();
+                self.acp.pending_permissions.clear();
+                self.acp.auth_banner = None;
                 if self.dialog == ActiveDialog::ChatHistory {
                     self.dialog = ActiveDialog::None;
                 }
@@ -10292,9 +10256,11 @@ impl EditorPilotState {
                     let current = self.doc.clone();
                     self.doc = prev;
                     self.history.push_snapshot("Undo AI batch", current);
+                    self.sync_cached_fields_from_doc();
+                    self.bump_doc_revision();
                     self.dirty = true;
                     self.scene_dirty = true;
-                    self.status_banner = Some("Reverted last AI edit batch".into());
+                    self.status_banner = Some("Reverted last AI edit turn".into());
                 }
             }
             InspectorControlAction::ChatSummarize => {
@@ -10305,19 +10271,14 @@ impl EditorPilotState {
                     eprintln!("[ui_model] chat_sessions save failed: {err:#}");
                 }
                 if reduced {
-                    self.chat_messages.push(format!(
-                        "Assistant: Context compacted (~{before} -> ~{after} tok)."
-                    ));
+                    self.acp.items.push(crate::acp_ui::AcpChatItem::SystemNotice {
+                        text: format!("Context compacted (~{before} -> ~{after} tok)."),
+                        is_error: false,
+                    });
                     self.status_banner = Some(format!("Compacted ~{before} -> ~{after} tokens"));
                 } else {
                     self.status_banner = Some(format!("Context ready (~{before} tokens)"));
                 }
-            }
-            InspectorControlAction::RefreshLlmModels => {
-                self.status_banner = Some("Refreshing model list...".into());
-            }
-            InspectorControlAction::SelectLlmModel(model) => {
-                self.model_id = model;
             }
             InspectorControlAction::ApplyStylePresetById(id) => {
                 if let Some(entry) = self.style_presets.iter().find(|p| p.id == id).cloned() {
@@ -10442,10 +10403,7 @@ impl EditorPilotState {
             InspectorControlAction::PresetRevealFolder
             | InspectorControlAction::CancelExport
             | InspectorControlAction::RevealExportFile => {}
-            InspectorControlAction::SaveLlmApiKey
-            | InspectorControlAction::ClearLlmApiKey
-            | InspectorControlAction::TestLlmConnection
-            | InspectorControlAction::SaveTtsApiKey
+            InspectorControlAction::SaveTtsApiKey
             | InspectorControlAction::ClearTtsApiKey
             | InspectorControlAction::RunMigrationDryRun
             | InspectorControlAction::RunMigrationApply => {}
@@ -10715,22 +10673,16 @@ impl EditorPilotState {
                         let current = self.doc.clone();
                         self.doc = snap_doc;
                         self.history.push_snapshot("Revert chat turn", current);
-                        self.chat_history.truncate(target_idx);
+                        self.sync_cached_fields_from_doc();
+                        self.bump_doc_revision();
+                        self.acp.items.truncate(target_idx);
                         self.chat_checkpoints.retain(|(idx, _)| *idx < target_idx);
-                        self.chat_messages = self
-                            .chat_history
-                            .iter()
-                            .map(|m| {
-                                let p = match m.role {
-                                    openscreen_core::ai::ChatRole::User => "User: ",
-                                    openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
-                                    openscreen_core::ai::ChatRole::Tool => "Tool: ",
-                                    openscreen_core::ai::ChatRole::System => "System: ",
-                                };
-                                format!("{p}{}", m.content)
-                            })
-                            .collect();
-                        self.chat_sessions.active_session_mut().messages = self.chat_history.clone();
+                        let now = crate::capture::utc_iso_now();
+                        self.acp.sync_to_session_record(
+                            self.chat_sessions.active_session_mut(),
+                            &now,
+                        );
+                        self.chat_history = self.chat_sessions.active_session().messages.clone();
                         let _ = self.chat_sessions.save(&self.settings_dir);
                         self.dirty = true;
                         self.scene_dirty = true;
@@ -10944,29 +10896,22 @@ impl EditorPilotState {
     }
 
     fn show_active_chat(&mut self) {
-        self.chat_history = self.chat_sessions.active_session().messages.clone();
-        self.chat_messages = if self.chat_history.is_empty() {
-            vec![self
-                .tr_bi(
-                    "editor.chat.welcome",
-                    "Ask AI Editor to add zooms, cut pauses, or polish captions.",
-                    "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
-                )
-                .to_string()]
-        } else {
-            self.chat_history
-                .iter()
-                .map(|m| {
-                    let prefix = match m.role {
-                        openscreen_core::ai::ChatRole::User => "User: ",
-                        openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
-                        openscreen_core::ai::ChatRole::Tool => "Tool: ",
-                        openscreen_core::ai::ChatRole::System => "System: ",
-                    };
-                    format!("{prefix}{}", m.content)
-                })
-                .collect()
-        };
+        let sess = self.chat_sessions.active_session().clone();
+        self.chat_history = sess.messages.clone();
+        self.acp.hydrate_from_session_record(&sess);
+        self.chat_messages = self
+            .chat_history
+            .iter()
+            .map(|m| {
+                let prefix = match m.role {
+                    openscreen_core::ai::ChatRole::User => "User: ",
+                    openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
+                    openscreen_core::ai::ChatRole::Tool => "Tool: ",
+                    openscreen_core::ai::ChatRole::System => "System: ",
+                };
+                format!("{prefix}{}", m.content)
+            })
+            .collect();
     }
 
     /// Reset the editor state to a fresh, empty project while preserving UI theme, locale, and settings.
@@ -11390,35 +11335,31 @@ impl EditorPilotState {
                     });
                 }
             }
-            DropdownKind::LlmModel => {
-                min_width = anchor.width.max(280.0);
-                let list = if self.available_llm_models.is_empty() {
-                    crate::chat_store::curated_models_for_provider(&self.provider_id)
-                } else {
-                    self.available_llm_models.clone()
-                };
-                for (idx, model) in list.into_iter().enumerate() {
-                    let checked = self.model_id == model;
+            DropdownKind::AcpModel => {
+                min_width = anchor.width.max(240.0);
+                for (idx, model) in self.acp.available_models.iter().enumerate() {
+                    let checked = self.acp.active_model_id.as_deref() == Some(model.id.as_str());
                     items.push(DropdownOption {
-                        id: format!("dd.llmModel.{idx}"),
-                        label: model.clone(),
-                        badge: None,
+                        id: format!("dd.acpModel.{idx}"),
+                        label: model.name.clone(),
+                        badge: (model.name != model.id).then(|| model.id.clone()),
                         checked,
                         danger: false,
-                        action: DropdownOptionAction::SelectLlmModel(model),
+                        action: DropdownOptionAction::AcpSelectModel(model.id.clone()),
                     });
                 }
             }
-            DropdownKind::ReasoningEffort => {
-                min_width = anchor.width.max(200.0);
-                for &(wire, label) in crate::settings_store::REASONING_EFFORTS {
+            DropdownKind::AcpMode => {
+                min_width = anchor.width.max(180.0);
+                for (idx, mode) in self.acp.available_modes.iter().enumerate() {
+                    let checked = self.acp.active_mode_id.as_deref() == Some(mode.id.as_str());
                     items.push(DropdownOption {
-                        id: format!("dd.effort.{wire}"),
-                        label: label.to_string(),
-                        badge: None,
-                        checked: self.reasoning_effort.eq_ignore_ascii_case(wire),
+                        id: format!("dd.acpMode.{idx}"),
+                        label: mode.name.clone(),
+                        badge: mode.description.clone(),
+                        checked,
                         danger: false,
-                        action: DropdownOptionAction::SelectReasoningEffort(wire.to_string()),
+                        action: DropdownOptionAction::AcpSelectMode(mode.id.clone()),
                     });
                 }
             }
@@ -12173,6 +12114,8 @@ pub enum UiControlHit {
         start_sec: f64,
     },
     ChatModelPill,
+    ChatModePill,
+    ChatHarnessPill,
     UpdateAvailableClick,
 }
 
@@ -12933,8 +12876,8 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     } else {
         hidden_rect
     };
-    // Exact v2.5.0 Left Chat Header (`06_chat_panel.png`, 48px high):
-    // left soft-green `0% context` pill; right 4 ghost 30×30 icons (Compact, Settings, History, New Chat).
+    // Left ACP Chat Header (48px high):
+    // left active harness pill (clickable to switch harness); right ghost 30×30 icons (Settings, History, New Chat).
     let chat_close_btn = hidden_rect;
     let chat_new_btn = RectF {
         x: chat_panel_rect.x + (chat_panel_rect.width - 40.0).max(0.0),
@@ -12954,11 +12897,17 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         width: 30.0,
         height: 30.0,
     };
-    let chat_summarize_btn = RectF {
-        x: chat_settings_btn.x - 34.0,
-        y: chat_panel_rect.y + 9.0,
-        width: 30.0,
-        height: 30.0,
+    let chat_summarize_btn = hidden_rect;
+    let chat_harness_pill_rect = if state.chat_open && chat_panel_rect.width > 160.0 {
+        let max_pill_w = (chat_settings_btn.x - (chat_panel_rect.x + 12.0) - 8.0).max(60.0);
+        RectF {
+            x: chat_panel_rect.x + 12.0,
+            y: chat_panel_rect.y + 11.0,
+            width: max_pill_w.min(188.0),
+            height: 26.0,
+        }
+    } else {
+        hidden_rect
     };
     let compact_composer = chat_panel_rect.height < 380.0;
     let composer_h = if compact_composer { 80.0 } else { 98.0 };
@@ -12970,72 +12919,409 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         width: (chat_panel_rect.width - 28.0).max(0.0),
         height: composer_h,
     };
-    let chat_messages_rect = RectF {
-        x: chat_panel_rect.x + 16.0,
-        y: chat_panel_rect.y + 52.0,
-        width: (chat_panel_rect.width - 32.0).max(0.0),
-        height: (chat_input_rect.y - composer_top_gap - (chat_panel_rect.y + 52.0)).max(0.0),
-    };
     let mut chat_controls = Vec::new();
     let mut chat_content_height = 0.0_f32;
-    if state.chat_open && chat_panel_rect.width > 120.0 {
-        let msg_w = (chat_messages_rect.width - 14.0).max(120.0);
-        let chars_per_line = ((msg_w - 28.0) / 6.7).floor().max(18.0) as usize;
-        let mut msg_rows: Vec<(usize, f32, f32, bool, bool)> = Vec::with_capacity(state.chat_messages.len());
-        let mut cy = 4.0_f32;
-        for (idx, msg) in state.chat_messages.iter().enumerate() {
-            let body = msg
-                .strip_prefix("User: ")
-                .or_else(|| msg.strip_prefix("Assistant: "))
-                .or_else(|| msg.strip_prefix("Tool: "))
-                .or_else(|| msg.strip_prefix("System: "))
-                .unwrap_or(msg.as_str());
-            let is_user = msg.starts_with("User: ");
-            let is_asst = msg.starts_with("Assistant: ");
-            let lines = body
-                .split('\n')
-                .map(|ln| ln.chars().count().max(1).div_ceil(chars_per_line))
-                .sum::<usize>()
-                .clamp(1, 16);
-            let has_checkpoint = is_user
-                && state
-                    .chat_checkpoints
-                    .iter()
-                    .any(|(ci, _)| *ci == idx);
-            let footer_h = if is_asst || has_checkpoint { 22.0 } else { 0.0 };
-            let bh = 16.0 + (lines as f32) * 16.5 + footer_h;
-            msg_rows.push((idx, cy, bh, is_asst, has_checkpoint));
-            cy += bh + 8.0;
+    let mut feed_top = chat_panel_rect.y + 52.0;
+    let mut dock_top = (chat_input_rect.y - composer_top_gap).max(feed_top);
+    let show_wizard = state.acp.should_show_wizard();
+
+    if state.chat_open && chat_panel_rect.width > 120.0 && !show_wizard {
+        let px = chat_panel_rect.x + 14.0;
+        let pw = (chat_panel_rect.width - 28.0).max(120.0);
+        let fr = state.locale.starts_with("fr");
+
+        // 1. Compact Plan Checklist Strip pinned at top of chat body when emitted
+        if !state.acp.active_plan.is_empty() {
+            let shown_entries: Vec<(String, String)> = state
+                .acp
+                .active_plan
+                .iter()
+                .take(4)
+                .map(|e| (e.status.clone(), e.content.clone()))
+                .collect();
+            let plan_h = 24.0 + (shown_entries.len() as f32) * 16.0;
+            if feed_top + plan_h + 60.0 < dock_top {
+                chat_controls.push(PanelControl {
+                    id: "chat.plan".into(),
+                    rect: RectF {
+                        x: px,
+                        y: feed_top,
+                        width: pw,
+                        height: plan_h,
+                    },
+                    kind: PanelControlKind::SectionHeader,
+                    label: if fr { "Plan".into() } else { "Plan".into() },
+                    value_label: format!("{}", state.acp.active_plan.len()),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpPlanStrip {
+                        entries: shown_entries,
+                    },
+                    action: InspectorControlAction::None,
+                });
+                feed_top += plan_h + 8.0;
+            }
         }
-        if state.chat_running {
-            let stream_lines = if state.chat_stream_partial.trim().is_empty() {
-                1usize
+
+        // 2. Pinned footer action bar (Undo AI / Confirm Revert + Switch harness)
+        let bar_h = 26.0_f32;
+        if dock_top - bar_h - 6.0 > feed_top + 40.0 {
+            dock_top -= bar_h + 4.0;
+            let by = dock_top;
+            if state.chat_confirm_revert_idx.is_some() {
+                chat_controls.push(PanelControl {
+                    id: "chat.revertConfirm".into(),
+                    rect: RectF { x: px, y: by, width: 112.0, height: bar_h },
+                    kind: PanelControlKind::ActionButton,
+                    label: "Confirm revert".into(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::ChatConfirmRevert,
+                });
+                chat_controls.push(PanelControl {
+                    id: "chat.revertCancel".into(),
+                    rect: RectF { x: px + 118.0, y: by, width: 64.0, height: bar_h },
+                    kind: PanelControlKind::PillButton,
+                    label: "Cancel".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ChatCancelRevert,
+                });
             } else {
-                state
-                    .chat_stream_partial
-                    .chars()
-                    .count()
-                    .div_ceil(chars_per_line)
-                    .clamp(1, 10)
-            };
-            let steps_h = (state.chat_active_steps.len().min(4) as f32) * 20.0;
-            cy += 28.0 + (stream_lines as f32) * 16.5 + steps_h + 10.0;
-        }
-        chat_content_height = cy;
-        let effective_chat_scroll = state
-            .chat_scroll_y
-            .clamp(0.0, (chat_content_height - chat_messages_rect.height).max(0.0));
-        for (idx, row_cy, bh, is_asst, has_checkpoint) in msg_rows {
-            let screen_y = chat_messages_rect.y + row_cy - effective_chat_scroll;
-            if screen_y + bh >= chat_messages_rect.y - 2.0
-                && screen_y <= chat_messages_rect.y + chat_messages_rect.height + 2.0
-            {
-                if is_asst {
+                if state.chat_undo_batch_doc.is_some() {
                     chat_controls.push(PanelControl {
-                        id: format!("chat.copy.{idx}"),
+                        id: "chat.undoAi".into(),
+                        rect: RectF { x: px, y: by, width: 92.0, height: bar_h },
+                        kind: PanelControlKind::PillButton,
+                        label: if fr { "Annuler IA".into() } else { "Undo AI".into() },
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ChatUndoBatch,
+                    });
+                }
+                let sw_w = 108.0_f32.min((pw - 98.0).max(76.0));
+                chat_controls.push(PanelControl {
+                    id: "chat.switchHarness".into(),
+                    rect: RectF {
+                        x: px + pw - sw_w,
+                        y: by,
+                        width: sw_w,
+                        height: bar_h,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: if fr {
+                        "Changer d’agent".into()
+                    } else {
+                        "Switch harness".into()
+                    },
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::AcpOpenWizard,
+                });
+            }
+        }
+
+        // 3. Pinned Interactive Permission Request Card (Allow / Deny)
+        if let Some(perm) = state.acp.pending_permissions.first() {
+            let card_h = 98.0_f32;
+            if dock_top - card_h - 6.0 > feed_top + 28.0 {
+                dock_top -= card_h + 6.0;
+                let cy_card = dock_top;
+                let count_tag = if state.acp.pending_permissions.len() > 1 {
+                    format!("1/{}", state.acp.pending_permissions.len())
+                } else {
+                    String::new()
+                };
+                chat_controls.push(PanelControl {
+                    id: "chat.perm.card".into(),
+                    rect: RectF { x: px, y: cy_card, width: pw, height: card_h },
+                    kind: PanelControlKind::SectionHeader,
+                    label: perm.title.clone(),
+                    value_label: count_tag,
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpPermissionCard {
+                        scope: perm.scope,
+                        tool_name: perm.tool_name.clone(),
+                        description: perm.description.clone().unwrap_or_default(),
+                    },
+                    action: InspectorControlAction::None,
+                });
+                let btn_y = cy_card + card_h - 32.0;
+                let bw = ((pw - 26.0) * 0.5).max(60.0);
+                chat_controls.push(PanelControl {
+                    id: "chat.perm.allow".into(),
+                    rect: RectF { x: px + 10.0, y: btn_y, width: bw, height: 24.0 },
+                    kind: PanelControlKind::ActionButton,
+                    label: if fr { "Autoriser".into() } else { "Allow".into() },
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::AcpRespondPermission {
+                        request_id: perm.request_id.clone(),
+                        allow: true,
+                    },
+                });
+                chat_controls.push(PanelControl {
+                    id: "chat.perm.deny".into(),
+                    rect: RectF { x: px + 16.0 + bw, y: btn_y, width: bw, height: 24.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: if fr { "Refuser".into() } else { "Deny".into() },
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::AcpRespondPermission {
+                        request_id: perm.request_id.clone(),
+                        allow: false,
+                    },
+                });
+            }
+        }
+
+        // 4. Pinned Auth / Quota Remediation Banner
+        if let Some(ref banner) = state.acp.auth_banner {
+            let has_login = banner.login_command.is_some();
+            let card_h = if has_login { 114.0_f32 } else { 90.0_f32 };
+            if dock_top - card_h - 6.0 > feed_top + 24.0 {
+                dock_top -= card_h + 6.0;
+                let cy_card = dock_top;
+                let sub = match banner.login_command.as_deref() {
+                    Some(cmd) => format!("{} · Run: `{cmd}`", banner.message),
+                    None => banner.message.clone(),
+                };
+                chat_controls.push(PanelControl {
+                    id: "chat.auth.card".into(),
+                    rect: RectF { x: px, y: cy_card, width: pw, height: card_h },
+                    kind: PanelControlKind::SectionHeader,
+                    label: banner.title.clone(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpStatusBanner {
+                        tone: if banner.is_quota {
+                            crate::acp_ui::AcpBannerTone::Warning
+                        } else {
+                            crate::acp_ui::AcpBannerTone::Error
+                        },
+                        subtitle: sub,
+                    },
+                    action: InspectorControlAction::None,
+                });
+                chat_controls.push(PanelControl {
+                    id: "chat.auth.dismiss".into(),
+                    rect: RectF {
+                        x: px + pw - 26.0,
+                        y: cy_card + 4.0,
+                        width: 22.0,
+                        height: 22.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: "×".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::GhostButton,
+                    action: InspectorControlAction::AcpDismissAuthBanner,
+                });
+                let mut row_y = cy_card + card_h - 32.0;
+                if has_login {
+                    let cmd_lbl = banner.login_command.as_deref().unwrap_or("");
+                    chat_controls.push(PanelControl {
+                        id: "chat.auth.copyLogin".into(),
                         rect: RectF {
-                            x: chat_messages_rect.x + 6.0,
-                            y: screen_y + bh - 20.0,
+                            x: px + 10.0,
+                            y: row_y - 28.0,
+                            width: (pw - 20.0).max(80.0),
+                            height: 22.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: format!("Copy `{cmd_lbl}`"),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::AcpCopyAuthLoginCommand,
+                    });
+                }
+                let wiz_w = 88.0_f32.min((pw - 26.0) * 0.36);
+                let fal_w = (pw - 26.0 - wiz_w).max(80.0);
+                chat_controls.push(PanelControl {
+                    id: "chat.auth.switchOpenCodeFal".into(),
+                    rect: RectF { x: px + 10.0, y: row_y, width: fal_w, height: 24.0 },
+                    kind: PanelControlKind::ActionButton,
+                    label: if fr {
+                        "OpenCode + fal.ai".into()
+                    } else {
+                        "Switch to OpenCode + fal.ai".into()
+                    },
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::AcpSwitchToOpenCodeFal,
+                });
+                chat_controls.push(PanelControl {
+                    id: "chat.auth.openWizard".into(),
+                    rect: RectF {
+                        x: px + 16.0 + fal_w,
+                        y: row_y,
+                        width: wiz_w,
+                        height: 24.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: if fr { "Assistant".into() } else { "Open Wizard".into() },
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::AcpOpenWizard,
+                });
+                let _ = &mut row_y;
+            }
+        }
+    }
+
+    let chat_messages_rect = RectF {
+        x: chat_panel_rect.x + 14.0,
+        y: feed_top,
+        width: (chat_panel_rect.width - 28.0).max(0.0),
+        height: (dock_top - feed_top).max(0.0),
+    };
+
+    if state.chat_open && chat_panel_rect.width > 120.0 {
+        if show_wizard {
+            // Inline ACP Harness Setup Wizard (scrollable inside chat_messages_rect)
+            let wiz_w = (chat_messages_rect.width - 8.0).max(120.0);
+            let mut raw_wiz = Vec::new();
+            let end_y = crate::dialogs_layout::layout_acp_harness_panel(
+                state,
+                &mut raw_wiz,
+                "chat.wiz",
+                chat_messages_rect.x,
+                chat_messages_rect.y + 4.0,
+                wiz_w,
+                true,
+            );
+            chat_content_height = (end_y - chat_messages_rect.y + 8.0).max(0.0);
+            let effective_scroll = state
+                .chat_scroll_y
+                .clamp(0.0, (chat_content_height - chat_messages_rect.height).max(0.0));
+            for mut ctrl in raw_wiz {
+                ctrl.rect.y -= effective_scroll;
+                chat_controls.push(ctrl);
+            }
+        } else {
+            // Active ACP Chat Feed controls (Thought toggles, Tool Call cards, Copy, Revert)
+            let msg_w = (chat_messages_rect.width - 10.0).max(120.0);
+            let (rows, total_h) = crate::acp_ui::compute_acp_chat_item_metrics(
+                &state.acp.items,
+                &state.chat_checkpoints,
+                msg_w,
+            );
+            chat_content_height = total_h;
+            let effective_chat_scroll = state
+                .chat_scroll_y
+                .clamp(0.0, (chat_content_height - chat_messages_rect.height).max(0.0));
+            let fr = state.locale.starts_with("fr");
+            for row in rows {
+                let screen_y = chat_messages_rect.y + row.y - effective_chat_scroll;
+                if screen_y + row.height < chat_messages_rect.y - 2.0
+                    || screen_y > chat_messages_rect.y + chat_messages_rect.height + 2.0
+                {
+                    continue;
+                }
+                if let Some(crate::acp_ui::AcpChatItem::AssistantTurn {
+                    thought_expanded,
+                    tool_calls,
+                    ..
+                }) = state.acp.items.get(row.item_idx)
+                {
+                    if let Some(th_off) = row.thought_header_offset {
+                        chat_controls.push(PanelControl {
+                            id: format!("chat.thought.{}", row.item_idx),
+                            rect: RectF {
+                                x: chat_messages_rect.x + 8.0,
+                                y: screen_y + th_off,
+                                width: (msg_w - 16.0).max(80.0),
+                                height: 22.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: if fr {
+                                "Réflexion".into()
+                            } else {
+                                "Thinking".into()
+                            },
+                            value_label: String::new(),
+                            active: *thought_expanded,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::AcpThoughtToggle {
+                                expanded: *thought_expanded,
+                            },
+                            action: InspectorControlAction::AcpToggleThought(row.item_idx),
+                        });
+                    }
+                    for (t_idx, (tc, &(tc_off, tc_h))) in
+                        tool_calls.iter().zip(row.tool_offsets.iter()).enumerate()
+                    {
+                        let summary = tc
+                            .result_summary
+                            .as_deref()
+                            .or(tc.args_summary.as_deref())
+                            .unwrap_or("")
+                            .to_string();
+                        chat_controls.push(PanelControl {
+                            id: format!("chat.tool.{}.{}", row.item_idx, t_idx),
+                            rect: RectF {
+                                x: chat_messages_rect.x + 8.0,
+                                y: screen_y + tc_off,
+                                width: (msg_w - 16.0).max(80.0),
+                                height: tc_h,
+                            },
+                            kind: PanelControlKind::SectionHeader,
+                            label: tc.title.clone(),
+                            value_label: tc.status.label(fr).to_string(),
+                            active: tc.status == crate::acp_ui::AcpToolCallStatus::Running,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::AcpToolCard {
+                                status: tc.status,
+                                scope: tc.scope,
+                                summary,
+                            },
+                            action: InspectorControlAction::None,
+                        });
+                    }
+                }
+                if row.has_copy {
+                    chat_controls.push(PanelControl {
+                        id: format!("chat.copy.{}", row.item_idx),
+                        rect: RectF {
+                            x: chat_messages_rect.x + 8.0,
+                            y: screen_y + row.height - 20.0,
                             width: 48.0,
                             height: 18.0,
                         },
@@ -13046,111 +13332,74 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::ChatCopyMessage(idx),
+                        action: InspectorControlAction::ChatCopyMessage(row.item_idx),
                     });
                 }
-                if has_checkpoint {
+                if row.has_revert {
                     chat_controls.push(PanelControl {
-                        id: format!("chat.revert.{idx}"),
+                        id: format!("chat.revert.{}", row.item_idx),
                         rect: RectF {
                             x: chat_messages_rect.x + msg_w - 72.0,
-                            y: screen_y + bh - 20.0,
+                            y: screen_y + row.height - 20.0,
                             width: 66.0,
                             height: 18.0,
                         },
                         kind: PanelControlKind::PillButton,
                         label: "↩ Revert".into(),
                         value_label: String::new(),
-                        active: state.chat_confirm_revert_idx == Some(idx),
+                        active: state.chat_confirm_revert_idx == Some(row.item_idx),
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::ChatRevertCheckpoint(idx),
+                        action: InspectorControlAction::ChatRevertCheckpoint(row.item_idx),
                     });
                 }
             }
         }
-
-        if state.chat_confirm_revert_idx.is_some() {
-            let by = chat_panel_rect.y + (chat_panel_rect.height - 146.0).max(56.0);
-            chat_controls.push(PanelControl {
-                id: "chat.revertConfirm".into(),
-                rect: RectF { x: chat_panel_rect.x + 16.0, y: by, width: 112.0, height: 24.0 },
-                kind: PanelControlKind::ActionButton,
-                label: "Confirm revert".into(),
-                value_label: String::new(),
-                active: true,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::DangerOutline,
-                action: InspectorControlAction::ChatConfirmRevert,
-            });
-            chat_controls.push(PanelControl {
-                id: "chat.revertCancel".into(),
-                rect: RectF { x: chat_panel_rect.x + 134.0, y: by, width: 64.0, height: 24.0 },
-                kind: PanelControlKind::PillButton,
-                label: "Cancel".into(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ChatCancelRevert,
-            });
-        } else if state.chat_undo_batch_doc.is_some() {
-            chat_controls.push(PanelControl {
-                id: "chat.undoAi".into(),
-                rect: RectF {
-                    x: chat_panel_rect.x + 16.0,
-                    y: chat_panel_rect.y + (chat_panel_rect.height - 144.0).max(56.0),
-                    width: 96.0,
-                    height: 24.0,
-                },
-                kind: PanelControlKind::PillButton,
-                label: "Undo AI".into(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ChatUndoBatch,
-            });
-        }
     }
-    let ob_layout = compute_chat_onboarding_layout(chat_messages_rect, state.chat_scroll_y);
-    let mut chat_fal_primary_btn = None;
-    let mut chat_fal_secondary_btn = None;
-    let chat_onboarding_btn = if !state.is_chat_provider_configured() && state.chat_history.is_empty()
-    {
-        if state.fal_key_saved_for_chat_cta() {
-            let fal_ob = compute_chat_fal_onboarding_layout(chat_messages_rect, state.chat_scroll_y);
-            chat_content_height = fal_ob.content_height;
-            chat_fal_primary_btn = Some(fal_ob.primary_btn_rect);
-            chat_fal_secondary_btn = Some(fal_ob.secondary_btn_rect);
-            fal_ob.secondary_btn_rect
-        } else {
-            chat_content_height = ob_layout.content_height;
-            ob_layout.btn_rect
-        }
-    } else {
-        ob_layout.btn_rect
-    };
+
     let chat_send_btn = RectF {
         x: chat_input_rect.x + (chat_input_rect.width - 42.0).max(0.0),
         y: chat_input_rect.y + chat_input_rect.height - 40.0,
         width: 32.0,
         height: 32.0,
     };
-    let chat_model_pill_rect = if state.chat_open && chat_input_rect.width > 120.0 {
-        RectF {
-            x: chat_input_rect.x + 8.0,
-            y: chat_input_rect.y + chat_input_rect.height - 34.0,
-            width: (chat_input_rect.width - 62.0).clamp(80.0, 196.0),
-            height: 24.0,
-        }
-    } else {
-        hidden_rect
-    };
+    let has_modes = !show_wizard && !state.acp.available_modes.is_empty();
+    let (chat_model_pill_rect, chat_mode_pill_rect) =
+        if state.chat_open && chat_input_rect.width > 120.0 {
+            let avail = (chat_input_rect.width - 62.0).max(80.0);
+            let py = chat_input_rect.y + chat_input_rect.height - 34.0;
+            if has_modes && avail >= 156.0 {
+                let mode_w = (avail * 0.36).clamp(64.0, 96.0);
+                let model_w = (avail - mode_w - 6.0).clamp(72.0, 160.0);
+                (
+                    RectF {
+                        x: chat_input_rect.x + 8.0,
+                        y: py,
+                        width: model_w,
+                        height: 24.0,
+                    },
+                    RectF {
+                        x: chat_input_rect.x + 8.0 + model_w + 6.0,
+                        y: py,
+                        width: mode_w,
+                        height: 24.0,
+                    },
+                )
+            } else {
+                (
+                    RectF {
+                        x: chat_input_rect.x + 8.0,
+                        y: py,
+                        width: avail.clamp(80.0, 196.0),
+                        height: 24.0,
+                    },
+                    hidden_rect,
+                )
+            }
+        } else {
+            (hidden_rect, hidden_rect)
+        };
     let rail = shell.rail;
     let mut inspector = shell.inspector;
     let stage = shell.stage;
@@ -14950,7 +15199,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
         let has_transcript = !state.doc.transcripts.is_empty()
             || state.doc.transcript.is_some();
-        let has_ai = state.is_chat_provider_configured();
+        let has_ai = state.is_acp_ready_or_connected();
         let smart_badge = if !has_transcript {
             "No transcript"
         } else if !has_ai {
@@ -15338,11 +15587,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         chat_settings_btn,
         chat_history_btn,
         chat_new_btn,
-        chat_onboarding_btn,
-        chat_fal_primary_btn,
-        chat_fal_secondary_btn,
+        chat_harness_pill_rect,
         topbar_update_btn,
         chat_model_pill_rect,
+        chat_mode_pill_rect,
         chat_content_height,
         auto_enhance_popover_panel,
         auto_enhance_popover_controls,
@@ -15941,9 +16189,12 @@ pub fn is_dialog_control_clipped(ctrl_id: &str, body_rect: Option<RectF>, px: f3
 }
 
 pub fn is_chat_control_clipped(ctrl_id: &str, chat_messages_rect: RectF, px: f32, py: f32) -> bool {
-    let is_scrolled_msg_btn =
-        ctrl_id.starts_with("chat.copy.") || ctrl_id.starts_with("chat.revert.");
-    is_scrolled_msg_btn && !chat_messages_rect.contains(px, py)
+    let is_scrolled_feed_ctrl = ctrl_id.starts_with("chat.copy.")
+        || ctrl_id.starts_with("chat.revert.")
+        || ctrl_id.starts_with("chat.thought.")
+        || ctrl_id.starts_with("chat.tool.")
+        || ctrl_id.starts_with("chat.wiz.");
+    is_scrolled_feed_ctrl && !chat_messages_rect.contains(px, py)
 }
 
 /// What the empty preview offers: its card, then record, import and open.
@@ -16249,6 +16500,11 @@ pub fn hit_test_editor_ui(
         if layout.chat_close_btn.width > 0.0 && layout.chat_close_btn.contains(px, py) {
             return Some(UiControlHit::CloseChatPanel);
         }
+        if layout.chat_harness_pill_rect.width > 0.0
+            && layout.chat_harness_pill_rect.contains(px, py)
+        {
+            return Some(UiControlHit::ChatHarnessPill);
+        }
         if layout.chat_settings_btn.contains(px, py) {
             return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
         }
@@ -16258,34 +16514,10 @@ pub fn hit_test_editor_ui(
         if layout.chat_new_btn.contains(px, py) {
             return Some(UiControlHit::PanelControl(InspectorControlAction::ChatNewConversation));
         }
-        if layout.chat_summarize_btn.contains(px, py) {
+        if layout.chat_summarize_btn.width > 0.0 && layout.chat_summarize_btn.contains(px, py) {
             return Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize));
         }
-        if !state.is_chat_provider_configured()
-            && state.chat_history.is_empty()
-            && layout.chat_messages_rect.contains(px, py)
-        {
-            if layout
-                .chat_fal_primary_btn
-                .is_some_and(|r| r.contains(px, py))
-            {
-                return Some(UiControlHit::PanelControl(
-                    InspectorControlAction::ActivateFalForChat,
-                ));
-            }
-            if layout
-                .chat_fal_secondary_btn
-                .is_some_and(|r| r.contains(px, py))
-            {
-                return Some(UiControlHit::PanelControl(
-                    InspectorControlAction::OpenSettingsFromChat,
-                ));
-            }
-            if !state.fal_key_saved_for_chat_cta() && layout.chat_onboarding_btn.contains(px, py) {
-                return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
-            }
-        }
-        for ctrl in &layout.chat_controls {
+        for ctrl in layout.chat_controls.iter().rev() {
             if ctrl.rect.contains(px, py)
                 && ctrl.action != InspectorControlAction::None
                 && !is_chat_control_clipped(&ctrl.id, layout.chat_messages_rect, px, py)
@@ -16295,6 +16527,9 @@ pub fn hit_test_editor_ui(
         }
         if layout.chat_send_btn.contains(px, py) {
             return Some(UiControlHit::SendChat);
+        }
+        if layout.chat_mode_pill_rect.width > 0.0 && layout.chat_mode_pill_rect.contains(px, py) {
+            return Some(UiControlHit::ChatModePill);
         }
         if layout.chat_model_pill_rect.width > 0.0 && layout.chat_model_pill_rect.contains(px, py) {
             return Some(UiControlHit::ChatModelPill);
@@ -16742,10 +16977,28 @@ pub fn resolve_editor_cursor(
 
     if (layout.topbar_update_btn.width > 0.0 && layout.topbar_update_btn.contains(px, py))
         || (layout.chat_panel.is_some()
-            && layout.chat_model_pill_rect.width > 0.0
-            && layout.chat_model_pill_rect.contains(px, py))
+            && ((layout.chat_model_pill_rect.width > 0.0
+                && layout.chat_model_pill_rect.contains(px, py))
+                || (layout.chat_mode_pill_rect.width > 0.0
+                    && layout.chat_mode_pill_rect.contains(px, py))
+                || (layout.chat_harness_pill_rect.width > 0.0
+                    && layout.chat_harness_pill_rect.contains(px, py))))
     {
         return NativeCursorKind::Hand;
+    }
+    if layout.chat_panel.is_some() {
+        for ctrl in layout.chat_controls.iter().rev() {
+            if ctrl.rect.contains(px, py)
+                && ctrl.action != InspectorControlAction::None
+                && !is_chat_control_clipped(&ctrl.id, layout.chat_messages_rect, px, py)
+            {
+                return if ctrl.kind == PanelControlKind::TextInput {
+                    NativeCursorKind::TextIbeam
+                } else {
+                    NativeCursorKind::Hand
+                };
+            }
+        }
     }
 
     if state.mode == EditorWorkspaceMode::Media {
@@ -17744,10 +17997,12 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         let mut chat_children: Vec<UiAutomationNode> =
             layout.chat_controls.iter().map(uia_node_from_ctrl).collect();
         for (aid, name, rect) in [
-            ("chat.compact", "Compact context", layout.chat_summarize_btn),
+            ("chat.harness", "Switch ACP harness", layout.chat_harness_pill_rect),
             ("chat.settings", "AI settings", layout.chat_settings_btn),
             ("chat.history", "Chat history", layout.chat_history_btn),
             ("chat.new", "New chat", layout.chat_new_btn),
+            ("chat.model", "Select ACP model", layout.chat_model_pill_rect),
+            ("chat.mode", "Select ACP mode", layout.chat_mode_pill_rect),
             ("chat.send", "Send", layout.chat_send_btn),
         ] {
             if rect.width > 0.0 {
@@ -17758,54 +18013,6 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                     locale: state.locale.clone(),
                     rtl: layout.rtl,
                     bounds: rect,
-                    value: None,
-                    children: Vec::new(),
-                });
-            }
-        }
-        if !state.is_chat_provider_configured() && state.chat_history.is_empty() {
-            if let (Some(primary_r), Some(secondary_r)) =
-                (layout.chat_fal_primary_btn, layout.chat_fal_secondary_btn)
-            {
-                let fr = state.locale.starts_with("fr");
-                chat_children.push(UiAutomationNode {
-                    automation_id: "chat.useFalForChat".into(),
-                    role: UiaRole::Button,
-                    name: if fr {
-                        "Utiliser la clé fal.ai pour le Chat IA"
-                    } else {
-                        "Use fal.ai key for Chat AI"
-                    }
-                    .into(),
-                    locale: state.locale.clone(),
-                    rtl: layout.rtl,
-                    bounds: primary_r,
-                    value: None,
-                    children: Vec::new(),
-                });
-                chat_children.push(UiAutomationNode {
-                    automation_id: "chat.chooseAnotherProvider".into(),
-                    role: UiaRole::Button,
-                    name: if fr {
-                        "Choisir un autre fournisseur"
-                    } else {
-                        "Choose another provider"
-                    }
-                    .into(),
-                    locale: state.locale.clone(),
-                    rtl: layout.rtl,
-                    bounds: secondary_r,
-                    value: None,
-                    children: Vec::new(),
-                });
-            } else {
-                chat_children.push(UiAutomationNode {
-                    automation_id: "chat.setupProvider".into(),
-                    role: UiaRole::Button,
-                    name: "Set up a provider".into(),
-                    locale: state.locale.clone(),
-                    rtl: layout.rtl,
-                    bounds: layout.chat_onboarding_btn,
                     value: None,
                     children: Vec::new(),
                 });
@@ -17828,7 +18035,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             locale: state.locale.clone(),
             rtl: layout.rtl,
             bounds: chat_bounds,
-            value: Some(state.chat_sessions.active_budget_label()),
+            value: Some(state.acp.active_harness_label()),
             children: chat_children,
         });
     }
@@ -19369,6 +19576,23 @@ pub fn resolve_editor_tooltip(
 
         // ── 5. Left AI Chat Panel ────────────────────────────────────────────
         if layout.chat_panel.is_some() {
+            if layout.chat_harness_pill_rect.width > 0.0
+                && layout.chat_harness_pill_rect.contains(px, py)
+            {
+                return Some(tip(
+                    "chat.harness",
+                    state
+                        .tr_bi(
+                            "ai.chat.switchHarnessTip",
+                            "Switch or configure ACP harness",
+                            "Changer ou configurer le harnais ACP",
+                        )
+                        .to_string(),
+                    None,
+                    layout.chat_harness_pill_rect,
+                    TooltipSide::Bottom,
+                ));
+            }
             if layout.chat_summarize_btn.width > 0.0 && layout.chat_summarize_btn.contains(px, py) {
                 return Some(tip(
                     "chat.compact",
@@ -19745,195 +19969,6 @@ fn apply_annotation_text_plate(style: &mut AnnotationStyle, plate: &str) {
         _ => {
             style.background_color = "transparent".into();
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderCardBadgeState {
-    Active,
-    KeySaved,
-    NotConfigured,
-}
-
-pub fn provider_card_badge_state(
-    provider_id: &str,
-    active_provider: &str,
-    is_configured: bool,
-) -> ProviderCardBadgeState {
-    if !is_configured {
-        ProviderCardBadgeState::NotConfigured
-    } else if active_provider == provider_id {
-        ProviderCardBadgeState::Active
-    } else {
-        ProviderCardBadgeState::KeySaved
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ChatFalOnboardingLayout {
-    pub card_rect: RectF,
-    pub title_rect: RectF,
-    pub body_rect: RectF,
-    pub primary_btn_rect: RectF,
-    pub secondary_btn_rect: RectF,
-    pub content_height: f32,
-    pub compact: bool,
-}
-
-/// Layout geometry for the Chat welcome confirmation card shown when a `fal.ai` key is already
-/// saved for Voice & Lip-Sync while the active Chat AI provider is unconfigured.
-pub fn compute_chat_fal_onboarding_layout(
-    feed_rect: RectF,
-    scroll_y: f32,
-) -> ChatFalOnboardingLayout {
-    let card_w = (feed_rect.width - 8.0)
-        .clamp(180.0, 326.0)
-        .min(feed_rect.width.max(40.0));
-    let card_x = feed_rect.x + ((feed_rect.width - card_w) * 0.5).max(0.0);
-    let compact = feed_rect.height < 260.0;
-    let (pad, title_h, gap1, body_h, gap2, pri_h, gap3, sec_h) = if feed_rect.height < 210.0 {
-        (10.0_f32, 18.0_f32, 4.0_f32, 54.0_f32, 8.0_f32, 30.0_f32, 6.0_f32, 28.0_f32)
-    } else if compact {
-        (12.0_f32, 20.0_f32, 6.0_f32, 64.0_f32, 10.0_f32, 34.0_f32, 8.0_f32, 30.0_f32)
-    } else {
-        (16.0_f32, 22.0_f32, 8.0_f32, 74.0_f32, 14.0_f32, 38.0_f32, 8.0_f32, 34.0_f32)
-    };
-    let card_h = pad + title_h + gap1 + body_h + gap2 + pri_h + gap3 + sec_h + pad;
-    let content_height = card_h + 12.0;
-    let max_scroll = (content_height - feed_rect.height).max(0.0);
-    let eff_scroll = scroll_y.clamp(0.0, max_scroll);
-    let card_y = if feed_rect.height >= card_h + 8.0 {
-        feed_rect.y + ((feed_rect.height - card_h) * 0.5).max(4.0)
-    } else {
-        feed_rect.y + 4.0 - eff_scroll
-    };
-    let inner_x = card_x + pad;
-    let inner_w = (card_w - pad * 2.0).max(40.0);
-    let title_rect = RectF {
-        x: inner_x,
-        y: card_y + pad,
-        width: inner_w,
-        height: title_h,
-    };
-    let body_rect = RectF {
-        x: inner_x,
-        y: title_rect.y + title_h + gap1,
-        width: inner_w,
-        height: body_h,
-    };
-    let primary_btn_rect = RectF {
-        x: inner_x,
-        y: body_rect.y + body_h + gap2,
-        width: inner_w,
-        height: pri_h,
-    };
-    let secondary_btn_rect = RectF {
-        x: inner_x,
-        y: primary_btn_rect.y + pri_h + gap3,
-        width: inner_w,
-        height: sec_h,
-    };
-    ChatFalOnboardingLayout {
-        card_rect: RectF {
-            x: card_x,
-            y: card_y,
-            width: card_w,
-            height: card_h,
-        },
-        title_rect,
-        body_rect,
-        primary_btn_rect,
-        secondary_btn_rect,
-        content_height,
-        compact,
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ChatOnboardingLayout {
-    pub title_rect: RectF,
-    pub subtitle_rect: RectF,
-    pub card_rect: RectF,
-    pub bullet_pad_top: f32,
-    pub bullet_row_h: f32,
-    pub btn_rect: RectF,
-    pub content_height: f32,
-    pub compact: bool,
-}
-
-/// Shared layout geometry for the unconfigured Chat Sidebar onboarding state (`P1-2`).
-/// Uses compact vertical spacing on shorter windows (such as `1024×768`) so the title,
-/// subtitle, bullet card, and green CTA button stay strictly above the bottom composer.
-pub fn compute_chat_onboarding_layout(feed_rect: RectF, scroll_y: f32) -> ChatOnboardingLayout {
-    let ob_w = (feed_rect.width - 8.0)
-        .clamp(180.0, 326.0)
-        .min(feed_rect.width.max(40.0));
-    let ob_x = feed_rect.x + ((feed_rect.width - ob_w) * 0.5).max(0.0);
-    let compact = feed_rect.height < 260.0;
-    let (title_h, gap1, sub_h, gap2, card_h, bullet_pad_top, bullet_row_h, gap3, btn_h) =
-        if feed_rect.height < 176.0 {
-            (
-                16.0_f32, 2.0_f32, 24.0_f32, 4.0_f32, 56.0_f32, 3.0_f32, 16.5_f32, 6.0_f32,
-                28.0_f32,
-            )
-        } else if feed_rect.height < 192.0 {
-            (
-                18.0_f32, 3.0_f32, 28.0_f32, 5.0_f32, 66.0_f32, 5.0_f32, 19.0_f32, 8.0_f32,
-                30.0_f32,
-            )
-        } else if compact {
-            (
-                18.0_f32, 3.0_f32, 36.0_f32, 5.0_f32, 76.0_f32, 7.0_f32, 22.0_f32, 8.0_f32,
-                32.0_f32,
-            )
-        } else {
-            (
-                22.0_f32, 6.0_f32, 54.0_f32, 10.0_f32, 106.0_f32, 12.0_f32, 30.0_f32, 12.0_f32,
-                38.0_f32,
-            )
-        };
-    let inner_h = title_h + gap1 + sub_h + gap2 + card_h + gap3 + btn_h;
-    let content_height = inner_h + 8.0;
-    let max_scroll = (content_height - feed_rect.height).max(0.0);
-    let eff_scroll = scroll_y.clamp(0.0, max_scroll);
-    let ob_top = if feed_rect.height >= inner_h + 4.0 {
-        feed_rect.y + ((feed_rect.height - inner_h) * 0.5).max(2.0)
-    } else {
-        feed_rect.y + 2.0 - eff_scroll
-    };
-    let title_rect = RectF {
-        x: ob_x,
-        y: ob_top,
-        width: ob_w,
-        height: title_h,
-    };
-    let subtitle_rect = RectF {
-        x: ob_x + 4.0,
-        y: title_rect.y + title_h + gap1,
-        width: (ob_w - 8.0).max(40.0),
-        height: sub_h,
-    };
-    let card_rect = RectF {
-        x: ob_x,
-        y: subtitle_rect.y + sub_h + gap2,
-        width: ob_w,
-        height: card_h,
-    };
-    let btn_rect = RectF {
-        x: ob_x,
-        y: card_rect.y + card_h + gap3,
-        width: ob_w,
-        height: btn_h,
-    };
-    ChatOnboardingLayout {
-        title_rect,
-        subtitle_rect,
-        card_rect,
-        bullet_pad_top,
-        bullet_row_h,
-        btn_rect,
-        content_height,
-        compact,
     }
 }
 

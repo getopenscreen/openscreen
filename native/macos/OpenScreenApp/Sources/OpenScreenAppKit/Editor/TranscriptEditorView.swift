@@ -659,9 +659,13 @@ public struct TranscriptEditorView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if translationNeedsSettings {
                         Button {
-                            openSettings()
+                            if let openVoiceSettings {
+                                openVoiceSettings()
+                            } else {
+                                openSettings()
+                            }
                         } label: {
-                            Text(i18n.string("menu.aiSettings", fallback: fr ? "Ouvrir les réglages IA" : "Open AI Settings"))
+                            Text(i18n.string("acp.wizard.openFalSettings"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(p.brand)
                         }
@@ -821,8 +825,6 @@ public struct TranscriptEditorView: View {
             return
         }
 
-        let llmConfig = services.settings.llmConfig
-        let providers = (try? OpenScreenEngine.aiProviders()) ?? []
         let secretStore = services.secretStore
 
         isTranslatingCaptions = true
@@ -832,11 +834,9 @@ public struct TranscriptEditorView: View {
                 translationTask = nil
             }
             do {
-                let translatedByAsset = try await CaptionLLMTranslationService.translateBatches(
+                let translatedByAsset = try await CaptionLLMTranslationService.translateBatchesViaFal(
                     batches: collection.batches,
                     targetLanguageLabel: label,
-                    llmConfig: llmConfig,
-                    providers: providers,
                     secretStore: secretStore
                 )
                 guard !Task.isCancelled else { return }
@@ -845,7 +845,7 @@ public struct TranscriptEditorView: View {
                     language: code,
                     label: label,
                     byAsset: translatedByAsset,
-                    model: llmConfig.model.isEmpty ? nil : llmConfig.model
+                    model: CaptionLLMTranslationService.defaultFalModel
                 )
                 captionStatusNotice = fr
                     ? "\(count) segments traduits en \(label)."
@@ -855,9 +855,9 @@ public struct TranscriptEditorView: View {
             } catch let err as CaptionTranslationError {
                 translationError = err.localizedDescription
                 switch err {
-                case .missingApiKey, .missingEndpoint, .unknownProvider:
+                case .missingFalApiKey:
                     translationNeedsSettings = true
-                case .noTranscriptSegments, .httpError, .invalidResponse:
+                case .noTranscriptSegments, .invalidEndpoint, .httpError, .invalidResponse:
                     translationNeedsSettings = false
                 }
             } catch {

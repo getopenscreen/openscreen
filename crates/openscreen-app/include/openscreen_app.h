@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 typedef struct OsMcpRuntime OsMcpRuntime;
+typedef struct OsAcpController OsAcpController;
 
 const char *os_app_version(void);
 
@@ -138,10 +139,6 @@ struct OsStatus os_app_chat_compact_json(
     const char *store_json_ptr,
     size_t store_json_len,
     struct OsOwnedStr *out_json);
-struct OsStatus os_app_ai_chat_turn_json(
-    const char *req_json_ptr,
-    size_t req_json_len,
-    struct OsOwnedStr *out_result_json);
 
 struct OsStatus os_app_copy_region_json(
     const struct OsDocument *doc,
@@ -276,6 +273,57 @@ struct OsStatus os_app_shortcuts_fixed_conflict_json(
     const char *binding_json_ptr,
     size_t binding_json_len,
     struct OsOwnedStr *out_label);
+
+struct OsStatus os_app_acp_detect_harnesses_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    bool has_fal_key,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_acp_load_config_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_acp_save_config_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *json_ptr,
+    size_t json_len);
+struct OsStatus os_app_acp_fetch_registry_json(struct OsOwnedStr *out_json);
+struct OsStatus os_app_acp_install_opencode(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_path);
+struct OsAcpController *os_app_acp_create(
+    struct OsMcpRuntime *mcp_rt,
+    const char *config_dir_ptr,
+    size_t config_dir_len);
+void os_app_acp_destroy(struct OsAcpController *acp);
+struct OsStatus os_app_acp_connect_json(
+    struct OsAcpController *acp,
+    const char *req_json_ptr,
+    size_t req_json_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_acp_prompt_json(
+    struct OsAcpController *acp,
+    const char *req_json_ptr,
+    size_t req_json_len);
+struct OsStatus os_app_acp_cancel(struct OsAcpController *acp);
+struct OsStatus os_app_acp_respond_permission_json(
+    struct OsAcpController *acp,
+    const char *req_json_ptr,
+    size_t req_json_len);
+struct OsStatus os_app_acp_set_model_json(
+    struct OsAcpController *acp,
+    const char *model_ptr,
+    size_t model_len);
+struct OsStatus os_app_acp_set_mode_json(
+    struct OsAcpController *acp,
+    const char *mode_ptr,
+    size_t mode_len);
+struct OsStatus os_app_acp_poll_events_json(
+    struct OsAcpController *acp,
+    struct OsOwnedStr *out_json);
+void os_app_acp_disconnect(struct OsAcpController *acp);
 
 #ifdef __cplusplus
 }

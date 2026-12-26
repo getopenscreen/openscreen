@@ -1511,7 +1511,8 @@ pub(super) fn build_current_document_json(doc: &AxcutDocument) -> Value {
         })
         .collect();
 
-    let (effects, effect_definitions) = openscreen_core::ai::shader_effect_summary_json(doc);
+    let (effects, effect_definitions) =
+        openscreen_core::shader_effects::shader_effect_summary_json(doc);
     let depth_legend = (1u8..=6)
         .map(|d| format!("{d}={:.2}×", zoom_scale_for_depth(d)))
         .collect::<Vec<_>>()

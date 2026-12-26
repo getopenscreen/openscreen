@@ -17,6 +17,7 @@ compositor-bridge = ["dep:openscreen-compositor", "openscreen-app/compositor-bri
 [dependencies]
 anyhow.workspace = true
 image.workspace = true
+openscreen-acp.workspace = true
 openscreen-app.workspace = true
 openscreen-core.workspace = true
 openscreen-mcp.workspace = true

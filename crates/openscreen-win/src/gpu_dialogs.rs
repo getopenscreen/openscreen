@@ -67,15 +67,19 @@ impl ZeroCopyGpuPipeline {
                             match state.settings_tab {
                                 crate::ui_model::SettingsTab::Llm
                                 | crate::ui_model::SettingsTab::SafeStorageMigration => {
-                                    "Choose your AI chat provider and model. Keys stay encrypted on this device."
+                                    if state.locale.starts_with("fr") {
+                                        "Connectez OpenCode, Claude Code, Codex, Antigravity, DeepSeek ou un agent ACP via OpenScreen Live MCP."
+                                    } else {
+                                        "Connect OpenCode, Claude Code, Codex, Antigravity, DeepSeek, or a custom ACP agent via OpenScreen Live MCP."
+                                    }
                                 }
                                 crate::ui_model::SettingsTab::VoiceLipSync => {
                                     if let Some(need) = crate::narration_media::setup_needed(state) {
                                         crate::narration_media::hint(need, state)
                                     } else if state.locale.starts_with("fr") {
-                                        "Le lip-sync utilise la caméra du clip ou, si elle manque, votre vidéo de référence."
+                                        "Clé fal.ai pour Voix, Lip-Sync & Traduction des sous-titres. Le lip-sync utilise la caméra du clip ou votre vidéo de référence."
                                     } else {
-                                        "Lip-sync uses the clip’s camera first, then your reference video if the clip has no camera."
+                                        "fal.ai key for Voice, Lip-Sync & Caption Translation. Lip-sync uses the clip’s camera first, then your reference video."
                                     }
                                 }
                                 crate::ui_model::SettingsTab::AudioStt => {

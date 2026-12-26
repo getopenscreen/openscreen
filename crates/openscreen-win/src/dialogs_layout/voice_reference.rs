@@ -282,10 +282,9 @@ fn voice_lipsync_dialog_scales_with_long_devices() {
                 ctrl.id
             );
         }
-        assert!(layout
-            .dialog_controls
-            .iter()
-            .any(|c| c.id == "dlg.set.tab.voice" && c.active && c.label == "Voix et lip-sync"));
+        assert!(layout.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tab.voice" && c.active && c.label == "Voix, Lip-Sync & Traduction"
+        }));
         if recording {
             assert!(layout
                 .dialog_controls

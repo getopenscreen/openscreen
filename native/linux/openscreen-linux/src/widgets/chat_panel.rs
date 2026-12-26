@@ -1,422 +1,273 @@
-//! `ChatStripPanel` backed directly by `openscreen_app::chat_store::ChatSessionStore`:
-//! - Top-right v2.5.0 chrome: AI Settings, Conversation History popover (switch + delete),
-//!   Compact, New conversation, and contextual Undo AI edit rollback
-//! - Persistent multi-session chat switcher (+ New session, switch session, delete session)
-//! - All LLM providers (`LLM_PROVIDER_SPECS`), curated models, and Reasoning effort selector
-//! - Multiline `TextView` composer (Enter sends / Shift+Enter newline) + live Stop Streaming
-//!   (`AtomicBool` cancellation) + live SSE streaming deltas
-//! - Per-message Copy to clipboard, Rewind-to-message (restoring prompt + pre-turn document
-//!   snapshot), and collapsible Steps disclosure (`gtk4::Expander`) for tool executions.
+//! Unified GTK4 ACP Chat Panel & OpenDesign-style ACP Harness Setup Wizard.
+//!
+//! Backed directly by:
+//! - `openscreen_app::acp_runtime::{AcpChatController, AcpHarnessConfig, detect_harnesses_for_app, install_managed_opencode, fetch_registry_catalog}`
+//! - `openscreen_app::mcp_runtime::{AcpLiveMcpHandle, McpRuntimeController}` (already wired to `LinuxLiveEditorHost` + `CommandHistory` `Ctrl+Z`)
+//! - `openscreen_app::chat_store::{ChatSessionStore, PersistedChatEntry, build_resume_history_summary}`
+//! - `crate::acp_ui` (pure view-model mappers & `AcpChatReducer`)
+//!
+//! Zero legacy custom LLM agent loops or SSE chat loops remain here.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{bail, Result};
+use gtk4::gdk;
 use gtk4::prelude::*;
-use openscreen_app::agent_host::{run_mcp_chat_turn_with_vault, DEFAULT_CHAT_MAX_TURNS};
-use openscreen_app::chat_store::ChatSessionStore;
+use openscreen_acp::{PermissionScope, RegistryAgentSpec};
+use openscreen_app::acp_runtime::{
+    detect_harnesses_for_app, fetch_registry_catalog, install_managed_opencode, load_acp_config,
+    save_acp_config, AcpChatController, AcpConnectOutcome, AcpConnectRequest,
+    AcpDetectionSnapshot, AcpHarnessConfig,
+};
+use openscreen_app::chat_store::{
+    build_resume_history_summary, ChatSessionStore, PersistedChatEntry,
+};
 use openscreen_app::lucide_data::VectorIcon;
-use openscreen_app::settings_store::{
-    provider_supports_reasoning, save_persisted_settings, PersistedNativeSettings,
-    LLM_PROVIDER_SPECS,
+use openscreen_app::mcp_runtime::{
+    load_or_create_mcp_token, AcpLiveMcpHandle, McpRuntimeController,
 };
-use openscreen_core::ai::{
-    apply_compaction, budget_snapshot, compaction_split_index, AgentLoopConfig,
-    AgentRunResult, AgentTransport, ChatMessage, ChatRole, ModelTurnOutput, ReasoningEffort,
-    DEFAULT_BUDGET_TOKENS,
-};
-use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
+use openscreen_core::ai::ChatRole;
 use openscreen_core::document::AxcutDocument;
-use openscreen_core::store::{next_unique_id, now_iso8601};
-use serde_json::Value;
 
-use crate::ai_client::{resolve_provider_auth, ResolvedProviderAuth};
+use crate::acp_ui::{
+    build_live_mcp_http_snippet, build_project_context_summary, build_sandbox_warning_text,
+    classify_permission_presentation, format_custom_args, harness_display_label,
+    map_harness_entry_to_view_model, parse_custom_args, AcpChatReducer, HarnessBadgeKind,
+};
+use crate::ai_client::has_fal_api_key;
 use crate::i18n::{configure_widget_pango_locale, LocaleCatalog, LocaleRegistry};
 use crate::icons::lucide_image;
 use crate::secrets_linux::LinuxSecretServiceStore;
 use crate::theme::apply_interactive_cursors;
 use crate::ui_state::markdown_to_pango_markup;
-use crate::widgets::dialogs::{
-    activate_fal_for_chat, has_saved_fal_key_for_chat_cta, is_active_chat_provider_configured,
-};
 
-const REASONING_CHOICES: &[(&str, &str, Option<ReasoningEffort>)] = &[
-    ("none", "Reasoning: Off", None),
-    ("minimal", "Reasoning: Minimal", Some(ReasoningEffort::Minimal)),
-    ("low", "Reasoning: Low", Some(ReasoningEffort::Low)),
-    ("medium", "Reasoning: Medium", Some(ReasoningEffort::Medium)),
-    ("high", "Reasoning: High", Some(ReasoningEffort::High)),
-    ("xhigh", "Reasoning: Extra high", Some(ReasoningEffort::Xhigh)),
-];
-
-fn reasoning_index_from_str(raw: Option<&str>) -> u32 {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return 0;
-    };
-    REASONING_CHOICES
-        .iter()
-        .position(|(wire, _, _)| wire.eq_ignore_ascii_case(s))
-        .unwrap_or(0) as u32
-}
-
-fn reasoning_effort_for_index(idx: u32) -> (Option<&'static str>, Option<ReasoningEffort>) {
-    let &(wire, _, effort) = REASONING_CHOICES
-        .get(idx as usize)
-        .unwrap_or(&REASONING_CHOICES[0]);
-    if effort.is_some() {
-        (Some(wire), effort)
+fn copy_text(text: &str) -> bool {
+    if let Some(display) = gdk::Display::default() {
+        display.clipboard().set_text(text);
+        true
     } else {
-        (None, None)
+        false
     }
 }
 
-enum ChatWorkerEvent {
-    TextDelta(String),
-    Step(String),
-    Done(Box<Result<AgentRunResult>>),
-}
-
-struct CancellableSseTransport {
-    inner: HttpsSseTransport,
-    cancel: Arc<AtomicBool>,
-    tx: mpsc::Sender<ChatWorkerEvent>,
-    turn_counter: usize,
-}
-
-impl AgentTransport for CancellableSseTransport {
-    fn complete_turn(&mut self, wire_request_body: &Value) -> Result<ModelTurnOutput> {
-        if self.cancel.load(Ordering::SeqCst) {
-            bail!("Cancelled by user");
-        }
-        self.turn_counter += 1;
-        let _ = self
-            .tx
-            .send(ChatWorkerEvent::Step(format!("Turn {}…", self.turn_counter)));
-        let out = self.inner.complete_turn(wire_request_body)?;
-        if self.cancel.load(Ordering::SeqCst) {
-            bail!("Cancelled by user");
-        }
-        for tc in &out.tool_calls {
-            let _ = self
-                .tx
-                .send(ChatWorkerEvent::Step(format!("Running `{}`…", tc.name)));
-        }
-        Ok(out)
-    }
-}
-
-struct AgentTurnRequest {
-    config_dir: PathBuf,
-    doc: AxcutDocument,
-    history: Vec<ChatMessage>,
-    user_prompt: String,
-    auth: ResolvedProviderAuth,
-    allow_agent_edits: bool,
-    reasoning_effort: Option<ReasoningEffort>,
-}
-
-fn run_cancellable_agent_turn(
-    req: AgentTurnRequest,
-    cancel: Arc<AtomicBool>,
-    tx: mpsc::Sender<ChatWorkerEvent>,
-) -> Result<AgentRunResult> {
-    if cancel.load(Ordering::SeqCst) {
-        bail!("Cancelled by user");
-    }
-    let key = req.auth.api_key.clone().unwrap_or_default();
-    if key.is_empty() && req.auth.base_url.is_none() {
-        bail!(
-            "No API key configured for `{}`. Open AI Preferences to save a key in Secret Service.",
-            req.auth.provider_id
-        );
-    }
-    let cfg = HttpsTransportConfig::for_provider(
-        &req.auth.provider_id,
-        key,
-        req.auth.base_url.as_deref(),
-    )?;
-    let tx_delta = tx.clone();
-    let cancel_delta = Arc::clone(&cancel);
-    let inner = HttpsSseTransport::new(cfg).with_delta_callback(move |delta| {
-        if !cancel_delta.load(Ordering::SeqCst) {
-            let _ = tx_delta.send(ChatWorkerEvent::TextDelta(delta.to_string()));
-        }
-    });
-    let mut transport = CancellableSseTransport {
-        inner,
-        cancel,
-        tx,
-        turn_counter: 0,
-    };
-    let loop_cfg = AgentLoopConfig {
-        provider_id: req.auth.provider_id,
-        model: req.auth.model,
-        allow_agent_edits: req.allow_agent_edits,
-        reasoning_effort: req.reasoning_effort,
-        max_turns: DEFAULT_CHAT_MAX_TURNS,
-    };
-    let vault: Arc<dyn openscreen_core::secrets::SecretStore + Send + Sync> =
-        Arc::new(LinuxSecretServiceStore::open_default());
-    run_mcp_chat_turn_with_vault(
-        &req.config_dir,
-        &req.doc,
-        &req.history,
-        &req.user_prompt,
-        &loop_cfg,
-        &mut transport,
-        Some(vault),
-    )
-}
-
-fn remove_stream_card(container: &gtk4::Box, card: &gtk4::Box) {
-    if card.parent().as_ref() == Some(container.upcast_ref::<gtk4::Widget>()) {
-        container.remove(card);
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ChatStepItem {
-    name: String,
-    args_preview: String,
-    ok: bool,
-    result_preview: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DisplayChatEntry {
-    source_index: usize,
-    role: ChatRole,
-    content: String,
-    steps: Vec<ChatStepItem>,
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let single_line = text.trim().replace('\n', " ");
-    if single_line.chars().count() <= max_chars {
-        single_line
-    } else {
-        let prefix: String = single_line.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{prefix}…")
-    }
-}
-
-fn collect_display_entries(messages: &[ChatMessage]) -> Vec<DisplayChatEntry> {
-    let mut entries = Vec::new();
-    let mut pending_steps: Vec<ChatStepItem> = Vec::new();
-    let mut pending_first_idx: Option<usize> = None;
-    let mut pending_text: Vec<String> = Vec::new();
-    let mut consumed_tool_indices = vec![false; messages.len()];
-
-    let flush_pending = |entries: &mut Vec<DisplayChatEntry>,
-                         steps: &mut Vec<ChatStepItem>,
-                         first_idx: &mut Option<usize>,
-                         text_parts: &mut Vec<String>| {
-        if steps.is_empty() && text_parts.is_empty() {
-            *first_idx = None;
-            return;
-        }
-        entries.push(DisplayChatEntry {
-            source_index: first_idx.take().unwrap_or(0),
-            role: ChatRole::Assistant,
-            content: std::mem::take(text_parts).join("\n\n"),
-            steps: std::mem::take(steps),
-        });
-    };
-
-    for (idx, msg) in messages.iter().enumerate() {
-        match msg.role {
-            ChatRole::User => {
-                flush_pending(
-                    &mut entries,
-                    &mut pending_steps,
-                    &mut pending_first_idx,
-                    &mut pending_text,
-                );
-                entries.push(DisplayChatEntry {
-                    source_index: idx,
-                    role: ChatRole::User,
-                    content: msg.content.clone(),
-                    steps: Vec::new(),
-                });
-            }
-            ChatRole::Assistant if !msg.tool_calls.is_empty() => {
-                pending_first_idx.get_or_insert(idx);
-                if !msg.content.trim().is_empty() {
-                    pending_text.push(msg.content.clone());
-                }
-                for tc in &msg.tool_calls {
-                    let matched = messages
-                        .iter()
-                        .enumerate()
-                        .skip(idx + 1)
-                        .find(|(j, m)| {
-                            !consumed_tool_indices[*j]
-                                && m.role == ChatRole::Tool
-                                && m.tool_call_id.as_deref() == Some(tc.id.as_str())
-                        });
-                    let result_str = if let Some((j, tool_msg)) = matched {
-                        consumed_tool_indices[j] = true;
-                        tool_msg.content.as_str()
-                    } else {
-                        "completed"
-                    };
-                    let ok = !result_str.contains("\"error\"");
-                    pending_steps.push(ChatStepItem {
-                        name: tc.name.clone(),
-                        args_preview: truncate_chars(&tc.arguments_json, 88),
-                        ok,
-                        result_preview: truncate_chars(result_str, 110),
-                    });
-                }
-            }
-            ChatRole::Tool => {
-                if !consumed_tool_indices[idx] {
-                    pending_first_idx.get_or_insert(idx);
-                    let ok = !msg.content.contains("\"error\"");
-                    pending_steps.push(ChatStepItem {
-                        name: msg
-                            .tool_call_id
-                            .clone()
-                            .unwrap_or_else(|| "tool".to_string()),
-                        args_preview: String::new(),
-                        ok,
-                        result_preview: truncate_chars(&msg.content, 110),
-                    });
-                }
-            }
-            ChatRole::Assistant => {
-                let first = pending_first_idx.take().unwrap_or(idx);
-                let mut combined = std::mem::take(&mut pending_text);
-                if !msg.content.trim().is_empty() {
-                    combined.push(msg.content.clone());
-                }
-                entries.push(DisplayChatEntry {
-                    source_index: first,
-                    role: ChatRole::Assistant,
-                    content: combined.join("\n\n"),
-                    steps: std::mem::take(&mut pending_steps),
-                });
-            }
-            ChatRole::System => {
-                flush_pending(
-                    &mut entries,
-                    &mut pending_steps,
-                    &mut pending_first_idx,
-                    &mut pending_text,
-                );
-                entries.push(DisplayChatEntry {
-                    source_index: idx,
-                    role: ChatRole::System,
-                    content: msg.content.clone(),
-                    steps: Vec::new(),
-                });
-            }
-        }
-    }
-
-    flush_pending(
-        &mut entries,
-        &mut pending_steps,
-        &mut pending_first_idx,
-        &mut pending_text,
-    );
-    entries
+/// Dependencies required to construct [`ChatStripPanelWidget`].
+pub struct ChatPanelDeps {
+    pub doc: Rc<RefCell<AxcutDocument>>,
+    pub catalog: Rc<RefCell<LocaleCatalog>>,
+    pub vault: Rc<LinuxSecretServiceStore>,
+    pub mcp_runtime: Rc<RefCell<McpRuntimeController>>,
+    pub live_mcp: AcpLiveMcpHandle,
+    pub config_dir: PathBuf,
+    pub on_doc_mutated: Rc<dyn Fn()>,
+    pub on_open_preferences: Rc<dyn Fn()>,
+    pub on_open_voice_settings: Rc<dyn Fn()>,
 }
 
 #[derive(Clone)]
-struct ChatViewCtx {
-    messages_box: gtk4::Box,
-    budget_bar: gtk4::ProgressBar,
-    budget_label: gtk4::Label,
-    onboard_box: gtk4::Box,
-    fal_onboard_box: gtk4::Box,
-    status_label: gtk4::Label,
+struct LiveWidgets {
+    assistant_label: gtk4::Label,
+    thought_expander: gtk4::Expander,
+    thought_label: gtk4::Label,
+}
+
+#[derive(Clone)]
+struct AcpPanelCtx {
+    stack: gtk4::Stack,
+    harness_pill_label: gtk4::Label,
     undo_ai_btn: gtk4::Button,
-    cfg_btn: gtk4::Button,
-    reasoning_dropdown: gtk4::DropDown,
+    model_mode_row: gtk4::Box,
+    model_dropdown: gtk4::DropDown,
+    mode_dropdown: gtk4::DropDown,
+    dropdown_syncing: Rc<Cell<bool>>,
+    banner_box: gtk4::Box,
+    permission_box: gtk4::Box,
+    messages_box: gtk4::Box,
+    live_widgets: Rc<RefCell<Option<LiveWidgets>>>,
+    status_label: gtk4::Label,
     composer: gtk4::TextView,
+    send_btn: gtk4::Button,
+    stop_btn: gtk4::Button,
+    // Wizard widgets
+    wizard_sandbox_box: gtk4::Box,
+    wizard_cards_box: gtk4::Box,
+    wizard_registry_box: gtk4::Box,
+    wizard_status_label: gtk4::Label,
+    allow_edits_switch: gtk4::Switch,
+    check_again_btn: gtk4::Button,
+    browse_registry_btn: gtk4::Button,
+    // Shared state
     doc: Rc<RefCell<AxcutDocument>>,
-    settings: Rc<RefCell<PersistedNativeSettings>>,
-    session_store: Rc<RefCell<ChatSessionStore>>,
-    messages: Rc<RefCell<Vec<ChatMessage>>>,
-    undo_ai_stack: Rc<RefCell<Vec<(usize, AxcutDocument)>>>,
     catalog: Rc<RefCell<LocaleCatalog>>,
+    vault: Rc<LinuxSecretServiceStore>,
+    mcp_runtime: Rc<RefCell<McpRuntimeController>>,
+    live_mcp: AcpLiveMcpHandle,
     config_dir: PathBuf,
     on_doc_mutated: Rc<dyn Fn()>,
-    on_cancel_active: Rc<dyn Fn()>,
-    /// Model the next message will use, or `None` until a provider is connected.
-    active_model: Rc<dyn Fn() -> Option<String>>,
-    /// True when the active Chat provider is unconfigured yet a `fal.ai` key is already saved.
-    has_saved_fal_cta: Rc<dyn Fn() -> bool>,
+    on_open_voice_settings: Rc<dyn Fn()>,
+    session_store: Rc<RefCell<ChatSessionStore>>,
+    reducer: Rc<RefCell<AcpChatReducer>>,
+    acp_config: Rc<RefCell<AcpHarnessConfig>>,
+    detection: Rc<RefCell<Option<AcpDetectionSnapshot>>>,
+    registry_specs: Rc<RefCell<Vec<RegistryAgentSpec>>>,
+    pending_resume_summary: Rc<RefCell<Option<String>>>,
+    connecting: Rc<Cell<bool>>,
+    installing_opencode: Rc<Cell<bool>>,
+    fetching_registry: Rc<Cell<bool>>,
+    controller: Arc<Mutex<Option<AcpChatController>>>,
+    connect_gen: Arc<AtomicU64>,
+    shutting_down: Arc<AtomicBool>,
+    // Re-entrant rebuild callbacks
+    rebuild_wizard_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    connect_harness_slot: Rc<RefCell<Option<Rc<dyn Fn(String, bool)>>>>,
+}
+
+impl AcpPanelCtx {
+    fn is_fr(&self) -> bool {
+        self.catalog.borrow().locale.starts_with("fr")
+    }
+
+    fn is_connected(&self) -> bool {
+        self.controller
+            .try_lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(AcpChatController::is_connected))
+            .unwrap_or(false)
+    }
+
+    fn persist_active_session(&self) {
+        let hid = self
+            .acp_config
+            .borrow()
+            .harness_id
+            .clone()
+            .or_else(|| self.reducer.borrow().active_harness_id.clone());
+        let mut st = self.session_store.borrow_mut();
+        self.reducer
+            .borrow()
+            .sync_to_session(st.active_session_mut(), hid.as_deref());
+        let _ = st.save(&self.config_dir);
+    }
+
+    fn live_mcp_snippet(&self) -> String {
+        let rt_status = self.mcp_runtime.borrow().status().clone();
+        let url = self
+            .live_mcp
+            .active_url()
+            .unwrap_or_else(|| rt_status.url.clone());
+        let tok = if rt_status.token.is_empty() {
+            load_or_create_mcp_token(self.vault.as_ref(), &self.config_dir)
+        } else {
+            rt_status.token
+        };
+        build_live_mcp_http_snippet(&url, &tok)
+    }
+
+    fn disconnect_controller(&self, synchronous: bool) {
+        self.connect_gen.fetch_add(1, Ordering::SeqCst);
+        self.connecting.set(false);
+        let old = self.controller.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut ctrl) = old {
+            if synchronous {
+                ctrl.disconnect();
+            } else {
+                std::thread::spawn(move || {
+                    ctrl.disconnect();
+                });
+            }
+        }
+        let mut red = self.reducer.borrow_mut();
+        red.streaming = false;
+        red.live_turn = None;
+        red.pending_permissions.clear();
+        red.connected_session_id = None;
+        drop(red);
+        self.stop_btn.set_visible(false);
+        self.send_btn.set_visible(true);
+        self.send_btn.set_sensitive(true);
+    }
 }
 
 pub struct ChatStripPanelWidget {
     pub root: gtk4::Box,
+    pub stack: gtk4::Stack,
+    pub acp_wizard_root: gtk4::ScrolledWindow,
+    pub acp_model_mode_row: gtk4::Box,
+    pub acp_auth_banner_box: gtk4::Box,
+    pub acp_permission_box: gtk4::Box,
+    pub harness_pill_label: gtk4::Label,
+    pub switch_harness_btn: gtk4::Button,
+    pub model_dropdown: gtk4::DropDown,
+    pub mode_dropdown: gtk4::DropDown,
     pub session_dropdown: gtk4::DropDown,
     pub new_session_btn: gtk4::Button,
     pub history_btn: gtk4::MenuButton,
     pub ai_settings_btn: gtk4::Button,
     pub undo_ai_btn: gtk4::Button,
+    pub check_again_btn: gtk4::Button,
+    pub allow_edits_switch: gtk4::Switch,
+    pub browse_registry_btn: gtk4::Button,
     pub messages_box: gtk4::Box,
-    pub budget_bar: gtk4::ProgressBar,
-    pub budget_label: gtk4::Label,
     pub status_label: gtk4::Label,
-    pub reasoning_dropdown: gtk4::DropDown,
     pub composer_scroll: gtk4::ScrolledWindow,
     pub composer: gtk4::TextView,
     pub send_btn: gtk4::Button,
     pub stop_btn: gtk4::Button,
-    pub compact_btn: gtk4::Button,
     pub session_store: Rc<RefCell<ChatSessionStore>>,
-    pub messages: Rc<RefCell<Vec<ChatMessage>>>,
     placeholder_label: gtk4::Label,
-    view_ctx: ChatViewCtx,
+    ctx: AcpPanelCtx,
     locale_reg: LocaleRegistry,
-    /// Last width this window size asked for, see `set_responsive_width`.
     applied_width: Cell<i32>,
 }
 
 impl ChatStripPanelWidget {
-    pub fn new(
-        doc: Rc<RefCell<AxcutDocument>>,
-        catalog: Rc<RefCell<LocaleCatalog>>,
-        vault: Rc<LinuxSecretServiceStore>,
-        settings: Rc<RefCell<PersistedNativeSettings>>,
-        config_dir: PathBuf,
-        on_doc_mutated: Rc<dyn Fn()>,
-        on_open_preferences: Rc<dyn Fn()>,
-    ) -> Self {
+    pub fn new(deps: ChatPanelDeps) -> Self {
         let locale_reg = LocaleRegistry::new();
-        let cat_init = catalog.borrow().clone();
+        let cat_init = deps.catalog.borrow().clone();
+        let fr_init = cat_init.locale.starts_with("fr");
 
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.add_css_class("openscreen-timeline");
         root.set_size_request(248, -1);
         root.set_hexpand(false);
         root.set_vexpand(true);
-        root.set_visible(false); // Hidden by default matching v2.5.0 02_editor_dark.png
+        root.set_visible(false);
 
+        let initial_acp_cfg = load_acp_config(&deps.config_dir);
         let session_store = Rc::new(RefCell::new(ChatSessionStore::load(
-            &config_dir,
-            &doc.borrow().project.id,
+            &deps.config_dir,
+            &deps.doc.borrow().project.id,
         )));
-        let initial_msgs = session_store.borrow().active_session().messages.clone();
-        let messages = Rc::new(RefCell::new(initial_msgs));
-        let undo_ai_stack: Rc<RefCell<Vec<(usize, AxcutDocument)>>> =
-            Rc::new(RefCell::new(Vec::new()));
-        let active_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(None));
-        let active_stream_card: Rc<RefCell<Option<gtk4::Box>>> = Rc::new(RefCell::new(None));
 
-        // Pinned top bar matching v2.5.0: [● 0% context] [Undo AI] ... [Settings] [History] [Compact] [+ New]
-        let sess_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        sess_row.set_margin_top(8);
-        sess_row.set_margin_bottom(6);
-        sess_row.set_margin_start(12);
-        sess_row.set_margin_end(12);
+        let mut initial_reducer = AcpChatReducer::new();
+        initial_reducer.active_harness_id = initial_acp_cfg.harness_id.clone();
+        initial_reducer.selected_model_id = initial_acp_cfg.model_id.clone();
+        initial_reducer.selected_mode_id = initial_acp_cfg.mode_id.clone();
+        initial_reducer.load_from_session(session_store.borrow().active_session());
+        let reducer = Rc::new(RefCell::new(initial_reducer));
+
+        let acp_config = Rc::new(RefCell::new(initial_acp_cfg.clone()));
+        let detection = Rc::new(RefCell::new(None));
+        let registry_specs = Rc::new(RefCell::new(Vec::new()));
+        let pending_resume_summary = Rc::new(RefCell::new(None));
+        let connecting = Rc::new(Cell::new(false));
+        let installing_opencode = Rc::new(Cell::new(false));
+        let fetching_registry = Rc::new(Cell::new(false));
+        let controller: Arc<Mutex<Option<AcpChatController>>> = Arc::new(Mutex::new(None));
+        let connect_gen = Arc::new(AtomicU64::new(0));
+        let shutting_down = Arc::new(AtomicBool::new(false));
+
+        // ---------------------------------------------------------------------
+        // Top Header Bar: [Harness Pill] [Switch] [Undo AI] ... [Settings] [History] [+ New]
+        // ---------------------------------------------------------------------
+        let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        top_row.set_margin_top(8);
+        top_row.set_margin_bottom(6);
+        top_row.set_margin_start(10);
+        top_row.set_margin_end(10);
 
         let initial_titles: Vec<String> = session_store
             .borrow()
@@ -428,9 +279,44 @@ impl ChatStripPanelWidget {
         let session_dropdown = gtk4::DropDown::from_strings(&initial_refs);
         session_dropdown.set_visible(false);
 
-        let budget_label = gtk4::Label::new(Some("● 0% context"));
-        budget_label.add_css_class("openscreen-badge-accent");
-        budget_label.set_halign(gtk4::Align::Start);
+        let harness_pill_label = gtk4::Label::new(Some(&match initial_acp_cfg.harness_id.as_deref() {
+            Some(id) => format!("● {}", harness_display_label(id)),
+            None => if fr_init { "ACP · Config" } else { "ACP · Setup" }.to_string(),
+        }));
+        harness_pill_label.add_css_class(if initial_acp_cfg.harness_id.is_some() {
+            "openscreen-badge-accent"
+        } else {
+            "openscreen-badge-muted"
+        });
+        harness_pill_label.set_halign(gtk4::Align::Start);
+        harness_pill_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+        let switch_harness_btn = gtk4::Button::new();
+        switch_harness_btn.add_css_class("flat");
+        switch_harness_btn.set_child(Some(&lucide_image(
+            VectorIcon::SlidersHorizontal,
+            14,
+            "#8b95a3",
+            "view-list-symbolic",
+        )));
+        switch_harness_btn.set_tooltip_text(Some(if fr_init {
+            "Changer d'agent ACP"
+        } else {
+            "Switch ACP harness"
+        }));
+        {
+            let sw = switch_harness_btn.downgrade();
+            locale_reg.bind_custom(move |c| {
+                if let Some(b) = sw.upgrade() {
+                    let fr = c.locale.starts_with("fr");
+                    b.set_tooltip_text(Some(if fr {
+                        "Changer d'agent ACP"
+                    } else {
+                        "Switch ACP harness"
+                    }));
+                }
+            });
+        }
 
         let undo_ai_btn = gtk4::Button::new();
         undo_ai_btn.add_css_class("openscreen-seg-btn");
@@ -441,12 +327,33 @@ impl ChatStripPanelWidget {
             "#8b95a3",
             "edit-undo-symbolic",
         ));
-        let undo_lbl = gtk4::Label::new(Some("Undo AI"));
+        let undo_lbl = gtk4::Label::new(Some(if fr_init { "Annuler IA" } else { "Undo AI" }));
         undo_lbl.add_css_class("caption");
         undo_row.append(&undo_lbl);
         undo_ai_btn.set_child(Some(&undo_row));
-        undo_ai_btn.set_tooltip_text(Some("Revert the last AI edit batch"));
+        undo_ai_btn.set_tooltip_text(Some(if fr_init {
+            "Annuler le dernier tour IA (instantané avant tour)"
+        } else {
+            "Revert the last AI turn (pre-turn document snapshot)"
+        }));
         undo_ai_btn.set_visible(false);
+        {
+            let uw = undo_lbl.downgrade();
+            let bw = undo_ai_btn.downgrade();
+            locale_reg.bind_custom(move |c| {
+                let fr = c.locale.starts_with("fr");
+                if let Some(l) = uw.upgrade() {
+                    l.set_text(if fr { "Annuler IA" } else { "Undo AI" });
+                }
+                if let Some(b) = bw.upgrade() {
+                    b.set_tooltip_text(Some(if fr {
+                        "Annuler le dernier tour IA (instantané avant tour)"
+                    } else {
+                        "Revert the last AI turn (pre-turn document snapshot)"
+                    }));
+                }
+            });
+        }
 
         let top_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         top_spacer.set_hexpand(true);
@@ -463,7 +370,7 @@ impl ChatStripPanelWidget {
             .set_tooltip_text(Some(&cat_init.t_or("editor.chat.aiSettings", "AI settings")));
         locale_reg.bind_tooltip(&ai_settings_btn, "editor.chat.aiSettings", "AI settings");
         {
-            let open_prefs = Rc::clone(&on_open_preferences);
+            let open_prefs = Rc::clone(&deps.on_open_preferences);
             ai_settings_btn.connect_clicked(move |_| open_prefs());
         }
 
@@ -489,23 +396,6 @@ impl ChatStripPanelWidget {
         history_popover.set_child(Some(&history_list));
         history_btn.set_popover(Some(&history_popover));
 
-        let compact_btn = gtk4::Button::new();
-        compact_btn.add_css_class("flat");
-        compact_btn.set_child(Some(&lucide_image(
-            VectorIcon::FoldVertical,
-            15,
-            "#8b95a3",
-            "view-restore-symbolic",
-        )));
-        compact_btn.set_tooltip_text(Some(
-            &cat_init.t_or("editor.chat.compactContext", "Compact context"),
-        ));
-        locale_reg.bind_tooltip(
-            &compact_btn,
-            "editor.chat.compactContext",
-            "Compact context",
-        );
-
         let new_session_btn = gtk4::Button::new();
         new_session_btn.add_css_class("flat");
         new_session_btn.set_child(Some(&lucide_image(
@@ -523,78 +413,285 @@ impl ChatStripPanelWidget {
             "New conversation",
         );
 
-        sess_row.append(&budget_label);
-        sess_row.append(&undo_ai_btn);
-        sess_row.append(&top_spacer);
-        sess_row.append(&ai_settings_btn);
-        sess_row.append(&history_btn);
-        sess_row.append(&compact_btn);
-        sess_row.append(&new_session_btn);
-        root.append(&sess_row);
+        top_row.append(&harness_pill_label);
+        top_row.append(&switch_harness_btn);
+        top_row.append(&undo_ai_btn);
+        top_row.append(&top_spacer);
+        top_row.append(&ai_settings_btn);
+        top_row.append(&history_btn);
+        top_row.append(&new_session_btn);
+        root.append(&top_row);
         root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-        // Provider and model come from the saved settings, read again at every use.
-        let active_model: Rc<dyn Fn() -> Option<String>> = {
-            let (vault, settings) = (Rc::clone(&vault), Rc::clone(&settings));
-            Rc::new(move || {
-                let cfg = settings.borrow().llm_config.clone();
-                if !is_active_chat_provider_configured(vault.as_ref(), &cfg) {
-                    return None;
+        // ---------------------------------------------------------------------
+        // Main Stack: "wizard" (ACP Setup Wizard) | "chat" (Active ACP Chat)
+        // ---------------------------------------------------------------------
+        let stack = gtk4::Stack::new();
+        stack.set_vexpand(true);
+        stack.set_hexpand(true);
+        stack.set_vhomogeneous(false);
+        stack.set_hhomogeneous(false);
+        root.append(&stack);
+
+        // =====================================================================
+        // PAGE 1: OpenDesign-style ACP Harness Setup Wizard ("wizard")
+        // =====================================================================
+        let wizard_scroll = gtk4::ScrolledWindow::new();
+        wizard_scroll.set_widget_name("chat-acp-wizard");
+        wizard_scroll.set_vexpand(true);
+        wizard_scroll.set_hexpand(true);
+        wizard_scroll.set_min_content_width(248);
+        wizard_scroll.set_min_content_height(0);
+        wizard_scroll.set_propagate_natural_width(false);
+        wizard_scroll.set_propagate_natural_height(false);
+        wizard_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        wizard_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+        wizard_scroll.set_overlay_scrolling(false);
+
+        let wizard_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        wizard_vbox.set_margin_top(10);
+        wizard_vbox.set_margin_bottom(14);
+        wizard_vbox.set_margin_start(12);
+        wizard_vbox.set_margin_end(12);
+        wizard_scroll.set_child(Some(&wizard_vbox));
+
+        let wiz_title = gtk4::Label::new(Some(if fr_init {
+            "Connecter un agent IA (ACP)"
+        } else {
+            "Connect an AI Agent (ACP)"
+        }));
+        wiz_title.add_css_class("heading");
+        wiz_title.set_xalign(0.0);
+        wiz_title.set_wrap(true);
+
+        let wiz_sub = gtk4::Label::new(Some(if fr_init {
+            "OpenScreen attache automatiquement ses outils Live MCP à l'agent ACP choisi."
+        } else {
+            "OpenScreen attaches its Live MCP tools directly to your chosen ACP harness."
+        }));
+        wiz_sub.add_css_class("caption");
+        wiz_sub.add_css_class("openscreen-muted");
+        wiz_sub.set_xalign(0.0);
+        wiz_sub.set_wrap(true);
+        wiz_sub.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+
+        let wiz_ctrl_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let allow_edits_lbl = gtk4::Label::new(Some(if fr_init {
+            "Autoriser les éditions OpenScreen"
+        } else {
+            "Allow OpenScreen edits"
+        }));
+        allow_edits_lbl.add_css_class("caption");
+        allow_edits_lbl.set_hexpand(true);
+        allow_edits_lbl.set_xalign(0.0);
+        allow_edits_lbl.set_wrap(true);
+        let allow_edits_switch = gtk4::Switch::new();
+        allow_edits_switch.set_valign(gtk4::Align::Center);
+        allow_edits_switch.set_active(initial_acp_cfg.allow_openscreen_edits);
+        wiz_ctrl_row.append(&allow_edits_lbl);
+        wiz_ctrl_row.append(&allow_edits_switch);
+
+        let wiz_actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let check_again_btn = gtk4::Button::new();
+        check_again_btn.add_css_class("openscreen-seg-btn");
+        check_again_btn.set_hexpand(true);
+        let ca_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+        ca_box.set_halign(gtk4::Align::Center);
+        ca_box.append(&lucide_image(
+            VectorIcon::RefreshCw,
+            13,
+            "#10b981",
+            "view-refresh-symbolic",
+        ));
+        let ca_lbl = gtk4::Label::new(Some(if fr_init {
+            "Vérifier à nouveau"
+        } else {
+            "Check again"
+        }));
+        ca_box.append(&ca_lbl);
+        check_again_btn.set_child(Some(&ca_box));
+        check_again_btn.set_tooltip_text(Some(if fr_init {
+            "Re-détecter les agents ACP installés"
+        } else {
+            "Re-detect installed ACP harnesses"
+        }));
+
+        let browse_registry_btn = gtk4::Button::new();
+        browse_registry_btn.add_css_class("openscreen-seg-btn");
+        browse_registry_btn.set_hexpand(true);
+        let br_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+        br_box.set_halign(gtk4::Align::Center);
+        br_box.append(&lucide_image(
+            VectorIcon::Globe,
+            13,
+            "#8b95a3",
+            "network-server-symbolic",
+        ));
+        let br_lbl = gtk4::Label::new(Some(if fr_init {
+            "Registre ACP"
+        } else {
+            "Browse ACP Registry"
+        }));
+        br_box.append(&br_lbl);
+        browse_registry_btn.set_child(Some(&br_box));
+        browse_registry_btn.set_tooltip_text(Some(if fr_init {
+            "Charger le catalogue public ACP Registry (sur demande)"
+        } else {
+            "Fetch public ACP Registry catalog on demand"
+        }));
+
+        wiz_actions_row.append(&check_again_btn);
+        wiz_actions_row.append(&browse_registry_btn);
+
+        {
+            let wt = wiz_title.downgrade();
+            let ws = wiz_sub.downgrade();
+            let ae = allow_edits_lbl.downgrade();
+            let ca = ca_lbl.downgrade();
+            let br = br_lbl.downgrade();
+            locale_reg.bind_custom(move |c| {
+                let fr = c.locale.starts_with("fr");
+                if let Some(l) = wt.upgrade() {
+                    l.set_text(if fr {
+                        "Connecter un agent IA (ACP)"
+                    } else {
+                        "Connect an AI Agent (ACP)"
+                    });
                 }
-                let auth = resolve_provider_auth(
-                    vault.as_ref(),
-                    &cfg.provider,
-                    Some(&cfg.model),
-                    cfg.base_url.as_deref(),
-                )
-                .ok()?;
-                Some(auth.model)
-            })
-        };
-        let has_saved_fal_cta: Rc<dyn Fn() -> bool> = {
-            let (vault, settings) = (Rc::clone(&vault), Rc::clone(&settings));
-            Rc::new(move || {
-                let cfg = settings.borrow().llm_config.clone();
-                has_saved_fal_key_for_chat_cta(vault.as_ref(), &cfg)
-            })
-        };
-
-        // Reasoning effort dropdown
-        let reasoning_labels: Vec<&str> = REASONING_CHOICES.iter().map(|&(_, lbl, _)| lbl).collect();
-        let reasoning_dropdown = gtk4::DropDown::from_strings(&reasoning_labels);
-        reasoning_dropdown.set_selected(reasoning_index_from_str(
-            settings.borrow().llm_config.reasoning_effort.as_deref(),
-        ));
-        {
-            let (dd, s_ref) = (reasoning_dropdown.clone(), Rc::clone(&settings));
-            locale_reg.bind_custom(move |_| {
-                let cfg = s_ref.borrow().llm_config.clone();
-                dd.set_sensitive(provider_supports_reasoning(&cfg.provider));
-                dd.set_selected(reasoning_index_from_str(cfg.reasoning_effort.as_deref()));
-            });
-        }
-        reasoning_dropdown.set_tooltip_text(Some(
-            &cat_init.t_or("editor.chat.reasoningEffortLabel", "Reasoning effort"),
-        ));
-        locale_reg.bind_tooltip(
-            &reasoning_dropdown,
-            "editor.chat.reasoningEffortLabel",
-            "Reasoning effort",
-        );
-
-        {
-            let s_ref = Rc::clone(&settings);
-            let dir_ref = config_dir.clone();
-            reasoning_dropdown.connect_selected_notify(move |dd| {
-                let (wire, _) = reasoning_effort_for_index(dd.selected());
-                let mut s = s_ref.borrow_mut();
-                s.llm_config.reasoning_effort = wire.map(str::to_string);
-                let _ = save_persisted_settings(&dir_ref, &s);
+                if let Some(l) = ws.upgrade() {
+                    l.set_text(if fr {
+                        "OpenScreen attache automatiquement ses outils Live MCP à l'agent ACP choisi."
+                    } else {
+                        "OpenScreen attaches its Live MCP tools directly to your chosen ACP harness."
+                    });
+                }
+                if let Some(l) = ae.upgrade() {
+                    l.set_text(if fr {
+                        "Autoriser les éditions OpenScreen"
+                    } else {
+                        "Allow OpenScreen edits"
+                    });
+                }
+                if let Some(l) = ca.upgrade() {
+                    l.set_text(if fr {
+                        "Vérifier à nouveau"
+                    } else {
+                        "Check again"
+                    });
+                }
+                if let Some(l) = br.upgrade() {
+                    l.set_text(if fr {
+                        "Registre ACP"
+                    } else {
+                        "Browse ACP Registry"
+                    });
+                }
             });
         }
 
-        let budget_bar = gtk4::ProgressBar::new();
-        budget_bar.set_visible(false);
+        let wizard_sandbox_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        wizard_sandbox_box.set_visible(false);
+
+        let wizard_cards_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let wizard_registry_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        wizard_registry_box.set_visible(false);
+
+        let wizard_status_label = gtk4::Label::new(None);
+        wizard_status_label.add_css_class("caption");
+        wizard_status_label.add_css_class("openscreen-muted");
+        wizard_status_label.set_xalign(0.0);
+        wizard_status_label.set_wrap(true);
+        wizard_status_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        wizard_status_label.set_visible(false);
+
+        wizard_vbox.append(&wiz_title);
+        wizard_vbox.append(&wiz_sub);
+        wizard_vbox.append(&wiz_ctrl_row);
+        wizard_vbox.append(&wiz_actions_row);
+        wizard_vbox.append(&wizard_status_label);
+        wizard_vbox.append(&wizard_sandbox_box);
+        wizard_vbox.append(&wizard_cards_box);
+        wizard_vbox.append(&wizard_registry_box);
+        stack.add_named(&wizard_scroll, Some("wizard"));
+
+        // =====================================================================
+        // PAGE 2: Active ACP Chat View ("chat")
+        // =====================================================================
+        let chat_page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        chat_page.set_vexpand(true);
+        chat_page.set_hexpand(true);
+
+        // Agent-advertised Model & Mode selector row (hidden until agent advertises options)
+        let model_mode_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        model_mode_row.set_widget_name("chat-acp-model-mode");
+        model_mode_row.set_margin_start(10);
+        model_mode_row.set_margin_end(10);
+        model_mode_row.set_margin_top(6);
+        model_mode_row.set_margin_bottom(4);
+        model_mode_row.set_visible(false);
+
+        let model_dropdown = gtk4::DropDown::from_strings(&[]);
+        model_dropdown.set_hexpand(true);
+        model_dropdown.set_tooltip_text(Some(if fr_init {
+            "Modèle ACP"
+        } else {
+            "ACP Model"
+        }));
+        model_dropdown.set_visible(false);
+
+        let mode_dropdown = gtk4::DropDown::from_strings(&[]);
+        mode_dropdown.set_tooltip_text(Some(if fr_init {
+            "Mode ACP"
+        } else {
+            "ACP Mode"
+        }));
+        mode_dropdown.set_visible(false);
+
+        model_mode_row.append(&model_dropdown);
+        model_mode_row.append(&mode_dropdown);
+        chat_page.append(&model_mode_row);
+
+        // Auth / Quota banner slot
+        let banner_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        banner_box.set_widget_name("chat-acp-auth-banner");
+        banner_box.set_margin_start(10);
+        banner_box.set_margin_end(10);
+        banner_box.set_margin_top(6);
+        banner_box.set_visible(false);
+        chat_page.append(&banner_box);
+
+        // Scrollable conversation body
+        let body_scroll = gtk4::ScrolledWindow::new();
+        body_scroll.set_vexpand(true);
+        body_scroll.set_hexpand(true);
+        body_scroll.set_min_content_width(248);
+        body_scroll.set_min_content_height(0);
+        body_scroll.set_propagate_natural_width(false);
+        body_scroll.set_propagate_natural_height(false);
+        body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+        body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+        body_scroll.set_overlay_scrolling(false);
+
+        let messages_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        messages_box.set_margin_top(8);
+        messages_box.set_margin_bottom(8);
+        messages_box.set_margin_start(10);
+        messages_box.set_margin_end(10);
+        messages_box.set_vexpand(true);
+        body_scroll.set_child(Some(&messages_box));
+        chat_page.append(&body_scroll);
+
+        // Dedicated interactive Permission Request card slot pinned right above Composer
+        let permission_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        permission_box.set_widget_name("chat-acp-permission-box");
+        permission_box.set_margin_start(10);
+        permission_box.set_margin_end(10);
+        permission_box.set_margin_top(4);
+        permission_box.set_margin_bottom(4);
+        permission_box.set_visible(false);
+        chat_page.append(&permission_box);
+
+        // Status + pinned Composer Footer
         let status_label = gtk4::Label::new(None);
         status_label.add_css_class("caption");
         status_label.add_css_class("openscreen-muted");
@@ -607,209 +704,13 @@ impl ChatStripPanelWidget {
         status_label.set_margin_bottom(2);
         status_label.set_visible(false);
 
-        // Scrollable middle region holding BOTH empty-state onboarding and conversation messages.
-        // `propagate_natural_height(false)` + `min_content_height(0)` guarantee the bottom
-        // composer & Send/Stop footer remain 100% visible & clickable even at 1280×720.
-        let body_scroll = gtk4::ScrolledWindow::new();
-        body_scroll.set_vexpand(true);
-        body_scroll.set_hexpand(true);
-        body_scroll.set_min_content_width(248);
-        body_scroll.set_min_content_height(0);
-        body_scroll.set_propagate_natural_width(false);
-        body_scroll.set_propagate_natural_height(false);
-        body_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
-        body_scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
-        body_scroll.set_overlay_scrolling(false);
-
-        let body_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        body_vbox.set_margin_top(8);
-        body_vbox.set_margin_bottom(8);
-        body_scroll.set_child(Some(&body_vbox));
-        root.append(&body_scroll);
-
-        // Onboarding card matching 06_chat_panel.png ("Bring your own AI")
-        let onboard = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        onboard.set_margin_start(12);
-        onboard.set_margin_end(12);
-        onboard.set_margin_top(2);
-        let ob_title = gtk4::Label::new(Some(
-            &cat_init.t_or("editor.chat.welcome.title", "Bring your own AI"),
-        ));
-        ob_title.add_css_class("heading");
-        locale_reg.bind_label(&ob_title, "editor.chat.welcome.title", "Bring your own AI");
-
-        let ob_sub = gtk4::Label::new(Some(&cat_init.t_or(
-            "editor.chat.welcome.subtitle",
-            "The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.",
-        )));
-        ob_sub.add_css_class("caption");
-        ob_sub.add_css_class("openscreen-muted");
-        ob_sub.set_wrap(true);
-        ob_sub.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        ob_sub.set_justify(gtk4::Justification::Center);
-        locale_reg.bind_label(
-            &ob_sub,
-            "editor.chat.welcome.subtitle",
-            "The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.",
-        );
-
-        let ob_card = gtk4::Box::new(gtk4::Orientation::Vertical, 5);
-        ob_card.add_css_class("openscreen-card");
-        for (key, fb) in [
-            (
-                "editor.chat.welcome.feature1",
-                "Cut silences, tighten pauses, drop filler words",
-            ),
-            (
-                "editor.chat.welcome.feature2",
-                "Add captions, zoom on the camera, generate a title",
-            ),
-            (
-                "editor.chat.welcome.feature3",
-                "Rewrite a section, rephrase, or rearrange clips on request",
-            ),
-        ] {
-            let bl = gtk4::Label::new(Some(&format!("•  {}", cat_init.t_or(key, fb))));
-            bl.add_css_class("caption");
-            bl.set_xalign(0.0);
-            bl.set_wrap(true);
-            bl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-            let bw = bl.downgrade();
-            locale_reg.bind_custom(move |c| {
-                if let Some(l) = bw.upgrade() {
-                    l.set_text(&format!("•  {}", c.t_or(key, fb)));
-                }
-            });
-            ob_card.append(&bl);
-        }
-        let setup_cta = gtk4::Button::with_label(&format!(
-            "{}  →",
-            cat_init.t_or("editor.chat.welcome.cta", "Set up a provider")
-        ));
-        setup_cta.add_css_class("openscreen-export-btn");
-        setup_cta.set_height_request(34);
-        {
-            let sw = setup_cta.downgrade();
-            locale_reg.bind_custom(move |c| {
-                if let Some(b) = sw.upgrade() {
-                    b.set_label(&format!(
-                        "{}  →",
-                        c.t_or("editor.chat.welcome.cta", "Set up a provider")
-                    ));
-                }
-            });
-        }
-        {
-            let open_prefs = Rc::clone(&on_open_preferences);
-            setup_cta.connect_clicked(move |_| open_prefs());
-        }
-        onboard.append(&ob_title);
-        onboard.append(&ob_sub);
-        onboard.append(&ob_card);
-        onboard.append(&setup_cta);
-        body_vbox.append(&onboard);
-
-        // Explicit fal.ai confirmation card shown when a fal.ai key is already saved for Voice & Lip-Sync
-        // while the currently selected Chat LLM provider is unconfigured.
-        let fal_onboard = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        fal_onboard.add_css_class("openscreen-card");
-        fal_onboard.set_margin_start(12);
-        fal_onboard.set_margin_end(12);
-        fal_onboard.set_margin_top(6);
-        fal_onboard.set_visible(false);
-        let init_fr = cat_init.locale.starts_with("fr");
-        let fal_ob_title = gtk4::Label::new(Some(if init_fr {
-            "Utiliser votre clé fal.ai ?"
-        } else {
-            "Use your fal.ai key?"
-        }));
-        fal_ob_title.add_css_class("heading");
-        let fal_ob_sub = gtk4::Label::new(Some(if init_fr {
-            "Votre clé fal.ai est déjà enregistrée pour Voix & Synchro labiale. Confirmez pour l’utiliser dans le Chat IA (google/gemini-4-hydrogen), ou choisissez un autre fournisseur."
-        } else {
-            "Your fal.ai key is already saved for Voice & Lip-Sync. Confirm to use it for Chat AI (google/gemini-4-hydrogen), or pick another provider."
-        }));
-        fal_ob_sub.add_css_class("caption");
-        fal_ob_sub.add_css_class("openscreen-muted");
-        fal_ob_sub.set_wrap(true);
-        fal_ob_sub.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        fal_ob_sub.set_justify(gtk4::Justification::Center);
-        let fal_use_cta = gtk4::Button::with_label(if init_fr {
-            "Utiliser la clé fal.ai pour le Chat IA"
-        } else {
-            "Use fal.ai key for Chat AI"
-        });
-        fal_use_cta.add_css_class("openscreen-export-btn");
-        fal_use_cta.set_height_request(34);
-        let fal_choose_other_cta = gtk4::Button::with_label(if init_fr {
-            "Choisir un autre fournisseur"
-        } else {
-            "Choose another provider"
-        });
-        fal_choose_other_cta.add_css_class("openscreen-seg-btn");
-        fal_choose_other_cta.set_height_request(32);
-        {
-            let tw = fal_ob_title.downgrade();
-            let sw = fal_ob_sub.downgrade();
-            let uw = fal_use_cta.downgrade();
-            let cw = fal_choose_other_cta.downgrade();
-            locale_reg.bind_custom(move |c| {
-                let is_fr = c.locale.starts_with("fr");
-                if let Some(l) = tw.upgrade() {
-                    l.set_text(if is_fr {
-                        "Utiliser votre clé fal.ai ?"
-                    } else {
-                        "Use your fal.ai key?"
-                    });
-                }
-                if let Some(l) = sw.upgrade() {
-                    l.set_text(if is_fr {
-                        "Votre clé fal.ai est déjà enregistrée pour Voix & Synchro labiale. Confirmez pour l’utiliser dans le Chat IA (google/gemini-4-hydrogen), ou choisissez un autre fournisseur."
-                    } else {
-                        "Your fal.ai key is already saved for Voice & Lip-Sync. Confirm to use it for Chat AI (google/gemini-4-hydrogen), or pick another provider."
-                    });
-                }
-                if let Some(b) = uw.upgrade() {
-                    b.set_label(if is_fr {
-                        "Utiliser la clé fal.ai pour le Chat IA"
-                    } else {
-                        "Use fal.ai key for Chat AI"
-                    });
-                }
-                if let Some(b) = cw.upgrade() {
-                    b.set_label(if is_fr {
-                        "Choisir un autre fournisseur"
-                    } else {
-                        "Choose another provider"
-                    });
-                }
-            });
-        }
-        {
-            let open_prefs = Rc::clone(&on_open_preferences);
-            fal_choose_other_cta.connect_clicked(move |_| open_prefs());
-        }
-        fal_onboard.append(&fal_ob_title);
-        fal_onboard.append(&fal_ob_sub);
-        fal_onboard.append(&fal_use_cta);
-        fal_onboard.append(&fal_choose_other_cta);
-        body_vbox.append(&fal_onboard);
-
-        // Scrollable message list inside `body_scroll`
-        let messages_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        messages_box.set_margin_start(12);
-        messages_box.set_margin_end(12);
-        messages_box.set_vexpand(true);
-        body_vbox.append(&messages_box);
-
-        // Pinned status + multiline TextView composer footer (always visible above timeline at 720p)
-        root.append(&status_label);
-        root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        chat_page.append(&status_label);
+        chat_page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
         let composer_wrap = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         composer_wrap.set_vexpand(false);
-        composer_wrap.set_margin_start(12);
-        composer_wrap.set_margin_end(12);
+        composer_wrap.set_margin_start(10);
+        composer_wrap.set_margin_end(10);
         composer_wrap.set_margin_top(8);
         composer_wrap.set_margin_bottom(8);
 
@@ -854,38 +755,28 @@ impl ChatStripPanelWidget {
         composer_overlay.set_child(Some(&composer_scroll));
         composer_overlay.add_overlay(&placeholder_label);
 
-        let comp_meta_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let cfg_btn = gtk4::Button::new();
-        cfg_btn.add_css_class("openscreen-seg-btn");
-        {
-            let cw = cfg_btn.downgrade();
-            let active_model = Rc::clone(&active_model);
-            locale_reg.bind_custom(move |c| {
-                if let Some(b) = cw.upgrade() {
-                    b.set_label(&format!(
-                        "≡  {}",
-                        active_model().unwrap_or_else(|| c
-                            .t_or("editor.chat.configureModel", "Configure AI Model"))
-                    ));
-                }
-            });
-        }
-        {
-            let open_prefs = Rc::clone(&on_open_preferences);
-            cfg_btn.connect_clicked(move |_| open_prefs());
-        }
-        let meta_sp = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        meta_sp.set_hexpand(true);
-        comp_meta_row.append(&cfg_btn);
-        comp_meta_row.append(&meta_sp);
-        comp_meta_row.append(&reasoning_dropdown);
-
         let comp_foot = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let composer_hint = gtk4::Label::new(Some("Enter send · Shift+Enter newline"));
+        let composer_hint = gtk4::Label::new(Some(if fr_init {
+            "Entrée envoyer · Maj+Entrée ligne"
+        } else {
+            "Enter send · Shift+Enter newline"
+        }));
         composer_hint.add_css_class("caption");
         composer_hint.add_css_class("openscreen-muted");
         composer_hint.set_hexpand(true);
         composer_hint.set_xalign(0.0);
+        {
+            let hw = composer_hint.downgrade();
+            locale_reg.bind_custom(move |c| {
+                if let Some(l) = hw.upgrade() {
+                    l.set_text(if c.locale.starts_with("fr") {
+                        "Entrée envoyer · Maj+Entrée ligne"
+                    } else {
+                        "Enter send · Shift+Enter newline"
+                    });
+                }
+            });
+        }
 
         let stop_btn = gtk4::Button::new();
         stop_btn.add_css_class("openscreen-danger-btn");
@@ -896,11 +787,14 @@ impl ChatStripPanelWidget {
             "#ef4444",
             "media-playback-stop-symbolic",
         ));
-        stop_inner.append(&gtk4::Label::new(Some(
-            &cat_init.t_or("editor.chat.stop", "Stop"),
-        )));
+        let stop_lbl = gtk4::Label::new(Some(&cat_init.t_or("editor.chat.stop", "Stop")));
+        stop_inner.append(&stop_lbl);
         stop_btn.set_child(Some(&stop_inner));
-        stop_btn.set_tooltip_text(Some("Stop streaming"));
+        stop_btn.set_tooltip_text(Some(if fr_init {
+            "Arrêter le tour ACP en cours"
+        } else {
+            "Cancel the active ACP turn"
+        }));
         stop_btn.set_visible(false);
 
         let send_btn = gtk4::Button::new();
@@ -917,407 +811,625 @@ impl ChatStripPanelWidget {
         comp_foot.append(&stop_btn);
         comp_foot.append(&send_btn);
         composer_wrap.append(&composer_overlay);
-        composer_wrap.append(&comp_meta_row);
         composer_wrap.append(&comp_foot);
-        root.append(&composer_wrap);
+        chat_page.append(&composer_wrap);
 
-        // Shared cancellation helper for Stop button, Rewind, New Session, and History switch
-        let cancel_active_turn: Rc<dyn Fn()> = {
-            let cancel_slot = Rc::clone(&active_cancel);
-            let card_slot = Rc::clone(&active_stream_card);
-            let mbox_ref = messages_box.clone();
-            let send_ref = send_btn.clone();
-            let stop_ref = stop_btn.clone();
-            let st_ref = status_label.clone();
-            Rc::new(move || {
-                if let Some(flag) = cancel_slot.borrow_mut().take() {
-                    flag.store(true, Ordering::SeqCst);
-                    if let Some(card) = card_slot.borrow_mut().take() {
-                        remove_stream_card(&mbox_ref, &card);
-                    }
-                    stop_ref.set_visible(false);
-                    send_ref.set_visible(true);
-                    send_ref.set_sensitive(true);
-                    st_ref.set_visible(true);
-                    st_ref.set_text("Stopped by you. Edits already applied have been kept.");
+        stack.add_named(&chat_page, Some("chat"));
+        stack.set_visible_child_name(if initial_acp_cfg.harness_id.is_some() {
+            "chat"
+        } else {
+            "wizard"
+        });
+
+        let ctx = AcpPanelCtx {
+            stack: stack.clone(),
+            harness_pill_label: harness_pill_label.clone(),
+            undo_ai_btn: undo_ai_btn.clone(),
+            model_mode_row: model_mode_row.clone(),
+            model_dropdown: model_dropdown.clone(),
+            mode_dropdown: mode_dropdown.clone(),
+            dropdown_syncing: Rc::new(Cell::new(false)),
+            banner_box: banner_box.clone(),
+            permission_box: permission_box.clone(),
+            messages_box: messages_box.clone(),
+            live_widgets: Rc::new(RefCell::new(None)),
+            status_label: status_label.clone(),
+            composer: composer.clone(),
+            send_btn: send_btn.clone(),
+            stop_btn: stop_btn.clone(),
+            wizard_sandbox_box,
+            wizard_cards_box,
+            wizard_registry_box,
+            wizard_status_label,
+            allow_edits_switch: allow_edits_switch.clone(),
+            check_again_btn: check_again_btn.clone(),
+            browse_registry_btn: browse_registry_btn.clone(),
+            doc: deps.doc,
+            catalog: deps.catalog,
+            vault: deps.vault,
+            mcp_runtime: deps.mcp_runtime,
+            live_mcp: deps.live_mcp,
+            config_dir: deps.config_dir,
+            on_doc_mutated: deps.on_doc_mutated,
+            on_open_voice_settings: deps.on_open_voice_settings,
+            session_store: Rc::clone(&session_store),
+            reducer,
+            acp_config,
+            detection,
+            registry_specs,
+            pending_resume_summary,
+            connecting,
+            installing_opencode,
+            fetching_registry,
+            controller,
+            connect_gen,
+            shutting_down,
+            rebuild_wizard_slot: Rc::new(RefCell::new(None)),
+            connect_harness_slot: Rc::new(RefCell::new(None)),
+        };
+
+        // ---------------------------------------------------------------------
+        // Core Connect / Detection / Rebuild Closures
+        // ---------------------------------------------------------------------
+        let connect_harness: Rc<dyn Fn(String, bool)> = {
+            let c = ctx.clone();
+            Rc::new(move |harness_id: String, force_use_fal: bool| {
+                if c.shutting_down.load(Ordering::SeqCst) {
+                    return;
                 }
+                let fr = c.is_fr();
+                let mut cfg = load_acp_config(&c.config_dir);
+                cfg.harness_id = Some(harness_id.clone());
+                if harness_id == "opencode" && force_use_fal {
+                    cfg.use_fal_with_opencode = true;
+                }
+                cfg.allow_openscreen_edits = c.allow_edits_switch.is_active();
+                let _ = save_acp_config(&c.config_dir, &cfg);
+                *c.acp_config.borrow_mut() = cfg.clone();
+
+                // Update header & switch to Chat view while connecting asynchronously.
+                c.stack.set_visible_child_name("chat");
+                c.connecting.set(true);
+                c.harness_pill_label.set_text(&if fr {
+                    format!("● Connexion {}…", harness_display_label(&harness_id))
+                } else {
+                    format!("● Connecting {}…", harness_display_label(&harness_id))
+                });
+                c.harness_pill_label.remove_css_class("openscreen-badge-accent");
+                c.harness_pill_label.remove_css_class("openscreen-badge-muted");
+                c.harness_pill_label.add_css_class("openscreen-badge-warn");
+                c.status_label.set_visible(true);
+                c.status_label.set_text(&if fr {
+                    format!("Démarrage de {} + serveur Live MCP…", harness_display_label(&harness_id))
+                } else {
+                    format!("Starting {} + Live MCP server…", harness_display_label(&harness_id))
+                });
+
+                let gen = c.connect_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let old_ctrl = c.controller.lock().ok().and_then(|mut g| g.take());
+
+                let active_sess = c.session_store.borrow().active_session().clone();
+                let same_harness = active_sess.harness_id.as_deref() == Some(harness_id.as_str());
+                let resume_session_id = if same_harness {
+                    active_sess.acp_session_id.clone()
+                } else {
+                    None
+                };
+                let fallback_resume_summary = build_resume_history_summary(&active_sess, 8);
+                let project_ctx =
+                    build_project_context_summary(&c.doc.borrow(), cfg.allow_openscreen_edits);
+
+                let req = AcpConnectRequest {
+                    harness_id: Some(harness_id.clone()),
+                    use_fal_with_opencode: cfg.use_fal_with_opencode,
+                    fal_api_key: None,
+                    model_id: cfg.model_id.clone(),
+                    mode_id: cfg.mode_id.clone(),
+                    custom_command: cfg.custom_command.clone(),
+                    custom_args: cfg.custom_args.clone(),
+                    extra_env: Default::default(),
+                    cwd: Some(c.config_dir.clone()),
+                    resume_session_id,
+                    project_context: Some(project_ctx),
+                    allow_openscreen_edits: cfg.allow_openscreen_edits,
+                };
+
+                let (tx, rx) = mpsc::channel::<Result<AcpConnectOutcome, String>>();
+                let cfg_dir_w = c.config_dir.clone();
+                let live_mcp_w = c.live_mcp.clone();
+                let ctrl_slot_w = Arc::clone(&c.controller);
+                let gen_w = Arc::clone(&c.connect_gen);
+                let shut_w = Arc::clone(&c.shutting_down);
+
+                std::thread::spawn(move || {
+                    if let Some(mut old) = old_ctrl {
+                        old.disconnect();
+                    }
+                    if shut_w.load(Ordering::SeqCst) || gen_w.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    let mut fresh = AcpChatController::new(cfg_dir_w, live_mcp_w);
+                    let res = fresh.connect(req);
+                    if shut_w.load(Ordering::SeqCst) || gen_w.load(Ordering::SeqCst) != gen {
+                        fresh.disconnect();
+                        return;
+                    }
+                    match res {
+                        Ok(outcome) => {
+                            if let Ok(mut guard) = ctrl_slot_w.lock() {
+                                *guard = Some(fresh);
+                            } else {
+                                fresh.disconnect();
+                            }
+                            let _ = tx.send(Ok(outcome));
+                        }
+                        Err(err) => {
+                            fresh.disconnect();
+                            let _ = tx.send(Err(format!("{err:#}")));
+                        }
+                    }
+                });
+
+                let c_poll = c.clone();
+                let hid_poll = harness_id;
+                let resume_fallback_poll = fallback_resume_summary;
+                gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
+                    if c_poll.shutting_down.load(Ordering::SeqCst)
+                        || c_poll.connect_gen.load(Ordering::SeqCst) != gen
+                    {
+                        return gtk4::glib::ControlFlow::Break;
+                    }
+                    match rx.try_recv() {
+                        Ok(Ok(outcome)) => {
+                            c_poll.connecting.set(false);
+                            {
+                                let mut red = c_poll.reducer.borrow_mut();
+                                red.active_harness_id = Some(hid_poll.clone());
+                                red.connected_agent_name = Some(outcome.agent_name.clone());
+                                red.connected_session_id = Some(outcome.session_id.clone());
+                                red.models = outcome.models.clone();
+                                red.modes = outcome.modes.clone();
+                                red.active_banner = None;
+                            }
+                            *c_poll.pending_resume_summary.borrow_mut() = if outcome.resumed {
+                                None
+                            } else {
+                                resume_fallback_poll.clone()
+                            };
+                            c_poll.persist_active_session();
+                            refresh_header_and_dropdowns(&c_poll);
+                            refresh_chat_messages(&c_poll);
+                            c_poll.status_label.set_visible(true);
+                            c_poll.status_label.set_text(&if c_poll.is_fr() {
+                                format!(
+                                    "Connecté à {} · Live MCP prêt.",
+                                    outcome.agent_name
+                                )
+                            } else {
+                                format!(
+                                    "Connected to {} · Live MCP ready.",
+                                    outcome.agent_name
+                                )
+                            });
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Ok(Err(err_msg)) => {
+                            c_poll.connecting.set(false);
+                            {
+                                let mut red = c_poll.reducer.borrow_mut();
+                                red.active_harness_id = Some(hid_poll.clone());
+                                red.apply_event(
+                                    openscreen_acp::AcpEvent::Error {
+                                        code: openscreen_acp::AcpErrorKind::ProcessSpawnFailed,
+                                        message: err_msg.clone(),
+                                        remediation: None,
+                                        suggest_fal_fallback: true,
+                                    },
+                                    c_poll.is_fr(),
+                                );
+                            }
+                            refresh_header_and_dropdowns(&c_poll);
+                            refresh_chat_messages(&c_poll);
+                            c_poll.status_label.set_visible(true);
+                            c_poll.status_label.set_text(&err_msg);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            c_poll.connecting.set(false);
+                            refresh_header_and_dropdowns(&c_poll);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    }
+                });
+            })
+        };
+        *ctx.connect_harness_slot.borrow_mut() = Some(Rc::clone(&connect_harness));
+
+        let rebuild_wizard: Rc<dyn Fn()> = {
+            let c = ctx.clone();
+            Rc::new(move || rebuild_wizard_cards(&c))
+        };
+        *ctx.rebuild_wizard_slot.borrow_mut() = Some(Rc::clone(&rebuild_wizard));
+
+        // Async detection helper
+        let trigger_detect: Rc<dyn Fn()> = {
+            let c = ctx.clone();
+            Rc::new(move || {
+                let dir = c.config_dir.clone();
+                let fal_ok = has_fal_api_key(c.vault.as_ref());
+                c.check_again_btn.set_sensitive(false);
+                let (tx, rx) = mpsc::channel::<AcpDetectionSnapshot>();
+                std::thread::spawn(move || {
+                    let snap = detect_harnesses_for_app(&dir, fal_ok);
+                    let _ = tx.send(snap);
+                });
+                let c_poll = c.clone();
+                gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
+                    if c_poll.shutting_down.load(Ordering::SeqCst) {
+                        return gtk4::glib::ControlFlow::Break;
+                    }
+                    match rx.try_recv() {
+                        Ok(snap) => {
+                            *c_poll.detection.borrow_mut() = Some(snap);
+                            c_poll.check_again_btn.set_sensitive(true);
+                            rebuild_wizard_cards(&c_poll);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            c_poll.check_again_btn.set_sensitive(true);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    }
+                });
             })
         };
 
+        // ---------------------------------------------------------------------
+        // Wire Top Bar & Wizard Controls
+        // ---------------------------------------------------------------------
         {
-            let cancel_cb = Rc::clone(&cancel_active_turn);
-            stop_btn.connect_clicked(move |_| cancel_cb());
+            let c = ctx.clone();
+            let det = Rc::clone(&trigger_detect);
+            switch_harness_btn.connect_clicked(move |_| {
+                if c.stack.visible_child_name().as_deref() == Some("wizard") {
+                    if c.acp_config.borrow().harness_id.is_some() {
+                        c.stack.set_visible_child_name("chat");
+                        refresh_header_and_dropdowns(&c);
+                        refresh_chat_messages(&c);
+                    }
+                } else {
+                    c.stack.set_visible_child_name("wizard");
+                    det();
+                }
+            });
         }
 
-        let view_ctx = ChatViewCtx {
-            messages_box: messages_box.clone(),
-            budget_bar: budget_bar.clone(),
-            budget_label: budget_label.clone(),
-            onboard_box: onboard,
-            fal_onboard_box: fal_onboard,
-            status_label: status_label.clone(),
-            undo_ai_btn: undo_ai_btn.clone(),
-            cfg_btn: cfg_btn.clone(),
-            reasoning_dropdown: reasoning_dropdown.clone(),
-            composer: composer.clone(),
-            doc: Rc::clone(&doc),
-            settings: Rc::clone(&settings),
-            session_store: Rc::clone(&session_store),
-            messages: Rc::clone(&messages),
-            undo_ai_stack: Rc::clone(&undo_ai_stack),
-            catalog: Rc::clone(&catalog),
-            config_dir: config_dir.clone(),
-            on_doc_mutated: Rc::clone(&on_doc_mutated),
-            on_cancel_active: Rc::clone(&cancel_active_turn),
-            active_model,
-            has_saved_fal_cta,
-        };
-
-        // Wire explicit confirmation CTA: activate fal.ai + default model and enter live Chat view
         {
-            let ctx = view_ctx.clone();
-            fal_use_cta.connect_clicked(move |_| {
+            let c = ctx.clone();
+            allow_edits_switch.connect_active_notify(move |sw| {
+                let mut cfg = load_acp_config(&c.config_dir);
+                cfg.allow_openscreen_edits = sw.is_active();
+                let _ = save_acp_config(&c.config_dir, &cfg);
+                *c.acp_config.borrow_mut() = cfg;
+            });
+        }
+
+        {
+            let det = Rc::clone(&trigger_detect);
+            check_again_btn.connect_clicked(move |_| det());
+        }
+
+        // Opt-in ACP Registry browser (ONLY fetched on explicit click!)
+        {
+            let c = ctx.clone();
+            browse_registry_btn.connect_clicked(move |_| {
+                if c.fetching_registry.get() {
+                    return;
+                }
+                c.fetching_registry.set(true);
+                c.browse_registry_btn.set_sensitive(false);
+                c.wizard_status_label.set_visible(true);
+                c.wizard_status_label.set_text(if c.is_fr() {
+                    "Chargement du registre ACP…"
+                } else {
+                    "Fetching ACP Registry catalog…"
+                });
+
+                let (tx, rx) = mpsc::channel::<Result<Vec<RegistryAgentSpec>, String>>();
+                std::thread::spawn(move || {
+                    let res = fetch_registry_catalog().map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(res);
+                });
+
+                let c_poll = c.clone();
+                gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
+                    if c_poll.shutting_down.load(Ordering::SeqCst) {
+                        return gtk4::glib::ControlFlow::Break;
+                    }
+                    match rx.try_recv() {
+                        Ok(Ok(specs)) => {
+                            c_poll.fetching_registry.set(false);
+                            c_poll.browse_registry_btn.set_sensitive(true);
+                            let count = specs.len();
+                            *c_poll.registry_specs.borrow_mut() = specs;
+                            c_poll.wizard_status_label.set_text(&if c_poll.is_fr() {
+                                format!("{count} agents trouvés dans le registre ACP.")
+                            } else {
+                                format!("Loaded {count} agents from ACP Registry.")
+                            });
+                            rebuild_registry_list(&c_poll);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Ok(Err(err)) => {
+                            c_poll.fetching_registry.set(false);
+                            c_poll.browse_registry_btn.set_sensitive(true);
+                            c_poll.wizard_status_label.set_text(&err);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            c_poll.fetching_registry.set(false);
+                            c_poll.browse_registry_btn.set_sensitive(true);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    }
+                });
+            });
+        }
+
+        // Model DropDown change -> `controller.set_model` on worker thread
+        {
+            let c = ctx.clone();
+            model_dropdown.connect_selected_notify(move |dd| {
+                if c.dropdown_syncing.get() {
+                    return;
+                }
+                let idx = dd.selected() as usize;
+                let chosen = c
+                    .reducer
+                    .borrow()
+                    .models
+                    .get(idx)
+                    .map(|m| m.id.clone());
+                let Some(model_id) = chosen else {
+                    return;
+                };
+                c.reducer.borrow_mut().selected_model_id = Some(model_id.clone());
                 {
-                    let mut s = ctx.settings.borrow_mut();
-                    let _ = activate_fal_for_chat(&mut s, &ctx.config_dir);
+                    let mut cfg = load_acp_config(&c.config_dir);
+                    cfg.model_id = Some(model_id.clone());
+                    let _ = save_acp_config(&c.config_dir, &cfg);
+                    *c.acp_config.borrow_mut() = cfg;
                 }
-                refresh_chat_view(&ctx, &ctx.catalog.borrow());
+                c.persist_active_session();
+                let ctrl_arc = Arc::clone(&c.controller);
+                let (tx, rx) = mpsc::channel::<Result<(), String>>();
+                std::thread::spawn(move || {
+                    let res = if let Ok(g) = ctrl_arc.lock() {
+                        if let Some(ctrl) = g.as_ref() {
+                            ctrl.set_model(&model_id).map_err(|e| format!("{e:#}"))
+                        } else {
+                            Ok(())
+                        }
+                    } else {
+                        Ok(())
+                    };
+                    let _ = tx.send(res);
+                });
+                let c_p = c.clone();
+                gtk4::glib::timeout_add_local(Duration::from_millis(60), move || match rx.try_recv() {
+                    Ok(Ok(())) => gtk4::glib::ControlFlow::Break,
+                    Ok(Err(e)) => {
+                        c_p.status_label.set_visible(true);
+                        c_p.status_label.set_text(&e);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+                });
             });
         }
 
-        // Undo AI button handler: pops the latest pre-turn document snapshot and restores it
+        // Mode DropDown change -> `controller.set_mode` on worker thread
         {
-            let ctx = view_ctx.clone();
+            let c = ctx.clone();
+            mode_dropdown.connect_selected_notify(move |dd| {
+                if c.dropdown_syncing.get() {
+                    return;
+                }
+                let idx = dd.selected() as usize;
+                let chosen = c
+                    .reducer
+                    .borrow()
+                    .modes
+                    .get(idx)
+                    .map(|m| m.id.clone());
+                let Some(mode_id) = chosen else {
+                    return;
+                };
+                c.reducer.borrow_mut().selected_mode_id = Some(mode_id.clone());
+                {
+                    let mut cfg = load_acp_config(&c.config_dir);
+                    cfg.mode_id = Some(mode_id.clone());
+                    let _ = save_acp_config(&c.config_dir, &cfg);
+                    *c.acp_config.borrow_mut() = cfg;
+                }
+                let ctrl_arc = Arc::clone(&c.controller);
+                let (tx, rx) = mpsc::channel::<Result<(), String>>();
+                std::thread::spawn(move || {
+                    let res = if let Ok(g) = ctrl_arc.lock() {
+                        if let Some(ctrl) = g.as_ref() {
+                            ctrl.set_mode(&mode_id).map_err(|e| format!("{e:#}"))
+                        } else {
+                            Ok(())
+                        }
+                    } else {
+                        Ok(())
+                    };
+                    let _ = tx.send(res);
+                });
+                let c_p = c.clone();
+                gtk4::glib::timeout_add_local(Duration::from_millis(60), move || match rx.try_recv() {
+                    Ok(Ok(())) => gtk4::glib::ControlFlow::Break,
+                    Ok(Err(e)) => {
+                        c_p.status_label.set_visible(true);
+                        c_p.status_label.set_text(&e);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+                });
+            });
+        }
+
+        // Undo AI button (pre-turn document snapshot in addition to per-tool Ctrl+Z!)
+        {
+            let c = ctx.clone();
             undo_ai_btn.connect_clicked(move |_| {
-                let prev = ctx.undo_ai_stack.borrow_mut().pop().map(|(_, d)| d);
-                if let Some(prev_doc) = prev {
-                    *ctx.doc.borrow_mut() = prev_doc;
-                    (ctx.on_doc_mutated)();
-                    ctx.undo_ai_btn
-                        .set_visible(!ctx.undo_ai_stack.borrow().is_empty());
-                    ctx.status_label.set_visible(true);
-                    ctx.status_label.set_text("Reverted last AI edit.");
+                let snap = c.reducer.borrow_mut().pop_undo_ai();
+                if let Some(snap) = snap {
+                    *c.doc.borrow_mut() = snap.doc_before;
+                    (c.on_doc_mutated)();
+                    c.undo_ai_btn
+                        .set_visible(!c.reducer.borrow().undo_stack.is_empty());
+                    c.status_label.set_visible(true);
+                    c.status_label.set_text(if c.is_fr() {
+                        "Dernier tour IA annulé."
+                    } else {
+                        "Reverted last AI turn."
+                    });
                 }
             });
         }
 
-        // Populate History popover dynamically whenever opened (with Switch + Delete session)
+        // Stop button -> `controller.cancel()`
         {
-            let ctx = view_ctx.clone();
+            let c = ctx.clone();
+            stop_btn.connect_clicked(move |_| {
+                if let Ok(guard) = c.controller.try_lock() {
+                    if let Some(ctrl) = guard.as_ref() {
+                        let _ = ctrl.cancel();
+                    }
+                }
+                c.status_label.set_visible(true);
+                c.status_label.set_text(if c.is_fr() {
+                    "Annulation du tour en cours…"
+                } else {
+                    "Cancelling active turn…"
+                });
+            });
+        }
+
+        // History popover
+        {
+            let c = ctx.clone();
             let list_ref = history_list.clone();
             let pop_ref = history_popover.clone();
             let dd_ref = session_dropdown.clone();
             history_popover.connect_show(move |_| {
-                rebuild_history_popover(&list_ref, &pop_ref, &dd_ref, &ctx);
+                rebuild_history_popover(&list_ref, &pop_ref, &dd_ref, &c);
             });
         }
 
-        // Switch session handler (hidden dropdown kept synced for programmatic use)
+        // New conversation button
         {
-            let ctx = view_ctx.clone();
-            session_dropdown.connect_selected_notify(move |dd| {
-                let idx = dd.selected() as usize;
-                let mut st = ctx.session_store.borrow_mut();
-                if let Some((sid, msgs)) = st
-                    .sessions
-                    .get(idx)
-                    .map(|rec| (rec.id.clone(), rec.messages.clone()))
-                {
-                    if st.active_session_id == sid {
-                        return;
-                    }
-                    st.active_session_id = sid;
-                    drop(st);
-                    (ctx.on_cancel_active)();
-                    *ctx.messages.borrow_mut() = msgs;
-                    ctx.undo_ai_stack.borrow_mut().clear();
-                    ctx.undo_ai_btn.set_visible(false);
-                    refresh_chat_view(&ctx, &ctx.catalog.borrow());
-                }
-            });
-        }
-
-        // New session handler
-        {
-            let ctx = view_ctx.clone();
+            let c = ctx.clone();
             let dd_ref = session_dropdown.clone();
             new_session_btn.connect_clicked(move |_| {
-                (ctx.on_cancel_active)();
+                c.disconnect_controller(false);
                 {
-                    let mut st = ctx.session_store.borrow_mut();
+                    let mut st = c.session_store.borrow_mut();
                     st.create_session();
-                    let _ = st.save(&ctx.config_dir);
+                    let _ = st.save(&c.config_dir);
                 }
-                show_active_session(&ctx, &dd_ref);
-            });
-        }
-
-        // Compact conversation handler
-        {
-            let ctx = view_ctx.clone();
-            compact_btn.connect_clicked(move |_| {
-                let mut guard = ctx.messages.borrow_mut();
-                if let Some(split) = compaction_split_index(&guard) {
-                    *guard = apply_compaction(
-                        &guard,
-                        split,
-                        "Compacted earlier conversation context.".into(),
-                        now_iso8601(),
-                    );
-                    let updated = guard.clone();
-                    drop(guard);
-                    {
-                        let mut st = ctx.session_store.borrow_mut();
-                        st.active_session_mut().messages = updated;
-                        let _ = st.save(&ctx.config_dir);
-                    }
-                    ctx.status_label.set_visible(true);
-                    ctx.status_label.set_text("Compacted earlier context.");
-                    refresh_chat_view(&ctx, &ctx.catalog.borrow());
-                } else {
-                    drop(guard);
-                    ctx.status_label.set_visible(true);
-                    ctx.status_label
-                        .set_text("Not enough history to compact yet.");
-                }
-            });
-        }
-
-        // Send message handler (multiline TextView + Reasoning Effort + live SSE + Stop button)
-        {
-            let ctx = view_ctx.clone();
-            let send_ref = send_btn.clone();
-            let stop_ref = stop_btn.clone();
-            let reason_ref = reasoning_dropdown.clone();
-            let vault_ref = Rc::clone(&vault);
-            let settings_ref = Rc::clone(&settings);
-            let cancel_slot = Rc::clone(&active_cancel);
-            let card_slot = Rc::clone(&active_stream_card);
-
-            let submit = Rc::new(move || {
-                if cancel_slot.borrow().is_some() {
-                    return;
-                }
-                let buf = ctx.composer.buffer();
-                let prompt = buf
-                    .text(&buf.start_iter(), &buf.end_iter(), false)
-                    .to_string();
-                let prompt_trimmed = prompt.trim().to_string();
-                if prompt_trimmed.is_empty() {
-                    return;
-                }
-
-                let cfg = settings_ref.borrow().llm_config.clone();
-                let pid = cfg.provider.as_str();
-                let plabel = LLM_PROVIDER_SPECS
-                    .iter()
-                    .find(|&&(id, _)| id == pid)
-                    .map_or(pid, |&(_, label)| label);
-
-                let (_, reasoning_effort) = reasoning_effort_for_index(reason_ref.selected());
-                let effective_reasoning = if provider_supports_reasoning(pid) {
-                    reasoning_effort
-                } else {
-                    None
-                };
-
-                let allow_edits = cfg.allow_agent_edits.unwrap_or(true);
-
-                let auth = match resolve_provider_auth(
-                    vault_ref.as_ref(),
-                    pid,
-                    Some(&cfg.model),
-                    cfg.base_url.as_deref(),
-                ) {
-                    Ok(a) => a,
-                    Err(err) => {
-                        ctx.status_label.set_visible(true);
-                        ctx.status_label.set_text(&format!("Provider error: {err}"));
-                        return;
-                    }
-                };
-
-                buf.set_text("");
-                send_ref.set_sensitive(false);
-                send_ref.set_visible(false);
-                stop_ref.set_visible(true);
-                stop_ref.set_sensitive(true);
-                ctx.onboard_box.set_visible(false);
-                ctx.fal_onboard_box.set_visible(false);
-                ctx.messages_box.set_visible(true);
-                ctx.status_label.set_visible(true);
-                ctx.status_label
-                    .set_text(&format!("Streaming via {plabel} ({})…", auth.model));
-
-                // Show live streaming preview card while worker streams deltas
-                let stream_card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-                stream_card.add_css_class("openscreen-card");
-                let stream_hdr = gtk4::Label::new(Some("OpenScreen · Streaming…"));
-                stream_hdr.add_css_class("caption-heading");
-                stream_hdr.set_xalign(0.0);
-                let stream_body = gtk4::Label::new(Some("Thinking…"));
-                stream_body.set_wrap(true);
-                stream_body.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-                stream_body.set_xalign(0.0);
-                stream_body.set_selectable(true);
-                stream_card.append(&stream_hdr);
-                stream_card.append(&stream_body);
-                ctx.messages_box.append(&stream_card);
-                *card_slot.borrow_mut() = Some(stream_card.clone());
-
-                let cancel_flag = Arc::new(AtomicBool::new(false));
-                *cancel_slot.borrow_mut() = Some(Arc::clone(&cancel_flag));
-
-                let doc_snapshot = ctx.doc.borrow().clone();
-                let history_snapshot = ctx.messages.borrow().clone();
-                let turn_start_idx = history_snapshot.len();
-                let prompt_owned = prompt_trimmed.clone();
-                let (tx, rx) = mpsc::channel::<ChatWorkerEvent>();
-                let worker_cancel = Arc::clone(&cancel_flag);
-                let worker_tx = tx.clone();
-
-                let turn_req = AgentTurnRequest {
-                    config_dir: ctx.config_dir.clone(),
-                    doc: doc_snapshot,
-                    history: history_snapshot,
-                    user_prompt: prompt_owned,
-                    auth,
-                    allow_agent_edits: allow_edits,
-                    reasoning_effort: effective_reasoning,
-                };
-                std::thread::spawn(move || {
-                    let result = run_cancellable_agent_turn(turn_req, worker_cancel, worker_tx);
-                    let _ = tx.send(ChatWorkerEvent::Done(Box::new(result)));
-                });
-
-                let ctx_poll = ctx.clone();
-                let send_poll = send_ref.clone();
-                let stop_poll = stop_ref.clone();
-                let cancel_poll_slot = Rc::clone(&cancel_slot);
-                let card_poll_slot = Rc::clone(&card_slot);
-                let cancel_poll = Arc::clone(&cancel_flag);
-                let stream_body_poll = stream_body;
-                let stream_accum = Rc::new(RefCell::new(String::new()));
-
-                gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
-                    if cancel_poll.load(Ordering::SeqCst) {
-                        return gtk4::glib::ControlFlow::Break;
-                    }
-                    loop {
-                        match rx.try_recv() {
-                            Ok(ChatWorkerEvent::TextDelta(delta)) => {
-                                let mut acc = stream_accum.borrow_mut();
-                                acc.push_str(&delta);
-                                let markup = markdown_to_pango_markup(&acc);
-                                stream_body_poll.set_markup(&markup);
-                            }
-                            Ok(ChatWorkerEvent::Step(step_msg)) => {
-                                ctx_poll.status_label.set_visible(true);
-                                ctx_poll.status_label.set_text(&step_msg);
-                            }
-                            Ok(ChatWorkerEvent::Done(boxed)) => match *boxed {
-                                Ok(res) => {
-                                    *cancel_poll_slot.borrow_mut() = None;
-                                    if let Some(card) = card_poll_slot.borrow_mut().take() {
-                                        remove_stream_card(&ctx_poll.messages_box, &card);
-                                    }
-                                    if res.mutated {
-                                        ctx_poll
-                                            .undo_ai_stack
-                                            .borrow_mut()
-                                            .push((turn_start_idx, res.before));
-                                        *ctx_poll.doc.borrow_mut() = res.after;
-                                        (ctx_poll.on_doc_mutated)();
-                                        ctx_poll.undo_ai_btn.set_visible(true);
-                                    }
-                                    *ctx_poll.messages.borrow_mut() = res.final_history.clone();
-                                    {
-                                        let mut s = ctx_poll.session_store.borrow_mut();
-                                        let sess = s.active_session_mut();
-                                        if sess.messages.is_empty() {
-                                            let preview = truncate_chars(&prompt_trimmed, 26);
-                                            if !preview.is_empty() {
-                                                sess.title = preview;
-                                            }
-                                        }
-                                        sess.messages = res.final_history;
-                                        sess.updated_at = now_iso8601();
-                                        let _ = s.save(&ctx_poll.config_dir);
-                                    }
-                                    refresh_chat_view(&ctx_poll, &ctx_poll.catalog.borrow());
-                                    ctx_poll.status_label.set_visible(true);
-                                    ctx_poll.status_label.set_text(&format!(
-                                        "Completed ({} turn(s), {} tool call(s))",
-                                        res.turns,
-                                        res.wire_calls.len()
-                                    ));
-                                    stop_poll.set_visible(false);
-                                    send_poll.set_visible(true);
-                                    send_poll.set_sensitive(true);
-                                    return gtk4::glib::ControlFlow::Break;
-                                }
-                                Err(err) => {
-                                    *cancel_poll_slot.borrow_mut() = None;
-                                    if let Some(card) = card_poll_slot.borrow_mut().take() {
-                                        remove_stream_card(&ctx_poll.messages_box, &card);
-                                    }
-                                    if !cancel_poll.load(Ordering::SeqCst) {
-                                        let mut guard = ctx_poll.messages.borrow_mut();
-                                        guard.push(ChatMessage {
-                                            id: next_unique_id("msg"),
-                                            role: ChatRole::User,
-                                            content: prompt_trimmed.clone(),
-                                            created_at: now_iso8601(),
-                                            tool_calls: Vec::new(),
-                                            tool_call_id: None,
-                                        });
-                                        guard.push(ChatMessage {
-                                            id: next_unique_id("msg"),
-                                            role: ChatRole::Assistant,
-                                            content: format!("**AI connection note**: `{err}`"),
-                                            created_at: now_iso8601(),
-                                            tool_calls: Vec::new(),
-                                            tool_call_id: None,
-                                        });
-                                        let snapshot = guard.clone();
-                                        drop(guard);
-                                        {
-                                            let mut s = ctx_poll.session_store.borrow_mut();
-                                            s.active_session_mut().messages = snapshot;
-                                            let _ = s.save(&ctx_poll.config_dir);
-                                        }
-                                        refresh_chat_view(&ctx_poll, &ctx_poll.catalog.borrow());
-                                        ctx_poll.status_label.set_visible(true);
-                                        ctx_poll.status_label.set_text(&format!("AI error: {err}"));
-                                    }
-                                    stop_poll.set_visible(false);
-                                    send_poll.set_visible(true);
-                                    send_poll.set_sensitive(true);
-                                    return gtk4::glib::ControlFlow::Break;
-                                }
-                            },
-                            Err(mpsc::TryRecvError::Empty) => {
-                                return gtk4::glib::ControlFlow::Continue;
-                            }
-                            Err(mpsc::TryRecvError::Disconnected) => {
-                                *cancel_poll_slot.borrow_mut() = None;
-                                if let Some(card) = card_poll_slot.borrow_mut().take() {
-                                    remove_stream_card(&ctx_poll.messages_box, &card);
-                                }
-                                stop_poll.set_visible(false);
-                                send_poll.set_visible(true);
-                                send_poll.set_sensitive(true);
-                                return gtk4::glib::ControlFlow::Break;
-                            }
+                load_active_session_into_view(&c, &dd_ref);
+                if let Some(hid) = c.acp_config.borrow().harness_id.clone() {
+                    if !cfg!(test) {
+                        if let Some(cb) = c.connect_harness_slot.borrow().as_ref() {
+                            cb(hid, false);
                         }
                     }
-                });
+                }
+            });
+        }
+
+        // Send message handler (Enter sends / Shift+Enter inserts newline)
+        {
+            let c = ctx.clone();
+            let submit = Rc::new(move || {
+                if c.reducer.borrow().streaming || c.connecting.get() {
+                    return;
+                }
+                let buf = c.composer.buffer();
+                let raw = buf
+                    .text(&buf.start_iter(), &buf.end_iter(), false)
+                    .to_string();
+                let prompt = raw.trim().to_string();
+                if prompt.is_empty() {
+                    return;
+                }
+
+                // If disconnected, prompt the user to connect (or reconnect saved harness).
+                if !c.is_connected() {
+                    if let Some(hid) = c.acp_config.borrow().harness_id.clone() {
+                        if let Some(cb) = c.connect_harness_slot.borrow().as_ref() {
+                            cb(hid, false);
+                        }
+                        c.status_label.set_visible(true);
+                        c.status_label.set_text(if c.is_fr() {
+                            "Connexion à l'agent ACP… renvoyez votre message une fois connecté."
+                        } else {
+                            "Connecting ACP harness… press Enter again once connected."
+                        });
+                    } else {
+                        c.stack.set_visible_child_name("wizard");
+                    }
+                    return;
+                }
+
+                let doc_before = c.doc.borrow().clone();
+                let allow_edits = c.acp_config.borrow().allow_openscreen_edits;
+                let proj_ctx = build_project_context_summary(&doc_before, allow_edits);
+                let resume_summary = c.pending_resume_summary.borrow_mut().take();
+
+                let send_res = if let Ok(mut guard) = c.controller.try_lock() {
+                    if let Some(ctrl) = guard.as_mut() {
+                        ctrl.send_prompt(&prompt, Some(&proj_ctx), resume_summary.as_deref())
+                    } else {
+                        Err(anyhow::anyhow!("ACP session is not connected"))
+                    }
+                } else {
+                    Err(anyhow::anyhow!("ACP controller busy; retry in a moment"))
+                };
+
+                match send_res {
+                    Ok(()) => {
+                        buf.set_text("");
+                        c.reducer.borrow_mut().begin_user_turn(&prompt, doc_before);
+                        c.persist_active_session();
+                        c.undo_ai_btn.set_visible(true);
+                        c.send_btn.set_visible(false);
+                        c.stop_btn.set_visible(true);
+                        c.status_label.set_visible(true);
+                        c.status_label.set_text(if c.is_fr() {
+                            "L'agent réfléchit…"
+                        } else {
+                            "Agent thinking…"
+                        });
+                        refresh_chat_messages(&c);
+                    }
+                    Err(err) => {
+                        c.status_label.set_visible(true);
+                        c.status_label.set_text(&format!("{err:#}"));
+                    }
+                }
             });
 
             let submit_click = Rc::clone(&submit);
             send_btn.connect_clicked(move |_| submit_click());
 
-            // Enter sends; Shift+Enter inserts a newline in the multiline TextView
             let key_ctrl = gtk4::EventControllerKey::new();
             key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let submit_enter = Rc::clone(&submit);
@@ -1333,34 +1445,176 @@ impl ChatStripPanelWidget {
             composer.add_controller(key_ctrl);
         }
 
+        // ---------------------------------------------------------------------
+        // 50ms GTK Main-Loop Event Poller (`controller.poll_events()`)
+        // ---------------------------------------------------------------------
+        {
+            let c_poll = ctx.clone();
+            let root_weak = root.downgrade();
+            gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
+                if c_poll.shutting_down.load(Ordering::SeqCst) || root_weak.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                let events = match c_poll.controller.try_lock() {
+                    Ok(guard) => match guard.as_ref() {
+                        Some(ctrl) => ctrl.poll_events(),
+                        None => Vec::new(),
+                    },
+                    Err(_) => Vec::new(),
+                };
+                if events.is_empty() {
+                    return gtk4::glib::ControlFlow::Continue;
+                }
+
+                let fr = c_poll.is_fr();
+                let mut any_rebuild = false;
+                let mut any_text = false;
+                let mut any_thought = false;
+                let mut any_persist = false;
+                let mut any_meta = false;
+                let mut any_finished = false;
+                {
+                    let mut red = c_poll.reducer.borrow_mut();
+                    for ev in events {
+                        let fx = red.apply_event(ev, fr);
+                        any_rebuild |= fx.needs_full_rebuild;
+                        any_text |= fx.live_text_changed;
+                        any_thought |= fx.live_thought_changed;
+                        any_persist |= fx.persist_needed;
+                        any_meta |= fx.metadata_changed;
+                        any_finished |= fx.turn_finished;
+                    }
+                }
+
+                if any_persist {
+                    c_poll.persist_active_session();
+                }
+                if any_meta {
+                    refresh_header_and_dropdowns(&c_poll);
+                }
+                if any_finished {
+                    c_poll.stop_btn.set_visible(false);
+                    c_poll.send_btn.set_visible(true);
+                    c_poll.send_btn.set_sensitive(true);
+                }
+
+                let status_txt = c_poll.reducer.borrow().last_status.clone();
+                if !status_txt.is_empty() {
+                    c_poll.status_label.set_visible(true);
+                    c_poll.status_label.set_text(&status_txt);
+                }
+
+                if any_rebuild || c_poll.live_widgets.borrow().is_none() {
+                    refresh_chat_messages(&c_poll);
+                } else if any_text || any_thought {
+                    if let Some(lw) = c_poll.live_widgets.borrow().as_ref() {
+                        let red = c_poll.reducer.borrow();
+                        if let Some(turn) = &red.live_turn {
+                            if any_text {
+                                let markup = markdown_to_pango_markup(&turn.assistant_text);
+                                lw.assistant_label.set_markup(&markup);
+                                lw.assistant_label.set_visible(!turn.assistant_text.is_empty());
+                            }
+                            if any_thought {
+                                lw.thought_label.set_text(&turn.thought_text);
+                                lw.thought_expander.set_visible(!turn.thought_text.trim().is_empty());
+                            }
+                        }
+                    }
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
+
+        // Auto-detect on first show & auto-connect configured harness when user opens Chat panel
+        // (skipped in `cfg!(test)` so headless Xvfb unit tests never spawn external binaries).
+        {
+            let c_vis = ctx.clone();
+            let det = Rc::clone(&trigger_detect);
+            root.connect_visible_notify(move |w| {
+                if !w.get_visible() || cfg!(test) {
+                    return;
+                }
+                if c_vis.detection.borrow().is_none() {
+                    det();
+                }
+                if c_vis.stack.visible_child_name().as_deref() == Some("chat")
+                    && !c_vis.is_connected()
+                    && !c_vis.connecting.get()
+                {
+                    if let Some(hid) = c_vis.acp_config.borrow().harness_id.clone() {
+                        if let Some(cb) = c_vis.connect_harness_slot.borrow().as_ref() {
+                            cb(hid, false);
+                        }
+                    }
+                }
+            });
+        }
+
+        // Guarantee deterministic teardown when widget is destroyed.
+        {
+            let c_dest = ctx.clone();
+            root.connect_destroy(move |_| {
+                c_dest.shutting_down.store(true, Ordering::SeqCst);
+                c_dest.disconnect_controller(true);
+            });
+        }
+
+        // Run a fast synchronous local detection snapshot for initial Wizard population when needed.
+        if initial_acp_cfg.harness_id.is_none() {
+            let snap = detect_harnesses_for_app(&ctx.config_dir, has_fal_api_key(ctx.vault.as_ref()));
+            *ctx.detection.borrow_mut() = Some(snap);
+            rebuild_wizard_cards(&ctx);
+        }
+
+        refresh_header_and_dropdowns(&ctx);
+        refresh_chat_messages(&ctx);
         apply_interactive_cursors(&root);
+
         let panel = Self {
             root,
+            stack,
+            acp_wizard_root: wizard_scroll,
+            acp_model_mode_row: model_mode_row,
+            acp_auth_banner_box: banner_box,
+            acp_permission_box: permission_box,
+            harness_pill_label,
+            switch_harness_btn,
+            model_dropdown,
+            mode_dropdown,
             session_dropdown,
             new_session_btn,
             history_btn,
             ai_settings_btn,
             undo_ai_btn,
+            check_again_btn,
+            allow_edits_switch,
+            browse_registry_btn,
             messages_box,
-            budget_bar,
-            budget_label,
             status_label,
-            reasoning_dropdown,
             composer_scroll,
             composer,
             send_btn,
             stop_btn,
-            compact_btn,
             session_store,
-            messages,
             placeholder_label,
-            view_ctx,
+            ctx,
             locale_reg,
             applied_width: Cell::new(0),
         };
-
-        panel.refresh(&catalog.borrow());
+        panel.refresh(&panel.ctx.catalog.borrow().clone());
         panel
+    }
+
+    /// Cleanly disconnect the active ACP child process and its ephemeral Live MCP server.
+    pub fn disconnect(&self) {
+        self.ctx.disconnect_controller(true);
+    }
+
+    /// Permanent teardown invoked on window destroy / app shutdown so zero orphan ACP processes remain.
+    pub fn shutdown(&self) {
+        self.ctx.shutting_down.store(true, Ordering::SeqCst);
+        self.ctx.disconnect_controller(true);
     }
 
     /// Applies the default width for this window, unless the user dragged the edge.
@@ -1378,19 +1632,20 @@ impl ChatStripPanelWidget {
         0
     }
 
-    /// Conversations belong to a project: follow the one that is open.
+    /// Conversations belong to a project: disconnect the prior project's ACP session and load the new one.
     pub fn sync_project(&self) {
-        let project_id = self.view_ctx.doc.borrow().project.id.clone();
+        let project_id = self.ctx.doc.borrow().project.id.clone();
         if self.session_store.borrow().project_id() == project_id {
             return;
         }
-        (self.view_ctx.on_cancel_active)();
+        self.ctx.disconnect_controller(true);
         self.status_label.set_visible(false);
-        let store = ChatSessionStore::load(&self.view_ctx.config_dir, &project_id);
+        let store = ChatSessionStore::load(&self.ctx.config_dir, &project_id);
         *self.session_store.borrow_mut() = store;
-        show_active_session(&self.view_ctx, &self.session_dropdown);
+        load_active_session_into_view(&self.ctx, &self.session_dropdown);
     }
 
+    /// Reload persisted ACP config, re-apply translations, and refresh Wizard + Chat views.
     pub fn refresh(&self, catalog: &LocaleCatalog) {
         self.locale_reg.apply(catalog);
         super::timeline::sync_locale_from_catalog(catalog);
@@ -1399,31 +1654,1385 @@ impl ChatStripPanelWidget {
         );
         self.send_btn
             .set_tooltip_text(Some(&catalog.t_or("editor.chat.send", "Send")));
-        refresh_chat_view(&self.view_ctx, catalog);
+
+        let latest_cfg = load_acp_config(&self.ctx.config_dir);
+        let prev_harness = self.ctx.acp_config.borrow().harness_id.clone();
+        let prev_fal = self.ctx.acp_config.borrow().use_fal_with_opencode;
+        *self.ctx.acp_config.borrow_mut() = latest_cfg.clone();
+        self.allow_edits_switch
+            .set_active(latest_cfg.allow_openscreen_edits);
+
+        // Refresh detection snapshot with latest `fal.ai` key state so Wizard stays in sync.
+        let snap = detect_harnesses_for_app(
+            &self.ctx.config_dir,
+            has_fal_api_key(self.ctx.vault.as_ref()),
+        );
+        *self.ctx.detection.borrow_mut() = Some(snap);
+        rebuild_wizard_cards(&self.ctx);
+        rebuild_registry_list(&self.ctx);
+
+        if latest_cfg.harness_id.is_none() {
+            self.stack.set_visible_child_name("wizard");
+        } else if prev_harness != latest_cfg.harness_id
+            || (latest_cfg.harness_id.as_deref() == Some("opencode")
+                && prev_fal != latest_cfg.use_fal_with_opencode)
+        {
+            // User changed harness/fal setting in AI Settings dialog -> reconnect cleanly when visible.
+            self.ctx.disconnect_controller(false);
+            self.stack.set_visible_child_name("chat");
+            if self.root.get_visible() && !cfg!(test) {
+                if let Some(hid) = latest_cfg.harness_id.clone() {
+                    if let Some(cb) = self.ctx.connect_harness_slot.borrow().as_ref() {
+                        cb(hid, false);
+                    }
+                }
+            }
+        }
+
+        refresh_header_and_dropdowns(&self.ctx);
+        refresh_chat_messages(&self.ctx);
     }
 }
 
-fn show_active_session(ctx: &ChatViewCtx, dropdown: &gtk4::DropDown) {
-    let (titles, active_idx, messages) = {
+// =============================================================================
+// Wizard Rendering Helpers
+// =============================================================================
+
+fn rebuild_wizard_cards(ctx: &AcpPanelCtx) {
+    while let Some(ch) = ctx.wizard_sandbox_box.first_child() {
+        ctx.wizard_sandbox_box.remove(&ch);
+    }
+    while let Some(ch) = ctx.wizard_cards_box.first_child() {
+        ctx.wizard_cards_box.remove(&ch);
+    }
+
+    let fr = ctx.is_fr();
+    let cfg = ctx.acp_config.borrow().clone();
+    let Some(snap) = ctx.detection.borrow().clone() else {
+        let loading = gtk4::Label::new(Some(if fr {
+            "Détection des agents ACP…"
+        } else {
+            "Detecting ACP harnesses…"
+        }));
+        loading.add_css_class("caption");
+        loading.add_css_class("openscreen-muted");
+        ctx.wizard_cards_box.append(&loading);
+        return;
+    };
+
+    // Sandbox warning banner (Flatpak / Snap)
+    if let Some(warn_text) = build_sandbox_warning_text(snap.sandbox_kind, fr) {
+        let sb_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        sb_card.add_css_class("openscreen-card-warn");
+
+        let sb_hdr = gtk4::Label::new(Some(&if fr {
+            format!("⚠ Confinement {}", snap.sandbox_kind.label())
+        } else {
+            format!("⚠ {} Sandbox Confinement", snap.sandbox_kind.label())
+        }));
+        sb_hdr.add_css_class("heading");
+        sb_hdr.set_xalign(0.0);
+        sb_hdr.set_wrap(true);
+
+        let sb_body = gtk4::Label::new(Some(&warn_text));
+        sb_body.add_css_class("caption");
+        sb_body.set_xalign(0.0);
+        sb_body.set_wrap(true);
+        sb_body.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+
+        let copy_mcp_btn = gtk4::Button::with_label(if fr {
+            "Copier la config Live MCP HTTP"
+        } else {
+            "Copy Live MCP HTTP config"
+        });
+        copy_mcp_btn.add_css_class("openscreen-seg-btn");
+        {
+            let c = ctx.clone();
+            copy_mcp_btn.connect_clicked(move |_| {
+                let snippet = c.live_mcp_snippet();
+                if copy_text(&snippet) {
+                    c.wizard_status_label.set_visible(true);
+                    c.wizard_status_label.set_text(if c.is_fr() {
+                        "Configuration Live MCP HTTP copiée dans le presse-papiers."
+                    } else {
+                        "Copied Live MCP HTTP configuration snippet to clipboard."
+                    });
+                }
+            });
+        }
+
+        sb_card.append(&sb_hdr);
+        sb_card.append(&sb_body);
+        sb_card.append(&copy_mcp_btn);
+        ctx.wizard_sandbox_box.append(&sb_card);
+        ctx.wizard_sandbox_box.set_visible(true);
+    } else {
+        ctx.wizard_sandbox_box.set_visible(false);
+    }
+
+    let has_fal = snap.has_fal_key;
+
+    for entry in &snap.harnesses {
+        let vm = map_harness_entry_to_view_model(entry, snap.sandbox_kind, fr);
+        let is_selected = cfg.harness_id.as_deref() == Some(vm.id.as_str());
+
+        let card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        if vm.featured {
+            card.add_css_class("openscreen-card-featured");
+        } else if is_selected {
+            card.add_css_class("openscreen-card-active");
+        } else {
+            card.add_css_class("openscreen-card");
+        }
+
+        // Card header: Title + (Zero Node.js) + Status badge
+        let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let title_l = gtk4::Label::new(Some(&vm.label));
+        title_l.add_css_class("heading");
+        title_l.set_xalign(0.0);
+        title_l.set_hexpand(true);
+        title_l.set_wrap(true);
+        hdr.append(&title_l);
+
+        let status_badge = gtk4::Label::new(Some(&vm.badge_label));
+        status_badge.add_css_class(vm.badge_css_class);
+        status_badge.set_valign(gtk4::Align::Center);
+        hdr.append(&status_badge);
+        card.append(&hdr);
+
+        if vm.zero_node_badge {
+            let feat_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let zn_badge = gtk4::Label::new(Some(if fr {
+                "Recommandé · Sans Node.js"
+            } else {
+                "Featured · Zero Node.js"
+            }));
+            zn_badge.add_css_class("openscreen-badge-ai");
+            feat_row.append(&zn_badge);
+            card.append(&feat_row);
+        }
+
+        let tagline_l = gtk4::Label::new(Some(&vm.tagline));
+        tagline_l.add_css_class("caption");
+        tagline_l.add_css_class("openscreen-muted");
+        tagline_l.set_xalign(0.0);
+        tagline_l.set_wrap(true);
+        tagline_l.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        card.append(&tagline_l);
+
+        // Detail text (exact missing_detail, sandbox reason, or resolved binary path)
+        if let Some(detail) = &vm.detail_text {
+            let d_lbl = gtk4::Label::new(Some(detail));
+            d_lbl.add_css_class("caption");
+            if matches!(
+                vm.badge_kind,
+                HarnessBadgeKind::MissingAdapter | HarnessBadgeKind::SandboxBlocked
+            ) {
+                d_lbl.add_css_class("openscreen-muted");
+            } else {
+                d_lbl.add_css_class("openscreen-muted");
+            }
+            d_lbl.set_xalign(0.0);
+            d_lbl.set_wrap(true);
+            d_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            d_lbl.set_selectable(true);
+            card.append(&d_lbl);
+        }
+
+        if let Some(hint) = &vm.install_hint {
+            let h_lbl = gtk4::Label::new(Some(hint));
+            h_lbl.add_css_class("caption");
+            h_lbl.add_css_class("monospace");
+            h_lbl.set_xalign(0.0);
+            h_lbl.set_wrap(true);
+            h_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            h_lbl.set_selectable(true);
+            card.append(&h_lbl);
+        }
+
+        // OpenCode 1st-class `Use my fal.ai key` switch + status indicator
+        if vm.supports_fal_option {
+            let fal_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let fal_lbl = gtk4::Label::new(Some(if fr {
+                "Utiliser ma clé fal.ai"
+            } else {
+                "Use my fal.ai key"
+            }));
+            fal_lbl.add_css_class("caption");
+            fal_lbl.set_hexpand(true);
+            fal_lbl.set_xalign(0.0);
+
+            let fal_state_badge = gtk4::Label::new(Some(match (has_fal, fr) {
+                (true, true) => "Clé prête",
+                (true, false) => "Key ready",
+                (false, true) => "Non configurée",
+                (false, false) => "Not set",
+            }));
+            fal_state_badge.add_css_class(if has_fal {
+                "openscreen-badge-accent"
+            } else {
+                "openscreen-badge-muted"
+            });
+
+            let fal_sw = gtk4::Switch::new();
+            fal_sw.set_valign(gtk4::Align::Center);
+            fal_sw.set_active(cfg.use_fal_with_opencode);
+            {
+                let c = ctx.clone();
+                fal_sw.connect_active_notify(move |sw| {
+                    let mut next = load_acp_config(&c.config_dir);
+                    next.use_fal_with_opencode = sw.is_active();
+                    let _ = save_acp_config(&c.config_dir, &next);
+                    *c.acp_config.borrow_mut() = next;
+                });
+            }
+
+            fal_row.append(&fal_lbl);
+            fal_row.append(&fal_state_badge);
+            fal_row.append(&fal_sw);
+            card.append(&fal_row);
+
+            if !has_fal {
+                let set_fal_btn = gtk4::Button::with_label(if fr {
+                    "Configurer la clé fal.ai…"
+                } else {
+                    "Configure fal.ai key…"
+                });
+                set_fal_btn.add_css_class("flat");
+                set_fal_btn.set_halign(gtk4::Align::Start);
+                {
+                    let open_v = Rc::clone(&ctx.on_open_voice_settings);
+                    set_fal_btn.connect_clicked(move |_| open_v());
+                }
+                card.append(&set_fal_btn);
+            }
+        }
+
+        // Custom ACP command & args inputs
+        if vm.id == "custom" {
+            let cmd_entry = gtk4::Entry::new();
+            cmd_entry.set_placeholder_text(Some(if fr {
+                "Exécutable ACP (ex. /usr/local/bin/mon-agent)"
+            } else {
+                "ACP executable path or command"
+            }));
+            if let Some(cmd) = &cfg.custom_command {
+                cmd_entry.set_text(cmd);
+            }
+
+            let args_entry = gtk4::Entry::new();
+            args_entry.set_placeholder_text(Some(if fr {
+                "Arguments (ex. acp --stdio)"
+            } else {
+                "Arguments (e.g. acp --stdio)"
+            }));
+            if !cfg.custom_args.is_empty() {
+                args_entry.set_text(&format_custom_args(&cfg.custom_args));
+            }
+
+            let save_custom_btn = gtk4::Button::with_label(if fr {
+                "Enregistrer & vérifier"
+            } else {
+                "Save & check"
+            });
+            save_custom_btn.add_css_class("openscreen-seg-btn");
+            {
+                let c = ctx.clone();
+                let ce = cmd_entry.clone();
+                let ae = args_entry.clone();
+                save_custom_btn.connect_clicked(move |_| {
+                    let mut next = load_acp_config(&c.config_dir);
+                    let cmd_txt = ce.text().trim().to_string();
+                    next.custom_command = (!cmd_txt.is_empty()).then_some(cmd_txt);
+                    next.custom_args = parse_custom_args(&ae.text());
+                    let _ = save_acp_config(&c.config_dir, &next);
+                    *c.acp_config.borrow_mut() = next;
+                    let snap = detect_harnesses_for_app(
+                        &c.config_dir,
+                        has_fal_api_key(c.vault.as_ref()),
+                    );
+                    *c.detection.borrow_mut() = Some(snap);
+                    if let Some(f) = c.rebuild_wizard_slot.borrow().clone() {
+                        f();
+                    }
+                });
+            }
+
+            card.append(&cmd_entry);
+            card.append(&args_entry);
+            card.append(&save_custom_btn);
+        }
+
+        // Install steps (for NotInstalled)
+        if vm.badge_kind == HarnessBadgeKind::NotInstalled && !vm.install_commands.is_empty() && vm.id != "custom" {
+            let steps_txt = vm.install_commands.join("\n");
+            let steps_lbl = gtk4::Label::new(Some(&steps_txt));
+            steps_lbl.add_css_class("caption");
+            steps_lbl.add_css_class("monospace");
+            steps_lbl.add_css_class("openscreen-muted");
+            steps_lbl.set_xalign(0.0);
+            steps_lbl.set_wrap(true);
+            steps_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            steps_lbl.set_selectable(true);
+            card.append(&steps_lbl);
+        }
+
+        // Action row: [Connect] / [Install OpenCode] / [Copy install cmd] / [Copy MCP snippet]
+        let act_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+
+        if vm.can_connect {
+            let connect_btn = gtk4::Button::with_label(if fr { "Connecter" } else { "Connect" });
+            connect_btn.add_css_class("openscreen-export-btn");
+            connect_btn.set_hexpand(true);
+            {
+                let c = ctx.clone();
+                let hid = vm.id.clone();
+                connect_btn.connect_clicked(move |_| {
+                    let cfg_now = c.acp_config.borrow().clone();
+                    if hid == "opencode"
+                        && cfg_now.use_fal_with_opencode
+                        && !has_fal_api_key(c.vault.as_ref())
+                    {
+                        c.wizard_status_label.set_visible(true);
+                        c.wizard_status_label.set_text(if c.is_fr() {
+                            "Ajoutez d'abord votre clé fal.ai (Voix & Lip-Sync), ou désactivez 'Utiliser ma clé fal.ai'."
+                        } else {
+                            "Save your fal.ai key in Voice & Lip-Sync first, or turn off 'Use my fal.ai key'."
+                        });
+                        return;
+                    }
+                    if let Some(cb) = c.connect_harness_slot.borrow().clone() {
+                        cb(hid.clone(), false);
+                    }
+                });
+            }
+            act_row.append(&connect_btn);
+        }
+
+        if vm.supports_managed_install && vm.badge_kind == HarnessBadgeKind::NotInstalled {
+            let install_btn = gtk4::Button::with_label(if ctx.installing_opencode.get() {
+                if fr { "Installation…" } else { "Installing…" }
+            } else if fr {
+                "Installer OpenCode"
+            } else {
+                "Install OpenCode"
+            });
+            install_btn.add_css_class("openscreen-export-btn");
+            install_btn.set_hexpand(true);
+            install_btn.set_sensitive(!ctx.installing_opencode.get());
+            {
+                let c = ctx.clone();
+                install_btn.connect_clicked(move |_| {
+                    if c.installing_opencode.get() {
+                        return;
+                    }
+                    c.installing_opencode.set(true);
+                    c.wizard_status_label.set_visible(true);
+                    c.wizard_status_label.set_text(if c.is_fr() {
+                        "Téléchargement et vérification SHA-256 d'OpenCode…"
+                    } else {
+                        "Downloading and verifying OpenCode (SHA-256)…"
+                    });
+                    if let Some(f) = c.rebuild_wizard_slot.borrow().clone() {
+                        f();
+                    }
+
+                    let dir_w = c.config_dir.clone();
+                    let (tx, rx) = mpsc::channel::<Result<PathBuf, String>>();
+                    std::thread::spawn(move || {
+                        let res = install_managed_opencode(&dir_w).map_err(|e| format!("{e:#}"));
+                        let _ = tx.send(res);
+                    });
+
+                    let c_poll = c.clone();
+                    gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+                        if c_poll.shutting_down.load(Ordering::SeqCst) {
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                        match rx.try_recv() {
+                            Ok(Ok(path)) => {
+                                c_poll.installing_opencode.set(false);
+                                {
+                                    let mut next = load_acp_config(&c_poll.config_dir);
+                                    next.managed_opencode_path =
+                                        Some(path.to_string_lossy().into_owned());
+                                    let _ = save_acp_config(&c_poll.config_dir, &next);
+                                    *c_poll.acp_config.borrow_mut() = next;
+                                }
+                                let snap = detect_harnesses_for_app(
+                                    &c_poll.config_dir,
+                                    has_fal_api_key(c_poll.vault.as_ref()),
+                                );
+                                *c_poll.detection.borrow_mut() = Some(snap);
+                                c_poll.wizard_status_label.set_visible(true);
+                                c_poll.wizard_status_label.set_text(if c_poll.is_fr() {
+                                    "✓ OpenCode installé et vérifié (SHA-256). Cliquez sur Connecter."
+                                } else {
+                                    "✓ Installed & SHA-256 verified OpenCode. Click Connect."
+                                });
+                                if let Some(f) = c_poll.rebuild_wizard_slot.borrow().clone() {
+                                    f();
+                                }
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Ok(Err(err)) => {
+                                c_poll.installing_opencode.set(false);
+                                c_poll.wizard_status_label.set_visible(true);
+                                c_poll.wizard_status_label.set_text(&err);
+                                if let Some(f) = c_poll.rebuild_wizard_slot.borrow().clone() {
+                                    f();
+                                }
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                c_poll.installing_opencode.set(false);
+                                gtk4::glib::ControlFlow::Break
+                            }
+                        }
+                    });
+                });
+            }
+            act_row.append(&install_btn);
+        }
+
+        if let Some(cmd_copy) = vm.copyable_command.clone() {
+            let copy_btn = gtk4::Button::with_label(if fr {
+                "Copier la commande"
+            } else {
+                "Copy command"
+            });
+            copy_btn.add_css_class("openscreen-seg-btn");
+            {
+                let c = ctx.clone();
+                copy_btn.connect_clicked(move |_| {
+                    if copy_text(&cmd_copy) {
+                        c.wizard_status_label.set_visible(true);
+                        c.wizard_status_label.set_text(if c.is_fr() {
+                            "Commande copiée dans le presse-papiers."
+                        } else {
+                            "Install command copied to clipboard."
+                        });
+                    }
+                });
+            }
+            act_row.append(&copy_btn);
+        }
+
+        if vm.suggest_external_mcp_http {
+            let mcp_copy_btn = gtk4::Button::with_label(if fr {
+                "Copier Live MCP HTTP"
+            } else {
+                "Copy Live MCP HTTP"
+            });
+            mcp_copy_btn.add_css_class("openscreen-seg-btn");
+            {
+                let c = ctx.clone();
+                mcp_copy_btn.connect_clicked(move |_| {
+                    let snippet = c.live_mcp_snippet();
+                    if copy_text(&snippet) {
+                        c.wizard_status_label.set_visible(true);
+                        c.wizard_status_label.set_text(if c.is_fr() {
+                            "Configuration Live MCP HTTP copiée."
+                        } else {
+                            "Copied Live MCP HTTP snippet."
+                        });
+                    }
+                });
+            }
+            act_row.append(&mcp_copy_btn);
+        }
+
+        if act_row.first_child().is_some() {
+            card.append(&act_row);
+        }
+        ctx.wizard_cards_box.append(&card);
+    }
+
+    apply_interactive_cursors(&ctx.wizard_sandbox_box);
+    apply_interactive_cursors(&ctx.wizard_cards_box);
+}
+
+fn rebuild_registry_list(ctx: &AcpPanelCtx) {
+    while let Some(ch) = ctx.wizard_registry_box.first_child() {
+        ctx.wizard_registry_box.remove(&ch);
+    }
+    let specs = ctx.registry_specs.borrow().clone();
+    if specs.is_empty() {
+        ctx.wizard_registry_box.set_visible(false);
+        return;
+    }
+    let fr = ctx.is_fr();
+    let hdr = gtk4::Label::new(Some(if fr {
+        "Catalogue ACP Registry"
+    } else {
+        "ACP Registry Agents"
+    }));
+    hdr.add_css_class("heading");
+    hdr.set_xalign(0.0);
+    ctx.wizard_registry_box.append(&hdr);
+
+    for spec in specs.iter().take(24) {
+        let row_card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        row_card.add_css_class("openscreen-card");
+
+        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let name_lbl = gtk4::Label::new(Some(&match &spec.version {
+            Some(v) => format!("{} ({v})", spec.name),
+            None => spec.name.clone(),
+        }));
+        name_lbl.add_css_class("heading");
+        name_lbl.set_hexpand(true);
+        name_lbl.set_xalign(0.0);
+        name_lbl.set_wrap(true);
+        let dist_badge = gtk4::Label::new(Some(&spec.distribution_kind));
+        dist_badge.add_css_class("openscreen-badge-muted");
+        top.append(&name_lbl);
+        top.append(&dist_badge);
+        row_card.append(&top);
+
+        if let Some(desc) = &spec.description {
+            let d = gtk4::Label::new(Some(desc));
+            d.add_css_class("caption");
+            d.add_css_class("openscreen-muted");
+            d.set_xalign(0.0);
+            d.set_wrap(true);
+            d.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            row_card.append(&d);
+        }
+
+        let cmd_preview = format!("{} {}", spec.command, format_custom_args(&spec.args));
+        let cmd_lbl = gtk4::Label::new(Some(cmd_preview.trim()));
+        cmd_lbl.add_css_class("caption");
+        cmd_lbl.add_css_class("monospace");
+        cmd_lbl.add_css_class("openscreen-muted");
+        cmd_lbl.set_xalign(0.0);
+        cmd_lbl.set_wrap(true);
+        row_card.append(&cmd_lbl);
+
+        let use_btn = gtk4::Button::with_label(if fr {
+            "Utiliser comme agent personnalisé"
+        } else {
+            "Use as Custom ACP"
+        });
+        use_btn.add_css_class("openscreen-seg-btn");
+        {
+            let c = ctx.clone();
+            let cmd_c = spec.command.clone();
+            let args_c = spec.args.clone();
+            let spec_name = spec.name.clone();
+            use_btn.connect_clicked(move |_| {
+                let mut next = load_acp_config(&c.config_dir);
+                next.custom_command = Some(cmd_c.clone());
+                next.custom_args = args_c.clone();
+                let _ = save_acp_config(&c.config_dir, &next);
+                *c.acp_config.borrow_mut() = next;
+                let snap =
+                    detect_harnesses_for_app(&c.config_dir, has_fal_api_key(c.vault.as_ref()));
+                *c.detection.borrow_mut() = Some(snap);
+                c.wizard_status_label.set_visible(true);
+                c.wizard_status_label.set_text(&if c.is_fr() {
+                    format!("{spec_name} configuré dans Custom ACP.")
+                } else {
+                    format!("Configured {spec_name} in Custom ACP.")
+                });
+                if let Some(f) = c.rebuild_wizard_slot.borrow().clone() {
+                    f();
+                }
+            });
+        }
+        row_card.append(&use_btn);
+        ctx.wizard_registry_box.append(&row_card);
+    }
+
+    ctx.wizard_registry_box.set_visible(true);
+    apply_interactive_cursors(&ctx.wizard_registry_box);
+}
+
+// =============================================================================
+// Active Chat View Rendering Helpers
+// =============================================================================
+
+fn refresh_header_and_dropdowns(ctx: &AcpPanelCtx) {
+    let fr = ctx.is_fr();
+    let cfg = ctx.acp_config.borrow().clone();
+    let red = ctx.reducer.borrow();
+    let connected = ctx.is_connected();
+
+    let pill_text = if ctx.connecting.get() {
+        let name = cfg
+            .harness_id
+            .as_deref()
+            .map(harness_display_label)
+            .unwrap_or_else(|| "ACP".to_string());
+        if fr {
+            format!("● Connexion {name}…")
+        } else {
+            format!("● Connecting {name}…")
+        }
+    } else if connected {
+        let name = red
+            .connected_agent_name
+            .clone()
+            .or_else(|| cfg.harness_id.as_deref().map(harness_display_label))
+            .unwrap_or_else(|| "ACP".to_string());
+        format!("● {name}")
+    } else if let Some(hid) = cfg.harness_id.as_deref() {
+        format!("○ {}", harness_display_label(hid))
+    } else if fr {
+        "ACP · Config".to_string()
+    } else {
+        "ACP · Setup".to_string()
+    };
+
+    ctx.harness_pill_label.set_text(&pill_text);
+    ctx.harness_pill_label
+        .remove_css_class("openscreen-badge-accent");
+    ctx.harness_pill_label
+        .remove_css_class("openscreen-badge-warn");
+    ctx.harness_pill_label
+        .remove_css_class("openscreen-badge-muted");
+    ctx.harness_pill_label.add_css_class(if connected {
+        "openscreen-badge-accent"
+    } else if ctx.connecting.get() {
+        "openscreen-badge-warn"
+    } else {
+        "openscreen-badge-muted"
+    });
+
+    ctx.undo_ai_btn.set_visible(!red.undo_stack.is_empty());
+
+    // Populate Model & Mode dropdowns only when advertised by the ACP agent.
+    let prev = ctx.dropdown_syncing.replace(true);
+    let has_models = !red.models.is_empty();
+    if has_models {
+        let labels: Vec<&str> = red.models.iter().map(|m| m.name.as_str()).collect();
+        ctx.model_dropdown
+            .set_model(Some(&gtk4::StringList::new(&labels)));
+        let sel = red
+            .selected_model_id
+            .as_deref()
+            .and_then(|id| red.models.iter().position(|m| m.id == id))
+            .unwrap_or(0) as u32;
+        ctx.model_dropdown.set_selected(sel);
+    }
+    ctx.model_dropdown.set_visible(has_models);
+
+    let has_modes = !red.modes.is_empty();
+    if has_modes {
+        let labels: Vec<&str> = red.modes.iter().map(|m| m.name.as_str()).collect();
+        ctx.mode_dropdown
+            .set_model(Some(&gtk4::StringList::new(&labels)));
+        let sel = red
+            .selected_mode_id
+            .as_deref()
+            .and_then(|id| red.modes.iter().position(|m| m.id == id))
+            .unwrap_or(0) as u32;
+        ctx.mode_dropdown.set_selected(sel);
+    }
+    ctx.mode_dropdown.set_visible(has_modes);
+    ctx.model_mode_row.set_visible(has_models || has_modes);
+    ctx.dropdown_syncing.set(prev);
+}
+
+fn refresh_auth_banner(ctx: &AcpPanelCtx) {
+    while let Some(ch) = ctx.banner_box.first_child() {
+        ctx.banner_box.remove(&ch);
+    }
+    let Some(banner) = ctx.reducer.borrow().active_banner.clone() else {
+        ctx.banner_box.set_visible(false);
+        return;
+    };
+    let fr = ctx.is_fr();
+
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    card.add_css_class("openscreen-card-warn");
+
+    let title_l = gtk4::Label::new(Some(&banner.title));
+    title_l.add_css_class("heading");
+    title_l.set_xalign(0.0);
+    title_l.set_wrap(true);
+    card.append(&title_l);
+
+    let msg_l = gtk4::Label::new(Some(&banner.message));
+    msg_l.add_css_class("caption");
+    msg_l.set_xalign(0.0);
+    msg_l.set_wrap(true);
+    msg_l.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    msg_l.set_selectable(true);
+    card.append(&msg_l);
+
+    if let Some(rem) = &banner.remediation {
+        let rem_l = gtk4::Label::new(Some(rem));
+        rem_l.add_css_class("caption");
+        rem_l.add_css_class("openscreen-muted");
+        rem_l.set_xalign(0.0);
+        rem_l.set_wrap(true);
+        rem_l.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        card.append(&rem_l);
+    }
+
+    if let Some(login_cmd) = banner.login_command.clone() {
+        let cmd_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let cmd_l = gtk4::Label::new(Some(&login_cmd));
+        cmd_l.add_css_class("caption");
+        cmd_l.add_css_class("monospace");
+        cmd_l.set_hexpand(true);
+        cmd_l.set_xalign(0.0);
+        cmd_l.set_selectable(true);
+
+        let copy_cmd_btn = gtk4::Button::with_label(if fr { "Copier" } else { "Copy" });
+        copy_cmd_btn.add_css_class("openscreen-seg-btn");
+        {
+            let c = ctx.clone();
+            copy_cmd_btn.connect_clicked(move |_| {
+                if copy_text(&login_cmd) {
+                    c.status_label.set_visible(true);
+                    c.status_label.set_text(if c.is_fr() {
+                        "Commande de connexion copiée."
+                    } else {
+                        "Login command copied to clipboard."
+                    });
+                }
+            });
+        }
+        cmd_row.append(&cmd_l);
+        cmd_row.append(&copy_cmd_btn);
+        card.append(&cmd_row);
+    }
+
+    let btns_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    if banner.suggest_fal_fallback {
+        let fal_btn = gtk4::Button::with_label(if fr {
+            "Basculer sur OpenCode + fal.ai"
+        } else {
+            "Switch to OpenCode + fal.ai"
+        });
+        fal_btn.add_css_class("openscreen-export-btn");
+        fal_btn.set_hexpand(true);
+        {
+            let c = ctx.clone();
+            fal_btn.connect_clicked(move |_| {
+                let mut cfg = load_acp_config(&c.config_dir);
+                cfg.harness_id = Some("opencode".to_string());
+                cfg.use_fal_with_opencode = true;
+                let _ = save_acp_config(&c.config_dir, &cfg);
+                *c.acp_config.borrow_mut() = cfg;
+
+                let has_fal = has_fal_api_key(c.vault.as_ref());
+                let snap = detect_harnesses_for_app(&c.config_dir, has_fal);
+                let oc_ready = snap
+                    .harnesses
+                    .iter()
+                    .find(|h| h.id == "opencode")
+                    .is_some_and(|h| {
+                        matches!(
+                            h.status,
+                            openscreen_acp::HarnessDetectionStatus::Ready { .. }
+                        )
+                    });
+                *c.detection.borrow_mut() = Some(snap);
+
+                if oc_ready && has_fal {
+                    if let Some(cb) = c.connect_harness_slot.borrow().clone() {
+                        cb("opencode".to_string(), true);
+                    }
+                } else {
+                    c.stack.set_visible_child_name("wizard");
+                    c.wizard_status_label.set_visible(true);
+                    c.wizard_status_label.set_text(if !oc_ready {
+                        if c.is_fr() {
+                            "Cliquez sur 'Installer OpenCode' puis Connecter."
+                        } else {
+                            "Click 'Install OpenCode' below, then Connect."
+                        }
+                    } else if c.is_fr() {
+                        "Ajoutez votre clé fal.ai (Voix & Lip-Sync) pour utiliser OpenCode + fal.ai."
+                    } else {
+                        "Add your fal.ai key in Voice & Lip-Sync to connect OpenCode + fal.ai."
+                    });
+                    rebuild_wizard_cards(&c);
+                }
+            });
+        }
+        btns_row.append(&fal_btn);
+    }
+
+    let wizard_btn = gtk4::Button::with_label(if fr { "Assistant" } else { "Wizard" });
+    wizard_btn.add_css_class("openscreen-seg-btn");
+    {
+        let c = ctx.clone();
+        wizard_btn.connect_clicked(move |_| {
+            let snap = detect_harnesses_for_app(&c.config_dir, has_fal_api_key(c.vault.as_ref()));
+            *c.detection.borrow_mut() = Some(snap);
+            rebuild_wizard_cards(&c);
+            c.stack.set_visible_child_name("wizard");
+        });
+    }
+    btns_row.append(&wizard_btn);
+    card.append(&btns_row);
+
+    ctx.banner_box.append(&card);
+    ctx.banner_box.set_visible(true);
+    apply_interactive_cursors(&ctx.banner_box);
+}
+
+fn render_tool_status_row(
+    title: &str,
+    name: &str,
+    scope: PermissionScope,
+    status: &str,
+    args_summary: Option<&str>,
+    result_summary: Option<&str>,
+    is_error: bool,
+    fr: bool,
+) -> gtk4::Box {
+    let row = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+    row.add_css_class(if is_error {
+        "openscreen-card-danger"
+    } else if matches!(scope, PermissionScope::OpenScreenPaidMedia) {
+        "openscreen-card-warn"
+    } else {
+        "openscreen-card-ai"
+    });
+
+    let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let glyph = if is_error {
+        "✗"
+    } else if status.eq_ignore_ascii_case("running") || status.eq_ignore_ascii_case("in_progress") {
+        "◐"
+    } else {
+        "✓"
+    };
+    let ttl = gtk4::Label::new(Some(&format!("{glyph} {title}")));
+    ttl.add_css_class("caption-heading");
+    ttl.set_xalign(0.0);
+    ttl.set_hexpand(true);
+    ttl.set_wrap(true);
+
+    let pres = classify_permission_presentation(scope, fr);
+    let scope_badge = gtk4::Label::new(Some(&pres.badge_text));
+    scope_badge.add_css_class(pres.badge_css_class);
+    scope_badge.set_valign(gtk4::Align::Center);
+
+    top.append(&ttl);
+    top.append(&scope_badge);
+    row.append(&top);
+
+    let sub_text = if let Some(res) = result_summary.filter(|s| !s.trim().is_empty()) {
+        format!("{name} · {status} — {res}")
+    } else if let Some(args) = args_summary.filter(|s| !s.trim().is_empty()) {
+        format!("{name}({args}) · {status}")
+    } else {
+        format!("{name} · {status}")
+    };
+    let sub = gtk4::Label::new(Some(&sub_text));
+    sub.add_css_class("caption");
+    sub.add_css_class("monospace");
+    sub.add_css_class("openscreen-muted");
+    sub.set_xalign(0.0);
+    sub.set_wrap(true);
+    sub.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    row.append(&sub);
+
+    row
+}
+
+fn refresh_chat_messages(ctx: &AcpPanelCtx) {
+    refresh_auth_banner(ctx);
+    while let Some(child) = ctx.messages_box.first_child() {
+        ctx.messages_box.remove(&child);
+    }
+    while let Some(child) = ctx.permission_box.first_child() {
+        ctx.permission_box.remove(&child);
+    }
+    *ctx.live_widgets.borrow_mut() = None;
+
+    let catalog = ctx.catalog.borrow().clone();
+    let fr = catalog.locale.starts_with("fr");
+    let user_lbl = catalog.t_or("editor.chat.authorUser", "You");
+    let copy_tip = catalog.t_or("editor.chat.copyMessage", "Copy message");
+    let copied_msg = catalog.t_or("editor.chat.copiedToClipboard", "Copied to clipboard");
+    let rewind_tip = catalog.t_or("editor.chat.rewindToMessage", "Rewind to this message");
+    let thinking_lbl = if fr { "Réflexion…" } else { "Thinking…" };
+
+    let (entries, live_turn, pending_perms, agent_name) = {
+        let red = ctx.reducer.borrow();
+        (
+            red.entries.clone(),
+            red.live_turn.clone(),
+            red.pending_permissions.clone(),
+            red.connected_agent_name
+                .clone()
+                .or_else(|| {
+                    ctx.acp_config
+                        .borrow()
+                        .harness_id
+                        .as_deref()
+                        .map(harness_display_label)
+                })
+                .unwrap_or_else(|| "ACP Agent".to_string()),
+        )
+    };
+
+    // Show quick Reconnect bar if configured harness is currently disconnected.
+    if !ctx.is_connected() && !ctx.connecting.get() {
+        if let Some(hid) = ctx.acp_config.borrow().harness_id.clone() {
+            let reconn_card = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            reconn_card.add_css_class("openscreen-card");
+            let info = gtk4::Label::new(Some(&if fr {
+                format!("{} prêt à se connecter", harness_display_label(&hid))
+            } else {
+                format!("{} ready to connect", harness_display_label(&hid))
+            }));
+            info.add_css_class("caption");
+            info.set_hexpand(true);
+            info.set_xalign(0.0);
+            info.set_wrap(true);
+            let btn = gtk4::Button::with_label(if fr { "Connecter" } else { "Connect" });
+            btn.add_css_class("openscreen-export-btn");
+            {
+                let c = ctx.clone();
+                btn.connect_clicked(move |_| {
+                    if let Some(cb) = c.connect_harness_slot.borrow().clone() {
+                        cb(hid.clone(), false);
+                    }
+                });
+            }
+            reconn_card.append(&info);
+            reconn_card.append(&btn);
+            ctx.messages_box.append(&reconn_card);
+        }
+    }
+
+    if entries.is_empty() && live_turn.is_none() && pending_perms.is_empty() {
+        let empty = gtk4::Label::new(Some(&catalog.t_or(
+            "editor.chat.emptyState",
+            if fr {
+                "Aucun message. Demandez à l'agent ACP de couper les silences, ajouter des zooms ou éditer votre vidéo."
+            } else {
+                "No messages yet. Ask your ACP agent to cut silences, add zooms, or edit this project via Live MCP."
+            },
+        )));
+        empty.add_css_class("openscreen-muted");
+        empty.set_wrap(true);
+        empty.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        empty.set_justify(gtk4::Justification::Center);
+        empty.set_margin_top(16);
+        ctx.messages_box.append(&empty);
+    }
+
+    // 1. Render persisted conversation entries
+    for (idx, entry) in entries.iter().enumerate() {
+        match entry {
+            PersistedChatEntry::Text { role, text, .. } => {
+                let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                card.add_css_class("openscreen-card");
+
+                let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+                let author = gtk4::Label::new(Some(match role {
+                    ChatRole::User => user_lbl.as_str(),
+                    ChatRole::Assistant => agent_name.as_str(),
+                    ChatRole::Tool => "Tool",
+                    ChatRole::System => "System",
+                }));
+                author.add_css_class("caption-heading");
+                author.set_xalign(0.0);
+                author.set_hexpand(true);
+                hdr.append(&author);
+
+                if !text.is_empty() {
+                    let copy_btn = gtk4::Button::new();
+                    copy_btn.add_css_class("flat");
+                    copy_btn.set_child(Some(&lucide_image(
+                        VectorIcon::FileText,
+                        13,
+                        "#8b95a3",
+                        "edit-copy-symbolic",
+                    )));
+                    copy_btn.set_tooltip_text(Some(&copy_tip));
+                    let copy_t = text.clone();
+                    let st_ref = ctx.status_label.clone();
+                    let copied_s = copied_msg.clone();
+                    copy_btn.connect_clicked(move |b| {
+                        b.clipboard().set_text(&copy_t);
+                        st_ref.set_visible(true);
+                        st_ref.set_text(&copied_s);
+                    });
+                    hdr.append(&copy_btn);
+                }
+
+                if *role == ChatRole::User {
+                    let rewind_btn = gtk4::Button::new();
+                    rewind_btn.add_css_class("flat");
+                    rewind_btn.set_child(Some(&lucide_image(
+                        VectorIcon::RotateCcw,
+                        13,
+                        "#8b95a3",
+                        "edit-undo-symbolic",
+                    )));
+                    rewind_btn.set_tooltip_text(Some(&rewind_tip));
+                    let c_rw = ctx.clone();
+                    let target_idx = idx;
+                    let confirm = gtk4::AlertDialog::builder()
+                        .message(catalog.t_or("editor.chat.rewindConfirmTitle", "Rewind here?"))
+                        .detail(catalog.t_or(
+                            "editor.chat.rewindConfirmBody",
+                            "This restores the conversation and project snapshot from before this message.",
+                        ))
+                        .buttons([
+                            catalog.t_or("common.actions.cancel", "Cancel"),
+                            catalog.t_or("editor.chat.rewindConfirm", "Rewind"),
+                        ])
+                        .cancel_button(0)
+                        .default_button(0)
+                        .build();
+                    rewind_btn.connect_clicked(move |btn| {
+                        let owner = btn.root().and_downcast::<gtk4::Window>();
+                        let c_inner = c_rw.clone();
+                        confirm.choose(
+                            owner.as_ref(),
+                            gtk4::gio::Cancellable::NONE,
+                            move |choice| {
+                                if choice != Ok(1) {
+                                    return;
+                                }
+                                if let Ok(g) = c_inner.controller.try_lock() {
+                                    if let Some(ctrl) = g.as_ref() {
+                                        let _ = ctrl.cancel();
+                                    }
+                                }
+                                let outcome =
+                                    c_inner.reducer.borrow_mut().rewind_to_user_entry(target_idx);
+                                if let Some((prompt_restore, rollback_doc)) = outcome {
+                                    if let Some(prev_doc) = rollback_doc {
+                                        *c_inner.doc.borrow_mut() = prev_doc;
+                                        (c_inner.on_doc_mutated)();
+                                    }
+                                    c_inner.composer.buffer().set_text(&prompt_restore);
+                                    c_inner.persist_active_session();
+                                    c_inner.status_label.set_visible(true);
+                                    c_inner.status_label.set_text(if c_inner.is_fr() {
+                                        "Revenu avant ce message."
+                                    } else {
+                                        "Rewound to before this message."
+                                    });
+                                    refresh_header_and_dropdowns(&c_inner);
+                                    refresh_chat_messages(&c_inner);
+                                }
+                            },
+                        );
+                    });
+                    hdr.append(&rewind_btn);
+                }
+
+                card.append(&hdr);
+
+                if !text.is_empty() {
+                    let body = gtk4::Label::new(None);
+                    body.set_wrap(true);
+                    body.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                    body.set_xalign(0.0);
+                    body.set_selectable(true);
+                    let markup = markdown_to_pango_markup(text);
+                    body.set_markup(&markup);
+                    configure_widget_pango_locale(&body, &catalog);
+                    card.append(&body);
+                }
+
+                ctx.messages_box.append(&card);
+            }
+            PersistedChatEntry::Thinking { summary, collapsed } => {
+                let think_card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                think_card.add_css_class("openscreen-card-ai");
+                let exp = gtk4::Expander::new(Some(thinking_lbl));
+                exp.set_expanded(!*collapsed);
+                let l = gtk4::Label::new(Some(summary));
+                l.add_css_class("caption");
+                l.add_css_class("openscreen-muted");
+                l.set_xalign(0.0);
+                l.set_wrap(true);
+                l.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                l.set_margin_top(4);
+                l.set_margin_start(6);
+                exp.set_child(Some(&l));
+                think_card.append(&exp);
+                ctx.messages_box.append(&think_card);
+            }
+            PersistedChatEntry::ToolCall {
+                name,
+                title,
+                scope,
+                status,
+                args_summary,
+                result_summary,
+                is_error,
+                ..
+            } => {
+                let row = render_tool_status_row(
+                    title,
+                    name,
+                    *scope,
+                    status,
+                    args_summary.as_deref(),
+                    result_summary.as_deref(),
+                    *is_error,
+                    fr,
+                );
+                ctx.messages_box.append(&row);
+            }
+        }
+    }
+
+    // 2. Render live streaming turn (Thinking expander + Plan checklist + Tool rows + Streamed Text)
+    if let Some(turn) = live_turn {
+        let live_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        live_card.add_css_class("openscreen-card");
+
+        let live_hdr = gtk4::Label::new(Some(&if fr {
+            format!("{agent_name} · En cours…")
+        } else {
+            format!("{agent_name} · Streaming…")
+        }));
+        live_hdr.add_css_class("caption-heading");
+        live_hdr.set_xalign(0.0);
+        live_card.append(&live_hdr);
+
+        // Collapsible ThoughtDelta expander
+        let thought_expander = gtk4::Expander::new(Some(thinking_lbl));
+        thought_expander.set_expanded(false);
+        thought_expander.set_visible(!turn.thought_text.trim().is_empty());
+        let thought_label = gtk4::Label::new(Some(&turn.thought_text));
+        thought_label.add_css_class("caption");
+        thought_label.add_css_class("openscreen-muted");
+        thought_label.set_xalign(0.0);
+        thought_label.set_wrap(true);
+        thought_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        thought_label.set_margin_top(4);
+        thought_label.set_margin_start(6);
+        thought_expander.set_child(Some(&thought_label));
+        live_card.append(&thought_expander);
+
+        // Compact Plan checklist when emitted by agent
+        if !turn.plan.is_empty() {
+            let plan_box = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+            plan_box.add_css_class("openscreen-plan-box");
+            let plan_hdr = gtk4::Label::new(Some(if fr { "Plan" } else { "Plan" }));
+            plan_hdr.add_css_class("caption-heading");
+            plan_hdr.set_xalign(0.0);
+            plan_box.append(&plan_hdr);
+            for item in &turn.plan {
+                let mark = match item.status.to_ascii_lowercase().as_str() {
+                    "completed" | "done" => "✓",
+                    "in_progress" | "running" => "◐",
+                    "failed" | "cancelled" => "✗",
+                    _ => "○",
+                };
+                let pl = gtk4::Label::new(Some(&format!("{mark} {}", item.content)));
+                pl.add_css_class("caption");
+                pl.set_xalign(0.0);
+                pl.set_wrap(true);
+                pl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                plan_box.append(&pl);
+            }
+            live_card.append(&plan_box);
+        }
+
+        // Live ToolCallStart / ToolCallUpdate rows
+        for tc in &turn.tool_calls {
+            let row = render_tool_status_row(
+                &tc.title,
+                &tc.name,
+                tc.scope,
+                &tc.status,
+                tc.args_summary.as_deref(),
+                tc.result_summary.as_deref(),
+                tc.is_error,
+                fr,
+            );
+            live_card.append(&row);
+        }
+
+        // Streamed TextDelta assistant output
+        let assistant_label = gtk4::Label::new(None);
+        assistant_label.set_wrap(true);
+        assistant_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        assistant_label.set_xalign(0.0);
+        assistant_label.set_selectable(true);
+        if !turn.assistant_text.is_empty() {
+            let markup = markdown_to_pango_markup(&turn.assistant_text);
+            assistant_label.set_markup(&markup);
+        } else {
+            assistant_label.set_text(thinking_lbl);
+        }
+        configure_widget_pango_locale(&assistant_label, &catalog);
+        live_card.append(&assistant_label);
+
+        *ctx.live_widgets.borrow_mut() = Some(LiveWidgets {
+            assistant_label,
+            thought_expander,
+            thought_label,
+        });
+        ctx.messages_box.append(&live_card);
+    }
+
+    // 3. Render interactive Permission Request cards (OpenScreen MCP vs Paid fal.ai vs External Local)
+    for perm in pending_perms {
+        let pres = classify_permission_presentation(perm.scope, fr);
+        let p_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        p_card.add_css_class(pres.card_css_class);
+
+        let p_top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let p_title = gtk4::Label::new(Some(&perm.title));
+        p_title.add_css_class("heading");
+        p_title.set_xalign(0.0);
+        p_title.set_hexpand(true);
+        p_title.set_wrap(true);
+        let p_badge = gtk4::Label::new(Some(&pres.badge_text));
+        p_badge.add_css_class(pres.badge_css_class);
+        p_badge.set_valign(gtk4::Align::Center);
+        p_top.append(&p_title);
+        p_top.append(&p_badge);
+        p_card.append(&p_top);
+
+        let tool_lbl = gtk4::Label::new(Some(&perm.tool_name));
+        tool_lbl.add_css_class("caption");
+        tool_lbl.add_css_class("monospace");
+        tool_lbl.add_css_class("openscreen-muted");
+        tool_lbl.set_xalign(0.0);
+        tool_lbl.set_wrap(true);
+        p_card.append(&tool_lbl);
+
+        if let Some(warn) = &pres.warning_text {
+            let w_lbl = gtk4::Label::new(Some(warn));
+            w_lbl.add_css_class("caption");
+            w_lbl.set_xalign(0.0);
+            w_lbl.set_wrap(true);
+            w_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            p_card.append(&w_lbl);
+        }
+
+        if let Some(desc) = &perm.description {
+            let d_lbl = gtk4::Label::new(Some(desc));
+            d_lbl.add_css_class("caption");
+            d_lbl.add_css_class("monospace");
+            d_lbl.add_css_class("openscreen-muted");
+            d_lbl.set_xalign(0.0);
+            d_lbl.set_wrap(true);
+            d_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            p_card.append(&d_lbl);
+        }
+
+        let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let allow_opt = perm
+            .options
+            .iter()
+            .find(|o| o.kind.is_allow())
+            .map(|o| (o.option_id.clone(), o.name.clone()));
+        let deny_opt = perm
+            .options
+            .iter()
+            .find(|o| o.kind.is_reject())
+            .map(|o| (o.option_id.clone(), o.name.clone()));
+
+        let allow_btn = gtk4::Button::with_label(
+            allow_opt
+                .as_ref()
+                .map(|(_, n)| n.as_str())
+                .unwrap_or(if fr { "Autoriser" } else { "Allow" }),
+        );
+        allow_btn.add_css_class(if pres.is_external_local {
+            "openscreen-seg-btn"
+        } else {
+            "openscreen-export-btn"
+        });
+        allow_btn.set_hexpand(true);
+        {
+            let c = ctx.clone();
+            let req_id = perm.request_id.clone();
+            let opt_id = allow_opt.map(|(id, _)| id);
+            allow_btn.connect_clicked(move |_| {
+                let res = if let Ok(g) = c.controller.try_lock() {
+                    if let Some(ctrl) = g.as_ref() {
+                        ctrl.respond_permission(&req_id, opt_id.as_deref(), true)
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    Ok(())
+                };
+                if let Err(err) = res {
+                    c.status_label.set_visible(true);
+                    c.status_label.set_text(&format!("{err:#}"));
+                }
+                c.reducer.borrow_mut().resolve_permission(&req_id);
+                refresh_chat_messages(&c);
+            });
+        }
+
+        let deny_btn = gtk4::Button::with_label(
+            deny_opt
+                .as_ref()
+                .map(|(_, n)| n.as_str())
+                .unwrap_or(if fr { "Refuser" } else { "Deny" }),
+        );
+        deny_btn.add_css_class("openscreen-danger-btn");
+        deny_btn.set_hexpand(true);
+        {
+            let c = ctx.clone();
+            let req_id = perm.request_id.clone();
+            let opt_id = deny_opt.map(|(id, _)| id);
+            deny_btn.connect_clicked(move |_| {
+                let res = if let Ok(g) = c.controller.try_lock() {
+                    if let Some(ctrl) = g.as_ref() {
+                        ctrl.respond_permission(&req_id, opt_id.as_deref(), false)
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    Ok(())
+                };
+                if let Err(err) = res {
+                    c.status_label.set_visible(true);
+                    c.status_label.set_text(&format!("{err:#}"));
+                }
+                c.reducer.borrow_mut().resolve_permission(&req_id);
+                refresh_chat_messages(&c);
+            });
+        }
+
+        btn_row.append(&allow_btn);
+        btn_row.append(&deny_btn);
+        p_card.append(&btn_row);
+        ctx.permission_box.append(&p_card);
+    }
+
+    ctx.permission_box
+        .set_visible(ctx.permission_box.first_child().is_some());
+    apply_interactive_cursors(&ctx.permission_box);
+    apply_interactive_cursors(&ctx.messages_box);
+}
+
+fn load_active_session_into_view(ctx: &AcpPanelCtx, dropdown: &gtk4::DropDown) {
+    let (titles, active_idx, active_rec) = {
         let st = ctx.session_store.borrow();
         let titles: Vec<String> = st.sessions.iter().map(|s| s.title.clone()).collect();
         let active = st.sessions.iter().position(|s| s.id == st.active_session_id);
-        (titles, active.unwrap_or(0), st.active_session().messages.clone())
+        (titles, active.unwrap_or(0), st.active_session().clone())
     };
     let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
     dropdown.set_model(Some(&gtk4::StringList::new(&refs)));
     dropdown.set_selected(active_idx as u32);
-    *ctx.messages.borrow_mut() = messages;
-    ctx.undo_ai_stack.borrow_mut().clear();
-    ctx.undo_ai_btn.set_visible(false);
-    refresh_chat_view(ctx, &ctx.catalog.borrow());
+    ctx.reducer.borrow_mut().load_from_session(&active_rec);
+    refresh_header_and_dropdowns(ctx);
+    refresh_chat_messages(ctx);
 }
 
 fn rebuild_history_popover(
     list_ref: &gtk4::Box,
     pop_ref: &gtk4::Popover,
     dd_ref: &gtk4::DropDown,
-    ctx: &ChatViewCtx,
+    ctx: &AcpPanelCtx,
 ) {
     while let Some(ch) = list_ref.first_child() {
         list_ref.remove(&ch);
@@ -1441,7 +3050,14 @@ fn rebuild_history_popover(
     let items: Vec<(String, String, usize)> = st
         .sessions
         .iter()
-        .map(|s| (s.id.clone(), s.title.clone(), s.messages.len()))
+        .map(|s| {
+            let cnt = if !s.ui_entries.is_empty() {
+                s.ui_entries.len()
+            } else {
+                s.messages.len()
+            };
+            (s.id.clone(), s.title.clone(), cnt)
+        })
         .collect();
     drop(st);
 
@@ -1468,19 +3084,23 @@ fn rebuild_history_popover(
         {
             let ctx_c = ctx.clone();
             let pop_c = pop_ref.clone();
+            let dd_c = dd_ref.clone();
             let sid_c = sid.clone();
             select_btn.connect_clicked(move |_| {
-                (ctx_c.on_cancel_active)();
-                let msgs_next = {
+                ctx_c.disconnect_controller(false);
+                {
                     let mut s = ctx_c.session_store.borrow_mut();
-                    s.active_session_id = sid_c.clone();
-                    s.active_session().messages.clone()
-                };
-                *ctx_c.messages.borrow_mut() = msgs_next;
-                ctx_c.undo_ai_stack.borrow_mut().clear();
-                ctx_c.undo_ai_btn.set_visible(false);
-                refresh_chat_view(&ctx_c, &ctx_c.catalog.borrow());
+                    s.select_session(&sid_c);
+                }
+                load_active_session_into_view(&ctx_c, &dd_c);
                 pop_c.popdown();
+                if let Some(hid) = ctx_c.acp_config.borrow().harness_id.clone() {
+                    if !cfg!(test) {
+                        if let Some(cb) = ctx_c.connect_harness_slot.borrow().clone() {
+                            cb(hid, false);
+                        }
+                    }
+                }
             });
         }
 
@@ -1501,34 +3121,39 @@ fn rebuild_history_popover(
             let pop_d = pop_ref.clone();
             let dd_d = dd_ref.clone();
             let sid_d = sid;
-            let cat = cat.clone();
-            let title = title.clone();
+            let cat_d = cat.clone();
+            let title_d = title.clone();
             del_btn.connect_clicked(move |_| {
                 let confirm = gtk4::AlertDialog::builder()
-                    .message(cat.t_with("editor.chat.confirmDeleteConversation", &[("title", &title)]))
+                    .message(cat_d.t_with("editor.chat.confirmDeleteConversation", &[("title", &title_d)]))
                     .buttons([
-                        cat.t_or("common.actions.cancel", "Cancel"),
-                        cat.t_or("editor.chat.deleteConversation", "Delete conversation"),
+                        cat_d.t_or("common.actions.cancel", "Cancel"),
+                        cat_d.t_or("editor.chat.deleteConversation", "Delete conversation"),
                     ])
                     .cancel_button(0)
                     .default_button(0)
                     .build();
                 let owner = ctx_d.messages_box.root().and_downcast::<gtk4::Window>();
                 pop_d.popdown();
-                let (ctx, list, pop) = (ctx_d.clone(), list_d.clone(), pop_d.clone());
-                let (dropdown, id) = (dd_d.clone(), sid_d.clone());
+                let (c, list, pop, dropdown, id) = (
+                    ctx_d.clone(),
+                    list_d.clone(),
+                    pop_d.clone(),
+                    dd_d.clone(),
+                    sid_d.clone(),
+                );
                 confirm.choose(owner.as_ref(), gtk4::gio::Cancellable::NONE, move |choice| {
                     if choice != Ok(1) {
                         return;
                     }
-                    (ctx.on_cancel_active)();
+                    c.disconnect_controller(false);
                     {
-                        let mut st = ctx.session_store.borrow_mut();
+                        let mut st = c.session_store.borrow_mut();
                         st.delete_session(&id);
-                        let _ = st.save(&ctx.config_dir);
+                        let _ = st.save(&c.config_dir);
                     }
-                    show_active_session(&ctx, &dropdown);
-                    rebuild_history_popover(&list, &pop, &dropdown, &ctx);
+                    load_active_session_into_view(&c, &dropdown);
+                    rebuild_history_popover(&list, &pop, &dropdown, &c);
                 });
             });
         }
@@ -1538,279 +3163,4 @@ fn rebuild_history_popover(
         list_ref.append(&row);
     }
     apply_interactive_cursors(list_ref);
-}
-
-fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
-    while let Some(child) = ctx.messages_box.first_child() {
-        ctx.messages_box.remove(&child);
-    }
-    let msgs_snapshot = ctx.messages.borrow().clone();
-    let current_model = (ctx.active_model)();
-    let onboarding = msgs_snapshot.is_empty() && current_model.is_none();
-    let show_fal_cta = onboarding && (ctx.has_saved_fal_cta)();
-    ctx.fal_onboard_box.set_visible(show_fal_cta);
-    ctx.onboard_box.set_visible(onboarding && !show_fal_cta);
-    ctx.messages_box.set_visible(!onboarding);
-    ctx.cfg_btn.set_label(&format!(
-        "≡  {}",
-        current_model.unwrap_or_else(|| catalog
-            .t_or("editor.chat.configureModel", "Configure AI Model"))
-    ));
-    {
-        let cfg = ctx.settings.borrow().llm_config.clone();
-        ctx.reasoning_dropdown
-            .set_sensitive(provider_supports_reasoning(&cfg.provider));
-        ctx.reasoning_dropdown
-            .set_selected(reasoning_index_from_str(cfg.reasoning_effort.as_deref()));
-    }
-    if msgs_snapshot.is_empty() && !onboarding {
-        let empty = gtk4::Label::new(Some(&catalog.t_or(
-            "editor.chat.emptyState",
-            "No messages yet. Ask the agent to cut silences, tighten pauses, or add captions.",
-        )));
-        empty.add_css_class("openscreen-muted");
-        empty.set_wrap(true);
-        empty.set_justify(gtk4::Justification::Center);
-        ctx.messages_box.append(&empty);
-    }
-
-    let snap = budget_snapshot(&msgs_snapshot, DEFAULT_BUDGET_TOKENS);
-    ctx.budget_bar.set_fraction(snap.ratio.clamp(0.0, 1.0));
-    ctx.budget_label
-        .set_text(&format!("● {:.0}% context", snap.ratio * 100.0));
-    ctx.undo_ai_btn
-        .set_visible(!ctx.undo_ai_stack.borrow().is_empty());
-
-    let user_lbl = catalog.t_or("editor.chat.authorUser", "You");
-    let copy_tip = catalog.t_or("editor.chat.copyMessage", "Copy message");
-    let copied_msg = catalog.t_or("editor.chat.copiedToClipboard", "Copied to clipboard");
-    let rewind_tip = catalog.t_or("editor.chat.rewindToMessage", "Rewind to this message");
-    let steps_title = catalog.t_or("editor.chat.executionSteps", "Execution steps");
-
-    for entry in collect_display_entries(&msgs_snapshot) {
-        let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-        card.add_css_class("openscreen-card");
-        card.set_margin_top(2);
-        card.set_margin_bottom(2);
-
-        let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        let author = gtk4::Label::new(Some(match entry.role {
-            ChatRole::User => user_lbl.as_str(),
-            ChatRole::Assistant => "OpenScreen",
-            ChatRole::Tool => "Tool",
-            ChatRole::System => "System",
-        }));
-        author.add_css_class("caption-heading");
-        author.set_xalign(0.0);
-        author.set_hexpand(true);
-        header.append(&author);
-
-        // Copy message to clipboard button
-        if !entry.content.is_empty() {
-            let copy_btn = gtk4::Button::new();
-            copy_btn.add_css_class("flat");
-            copy_btn.set_child(Some(&lucide_image(
-                VectorIcon::FileText,
-                13,
-                "#8b95a3",
-                "edit-copy-symbolic",
-            )));
-            copy_btn.set_tooltip_text(Some(&copy_tip));
-            let text_to_copy = entry.content.clone();
-            let st_ref = ctx.status_label.clone();
-            let copied_text = copied_msg.clone();
-            copy_btn.connect_clicked(move |btn| {
-                btn.clipboard().set_text(&text_to_copy);
-                st_ref.set_visible(true);
-                st_ref.set_text(&copied_text);
-            });
-            header.append(&copy_btn);
-        }
-
-        // Rewind-to-message button on User turns (rolls back conversation + any subsequent AI edits)
-        if entry.role == ChatRole::User {
-            let rewind_btn = gtk4::Button::new();
-            rewind_btn.add_css_class("flat");
-            rewind_btn.set_child(Some(&lucide_image(
-                VectorIcon::RotateCcw,
-                13,
-                "#8b95a3",
-                "edit-undo-symbolic",
-            )));
-            rewind_btn.set_tooltip_text(Some(&rewind_tip));
-            let ctx_rw = ctx.clone();
-            let target_idx = entry.source_index;
-            let prompt_restore = entry.content.clone();
-            let rewind: Rc<dyn Fn()> = Rc::new(move || {
-                (ctx_rw.on_cancel_active)();
-                {
-                    let mut guard = ctx_rw.messages.borrow_mut();
-                    let keep = target_idx.min(guard.len());
-                    guard.truncate(keep);
-                    let updated = guard.clone();
-                    drop(guard);
-                    let mut st = ctx_rw.session_store.borrow_mut();
-                    st.active_session_mut().messages = updated;
-                    let _ = st.save(&ctx_rw.config_dir);
-                }
-                // Roll back document to the earliest saved snapshot at or after `target_idx`.
-                let rollback_doc = {
-                    let mut stack = ctx_rw.undo_ai_stack.borrow_mut();
-                    stack
-                        .iter()
-                        .position(|(msg_i, _)| *msg_i >= target_idx)
-                        .and_then(|pos| stack.drain(pos..).next().map(|(_, d)| d))
-                };
-                if let Some(prev_doc) = rollback_doc {
-                    *ctx_rw.doc.borrow_mut() = prev_doc;
-                    (ctx_rw.on_doc_mutated)();
-                }
-                ctx_rw.composer.buffer().set_text(&prompt_restore);
-                ctx_rw.status_label.set_visible(true);
-                ctx_rw
-                    .status_label
-                    .set_text("Rewound to before this message.");
-                refresh_chat_view(&ctx_rw, &ctx_rw.catalog.borrow());
-            });
-            let confirm = gtk4::AlertDialog::builder()
-                .message(catalog.t_or("editor.chat.rewindConfirmTitle", "Rewind here?"))
-                .detail(catalog.t("editor.chat.rewindConfirmBody"))
-                .buttons([
-                    catalog.t_or("common.actions.cancel", "Cancel"),
-                    catalog.t_or("editor.chat.rewindConfirm", "Rewind"),
-                ])
-                .cancel_button(0)
-                .default_button(0)
-                .build();
-            rewind_btn.connect_clicked(move |btn| {
-                let owner = btn.root().and_downcast::<gtk4::Window>();
-                let rewind = Rc::clone(&rewind);
-                confirm.choose(owner.as_ref(), gtk4::gio::Cancellable::NONE, move |choice| {
-                    if choice == Ok(1) {
-                        rewind();
-                    }
-                });
-            });
-            header.append(&rewind_btn);
-        }
-
-        card.append(&header);
-
-        // Collapsible Steps disclosure (`gtk4::Expander`) for AI tool calls
-        if !entry.steps.is_empty() {
-            let exp_label = format!("{steps_title} ({})", entry.steps.len());
-            let expander = gtk4::Expander::new(Some(&exp_label));
-            expander.set_expanded(false);
-            let steps_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-            steps_box.set_margin_top(4);
-            steps_box.set_margin_start(6);
-            for step in &entry.steps {
-                let icon = if step.ok { "✓" } else { "✗" };
-                let line = if step.args_preview.is_empty() {
-                    format!("{icon} {} — {}", step.name, step.result_preview)
-                } else {
-                    format!("{icon} {}({})", step.name, step.args_preview)
-                };
-                let step_lbl = gtk4::Label::new(Some(&line));
-                step_lbl.add_css_class("caption");
-                step_lbl.add_css_class("monospace");
-                step_lbl.add_css_class("openscreen-muted");
-                step_lbl.set_wrap(true);
-                step_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-                step_lbl.set_xalign(0.0);
-                steps_box.append(&step_lbl);
-            }
-            expander.set_child(Some(&steps_box));
-            card.append(&expander);
-        }
-
-        if !entry.content.is_empty() {
-            let body = gtk4::Label::new(None);
-            body.set_wrap(true);
-            body.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-            body.set_xalign(0.0);
-            body.set_selectable(true);
-            let markup = markdown_to_pango_markup(&entry.content);
-            body.set_markup(&markup);
-            configure_widget_pango_locale(&body, catalog);
-            card.append(&body);
-        }
-
-        ctx.messages_box.append(&card);
-    }
-    apply_interactive_cursors(&ctx.messages_box);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use openscreen_core::ai::ModelToolCall;
-
-    #[test]
-    fn reasoning_effort_roundtrips_indices_and_options() {
-        assert_eq!(reasoning_index_from_str(None), 0);
-        assert_eq!(reasoning_index_from_str(Some("medium")), 3);
-        assert_eq!(reasoning_index_from_str(Some("HIGH")), 4);
-        assert_eq!(reasoning_effort_for_index(0), (None, None));
-        assert_eq!(
-            reasoning_effort_for_index(3),
-            (Some("medium"), Some(ReasoningEffort::Medium))
-        );
-        assert_eq!(
-            reasoning_effort_for_index(5),
-            (Some("xhigh"), Some(ReasoningEffort::Xhigh))
-        );
-    }
-
-    #[test]
-    fn collect_display_entries_groups_tool_steps_into_assistant_disclosure() {
-        let msgs = vec![
-            ChatMessage {
-                id: "m1".into(),
-                role: ChatRole::User,
-                content: "Zoom in on 2s-5s".into(),
-                created_at: "2026-01-01T00:00:00Z".into(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            },
-            ChatMessage {
-                id: "m2".into(),
-                role: ChatRole::Assistant,
-                content: String::new(),
-                created_at: "2026-01-01T00:00:01Z".into(),
-                tool_calls: vec![ModelToolCall {
-                    id: "call_1".into(),
-                    name: "addZoom".into(),
-                    arguments_json: r#"{"startSec":2,"endSec":5}"#.into(),
-                }],
-                tool_call_id: None,
-            },
-            ChatMessage {
-                id: "m3".into(),
-                role: ChatRole::Tool,
-                content: r#"{"ok":true,"id":"zoom_1"}"#.into(),
-                created_at: "2026-01-01T00:00:02Z".into(),
-                tool_calls: Vec::new(),
-                tool_call_id: Some("call_1".into()),
-            },
-            ChatMessage {
-                id: "m4".into(),
-                role: ChatRole::Assistant,
-                content: "Added a 2x zoom from 2s to 5s.".into(),
-                created_at: "2026-01-01T00:00:03Z".into(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            },
-        ];
-
-        let entries = collect_display_entries(&msgs);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].role, ChatRole::User);
-        assert_eq!(entries[0].source_index, 0);
-        assert_eq!(entries[1].role, ChatRole::Assistant);
-        assert_eq!(entries[1].content, "Added a 2x zoom from 2s to 5s.");
-        assert_eq!(entries[1].steps.len(), 1);
-        assert_eq!(entries[1].steps[0].name, "addZoom");
-        assert!(entries[1].steps[0].ok);
-    }
 }

@@ -8,11 +8,97 @@ use serde::{Deserialize, Serialize};
 
 use openscreen_core::ai::{
     apply_compaction, budget_snapshot, compaction_reduces_history, compaction_split_index,
-    estimate_history_tokens, get_provider_definition, ChatMessage, ChatRole,
+    estimate_history_tokens, ChatMessage, ChatRole,
 };
 use openscreen_core::store::next_unique_id;
 
 const DEFAULT_BUDGET_TOKENS: usize = 16_000;
+const MAX_PERSISTED_UI_ENTRIES: usize = 200;
+const MAX_UI_TEXT_CHARS: usize = 4_000;
+const MAX_UI_SUMMARY_CHARS: usize = 512;
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Bounded, secret-free display entry persisted inside a [`ChatSessionRecord`] for ACP Chat
+/// sessions across restarts (text turns, collapsed thinking summaries, and tool-call badges).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PersistedChatEntry {
+    #[serde(rename_all = "camelCase")]
+    Text {
+        role: ChatRole,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Thinking {
+        summary: String,
+        #[serde(default)]
+        collapsed: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    ToolCall {
+        id: String,
+        name: String,
+        title: String,
+        scope: openscreen_acp::PermissionScope,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args_summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result_summary: Option<String>,
+        #[serde(default)]
+        is_error: bool,
+    },
+}
+
+impl PersistedChatEntry {
+    pub fn text(role: ChatRole, text: impl AsRef<str>, created_at: Option<String>) -> Self {
+        Self::Text {
+            role,
+            text: truncate_chars(text.as_ref(), MAX_UI_TEXT_CHARS),
+            created_at,
+        }
+    }
+
+    pub fn thinking(summary: impl AsRef<str>, collapsed: bool) -> Self {
+        Self::Thinking {
+            summary: truncate_chars(summary.as_ref().trim(), MAX_UI_SUMMARY_CHARS),
+            collapsed,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn tool_call(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        title: impl Into<String>,
+        scope: openscreen_acp::PermissionScope,
+        status: impl Into<String>,
+        args_summary: Option<&str>,
+        result_summary: Option<&str>,
+        is_error: bool,
+    ) -> Self {
+        Self::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            title: truncate_chars(&title.into(), 160),
+            scope,
+            status: status.into(),
+            args_summary: args_summary.map(|s| truncate_chars(s, MAX_UI_SUMMARY_CHARS)),
+            result_summary: result_summary.map(|s| truncate_chars(s, MAX_UI_SUMMARY_CHARS)),
+            is_error,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +108,106 @@ pub struct ChatSessionRecord {
     pub updated_at: String,
     #[serde(default)]
     pub messages: Vec<ChatMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui_entries: Vec<PersistedChatEntry>,
+}
+
+impl ChatSessionRecord {
+    /// Append a bounded UI display entry while capping total persisted entries.
+    pub fn push_ui_entry(&mut self, entry: PersistedChatEntry) {
+        self.ui_entries.push(entry);
+        if self.ui_entries.len() > MAX_PERSISTED_UI_ENTRIES {
+            let excess = self.ui_entries.len() - MAX_PERSISTED_UI_ENTRIES;
+            self.ui_entries.drain(..excess);
+        }
+    }
+}
+
+/// Build a compact plain-text recap of the most recent turns in `session` so
+/// [`crate::acp_runtime::AcpChatController`] can carry conversation continuity into a
+/// fresh `session/new` when an ACP agent does not support `session/load` or when the user
+/// switched harnesses.
+pub fn build_resume_history_summary(
+    session: &ChatSessionRecord,
+    max_turns: usize,
+) -> Option<String> {
+    if max_turns == 0 {
+        return None;
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+
+    if !session.messages.is_empty() {
+        for msg in &session.messages {
+            let trimmed = msg.content.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let role_label = match msg.role {
+                ChatRole::User => "User",
+                ChatRole::Assistant => "Assistant",
+                ChatRole::Tool => "Tool",
+                ChatRole::System => continue,
+            };
+            let compact = truncate_chars(&trimmed.replace(['\r', '\n'], " "), 240);
+            lines.push(format!("- {role_label}: {compact}"));
+        }
+    } else if !session.ui_entries.is_empty() {
+        for entry in &session.ui_entries {
+            match entry {
+                PersistedChatEntry::Text { role, text, .. } => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() || matches!(role, ChatRole::System) {
+                        continue;
+                    }
+                    let role_label = match role {
+                        ChatRole::User => "User",
+                        ChatRole::Assistant => "Assistant",
+                        ChatRole::Tool => "Tool",
+                        ChatRole::System => continue,
+                    };
+                    let compact = truncate_chars(&trimmed.replace(['\r', '\n'], " "), 240);
+                    lines.push(format!("- {role_label}: {compact}"));
+                }
+                PersistedChatEntry::ToolCall {
+                    name,
+                    status,
+                    result_summary,
+                    ..
+                } => {
+                    let detail = result_summary
+                        .as_deref()
+                        .map(|s| format!(": {}", truncate_chars(&s.replace(['\r', '\n'], " "), 120)))
+                        .unwrap_or_default();
+                    lines.push(format!("- Tool `{name}` ({status}){detail}"));
+                }
+                PersistedChatEntry::Thinking { .. } => {}
+            }
+        }
+    }
+
+    if lines.is_empty() {
+        return None;
+    }
+
+    let start = lines.len().saturating_sub(max_turns);
+    let tail = &lines[start..];
+    let header = format!(
+        "[Previous conversation context ({} recent {}):]",
+        tail.len(),
+        if tail.len() == 1 { "turn" } else { "turns" }
+    );
+    let mut joined = format!("{header}\n{}", tail.join("\n"));
+    if joined.chars().count() > 2_400 {
+        joined = truncate_chars(&joined, 2_400);
+    }
+    Some(joined)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +255,10 @@ impl ChatSessionStore {
             title: format!("Session {index}"),
             updated_at: "2026-12-12T00:00:00Z".to_owned(),
             messages: Vec::new(),
+            harness_id: None,
+            acp_session_id: None,
+            model_id: None,
+            ui_entries: Vec::new(),
         }
     }
 
@@ -153,6 +343,8 @@ impl ChatSessionStore {
         if self.sessions.len() <= 1 {
             if let Some(only) = self.sessions.first_mut() {
                 only.messages.clear();
+                only.ui_entries.clear();
+                only.acp_session_id = None;
                 only.title = "Session 1".to_owned();
             }
             return true;
@@ -272,9 +464,8 @@ pub fn curated_models_for_provider(provider_id: &str) -> Vec<String> {
             .iter()
             .map(|s| (*s).to_owned())
             .collect(),
-        _ => get_provider_definition(provider_id)
-            .map(|d| vec![d.default_model.to_owned()])
-            .unwrap_or_else(|| vec!["default-model".to_owned()]),
+        "minimax" | "minimax-token-plan" => vec!["MiniMax-M3".to_owned()],
+        _ => vec!["default-model".to_owned()],
     }
 }
 
@@ -376,43 +567,49 @@ pub fn list_provider_models(
     }
 
     if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(def) = get_provider_definition(provider_id) {
-            let base = base_url_override
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or(def.base_url);
-            if let Some(base_url) = base {
-                let endpoint = format!("{}/models", base_url.trim_end_matches('/'));
-                let hdrs = if provider_id == "anthropic" {
-                    vec![
-                        ("x-api-key".to_owned(), key.to_owned()),
-                        ("anthropic-version".to_owned(), "2023-06-01".to_owned()),
-                    ]
-                } else if base_url.contains("fal.run") {
-                    vec![("Authorization".to_owned(), format!("Key {key}"))]
-                } else {
-                    vec![("Authorization".to_owned(), format!("Bearer {key}"))]
-                };
-                let hdr_refs: Vec<(&str, &str)> =
-                    hdrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                if let Ok((200..=299, bytes)) = crate::settings_store::http_request_bytes(
-                    "GET",
-                    &endpoint,
-                    &hdr_refs,
-                    None,
-                    std::time::Duration::from_secs(8),
-                ) {
-                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                        if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
-                            let fetched: Vec<String> = arr
-                                .iter()
-                                .filter_map(|item| item.get("id").and_then(|v| v.as_str()))
-                                .map(ToOwned::to_owned)
-                                .take(60)
-                                .collect();
-                            if !fetched.is_empty() {
-                                models = fetched;
-                            }
+        let default_base = match provider_id {
+            "anthropic" => Some("https://api.anthropic.com"),
+            "openai" => Some("https://api.openai.com/v1"),
+            "google" => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
+            "mistral" => Some("https://api.mistral.ai/v1"),
+            "minimax" | "minimax-token-plan" => Some("https://api.minimax.io/anthropic"),
+            _ => None,
+        };
+        let base = base_url_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(default_base);
+        if let Some(base_url) = base {
+            let endpoint = format!("{}/models", base_url.trim_end_matches('/'));
+            let hdrs = if provider_id == "anthropic" {
+                vec![
+                    ("x-api-key".to_owned(), key.to_owned()),
+                    ("anthropic-version".to_owned(), "2023-06-01".to_owned()),
+                ]
+            } else if base_url.contains("fal.run") {
+                vec![("Authorization".to_owned(), format!("Key {key}"))]
+            } else {
+                vec![("Authorization".to_owned(), format!("Bearer {key}"))]
+            };
+            let hdr_refs: Vec<(&str, &str)> =
+                hdrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            if let Ok((200..=299, bytes)) = crate::settings_store::http_request_bytes(
+                "GET",
+                &endpoint,
+                &hdr_refs,
+                None,
+                std::time::Duration::from_secs(8),
+            ) {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+                        let fetched: Vec<String> = arr
+                            .iter()
+                            .filter_map(|item| item.get("id").and_then(|v| v.as_str()))
+                            .map(ToOwned::to_owned)
+                            .take(60)
+                            .collect();
+                        if !fetched.is_empty() {
+                            models = fetched;
                         }
                     }
                 }
@@ -531,6 +728,97 @@ mod tests {
         assert_eq!(project_chat_path(&dir, "../x").parent(), Some(dir.as_path()));
         crate::recordings_store::delete_project_chat_file(&dir, "proj_a");
         assert_eq!(ChatSessionStore::load(&dir, "proj_a").sessions.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_chat_json_loads_backwards_compatibly_and_acp_fields_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("os_chat_acp_{}", next_unique_id("c")));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Legacy v2/rc11 JSON without any ACP fields must load cleanly.
+        let legacy_json = r#"{
+            "activeSessionId": "chat_legacy",
+            "sessions": [{
+                "id": "chat_legacy",
+                "title": "Legacy Thread",
+                "updatedAt": "2026-12-12T00:00:00Z",
+                "messages": [
+                    { "id": "m1", "role": "user", "content": "Add a zoom at 2s", "createdAt": "2026-12-12T00:00:00Z" },
+                    { "id": "m2", "role": "assistant", "content": "Added zoom from 2s to 4s.", "createdAt": "2026-12-12T00:00:01Z" }
+                ]
+            }]
+        }"#;
+        fs::write(project_chat_path(&dir, "proj_legacy"), legacy_json).unwrap();
+        let mut store = ChatSessionStore::load(&dir, "proj_legacy");
+        assert_eq!(store.active_session().id, "chat_legacy");
+        assert_eq!(store.active_session().harness_id, None);
+        assert_eq!(store.active_session().acp_session_id, None);
+        assert_eq!(store.active_session().model_id, None);
+        assert!(store.active_session().ui_entries.is_empty());
+
+        let summary = build_resume_history_summary(store.active_session(), 4).unwrap();
+        assert!(summary.contains("User: Add a zoom at 2s"));
+        assert!(summary.contains("Assistant: Added zoom from 2s to 4s."));
+
+        // 2. Attach ACP metadata & UI entries, save, reload, and verify roundtrip + resume fallback.
+        {
+            let sess = store.active_session_mut();
+            sess.harness_id = Some("opencode".into());
+            sess.acp_session_id = Some("sess_abc".into());
+            sess.model_id = Some("google/gemini-4-hydrogen".into());
+            sess.push_ui_entry(PersistedChatEntry::thinking("Checking timeline zooms", true));
+            sess.push_ui_entry(PersistedChatEntry::tool_call(
+                "tc_1",
+                "mcp__openscreen__addZoom",
+                "Add zoom",
+                openscreen_acp::PermissionScope::OpenScreenMcpMutation,
+                "completed",
+                Some("{\"startMs\":2000}"),
+                Some("Zoom added"),
+                false,
+            ));
+            sess.push_ui_entry(PersistedChatEntry::text(
+                ChatRole::Assistant,
+                "Done adding the zoom.",
+                None,
+            ));
+        }
+        store.save(&dir).unwrap();
+
+        let reloaded = ChatSessionStore::load(&dir, "proj_legacy");
+        let s = reloaded.active_session();
+        assert_eq!(s.harness_id.as_deref(), Some("opencode"));
+        assert_eq!(s.acp_session_id.as_deref(), Some("sess_abc"));
+        assert_eq!(s.model_id.as_deref(), Some("google/gemini-4-hydrogen"));
+        assert_eq!(s.ui_entries.len(), 3);
+
+        // Resume summary falls back cleanly to ui_entries when legacy messages are empty.
+        let mut acp_only = ChatSessionStore::default();
+        {
+            let s2 = acp_only.active_session_mut();
+            s2.push_ui_entry(PersistedChatEntry::text(ChatRole::User, "Trim the intro", None));
+            s2.push_ui_entry(PersistedChatEntry::tool_call(
+                "tc_2",
+                "addTrim",
+                "Trim intro",
+                openscreen_acp::PermissionScope::OpenScreenMcpMutation,
+                "completed",
+                None,
+                Some("Trimmed 0..2s"),
+                false,
+            ));
+            s2.push_ui_entry(PersistedChatEntry::text(
+                ChatRole::Assistant,
+                "Trimmed the first two seconds.",
+                None,
+            ));
+        }
+        let ui_summary = build_resume_history_summary(acp_only.active_session(), 2).unwrap();
+        assert!(ui_summary.contains("Tool `addTrim` (completed): Trimmed 0..2s"));
+        assert!(ui_summary.contains("Assistant: Trimmed the first two seconds."));
+        assert!(!ui_summary.contains("Trim the intro"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

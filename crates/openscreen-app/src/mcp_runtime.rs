@@ -1870,15 +1870,206 @@ impl LiveCaptureHost for DynamicLiveCaptureHost {
     }
 }
 
-pub struct McpRuntimeController {
-    projects_dir: PathBuf,
-    config_dir: PathBuf,
-    vault: Option<Arc<dyn SecretStore + Send + Sync>>,
+struct AcpEphemeralHttp {
+    url: String,
+    token: String,
+    shutdown: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct McpSharedState {
+    projects_dir: std::sync::RwLock<PathBuf>,
+    config_dir: std::sync::RwLock<PathBuf>,
+    vault: std::sync::RwLock<Option<Arc<dyn SecretStore + Send + Sync>>>,
     open_avatar_studio_flag: Arc<AtomicBool>,
     avatar_changed_flag: Arc<AtomicBool>,
     mutated_project_id: Arc<std::sync::Mutex<Option<String>>>,
     live_editor: Arc<DynamicLiveEditorHost>,
     live_capture: Arc<DynamicLiveCaptureHost>,
+    acp_http: std::sync::Mutex<Option<AcpEphemeralHttp>>,
+}
+
+impl McpSharedState {
+    fn new(projects_dir: PathBuf, config_dir: PathBuf) -> Self {
+        Self {
+            projects_dir: std::sync::RwLock::new(projects_dir),
+            config_dir: std::sync::RwLock::new(config_dir),
+            vault: std::sync::RwLock::new(None),
+            open_avatar_studio_flag: Arc::new(AtomicBool::new(false)),
+            avatar_changed_flag: Arc::new(AtomicBool::new(false)),
+            mutated_project_id: Arc::new(std::sync::Mutex::new(None)),
+            live_editor: Arc::new(DynamicLiveEditorHost::new()),
+            live_capture: Arc::new(DynamicLiveCaptureHost::new()),
+            acp_http: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn build_mcp_server(&self, allow_edits: bool) -> McpServer {
+        let projects_dir = self
+            .projects_dir
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| crate::settings_store::default_app_config_dir().join("projects"));
+        let config_dir = self
+            .config_dir
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| crate::settings_store::default_app_config_dir());
+        let vault = self.vault.read().ok().and_then(|g| g.clone());
+
+        let store = ProjectStore::new(&projects_dir);
+        let mut srv = McpServer::new(store, allow_edits);
+        srv.ctx.media_probe = Some(crate::media_probe::prepare_document);
+        #[cfg(feature = "compositor-bridge")]
+        {
+            srv.ctx.exporter = Some(export_snapshot);
+            srv.ctx.shader_checker = Some(check_shader_effect_native);
+        }
+        let mutated_slot = Arc::clone(&self.mutated_project_id);
+        srv.ctx.on_project_saved = Some(Arc::new(move |pid: &str| {
+            if let Ok(mut guard) = mutated_slot.lock() {
+                *guard = Some(pid.to_owned());
+            }
+        }));
+        srv.ctx.perception = Some(perception_backend(config_dir.clone()));
+        srv.ctx.speech_backend = Some(Arc::new(AppMcpSpeechBackend {
+            config_dir,
+            vault,
+            open_avatar_studio_flag: Some(Arc::clone(&self.open_avatar_studio_flag)),
+            avatar_changed_flag: Arc::clone(&self.avatar_changed_flag),
+        }));
+        srv.ctx.live_editor = Some(Arc::clone(&self.live_editor) as Arc<dyn LiveEditorHost>);
+        srv.ctx.live_capture = Some(Arc::clone(&self.live_capture) as Arc<dyn LiveCaptureHost>);
+        srv
+    }
+
+    fn ensure_acp_live_endpoint(&self) -> anyhow::Result<(String, String)> {
+        let mut guard = self
+            .acp_http
+            .lock()
+            .map_err(|_| anyhow::anyhow!("ACP Live MCP mutex poisoned"))?;
+        if let Some(ref ep) = *guard {
+            return Ok((ep.url.clone(), ep.token.clone()));
+        }
+        let token = generate_secure_token();
+        // Dedicated internal loopback HTTP MCP server for ACP Chat:
+        // - Always binds `127.0.0.1:0` (OS-assigned free port) with a fresh CSPRNG bearer token
+        // - Always enables `allow_edits = true` (mutations are gated by ACP permission prompts)
+        // - Shares the EXACT live editor, live capture, speech, perception, and project store!
+        let server = Arc::new(self.build_mcp_server(true));
+        let http = McpHttpServer::bind(0, token.clone(), server)?;
+        let bound_port = http.port();
+        let url = format!("http://127.0.0.1:{bound_port}/mcp");
+        let shutdown = http.shutdown_handle();
+        let thread = std::thread::Builder::new()
+            .name("openscreen-acp-mcp-http".to_owned())
+            .spawn(move || {
+                if let Err(err) = http.run() {
+                    eprintln!("[mcp-runtime] ACP ephemeral HTTP loop stopped: {err:#}");
+                }
+            })
+            .context("failed to spawn ephemeral ACP Live MCP HTTP thread")?;
+
+        *guard = Some(AcpEphemeralHttp {
+            url: url.clone(),
+            token: token.clone(),
+            shutdown,
+            thread: Some(thread),
+        });
+        Ok((url, token))
+    }
+
+    fn stop_acp_live_endpoint(&self) {
+        let taken = self.acp_http.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut ep) = taken {
+            ep.shutdown.store(true, Ordering::Relaxed);
+            if let Some(handle) = ep.thread.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn active_acp_url(&self) -> Option<String> {
+        self.acp_http
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|ep| ep.url.clone()))
+    }
+
+    fn resolve_fal_key(&self) -> Option<String> {
+        if let Some(v) = self.vault.read().ok().and_then(|g| g.clone()) {
+            if let Ok((Some(sec), _)) = crate::settings_store::resolve_tts_api_key(v.as_ref(), "fal")
+            {
+                let trimmed = sec.expose().trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+            if let Ok((Some(sec), _)) = openscreen_core::secrets::resolve_provider_api_key(
+                v.as_ref(),
+                "fal",
+                &["FAL_KEY", "FAL_API_KEY"],
+            ) {
+                let trimmed = sec.expose().trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+        for env_key in ["FAL_KEY", "FAL_API_KEY"] {
+            if let Ok(val) = std::env::var(env_key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Thread-safe handle linking [`crate::acp_runtime::AcpChatController`] to
+/// [`McpRuntimeController`]'s live editor, live capture, speech/perception backends,
+/// and ephemeral loopback HTTP MCP server.
+#[derive(Clone)]
+pub struct AcpLiveMcpHandle {
+    shared: Arc<McpSharedState>,
+}
+
+impl AcpLiveMcpHandle {
+    /// Create a standalone handle when no [`McpRuntimeController`] was provided.
+    pub fn standalone(projects_dir: PathBuf, config_dir: PathBuf) -> Self {
+        Self {
+            shared: Arc::new(McpSharedState::new(projects_dir, config_dir)),
+        }
+    }
+
+    /// Ensure the dedicated ephemeral loopback Live MCP HTTP server is running on
+    /// `127.0.0.1:<free_port>/mcp` and return `(url, bearer_token)`.
+    pub fn ensure_endpoint(&self) -> anyhow::Result<(String, String)> {
+        self.shared.ensure_acp_live_endpoint()
+    }
+
+    /// Stop the dedicated ephemeral ACP Live MCP HTTP server cleanly.
+    pub fn stop(&self) {
+        self.shared.stop_acp_live_endpoint();
+    }
+
+    /// Return the currently running ephemeral ACP Live MCP URL, if any.
+    pub fn active_url(&self) -> Option<String> {
+        self.shared.active_acp_url()
+    }
+
+    /// Resolve a `fal.ai` API key from the shared vault (or `FAL_KEY` / `FAL_API_KEY` env).
+    pub fn resolve_fal_key(&self) -> Option<String> {
+        self.shared.resolve_fal_key()
+    }
+}
+
+pub struct McpRuntimeController {
+    projects_dir: PathBuf,
+    config_dir: PathBuf,
+    shared: Arc<McpSharedState>,
     app_channel: Option<AppChannelServer>,
     shutdown: Option<Arc<AtomicBool>>,
     thread: Option<JoinHandle<()>>,
@@ -1887,15 +2078,12 @@ pub struct McpRuntimeController {
 
 impl McpRuntimeController {
     pub fn new(projects_dir: PathBuf) -> Self {
+        let config_dir = crate::settings_store::default_app_config_dir();
+        let shared = Arc::new(McpSharedState::new(projects_dir.clone(), config_dir.clone()));
         Self {
             projects_dir,
-            config_dir: crate::settings_store::default_app_config_dir(),
-            vault: None,
-            open_avatar_studio_flag: Arc::new(AtomicBool::new(false)),
-            avatar_changed_flag: Arc::new(AtomicBool::new(false)),
-            mutated_project_id: Arc::new(std::sync::Mutex::new(None)),
-            live_editor: Arc::new(DynamicLiveEditorHost::new()),
-            live_capture: Arc::new(DynamicLiveCaptureHost::new()),
+            config_dir,
+            shared,
             app_channel: None,
             shutdown: None,
             thread: None,
@@ -1911,16 +2099,47 @@ impl McpRuntimeController {
         &self.config_dir
     }
 
+    /// Obtain a cloneable handle sharing this controller's live editor/capture hosts,
+    /// vault, and ephemeral ACP Live MCP HTTP server.
+    pub fn acp_live_handle(&self) -> AcpLiveMcpHandle {
+        AcpLiveMcpHandle {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Start (or reuse) the dedicated ephemeral loopback HTTP MCP server for ACP Chat
+    /// (`127.0.0.1:0` with a fresh CSPRNG bearer token and `allow_edits = true`),
+    /// completely independent of the user's external HTTP MCP port toggle.
+    pub fn ensure_acp_live_endpoint(&mut self) -> anyhow::Result<(String, String)> {
+        self.shared.ensure_acp_live_endpoint()
+    }
+
+    /// Alias for [`Self::ensure_acp_live_endpoint`].
+    pub fn ensure_acp_mcp_endpoint(&mut self) -> anyhow::Result<(String, String)> {
+        self.ensure_acp_live_endpoint()
+    }
+
+    /// Stop the dedicated ephemeral ACP Live MCP HTTP server (leaving external HTTP MCP
+    /// and the local app channel untouched).
+    pub fn stop_acp_live_endpoint(&mut self) {
+        self.shared.stop_acp_live_endpoint();
+    }
+
     pub fn take_open_avatar_studio_request(&self) -> bool {
-        self.open_avatar_studio_flag.swap(false, Ordering::Relaxed)
+        self.shared
+            .open_avatar_studio_flag
+            .swap(false, Ordering::Relaxed)
     }
 
     pub fn take_avatar_profile_changed(&self) -> bool {
-        self.avatar_changed_flag.swap(false, Ordering::Relaxed)
+        self.shared
+            .avatar_changed_flag
+            .swap(false, Ordering::Relaxed)
     }
 
     pub fn take_mutated_project_id(&self) -> Option<String> {
-        self.mutated_project_id
+        self.shared
+            .mutated_project_id
             .lock()
             .ok()
             .and_then(|mut g| g.take())
@@ -1931,51 +2150,37 @@ impl McpRuntimeController {
         config_dir: PathBuf,
         vault: Arc<dyn SecretStore + Send + Sync>,
     ) {
-        self.config_dir = config_dir;
-        self.vault = Some(vault);
+        self.config_dir = config_dir.clone();
+        if let Ok(mut g) = self.shared.config_dir.write() {
+            *g = config_dir;
+        }
+        if let Ok(mut g) = self.shared.vault.write() {
+            *g = Some(vault);
+        }
     }
 
     pub fn set_projects_dir(&mut self, projects_dir: PathBuf) {
-        self.projects_dir = projects_dir;
+        self.projects_dir = projects_dir.clone();
+        if let Ok(mut g) = self.shared.projects_dir.write() {
+            *g = projects_dir;
+        }
     }
 
-    /// Attach or detach the live native editor host. Takes effect immediately for both the
-    /// loopback HTTP MCP server and the local `app_channel` without restarting transports.
+    /// Attach or detach the live native editor host. Takes effect immediately for the
+    /// external loopback HTTP MCP server, the ephemeral ACP Live MCP server, and the
+    /// local `app_channel` without restarting transports.
     pub fn set_live_editor(&mut self, host: Option<Arc<dyn LiveEditorHost>>) {
-        self.live_editor.set(host);
+        self.shared.live_editor.set(host);
     }
 
-    /// Attach or detach the live native capture host. Takes effect immediately for both
+    /// Attach or detach the live native capture host. Takes effect immediately for all
     /// transports without restarting them.
     pub fn set_live_capture(&mut self, host: Option<Arc<dyn LiveCaptureHost>>) {
-        self.live_capture.set(host);
+        self.shared.live_capture.set(host);
     }
 
     fn build_mcp_server(&self, allow_edits: bool) -> McpServer {
-        let store = ProjectStore::new(&self.projects_dir);
-        let mut srv = McpServer::new(store, allow_edits);
-        srv.ctx.media_probe = Some(crate::media_probe::prepare_document);
-        #[cfg(feature = "compositor-bridge")]
-        {
-            srv.ctx.exporter = Some(export_snapshot);
-            srv.ctx.shader_checker = Some(check_shader_effect_native);
-        }
-        let mutated_slot = Arc::clone(&self.mutated_project_id);
-        srv.ctx.on_project_saved = Some(Arc::new(move |pid: &str| {
-            if let Ok(mut guard) = mutated_slot.lock() {
-                *guard = Some(pid.to_owned());
-            }
-        }));
-        srv.ctx.perception = Some(perception_backend(self.config_dir.clone()));
-        srv.ctx.speech_backend = Some(Arc::new(AppMcpSpeechBackend {
-            config_dir: self.config_dir.clone(),
-            vault: self.vault.clone(),
-            open_avatar_studio_flag: Some(Arc::clone(&self.open_avatar_studio_flag)),
-            avatar_changed_flag: Arc::clone(&self.avatar_changed_flag),
-        }));
-        srv.ctx.live_editor = Some(Arc::clone(&self.live_editor) as Arc<dyn LiveEditorHost>);
-        srv.ctx.live_capture = Some(Arc::clone(&self.live_capture) as Arc<dyn LiveCaptureHost>);
-        srv
+        self.shared.build_mcp_server(allow_edits)
     }
 
     /// Start the local authenticated app channel (`<config_dir>/mcp-app.json` + Named Pipe /
@@ -2020,10 +2225,12 @@ impl McpRuntimeController {
         self.status.running = false;
     }
 
-    /// Stop both the optional HTTP MCP server and the local app channel (`mcp-app.json`).
+    /// Stop the external HTTP MCP server, the local app channel (`mcp-app.json`), and the
+    /// ephemeral ACP Live MCP HTTP server cleanly.
     pub fn stop_all(&mut self) {
         self.stop();
         self.stop_app_channel();
+        self.stop_acp_live_endpoint();
     }
 
     pub fn apply_settings(&mut self, settings: &McpSettings, token: &str) -> McpRuntimeStatus {

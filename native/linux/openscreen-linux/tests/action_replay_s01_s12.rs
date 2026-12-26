@@ -11,8 +11,11 @@ use openscreen_app::chat_store::ChatSessionStore;
 use openscreen_app::mcp_runtime::McpRuntimeController;
 use openscreen_app::presets_store::StylePresetStore;
 use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
+use openscreen_app::acp_runtime::{
+    detect_harnesses_for_app, load_acp_config, save_acp_config, AcpHarnessConfig,
+};
 use openscreen_app::settings_store::{
-    load_persisted_settings, save_persisted_settings, LLM_PROVIDER_SPECS, TTS_PROVIDER_SPECS,
+    load_persisted_settings, save_persisted_settings, TTS_PROVIDER_SPECS,
 };
 use openscreen_app::shortcuts_store::{KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap};
 use openscreen_app::transcript_ops::{
@@ -508,9 +511,22 @@ fn s08_s09_media_theme_18_locales_shortcuts_and_diagnostics_zip() {
 #[test]
 fn s10_s11_s12_ai_settings_live_mcp_chat_compaction_t002_and_export_plan() {
     let tmp = make_temp_dir("s10_s12");
-    // S10: All 9 LLM providers (including unified fal.ai) + persisted settings + Live loopback MCP server
-    assert_eq!(LLM_PROVIDER_SPECS.len(), 9);
-    assert!(LLM_PROVIDER_SPECS.iter().any(|&(id, _)| id == "fal"));
+    // S10: ACP harness config & detection + persisted settings + Live loopback MCP server
+    let acp_snap = detect_harnesses_for_app(&tmp, false);
+    assert!(acp_snap.harnesses.iter().any(|h| h.id == "opencode"));
+    assert!(acp_snap.harnesses.iter().any(|h| h.id == "claude-code"));
+    assert!(acp_snap.harnesses.iter().any(|h| h.id == "custom"));
+    save_acp_config(
+        &tmp,
+        &AcpHarnessConfig {
+            harness_id: Some("opencode".into()),
+            use_fal_with_opencode: true,
+            allow_openscreen_edits: true,
+            ..Default::default()
+        },
+    )
+    .expect("save acp config");
+    assert_eq!(load_acp_config(&tmp).harness_id.as_deref(), Some("opencode"));
     let mut settings = load_persisted_settings(&tmp);
     settings.rec_countdown_sec = 3;
     settings.tts_audio_config.tts_provider = "heygen".into();

@@ -10,6 +10,7 @@ description = "Native Linux GTK4 + Libadwaita application for OpenScreen with Vu
 
 [dependencies]
 openscreen-core = { path = "../../../crates/openscreen-core" }
+openscreen-acp = { path = "../../../crates/openscreen-acp" }
 openscreen-app = { path = "../../../crates/openscreen-app", features = ["compositor-bridge"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

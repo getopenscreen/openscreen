@@ -83,8 +83,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
-use openscreen_core::ai::{get_provider_definition, run_agent_loop, AgentLoopConfig};
-use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use openscreen_core::audio_live::{
     first_kept_raw_start_sec, last_kept_raw_end_sec, next_kept_raw_start_for_doc,
 };
@@ -94,9 +92,7 @@ use openscreen_core::document::{
     AxcutAudioTrack, AxcutDocument, AxcutRange, AxcutTranscript,
     AxcutTranscriptSegment, RegionOrigin, TranscriptSegmentKind,
 };
-use openscreen_core::secrets::{
-    llm_secret_account, resolve_provider_api_key, SecretString,
-};
+use openscreen_core::secrets::{resolve_provider_api_key, SecretString};
 use openscreen_core::store::next_unique_id;
 use openscreen_core::stt::{normalize_whisper_inference, parse_backend, SttTiming, TcpWhisperTransport};
 
@@ -1508,24 +1504,21 @@ struct SttJobState {
 #[derive(Default)]
 struct AsyncAiJobState {
     running: bool,
-    chat_running: bool,
-    chat_stream_partial: String,
-    chat_active_steps: Vec<String>,
     pending_status: Option<String>,
     pending_settings_status: Option<String>,
     pending_stt_status: Option<String>,
-    pending_chat_replies: Vec<String>,
-    pending_chat_history: Option<Vec<openscreen_core::ai::ChatMessage>>,
-    pending_mutated_doc: Option<AxcutDocument>,
+    pending_acp_connect:
+        Option<(u64, String, Result<crate::acp_runtime::AcpConnectOutcome, String>)>,
+    pending_acp_detection: Option<crate::acp_runtime::AcpDetectionSnapshot>,
+    pending_acp_registry: Option<Result<Vec<openscreen_acp::RegistryAgentSpec>, String>>,
+    pending_acp_opencode_install: Option<Result<PathBuf, String>>,
+    pending_acp_send_error: Option<String>,
     pending_transcript: Option<AxcutTranscript>,
     pending_audio_track: Option<(AxcutAsset, AxcutAudioTrack)>,
     pending_caption_translation: Option<(String, String, BTreeMap<String, String>)>,
     pending_caption_translations: Vec<(String, String, BTreeMap<String, String>)>,
     pending_caption_error: Option<String>,
     caption_translating_done: bool,
-    llm_test_done: bool,
-    llm_models_done: bool,
-    pending_llm_models: Option<Vec<String>>,
     pending_update_url: Option<String>,
     pending_update_version: Option<String>,
     pending_update_staged_path: Option<PathBuf>,
@@ -1775,11 +1768,12 @@ struct EditorWindowCtx {
     editor_tracking_mouse: bool,
     capture: Option<ActiveWgcCapture>,
     mcp_runtime: crate::mcp_runtime::McpRuntimeController,
+    acp_controller: Arc<Mutex<crate::acp_runtime::AcpChatController>>,
+    acp_connect_gen: Arc<std::sync::atomic::AtomicU64>,
     mcp_live_host: Arc<WinLiveEditorHost>,
     mcp_live_queue: Arc<Mutex<VecDeque<McpLiveRequest>>>,
     mcp_capture_shared: Arc<WinMcpCaptureShared>,
     whisper_child: Option<std::process::Child>,
-    chat_cancel: Arc<AtomicBool>,
     export_cancel: Arc<AtomicBool>,
     #[cfg(feature = "compositor-bridge")]
     export_ctrl: Option<openscreen_compositor::export_control::ExportControl>,
@@ -3098,6 +3092,11 @@ impl Win32PilotSession {
             eprintln!("[win_shell] MCP app channel start failed: {err:#}");
         }
 
+        let acp_controller = Arc::new(Mutex::new(crate::acp_runtime::AcpChatController::new(
+            state.settings_dir.clone(),
+            mcp_runtime.acp_live_handle(),
+        )));
+        let acp_connect_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let settings_dir_hash = settings_dir_instance_hash(&state.settings_dir);
         let restore_instance_msg = single_instance_restore_msg();
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
@@ -3156,11 +3155,12 @@ impl Win32PilotSession {
             editor_tracking_mouse: false,
             capture: None,
             mcp_runtime,
+            acp_controller,
+            acp_connect_gen,
             mcp_live_host,
             mcp_live_queue,
             mcp_capture_shared,
             whisper_child: None,
-            chat_cancel: Arc::new(AtomicBool::new(false)),
             export_cancel: Arc::new(AtomicBool::new(false)),
             #[cfg(feature = "compositor-bridge")]
             export_ctrl: None,
@@ -3541,17 +3541,133 @@ impl Win32PilotSession {
                 spawn_stt_transcription(&mut self.ctx, Some(&next_aid), true);
             }
         }
-        // Poll async LLM / STT / TTS / HeyGen background job outputs.
-        if let Ok(mut ai) = self.ctx.ai_job.lock() {
-            if self.ctx.state.chat_running != ai.chat_running
-                || self.ctx.state.chat_stream_partial != ai.chat_stream_partial
-                || self.ctx.state.chat_active_steps != ai.chat_active_steps
-            {
-                self.ctx.state.chat_running = ai.chat_running;
-                self.ctx.state.chat_stream_partial = ai.chat_stream_partial.clone();
-                self.ctx.state.chat_active_steps = ai.chat_active_steps.clone();
+        // Poll live ACP session events cleanly without blocking the Win32 UI thread.
+        if self.ctx.state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected
+            || self.ctx.state.acp.streaming
+        {
+            let drained_events = if let Ok(ctrl) = self.ctx.acp_controller.try_lock() {
+                ctrl.poll_events()
+            } else {
+                Vec::new()
+            };
+            if !drained_events.is_empty() {
+                let mut scroll_feed = false;
+                for ev in drained_events {
+                    if matches!(
+                        ev,
+                        openscreen_acp::AcpEvent::TextDelta { .. }
+                            | openscreen_acp::AcpEvent::ThoughtDelta { .. }
+                            | openscreen_acp::AcpEvent::ToolCallStart { .. }
+                            | openscreen_acp::AcpEvent::ToolCallUpdate { .. }
+                            | openscreen_acp::AcpEvent::TurnComplete { .. }
+                            | openscreen_acp::AcpEvent::Error { .. }
+                    ) {
+                        scroll_feed = true;
+                    }
+                    let _ = self.ctx.state.apply_acp_event(ev);
+                }
+                if scroll_feed {
+                    self.ctx.state.chat_scroll_y = 100_000.0;
+                }
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+        }
+        // Poll async ACP / STT / TTS / translation background job outputs.
+        if let Ok(mut ai) = self.ctx.ai_job.lock() {
+            if let Some((gen, hid, res)) = ai.pending_acp_connect.take() {
+                if gen == self.ctx.acp_connect_gen.load(Ordering::SeqCst) {
+                    match res {
+                        Ok(outcome) => {
+                            let agent_label = outcome.agent_name.clone();
+                            self.ctx.state.acp.apply_connect_outcome(hid, outcome);
+                            self.ctx.state.chat_scroll_y = 100_000.0;
+                            self.ctx.state.status_banner =
+                                Some(format!("Connected ACP agent: {agent_label}"));
+                            let now = utc_iso_now();
+                            self.ctx.state.acp.sync_to_session_record(
+                                self.ctx.state.chat_sessions.active_session_mut(),
+                                &now,
+                            );
+                            let _ = self
+                                .ctx
+                                .state
+                                .chat_sessions
+                                .save(&self.ctx.state.settings_dir);
+                        }
+                        Err(err) => {
+                            self.ctx.state.acp.apply_connect_error(&hid, err.clone());
+                            self.ctx.state.status_banner =
+                                Some(format!("ACP connect failed: {err}"));
+                        }
+                    }
+                    self.ctx.layout_dirty = true;
+                    self.ctx.needs_render = true;
+                    self.ctx.uia_deferred = true;
+                }
+            }
+            if let Some(snap) = ai.pending_acp_detection.take() {
+                self.ctx.state.acp.detection = snap;
+                self.ctx.state.acp.status_message = Some("Checked ACP harnesses".into());
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(reg_res) = ai.pending_acp_registry.take() {
+                self.ctx.state.acp.registry_loading = false;
+                match reg_res {
+                    Ok(agents) => {
+                        self.ctx.state.acp.registry_error = None;
+                        self.ctx.state.acp.registry_agents = agents;
+                    }
+                    Err(err) => {
+                        self.ctx.state.acp.registry_error = Some(err);
+                    }
+                }
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(inst_res) = ai.pending_acp_opencode_install.take() {
+                self.ctx.state.acp.installing_opencode = false;
+                match inst_res {
+                    Ok(path) => {
+                        let path_str = path.to_string_lossy().into_owned();
+                        self.ctx.state.acp.config.managed_opencode_path = Some(path_str);
+                        let _ = self.ctx.state.acp.persist_config(&self.ctx.state.settings_dir);
+                        self.ctx.state.acp.detection = crate::acp_runtime::detect_harnesses_for_app(
+                            &self.ctx.state.settings_dir,
+                            self.ctx.state.fal_key_saved,
+                        );
+                        self.ctx.state.acp.install_error = None;
+                        self.ctx.state.acp.install_status = Some(format!(
+                            "Installed OpenCode to {}",
+                            path.display()
+                        ));
+                        self.ctx.state.status_banner = Some("OpenCode installed & ready".into());
+                    }
+                    Err(err) => {
+                        self.ctx.state.acp.install_status = None;
+                        self.ctx.state.acp.install_error = Some(err.clone());
+                        self.ctx.state.status_banner =
+                            Some(format!("OpenCode install failed: {err}"));
+                    }
+                }
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(send_err) = ai.pending_acp_send_error.take() {
+                let _ = self.ctx.state.apply_acp_event(openscreen_acp::AcpEvent::Error {
+                    code: openscreen_acp::AcpErrorKind::ProtocolError,
+                    message: send_err,
+                    remediation: None,
+                    suggest_fal_fallback: false,
+                });
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
             }
             if ai.caption_translating_done {
                 ai.caption_translating_done = false;
@@ -3561,18 +3677,6 @@ impl Win32PilotSession {
             }
             if let Some(err) = ai.pending_caption_error.take() {
                 self.ctx.state.caption_translate_error = Some(err);
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
-            }
-            if ai.llm_test_done {
-                ai.llm_test_done = false;
-                self.ctx.state.settings_testing_llm = false;
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
-            }
-            if ai.llm_models_done {
-                ai.llm_models_done = false;
-                self.ctx.state.settings_loading_models = false;
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             }
@@ -3594,10 +3698,6 @@ impl Win32PilotSession {
                 self.ctx.state.stt_status = msg;
                 self.ctx.needs_render = true;
             }
-            if let Some(models) = ai.pending_llm_models.take() {
-                self.ctx.state.available_llm_models = models;
-                self.ctx.needs_render = true;
-            }
             if let Some(url) = ai.pending_update_url.take() {
                 self.ctx.state.available_update_url = Some(url);
                 self.ctx.layout_dirty = true;
@@ -3617,24 +3717,6 @@ impl Win32PilotSession {
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             }
-            let mut got_chat_reply = false;
-            for reply in ai.pending_chat_replies.drain(..) {
-                self.ctx.state.chat_messages.push(reply);
-                got_chat_reply = true;
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
-            }
-            if got_chat_reply {
-                // Auto-scroll chat feed cleanly to bottom on new messages (`F4-2`)
-                self.ctx.state.chat_scroll_y = 100_000.0;
-            }
-            if let Some(hist) = ai.pending_chat_history.take() {
-                self.ctx.state.chat_history = hist.clone();
-                self.ctx.state.chat_sessions.active_session_mut().messages = hist;
-                if let Err(err) = self.ctx.state.chat_sessions.save(&self.ctx.state.settings_dir) {
-                    eprintln!("[win_shell] chat_sessions save failed: {err:#}");
-                }
-            }
             let mut tr_batches: Vec<(String, String, BTreeMap<String, String>)> =
                 std::mem::take(&mut ai.pending_caption_translations);
             if let Some(single) = ai.pending_caption_translation.take() {
@@ -3650,7 +3732,7 @@ impl Win32PilotSession {
                         &lang_code.to_uppercase(),
                         &asset_id,
                         tr_map,
-                        Some(self.ctx.state.model_id.clone()),
+                        Some(crate::transcript_ops::DEFAULT_FAL_TRANSLATE_MODEL.to_string()),
                     );
                     last_lang = lang_code;
                 }
@@ -3669,30 +3751,7 @@ impl Win32PilotSession {
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             }
-            if let Some(mut next_doc) = ai.pending_mutated_doc.take() {
-                let prev = self.ctx.state.doc.clone();
-                if let Some(tr) = ai.pending_transcript.take() {
-                    next_doc.transcripts.retain(|t| t.asset_id != tr.asset_id);
-                    next_doc.transcripts.push(tr.clone());
-                    next_doc.transcript = Some(tr);
-                }
-                self.ctx.state.chat_undo_batch_doc = Some(prev.clone());
-                self.ctx.state.doc = next_doc;
-                self.ctx.state.history.push_snapshot("AI Assistant Edit", prev);
-                self.ctx.state.sync_legacy_speed_regions();
-                self.ctx.state.avatar_profile =
-                    crate::avatar_store::load_avatar_profile(&self.ctx.state.settings_dir);
-                self.ctx.gpu.reset_compositor_session();
-                self.ctx.cam_sidebar_path = None;
-                spawn_decode_audio_for_doc_opts(&self.ctx.state.doc, &self.ctx.audio, false);
-                sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
-                self.ctx.audio_clock.request_seek(self.ctx.state.timeline_sec);
-                self.ctx.state.dirty = true;
-                self.ctx.state.scene_dirty = true;
-                self.ctx.state.bump_doc_revision();
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
-            } else if let Some(tr) = ai.pending_transcript.take() {
+            if let Some(tr) = ai.pending_transcript.take() {
                 let prev = self.ctx.state.doc.clone();
                 self.ctx.state.doc.transcripts.retain(|t| t.asset_id != tr.asset_id);
                 self.ctx.state.doc.transcripts.push(tr.clone());
@@ -4882,6 +4941,10 @@ impl Drop for Win32PilotSession {
                 let _ = DestroyWindow(nh);
             }
         }
+        self.ctx.acp_connect_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut acp) = self.ctx.acp_controller.lock() {
+            acp.disconnect();
+        }
         self.ctx.mcp_live_host.detach();
         self.ctx.mcp_runtime.set_live_editor(None);
         self.ctx.mcp_runtime.set_live_capture(None);
@@ -5658,12 +5721,13 @@ unsafe extern "system" fn editor_wnd_proc(
                                     ctx.uia_deferred = true;
                                     return LRESULT(0);
                                 }
-                                InputFocusTarget::SettingsApiKey => {
+                                InputFocusTarget::AcpCustomCommand
+                                | InputFocusTarget::AcpCustomArgs => {
                                     handle_ui_hit(
                                         hwnd,
                                         ctx,
                                         UiControlHit::PanelControl(
-                                            InspectorControlAction::SaveLlmApiKey,
+                                            InspectorControlAction::AcpSaveCustomHarness,
                                         ),
                                     );
                                     ctx.needs_render = true;
@@ -5768,12 +5832,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             let mut s = [0u8; 4];
                             let inserted = ctx.state.text_insert_str(ch.encode_utf8(&mut s));
                             if inserted {
-                                if matches!(
-                                    focus,
-                                    InputFocusTarget::SettingsModel
-                                        | InputFocusTarget::SettingsBaseUrl
-                                        | InputFocusTarget::SettingsTtsVoice
-                                ) {
+                                if matches!(focus, InputFocusTarget::SettingsTtsVoice) {
                                     persist_editor_settings(&ctx.state);
                                 }
                                 ctx.needs_render = true;
@@ -5823,69 +5882,54 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.media_search_query.push(ch);
                             }
                         }
-                        Some(InputFocusTarget::SettingsModel) => {
+                        Some(InputFocusTarget::AcpCustomCommand) => {
                             if ch == '\x08' {
                                 if ctx.input_all_selected {
-                                    ctx.state.model_id.clear();
+                                    ctx.state.acp.custom_command_draft.clear();
                                     ctx.input_all_selected = false;
                                 } else {
-                                    ctx.state.model_id.pop();
-                                }
-                                persist_editor_settings(&ctx.state);
-                            } else if ch == '\r' || ch == '\n' {
-                                ctx.input_all_selected = false;
-                                ctx.state.focused_input = None;
-                            } else if !ch.is_control() {
-                                if ctx.input_all_selected {
-                                    ctx.state.model_id.clear();
-                                    ctx.input_all_selected = false;
-                                }
-                                ctx.state.model_id.push(ch);
-                                persist_editor_settings(&ctx.state);
-                            }
-                        }
-                        Some(InputFocusTarget::SettingsBaseUrl) => {
-                            if ch == '\x08' {
-                                if ctx.input_all_selected {
-                                    ctx.state.llm_base_url.clear();
-                                    ctx.input_all_selected = false;
-                                } else {
-                                    ctx.state.llm_base_url.pop();
-                                }
-                                persist_editor_settings(&ctx.state);
-                            } else if ch == '\r' || ch == '\n' {
-                                ctx.input_all_selected = false;
-                                ctx.state.focused_input = None;
-                            } else if !ch.is_control() {
-                                if ctx.input_all_selected {
-                                    ctx.state.llm_base_url.clear();
-                                    ctx.input_all_selected = false;
-                                }
-                                ctx.state.llm_base_url.push(ch);
-                                persist_editor_settings(&ctx.state);
-                            }
-                        }
-                        Some(InputFocusTarget::SettingsApiKey) => {
-                            if ch == '\x08' {
-                                if ctx.input_all_selected {
-                                    ctx.state.settings_api_key_draft.clear();
-                                    ctx.input_all_selected = false;
-                                } else {
-                                    ctx.state.settings_api_key_draft.pop();
+                                    ctx.state.acp.custom_command_draft.pop();
                                 }
                             } else if ch == '\r' || ch == '\n' {
                                 ctx.input_all_selected = false;
                                 handle_ui_hit(
                                     hwnd,
                                     ctx,
-                                    UiControlHit::PanelControl(InspectorControlAction::SaveLlmApiKey),
+                                    UiControlHit::PanelControl(
+                                        InspectorControlAction::AcpSaveCustomHarness,
+                                    ),
                                 );
                             } else if !ch.is_control() {
                                 if ctx.input_all_selected {
-                                    ctx.state.settings_api_key_draft.clear();
+                                    ctx.state.acp.custom_command_draft.clear();
                                     ctx.input_all_selected = false;
                                 }
-                                ctx.state.settings_api_key_draft.push(ch);
+                                ctx.state.acp.custom_command_draft.push(ch);
+                            }
+                        }
+                        Some(InputFocusTarget::AcpCustomArgs) => {
+                            if ch == '\x08' {
+                                if ctx.input_all_selected {
+                                    ctx.state.acp.custom_args_draft.clear();
+                                    ctx.input_all_selected = false;
+                                } else {
+                                    ctx.state.acp.custom_args_draft.pop();
+                                }
+                            } else if ch == '\r' || ch == '\n' {
+                                ctx.input_all_selected = false;
+                                handle_ui_hit(
+                                    hwnd,
+                                    ctx,
+                                    UiControlHit::PanelControl(
+                                        InspectorControlAction::AcpSaveCustomHarness,
+                                    ),
+                                );
+                            } else if !ch.is_control() {
+                                if ctx.input_all_selected {
+                                    ctx.state.acp.custom_args_draft.clear();
+                                    ctx.input_all_selected = false;
+                                }
+                                ctx.state.acp.custom_args_draft.push(ch);
                             }
                         }
                         Some(InputFocusTarget::SettingsTtsVoice) => {
@@ -6603,12 +6647,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     let spec = EditorPilotState::text_input_spec(focus);
                     let persist_if_settings = |state: &EditorPilotState| {
-                        if matches!(
-                            focus,
-                            InputFocusTarget::SettingsModel
-                                | InputFocusTarget::SettingsBaseUrl
-                                | InputFocusTarget::SettingsTtsVoice
-                        ) {
+                        if matches!(focus, InputFocusTarget::SettingsTtsVoice) {
                             persist_editor_settings(state);
                         }
                     };
@@ -6753,25 +6792,17 @@ unsafe extern "system" fn editor_wnd_proc(
                                     }
                                     ctx.state.media_search_query.push_str(clean);
                                 }
-                                Some(InputFocusTarget::SettingsModel) => {
+                                Some(InputFocusTarget::AcpCustomCommand) => {
                                     if replace_all {
-                                        ctx.state.model_id.clear();
+                                        ctx.state.acp.custom_command_draft.clear();
                                     }
-                                    ctx.state.model_id.push_str(clean);
-                                    persist_editor_settings(&ctx.state);
+                                    ctx.state.acp.custom_command_draft.push_str(clean);
                                 }
-                                Some(InputFocusTarget::SettingsBaseUrl) => {
+                                Some(InputFocusTarget::AcpCustomArgs) => {
                                     if replace_all {
-                                        ctx.state.llm_base_url.clear();
+                                        ctx.state.acp.custom_args_draft.clear();
                                     }
-                                    ctx.state.llm_base_url.push_str(clean);
-                                    persist_editor_settings(&ctx.state);
-                                }
-                                Some(InputFocusTarget::SettingsApiKey) => {
-                                    if replace_all {
-                                        ctx.state.settings_api_key_draft.clear();
-                                    }
-                                    ctx.state.settings_api_key_draft.push_str(clean);
+                                    ctx.state.acp.custom_args_draft.push_str(clean);
                                 }
                                 Some(InputFocusTarget::SettingsTtsVoice) => {
                                     if replace_all {
@@ -6918,8 +6949,12 @@ unsafe extern "system" fn editor_wnd_proc(
                             Some(InputFocusTarget::AnnotationText) => ctx.state.text_buffer_for(InputFocusTarget::AnnotationText).unwrap_or_default(),
                             Some(InputFocusTarget::ProjectTitle) => ctx.state.doc.project.title.clone(),
                             Some(InputFocusTarget::MediaSearch) => ctx.state.media_search_query.clone(),
-                            Some(InputFocusTarget::SettingsModel) => ctx.state.model_id.clone(),
-                            Some(InputFocusTarget::SettingsBaseUrl) => ctx.state.llm_base_url.clone(),
+                            Some(InputFocusTarget::AcpCustomCommand) => {
+                                ctx.state.acp.custom_command_draft.clone()
+                            }
+                            Some(InputFocusTarget::AcpCustomArgs) => {
+                                ctx.state.acp.custom_args_draft.clone()
+                            }
                             Some(InputFocusTarget::SettingsTtsVoice) => ctx.state.tts_voice.clone(),
                             Some(InputFocusTarget::McpPortInput) => ctx.state.mcp_port_draft.clone(),
                             Some(InputFocusTarget::PresetNameInput) => {
@@ -6928,8 +6963,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             Some(InputFocusTarget::TranscriptWordEdit) => {
                                 ctx.state.transcript_word_edit_draft.clone()
                             }
-                            Some(InputFocusTarget::SettingsApiKey)
-                            | Some(InputFocusTarget::SettingsTtsApiKey) => String::new(),
+                            Some(InputFocusTarget::SettingsTtsApiKey) => String::new(),
                             Some(InputFocusTarget::SttVocabulary) => {
                                 ctx.state.stt_vocabulary.clone()
                             }
@@ -7383,7 +7417,6 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.state.focused_input = None;
                         ctx.state.dialog = ctx.state.transcript_review.after(ctx.state.dialog);
                         ctx.state.dialog_scroll_y = 0.0;
-                        ctx.state.settings_provider_detail_open = false;
                         ctx.state.capturing_shortcut = None;
                     } else if ctx.state.clip_picker_open {
                         ctx.state.clip_picker_open = false;
@@ -8480,6 +8513,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         let _ = DestroyWindow(nh);
                     }
                 }
+                ctx.acp_connect_gen.fetch_add(1, Ordering::SeqCst);
+                if let Ok(mut acp) = ctx.acp_controller.lock() {
+                    acp.disconnect();
+                }
                 ctx.mcp_live_host.detach();
                 ctx.mcp_runtime.set_live_editor(None);
                 ctx.mcp_runtime.set_live_capture(None);
@@ -8550,38 +8587,144 @@ fn estimate_inline_caret_x(
     inner_x + (pre_adv / total_adv) * inner_w
 }
 
-fn spawn_refresh_llm_models(ctx: &mut EditorWindowCtx) {
-    if ctx.state.settings_loading_models {
+fn resolve_fal_api_key_from_vault() -> Option<SecretString> {
+    let vault = open_native_vault();
+    if let Ok((Some(sec), _)) = resolve_tts_api_key(vault.as_ref(), "fal") {
+        if !sec.expose().trim().is_empty() {
+            return Some(sec);
+        }
+    }
+    if let Ok((Some(sec), _)) =
+        resolve_provider_api_key(vault.as_ref(), "fal", &["FAL_KEY", "FAL_API_KEY"])
+    {
+        if !sec.expose().trim().is_empty() {
+            return Some(sec);
+        }
+    }
+    for env_k in ["FAL_KEY", "FAL_API_KEY"] {
+        if let Ok(val) = std::env::var(env_k) {
+            if !val.trim().is_empty() {
+                return Some(SecretString::new(val.trim().to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn disconnect_acp_session(ctx: &mut EditorWindowCtx, open_wizard: bool) {
+    ctx.acp_connect_gen.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut ctrl) = ctx.acp_controller.lock() {
+        ctrl.disconnect();
+    }
+    ctx.state.acp.mark_disconnected(open_wizard);
+    ctx.state.chat_running = false;
+}
+
+fn spawn_acp_recheck(ctx: &mut EditorWindowCtx) {
+    let vault = open_native_vault();
+    ctx.state.refresh_credential_statuses(vault.as_ref());
+    let config_dir = ctx.state.settings_dir.clone();
+    let has_fal = ctx.state.fal_key_saved;
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    ctx.state.acp.status_message = Some("Checking ACP harnesses…".into());
+    std::thread::spawn(move || {
+        let snap = crate::acp_runtime::detect_harnesses_for_app(&config_dir, has_fal);
+        if let Ok(mut j) = ai_arc.lock() {
+            j.pending_acp_detection = Some(snap);
+        }
+    });
+}
+
+fn spawn_acp_browse_registry(ctx: &mut EditorWindowCtx) {
+    ctx.state.acp.registry_open = true;
+    if ctx.state.acp.registry_loading {
         return;
     }
-    let vault = open_native_vault();
-    let env_keys = get_provider_definition(&ctx.state.provider_id)
-        .map(|d| d.env_keys)
-        .unwrap_or(&[]);
-    let draft_key = ctx.state.settings_api_key_draft.trim().to_string();
-    let api_key = resolve_provider_api_key(vault.as_ref(), &ctx.state.provider_id, env_keys)
-        .ok()
-        .and_then(|(s, _)| s)
-        .map(|s| s.expose().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| (!draft_key.is_empty()).then_some(draft_key));
-    let provider_id = ctx.state.provider_id.clone();
-    let base_override = (!ctx.state.llm_base_url.trim().is_empty())
-        .then(|| ctx.state.llm_base_url.trim().to_string());
+    ctx.state.acp.registry_loading = true;
+    ctx.state.acp.registry_error = None;
     let ai_arc = Arc::clone(&ctx.ai_job);
-    ctx.state.settings_loading_models = true;
-    ctx.state.settings_status_line = "Fetching models...".into();
     std::thread::spawn(move || {
-        let models = crate::chat_store::list_provider_models(
-            &provider_id,
-            base_override.as_deref(),
-            api_key.as_deref(),
-        );
-        let count = models.len();
+        let res = crate::acp_runtime::fetch_registry_catalog().map_err(|e| format!("{e:#}"));
         if let Ok(mut j) = ai_arc.lock() {
-            j.llm_models_done = true;
-            j.pending_llm_models = Some(models);
-            j.pending_settings_status = Some(format!("Loaded {count} models for `{provider_id}`"));
+            j.pending_acp_registry = Some(res);
+        }
+    });
+}
+
+fn spawn_acp_install_opencode(ctx: &mut EditorWindowCtx) {
+    if ctx.state.acp.installing_opencode {
+        return;
+    }
+    ctx.state.acp.installing_opencode = true;
+    ctx.state.acp.install_error = None;
+    ctx.state.acp.install_status = Some("Downloading & verifying OpenCode (SHA-256)…".into());
+    let config_dir = ctx.state.settings_dir.clone();
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    std::thread::spawn(move || {
+        let res =
+            crate::acp_runtime::install_managed_opencode(&config_dir).map_err(|e| format!("{e:#}"));
+        if let Ok(mut j) = ai_arc.lock() {
+            j.pending_acp_opencode_install = Some(res);
+        }
+    });
+}
+
+fn spawn_acp_connect(ctx: &mut EditorWindowCtx) {
+    let vault = open_native_vault();
+    ctx.state.refresh_credential_statuses(vault.as_ref());
+    ctx.state.acp.sync_custom_draft_to_config();
+    let fal_key = if ctx.state.acp.selected_harness_id.eq_ignore_ascii_case("opencode")
+        && ctx.state.acp.config.use_fal_with_opencode
+    {
+        resolve_fal_api_key_from_vault().map(|s| s.expose().trim().to_string())
+    } else {
+        None
+    };
+    let cwd = ctx
+        .state
+        .project_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .map(PathBuf::from)
+        .or_else(|| Some(ctx.state.settings_dir.clone()));
+    let active_sess = ctx.state.chat_sessions.active_session().clone();
+    let req = ctx
+        .state
+        .acp
+        .build_connect_request(&ctx.state.doc, &active_sess, fal_key, cwd);
+    let harness_id = req
+        .harness_id
+        .clone()
+        .unwrap_or_else(|| ctx.state.acp.selected_harness_id.clone());
+    if let Err(err) = ctx.state.acp.persist_config(&ctx.state.settings_dir) {
+        eprintln!("[win_shell] save_acp_config failed: {err:#}");
+    }
+    ctx.state.acp.phase = crate::acp_ui::AcpConnectionPhase::Connecting;
+    ctx.state.acp.connection_error = None;
+    ctx.state.acp.auth_banner = None;
+    ctx.state.acp.status_message = Some(format!("Connecting to {harness_id}…"));
+
+    let gen = ctx.acp_connect_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let gen_arc = Arc::clone(&ctx.acp_connect_gen);
+    let acp_arc = Arc::clone(&ctx.acp_controller);
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    std::thread::spawn(move || {
+        let res = match acp_arc.lock() {
+            Ok(mut ctrl) => {
+                if gen_arc.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let out = ctrl.connect(req).map_err(|e| format!("{e:#}"));
+                if gen_arc.load(Ordering::SeqCst) != gen {
+                    ctrl.disconnect();
+                    return;
+                }
+                out
+            }
+            Err(_) => Err("ACP controller mutex poisoned".to_string()),
+        };
+        if let Ok(mut j) = ai_arc.lock() {
+            j.pending_acp_connect = Some((gen, harness_id, res));
         }
     });
 }
@@ -9532,12 +9675,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 AppMenuAction::OpenSettings => {
                     ctx.state.dialog = ActiveDialog::Settings;
                     ctx.state.dialog_scroll_y = 0.0;
-                    ctx.state.settings_provider_detail_open = false;
                     ctx.state.clip_picker_open = false;
                     spawn_fetch_elevenlabs_voices(ctx, false);
                     if ctx.state.settings_tab == SettingsTab::VoiceLipSync {
                         spawn_async_device_refresh(ctx);
                         spawn_probe_elevenlabs_caps(ctx, false);
+                    } else if ctx.state.settings_tab == SettingsTab::Llm {
+                        spawn_acp_recheck(ctx);
                     }
                 }
                 AppMenuAction::ToggleNotes => {
@@ -9719,31 +9863,45 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::UpdateAvailableClick => {
             trigger_windows_update_install(hwnd, ctx);
         }
+        UiControlHit::ChatHarnessPill => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::AcpOpenWizard),
+            );
+        }
         UiControlHit::ChatModelPill => {
-            let vault = open_native_vault();
-            let env_keys = get_provider_definition(&ctx.state.provider_id)
-                .map(|d| d.env_keys)
-                .unwrap_or(&[]);
-            let has_key = resolve_provider_api_key(vault.as_ref(), &ctx.state.provider_id, env_keys)
-                .ok()
-                .and_then(|(s, _)| s)
-                .is_some_and(|s| !s.is_empty());
-            let local_url = ctx.state.provider_id == "openai-compatible"
-                && (ctx.state.llm_base_url.trim().starts_with("http://127.0.0.1")
-                    || ctx.state.llm_base_url.trim().starts_with("http://localhost"));
-            if !has_key && !local_url {
-                ctx.state.dialog = ActiveDialog::Settings;
-                ctx.state.settings_tab = SettingsTab::Llm;
-                ctx.state.dialog_scroll_y = 0.0;
-                ctx.state.settings_provider_detail_open = true;
-            } else {
+            if ctx.state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected
+                && !ctx.state.acp.available_models.is_empty()
+            {
                 let layout = current_layout(ctx, hwnd);
                 let anchor = if layout.chat_model_pill_rect.width > 0.0 {
                     layout.chat_model_pill_rect
                 } else {
                     layout.chat_input_rect
                 };
-                ctx.state.toggle_dropdown_for_kind(DropdownKind::LlmModel, anchor);
+                ctx.state
+                    .toggle_dropdown_for_kind(DropdownKind::AcpModel, anchor);
+                ctx.uia_deferred = true;
+            } else {
+                ctx.state.dialog = ActiveDialog::Settings;
+                ctx.state.settings_tab = SettingsTab::Llm;
+                ctx.state.dialog_scroll_y = 0.0;
+                spawn_acp_recheck(ctx);
+            }
+        }
+        UiControlHit::ChatModePill => {
+            if ctx.state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected
+                && !ctx.state.acp.available_modes.is_empty()
+            {
+                let layout = current_layout(ctx, hwnd);
+                let anchor = if layout.chat_mode_pill_rect.width > 0.0 {
+                    layout.chat_mode_pill_rect
+                } else {
+                    layout.chat_input_rect
+                };
+                ctx.state
+                    .toggle_dropdown_for_kind(DropdownKind::AcpMode, anchor);
                 ctx.uia_deferred = true;
             }
         }
@@ -9838,6 +9996,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ctx.state.avatar_capture_error = false;
                 if ctx.state.settings_tab == SettingsTab::VoiceLipSync {
                     spawn_async_device_refresh(ctx);
+                } else if ctx.state.settings_tab == SettingsTab::Llm {
+                    spawn_acp_recheck(ctx);
                 }
             }
             ctx.state.dialog = if dlg == ActiveDialog::None {
@@ -9846,7 +10006,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 dlg
             };
             ctx.state.dialog_scroll_y = 0.0;
-            ctx.state.settings_provider_detail_open = false;
             ctx.state.clip_picker_open = false;
             ctx.state.app_menu_open = false;
             ctx.state.presets_menu_open = false;
@@ -10215,18 +10374,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if ctx.state.caption_translating {
                         return;
                     }
-                    let vault = open_native_vault();
-                    let env_keys = get_provider_definition(&ctx.state.provider_id)
-                        .map(|d| d.env_keys)
-                        .unwrap_or(&[]);
-                    let api_key = resolve_provider_api_key(
-                        vault.as_ref(),
-                        &ctx.state.provider_id,
-                        env_keys,
-                    )
-                    .ok()
-                    .and_then(|(s, _)| s)
-                    .unwrap_or_default();
+                    let api_key = resolve_fal_api_key_from_vault().unwrap_or_default();
                     let target_lang = ctx.state.caption_target_lang.clone();
                     // Collect untranslated speech segments across ALL timeline assets (`F1-4`).
                     let mut clip_batches: Vec<(String, Vec<(String, String)>)> = Vec::new();
@@ -10313,10 +10461,14 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             ctx.state.status_banner = Some(msg);
                         }
                     } else if api_key.is_empty() {
-                        let msg = format!(
-                            "Configure {} API key in Settings to translate",
-                            ctx.state.provider_id
-                        );
+                        let msg = ctx
+                            .state
+                            .tr_bi(
+                                "editor.captions.falKeyRequired",
+                                "Configure your fal.ai API key in Settings -> Voice, Lip-Sync & Translation to translate captions",
+                                "Configurez votre clé fal.ai dans Paramètres -> Voix, Lip-Sync & Traduction pour traduire",
+                            )
+                            .to_string();
                         ctx.state.caption_translate_error = Some(msg.clone());
                         ctx.state.status_banner = Some(msg);
                     } else {
@@ -10328,22 +10480,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         }
                         ctx.state.caption_translating = true;
                         ctx.state.caption_translate_error = None;
-                        let provider_id = ctx.state.provider_id.clone();
-                        let model = ctx.state.model_id.clone();
-                        let base_override = (!ctx.state.llm_base_url.trim().is_empty())
-                            .then(|| ctx.state.llm_base_url.trim().to_string());
                         ctx.state.status_banner =
-                            Some(format!("Translating captions -> {target_lang}..."));
+                            Some(format!("Translating captions -> {target_lang} via fal.ai..."));
                         std::thread::spawn(move || {
                             let mut total_count = 0usize;
                             let mut batch_results = Vec::new();
                             let mut first_err: Option<String> = None;
                             for (aid, segs) in clip_batches {
-                                match crate::transcript_ops::translate_segments_via_llm(
-                                    &provider_id,
-                                    &model,
-                                    base_override.as_deref(),
+                                match crate::transcript_ops::translate_segments_via_fal(
                                     api_key.clone(),
+                                    None,
                                     &target_lang,
                                     &segs,
                                 ) {
@@ -10376,6 +10522,26 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         });
                     }
                 }
+                InspectorControlAction::ChatNewConversation => {
+                    let was_connected =
+                        ctx.state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected;
+                    cancel_chat_turn(ctx);
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::ChatNewConversation);
+                    if was_connected {
+                        spawn_acp_connect(ctx);
+                    }
+                }
+                InspectorControlAction::ChatSelectSession(id) => {
+                    let was_connected =
+                        ctx.state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected;
+                    cancel_chat_turn(ctx);
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::ChatSelectSession(id));
+                    if was_connected {
+                        spawn_acp_connect(ctx);
+                    }
+                }
                 InspectorControlAction::ChatDeleteSession(id) => {
                     let title = ctx.state.chat_sessions.sessions.iter().find(|s| s.id == id);
                     let title = title.map_or(String::new(), |s| s.title.clone());
@@ -10388,140 +10554,181 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         )
                         .replace("{{title}}", &title);
                     if confirm_delete(hwnd, &question) {
-                        if id == ctx.state.chat_sessions.active_session_id {
+                        let deleting_active = id == ctx.state.chat_sessions.active_session_id;
+                        if deleting_active {
                             cancel_chat_turn(ctx);
                         }
-                        ctx.state.apply_panel_action(InspectorControlAction::ChatDeleteSession(id));
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::ChatDeleteSession(id));
+                        if deleting_active
+                            && ctx.state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected
+                        {
+                            spawn_acp_connect(ctx);
+                        }
                         ctx.state.dialog = ActiveDialog::ChatHistory;
                     }
                 }
                 InspectorControlAction::ChatCancelTurn => {
                     cancel_chat_turn(ctx);
-                    ctx.state.chat_messages.push("Assistant: [Cancelled by user]".into());
                     ctx.state.status_banner = Some("Cancelled AI turn".into());
                 }
-                InspectorControlAction::RefreshLlmModels => {
-                    spawn_refresh_llm_models(ctx);
+                InspectorControlAction::AcpRecheckHarnesses => {
+                    spawn_acp_recheck(ctx);
                 }
-                InspectorControlAction::SaveLlmApiKey => {
-                    let draft = ctx.state.settings_api_key_draft.trim().to_string();
-                    if draft.is_empty() {
-                        if ctx.state.settings_api_key_status != "Not set" {
-                            let msg = format!(
-                                "Saved settings for `{}` (using existing key)",
-                                ctx.state.provider_id
-                            );
-                            ctx.state.settings_status_line = msg.clone();
-                            ctx.state.status_banner = Some(msg);
-                        } else {
-                            let msg = "Type or paste an API key first".to_string();
-                            ctx.state.settings_status_line = msg.clone();
-                            ctx.state.status_banner = Some(msg);
-                        }
-                    } else {
-                        let vault = open_native_vault();
-                        let acct = llm_secret_account(&ctx.state.provider_id);
-                        match vault.set_secret(&acct, &SecretString::new(draft)) {
-                            Ok(()) => {
-                                ctx.state.settings_api_key_draft.clear();
-                                ctx.state.refresh_credential_statuses(vault.as_ref());
-                                let msg = format!("Saved key for `{}` in Windows Vault", ctx.state.provider_id);
-                                ctx.state.settings_status_line = msg.clone();
-                                ctx.state.status_banner = Some(msg);
-                            }
-                            Err(e) => {
-                                ctx.state.settings_status_line = format!("Vault write failed: {e:#}");
-                            }
-                        }
-                    }
-                    persist_editor_settings(&ctx.state);
+                InspectorControlAction::AcpBrowseRegistry => {
+                    spawn_acp_browse_registry(ctx);
                 }
-                InspectorControlAction::ClearLlmApiKey => {
+                InspectorControlAction::AcpInstallManagedOpenCode => {
+                    spawn_acp_install_opencode(ctx);
+                }
+                InspectorControlAction::AcpConnect => {
+                    spawn_acp_connect(ctx);
+                }
+                InspectorControlAction::AcpDisconnect => {
+                    disconnect_acp_session(ctx, true);
+                    ctx.state.acp.status_message = Some("Disconnected ACP harness".into());
+                    ctx.state.status_banner = Some("Disconnected ACP harness".into());
+                }
+                InspectorControlAction::AcpSwitchToOpenCodeFal => {
+                    disconnect_acp_session(ctx, false);
+                    ctx.state.acp.select_harness("opencode");
+                    ctx.state.acp.config.harness_id = Some("opencode".into());
+                    ctx.state.acp.config.use_fal_with_opencode = true;
+                    ctx.state.acp.auth_banner = None;
+                    let _ = ctx.state.acp.persist_config(&ctx.state.settings_dir);
                     let vault = open_native_vault();
-                    if let Err(err) = vault.delete_secret(&llm_secret_account(&ctx.state.provider_id)) {
-                        eprintln!("[win_shell] delete LLM secret failed: {err:#}");
-                    }
-                    if ctx.state.provider_id == "fal" {
-                        let _ = vault.delete_secret("openscreen.tts.fal");
-                    }
-                    ctx.state.settings_api_key_draft.clear();
                     ctx.state.refresh_credential_statuses(vault.as_ref());
-                    let msg = format!("Cleared key for `{}`", ctx.state.provider_id);
-                    ctx.state.settings_status_line = msg.clone();
-                    ctx.state.status_banner = Some(msg);
-                }
-                InspectorControlAction::TestLlmConnection => {
-                    if ctx.state.settings_testing_llm {
-                        return;
-                    }
-                    let vault = open_native_vault();
-                    let env_keys = get_provider_definition(&ctx.state.provider_id)
-                        .map(|d| d.env_keys)
-                        .unwrap_or(&[]);
-                    let draft_key = ctx.state.settings_api_key_draft.trim().to_string();
-                    let api_key = resolve_provider_api_key(vault.as_ref(), &ctx.state.provider_id, env_keys)
-                        .ok()
-                        .and_then(|(s, _)| s)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| SecretString::new(draft_key));
-                    let base_override = (!ctx.state.llm_base_url.trim().is_empty())
-                        .then(|| ctx.state.llm_base_url.trim().to_string());
-                    let local_url = ctx.state.provider_id == "openai-compatible"
-                        && base_override
-                            .as_deref()
-                            .is_some_and(|u| u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost"));
-                    if api_key.is_empty() && !local_url {
-                        let msg = format!(
-                            "Missing API key for `{}` — click API Key, paste key, and Save",
-                            ctx.state.provider_id
+                    ctx.state.acp.detection = crate::acp_runtime::detect_harnesses_for_app(
+                        &ctx.state.settings_dir,
+                        ctx.state.fal_key_saved,
+                    );
+                    if !ctx.state.fal_key_saved {
+                        ctx.state.acp.wizard_override = true;
+                        ctx.state.dialog = ActiveDialog::Settings;
+                        ctx.state.settings_tab = SettingsTab::VoiceLipSync;
+                        ctx.state.dialog_scroll_y = 0.0;
+                        ctx.state.status_banner = Some(
+                            "Add your fal.ai API key in Voice, Lip-Sync & Translation, then connect OpenCode."
+                                .into(),
                         );
-                        ctx.state.settings_status_line = msg.clone();
-                        ctx.state.status_banner = Some(msg);
+                    } else if ctx.state.acp.selected_is_ready() {
+                        ctx.state.chat_open = true;
+                        spawn_acp_connect(ctx);
                     } else {
-                        match HttpsTransportConfig::for_provider(
-                            &ctx.state.provider_id,
-                            api_key,
-                            base_override.as_deref(),
-                        ) {
-                            Ok(cfg) => {
-                                let ai_arc = Arc::clone(&ctx.ai_job);
-                                if let Ok(mut j) = ai_arc.lock() {
-                                    j.running = true;
-                                    j.llm_test_done = false;
-                                }
-                                ctx.state.settings_testing_llm = true;
-                                let provider_id = ctx.state.provider_id.clone();
-                                let model_id = ctx.state.model_id.clone();
-                                let doc_clone = ctx.state.doc.clone();
-                                ctx.state.settings_status_line = format!("Testing `{provider_id}`...");
-                                std::thread::spawn(move || {
-                                    let mut transport = HttpsSseTransport::new(cfg);
-                                    let loop_cfg = AgentLoopConfig {
-                                        provider_id: provider_id.clone(),
-                                        model: model_id,
-                                        allow_agent_edits: false,
-                                        reasoning_effort: None,
-                                        max_turns: 1,
-                                    };
-                                    let res = run_agent_loop(&doc_clone, &[], "Reply OK.", &loop_cfg, &mut transport);
+                        ctx.state.chat_open = true;
+                        ctx.state.acp.wizard_override = true;
+                        ctx.state.status_banner = Some(
+                            "OpenCode + fal.ai selected — click 'Install OpenCode' in the Setup Wizard to connect."
+                                .into(),
+                        );
+                    }
+                }
+                InspectorControlAction::AcpRespondPermission { request_id, allow } => {
+                    if let Some(perm) = ctx.state.acp.take_pending_permission(&request_id) {
+                        let opt_id =
+                            crate::acp_ui::choose_permission_option_id(&perm.options, allow);
+                        let acp_arc = Arc::clone(&ctx.acp_controller);
+                        let ai_arc = Arc::clone(&ctx.ai_job);
+                        std::thread::spawn(move || {
+                            if let Ok(ctrl) = acp_arc.lock() {
+                                if let Err(err) =
+                                    ctrl.respond_permission(&request_id, opt_id.as_deref(), allow)
+                                {
                                     if let Ok(mut j) = ai_arc.lock() {
-                                        j.running = false;
-                                        j.llm_test_done = true;
-                                        let msg = match res {
-                                            Ok(out) => {
-                                                let snippet: String = out.answer.trim().chars().take(48).collect();
-                                                format!("Connected `{provider_id}`: {snippet}")
-                                            }
-                                            Err(err) => format!("Connection failed: {err:#}"),
-                                        };
-                                        j.pending_settings_status = Some(msg.clone());
-                                        j.pending_status = Some(msg);
+                                        j.pending_status =
+                                            Some(format!("ACP permission reply failed: {err:#}"));
                                     }
-                                });
+                                }
                             }
-                            Err(err) => {
-                                ctx.state.settings_status_line = format!("Config error: {err:#}");
+                        });
+                        ctx.state.status_banner = Some(if allow {
+                            format!("Allowed `{}`", perm.title)
+                        } else {
+                            format!("Denied `{}`", perm.title)
+                        });
+                    }
+                }
+                InspectorControlAction::AcpSelectModel(model_id) => {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::AcpSelectModel(model_id.clone()));
+                    if ctx.state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected {
+                        let acp_arc = Arc::clone(&ctx.acp_controller);
+                        let ai_arc = Arc::clone(&ctx.ai_job);
+                        std::thread::spawn(move || {
+                            if let Ok(ctrl) = acp_arc.lock() {
+                                if let Err(err) = ctrl.set_model(&model_id) {
+                                    if let Ok(mut j) = ai_arc.lock() {
+                                        j.pending_status =
+                                            Some(format!("Switch model failed: {err:#}"));
+                                    }
+                                }
                             }
+                        });
+                    }
+                }
+                InspectorControlAction::AcpSelectMode(mode_id) => {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::AcpSelectMode(mode_id.clone()));
+                    if ctx.state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected {
+                        let acp_arc = Arc::clone(&ctx.acp_controller);
+                        let ai_arc = Arc::clone(&ctx.ai_job);
+                        std::thread::spawn(move || {
+                            if let Ok(ctrl) = acp_arc.lock() {
+                                if let Err(err) = ctrl.set_mode(&mode_id) {
+                                    if let Ok(mut j) = ai_arc.lock() {
+                                        j.pending_status =
+                                            Some(format!("Switch mode failed: {err:#}"));
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+                InspectorControlAction::AcpCopyInstallCommand => {
+                    if let Some(sel) = ctx.state.acp.selected_entry() {
+                        let badge = crate::acp_ui::classify_harness_badge(&sel.status, false);
+                        let cmd = crate::acp_ui::extract_copyable_command(&badge.install_steps)
+                            .or_else(|| {
+                                crate::acp_ui::extract_copyable_command(&sel.install_commands)
+                            });
+                        if let Some(text) = cmd {
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_text(text);
+                                ctx.state.acp.status_message =
+                                    Some("Copied install command to clipboard".into());
+                                ctx.state.status_banner =
+                                    Some("Copied install command to clipboard".into());
+                            }
+                        }
+                    }
+                }
+                InspectorControlAction::AcpCopyLiveMcpSnippet => {
+                    let snippet = crate::acp_ui::format_live_mcp_snippet(
+                        &ctx.state.acp.selected_harness_id,
+                        &ctx.state.mcp_status.url,
+                        &ctx.state.mcp_status.token,
+                    );
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(snippet);
+                        ctx.state.acp.status_message =
+                            Some("Copied Live MCP HTTP snippet to clipboard".into());
+                        ctx.state.status_banner =
+                            Some("Copied Live MCP HTTP snippet to clipboard".into());
+                    }
+                }
+                InspectorControlAction::AcpCopyAuthLoginCommand => {
+                    let cmd = ctx
+                        .state
+                        .acp
+                        .auth_banner
+                        .as_ref()
+                        .and_then(|b| b.login_command.clone())
+                        .or_else(|| ctx.state.acp.official_login_command_for(None));
+                    if let Some(text) = cmd {
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            let _ = cb.set_text(text.clone());
+                            ctx.state.status_banner =
+                                Some(format!("Copied `{text}` to clipboard"));
                         }
                     }
                 }
@@ -11194,7 +11401,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 | InspectorControlAction::NewProjectCreateRecord => {
                     let is_media = matches!(act, InspectorControlAction::NewProjectCreateMedia);
                     let custom_title = ctx.state.new_project_title_draft.trim().to_string();
-                    cancel_chat_turn(ctx);
+                    disconnect_acp_session(ctx, false);
                     ctx.state.reset_to_new_project();
                     if !custom_title.is_empty() {
                         ctx.state.doc.project.title = custom_title;
@@ -11234,6 +11441,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                     ctx.audio_clock.request_seek(ctx.state.timeline_sec);
                 }
+                InspectorControlAction::ChatUndoBatch => {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::ChatUndoBatch);
+                    ctx.gpu.reset_compositor_session();
+                    spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
+                    sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                }
                 InspectorControlAction::ChatConfirmRevert => {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::ChatConfirmRevert);
@@ -11242,13 +11456,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 }
                 InspectorControlAction::ChatCopyMessage(idx) => {
-                    let text = ctx
-                        .state
-                        .chat_history
-                        .get(idx)
-                        .map(|m| m.content.clone())
-                        .or_else(|| ctx.state.chat_messages.get(idx).cloned());
-                    if let Some(t) = text {
+                    if let Some(t) = ctx.state.acp.copyable_text_at(idx) {
                         if let Ok(mut cb) = arboard::Clipboard::new() {
                             let _ = cb.set_text(t);
                             ctx.state.status_banner = Some("Copied message to clipboard".into());
@@ -11687,33 +11895,20 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if !has_transcript {
                         ctx.state.status_banner =
                             Some("Transcribe a clip first to run Smart Cuts".into());
+                    } else if ctx.state.acp.phase != crate::acp_ui::AcpConnectionPhase::Connected {
+                        ctx.state.chat_open = true;
+                        ctx.state.acp.wizard_override = true;
+                        ctx.state.status_banner = Some(
+                            "Connect an ACP harness in AI Chat to run Smart Cuts".into(),
+                        );
                     } else {
-                        let vault = open_native_vault();
-                        let env_keys = get_provider_definition(&ctx.state.provider_id)
-                            .map(|d| d.env_keys)
-                            .unwrap_or(&[]);
-                        let has_key =
-                            resolve_provider_api_key(vault.as_ref(), &ctx.state.provider_id, env_keys)
-                                .ok()
-                                .and_then(|(s, _)| s)
-                                .is_some_and(|s| !s.is_empty());
-                        let local_url = ctx.state.provider_id == "openai-compatible"
-                            && (ctx.state.llm_base_url.trim().starts_with("http://127.0.0.1")
-                                || ctx.state.llm_base_url.trim().starts_with("http://localhost"));
-                        if !has_key && !local_url {
-                            ctx.state.status_banner = Some(
-                                "Configure an AI provider in Settings -> AI / LLM to run Smart Cuts"
-                                    .into(),
-                            );
-                        } else {
-                            ctx.state.chat_open = true;
-                            ctx.state.focused_input = Some(InputFocusTarget::ChatInput);
-                            ctx.state.ime.committed =
-                                "Analyze the transcript and add smart trim cuts for dead air, filler words, and false starts."
-                                    .into();
-                            ctx.state.status_banner =
-                                Some("Smart Cuts prompt ready in AI Chat — press Enter to run".into());
-                        }
+                        ctx.state.chat_open = true;
+                        ctx.state.focused_input = Some(InputFocusTarget::ChatInput);
+                        ctx.state.ime.committed =
+                            "Analyze the transcript and add smart trim cuts for dead air, filler words, and false starts."
+                                .into();
+                        ctx.state.status_banner =
+                            Some("Smart Cuts prompt ready in AI Chat — press Enter to run".into());
                     }
                 }
                 other => {
@@ -11724,12 +11919,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     );
                     let is_setting_change = matches!(
                         other,
-                        InspectorControlAction::SelectLlmProvider(_)
-                            | InspectorControlAction::SettingsOpenProvider(_)
-                            | InspectorControlAction::ActivateFalForChat
-                            | InspectorControlAction::SelectLlmModel(_)
-                            | InspectorControlAction::SelectReasoningEffort(_)
-                            | InspectorControlAction::DialogToggleAgentEdits
+                        InspectorControlAction::DialogToggleAgentEdits
+                            | InspectorControlAction::AcpToggleAllowEdits
                             | InspectorControlAction::SelectWhisperModel(_)
                             | InspectorControlAction::ToggleAutoTranscribe
                             | InspectorControlAction::SelectSttLanguage(_)
@@ -11821,13 +12012,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             &ctx.state.to_persisted_settings(),
                         ) {
                             eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
-                        }
-                        if matches!(other, InspectorControlAction::SettingsOpenProvider(_))
-                            && ctx.state.provider_id == "fal"
-                            && ctx.state.available_llm_models.len()
-                                <= crate::settings_store::FAL_LLM_DEFAULT_MODELS.len().max(12)
-                        {
-                            spawn_refresh_llm_models(ctx);
                         }
                     }
                 }
@@ -12058,7 +12242,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
         }
         UiControlHit::SendChat => {
-            if ctx.state.chat_running {
+            if ctx.state.chat_running || ctx.state.acp.streaming {
                 handle_ui_hit(
                     hwnd,
                     ctx,
@@ -12066,130 +12250,55 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 );
                 return;
             }
+            if ctx.state.acp.phase != crate::acp_ui::AcpConnectionPhase::Connected {
+                ctx.state.acp.wizard_override = true;
+                ctx.state.status_banner = Some(
+                    "Connect an ACP harness in the Setup Wizard before sending a prompt.".into(),
+                );
+                return;
+            }
             let prompt = ctx.state.ime.display_text();
             if !prompt.trim().is_empty() {
-                let env_keys = get_provider_definition(&ctx.state.provider_id)
-                    .map(|d| d.env_keys)
-                    .unwrap_or(&[]);
-                let vault = open_native_vault();
-                let api_key =
-                    resolve_provider_api_key(vault.as_ref(), &ctx.state.provider_id, env_keys)
-                        .ok()
-                        .and_then(|(s, _)| s)
-                        .unwrap_or_default();
-                let base_override = (!ctx.state.llm_base_url.trim().is_empty())
-                    .then(|| ctx.state.llm_base_url.trim().to_string());
-                let local_url = ctx.state.provider_id == "openai-compatible"
-                    && base_override
-                        .as_deref()
-                        .is_some_and(|u| u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost"));
-
-                if api_key.is_empty() && !local_url {
-                    ctx.state.status_banner = Some(format!(
-                        "No API key configured for `{}` — open Settings -> AI / LLM to connect",
-                        ctx.state.provider_id
-                    ));
-                    return;
-                }
-                let cfg = match HttpsTransportConfig::for_provider(
-                    &ctx.state.provider_id,
-                    api_key,
-                    base_override.as_deref(),
-                ) {
-                    Ok(c) => c,
-                    Err(err) => {
-                        ctx.state.status_banner = Some(format!("Provider config error: {err:#}"));
-                        return;
-                    }
-                };
-
-                ctx.state.ime.committed.clear();
-                let hist_clone = ctx.state.chat_history.clone();
-                let checkpoint_idx = ctx.state.chat_history.len();
+                // Capture pre-turn document snapshot for 1-click Undo AI / Rewind!
+                let pre_turn_doc = ctx.state.doc.clone();
+                ctx.state.chat_undo_batch_doc = Some(pre_turn_doc.clone());
+                let user_item_idx = ctx.state.acp.items.len();
                 ctx.state
                     .chat_checkpoints
-                    .push((checkpoint_idx, ctx.state.doc.clone()));
-                ctx.state.chat_messages.push(format!("User: {prompt}"));
-                let user_msg = openscreen_core::ai::ChatMessage {
-                    id: next_unique_id("chat_u"),
-                    role: openscreen_core::ai::ChatRole::User,
-                    content: prompt.clone(),
-                    created_at: utc_iso_now(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                };
-                ctx.state.chat_history.push(user_msg.clone());
-                ctx.state.chat_sessions.active_session_mut().messages.push(user_msg);
-                if let Err(err) = ctx.state.chat_sessions.save(&ctx.state.settings_dir) {
-                    eprintln!("[win_shell] chat_sessions save failed: {err:#}");
-                }
-                ctx.state.chat_running = true;
-                ctx.state.chat_stream_partial.clear();
-                ctx.state.chat_active_steps = vec!["Thinking…".into()];
-                ctx.state.chat_scroll_y = f32::MAX;
+                    .push((user_item_idx, pre_turn_doc));
 
+                let resume_summary = ctx
+                    .state
+                    .acp
+                    .build_resume_summary(ctx.state.chat_sessions.active_session());
+                let project_ctx = ctx.state.acp.build_project_context(&ctx.state.doc);
+
+                ctx.state.ime.committed.clear();
+                ctx.state
+                    .acp
+                    .begin_user_turn(prompt.clone(), Some(user_item_idx));
+                ctx.state.chat_running = true;
+                ctx.state.chat_scroll_y = 100_000.0;
+
+                let now = utc_iso_now();
+                ctx.state.acp.sync_to_session_record(
+                    ctx.state.chat_sessions.active_session_mut(),
+                    &now,
+                );
+                let _ = ctx.state.chat_sessions.save(&ctx.state.settings_dir);
+
+                let acp_arc = Arc::clone(&ctx.acp_controller);
                 let ai_arc = Arc::clone(&ctx.ai_job);
-                // A fresh flag per turn: a stopped turn must stay stopped once the next one starts.
-                ctx.chat_cancel = Arc::new(AtomicBool::new(false));
-                let cancel_flag = Arc::clone(&ctx.chat_cancel);
-                if let Ok(mut j) = ai_arc.lock() {
-                    j.running = true;
-                    j.chat_running = true;
-                    j.chat_stream_partial.clear();
-                    j.chat_active_steps = vec!["Thinking…".into()];
-                }
-                let provider_id = ctx.state.provider_id.clone();
-                let model = ctx.state.model_id.clone();
-                let allow_agent_edits = ctx.state.allow_agent_edits;
-                let config_dir = ctx.state.settings_dir.clone();
-                let reasoning_effort = crate::settings_store::provider_supports_reasoning(&provider_id)
-                    .then(|| openscreen_core::ai::parse_reasoning_effort(&ctx.state.reasoning_effort))
-                    .flatten();
-                let doc_clone = ctx.state.doc.clone();
-                let prompt_owned = prompt.clone();
                 std::thread::spawn(move || {
-                    let mut transport = HttpsSseTransport::new(cfg);
-                    let loop_cfg = AgentLoopConfig {
-                        provider_id,
-                        model,
-                        allow_agent_edits,
-                        reasoning_effort,
-                        max_turns: openscreen_app::agent_host::DEFAULT_CHAT_MAX_TURNS,
+                    let res = match acp_arc.lock() {
+                        Ok(mut ctrl) => ctrl
+                            .send_prompt(&prompt, Some(&project_ctx), resume_summary.as_deref())
+                            .map_err(|e| format!("{e:#}")),
+                        Err(_) => Err("ACP controller mutex poisoned".to_string()),
                     };
-                    #[cfg(windows)]
-                    let secret_vault: Arc<dyn openscreen_core::secrets::SecretStore + Send + Sync> =
-                        Arc::new(crate::vault::credman::WindowsCredentialVault::new());
-                    #[cfg(not(windows))]
-                    let secret_vault: Arc<dyn openscreen_core::secrets::SecretStore + Send + Sync> =
-                        Arc::new(openscreen_core::secrets::InMemorySecretStore::new());
-                    let res = openscreen_app::agent_host::run_mcp_chat_turn_with_vault(
-                        &config_dir,
-                        &doc_clone,
-                        &hist_clone,
-                        &prompt_owned,
-                        &loop_cfg,
-                        &mut transport,
-                        Some(secret_vault),
-                    );
-                    if let Ok(mut j) = ai_arc.lock() {
-                        if cancel_flag.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        j.running = false;
-                        j.chat_running = false;
-                        j.chat_stream_partial.clear();
-                        j.chat_active_steps.clear();
-                        match res {
-                            Ok(out) => {
-                                j.pending_chat_history = Some(out.final_history);
-                                j.pending_chat_replies.push(format!("Assistant: {}", out.answer));
-                                if out.mutated {
-                                    j.pending_mutated_doc = Some(out.after);
-                                }
-                            }
-                            Err(err) => {
-                                j.pending_chat_replies.push(format!("Assistant error: {err:#}"));
-                            }
+                    if let Err(err) = res {
+                        if let Ok(mut j) = ai_arc.lock() {
+                            j.pending_acp_send_error = Some(err);
                         }
                     }
                 });
@@ -12342,19 +12451,20 @@ fn execute_dropdown_action(
         DropdownOptionAction::SelectLocale(code) => {
             sync_hud_locale_and_persist(ctx, &code);
         }
-        DropdownOptionAction::SelectLlmModel(model) => {
+        DropdownOptionAction::AcpSelectModel(model) => {
             ctx.state.focused_input = None;
             handle_ui_hit(
                 hwnd,
                 ctx,
-                UiControlHit::PanelControl(InspectorControlAction::SelectLlmModel(model)),
+                UiControlHit::PanelControl(InspectorControlAction::AcpSelectModel(model)),
             );
         }
-        DropdownOptionAction::SelectReasoningEffort(effort) => {
+        DropdownOptionAction::AcpSelectMode(mode) => {
+            ctx.state.focused_input = None;
             handle_ui_hit(
                 hwnd,
                 ctx,
-                UiControlHit::PanelControl(InspectorControlAction::SelectReasoningEffort(effort)),
+                UiControlHit::PanelControl(InspectorControlAction::AcpSelectMode(mode)),
             );
         }
         DropdownOptionAction::SelectMediaTranscriptLang(lang) => {
@@ -13620,12 +13730,12 @@ fn map_uia_action_to_hit(
         "stage.open" => Some(UiControlHit::AppMenuItem(AppMenuAction::OpenProject)),
         "media.sttLang" => Some(UiControlHit::MediaTranscriptLangDropdown),
         "media.regenTranscript" => Some(UiControlHit::MediaRegenerateTranscript),
-        "chat.compact" => Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize)),
-        "chat.settings" | "chat.setupProvider" => Some(UiControlHit::OpenDialog(ActiveDialog::Settings)),
-        "chat.useFalForChat" => Some(UiControlHit::PanelControl(InspectorControlAction::ActivateFalForChat)),
-        "chat.chooseAnotherProvider" => Some(UiControlHit::PanelControl(InspectorControlAction::OpenSettingsFromChat)),
+        "chat.harness" => Some(UiControlHit::ChatHarnessPill),
+        "chat.settings" => Some(UiControlHit::OpenDialog(ActiveDialog::Settings)),
         "chat.history" => Some(UiControlHit::PanelControl(InspectorControlAction::OpenChatHistory)),
         "chat.new" => Some(UiControlHit::PanelControl(InspectorControlAction::ChatNewConversation)),
+        "chat.model" => Some(UiControlHit::ChatModelPill),
+        "chat.mode" => Some(UiControlHit::ChatModePill),
         "chat.send" => Some(UiControlHit::SendChat),
         "chat.input" => Some(UiControlHit::FocusInput(InputFocusTarget::ChatInput)),
         _ => {
@@ -14204,7 +14314,7 @@ fn complete_wgc_recording_stop(
 
                 // Persist real `.openscreen` project file into Recordings directory
                 let proj_path = rec_dir.join(format!("{stem}.openscreen"));
-                cancel_chat_turn(ctx);
+                disconnect_acp_session(ctx, false);
                 ctx.state.doc = new_doc;
                 ctx.state.load_project_chat();
                 ctx.state.project_path = Some(proj_path.clone());
@@ -15265,25 +15375,23 @@ fn spawn_decode_audio_for_doc(doc: &AxcutDocument, audio: &Arc<Mutex<SharedAudio
     spawn_decode_audio_for_doc_opts(doc, audio, true);
 }
 
-/// Stop the running chat turn and drop what it already returned, so that its answer
-/// and edits cannot land in another project or conversation.
+/// Cancel any running ACP prompt turn cleanly via `AcpChatController::cancel()`.
 fn cancel_chat_turn(ctx: &mut EditorWindowCtx) {
-    if !ctx.state.chat_running {
+    if !ctx.state.chat_running && !ctx.state.acp.streaming {
         return;
     }
-    ctx.state.chat_running = false;
-    ctx.state.chat_stream_partial.clear();
-    ctx.state.chat_active_steps.clear();
-    if let Ok(mut j) = ctx.ai_job.lock() {
-        ctx.chat_cancel.store(true, Ordering::Relaxed);
-        j.running = false;
-        j.chat_running = false;
-        j.chat_stream_partial.clear();
-        j.chat_active_steps.clear();
-        j.pending_chat_history = None;
-        j.pending_chat_replies.clear();
-        j.pending_mutated_doc = None;
-    }
+    let acp_arc = Arc::clone(&ctx.acp_controller);
+    std::thread::spawn(move || {
+        if let Ok(ctrl) = acp_arc.lock() {
+            let _ = ctrl.cancel();
+        }
+    });
+    let _ = ctx.state.apply_acp_event(openscreen_acp::AcpEvent::Error {
+        code: openscreen_acp::AcpErrorKind::Cancelled,
+        message: "Cancelled by user".into(),
+        remediation: None,
+        suggest_fal_fallback: false,
+    });
 }
 
 fn confirm_delete(hwnd: HWND, question: &str) -> bool {
@@ -15387,7 +15495,7 @@ fn open_project_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
             fresh.status_banner = Some(format!("Opened: {}", fresh.doc.project.title));
             // Discard the old receiver even for Save As copies with identical IDs.
             ctx.narration_generation = None;
-            cancel_chat_turn(ctx);
+            disconnect_acp_session(ctx, false);
             ctx.state = fresh;
             ctx.gpu.reset_compositor_session();
             spawn_decode_audio_for_doc(&doc, &ctx.audio);

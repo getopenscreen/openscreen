@@ -236,6 +236,195 @@ public final class OpenScreenMcpRuntime: @unchecked Sendable {
     }
 }
 
+// MARK: - Unified ACP Chat Runtime (`os_app_acp_*`)
+
+/// Thread-safe Swift wrapper around `OsAcpController` backed by Rust `AcpChatController`
+/// and wired directly to `OpenScreenMcpRuntime`'s live editor/capture hosts.
+public final class OpenScreenAcpRuntime: @unchecked Sendable {
+    internal let handle: OpaquePointer
+    private let mcpRuntime: OpenScreenMcpRuntime?
+
+    public init(mcpRuntime: OpenScreenMcpRuntime? = nil, configDirectory: URL? = nil) {
+        self.mcpRuntime = mcpRuntime
+        let mcpHandle = mcpRuntime?.handle
+        if let path = configDirectory?.path, !path.isEmpty {
+            self.handle = path.withCString { cstr in
+                os_app_acp_create(mcpHandle, cstr, path.utf8.count)
+            }
+        } else {
+            self.handle = os_app_acp_create(mcpHandle, nil, 0)
+        }
+    }
+
+    deinit {
+        os_app_acp_destroy(handle)
+    }
+
+    public static func detectHarnesses(
+        configDir: URL? = nil,
+        hasFalKey: Bool
+    ) throws -> AcpDetectionSnapshotDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        if let path = configDir?.path, !path.isEmpty {
+            try path.withCString { ptr in
+                try checkStatus(
+                    os_app_acp_detect_harnesses_json(ptr, path.utf8.count, hasFalKey, &owned)
+                )
+            }
+        } else {
+            try checkStatus(os_app_acp_detect_harnesses_json(nil, 0, hasFalKey, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(AcpDetectionSnapshotDTO.self, from: data)
+    }
+
+    public static func loadConfig(configDir: URL? = nil) throws -> AcpHarnessConfigDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        if let path = configDir?.path, !path.isEmpty {
+            try path.withCString { ptr in
+                try checkStatus(os_app_acp_load_config_json(ptr, path.utf8.count, &owned))
+            }
+        } else {
+            try checkStatus(os_app_acp_load_config_json(nil, 0, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(AcpHarnessConfigDTO.self, from: data)
+    }
+
+    public static func saveConfig(
+        _ config: AcpHarnessConfigDTO,
+        configDir: URL? = nil
+    ) throws {
+        let payload = try bridgeEncoder.encode(config)
+        guard let raw = String(data: payload, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        try raw.withCString { rawPtr in
+            if let path = configDir?.path, !path.isEmpty {
+                try path.withCString { dirPtr in
+                    try checkStatus(
+                        os_app_acp_save_config_json(
+                            dirPtr,
+                            path.utf8.count,
+                            rawPtr,
+                            raw.utf8.count
+                        )
+                    )
+                }
+            } else {
+                try checkStatus(os_app_acp_save_config_json(nil, 0, rawPtr, raw.utf8.count))
+            }
+        }
+    }
+
+    public static func fetchRegistry() throws -> [AcpRegistryAgentDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_acp_fetch_registry_json(&owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([AcpRegistryAgentDTO].self, from: data)
+    }
+
+    public static func installManagedOpenCode(configDir: URL? = nil) throws -> URL {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        if let path = configDir?.path, !path.isEmpty {
+            try path.withCString { ptr in
+                try checkStatus(os_app_acp_install_opencode(ptr, path.utf8.count, &owned))
+            }
+        } else {
+            try checkStatus(os_app_acp_install_opencode(nil, 0, &owned))
+        }
+        return URL(fileURLWithPath: consumeOwnedString(owned))
+    }
+
+    public func connect(request: AcpConnectRequestDTO) throws -> AcpConnectOutcomeDTO {
+        let payload = try bridgeEncoder.encode(request)
+        guard let reqJSON = String(data: payload, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try reqJSON.withCString { ptr in
+            try checkStatus(os_app_acp_connect_json(handle, ptr, reqJSON.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(AcpConnectOutcomeDTO.self, from: data)
+    }
+
+    public func sendPrompt(request: AcpPromptRequestDTO) throws {
+        let payload = try bridgeEncoder.encode(request)
+        guard let reqJSON = String(data: payload, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        try reqJSON.withCString { ptr in
+            try checkStatus(os_app_acp_prompt_json(handle, ptr, reqJSON.utf8.count))
+        }
+    }
+
+    public func sendPrompt(
+        text: String,
+        projectContext: AcpProjectContextSummaryDTO? = nil,
+        resumeSummary: String? = nil
+    ) throws {
+        try sendPrompt(
+            request: AcpPromptRequestDTO(
+                text: text,
+                projectContext: projectContext,
+                resumeSummary: resumeSummary
+            )
+        )
+    }
+
+    public func cancel() throws {
+        try checkStatus(os_app_acp_cancel(handle))
+    }
+
+    public func respondPermission(
+        requestId: String,
+        optionId: String? = nil,
+        allow: Bool
+    ) throws {
+        let resp = AcpPermissionResponseDTO(
+            requestId: requestId,
+            optionId: optionId,
+            allow: allow
+        )
+        let payload = try bridgeEncoder.encode(resp)
+        guard let raw = String(data: payload, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        try raw.withCString { ptr in
+            try checkStatus(os_app_acp_respond_permission_json(handle, ptr, raw.utf8.count))
+        }
+    }
+
+    public func setModel(_ modelId: String) throws {
+        try modelId.withCString { ptr in
+            try checkStatus(os_app_acp_set_model_json(handle, ptr, modelId.utf8.count))
+        }
+    }
+
+    public func setMode(_ modeId: String) throws {
+        try modeId.withCString { ptr in
+            try checkStatus(os_app_acp_set_mode_json(handle, ptr, modeId.utf8.count))
+        }
+    }
+
+    public func pollEvents() throws -> [AcpEventDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_acp_poll_events_json(handle, &owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([AcpEventDTO].self, from: data)
+    }
+
+    public func disconnect() {
+        os_app_acp_disconnect(handle)
+    }
+}
+
 // MARK: - Shared Rust `openscreen-app` Services (`os_app_*`)
 
 public enum OpenScreenAppServices {
@@ -625,26 +814,6 @@ public enum OpenScreenAppServices {
         let json = consumeOwnedString(owned)
         guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode(ChatCompactResultDTO.self, from: data)
-    }
-
-    public static func runAiChatTurnJSON(_ reqJSON: String) throws -> String {
-        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
-        try reqJSON.withCString { cstr in
-            try checkStatus(os_app_ai_chat_turn_json(cstr, reqJSON.utf8.count, &owned))
-        }
-        return consumeOwnedString(owned)
-    }
-
-    public static func runAiChatTurn(request: AppAiChatTurnRequestDTO) throws -> AppAiChatTurnResultDTO {
-        let payload = try bridgeEncoder.encode(request)
-        guard let reqJSON = String(data: payload, encoding: .utf8) else {
-            throw OpenScreenCoreError.invalidUtf8
-        }
-        let respJSON = try runAiChatTurnJSON(reqJSON)
-        guard let data = respJSON.data(using: .utf8) else {
-            throw OpenScreenCoreError.invalidUtf8
-        }
-        return try bridgeDecoder.decode(AppAiChatTurnResultDTO.self, from: data)
     }
 
     // MARK: Recordings, Diagnostics ZIP, Scene Assets & Auto-Zoom

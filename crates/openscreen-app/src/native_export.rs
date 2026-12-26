@@ -760,11 +760,10 @@ mod tests {
                 ]
             }
         });
-        let add_res = openscreen_core::ai::execute_agent_tool_with_checker(
+        let add_res = openscreen_core::shader_effects::apply_shader_effect_op(
             &doc,
             "addEffect",
-            &add_args.to_string(),
-            true,
+            &add_args,
             Some(&crate::mcp_runtime::check_shader_effect_native),
         );
         assert!(add_res.ok, "addEffect failed: {}", add_res.result_json);

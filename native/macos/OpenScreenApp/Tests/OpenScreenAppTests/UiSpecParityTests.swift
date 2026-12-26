@@ -1,4 +1,5 @@
 import Foundation
+import OpenScreenCoreBridge
 import XCTest
 @testable import OpenScreenAppKit
 
@@ -110,6 +111,89 @@ final class UiSpecParityTests: XCTestCase {
         let checkTitle = en.string("menu.checkUpdates")
         XCTAssertFalse(managedMenu.items.contains { $0.title == checkTitle })
         XCTAssertTrue(unmanagedMenu.items.contains { $0.title == checkTitle })
+
+        // 4. Unified ACP Chat timeline state, wizard badge classification, permission scopes & auth remediation
+        let openCodeReady = AcpHarnessEntryDTO(
+            id: "opencode",
+            label: "OpenCode",
+            tagline: "Zero-Node native ACP agent",
+            status: .ready(
+                command: "/opt/homebrew/bin/opencode",
+                args: ["acp"],
+                resolvedPath: "/opt/homebrew/bin/opencode",
+                adapterPath: nil,
+                source: .nativeBinary
+            ),
+            supportsFalOption: true,
+            supportsManagedInstall: true,
+            loginCommand: "opencode auth login",
+            installCommands: ["brew install anomalyco/tap/opencode"]
+        )
+        let wizardBadge: AcpWizardBadgeKind = AcpWizardHelper.badgeKind(for: openCodeReady)
+        XCTAssertTrue(wizardBadge.isReady)
+        XCTAssertTrue(
+            AcpWizardHelper.canConnect(
+                entry: openCodeReady,
+                config: AcpHarnessConfigDTO(harnessId: "opencode", useFalWithOpencode: true),
+                hasFalKey: true
+            )
+        )
+
+        var acpState = AcpChatTimelineState()
+        acpState.apply(
+            event: .initialized(
+                agentName: "OpenCode",
+                agentVersion: "1.0.0",
+                supportsSystemPrompt: true,
+                supportsLoadSession: true,
+                models: [AcpModelOptionDTO(id: "google/gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: nil)],
+                modes: [AcpModeOptionDTO(id: "edit", name: "Edit", description: nil)],
+                authMethods: []
+            ),
+            activeHarnessId: "opencode",
+            defaultLoginCommand: "opencode auth login"
+        )
+        XCTAssertEqual(acpState.selectedModelId, "google/gemini-4-hydrogen")
+        XCTAssertEqual(acpState.selectedModeId, "edit")
+
+        _ = acpState.beginUserPrompt("Add zoom at 2s")
+        let permEffect = acpState.apply(
+            event: .permissionRequest(
+                requestId: "req_parity_1",
+                toolName: "mcp__openscreen__generateNarration",
+                title: "Generate voiceover",
+                description: "Paid fal.ai synthesis",
+                scope: .openScreenPaidMedia,
+                options: [
+                    AcpPermissionOptionDTO(optionId: "allow_once", name: "Allow", kind: .allowOnce),
+                    AcpPermissionOptionDTO(optionId: "reject_once", name: "Deny", kind: .rejectOnce),
+                ]
+            )
+        )
+        if case let .permissionRequested(pending) = permEffect {
+            XCTAssertEqual(pending.badgeKind, AcpPermissionBadgeKind.paidMedia)
+        } else {
+            XCTFail("Expected .permissionRequested effect")
+        }
+        XCTAssertEqual(AcpPermissionBadgeKind(scope: .openScreenMcpMutation), .openScreenEdit)
+        XCTAssertEqual(AcpPermissionBadgeKind(scope: .externalLocalAction), .externalLocal)
+        XCTAssertFalse(AcpWizardHelper.isAutoApprovable(scope: .openScreenPaidMedia, allowOpenscreenEdits: true))
+        XCTAssertFalse(AcpWizardHelper.isAutoApprovable(scope: .externalLocalAction, allowOpenscreenEdits: true))
+
+        let authEffect = acpState.apply(
+            event: .authRequired(
+                harnessId: "claude-code",
+                message: "Login required",
+                loginCommand: "claude login",
+                authMethods: [AcpAuthMethodDTO(id: "oauth", name: "OAuth", description: nil)],
+                suggestFalFallback: true
+            ),
+            activeHarnessId: "claude-code",
+            defaultLoginCommand: "claude login"
+        )
+        XCTAssertEqual(authEffect, .authOrQuotaFailed)
+        XCTAssertEqual(acpState.authBanner?.loginCommand, "claude login")
+        XCTAssertEqual(acpState.authBanner?.suggestFalFallback, true)
 
         let wired: Set<String> = [
             // 1. Floating Recording HUD
@@ -236,12 +320,16 @@ final class UiSpecParityTests: XCTestCase {
             "cap.style_and_position",
             "cap.translate_and_export",
             "chat.composer_and_controls",
+            "chat.acp_wizard",
+            "chat.acp_permission_card",
+            "chat.acp_auth_remediation",
+            "chat.acp_model_mode",
             // 7. Modals
             "dlg.export.mp4_options",
             "dlg.export.gif_options",
             "dlg.export.post_actions",
             "dlg.settings.mcp",
-            "dlg.settings.chat_ai",
+            "dlg.settings.acp_harness",
             "dlg.settings.stt",
             "dlg.settings.voice",
             "dlg.edit_clip.full",

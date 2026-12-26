@@ -5,11 +5,12 @@
 //! IME state, hit-testing) and enables the real GPU/Win32 backend under `#[cfg(windows)]`.
 
 pub use openscreen_app::{
-    avatar_store, chat_store, lucide_data, mcp_runtime, settings_store, shortcuts_store, theme,
-    transcript_ops,
+    acp_runtime, avatar_store, chat_store, lucide_data, mcp_runtime, settings_store,
+    shortcuts_store, theme, transcript_ops,
 };
 pub use openscreen_core::perf_telemetry;
 
+pub mod acp_ui;
 pub mod audio_wasapi;
 pub mod bitmap_cache;
 pub mod camera_preview;
@@ -347,16 +348,19 @@ mod tests {
             .unwrap();
         assert_eq!(plan.total_frames, 1200);
 
-        let mut mock = openscreen_core::ai::MockWireTransport::from_turns([
-            openscreen_core::ai::ModelTurnOutput {
-                text: "Done inspecting project.".into(),
-                tool_calls: Vec::new(),
-                usage: None,
-                raw_sse: None,
-            },
-        ]);
-        let reply = state.trigger_chat_turn("Status?", &mut mock).unwrap();
-        assert_eq!(reply, "Done inspecting project.");
+        // ACP Chat event reducer updates assistant turn cleanly on EditorPilotState
+        state.acp.begin_user_turn("Status?".into(), Some(0));
+        state.apply_acp_event(openscreen_acp::AcpEvent::TextDelta {
+            text: "Done inspecting project.".into(),
+        });
+        state.apply_acp_event(openscreen_acp::AcpEvent::TurnComplete {
+            stop_reason: "end_turn".into(),
+        });
+        assert!(matches!(
+            state.acp.items.last(),
+            Some(crate::acp_ui::AcpChatItem::AssistantTurn { text, streaming: false, .. })
+            if text == "Done inspecting project."
+        ));
     }
 
     #[cfg(windows)]
@@ -677,7 +681,8 @@ mod tests {
             NativeCursorKind::ResizeEw
         );
         state.dialog = ActiveDialog::Settings;
-        state.settings_provider_detail_open = true;
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        state.apply_panel_action(InspectorControlAction::AcpSelectHarness("custom".into()));
         let set_layout_unscrolled = compute_editor_layout(&state, 1440.0, 900.0);
         let input_unscrolled = set_layout_unscrolled
             .dialog_controls
@@ -802,16 +807,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_persistence_and_vault_roundtrip_for_llm_stt_tts() {
+    fn settings_persistence_and_vault_roundtrip_for_acp_stt_tts() {
         use crate::settings_store::{
             load_persisted_settings, resolve_tts_api_key, save_persisted_settings,
-            tts_secret_account, LLM_PROVIDER_SPECS,
+            tts_secret_account,
         };
         use crate::ui_model::{InspectorControlAction, SettingsTab};
-        use openscreen_core::ai_http::HttpsTransportConfig;
         use openscreen_core::secrets::{
-            llm_secret_account, resolve_provider_api_key, InMemorySecretStore, SecretStore,
-            SecretString,
+            resolve_provider_api_key, InMemorySecretStore, SecretStore, SecretString,
         };
 
         let temp_dir = std::env::temp_dir().join(format!(
@@ -822,19 +825,16 @@ mod tests {
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
         state.hydrate_settings(temp_dir.clone(), &vault);
 
-        // Canonical LLM provider ID ("google", not "gemini") + transport config works for every registered provider
-        assert_eq!(state.provider_id, "google");
-        for (idx, (pid, _)) in LLM_PROVIDER_SPECS.iter().enumerate() {
-            state.apply_panel_action(InspectorControlAction::SelectLlmProvider(idx));
-            assert_eq!(&state.provider_id, pid);
-            let base = (!state.llm_base_url.is_empty()).then_some(state.llm_base_url.as_str());
-            let cfg = HttpsTransportConfig::for_provider(pid, SecretString::new("sk-test-123"), base);
-            assert!(cfg.is_ok(), "for_provider failed for {pid}: {cfg:?}");
-        }
+        // Fresh install defaults ACP live edits ON and shows 6 canonical harnesses.
+        assert!(state.acp.config.allow_openscreen_edits);
+        assert_eq!(state.acp.detection.harnesses.len(), 6);
 
-        // Save LLM + TTS secrets into vault & round-trip persisted JSON settings
-        state.apply_panel_action(InspectorControlAction::SelectLlmProvider(0));
-        state.model_id = "gemini-3-flash-preview".into();
+        // Save ACP config + fal.ai Voice/Lip-Sync/Translation key into vault & round-trip.
+        state.apply_panel_action(InspectorControlAction::AcpSelectHarness("opencode".into()));
+        state.acp.config.harness_id = Some("opencode".into());
+        state.apply_panel_action(InspectorControlAction::AcpToggleUseFalWithOpenCode);
+        state.acp.persist_config(&temp_dir).unwrap();
+
         state.apply_panel_action(InspectorControlAction::SelectSttLanguage("fr"));
         state.apply_panel_action(InspectorControlAction::SelectTtsProvider(5)); // fal.ai
         state.apply_panel_action(InspectorControlAction::SelectFalVoiceModel(
@@ -845,16 +845,11 @@ mod tests {
         ));
         state.fal_minimax_voice_id = Some("mm_voice_cached_99".into());
         vault
-            .set_secret(&llm_secret_account("google"), &SecretString::new("AIza-roundtrip-key"))
-            .unwrap();
-        vault
             .set_secret(&tts_secret_account("fal"), &SecretString::new("fal-roundtrip-key"))
             .unwrap();
         save_persisted_settings(&temp_dir, &state.to_persisted_settings()).unwrap();
 
         let loaded = load_persisted_settings(&temp_dir);
-        assert_eq!(loaded.llm_config.provider, "google");
-        assert_eq!(loaded.llm_config.model, "gemini-3-flash-preview");
         assert_eq!(loaded.tts_audio_config.tts_provider, "fal");
         assert_eq!(loaded.tts_audio_config.fal_voice_model, "qwen3-tts-1.7b");
         assert_eq!(loaded.tts_audio_config.fal_video_model, "sync-lipsync-v2-pro");
@@ -866,7 +861,10 @@ mod tests {
 
         let mut reloaded = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
         reloaded.hydrate_settings(temp_dir.clone(), &vault);
-        assert_eq!(reloaded.model_id, "gemini-3-flash-preview");
+        assert_eq!(reloaded.acp.config.harness_id.as_deref(), Some("opencode"));
+        assert!(reloaded.acp.config.use_fal_with_opencode);
+        assert!(reloaded.fal_key_saved);
+        assert!(reloaded.acp.detection.has_fal_key);
         assert_eq!(reloaded.fal_voice_model, "qwen3-tts-1.7b");
         assert_eq!(reloaded.fal_video_model, "sync-lipsync-v2-pro");
         assert_eq!(
@@ -874,12 +872,10 @@ mod tests {
             Some("mm_voice_cached_99")
         );
         assert_eq!(reloaded.stt_language, "fr");
-        let (llm_key, _) = resolve_provider_api_key(&vault, "google", &[]).unwrap();
-        assert_eq!(llm_key.unwrap().expose(), "AIza-roundtrip-key");
         let (tts_key, _) = resolve_tts_api_key(&vault, "fal").unwrap();
         assert_eq!(tts_key.unwrap().expose(), "fal-roundtrip-key");
-        let (fal_llm_key, _) = resolve_provider_api_key(&vault, "fal", &[]).unwrap();
-        assert_eq!(fal_llm_key.unwrap().expose(), "fal-roundtrip-key");
+        let (fal_key, _) = resolve_provider_api_key(&vault, "fal", &[]).unwrap();
+        assert_eq!(fal_key.unwrap().expose(), "fal-roundtrip-key");
 
         reloaded.dialog = ActiveDialog::Settings;
         reloaded.settings_tab = SettingsTab::VoiceLipSync;
@@ -1630,7 +1626,6 @@ mod tests {
         // Four settings tabs share one scrollable body. Switching resets the scroll position.
         state.dialog = ActiveDialog::Settings;
         state.settings_tab = crate::ui_model::SettingsTab::Llm;
-        state.settings_provider_detail_open = false;
         state.dialog_scroll_y = 0.0;
         let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
         let sp = set_lay.dialog_panel.expect("settings panel");
@@ -1646,25 +1641,24 @@ mod tests {
                 "AI settings must render fixed tab `{tab_id}`"
             );
         }
-        let prov_cards = set_lay
+        let acp_cards = set_lay
             .dialog_controls
             .iter()
-            .filter(|c| matches!(c.visual, ControlVisual::ProviderCard { .. }))
+            .filter(|c| matches!(c.visual, ControlVisual::AcpHarnessCard { .. }))
             .count();
         assert_eq!(
-            prov_cards, 9,
-            "Chat AI tab must display fal.ai (All-in-One) first + all 8 BYOK provider cards"
+            acp_cards, 6,
+            "ACP Harness tab must display all 6 canonical harness cards (OpenCode + 4 built-ins + Custom)"
         );
         assert!(
             !set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.hdr"),
-            "Voice & Lip-Sync controls must stay compartmentalized off the Chat AI tab"
+            "Voice & Lip-Sync controls must stay compartmentalized off the ACP Harness tab"
         );
-        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(2));
-        assert!(state.settings_provider_detail_open);
-        let det_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(det_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.back"));
-        state.apply_panel_action(InspectorControlAction::SettingsBackToProviders);
-        assert!(!state.settings_provider_detail_open);
+        state.apply_panel_action(InspectorControlAction::AcpSelectHarness("custom".into()));
+        let custom_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(custom_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.acp.customCmd"));
+        assert!(custom_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.acp.customArgs"));
+        state.apply_panel_action(InspectorControlAction::AcpSelectHarness("opencode".into()));
 
         // Switching tabs resets scroll and shows each compartment cleanly
         state.dialog_scroll_y = 120.0;
@@ -1790,40 +1784,37 @@ mod tests {
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
         state.padding_pct = 45.0;
 
-        // 1. Centered 4-tab AI Settings (`652×660` -> y=119 at 898h) & `← Back` hit-test returns cleanly to providers
+        // 1. Centered 4-tab AI Settings (`696×660` -> y=119 at 898h) & ACP harness card hit-testing
         state.dialog = ActiveDialog::Settings;
         state.settings_tab = crate::ui_model::SettingsTab::Llm;
-        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(1));
-        assert!(state.settings_provider_detail_open);
         let det_lay = compute_editor_layout(&state, 1438.0, 898.0);
         let sp = det_lay.dialog_panel.expect("settings panel");
         assert!((sp.y - 119.0).abs() <= 1.0, "centered AI settings panel.y={}", sp.y);
         let body_r = det_lay.dialog_body_rect.expect("settings body rect");
-        let back_btn = det_lay
+        let oc_card = det_lay
             .dialog_controls
             .iter()
-            .find(|c| c.id == "dlg.set.back")
-            .expect("dlg.set.back control");
+            .find(|c| c.id == "dlg.set.acp.card.opencode")
+            .expect("dlg.set.acp.card.opencode control");
         assert!(
-            back_btn.rect.y >= body_r.y && back_btn.rect.y + back_btn.rect.height <= body_r.y + body_r.height,
-            "dlg.set.back should sit cleanly inside body_rect: {:?} vs {:?}",
-            back_btn.rect,
+            oc_card.rect.y >= body_r.y
+                && oc_card.rect.y + oc_card.rect.height <= body_r.y + body_r.height,
+            "OpenCode card should sit cleanly inside body_rect: {:?} vs {:?}",
+            oc_card.rect,
             body_r
         );
         let hit = hit_test_editor_ui(
             &state,
             &det_lay,
-            back_btn.rect.x + back_btn.rect.width * 0.5,
-            back_btn.rect.y + back_btn.rect.height * 0.5,
+            oc_card.rect.x + oc_card.rect.width * 0.5,
+            oc_card.rect.y + oc_card.rect.height * 0.5,
         );
         assert_eq!(
             hit,
             Some(UiControlHit::PanelControl(
-                InspectorControlAction::SettingsBackToProviders
+                InspectorControlAction::AcpSelectHarness("opencode".into())
             ))
         );
-        state.apply_panel_action(InspectorControlAction::SettingsBackToProviders);
-        assert!(!state.settings_provider_detail_open);
 
         // 2. Export modal exact Legacy label "Quality" & exact y=54..446 (border y=53..444) geometry
         state.dialog = ActiveDialog::Export;
@@ -2589,17 +2580,15 @@ mod tests {
             .iter()
             .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::WhisperModel)));
         state.settings_tab = crate::ui_model::SettingsTab::Llm;
-        state.provider_id = "openai".into();
-        state.settings_provider_detail_open = true;
-        let llm_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(llm_lay
+        let acp_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(acp_lay
             .dialog_controls
             .iter()
-            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::LlmModel)));
-        assert!(llm_lay
+            .any(|c| c.action == InspectorControlAction::AcpConnect));
+        assert!(acp_lay
             .dialog_controls
             .iter()
-            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::ReasoningEffort)));
+            .any(|c| c.action == InspectorControlAction::AcpRecheckHarnesses));
         state.dialog = ActiveDialog::None;
 
         // 2. B-11: HUD DeviceSettings renders 6 mics and 5 cams without `.take(4)` cap and scrolls.
@@ -5017,67 +5006,45 @@ mod tests {
             "en",
         );
 
-        // 1. Chat AI tab puts `fal.ai (All-in-One)` FIRST and preserves ALL 8 existing BYOK LLM providers
+        // 1. ACP Harness tab shows 6 canonical harnesses (OpenCode 1st-class featured + 4 built-ins + Custom)
         state.dialog = ActiveDialog::Settings;
         state.settings_tab = crate::ui_model::SettingsTab::Llm;
         let chat_lay = compute_editor_layout(&state, 1440.0, 900.0);
         let cards: Vec<_> = chat_lay
             .dialog_controls
             .iter()
-            .filter(|c| matches!(c.visual, crate::ui_model::ControlVisual::ProviderCard { .. }))
+            .filter(|c| matches!(c.visual, crate::ui_model::ControlVisual::AcpHarnessCard { .. }))
             .collect();
-        assert_eq!(cards.len(), 9, "fal.ai + all 8 existing BYOK providers");
-        assert_eq!(cards[0].id, "dlg.set.llm.prov.fal");
-        assert_eq!(cards[0].label, "fal.ai (All-in-One)");
-        for pid in [
-            "anthropic",
-            "openai",
-            "google",
-            "mistral",
-            "openrouter",
-            "minimax",
-            "minimax-token-plan",
-            "openai-compatible",
-        ] {
-            assert!(
-                cards.iter().any(|c| c.id == format!("dlg.set.llm.prov.{pid}")),
-                "existing provider card `{pid}` must stay intact"
-            );
-        }
-        // Featured `fal.ai` card must not overlap the row below it
-        assert!(cards[0].rect.y + cards[0].rect.height < cards[1].rect.y);
-
-        // Opening `fal` detail view in Chat AI shows `Get fal.ai key ↗`, OpenRouter base URL, & curated models
-        let fal_idx = crate::settings_store::LLM_PROVIDER_SPECS
-            .iter()
-            .position(|(id, _)| *id == "fal")
-            .unwrap();
-        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(fal_idx));
-        assert_eq!(state.provider_id, "fal");
-        assert_eq!(state.model_id, "google/gemini-4-hydrogen");
+        assert_eq!(cards.len(), 6, "OpenCode + 4 built-in ACP harnesses + Custom");
+        let card_ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(
-            state.available_llm_models.len(),
-            crate::settings_store::FAL_LLM_DEFAULT_MODELS.len()
+            card_ids,
+            vec![
+                "dlg.set.acp.card.opencode",
+                "dlg.set.acp.card.claude-code",
+                "dlg.set.acp.card.codex",
+                "dlg.set.acp.card.antigravity",
+                "dlg.set.acp.card.deepseek-harness",
+                "dlg.set.acp.card.custom",
+            ]
         );
-        let fal_det = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(fal_det.dialog_controls.iter().any(|c| {
-            c.id == "dlg.set.getFalKey"
-                && c.action == InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
-        }));
-        assert!(fal_det.dialog_controls.iter().any(|c| {
-            c.id == "dlg.set.llmBaseUrl"
-                && c.value_label == "https://fal.run/openrouter/router/openai/v1"
-        }));
-        assert!(fal_det.dialog_controls.iter().any(|c| c.id == "dlg.set.llmModelMenu"));
-        assert!(fal_det.dialog_controls.iter().any(|c| c.id == "dlg.set.reasoningEffort"));
+        assert_eq!(cards[0].label, "OpenCode");
+        // Featured OpenCode card must not overlap the row below it
+        assert!(cards[0].rect.y + cards[0].rect.height < cards[1].rect.y);
+        assert!(chat_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.acp.opencodeFal"));
+        assert!(chat_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.acp.registryTop"));
+        assert!(chat_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.acp.recheck"));
+        assert!(chat_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.acp.connect"));
+        assert!(chat_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.acp.allowEdits"));
 
-        // Saving fal key in shared vault updates BOTH Chat AI and Voice & Lip-Sync statuses
+        // Saving fal key in vault updates Voice, Lip-Sync & Translation status AND OpenCode's fal.ai awareness
         let vault = InMemorySecretStore::new();
         vault
             .set_secret(&llm_secret_account("fal"), &SecretString::new("fal-live-demo-9999"))
             .unwrap();
         state.refresh_credential_statuses(&vault);
-        assert!(state.settings_api_key_status.starts_with("Vault ("));
+        assert!(state.fal_key_saved);
+        assert!(state.acp.detection.has_fal_key);
         assert!(state.settings_tts_key_status.as_ref().is_ok_and(|s| s.starts_with("Vault (")));
 
         // 2. Voice & Lip-Sync tab renders clean `fal.ai` controls with ZERO ElevenLabs/Kokoro/Piper/SetupGuide clutter
@@ -5196,9 +5163,24 @@ mod tests {
         ));
         assert!(state.settings_status_line.is_empty());
 
-        // 6. DEF-R18-1: Short chat with `chat_scroll_y = f32::MAX` clamps to 0.0 so bubbles & Copy stay visible
+        // 6. DEF-R18-1: Short connected ACP chat with `chat_scroll_y = f32::MAX` clamps to 0.0 so Copy stays visible
+        state.dialog = ActiveDialog::None;
         state.chat_open = true;
-        state.chat_messages = vec!["User: Say OK".into(), "Assistant: OK".into()];
+        state.acp.phase = crate::acp_ui::AcpConnectionPhase::Connected;
+        state.acp.config.harness_id = Some("opencode".into());
+        state.acp.items = vec![
+            crate::acp_ui::AcpChatItem::UserMessage {
+                text: "Say OK".into(),
+                checkpoint_idx: None,
+            },
+            crate::acp_ui::AcpChatItem::AssistantTurn {
+                text: "OK".into(),
+                thought: String::new(),
+                thought_expanded: false,
+                tool_calls: Vec::new(),
+                streaming: false,
+            },
+        ];
         state.chat_scroll_y = f32::MAX;
         let chat_lay = compute_editor_layout(&state, 1440.0, 900.0);
         let copy_btn = chat_lay
@@ -5707,9 +5689,9 @@ mod tests {
         }
         let expected_tabs = [
             ("dlg.set.tab.mcp", "MCP"),
-            ("dlg.set.tab.chat", "Chat AI"),
+            ("dlg.set.tab.chat", "ACP Harness"),
             ("dlg.set.tab.transcription", "Transcription"),
-            ("dlg.set.tab.voice", "Voice & Lip-Sync"),
+            ("dlg.set.tab.voice", "Voice, Lip-Sync & Translation"),
         ];
         let mut prev_right = -1.0_f32;
         for (tid, lbl) in expected_tabs {
@@ -6419,42 +6401,29 @@ mod tests {
     }
 
     #[test]
-    fn wave3_p1_2_chat_onboarding_never_overlaps_composer_at_1024x768() {
+    fn wave3_p1_2_chat_acp_wizard_fits_cleanly_above_composer_at_1024x768() {
         use crate::ui_model::{
-            compute_chat_onboarding_layout, compute_editor_layout, create_demo_project_document,
-            EditorPilotState,
+            compute_editor_layout, create_demo_project_document, EditorPilotState,
         };
 
         let mut state =
             EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en-US");
         state.chat_open = true;
-        state.settings_api_key_status = "Not set".into();
-        state.chat_history.clear();
+        state.acp.config.harness_id = None;
+        state.acp.phase = crate::acp_ui::AcpConnectionPhase::Disconnected;
+        assert!(state.acp.should_show_wizard());
 
         for (w, h) in [(1024.0_f32, 768.0_f32), (1024.0_f32, 720.0_f32)] {
             let lay = compute_editor_layout(&state, w, h);
-            let ob = compute_chat_onboarding_layout(lay.chat_messages_rect, state.chat_scroll_y);
             let feed_bottom = lay.chat_messages_rect.y + lay.chat_messages_rect.height;
-            let composer_top = feed_bottom.min(lay.chat_input_rect.y - 4.0);
             assert!(
-                ob.btn_rect.y + ob.btn_rect.height <= composer_top + 0.5,
-                "At {w}x{h} onboarding CTA ({}..{}) must sit above composer top ({composer_top})",
-                ob.btn_rect.y,
-                ob.btn_rect.y + ob.btn_rect.height
+                feed_bottom <= lay.chat_input_rect.y,
+                "At {w}x{h} wizard feed ({feed_bottom}) must sit strictly above chat_input_rect ({})",
+                lay.chat_input_rect.y
             );
-            assert!(
-                ob.btn_rect.y + ob.btn_rect.height <= feed_bottom + 0.5,
-                "At {w}x{h} onboarding CTA bottom ({}) must fit above initial scroll fold ({feed_bottom})",
-                ob.btn_rect.y + ob.btn_rect.height
-            );
-            assert!(
-                ob.btn_rect.y + ob.btn_rect.height <= lay.chat_input_rect.y,
-                "At {w}x{h} onboarding CTA must never collide with chat_input_rect"
-            );
-            assert!(
-                ob.title_rect.y >= lay.chat_messages_rect.y - 0.5,
-                "At {w}x{h} onboarding title must stay inside chat feed rect"
-            );
+            assert!(lay.chat_controls.iter().any(|c| c.id == "chat.wiz.card.opencode"));
+            assert!(lay.chat_controls.iter().any(|c| c.id == "chat.wiz.connect"));
+            assert!(lay.chat_controls.iter().any(|c| c.id == "chat.wiz.recheck"));
         }
     }
 
@@ -7251,181 +7220,453 @@ mod tests {
     }
 
     #[test]
-    fn fal_saved_key_chat_cta_three_state_badges_and_explicit_activation() {
-        use crate::settings_store::{load_persisted_settings, tts_secret_account};
+    fn acp_wizard_settings_badges_chat_panels_permissions_auth_undo_and_zero_legacy_refs() {
+        use crate::acp_runtime::{AcpConnectOutcome, AcpDetectionSnapshot, HarnessCatalogEntry};
+        use crate::acp_ui::{AcpBadgeKind, AcpChatItem, AcpConnectionPhase, AcpToolCallStatus};
+        use crate::settings_store::tts_secret_account;
         use crate::ui_model::{
             compute_editor_layout, hit_test_editor_ui, ActiveDialog, ControlVisual,
-            EditorPilotState, InspectorControlAction, ProviderCardBadgeState, SettingsTab,
-            UiControlHit,
+            EditorPilotState, InspectorControlAction, SettingsTab, UiControlHit,
+        };
+        use openscreen_acp::{
+            AcpErrorKind, AcpEvent, DetectionSource, HarnessDetectionStatus, ModeOption,
+            ModelOption, PermissionOption, PermissionOptionKind, PermissionScope, PlanEntry,
+            SandboxKind,
         };
         use openscreen_core::secrets::{InMemorySecretStore, SecretStore, SecretString};
+        use std::path::PathBuf;
 
         let temp_dir = std::env::temp_dir().join(format!(
-            "openscreen_win_fal_ux_{}",
-            openscreen_core::store::next_unique_id("t")
+            "openscreen_win_acp_e2e_{}",
+            openscreen_core::store::next_unique_id("a")
         ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
         let vault = InMemorySecretStore::new();
-        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
-        state.hydrate_settings(temp_dir.clone(), &vault);
-        state.chat_open = true;
-        state.chat_history.clear();
-
-        // Initially unconfigured `google` with no `fal` key saved.
-        assert_eq!(state.provider_id, "google");
-        assert_eq!(state.settings_api_key_status, "Not set");
-        assert!(!state.is_chat_provider_configured());
-        assert!(!state.fal_key_saved_for_chat_cta());
-
-        // Save `fal` key via Voice & Lip-Sync account: must NOT silently switch Chat off `google`.
         vault
             .set_secret(&tts_secret_account("fal"), &SecretString::new("fal-voice-key-1234"))
             .unwrap();
-        state.refresh_credential_statuses(&vault);
-        assert_eq!(state.provider_id, "google");
-        assert_eq!(state.settings_api_key_status, "Not set");
-        assert!(!state.is_chat_provider_configured());
-        assert!(state.fal_key_saved_for_chat_cta());
 
-        // Chat welcome exposes primary (`ActivateFalForChat`) and secondary (`OpenSettingsFromChat`) buttons.
-        for (w, h) in [(1440.0_f32, 900.0_f32), (1024.0_f32, 768.0_f32)] {
-            let lay = compute_editor_layout(&state, w, h);
-            let pri = lay
-                .chat_fal_primary_btn
-                .expect("primary fal chat CTA must be laid out");
-            let sec = lay
-                .chat_fal_secondary_btn
-                .expect("secondary choose-provider CTA must be laid out");
-            assert!(
-                sec.y + sec.height <= lay.chat_input_rect.y,
-                "At {w}x{h} fal CTA buttons must not overlap composer"
-            );
-            assert_eq!(
-                hit_test_editor_ui(&state, &lay, pri.x + pri.width * 0.5, pri.y + pri.height * 0.5),
-                Some(UiControlHit::PanelControl(
-                    InspectorControlAction::ActivateFalForChat
-                ))
-            );
-            assert_eq!(
-                hit_test_editor_ui(&state, &lay, sec.x + sec.width * 0.5, sec.y + sec.height * 0.5),
-                Some(UiControlHit::PanelControl(
-                    InspectorControlAction::OpenSettingsFromChat
-                ))
-            );
-        }
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.hydrate_settings(temp_dir.clone(), &vault);
+        state.chat_open = true;
 
-        // AI Settings -> Chat AI tab shows 3 distinct badge states + 1-click `Use for Chat` on fal banner.
+        // Inject deterministic snapshot exercising ALL 4 granular badge states
+        state.acp.detection = AcpDetectionSnapshot {
+            sandbox_kind: SandboxKind::None,
+            has_fal_key: true,
+            harnesses: vec![
+                HarnessCatalogEntry {
+                    id: "opencode".into(),
+                    label: "OpenCode".into(),
+                    tagline: "Zero-Node native ACP agent".into(),
+                    status: HarnessDetectionStatus::Ready {
+                        command: PathBuf::from(r"C:\tools\opencode.exe"),
+                        args: vec!["acp".into()],
+                        resolved_path: PathBuf::from(r"C:\tools\opencode.exe"),
+                        adapter_path: None,
+                        source: DetectionSource::ManagedInstall,
+                    },
+                    supports_fal_option: true,
+                    supports_managed_install: true,
+                    login_command: Some("opencode auth login".into()),
+                    install_commands: vec!["winget install SST.opencode".into()],
+                },
+                HarnessCatalogEntry {
+                    id: "claude-code".into(),
+                    label: "Claude Code".into(),
+                    tagline: "Anthropic Claude Code via ACP adapter".into(),
+                    status: HarnessDetectionStatus::MissingAdapter {
+                        agent_binary_path: PathBuf::from(r"C:\Users\me\claude.exe"),
+                        missing_detail: "Found `claude`, but `@agentclientprotocol/claude-agent-acp` / `npx` is missing.".into(),
+                        install_hint: "npm install -g @agentclientprotocol/claude-agent-acp".into(),
+                    },
+                    supports_fal_option: false,
+                    supports_managed_install: false,
+                    login_command: Some("claude login".into()),
+                    install_commands: vec!["irm https://claude.ai/install.ps1 | iex".into()],
+                },
+                HarnessCatalogEntry {
+                    id: "codex".into(),
+                    label: "Codex".into(),
+                    tagline: "OpenAI Codex CLI via ACP adapter".into(),
+                    status: HarnessDetectionStatus::NotInstalled {
+                        install_steps_for_os: vec!["npm install -g @openai/codex".into()],
+                        supports_managed_download: false,
+                    },
+                    supports_fal_option: false,
+                    supports_managed_install: false,
+                    login_command: Some("codex login".into()),
+                    install_commands: vec!["npm install -g @openai/codex".into()],
+                },
+                HarnessCatalogEntry {
+                    id: "antigravity".into(),
+                    label: "Antigravity (agy)".into(),
+                    tagline: "Google Antigravity CLI".into(),
+                    status: HarnessDetectionStatus::SandboxBlocked {
+                        reason: "Host binary blocked inside sandbox confinement.".into(),
+                        suggest_external_mcp_http: true,
+                    },
+                    supports_fal_option: false,
+                    supports_managed_install: false,
+                    login_command: Some("agy login".into()),
+                    install_commands: vec!["Install agy".into()],
+                },
+                HarnessCatalogEntry {
+                    id: "deepseek-harness".into(),
+                    label: "DeepSeek Harness (dsh)".into(),
+                    tagline: "DeepSeek Harness".into(),
+                    status: HarnessDetectionStatus::NotInstalled {
+                        install_steps_for_os: vec!["Install dsh".into()],
+                        supports_managed_download: false,
+                    },
+                    supports_fal_option: false,
+                    supports_managed_install: false,
+                    login_command: Some("dsh login".into()),
+                    install_commands: vec!["Install dsh".into()],
+                },
+                HarnessCatalogEntry {
+                    id: "custom".into(),
+                    label: "Custom ACP Agent".into(),
+                    tagline: "Bring any ACP binary".into(),
+                    status: HarnessDetectionStatus::NotInstalled {
+                        install_steps_for_os: vec!["Specify custom command".into()],
+                        supports_managed_download: false,
+                    },
+                    supports_fal_option: false,
+                    supports_managed_install: false,
+                    login_command: None,
+                    install_commands: Vec::new(),
+                },
+            ],
+        };
+
+        // 1. Settings -> ACP Harness renders all 4 badge kinds cleanly with zero overlap
         state.dialog = ActiveDialog::Settings;
         state.settings_tab = SettingsTab::Llm;
         let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        let fal_card = set_lay
-            .dialog_controls
-            .iter()
-            .find(|c| c.id == "dlg.set.llm.prov.fal")
-            .expect("fal banner card");
-        assert!(matches!(
-            fal_card.visual,
-            ControlVisual::ProviderCard {
-                badge_state: ProviderCardBadgeState::KeySaved,
-                connected: false,
-                ..
+        let badge_of = |id: &str| {
+            let c = set_lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == format!("dlg.set.acp.card.{id}"))
+                .unwrap_or_else(|| panic!("missing card {id}"));
+            match c.visual {
+                ControlVisual::AcpHarnessCard { badge_kind, .. } => badge_kind,
+                ref other => panic!("unexpected visual for {id}: {other:?}"),
             }
-        ));
-        assert_eq!(fal_card.value_label, "Key saved");
-        let use_btn = set_lay
+        };
+        assert_eq!(badge_of("opencode"), AcpBadgeKind::Ready);
+        assert_eq!(badge_of("claude-code"), AcpBadgeKind::MissingAdapter);
+        assert_eq!(badge_of("codex"), AcpBadgeKind::NotInstalled);
+        assert_eq!(badge_of("antigravity"), AcpBadgeKind::SandboxBlocked);
+
+        // Verify pairwise non-overlap across all ACP Harness Settings body controls
+        let acp_body: Vec<_> = set_lay
             .dialog_controls
             .iter()
-            .find(|c| c.id == "dlg.set.llm.useFalForChat")
-            .expect("Use for Chat button must appear when fal key is saved but inactive");
-        assert_eq!(use_btn.action, InspectorControlAction::ActivateFalForChat);
-        assert!(
-            fal_card.rect.x + fal_card.rect.width <= use_btn.rect.x,
-            "fal banner and Use for Chat button must not overlap"
+            .filter(|c| c.id.starts_with("dlg.set.acp."))
+            .collect();
+        for i in 0..acp_body.len() {
+            for j in (i + 1)..acp_body.len() {
+                let a = acp_body[i].rect;
+                let b = acp_body[j].rect;
+                let ox = a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5;
+                let oy = a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+                assert!(
+                    !(ox && oy),
+                    "ACP Settings controls {} and {} overlapped: {:?} vs {:?}",
+                    acp_body[i].id,
+                    acp_body[j].id,
+                    a,
+                    b
+                );
+            }
+        }
+
+        // Selecting SandboxBlocked harness exposes 1-click Live MCP HTTP snippet button
+        state.apply_panel_action(InspectorControlAction::AcpSelectHarness("antigravity".into()));
+        let sb_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(sb_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.acp.copyMcpSnippet"
+                && c.action == InspectorControlAction::AcpCopyLiveMcpSnippet));
+
+        // Selecting MissingAdapter harness exposes exact missing adapter detail + copy install cmd
+        state.apply_panel_action(InspectorControlAction::AcpSelectHarness("claude-code".into()));
+        let ma_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let ma_diag = ma_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.acp.diag")
+            .expect("missing adapter diag");
+        assert!(matches!(
+            &ma_diag.visual,
+            ControlVisual::AcpStatusBanner { subtitle, .. }
+            if subtitle.contains("claude-agent-acp")
+        ));
+        assert!(ma_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.acp.copyInstall"));
+
+        // Voice, Lip-Sync & Translation tab keeps fal.ai key UI intact
+        state.settings_tab = SettingsTab::VoiceLipSync;
+        let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(voice_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.falSharedNote"));
+
+        // 2. Inline Chat Panel ACP Setup Wizard renders & hit-tests Connect when disconnected
+        state.dialog = ActiveDialog::None;
+        state.apply_panel_action(InspectorControlAction::AcpSelectHarness("opencode".into()));
+        assert!(state.acp.should_show_wizard());
+        let wiz_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(wiz_lay.chat_controls.iter().any(|c| c.id == "chat.wiz.card.opencode"));
+        assert!(wiz_lay.chat_controls.iter().any(|c| c.id == "chat.wiz.opencodeFal"));
+        assert!(wiz_lay.chat_controls.iter().any(|c| c.id == "chat.wiz.connect"));
+
+        // 3. Connect ACP session -> active Chat panel with model/mode pills, thought toggle,
+        //    tool cards, plan strip, OpenScreen MCP vs External permission cards, Auth/Quota
+        //    remediation, and Undo AI full-turn rewind!
+        state.acp.apply_connect_outcome(
+            "claude-code".into(),
+            AcpConnectOutcome {
+                session_id: "sess_live_42".into(),
+                resumed: false,
+                agent_name: "Claude Code".into(),
+                agent_version: Some("1.0".into()),
+                supports_system_prompt: true,
+                models: vec![
+                    ModelOption {
+                        id: "claude-sonnet".into(),
+                        name: "Claude Sonnet".into(),
+                        description: None,
+                    },
+                    ModelOption {
+                        id: "claude-opus".into(),
+                        name: "Claude Opus".into(),
+                        description: None,
+                    },
+                ],
+                modes: vec![
+                    ModeOption {
+                        id: "edit".into(),
+                        name: "Edit".into(),
+                        description: None,
+                    },
+                    ModeOption {
+                        id: "ask".into(),
+                        name: "Ask".into(),
+                        description: None,
+                    },
+                ],
+                auth_methods: Vec::new(),
+                mcp_url: "http://127.0.0.1:50123/mcp".into(),
+            },
+        );
+        assert!(!state.acp.should_show_wizard());
+        assert_eq!(state.acp.phase, AcpConnectionPhase::Connected);
+
+        // Capture pre-turn Undo AI snapshot before prompt, mutate doc, verify Undo AI rewinds
+        let orig_zoom_count = state.doc.zoom_ranges.len();
+        state.chat_undo_batch_doc = Some(state.doc.clone());
+        state.doc.zoom_ranges.clear();
+        assert_eq!(state.doc.zoom_ranges.len(), 0);
+
+        state.acp.begin_user_turn("Polish zooms".into(), Some(0));
+        state.apply_acp_event(AcpEvent::ThoughtDelta {
+            text: "Checking zooms on clip_1".into(),
+        });
+        state.apply_acp_event(AcpEvent::PlanUpdate {
+            entries: vec![PlanEntry {
+                content: "Review timeline".into(),
+                priority: None,
+                status: "completed".into(),
+            }],
+        });
+        state.apply_acp_event(AcpEvent::ToolCallStart {
+            id: "tc_z".into(),
+            name: "mcp__openscreen__addZoom".into(),
+            title: "Add zoom".into(),
+            scope: PermissionScope::OpenScreenMcpMutation,
+            args_summary: Some("{\"depth\":2}".into()),
+        });
+        state.apply_acp_event(AcpEvent::ToolCallUpdate {
+            id: "tc_z".into(),
+            status: "completed".into(),
+            result_summary: Some("Added zoom".into()),
+            is_error: false,
+        });
+        state.apply_acp_event(AcpEvent::PermissionRequest {
+            request_id: "req_paid".into(),
+            tool_name: "mcp__openscreen__generateNarration".into(),
+            title: "Generate voiceover".into(),
+            description: Some("fal.ai paid generation".into()),
+            scope: PermissionScope::OpenScreenPaidMedia,
+            options: vec![
+                PermissionOption {
+                    option_id: "allow_once".into(),
+                    name: "Allow".into(),
+                    kind: PermissionOptionKind::AllowOnce,
+                },
+                PermissionOption {
+                    option_id: "reject_once".into(),
+                    name: "Deny".into(),
+                    kind: PermissionOptionKind::RejectOnce,
+                },
+            ],
+        });
+        state.apply_acp_event(AcpEvent::TextDelta {
+            text: "Updated your zooms.".into(),
+        });
+
+        let active_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(active_lay.chat_model_pill_rect.width > 0.0);
+        assert!(active_lay.chat_mode_pill_rect.width > 0.0);
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &active_lay,
+                active_lay.chat_model_pill_rect.x + active_lay.chat_model_pill_rect.width * 0.5,
+                active_lay.chat_model_pill_rect.y + active_lay.chat_model_pill_rect.height * 0.5,
+            ),
+            Some(UiControlHit::ChatModelPill)
         );
         assert_eq!(
             hit_test_editor_ui(
                 &state,
-                &set_lay,
-                use_btn.rect.x + use_btn.rect.width * 0.5,
-                use_btn.rect.y + use_btn.rect.height * 0.5
+                &active_lay,
+                active_lay.chat_mode_pill_rect.x + active_lay.chat_mode_pill_rect.width * 0.5,
+                active_lay.chat_mode_pill_rect.y + active_lay.chat_mode_pill_rect.height * 0.5,
+            ),
+            Some(UiControlHit::ChatModePill)
+        );
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &active_lay,
+                active_lay.chat_harness_pill_rect.x + active_lay.chat_harness_pill_rect.width * 0.5,
+                active_lay.chat_harness_pill_rect.y + active_lay.chat_harness_pill_rect.height * 0.5,
+            ),
+            Some(UiControlHit::ChatHarnessPill)
+        );
+        assert!(active_lay.chat_controls.iter().any(|c| c.id == "chat.plan"));
+        assert!(active_lay.chat_controls.iter().any(|c| c.id == "chat.thought.1"));
+        assert!(active_lay.chat_controls.iter().any(|c| c.id == "chat.tool.1.0"));
+        assert!(active_lay.chat_controls.iter().any(|c| c.id == "chat.undoAi"));
+        assert!(active_lay.chat_controls.iter().any(|c| c.id == "chat.switchHarness"));
+        let perm_card = active_lay
+            .chat_controls
+            .iter()
+            .find(|c| c.id == "chat.perm.card")
+            .expect("permission card");
+        assert!(matches!(
+            perm_card.visual,
+            ControlVisual::AcpPermissionCard {
+                scope: PermissionScope::OpenScreenPaidMedia,
+                ..
+            }
+        ));
+        let allow_btn = active_lay
+            .chat_controls
+            .iter()
+            .find(|c| c.id == "chat.perm.allow")
+            .expect("allow button");
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &active_lay,
+                allow_btn.rect.x + allow_btn.rect.width * 0.5,
+                allow_btn.rect.y + allow_btn.rect.height * 0.5
             ),
             Some(UiControlHit::PanelControl(
-                InspectorControlAction::ActivateFalForChat
+                InspectorControlAction::AcpRespondPermission {
+                    request_id: "req_paid".into(),
+                    allow: true
+                }
             ))
         );
-        let google_card = set_lay
-            .dialog_controls
-            .iter()
-            .find(|c| c.id == "dlg.set.llm.prov.google")
-            .expect("google card");
+
+        // Toggle thinking expand/collapse via PanelControl action
+        state.apply_panel_action(InspectorControlAction::AcpToggleThought(1));
         assert!(matches!(
-            google_card.visual,
-            ControlVisual::ProviderCard {
-                badge_state: ProviderCardBadgeState::NotConfigured,
+            &state.acp.items[1],
+            AcpChatItem::AssistantTurn {
+                thought_expanded: true,
+                tool_calls,
                 ..
-            }
+            } if tool_calls.len() == 1 && tool_calls[0].status == AcpToolCallStatus::Done
         ));
 
-        // Voice & Lip-Sync tab shows shared-key confirmation note when fal key is present.
-        state.settings_tab = SettingsTab::VoiceLipSync;
-        let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        let note = voice_lay
-            .dialog_controls
+        // Undo AI rewinds entire AI turn back to pre-turn document snapshot
+        state.apply_panel_action(InspectorControlAction::ChatUndoBatch);
+        assert_eq!(state.doc.zoom_ranges.len(), orig_zoom_count);
+        assert!(state.chat_undo_batch_doc.is_none());
+
+        // Quota error surfaces remediation banner + 1-click Switch to OpenCode + fal.ai
+        state.apply_acp_event(AcpEvent::Error {
+            code: AcpErrorKind::QuotaExceeded,
+            message: "HTTP 429 Extra Usage quota limit".into(),
+            remediation: None,
+            suggest_fal_fallback: true,
+        });
+        let err_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let sw_fal = err_lay
+            .chat_controls
             .iter()
-            .find(|c| c.id == "dlg.set.tts.falSharedNote")
-            .expect("Voice & Lip-Sync shared key helper note");
-        assert!(note.label.contains("Shared with Chat AI"));
-
-        // Explicit `ActivateFalForChat` activates fal + default model, refreshes status, and persists llm-config.json.
-        state.activate_fal_for_chat(&vault).unwrap();
-        assert_eq!(state.provider_id, "fal");
-        assert_eq!(state.model_id, "google/gemini-4-hydrogen");
-        assert_ne!(state.settings_api_key_status, "Not set");
-        assert!(state.is_chat_provider_configured());
-        assert!(!state.fal_key_saved_for_chat_cta());
-
-        let persisted = load_persisted_settings(&temp_dir);
-        assert_eq!(persisted.llm_config.provider, "fal");
-        assert_eq!(persisted.llm_config.model, "google/gemini-4-hydrogen");
-
-        // Chat AI tab now marks fal as Active and hides `Use for Chat`.
-        state.settings_tab = SettingsTab::Llm;
-        let active_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        let fal_active_card = active_lay
-            .dialog_controls
-            .iter()
-            .find(|c| c.id == "dlg.set.llm.prov.fal")
-            .expect("fal active card");
-        assert!(matches!(
-            fal_active_card.visual,
-            ControlVisual::ProviderCard {
-                badge_state: ProviderCardBadgeState::Active,
-                connected: true,
-                ..
-            }
-        ));
-        assert!(
-            !active_lay
-                .dialog_controls
-                .iter()
-                .any(|c| c.id == "dlg.set.llm.useFalForChat"),
-            "Use for Chat button must hide once fal is active"
+            .find(|c| c.id == "chat.auth.switchOpenCodeFal")
+            .expect("1-click Switch to OpenCode + fal.ai button");
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &err_lay,
+                sw_fal.rect.x + sw_fal.rect.width * 0.5,
+                sw_fal.rect.y + sw_fal.rect.height * 0.5
+            ),
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::AcpSwitchToOpenCodeFal
+            ))
         );
 
-        // Legacy `openscreen.tts.fal` fallback is also recognized when `openscreen.llm.fal` is absent.
-        vault.delete_secret(&tts_secret_account("fal")).unwrap();
-        vault
-            .set_secret("openscreen.tts.fal", &SecretString::new("fal-legacy-5678"))
-            .unwrap();
-        state.provider_id = "google".into();
-        state.refresh_credential_statuses(&vault);
-        assert!(state.fal_key_saved_for_chat_cta());
-
-        // Local custom `openai-compatible` URL counts as configured and suppresses the fal CTA.
-        state.provider_id = "openai-compatible".into();
-        state.llm_base_url = "http://127.0.0.1:11434/v1".into();
-        state.refresh_credential_statuses(&vault);
-        assert!(state.is_chat_provider_configured());
-        assert!(!state.fal_key_saved_for_chat_cta());
+        // 4. Static hygiene check: ZERO legacy agent-loop / 9-provider Chat symbols remain in openscreen-win/src!
+        let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let forbidden = [
+            "run_agent_loop",
+            "run_agent_loop_with_host",
+            "AgentToolHost",
+            "agent_host",
+            "SseParser",
+            "PROVIDER_DEFINITIONS",
+            "translate_segments_via_llm",
+            "HttpsSseTransport",
+        ];
+        fn visit_rs(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    visit_rs(&p, out);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut rs_files = Vec::new();
+        visit_rs(&src_dir, &mut rs_files);
+        for file in rs_files {
+            if file.file_name().and_then(|n| n.to_str()) == Some("lib.rs") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&file).unwrap();
+            for pat in forbidden {
+                assert!(
+                    !content.contains(pat),
+                    "legacy symbol `{pat}` must not remain in {}",
+                    file.display()
+                );
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -10,22 +10,30 @@
 #![cfg(windows)]
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
+use openscreen_acp::{
+    AcpErrorKind, AcpEvent, DetectionSource, HarnessDetectionStatus, ModeOption, ModelOption,
+    PermissionOption, PermissionOptionKind, PermissionScope, SandboxKind,
+};
+use openscreen_app::acp_runtime::{AcpConnectOutcome, AcpDetectionSnapshot, HarnessCatalogEntry};
 use openscreen_app::ui_spec::{verify_platform_contract, UiPlatform};
 use openscreen_core::document::{
     create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutClip, AxcutTranscript,
     AxcutTranscriptSegment, AxcutWord, RegionOrigin, TranscriptSegmentKind, WordSource,
 };
+use openscreen_win::acp_ui::{AcpBadgeKind, AcpConnectionPhase};
 use openscreen_win::notes_teleprompter::{
     compute_notes_toolbar_layout, NotesTeleprompterState, TeleprompterTickOutcome,
     NOTES_WINDOW_DEFAULT_H, NOTES_WINDOW_DEFAULT_W,
 };
 use openscreen_win::theme::ThemeMode;
 use openscreen_win::ui_model::{
-    compute_editor_layout, create_demo_project_document, ActiveDialog, AppMenuAction, DropdownKind,
-    EditorPilotState, EditorWorkspaceMode, HudPilotState, HudPopoverAction, HudPopoverKind,
-    hit_test_editor_ui, resolve_editor_cursor, InspectorControlAction, InspectorFacet,
-    NativeCursorKind, RectF, SettingsTab, TimelineToolKind, TranscriptSubtab, UiControlHit,
+    compute_editor_layout, create_demo_project_document, ActiveDialog, AppMenuAction,
+    ControlVisual, DropdownKind, EditorPilotState, EditorWorkspaceMode, HudPilotState,
+    HudPopoverAction, HudPopoverKind, hit_test_editor_ui, resolve_editor_cursor,
+    InspectorControlAction, InspectorFacet, NativeCursorKind, RectF, SettingsTab,
+    TimelineToolKind, TranscriptSubtab, UiControlHit,
 };
 
 fn rect_visible_in(r: RectF, w: f32, h: f32) -> bool {
@@ -508,12 +516,353 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         wired.insert(id.into());
     }
 
+    // ── 6b. Unified ACP Chat Controls (Wizard, PermissionRequest, Auth Remediation, Model/Mode) ──
+    let mut acp_state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, locale);
+    acp_state.mode = EditorWorkspaceMode::Edit;
+    acp_state.dialog = ActiveDialog::None;
+    acp_state.chat_open = true;
+    acp_state.acp.detection = AcpDetectionSnapshot {
+        sandbox_kind: SandboxKind::None,
+        has_fal_key: true,
+        harnesses: vec![
+            HarnessCatalogEntry {
+                id: "opencode".into(),
+                label: "OpenCode".into(),
+                tagline: "Zero-Node native ACP agent".into(),
+                status: HarnessDetectionStatus::Ready {
+                    command: PathBuf::from(r"C:\tools\opencode.exe"),
+                    args: vec!["acp".into()],
+                    resolved_path: PathBuf::from(r"C:\tools\opencode.exe"),
+                    adapter_path: None,
+                    source: DetectionSource::ManagedInstall,
+                },
+                supports_fal_option: true,
+                supports_managed_install: true,
+                login_command: Some("opencode auth login".into()),
+                install_commands: vec!["winget install SST.opencode".into()],
+            },
+            HarnessCatalogEntry {
+                id: "claude-code".into(),
+                label: "Claude Code".into(),
+                tagline: "Anthropic Claude Code via ACP adapter".into(),
+                status: HarnessDetectionStatus::MissingAdapter {
+                    agent_binary_path: PathBuf::from(r"C:\tools\claude.exe"),
+                    missing_detail: "Missing @agentclientprotocol/claude-agent-acp".into(),
+                    install_hint: "npm install -g @agentclientprotocol/claude-agent-acp".into(),
+                },
+                supports_fal_option: false,
+                supports_managed_install: false,
+                login_command: Some("claude login".into()),
+                install_commands: vec!["irm https://claude.ai/install.ps1 | iex".into()],
+            },
+            HarnessCatalogEntry {
+                id: "codex".into(),
+                label: "Codex".into(),
+                tagline: "OpenAI Codex CLI via ACP adapter".into(),
+                status: HarnessDetectionStatus::NotInstalled {
+                    install_steps_for_os: vec!["npm install -g @openai/codex".into()],
+                    supports_managed_download: false,
+                },
+                supports_fal_option: false,
+                supports_managed_install: false,
+                login_command: Some("codex login".into()),
+                install_commands: vec!["npm install -g @openai/codex".into()],
+            },
+            HarnessCatalogEntry {
+                id: "antigravity".into(),
+                label: "Antigravity (agy)".into(),
+                tagline: "Google Antigravity CLI".into(),
+                status: HarnessDetectionStatus::SandboxBlocked {
+                    reason: "Blocked inside sandbox confinement.".into(),
+                    suggest_external_mcp_http: true,
+                },
+                supports_fal_option: false,
+                supports_managed_install: false,
+                login_command: Some("agy login".into()),
+                install_commands: vec!["Install agy".into()],
+            },
+            HarnessCatalogEntry {
+                id: "deepseek-harness".into(),
+                label: "DeepSeek Harness (dsh)".into(),
+                tagline: "DeepSeek Harness".into(),
+                status: HarnessDetectionStatus::NotInstalled {
+                    install_steps_for_os: vec!["Install dsh".into()],
+                    supports_managed_download: false,
+                },
+                supports_fal_option: false,
+                supports_managed_install: false,
+                login_command: Some("dsh login".into()),
+                install_commands: vec!["Install dsh".into()],
+            },
+            HarnessCatalogEntry {
+                id: "custom".into(),
+                label: "Custom ACP Agent".into(),
+                tagline: "Bring any ACP binary".into(),
+                status: HarnessDetectionStatus::NotInstalled {
+                    install_steps_for_os: vec!["Specify custom command".into()],
+                    supports_managed_download: false,
+                },
+                supports_fal_option: false,
+                supports_managed_install: false,
+                login_command: None,
+                install_commands: Vec::new(),
+            },
+        ],
+    };
+
+    // 6b.1: Inline ACP Harness Setup Wizard (`chat.acp_wizard`)
+    acp_state.acp.phase = AcpConnectionPhase::Disconnected;
+    acp_state.acp.wizard_override = true;
+    acp_state.acp.select_harness("opencode");
+    let wiz_lay = compute_editor_layout(&acp_state, w, h);
+    let wiz_oc = wiz_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.wiz.card.opencode")
+        .expect("missing chat.wiz.card.opencode");
+    let wiz_fal = wiz_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.wiz.opencodeFal")
+        .expect("missing chat.wiz.opencodeFal");
+    let wiz_connect = wiz_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.wiz.connect")
+        .expect("missing chat.wiz.connect");
+    let wiz_recheck = wiz_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.wiz.recheck")
+        .expect("missing chat.wiz.recheck");
+    assert!(
+        rect_visible_in(wiz_oc.rect, w, h)
+            && rect_visible_in(wiz_fal.rect, w, h)
+            && rect_positive(wiz_connect.rect)
+            && rect_positive(wiz_recheck.rect),
+        "[{locale}] ACP Wizard controls must have positive in-bounds geometry"
+    );
+    assert_eq!(
+        hit_test_editor_ui(
+            &acp_state,
+            &wiz_lay,
+            wiz_oc.rect.x + wiz_oc.rect.width * 0.5,
+            wiz_oc.rect.y + wiz_oc.rect.height * 0.5,
+        ),
+        Some(UiControlHit::PanelControl(
+            InspectorControlAction::AcpSelectHarness("opencode".into())
+        )),
+        "[{locale}] ACP Wizard OpenCode card must hit-test cleanly"
+    );
+    wired.insert("chat.acp_wizard".into());
+
+    // 6b.2–6b.4: Connected ACP Chat -> PermissionRequest, Auth/Quota Remediation, Model/Mode pills
+    acp_state.acp.apply_connect_outcome(
+        "claude-code".into(),
+        AcpConnectOutcome {
+            session_id: "sess_parity_1".into(),
+            resumed: false,
+            agent_name: "Claude Code".into(),
+            agent_version: Some("1.0".into()),
+            supports_system_prompt: true,
+            models: vec![
+                ModelOption {
+                    id: "claude-sonnet".into(),
+                    name: "Claude Sonnet".into(),
+                    description: None,
+                },
+                ModelOption {
+                    id: "claude-opus".into(),
+                    name: "Claude Opus".into(),
+                    description: None,
+                },
+            ],
+            modes: vec![
+                ModeOption {
+                    id: "edit".into(),
+                    name: "Edit".into(),
+                    description: None,
+                },
+                ModeOption {
+                    id: "ask".into(),
+                    name: "Ask".into(),
+                    description: None,
+                },
+            ],
+            auth_methods: Vec::new(),
+            mcp_url: "http://127.0.0.1:47821/mcp".into(),
+        },
+    );
+
+    // PermissionRequest card (`chat.acp_permission_card`)
+    acp_state.acp.begin_user_turn("Generate voiceover".into(), Some(0));
+    acp_state.apply_acp_event(AcpEvent::PermissionRequest {
+        request_id: "req_parity_perm".into(),
+        tool_name: "mcp__openscreen__generateNarration".into(),
+        title: "Generate voiceover".into(),
+        description: Some("Uses paid fal.ai media credits".into()),
+        scope: PermissionScope::OpenScreenPaidMedia,
+        options: vec![
+            PermissionOption {
+                option_id: "allow_once".into(),
+                name: "Allow".into(),
+                kind: PermissionOptionKind::AllowOnce,
+            },
+            PermissionOption {
+                option_id: "reject_once".into(),
+                name: "Deny".into(),
+                kind: PermissionOptionKind::RejectOnce,
+            },
+        ],
+    });
+    let perm_lay = compute_editor_layout(&acp_state, w, h);
+    let perm_card = perm_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.perm.card")
+        .expect("missing chat.perm.card");
+    let perm_allow = perm_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.perm.allow")
+        .expect("missing chat.perm.allow");
+    let perm_deny = perm_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.perm.deny")
+        .expect("missing chat.perm.deny");
+    assert!(
+        matches!(
+            perm_card.visual,
+            ControlVisual::AcpPermissionCard {
+                scope: PermissionScope::OpenScreenPaidMedia,
+                ..
+            }
+        ) && rect_visible_in(perm_card.rect, w, h)
+            && rect_visible_in(perm_allow.rect, w, h)
+            && rect_visible_in(perm_deny.rect, w, h),
+        "[{locale}] ACP PermissionRequest card and Allow/Deny buttons must be visible in bounds"
+    );
+    assert_eq!(
+        hit_test_editor_ui(
+            &acp_state,
+            &perm_lay,
+            perm_allow.rect.x + perm_allow.rect.width * 0.5,
+            perm_allow.rect.y + perm_allow.rect.height * 0.5,
+        ),
+        Some(UiControlHit::PanelControl(
+            InspectorControlAction::AcpRespondPermission {
+                request_id: "req_parity_perm".into(),
+                allow: true,
+            }
+        ))
+    );
+    assert_eq!(
+        hit_test_editor_ui(
+            &acp_state,
+            &perm_lay,
+            perm_deny.rect.x + perm_deny.rect.width * 0.5,
+            perm_deny.rect.y + perm_deny.rect.height * 0.5,
+        ),
+        Some(UiControlHit::PanelControl(
+            InspectorControlAction::AcpRespondPermission {
+                request_id: "req_parity_perm".into(),
+                allow: false,
+            }
+        ))
+    );
+    wired.insert("chat.acp_permission_card".into());
+
+    // Auth / quota remediation banner (`chat.acp_auth_remediation`)
+    acp_state.acp.pending_permissions.clear();
+    acp_state.apply_acp_event(AcpEvent::Error {
+        code: AcpErrorKind::QuotaExceeded,
+        message: "HTTP 429 quota exceeded".into(),
+        remediation: None,
+        suggest_fal_fallback: true,
+    });
+    let auth_lay = compute_editor_layout(&acp_state, w, h);
+    let auth_card = auth_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.auth.card")
+        .expect("missing chat.auth.card");
+    let auth_login = auth_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.auth.copyLogin")
+        .expect("missing chat.auth.copyLogin");
+    let auth_switch_fal = auth_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.auth.switchOpenCodeFal")
+        .expect("missing chat.auth.switchOpenCodeFal");
+    let auth_wizard = auth_lay
+        .chat_controls
+        .iter()
+        .find(|c| c.id == "chat.auth.openWizard")
+        .expect("missing chat.auth.openWizard");
+    assert!(
+        rect_visible_in(auth_card.rect, w, h)
+            && rect_visible_in(auth_login.rect, w, h)
+            && rect_visible_in(auth_switch_fal.rect, w, h)
+            && rect_visible_in(auth_wizard.rect, w, h),
+        "[{locale}] ACP auth remediation banner controls must be visible in bounds"
+    );
+    assert_eq!(
+        hit_test_editor_ui(
+            &acp_state,
+            &auth_lay,
+            auth_switch_fal.rect.x + auth_switch_fal.rect.width * 0.5,
+            auth_switch_fal.rect.y + auth_switch_fal.rect.height * 0.5,
+        ),
+        Some(UiControlHit::PanelControl(
+            InspectorControlAction::AcpSwitchToOpenCodeFal
+        ))
+    );
+    wired.insert("chat.acp_auth_remediation".into());
+
+    // Active harness, model & mode selectors (`chat.acp_model_mode`)
+    assert!(
+        rect_visible_in(auth_lay.chat_harness_pill_rect, w, h)
+            && rect_visible_in(auth_lay.chat_model_pill_rect, w, h)
+            && rect_visible_in(auth_lay.chat_mode_pill_rect, w, h),
+        "[{locale}] ACP harness, model, and mode pills must have positive in-bounds geometry"
+    );
+    assert_eq!(
+        hit_test_editor_ui(
+            &acp_state,
+            &auth_lay,
+            auth_lay.chat_harness_pill_rect.x + auth_lay.chat_harness_pill_rect.width * 0.5,
+            auth_lay.chat_harness_pill_rect.y + auth_lay.chat_harness_pill_rect.height * 0.5,
+        ),
+        Some(UiControlHit::ChatHarnessPill)
+    );
+    assert_eq!(
+        hit_test_editor_ui(
+            &acp_state,
+            &auth_lay,
+            auth_lay.chat_model_pill_rect.x + auth_lay.chat_model_pill_rect.width * 0.5,
+            auth_lay.chat_model_pill_rect.y + auth_lay.chat_model_pill_rect.height * 0.5,
+        ),
+        Some(UiControlHit::ChatModelPill)
+    );
+    assert_eq!(
+        hit_test_editor_ui(
+            &acp_state,
+            &auth_lay,
+            auth_lay.chat_mode_pill_rect.x + auth_lay.chat_mode_pill_rect.width * 0.5,
+            auth_lay.chat_mode_pill_rect.y + auth_lay.chat_mode_pill_rect.height * 0.5,
+        ),
+        Some(UiControlHit::ChatModePill)
+    );
+    wired.insert("chat.acp_model_mode".into());
+
     // ── 7. Modals ──
     for (dlg, tab, id) in [
         (ActiveDialog::Export, None, "dlg.export.mp4_options"),
         (ActiveDialog::Export, None, "dlg.export.post_actions"),
         (ActiveDialog::Settings, Some(SettingsTab::Mcp), "dlg.settings.mcp"),
-        (ActiveDialog::Settings, Some(SettingsTab::Llm), "dlg.settings.chat_ai"),
         (ActiveDialog::Settings, Some(SettingsTab::AudioStt), "dlg.settings.stt"),
         (ActiveDialog::Settings, Some(SettingsTab::VoiceLipSync), "dlg.settings.voice"),
         (ActiveDialog::ManageRecordings, None, "dlg.recordings.full"),
@@ -532,6 +881,76 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         );
         wired.insert(id.into());
     }
+
+    // Settings -> ACP Harness tab (`dlg.settings.acp_harness`) with real harness card geometry & hit-test
+    acp_state.dialog = ActiveDialog::Settings;
+    acp_state.settings_tab = SettingsTab::Llm;
+    let acp_set_lay = compute_editor_layout(&acp_state, w, h);
+    assert!(
+        acp_set_lay
+            .dialog_panel
+            .is_some_and(|r| rect_visible_in(r, w, h)),
+        "[{locale}] Settings ACP Harness dialog panel must be visible in bounds"
+    );
+    for (hid, expected_badge) in [
+        ("opencode", AcpBadgeKind::Ready),
+        ("claude-code", AcpBadgeKind::MissingAdapter),
+        ("codex", AcpBadgeKind::NotInstalled),
+        ("antigravity", AcpBadgeKind::SandboxBlocked),
+        ("deepseek-harness", AcpBadgeKind::NotInstalled),
+        ("custom", AcpBadgeKind::NotInstalled),
+    ] {
+        let cid = format!("dlg.set.acp.card.{hid}");
+        let card = acp_set_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == cid)
+            .unwrap_or_else(|| panic!("[{locale}] missing Settings ACP harness card `{cid}`"));
+        assert!(
+            rect_visible_in(card.rect, w, h),
+            "[{locale}] Settings ACP harness card `{cid}` has invalid rect: {:?}",
+            card.rect
+        );
+        assert!(
+            matches!(card.visual, ControlVisual::AcpHarnessCard { badge_kind, .. } if badge_kind == expected_badge),
+            "[{locale}] Settings ACP harness card `{cid}` expected badge {expected_badge:?}"
+        );
+    }
+    let set_oc_card = acp_set_lay
+        .dialog_controls
+        .iter()
+        .find(|c| c.id == "dlg.set.acp.card.opencode")
+        .expect("missing dlg.set.acp.card.opencode");
+    assert_eq!(
+        hit_test_editor_ui(
+            &acp_state,
+            &acp_set_lay,
+            set_oc_card.rect.x + set_oc_card.rect.width * 0.5,
+            set_oc_card.rect.y + set_oc_card.rect.height * 0.5,
+        ),
+        Some(UiControlHit::PanelControl(
+            InspectorControlAction::AcpSelectHarness("opencode".into())
+        )),
+        "[{locale}] Settings ACP Harness OpenCode card must hit-test cleanly"
+    );
+    for req_id in [
+        "dlg.set.acp.recheckTop",
+        "dlg.set.acp.registryTop",
+        "dlg.set.acp.opencodeFal",
+        "dlg.set.acp.allowEdits",
+    ] {
+        let ctrl = acp_set_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == req_id)
+            .unwrap_or_else(|| panic!("[{locale}] missing Settings ACP control `{req_id}`"));
+        assert!(
+            rect_positive(ctrl.rect),
+            "[{locale}] Settings ACP control `{req_id}` has non-positive rect: {:?}",
+            ctrl.rect
+        );
+    }
+    wired.insert("dlg.settings.acp_harness".into());
 
     // Export GIF canonical FPS (15 / 20 / 25 / 30 — never legacy 10)
     state.dialog = ActiveDialog::Export;

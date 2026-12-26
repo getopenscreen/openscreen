@@ -77,7 +77,7 @@ fix lands, identify the new build and record the retest alongside the original f
 6. The recording HUD is protected from capture by default and is invisible in screenshots. For this session only, launch with `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1`; this is the environment variable checked before `setContentProtection(true)`. A packaged build gets it only when its executable is started from the shell where it is set. macOS 26 and later and Windows before 11 22H2 need no flag, and Linux has no protection to lift. Unset it before making any recording whose HUD must not appear in the video.
 7. A preview screenshot is downscaled. Settle every pixel-level question by exporting a frame and measuring the exported frame, not by judging fine edges, corners, shadows, or alignment from the preview screenshot.
 8. Keep the first real recording or imported project available for the editor sections. Log crashes, hangs, data loss, security issues, and reproducible visual failures as soon as they occur.
-9. Several v1.8.0 sections need a configured AI provider (chat editing, caption translation) or a built native compositor addon (preview, export). A dev build from a worktree needs the compositor addon installed for its platform, not only the capture binaries. When a prerequisite is missing, record the section as skipped with the reason; do not mark it passed.
+9. Several AI sections need a configured ACP harness (`AI Settings -> ACP Harness`, e.g. OpenCode + `fal.ai` or Claude Code / Codex / Antigravity / DeepSeek / Custom), a `fal.ai` key (`AI Settings -> Voice, Lip-Sync & Translation`) for caption translation or voice/lip-sync generation, or a built native compositor addon (preview, export). A dev build from a worktree needs the compositor addon installed for its platform, not only the capture binaries. When a prerequisite is missing, record the section as skipped with the reason; do not mark it passed.
 
    The **AI camera background** needs two more things that nothing else does: the ONNX Runtime shared library staged beside the addon (`npm run fetch:onnxruntime`, which a plain `npm run dev` does not run) and a recording that actually has a webcam track. Without the library the control is *correctly* absent — so an absent control is only a defect once you have confirmed the library is there. Check both directions before writing a verdict.
 10. Prefer a project with at least two clips from the same asset for the modifier sections. A single-clip project cannot exercise anchoring, reorder, or cross-boundary splitting at all, which is where the v1.8.0 timeline model changed.
@@ -747,7 +747,35 @@ never as passed.
 - [ ] Undo once and confirm the field gets its previous text back; switch projects and confirm the field is per project.
 - [ ] With focus in the transcript, cut a word using `Ctrl+Backspace` in the V3 editor or `Backspace` in 2.5.0. Press `Ctrl/Cmd+Z` and confirm the cut is undone (#1012). Inside a word being edited, confirm `Ctrl/Cmd+Z` still undoes typing.
 
-## AI chat and providers — requires a configured provider
+## AI chat, ACP harnesses & Live MCP — Native V3 (ACP-WIZARD, ACP-CHAT, MCP-LIVE)
+
+OpenScreen V3 drives AI Chat exclusively through the unified **Agent Client Protocol (ACP)** client + **Live MCP** (zero in-house LLM agent loop and zero 9-provider API-key grid). **AI Settings** exposes 4 canonical tabs: **ACP Harness**, **MCP**, **Transcription**, and **Voice, Lip-Sync & Translation** (whose `fal.ai` key is shared with OpenCode and one-shot caption translation). These checks align with `parity/sequences.json` (`J11`, `ACP-WIZARD`, `ACP-CHAT`, `MCP-LIVE`).
+
+### ACP Harness Setup Wizard & AI Settings (`ACP-WIZARD`, `J11`)
+
+- [ ] Open **OpenScreen menu → AI Settings** and verify all 4 post-ACP tabs render unclipped at 720p+: **ACP Harness**, **MCP**, **Transcription**, and **Voice, Lip-Sync & Translation**.
+- [ ] In **AI Settings → ACP Harness** and the inline Chat panel **ACP Setup Wizard**, verify the 6 harnesses appear in canonical order — **OpenCode**, **Claude Code**, **Codex**, **Antigravity**, **DeepSeek**, **Custom** — with granular per-OS detection badges (`Ready`, `MissingAdapter`, `NotInstalled`, `SandboxBlocked`), **Check again**, **Connect / Disconnect**, and **Allow OpenScreen edits**.
+- [ ] On **OpenCode**, toggle **Use my fal.ai key** (and verify opt-in managed install when `NotInstalled`), then inspect the isolated `opencode.json` generated on disk and confirm **zero plaintext `FAL_KEY` secret** is written to disk.
+- [ ] Click **Browse ACP Registry** (opt-in network fetch only on click), select a catalog entry, and confirm it populates Custom ACP command & args cleanly.
+- [ ] Trigger an `AuthRequired` or quota/rate-limit error and confirm the remediation banner displays the copyable official login command, **Open Wizard**, and **1-click Switch to OpenCode + fal.ai**.
+
+### Live ACP Chat Session (`ACP-CHAT`)
+
+- [ ] Click **Connect** on a `Ready` ACP harness and confirm ephemeral Live MCP starts automatically, the client advertises `fs: false` and `terminal: false`, and active harness / model / mode selectors appear when advertised by the agent.
+- [ ] Send an editing prompt and confirm streaming `TextDelta`, collapsible `ThoughtDelta`, and live `ToolCall` cards render smoothly, and timeline + preview update live when the agent invokes OpenScreen MCP tools.
+- [ ] Trigger **Ctrl+Z / Cmd+Z** or **Undo AI** / conversation rewind and confirm the pre-turn document state restores cleanly in one step.
+- [ ] Trigger interactive `PermissionRequest` cards and verify distinct visual styling for **OpenScreen MCP** vs **paid `fal.ai`** vs **external local action**: **Allow** an OpenScreen MCP action, **Deny** an external local action, and verify paid `fal.ai` and external local actions are never auto-approved.
+- [ ] Click **Stop** (`session/cancel`) mid-turn and confirm streaming halts cleanly without wedging the session; quit OpenScreen and confirm **zero orphan ACP child processes** remain in the OS process table.
+- [ ] Verify conversation history persists across app restarts per project (with create, switch, and delete controls) and deletes `<projectId>.chat.json` when the project is deleted.
+
+### Live MCP on Open Projects (`MCP-LIVE`)
+
+- [ ] Open a project in the Editor and invoke `getCurrentDocument` (omitting `projectId`), `addZooms`, `getFrames` (image content block), `addEffect`, and `listSkills`/`getSkill` over **both** Live MCP loopback HTTP and `openscreen-mcp` stdio (`mcp-app.json` forwarding): confirm edits land live in the open editor without `project_open_in_editor` errors and undo cleanly with `Ctrl+Z` / `Cmd+Z`.
+
+<details>
+<summary>Archived Electron 2.5.0 comparison checks — legacy provider API keys, Reasoning effort & chat compaction</summary>
+
+## AI chat and providers — Electron 2.5.0 comparison only
 
 - [ ] In Edit mode, open the chat panel with the top bar's *Chat panel* button and confirm the chat surface appears.
 - [ ] Confirm the chat header shows controls for AI settings, history, and a new conversation.
@@ -806,6 +834,8 @@ The agent may only call the fixed tool set in [ai-agent.md](../architecture/ai-a
 - [ ] Restart the app, reopen the project, and confirm its conversations come back with their titles and messages while the provider configuration persists; rewind controls on messages sent before the restart are hidden, which is a known gap, not a defect to file.
 - [ ] Delete a project from the open-project dialog and confirm its `<projectId>.chat.json` is gone from `userData/projects`.
 - [ ] Confirm the provider API key is never displayed in the settings form after it is saved.
+
+</details>
 
 ## MCP server — post-2.0.0
 

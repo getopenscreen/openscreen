@@ -330,8 +330,8 @@ extension AppDocumentController {
 /// Callback target bridging native `NSMenuItem` clicks cleanly back into Swift closures.
 @MainActor
 private final class LevelMenuActionTarget: NSObject {
-    private let actions: [() -> Void]
-    init(actions: [() -> Void]) { self.actions = actions }
+    private let actions: [@MainActor () -> Void]
+    init(actions: [@MainActor () -> Void]) { self.actions = actions }
 
     @objc func invoke(_ sender: NSMenuItem) {
         let idx = sender.tag
@@ -339,6 +339,88 @@ private final class LevelMenuActionTarget: NSObject {
             actions[idx]()
         }
     }
+}
+
+/// Declarative item specification for building native `NSMenu`s whose action target
+/// stays strongly retained for the exact lifetime of the returned `NSMenu`.
+struct LevelNativeMenuItem {
+    let title: String
+    let isEnabled: Bool
+    let isDestructive: Bool
+    let action: (@MainActor () -> Void)?
+
+    init(
+        title: String,
+        isEnabled: Bool = true,
+        isDestructive: Bool = false,
+        action: (@MainActor () -> Void)? = nil
+    ) {
+        self.title = title
+        self.isEnabled = isEnabled
+        self.isDestructive = isDestructive
+        self.action = action
+    }
+
+    @MainActor
+    static func buildMenu(
+        heading: String? = nil,
+        items: [LevelNativeMenuItem]
+    ) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if let heading {
+            let headingItem = NSMenuItem(title: heading, action: nil, keyEquivalent: "")
+            headingItem.isEnabled = false
+            headingItem.attributedTitle = NSAttributedString(
+                string: heading,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ]
+            )
+            menu.addItem(headingItem)
+            menu.addItem(.separator())
+        }
+        var closures: [@MainActor () -> Void] = []
+        for spec in items {
+            let item: NSMenuItem
+            if let action = spec.action, spec.isEnabled {
+                let idx = closures.count
+                closures.append(action)
+                item = NSMenuItem(
+                    title: spec.title,
+                    action: #selector(LevelMenuActionTarget.invoke(_:)),
+                    keyEquivalent: ""
+                )
+                item.tag = idx
+                item.isEnabled = true
+            } else {
+                item = NSMenuItem(title: spec.title, action: nil, keyEquivalent: "")
+                item.isEnabled = false
+            }
+            if spec.isDestructive && spec.isEnabled {
+                item.attributedTitle = NSAttributedString(
+                    string: spec.title,
+                    attributes: [.foregroundColor: NSColor.systemRed]
+                )
+            }
+            menu.addItem(item)
+        }
+        if !closures.isEmpty {
+            let target = LevelMenuActionTarget(actions: closures)
+            for item in menu.items where item.action != nil {
+                item.target = target
+                // Retain target for the exact lifetime of the NSMenu (`NSMenuItem.target` is weak).
+                item.representedObject = target
+            }
+        }
+        return menu
+    }
+}
+
+enum LevelContextMenuResolution {
+    case volume(NSMenu)
+    case fallback(NSMenu)
 }
 
 /// The level lines and scaled waveforms of one clip or added sound, over its card.
@@ -358,8 +440,10 @@ struct LevelLines: View {
     let showing: ClosedRange<Double>
     let interactive: Bool
     let cardHovered: Bool
+    var isOverlayActive: Bool = false
     var onFallbackTap: (() -> Void)? = nil
     var onFallbackDoubleTap: (() -> Void)? = nil
+    var buildFallbackContextMenu: (@MainActor () -> NSMenu)? = nil
 
     @State private var drag: Any?
     @State private var dragged: LevelLane?
@@ -373,7 +457,6 @@ struct LevelLines: View {
     @State private var fallbackPressed: Bool = false
     @State private var lastFallbackTap: Date?
     @State private var lastPublishedHelp: String?
-    @State private var rightClickMonitor: Any?
 
     private static let ink = Color(hex: "#0b1220")
 
@@ -386,13 +469,22 @@ struct LevelLines: View {
     }
 
     /// The points at both ends of an added sound, which its trimmed edges leave reachable.
-    private func endPoints(_ lanes: [LevelLane]) -> [CGPoint] {
+    static func endPoints(
+        in lanes: [LevelLane],
+        cardWidth: CGFloat,
+        gripHeight: CGFloat,
+        trimInset: CGFloat
+    ) -> [CGPoint] {
         guard trimInset > 0 else { return [] }
         return lanes.filter { !$0.muted }.flatMap { lane in
             lane.ringsHovered
-                .filter { $0.x < trimInset || $0.x > size.width - trimInset }
+                .filter { $0.x < trimInset || $0.x > cardWidth - trimInset }
                 .map { CGPoint(x: $0.x, y: $0.y - gripHeight) }
         }
+    }
+
+    private func endPoints(_ lanes: [LevelLane]) -> [CGPoint] {
+        Self.endPoints(in: lanes, cardWidth: size.width, gripHeight: gripHeight, trimInset: trimInset)
     }
 
     private var activeStretchForCard: LevelStretchSelection? {
@@ -456,6 +548,31 @@ struct LevelLines: View {
                 let hitH = max(1, size.height - gripHeight)
                 Color.clear
                     .frame(width: hitW, height: hitH)
+                    .background(
+                        LevelContextClickAnchor(
+                            snapshot: LevelContextSnapshot(
+                                controller: controller,
+                                narration: narration,
+                                i18n: i18n,
+                                id: id,
+                                isClip: isClip,
+                                size: size,
+                                showing: showing,
+                                interactive: interactive,
+                                isOverlayActive: isOverlayActive,
+                                isDragging: drag != nil || controller.isLevelDragging || controller.isScrubbing,
+                                gripHeight: gripHeight,
+                                trimInset: trimInset,
+                                buildFallbackContextMenu: buildFallbackContextMenu,
+                                onMenuOpenChanged: { open in
+                                    menuOpen = open
+                                },
+                                publishHelp: { sentence in
+                                    publishHelp(sentence)
+                                }
+                            )
+                        )
+                    )
                     .contentShape(LevelHitArea(inset: trimInset, points: endPoints(lanes)))
                     .osCursor(activeCursor)
                     .onContinuousHover { phase in
@@ -464,7 +581,6 @@ struct LevelLines: View {
                             let cardPt = CGPoint(x: localPt.x, y: localPt.y + gripHeight)
                             pointer = cardPt
                             updateHover(at: cardPt, in: lanes)
-                            installRightClickMonitorIfNeeded()
                         case .ended:
                             if drag == nil {
                                 clearHover()
@@ -526,7 +642,6 @@ struct LevelLines: View {
             }
         }
         .onDisappear {
-            removeRightClickMonitor()
             if drag != nil {
                 controller.isLevelDragging = false
             }
@@ -794,7 +909,6 @@ struct LevelLines: View {
         hoveredHint = nil
         hoveredLaneRect = nil
         controller.pointerOnLevels = false
-        removeRightClickMonitor()
         publishHelp(nil)
     }
 
@@ -893,91 +1007,110 @@ struct LevelLines: View {
         }
     }
 
-    // MARK: - Right-click Curve Context Menu
+    // MARK: - Right-click / Ctrl+click Curve Context Menu
 
-    private func installRightClickMonitorIfNeeded() {
-        guard rightClickMonitor == nil else { return }
-        rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { event in
-            guard interactive, let pt = pointer, drag == nil else { return event }
-            let currentLanes = lanes()
-            guard let lane = currentLanes.first(where: { $0.rect.contains(pt) }),
-                  let entries = controller.askLevels("menu", ["lane": lane.raw, "x": Double(pt.x), "y": Double(pt.y)]) as? [[String: Any]],
-                  !entries.isEmpty,
-                  let anchorView = event.window?.contentView else {
-                return event
-            }
-            controller.levelStretch = nil
-            controller.selection = isClip ? .clip(id: id) : .audioTrack(id: id)
-            menuOpen = true
-            publishHelp(nil)
-
-            let menu = NSMenu()
-            menu.autoenablesItems = false
-            let laneTitleName = controller.levelName(sound: lane.sound, trackId: isClip ? nil : id, i18n: i18n)
-            let headingText = i18n.string("timeline.volume.title", fallback: "Volume, {{name}}")
-                .replacingOccurrences(of: "{{name}}", with: laneTitleName)
-            let headingItem = NSMenuItem(title: headingText, action: nil, keyEquivalent: "")
-            headingItem.isEnabled = false
-            headingItem.attributedTitle = NSAttributedString(
-                string: headingText,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                ]
-            )
-            menu.addItem(headingItem)
-            menu.addItem(.separator())
-
-            var closures: [() -> Void] = []
-            for entry in entries {
-                guard let kind = entry["edit"] as? String else { continue }
-                let label: String
-                switch kind {
-                case "selectStretch":
-                    label = i18n.string("timeline.volume.selectStretch", fallback: "Select a part to mute")
-                case "addPoint":
-                    label = i18n.string("timeline.volume.addPoint", fallback: "Add a volume point here")
-                case "deletePoint", "removePoint":
-                    label = i18n.string("timeline.volume.deletePoint", fallback: "Delete this volume point")
-                case "clearPoints", "removeAllPoints":
-                    label = i18n.string("timeline.volume.clearPoints", fallback: "Delete all volume points")
-                default:
-                    continue
-                }
-                let actionIdx = closures.count
-                closures.append {
-                    if kind == "selectStretch", let secs = entry["secs"] as? [Double], secs.count == 2 {
-                        let target: [String: Any] = isClip
-                            ? ["kind": "clip", "clipId": id, "curve": lane.curve ?? "voice"]
-                            : ["kind": "track", "trackId": id]
-                        controller.levelStretch = LevelStretchSelection(raw: ["target": target, "secs": secs])
-                    } else if let cmd = controller.askLevels("edit", ["lane": lane.raw, "edit": entry]) as? [String: Any] {
-                        _ = controller.applyCoreCommand(cmd)
-                    }
-                }
-                let item = NSMenuItem(title: label, action: #selector(LevelMenuActionTarget.invoke(_:)), keyEquivalent: "")
-                item.tag = actionIdx
-                item.isEnabled = true
-                menu.addItem(item)
-            }
-
-            let target = LevelMenuActionTarget(actions: closures)
-            for item in menu.items where item.action != nil {
-                item.target = target
-            }
-            withExtendedLifetime(target) {
-                NSMenu.popUpContextMenu(menu, with: event, for: anchorView)
-            }
-            menuOpen = false
-            return nil
+    static func isContextClickEvent(
+        type: NSEvent.EventType,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        switch type {
+        case .rightMouseDown:
+            return true
+        case .leftMouseDown:
+            return modifierFlags.intersection([.control, .option, .command]) == .control
+        default:
+            return false
         }
     }
 
-    private func removeRightClickMonitor() {
-        if let monitor = rightClickMonitor {
-            NSEvent.removeMonitor(monitor)
-            rightClickMonitor = nil
+    @MainActor
+    static func queryLanes(
+        controller: AppDocumentController,
+        narration: NarrationModel,
+        id: String,
+        size: CGSize,
+        showing: ClosedRange<Double>
+    ) -> [LevelLane] {
+        guard size.width > 0, size.height > 0, showing.upperBound - showing.lowerBound > 1e-6 else {
+            return []
         }
+        let left = showing.lowerBound * Double(size.width)
+        let width = (showing.upperBound - showing.lowerBound) * Double(size.width)
+        let hasOthers = !(narration.waves.first { $0.clipId == id }?.others.isEmpty ?? true)
+        let answer = controller.askLevels("lanes", [
+            "id": id,
+            "rect": ["x": left, "y": 0.0, "width": width, "height": Double(size.height)],
+            "others": hasOthers,
+            "showing": [showing.lowerBound, showing.upperBound],
+        ])
+        return (answer as? [Any] ?? []).compactMap { LevelLane($0) }
+    }
+
+    @MainActor
+    static func buildContextMenu(
+        forPoint cardPt: CGPoint,
+        inLanes lanes: [LevelLane],
+        controller: AppDocumentController,
+        i18n: LocalizationManager,
+        id: String,
+        isClip: Bool,
+        fallbackMenuBuilder: (@MainActor () -> NSMenu)? = nil
+    ) -> LevelContextMenuResolution? {
+        guard let lane = lanes.first(where: { $0.rect.width > 0.5 && $0.rect.contains(cardPt) }) else {
+            return nil
+        }
+        let entries = controller.askLevels(
+            "menu",
+            ["lane": lane.raw, "x": Double(cardPt.x), "y": Double(cardPt.y)]
+        ) as? [[String: Any]] ?? []
+        if entries.isEmpty {
+            if let fallback = fallbackMenuBuilder?() {
+                return .fallback(fallback)
+            }
+            return nil
+        }
+
+        let laneTitleName = controller.levelName(sound: lane.sound, trackId: isClip ? nil : id, i18n: i18n)
+        let headingText = i18n.string("timeline.volume.title", fallback: "Volume, {{name}}")
+            .replacingOccurrences(of: "{{name}}", with: laneTitleName)
+
+        var menuItems: [LevelNativeMenuItem] = []
+        for entry in entries {
+            guard let kind = entry["edit"] as? String else { continue }
+            let label: String
+            switch kind {
+            case "selectStretch":
+                label = i18n.string("timeline.volume.selectStretch", fallback: "Select a part to mute")
+            case "addPoint":
+                label = i18n.string("timeline.volume.addPoint", fallback: "Add a volume point here")
+            case "deletePoint", "removePoint":
+                label = i18n.string("timeline.volume.deletePoint", fallback: "Delete this volume point")
+            case "clearPoints", "removeAllPoints":
+                label = i18n.string("timeline.volume.clearPoints", fallback: "Delete all volume points")
+            default:
+                continue
+            }
+            menuItems.append(LevelNativeMenuItem(title: label) {
+                if kind == "selectStretch", let secs = entry["secs"] as? [Double], secs.count == 2 {
+                    let target: [String: Any] = isClip
+                        ? ["kind": "clip", "clipId": id, "curve": lane.curve ?? "voice"]
+                        : ["kind": "track", "trackId": id]
+                    controller.levelStretch = LevelStretchSelection(raw: ["target": target, "secs": secs])
+                } else if let cmd = controller.askLevels("edit", ["lane": lane.raw, "edit": entry]) as? [String: Any] {
+                    _ = controller.applyCoreCommand(cmd)
+                }
+            })
+        }
+
+        guard !menuItems.isEmpty else {
+            if let fallback = fallbackMenuBuilder?() {
+                return .fallback(fallback)
+            }
+            return nil
+        }
+
+        let menu = LevelNativeMenuItem.buildMenu(heading: headingText, items: menuItems)
+        return .volume(menu)
     }
 
     // MARK: - Rust Queries
@@ -987,15 +1120,13 @@ struct LevelLines: View {
     }
 
     private func lanes() -> [LevelLane] {
-        let left = showing.lowerBound * Double(size.width)
-        let width = (showing.upperBound - showing.lowerBound) * Double(size.width)
-        let answer = controller.askLevels("lanes", [
-            "id": id,
-            "rect": ["x": left, "y": 0.0, "width": width, "height": Double(size.height)],
-            "others": !(wave?.others.isEmpty ?? true),
-            "showing": [showing.lowerBound, showing.upperBound],
-        ])
-        return (answer as? [Any] ?? []).compactMap { LevelLane($0) }
+        Self.queryLanes(
+            controller: controller,
+            narration: narration,
+            id: id,
+            size: size,
+            showing: showing
+        )
     }
 
     private func stretchMetrics(_ lane: LevelLane, stretch: LevelStretchSelection) -> LevelLane.StretchMetrics? {
@@ -1006,9 +1137,249 @@ struct LevelLines: View {
     }
 }
 
+/// Live state snapshot passed into `LevelContextClickAnchor.Coordinator` on every SwiftUI update
+/// so right-clicks and Control+clicks always hit-test against fresh card geometry without
+/// capturing stale SwiftUI view structs or relying on prior hover state.
+struct LevelContextSnapshot {
+    let controller: AppDocumentController
+    let narration: NarrationModel
+    let i18n: LocalizationManager
+    let id: String
+    let isClip: Bool
+    let size: CGSize
+    let showing: ClosedRange<Double>
+    let interactive: Bool
+    let isOverlayActive: Bool
+    let isDragging: Bool
+    let gripHeight: CGFloat
+    let trimInset: CGFloat
+    let buildFallbackContextMenu: (@MainActor () -> NSMenu)?
+    let onMenuOpenChanged: @MainActor (Bool) -> Void
+    let publishHelp: @MainActor (String?) -> Void
+}
+
+/// Non-hit-testing AppKit anchor placed on the exact interactive volume surface (`y >= gripHeight`).
+/// Installs one local `NSEvent` monitor for right-click & Control+click that converts
+/// `event.locationInWindow` directly into the anchor view's live bounds.
+struct LevelContextClickAnchor: NSViewRepresentable {
+    let snapshot: LevelContextSnapshot
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(snapshot: snapshot)
+    }
+
+    func makeNSView(context: Context) -> AnchorNSView {
+        let view = AnchorNSView()
+        let coordinator = context.coordinator
+        coordinator.snapshot = snapshot
+        view.onWindowChanged = { [weak coordinator, weak view] window in
+            guard let coordinator else { return }
+            if window != nil, let view {
+                coordinator.attach(to: view)
+            } else {
+                coordinator.removeMonitor()
+            }
+        }
+        coordinator.attach(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorNSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.snapshot = snapshot
+        coordinator.attach(to: nsView)
+    }
+
+    static func dismantleNSView(_ nsView: AnchorNSView, coordinator: Coordinator) {
+        nsView.onWindowChanged = nil
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class AnchorNSView: NSView {
+        var onWindowChanged: ((NSWindow?) -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowChanged?(window)
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil {
+                onWindowChanged?(nil)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var snapshot: LevelContextSnapshot
+        weak var anchorView: AnchorNSView?
+        private var monitor: Any?
+        private var isPresentingMenu: Bool = false
+
+        init(snapshot: LevelContextSnapshot) {
+            self.snapshot = snapshot
+        }
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+
+        func attach(to view: AnchorNSView) {
+            anchorView = view
+            if view.window != nil && snapshot.interactive {
+                installMonitorIfNeeded()
+            } else {
+                removeMonitor()
+            }
+        }
+
+        func detach() {
+            removeMonitor()
+            anchorView = nil
+        }
+
+        func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        private func installMonitorIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
+                MainActor.assumeIsolated {
+                    guard let self else { return event }
+                    return self.handleEvent(event)
+                }
+            }
+        }
+
+        func resolveContextMenu(
+            windowPoint: NSPoint,
+            eventWindow: NSWindow?,
+            eventType: NSEvent.EventType,
+            modifierFlags: NSEvent.ModifierFlags
+        ) -> (resolution: LevelContextMenuResolution, popUpView: NSView)? {
+            guard LevelLines.isContextClickEvent(type: eventType, modifierFlags: modifierFlags) else {
+                return nil
+            }
+            guard !isPresentingMenu,
+                  snapshot.interactive,
+                  !snapshot.isOverlayActive,
+                  !snapshot.isDragging,
+                  !snapshot.controller.isLevelDragging,
+                  !snapshot.controller.isScrubbing,
+                  snapshot.showing.upperBound - snapshot.showing.lowerBound > 1e-6,
+                  let anchorView,
+                  let window = anchorView.window,
+                  eventWindow === window,
+                  window.attachedSheet == nil,
+                  !EditorKeyboardRouter.hasVisibleAppKitPopover(for: window),
+                  !anchorView.isHiddenOrHasHiddenAncestor else {
+                return nil
+            }
+
+            let raw = anchorView.convert(windowPoint, from: nil)
+            guard anchorView.bounds.contains(raw) else {
+                return nil
+            }
+            if anchorView.enclosingScrollView != nil, !anchorView.visibleRect.contains(raw) {
+                return nil
+            }
+
+            let localY = anchorView.isFlipped ? raw.y : (anchorView.bounds.height - raw.y)
+            let localPt = CGPoint(x: raw.x, y: localY)
+
+            let currentLanes = LevelLines.queryLanes(
+                controller: snapshot.controller,
+                narration: snapshot.narration,
+                id: snapshot.id,
+                size: snapshot.size,
+                showing: snapshot.showing
+            )
+
+            // For audio tracks, preserve left/right trim handles outside end-point rings.
+            if snapshot.trimInset > 0 {
+                let endPts = LevelLines.endPoints(
+                    in: currentLanes,
+                    cardWidth: snapshot.size.width,
+                    gripHeight: snapshot.gripHeight,
+                    trimInset: snapshot.trimInset
+                )
+                let hitPath = LevelHitArea(inset: snapshot.trimInset, points: endPts)
+                    .path(in: CGRect(origin: .zero, size: anchorView.bounds.size))
+                guard hitPath.contains(localPt) else {
+                    return nil
+                }
+            }
+
+            let cardPt = CGPoint(x: localPt.x, y: localPt.y + snapshot.gripHeight)
+            guard let resolution = LevelLines.buildContextMenu(
+                forPoint: cardPt,
+                inLanes: currentLanes,
+                controller: snapshot.controller,
+                i18n: snapshot.i18n,
+                id: snapshot.id,
+                isClip: snapshot.isClip,
+                fallbackMenuBuilder: snapshot.buildFallbackContextMenu
+            ) else {
+                return nil
+            }
+
+            let popUpView = window.contentView ?? anchorView
+            return (resolution, popUpView)
+        }
+
+        private func handleEvent(_ event: NSEvent) -> NSEvent? {
+            guard let resolved = resolveContextMenu(
+                windowPoint: event.locationInWindow,
+                eventWindow: event.window,
+                eventType: event.type,
+                modifierFlags: event.modifierFlags
+            ) else {
+                return event
+            }
+
+            switch resolved.resolution {
+            case let .volume(menu):
+                snapshot.controller.levelStretch = nil
+                snapshot.controller.selection = snapshot.isClip
+                    ? .clip(id: snapshot.id)
+                    : .audioTrack(id: snapshot.id)
+                snapshot.onMenuOpenChanged(true)
+                snapshot.publishHelp(nil)
+                isPresentingMenu = true
+                defer {
+                    isPresentingMenu = false
+                    snapshot.onMenuOpenChanged(false)
+                }
+                NSMenu.popUpContextMenu(menu, with: event, for: resolved.popUpView)
+                return nil
+
+            case let .fallback(menu):
+                snapshot.controller.levelStretch = nil
+                isPresentingMenu = true
+                defer { isPresentingMenu = false }
+                NSMenu.popUpContextMenu(menu, with: event, for: resolved.popUpView)
+                return nil
+            }
+        }
+    }
+}
+
 /// Where the lines of an added sound take the pointer: not on its edges, which trim it, except
 /// on the points there.
-private struct LevelHitArea: Shape {
+struct LevelHitArea: Shape {
     let inset: CGFloat
     let points: [CGPoint]
 

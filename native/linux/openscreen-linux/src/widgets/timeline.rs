@@ -1471,21 +1471,12 @@ impl V4TimelineWidget {
             let zoom_ref = Rc::clone(&zoom_level);
             let stretch_ref = Rc::clone(&level_stretch);
             let menu_ref = Rc::clone(&level_menu_target);
+            let shown_ref = timeline_scroll.hadjustment();
             context.connect_pressed(move |_, _, x, y| {
-                let lane = cache_ref
-                    .borrow()
-                    .model
-                    .as_ref()
-                    .and_then(|m| volume::lane_at(m, x, y))
-                    .cloned();
-                if lane.is_some_and(|lane| {
-                    volume::menu(&area, lane, (x, y), &doc, &stretch_ref, &menu_ref, &edit)
-                }) {
-                    return;
-                }
-                let hit = {
+                let (lane, hit) = {
                     let doc_b = doc.borrow();
                     let mut cache = cache_ref.borrow_mut();
+                    cache.shown = (shown_ref.value(), shown_ref.page_size());
                     let (_, model) = cache.get_or_build(
                         &doc_b,
                         rev_ref.get(),
@@ -1494,11 +1485,18 @@ impl V4TimelineWidget {
                         *rtl.borrow(),
                         zoom_ref.get(),
                     );
-                    model
+                    let lane = volume::lane_at(model, x, y).cloned();
+                    let hit = model
                         .hit_test_pill(x, y)
                         .filter(|p| matches!(p.lane, TimelineTrackLane::Clip | TimelineTrackLane::AudioTrack))
-                        .map(|p| (p.id.clone(), p.lane == TimelineTrackLane::Clip))
+                        .map(|p| (p.id.clone(), p.lane == TimelineTrackLane::Clip));
+                    (lane, hit)
                 };
+                if lane.is_some_and(|lane| {
+                    volume::menu(&area, lane, (x, y), &doc, &stretch_ref, &menu_ref, &edit)
+                }) {
+                    return;
+                }
                 let Some((clip_id, is_clip)) = hit else {
                     return;
                 };
@@ -3370,5 +3368,82 @@ mod zoom_navigator_tests {
         cache.invalidate();
         let _ = cache.get_or_build(&doc, 2, 2.0, (1400.0, 220.0), false, 2.5);
         assert_eq!(cache.stats(), (20, 5));
+    }
+
+    #[test]
+    fn volume_context_menu_rebuilds_invalidated_cache_and_leaves_clip_top_strip_to_clip_menu() {
+        use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
+        use openscreen_core::level_lane::clip_grip;
+
+        let mut doc = create_empty_document("vol_ctx", "Vol Ctx", "2026-01-01T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+
+        let mut cache = TimelineModelCache::default();
+        let _ = cache.get_or_build(&doc, 1, 0.0, (1200.0, 220.0), false, 1.0);
+        // Simulate zoom, resize, Chat panel toggle, or edit invalidating the cache before next draw.
+        cache.invalidate();
+        assert!(cache.model.is_none());
+
+        // Right-click handler rebuilds via `get_or_build` with live viewport `shown`.
+        cache.shown = (0.0, 960.0);
+        let (_, model) = cache.get_or_build(&doc, 1, 0.0, (960.0, 220.0), false, 1.0);
+        assert!(!model.levels.is_empty(), "get_or_build must populate model.levels");
+
+        let pill = model
+            .pills
+            .iter()
+            .find(|p| p.id == "c1" && p.lane == TimelineTrackLane::Clip)
+            .expect("clip pill");
+        let grip = clip_grip(pill.height);
+        let mid_x = pill.x + pill.width * 0.5;
+        let strip_y = pill.y + (grip * 0.4).max(2.0);
+        let vol_y = pill.y + grip + (pill.height - grip) * 0.5;
+
+        // Top grip strip must NOT hit the volume lane, leaving the Clip context menu.
+        assert!(volume::lane_at(model, mid_x, strip_y).is_none());
+        assert_eq!(model.hit_test_pill(mid_x, strip_y).map(|p| p.id.as_str()), Some("c1"));
+
+        // Volume curve zone MUST hit the volume lane and return non-empty volume menu entries.
+        let lane = volume::lane_at(model, mid_x, vol_y).expect("volume lane in curve zone");
+        let entries = lane.menu(mid_x, vol_y);
+        assert!(
+            entries.iter().any(|e| matches!(e, LevelEdit::SelectStretch { .. })),
+            "expected SelectStretch in volume menu, got {entries:?}"
+        );
+        assert!(
+            entries.iter().any(|e| matches!(e, LevelEdit::AddPoint { .. })),
+            "expected AddPoint in volume menu, got {entries:?}"
+        );
+
+        // Zoomed & scrolled viewport updates `model.levels` to the visible horizontal slice.
+        cache.shown = (600.0, 900.0);
+        let (_, zoomed) = cache.get_or_build(&doc, 1, 0.0, (2400.0, 220.0), false, 3.0);
+        let z_pill = zoomed
+            .pills
+            .iter()
+            .find(|p| p.id == "c1" && p.lane == TimelineTrackLane::Clip)
+            .expect("zoomed clip pill");
+        let z_grip = clip_grip(z_pill.height);
+        let z_x = 1000.0;
+        let z_strip_y = z_pill.y + 3.0;
+        let z_vol_y = z_pill.y + z_grip + (z_pill.height - z_grip) * 0.5;
+        assert!(volume::lane_at(zoomed, z_x, z_strip_y).is_none());
+        let z_lane = volume::lane_at(zoomed, z_x, z_vol_y).expect("zoomed volume lane");
+        assert!(z_lane.rect.x >= 600.0 && z_lane.rect.x + z_lane.rect.width <= 1500.0);
+        assert!(!z_lane.menu(z_x, z_vol_y).is_empty());
     }
 }

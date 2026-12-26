@@ -20079,6 +20079,63 @@ mod zoom_3d_parity_tests {
     }
 
     #[test]
+    fn volume_context_menu_works_after_chat_toggle_resize_without_hover_and_muted_fallback() {
+        let mut st = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+        st.mode = EditorWorkspaceMode::Edit;
+        let clip_id = st.doc.timeline.clips[0].id.clone();
+
+        // Toggle Chat panel open and resize window with NO prior hover (`hover_point = None`).
+        st.chat_open = true;
+        st.hover_point = None;
+        for (w, h) in [(1024.0, 680.0), (1440.0, 900.0)] {
+            let lay = compute_editor_layout(&st, w, h);
+            let lane = lay
+                .levels
+                .iter()
+                .find(|l| matches!(&l.target, openscreen_core::level_lane::LevelTarget::Clip { clip_id: id, .. } if id == &clip_id))
+                .expect("clip level lane");
+            let card = lay
+                .pills
+                .iter()
+                .find(|p| p.id == clip_id && p.kind == TimelinePillKind::Clip)
+                .expect("clip card");
+            let x = lane.rect.x as f32 + lane.rect.width as f32 * 0.5;
+            let vol_y = lane.rect.y as f32 + lane.rect.height as f32 * 0.5;
+            let strip_y = card.rect.y + 3.0;
+
+            // Volume curve zone opens Volume menu (never Clip menu), even without prior hover.
+            assert!(st.open_level_context_menu(&lay, x, vol_y));
+            let vol_menu = st.open_dropdown.take().expect("volume dropdown");
+            assert!(vol_menu.items[0].label.starts_with("Volume, "));
+            assert!(vol_menu.items.iter().any(|i| i.id == "ctx.levelStretch"));
+            assert!(vol_menu.items.iter().any(|i| i.id == "ctx.levelAdd"));
+
+            // Top grip strip does NOT open Volume menu, falling through to Clip menu.
+            assert!(!st.open_level_context_menu(&lay, x, strip_y));
+            st.open_timeline_context_menu(card.id.clone(), card.kind, x, strip_y);
+            let clip_menu = st.open_dropdown.take().expect("clip dropdown");
+            assert!(!clip_menu.items[0].label.starts_with("Volume, "));
+        }
+
+        // Muted curve outside speaker returns false so right-click falls back to Clip menu.
+        st.facet = InspectorFacet::Audio;
+        st.selected_id = Some(clip_id.clone());
+        st.apply_panel_action(InspectorControlAction::ToggleClipMute(
+            openscreen_core::clip_sound::Curve::Voice,
+        ));
+        let lay = compute_editor_layout(&st, 1280.0, 720.0);
+        let lane = lay
+            .levels
+            .iter()
+            .find(|l| matches!(&l.target, openscreen_core::level_lane::LevelTarget::Clip { clip_id: id, .. } if id == &clip_id))
+            .expect("muted clip level lane");
+        assert!(lane.line.muted);
+        let x = lane.rect.x as f32 + lane.rect.width as f32 * 0.6;
+        let vol_y = lane.rect.y as f32 + lane.rect.height as f32 * 0.5;
+        assert!(!st.open_level_context_menu(&lay, x, vol_y));
+    }
+
+    #[test]
     fn all_timeline_toolbar_buttons_resolve_localized_hover_tooltips() {
         for locale in ["en", "fr"] {
             let doc = create_demo_project_document();

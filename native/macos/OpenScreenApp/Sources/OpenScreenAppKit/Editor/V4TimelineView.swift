@@ -115,6 +115,7 @@ public struct V4TimelineView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    public var isOverlayActive: Bool
     public var onEditClip: (String) -> Void
 
     @State private var viewport = TimelineViewportMath()
@@ -171,12 +172,18 @@ public struct V4TimelineView: View {
         controller: AppDocumentController,
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
+        isOverlayActive: Bool = false,
         onEditClip: @escaping (String) -> Void = { _ in }
     ) {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self.isOverlayActive = isOverlayActive
         self.onEditClip = onEditClip
+    }
+
+    private var hasBlockingOverlay: Bool {
+        isOverlayActive || showAutoEnhancePopover || showLayoutPopover
     }
 
     private var timelineDuration: Double {
@@ -1872,6 +1879,9 @@ public struct V4TimelineView: View {
                             }
                         )
                     }
+                    .contextMenu {
+                        audioTrackContextMenuItems(track: track, fr: fr)
+                    }
                     .overlay(alignment: .topLeading) {
                         if controller.mode == .edit {
                             LevelLines(
@@ -1887,29 +1897,15 @@ public struct V4TimelineView: View {
                                 showing: shownPart(x: x, width: w),
                                 interactive: true,
                                 cardHovered: hoveredAudioTrackId == track.id,
+                                isOverlayActive: hasBlockingOverlay,
                                 onFallbackTap: {
                                     resignTextFocus()
                                     controller.selection = .audioTrack(id: track.id)
+                                },
+                                buildFallbackContextMenu: {
+                                    buildAudioTrackFallbackContextMenu(track: track, fr: fr)
                                 }
                             )
-                        }
-                    }
-                    .contextMenu {
-                        if controller.splitTarget(at: controller.timelineSec, selected: .audioTrack(id: track.id)) == track.id {
-                            Button(i18n.string("timeline.toolbar.splitAtPlayhead")) {
-                                resignTextFocus()
-                                controller.splitClip(selected: .audioTrack(id: track.id))
-                            }
-                        }
-                        Button(track.muted ? (fr ? "Réactiver le son" : "Unmute") : (fr ? "Couper le son" : "Mute")) {
-                            controller.mutate { doc in
-                                if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
-                                    doc.audioTracks[idx].muted.toggle()
-                                }
-                            }
-                        }
-                        Button(fr ? "Supprimer la piste audio" : "Delete audio track", role: .destructive) {
-                            controller.deleteAudioTrack(id: track.id)
                         }
                     }
                     .offset(x: x)
@@ -1918,6 +1914,116 @@ public struct V4TimelineView: View {
             }
         }
         .frame(width: usableTrackWidth, height: height, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func audioTrackContextMenuItems(track: AxcutAudioTrackModel, fr: Bool) -> some View {
+        if controller.splitTarget(at: controller.timelineSec, selected: .audioTrack(id: track.id)) == track.id {
+            Button(i18n.string("timeline.toolbar.splitAtPlayhead")) {
+                resignTextFocus()
+                controller.splitClip(selected: .audioTrack(id: track.id))
+            }
+        }
+        Button(track.muted ? (fr ? "Réactiver le son" : "Unmute") : (fr ? "Couper le son" : "Mute")) {
+            controller.mutate { doc in
+                if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
+                    doc.audioTracks[idx].muted.toggle()
+                }
+            }
+        }
+        Button(fr ? "Supprimer la piste audio" : "Delete audio track", role: .destructive) {
+            controller.deleteAudioTrack(id: track.id)
+        }
+    }
+
+    @MainActor
+    private func buildAudioTrackFallbackContextMenu(track: AxcutAudioTrackModel, fr: Bool) -> NSMenu {
+        let isMuted = controller.document.audioTracks.first(where: { $0.id == track.id })?.muted ?? track.muted
+        var items: [LevelNativeMenuItem] = []
+        if controller.splitTarget(at: controller.timelineSec, selected: .audioTrack(id: track.id)) == track.id {
+            items.append(LevelNativeMenuItem(title: i18n.string("timeline.toolbar.splitAtPlayhead")) {
+                resignTextFocus()
+                controller.splitClip(selected: .audioTrack(id: track.id))
+            })
+        }
+        items.append(LevelNativeMenuItem(
+            title: isMuted ? (fr ? "Réactiver le son" : "Unmute") : (fr ? "Couper le son" : "Mute")
+        ) {
+            controller.mutate { doc in
+                if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
+                    doc.audioTracks[idx].muted.toggle()
+                }
+            }
+        })
+        items.append(LevelNativeMenuItem(
+            title: fr ? "Supprimer la piste audio" : "Delete audio track",
+            isDestructive: true
+        ) {
+            controller.deleteAudioTrack(id: track.id)
+        })
+        return LevelNativeMenuItem.buildMenu(items: items)
+    }
+
+    @ViewBuilder
+    private func clipContextMenuItems(clip: AxcutClipModel, hold: Bool, fr: Bool) -> some View {
+        Button(fr ? "Modifier le clip…" : "Edit clip…") {
+            resignTextFocus()
+            controller.selection = .clip(id: clip.id)
+            if !hold {
+                onEditClip(clip.id)
+            }
+        }
+        .disabled(hold)
+        if controller.splitTarget(at: controller.timelineSec, selected: .clip(id: clip.id)) == clip.id {
+            Button(i18n.string("timeline.toolbar.splitAtPlayhead")) {
+                resignTextFocus()
+                controller.splitClip(selected: .clip(id: clip.id))
+            }
+        }
+        Button(fr ? "Dupliquer" : "Duplicate") {
+            _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
+        }
+        Button(fr ? "Supprimer le clip" : "Remove clip", role: .destructive) {
+            _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
+            if controller.selection == .clip(id: clip.id) {
+                controller.selection = nil
+            }
+        }
+    }
+
+    @MainActor
+    private func buildClipFallbackContextMenu(clip: AxcutClipModel, hold: Bool, fr: Bool) -> NSMenu {
+        var items: [LevelNativeMenuItem] = [
+            LevelNativeMenuItem(
+                title: fr ? "Modifier le clip…" : "Edit clip…",
+                isEnabled: !hold
+            ) {
+                resignTextFocus()
+                controller.selection = .clip(id: clip.id)
+                if !hold {
+                    onEditClip(clip.id)
+                }
+            },
+        ]
+        if controller.splitTarget(at: controller.timelineSec, selected: .clip(id: clip.id)) == clip.id {
+            items.append(LevelNativeMenuItem(title: i18n.string("timeline.toolbar.splitAtPlayhead")) {
+                resignTextFocus()
+                controller.splitClip(selected: .clip(id: clip.id))
+            })
+        }
+        items.append(LevelNativeMenuItem(title: fr ? "Dupliquer" : "Duplicate") {
+            _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
+        })
+        items.append(LevelNativeMenuItem(
+            title: fr ? "Supprimer le clip" : "Remove clip",
+            isDestructive: true
+        ) {
+            _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
+            if controller.selection == .clip(id: clip.id) {
+                controller.selection = nil
+            }
+        })
+        return LevelNativeMenuItem.buildMenu(items: items)
     }
 
     private func clipsLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
@@ -2006,6 +2112,9 @@ public struct V4TimelineView: View {
                         .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
                         .osCursor(lifted ? .grabActive : .interactive)
                         .gesture(clipReorderGesture, including: isEditing ? .none : .all)
+                        .conditionalContextMenu(!isEditing) {
+                            clipContextMenuItems(clip: clip, hold: hold, fr: fr)
+                        }
 
                     // 2. Live-scaled clip waveforms (clipped) + hover level lines, open rings, dB readout & stretch bar (unclipped)
                     LevelLines(
@@ -2019,8 +2128,12 @@ public struct V4TimelineView: View {
                         showing: shownPart(x: x, width: w),
                         interactive: isEditing,
                         cardHovered: hoveredClipId == clip.id,
+                        isOverlayActive: hasBlockingOverlay,
                         onFallbackTap: selectClipAction,
-                        onFallbackDoubleTap: doubleTapClipAction
+                        onFallbackDoubleTap: doubleTapClipAction,
+                        buildFallbackContextMenu: {
+                            buildClipFallbackContextMenu(clip: clip, hold: hold, fr: fr)
+                        }
                     )
 
                     // 3. Top strip: translucent dark bar, duration, 2x5 handle dots, Pencil & Trash buttons.
@@ -2061,37 +2174,15 @@ public struct V4TimelineView: View {
                         },
                         reorderGesture: clipReorderGesture
                     )
+                    .contextMenu {
+                        clipContextMenuItems(clip: clip, hold: hold, fr: fr)
+                    }
 
                     // 4. Crisp card outline on top of strip & waves
                     RoundedRectangle(cornerRadius: cornerRadius)
                         .stroke(selected || lifted ? Color.white : Color.black.opacity(0.16), lineWidth: selected || lifted ? 2 : 1)
                         .frame(width: w, height: height)
                         .allowsHitTesting(false)
-                }
-                .contextMenu {
-                    Button(fr ? "Modifier le clip…" : "Edit clip…") {
-                        resignTextFocus()
-                        controller.selection = .clip(id: clip.id)
-                        if !hold {
-                            onEditClip(clip.id)
-                        }
-                    }
-                    .disabled(hold)
-                    if controller.splitTarget(at: controller.timelineSec, selected: .clip(id: clip.id)) == clip.id {
-                        Button(i18n.string("timeline.toolbar.splitAtPlayhead")) {
-                            resignTextFocus()
-                            controller.splitClip(selected: .clip(id: clip.id))
-                        }
-                    }
-                    Button(fr ? "Dupliquer" : "Duplicate") {
-                        _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
-                    }
-                    Button(fr ? "Supprimer le clip" : "Remove clip", role: .destructive) {
-                        _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
-                        if controller.selection == .clip(id: clip.id) {
-                            controller.selection = nil
-                        }
-                    }
                 }
                 .help(osNative: "#\(idx + 1) · \(formatDetailedTimecode(dur))")
                 .offset(x: x + (lifted ? clipShift : 0), y: lifted ? -7 : 0)
@@ -2594,6 +2685,20 @@ private struct TimelineEdgeHandle: View {
             .onHover { hovering in
                 isHovered = hovering
             }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func conditionalContextMenu<MenuItems: View>(
+        _ enabled: Bool,
+        @ViewBuilder menuItems: () -> MenuItems
+    ) -> some View {
+        if enabled {
+            contextMenu(menuItems: menuItems)
+        } else {
+            self
+        }
     }
 }
 

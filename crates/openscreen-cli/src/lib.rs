@@ -3,7 +3,7 @@
 //! Subcommands: `info`, `validate`, `migrate`, `migrate-keys`, `scene`, `projects`, `mcp`, `eval`.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,7 +11,10 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use openscreen_app::{mcp_runtime::headless_server, media_probe::prepare_document};
+use openscreen_app::{
+    app_channel::AppChannelClient, mcp_runtime::headless_server, media_probe::prepare_document,
+    settings_store::default_app_config_dir,
+};
 use openscreen_core::document::{
     migrate_v2_project_to_axcut_document, parse_document_file, validate_document, AxcutDocument,
 };
@@ -76,7 +79,7 @@ pub fn default_projects_dir() -> PathBuf {
 pub fn print_help(out: &mut dyn Write) -> Result<()> {
     writeln!(
         out,
-        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  migrate-keys --user-data <dir> [--handoff <file>] [--dry-run] [--json]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  export <project-file> --out <new.mp4|new.gif> [--width <W>] [--height <H>] [--fps <F>] [--quality balanced|high] [--mute-recording]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits]\n  eval [--scenario <id|all>] [--cassette <file>] [--json]",
+        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  migrate-keys --user-data <dir> [--handoff <file>] [--dry-run] [--json]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  export <project-file> --out <new.mp4|new.gif> [--width <W>] [--height <H>] [--fps <F>] [--quality balanced|high] [--mute-recording]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits] [--no-live]\n  eval [--scenario <id|all>] [--cassette <file>] [--json]",
         env!("CARGO_PKG_VERSION")
     )?;
     Ok(())
@@ -519,6 +522,7 @@ fn cmd_export(args: &[String], out: &mut dyn Write) -> Result<i32> {
         mute_recording: None,
         gif_loop: None,
         quality: None,
+        gif_size: None,
     };
     let mut i = 1;
     while i < args.len() {
@@ -529,6 +533,7 @@ fn cmd_export(args: &[String], out: &mut dyn Write) -> Result<i32> {
             "--height" => options.height = Some(take_flag_value(args, &mut i, flag)?.parse()?),
             "--fps" => options.fps = Some(take_flag_value(args, &mut i, flag)?.parse()?),
             "--quality" => options.quality = Some(take_flag_value(args, &mut i, flag)?),
+            "--gif-size" => options.gif_size = Some(take_flag_value(args, &mut i, flag)?),
             "--mute-recording" => options.mute_recording = Some(true),
             "--no-loop" => options.gif_loop = Some(false),
             other => bail!("unknown export option {other}"),
@@ -543,31 +548,136 @@ fn cmd_export(args: &[String], out: &mut dyn Write) -> Result<i32> {
     Ok(0)
 }
 
+fn is_mutating_mcp_tool_request(raw_line: &str) -> (bool, Option<Value>) {
+    let Ok(val) = serde_json::from_str::<Value>(raw_line) else {
+        return (false, None);
+    };
+    let id = val.get("id").cloned();
+    if val.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return (false, id);
+    }
+    let Some(tool_name) = val
+        .get("params")
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+    else {
+        return (false, id);
+    };
+    let is_read_only = openscreen_mcp::tools::list_tool_definitions()
+        .into_iter()
+        .find(|d| d.name == tool_name)
+        .is_some_and(|d| d.annotations.read_only_hint);
+    (!is_read_only, id)
+}
+
+/// Serve stdio MCP lines, forwarding transparently to a running OpenScreen app over its
+/// authenticated local app channel (`mcp-app.json`) when available and falling back cleanly
+/// to the local disk-backed `McpServer` when the app is not running.
+pub fn serve_stdio_with_app_channel<R: BufRead, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    local_server: &openscreen_mcp::McpServer,
+    config_dir: &Path,
+    explicit_projects_dir: Option<&Path>,
+    allow_live: bool,
+) -> Result<()> {
+    let mut live_client: Option<AppChannelClient> = None;
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if allow_live {
+            if live_client.is_none() {
+                live_client = AppChannelClient::connect_if_running_for_projects(
+                    config_dir,
+                    explicit_projects_dir,
+                );
+            }
+            if let Some(conn) = live_client.as_mut() {
+                match conn.forward_json_line(trimmed) {
+                    Ok(Some(resp)) => {
+                        writeln!(writer, "{resp}")?;
+                        writer.flush()?;
+                        continue;
+                    }
+                    Ok(None) => {
+                        continue;
+                    }
+                    Err(_) => {
+                        live_client = None;
+                        let (mutating, req_id) = is_mutating_mcp_tool_request(trimmed);
+                        if mutating {
+                            if let Some(id) = req_id {
+                                let lost = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "content": [{
+                                            "type": "text",
+                                            "text": "OpenScreen stopped answering during this call, so whether it took effect is unknown. Check the project before retrying."
+                                        }],
+                                        "isError": true
+                                    }
+                                });
+                                writeln!(writer, "{lost}")?;
+                                writer.flush()?;
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(resp) = local_server.handle_json_str(trimmed) {
+            writeln!(writer, "{resp}")?;
+            writer.flush()?;
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_mcp(args: &[String], err_out: &mut dyn Write) -> Result<i32> {
     if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
-        writeln!(err_out, "openscreen-mcp {}\n\nUSAGE:\n  openscreen-mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits]", env!("CARGO_PKG_VERSION"))?;
+        writeln!(err_out, "openscreen-mcp {}\n\nUSAGE:\n  openscreen-mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits] [--no-live]", env!("CARGO_PKG_VERSION"))?;
         return Ok(0);
     }
-    let mut projects_dir = default_projects_dir();
+    let mut explicit_projects_dir: Option<PathBuf> = None;
     let mut http_port: Option<u16> = None;
     let mut token: Option<String> = None;
     let mut allow_edits = false;
+    let mut no_live = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--projects-dir" => {
-                projects_dir = PathBuf::from(take_flag_value(args, &mut i, "--projects-dir")?);
+                explicit_projects_dir =
+                    Some(PathBuf::from(take_flag_value(args, &mut i, "--projects-dir")?));
             }
             "--http" => {
                 http_port = Some(take_flag_value(args, &mut i, "--http")?.parse()?);
             }
             "--token" => token = Some(take_flag_value(args, &mut i, "--token")?),
             "--allow-edits" => allow_edits = true,
+            "--no-live" => no_live = true,
             other => bail!("unknown flag `{other}` for `mcp`"),
         }
         i += 1;
     }
+
+    let projects_dir = explicit_projects_dir
+        .clone()
+        .unwrap_or_else(default_projects_dir);
 
     let server = Arc::new(headless_server(
         ProjectStore::new(&projects_dir),
@@ -588,7 +698,17 @@ pub fn cmd_mcp(args: &[String], err_out: &mut dyn Write) -> Result<i32> {
         )?;
         http.run()?;
     } else {
-        server.serve_stdio()?;
+        let config_dir = default_app_config_dir();
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        serve_stdio_with_app_channel(
+            stdin.lock(),
+            stdout.lock(),
+            &server,
+            &config_dir,
+            explicit_projects_dir.as_deref(),
+            !no_live,
+        )?;
     }
     Ok(0)
 }
@@ -940,6 +1060,118 @@ mod tests {
         let rep: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(rep["status"], "migrated");
         assert_eq!(rep["migratedProviders"][0], "openai");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stdio_mcp_forwards_to_live_app_channel_and_falls_back_when_app_absent() {
+        use std::io::{BufReader, Cursor};
+        use std::sync::Mutex;
+        use openscreen_app::app_channel::AppChannelServer;
+        use openscreen_core::document::{AxcutClip, RegionOrigin};
+        use openscreen_mcp::{LiveApplyResult, LiveEditorHost, LiveEditorSnapshot, McpServer};
+
+        struct MockEditor(Mutex<(AxcutDocument, u64)>);
+        impl LiveEditorHost for MockEditor {
+            fn snapshot(&self) -> Option<LiveEditorSnapshot> {
+                let g = self.0.lock().unwrap();
+                Some(LiveEditorSnapshot {
+                    project_id: g.0.project.id.clone(),
+                    revision: g.1,
+                    document: g.0.clone(),
+                })
+            }
+            fn apply(&self, expected_revision: u64, next_doc: AxcutDocument, _summary: &str) -> LiveApplyResult {
+                let mut g = self.0.lock().unwrap();
+                if g.1 != expected_revision {
+                    return LiveApplyResult::StaleRevision { current_revision: g.1 };
+                }
+                g.0 = next_doc;
+                g.1 += 1;
+                LiveApplyResult::Applied { new_revision: g.1 }
+            }
+        }
+
+        let dir = temp_cli_dir("stdio_live");
+        let projects_dir = dir.join("projects");
+        fs::create_dir_all(&projects_dir).unwrap();
+
+        let mut doc = create_empty_document("proj_live_cli", "Live CLI", "2026-12-26T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        let mock = Arc::new(MockEditor(Mutex::new((doc, 1))));
+        let mut app_srv = McpServer::new(ProjectStore::new(&projects_dir), true);
+        app_srv.ctx.live_editor = Some(Arc::clone(&mock) as Arc<dyn LiveEditorHost>);
+
+        let mut app_channel =
+            AppChannelServer::start(dir.clone(), Some(projects_dir.clone()), Arc::new(app_srv))
+                .unwrap();
+
+        let local_srv = McpServer::new(ProjectStore::new(&projects_dir), false);
+        let input = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string(),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "addZoom", "arguments": { "startMs": 1000, "endMs": 2500, "depth": 2 } }
+            })
+            .to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        let mut out = Vec::new();
+        serve_stdio_with_app_channel(
+            BufReader::new(Cursor::new(input.as_bytes())),
+            &mut out,
+            &local_srv,
+            &dir,
+            None,
+            true,
+        )
+        .unwrap();
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["result"]["isError"], false, "{:?}", lines[1]);
+        assert_eq!(mock.0.lock().unwrap().0.zoom_ranges.len(), 1);
+
+        // Close app channel -> stdio cleanly falls back to local disk server.
+        app_channel.close();
+        let mut out2 = Vec::new();
+        let fallback_in =
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "listProjects", "arguments": {} } })
+                .to_string()
+                + "\n";
+        serve_stdio_with_app_channel(
+            BufReader::new(Cursor::new(fallback_in.as_bytes())),
+            &mut out2,
+            &local_srv,
+            &dir,
+            None,
+            true,
+        )
+        .unwrap();
+        let resp2: Value = serde_json::from_slice(&out2).unwrap();
+        assert_eq!(resp2["result"]["isError"], false);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

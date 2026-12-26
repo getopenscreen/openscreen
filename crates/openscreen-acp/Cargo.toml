@@ -1,0 +1,16 @@
+[package]
+name = "openscreen-acp"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+description = "Pure-Rust, zero-Tokio Agent Client Protocol (ACP) client crate powering OpenScreen's unified Chat harness"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[[test]]
+name = "mock_acp_integration"
+path = "tests/mock_acp_integration.rs"
+harness = false

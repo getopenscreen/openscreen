@@ -18,6 +18,7 @@ openscreen-compositor = { workspace = true, optional = true }
 openscreen-core.workspace = true
 openscreen-mcp.workspace = true
 anyhow.workspace = true
+image.workspace = true
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true

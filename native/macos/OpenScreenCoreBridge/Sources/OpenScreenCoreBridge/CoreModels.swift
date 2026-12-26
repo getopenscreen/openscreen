@@ -323,6 +323,68 @@ public struct AiChatTurnResultDTO: Codable, Equatable, Sendable {
     public let turns: Int
 }
 
+public struct TokenUsageDTO: Codable, Equatable, Sendable {
+    public let inputTokens: UInt64?
+    public let outputTokens: UInt64?
+
+    public init(inputTokens: UInt64? = nil, outputTokens: UInt64? = nil) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+    }
+}
+
+public struct AppAiChatTurnRequestDTO: Codable, Equatable, Sendable {
+    public var configDir: String
+    public var documentJson: String
+    public var provider: String
+    public var model: String
+    public var apiKey: String
+    public var falApiKey: String?
+    public var baseUrl: String?
+    public var prompt: String
+    public var allowAgentEdits: Bool
+    public var reasoningEffort: String?
+    public var history: [AiChatMessageDTO]
+    public var maxTurns: Int
+
+    public init(
+        configDir: String,
+        documentJson: String,
+        provider: String,
+        model: String,
+        apiKey: String = "",
+        falApiKey: String? = nil,
+        baseUrl: String? = nil,
+        prompt: String,
+        allowAgentEdits: Bool = true,
+        reasoningEffort: String? = nil,
+        history: [AiChatMessageDTO] = [],
+        maxTurns: Int = 12
+    ) {
+        self.configDir = configDir
+        self.documentJson = documentJson
+        self.provider = provider
+        self.model = model
+        self.apiKey = apiKey
+        self.falApiKey = falApiKey
+        self.baseUrl = baseUrl
+        self.prompt = prompt
+        self.allowAgentEdits = allowAgentEdits
+        self.reasoningEffort = reasoningEffort
+        self.history = history
+        self.maxTurns = maxTurns
+    }
+}
+
+public struct AppAiChatTurnResultDTO: Codable, Equatable, Sendable {
+    public let answer: String
+    public let mutated: Bool
+    public let documentJson: String?
+    public let wireCalls: [WireToolCallRecordDTO]
+    public let turns: Int
+    public let usage: TokenUsageDTO?
+}
+
 public struct SttTranscribeRequestDTO: Codable, Equatable, Sendable {
     public var wavPath: String
     public var host: String

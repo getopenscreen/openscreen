@@ -26,7 +26,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateBitmap, CreateDIBSection, DeleteObject,
-    GetMonitorInfoW, MonitorFromWindow, ScreenToClient, BITMAPINFO,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, BITMAPINFO,
     BITMAPV5HEADER, BI_BITFIELDS, DIB_RGB_COLORS, HDC, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
@@ -141,6 +141,7 @@ use crate::win_gpu::{DirectCompositionPresenter, ZeroCopyGpuPipeline};
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
 const HOTKEY_CANCEL_COUNTDOWN_ID: i32 = 2;
+const WM_APP_MCP_LIVE: u32 = WM_APP + 42;
 const WM_TRAY_ICON: u32 = WM_APP + 101;
 const WM_APP_CAPTURE_STOPPED: u32 = WM_APP + 102;
 const WM_APP_DEVICES_READY: u32 = WM_APP + 103;
@@ -149,6 +150,665 @@ const WM_APP_SOURCES_READY: u32 = WM_APP + 105;
 const TRAY_UID: u32 = 1;
 const COUNTDOWN_W_DIP: f32 = 420.0;
 const COUNTDOWN_H_DIP: f32 = 260.0;
+
+enum McpLiveRequest {
+    Snapshot {
+        reply: std::sync::mpsc::SyncSender<Option<crate::mcp_runtime::LiveEditorSnapshot>>,
+    },
+    Apply {
+        expected_revision: u64,
+        next_doc: AxcutDocument,
+        summary: String,
+        reply: std::sync::mpsc::SyncSender<crate::mcp_runtime::LiveApplyResult>,
+    },
+    ListSources {
+        reply: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    },
+    StartRecording {
+        request: serde_json::Value,
+        reply: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    },
+    StopRecording {
+        title: Option<String>,
+        reply: std::sync::mpsc::SyncSender<Result<u64, String>>,
+    },
+}
+
+#[derive(Default)]
+struct WinMcpCaptureWait {
+    generation: u64,
+    in_flight: bool,
+    started_at_ms: Option<f64>,
+    pending_title: Option<String>,
+    last_result: Option<Result<serde_json::Value, String>>,
+}
+
+#[derive(Default)]
+struct WinMcpCaptureShared {
+    active: AtomicBool,
+    wait_lock: Mutex<WinMcpCaptureWait>,
+    wait_cv: std::sync::Condvar,
+}
+
+impl WinMcpCaptureShared {
+    fn mark_started(&self, started_at_ms: f64) {
+        self.active.store(true, Ordering::Release);
+        if let Ok(mut w) = self.wait_lock.lock() {
+            w.in_flight = true;
+            w.started_at_ms = Some(started_at_ms);
+            w.last_result = None;
+        }
+    }
+
+    fn take_pending_title(&self) -> Option<String> {
+        self.wait_lock
+            .lock()
+            .ok()
+            .and_then(|mut w| w.pending_title.take())
+    }
+
+    fn started_at_ms(&self) -> f64 {
+        self.wait_lock
+            .lock()
+            .ok()
+            .and_then(|w| w.started_at_ms)
+            .unwrap_or_else(|| unix_millis_now() as f64)
+    }
+
+    fn finish(&self, outcome: Result<serde_json::Value, String>) {
+        self.active.store(false, Ordering::Release);
+        if let Ok(mut w) = self.wait_lock.lock() {
+            w.in_flight = false;
+            w.generation = w.generation.wrapping_add(1);
+            w.pending_title = None;
+            w.last_result = Some(outcome);
+            self.wait_cv.notify_all();
+        }
+    }
+
+    fn wait_until_generation_advances(
+        &self,
+        from_gen: u64,
+        timeout: Duration,
+    ) -> anyhow::Result<serde_json::Value> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self
+            .wait_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("capture wait lock poisoned"))?;
+        while guard.generation == from_gen && guard.in_flight {
+            let now = Instant::now();
+            if now >= deadline {
+                anyhow::bail!(
+                    "Timed out after {} s waiting for the Windows recording to finish.",
+                    timeout.as_secs()
+                );
+            }
+            let (next_guard, wait_res) = self
+                .wait_cv
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .map_err(|_| anyhow::anyhow!("capture wait condvar poisoned"))?;
+            guard = next_guard;
+            if wait_res.timed_out() && guard.generation == from_gen && guard.in_flight {
+                anyhow::bail!(
+                    "Timed out after {} s waiting for the Windows recording to finish.",
+                    timeout.as_secs()
+                );
+            }
+        }
+        match guard.last_result.clone() {
+            Some(Ok(val)) => Ok(val),
+            Some(Err(msg)) => anyhow::bail!("{msg}"),
+            None => anyhow::bail!("Recording ended without producing a project result."),
+        }
+    }
+}
+
+struct WinLiveEditorHost {
+    hwnd_raw: std::sync::atomic::AtomicIsize,
+    queue: Arc<Mutex<VecDeque<McpLiveRequest>>>,
+    capture_shared: Arc<WinMcpCaptureShared>,
+}
+
+impl WinLiveEditorHost {
+    fn new(
+        hwnd: HWND,
+        queue: Arc<Mutex<VecDeque<McpLiveRequest>>>,
+        capture_shared: Arc<WinMcpCaptureShared>,
+    ) -> Self {
+        Self {
+            hwnd_raw: std::sync::atomic::AtomicIsize::new(hwnd.0 as isize),
+            queue,
+            capture_shared,
+        }
+    }
+
+    fn detach(&self) {
+        self.hwnd_raw.store(0, Ordering::Release);
+        if let Ok(mut q) = self.queue.lock() {
+            while let Some(req) = q.pop_front() {
+                match req {
+                    McpLiveRequest::Snapshot { reply } => {
+                        let _ = reply.send(None);
+                    }
+                    McpLiveRequest::Apply { reply, .. } => {
+                        let _ = reply.send(crate::mcp_runtime::LiveApplyResult::NoEditor);
+                    }
+                    McpLiveRequest::ListSources { reply }
+                    | McpLiveRequest::StartRecording { reply, .. } => {
+                        let _ = reply.send(Err("OpenScreen desktop window closed.".into()));
+                    }
+                    McpLiveRequest::StopRecording { reply, .. } => {
+                        let _ = reply.send(Err("OpenScreen desktop window closed.".into()));
+                    }
+                }
+            }
+        }
+        self.capture_shared
+            .finish(Err("OpenScreen desktop window closed.".into()));
+    }
+
+    fn wake_window(&self) -> bool {
+        let raw = self.hwnd_raw.load(Ordering::Acquire);
+        if raw == 0 {
+            return false;
+        }
+        unsafe {
+            let _ = PostMessageW(
+                HWND(raw as *mut std::ffi::c_void),
+                WM_APP_MCP_LIVE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+        true
+    }
+}
+
+impl crate::mcp_runtime::LiveEditorHost for WinLiveEditorHost {
+    fn snapshot(&self) -> Option<crate::mcp_runtime::LiveEditorSnapshot> {
+        if self.hwnd_raw.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        {
+            let Ok(mut q) = self.queue.lock() else {
+                return None;
+            };
+            q.push_back(McpLiveRequest::Snapshot { reply: tx });
+        }
+        if !self.wake_window() {
+            return None;
+        }
+        rx.recv_timeout(Duration::from_secs(30)).ok().flatten()
+    }
+
+    fn apply(
+        &self,
+        expected_revision: u64,
+        next_doc: AxcutDocument,
+        summary: &str,
+    ) -> crate::mcp_runtime::LiveApplyResult {
+        if self.hwnd_raw.load(Ordering::Acquire) == 0 {
+            return crate::mcp_runtime::LiveApplyResult::NoEditor;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        {
+            let Ok(mut q) = self.queue.lock() else {
+                return crate::mcp_runtime::LiveApplyResult::Failed(
+                    "MCP live queue lock poisoned".into(),
+                );
+            };
+            q.push_back(McpLiveRequest::Apply {
+                expected_revision,
+                next_doc,
+                summary: summary.to_owned(),
+                reply: tx,
+            });
+        }
+        if !self.wake_window() {
+            return crate::mcp_runtime::LiveApplyResult::NoEditor;
+        }
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(res) => res,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                crate::mcp_runtime::LiveApplyResult::Timeout
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                crate::mcp_runtime::LiveApplyResult::NoEditor
+            }
+        }
+    }
+}
+
+impl crate::mcp_runtime::LiveCaptureHost for WinLiveEditorHost {
+    fn list_sources(&self) -> anyhow::Result<serde_json::Value> {
+        if self.hwnd_raw.load(Ordering::Acquire) == 0 {
+            anyhow::bail!("OpenScreen desktop window is not running.");
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        {
+            let mut q = self
+                .queue
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP live queue lock poisoned"))?;
+            q.push_back(McpLiveRequest::ListSources { reply: tx });
+        }
+        if !self.wake_window() {
+            anyhow::bail!("OpenScreen desktop window is not running.");
+        }
+        rx.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| anyhow::anyhow!("Timed out listing Windows capture sources."))?
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn start_recording(&self, request: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        if self.hwnd_raw.load(Ordering::Acquire) == 0 {
+            anyhow::bail!("OpenScreen desktop window is not running.");
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        {
+            let mut q = self
+                .queue
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP live queue lock poisoned"))?;
+            q.push_back(McpLiveRequest::StartRecording {
+                request: request.clone(),
+                reply: tx,
+            });
+        }
+        if !self.wake_window() {
+            anyhow::bail!("OpenScreen desktop window is not running.");
+        }
+        rx.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| anyhow::anyhow!("Timed out starting Windows recording."))?
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn stop_recording(&self, title: Option<&str>) -> anyhow::Result<serde_json::Value> {
+        if self.hwnd_raw.load(Ordering::Acquire) == 0 {
+            anyhow::bail!("OpenScreen desktop window is not running.");
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        {
+            let mut q = self
+                .queue
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP live queue lock poisoned"))?;
+            q.push_back(McpLiveRequest::StopRecording {
+                title: title.map(ToOwned::to_owned),
+                reply: tx,
+            });
+        }
+        if !self.wake_window() {
+            anyhow::bail!("OpenScreen desktop window is not running.");
+        }
+        let gen = rx
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| anyhow::anyhow!("Timed out requesting Windows recording stop."))?
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.capture_shared
+            .wait_until_generation_advances(gen, Duration::from_secs(60))
+    }
+
+    fn wait_for_recording(&self, timeout_ms: u64) -> anyhow::Result<serde_json::Value> {
+        let from_gen = {
+            let guard = self
+                .capture_shared
+                .wait_lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("capture wait lock poisoned"))?;
+            if !guard.in_flight && !self.capture_shared.active.load(Ordering::Acquire) {
+                anyhow::bail!("No recording is in progress.");
+            }
+            guard.generation
+        };
+        self.capture_shared
+            .wait_until_generation_advances(from_gen, Duration::from_millis(timeout_ms.max(1000)))
+    }
+
+    fn is_recording(&self) -> bool {
+        self.capture_shared.active.load(Ordering::Acquire)
+    }
+}
+
+fn handle_mcp_list_sources(ctx: &mut EditorWindowCtx) -> Result<serde_json::Value, String> {
+    refresh_hardware_devices(&mut ctx.state);
+    let mut displays = Vec::new();
+    let mut windows = Vec::new();
+    let mut display_index = 0usize;
+    for src in &ctx.state.rec_sources {
+        if src.source_type == "window" {
+            windows.push(serde_json::json!({
+                "id": src.id,
+                "name": src.label,
+                "width": src.width,
+                "height": src.height,
+            }));
+        } else {
+            displays.push(serde_json::json!({
+                "index": display_index,
+                "id": src.id,
+                "name": src.label,
+                "width": src.width,
+                "height": src.height,
+                "x": src.x,
+                "y": src.y,
+                "primary": src.is_primary,
+            }));
+            display_index += 1;
+        }
+    }
+    let microphones: Vec<String> = ctx
+        .state
+        .rec_mic_devices
+        .iter()
+        .zip(ctx.state.rec_mic_device_ids.iter())
+        .filter(|(name, id)| {
+            !name.trim().is_empty()
+                && (!id.is_empty() || !name.to_ascii_lowercase().contains("no microphone"))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    let cameras: Vec<String> = ctx
+        .state
+        .rec_cam_devices
+        .iter()
+        .zip(ctx.state.rec_cam_device_ids.iter())
+        .filter(|(name, id)| {
+            !name.trim().is_empty()
+                && (!id.is_empty() || !name.to_ascii_lowercase().contains("no camera"))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    Ok(serde_json::json!({
+        "displays": displays,
+        "windows": windows,
+        "microphones": microphones,
+        "cameras": cameras,
+        "microphoneLabelsUnavailable": false,
+        "cameraLabelsUnavailable": false,
+        "recording": ctx.capture.is_some() || ctx.hud.saving,
+    }))
+}
+
+fn handle_mcp_start_recording(
+    ctx: &mut EditorWindowCtx,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() || ctx.hud.saving {
+        return Err(
+            "A recording is already in progress. Call stopRecording or waitForRecording first."
+                .into(),
+        );
+    }
+    refresh_hardware_devices(&mut ctx.state);
+
+    let window_query = request
+        .get("window")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let display_idx = request.get("display").and_then(serde_json::Value::as_u64);
+
+    if let Some(q) = window_query {
+        let q_lower = q.to_ascii_lowercase();
+        let matched = ctx.state.rec_sources.iter().position(|s| {
+            s.source_type == "window"
+                && (s.id == q || s.label.to_ascii_lowercase().contains(&q_lower))
+        });
+        let Some(idx) = matched else {
+            let avail: Vec<&str> = ctx
+                .state
+                .rec_sources
+                .iter()
+                .filter(|s| s.source_type == "window")
+                .map(|s| s.label.as_str())
+                .take(12)
+                .collect();
+            return Err(format!(
+                "No open window matched \"{q}\". Available windows: {avail:?}"
+            ));
+        };
+        ctx.state.rec_source_idx = idx;
+    } else if let Some(d_idx) = display_idx {
+        let displays: Vec<usize> = ctx
+            .state
+            .rec_sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (s.source_type != "window").then_some(i))
+            .collect();
+        let Some(&idx) = displays.get(d_idx as usize) else {
+            return Err(format!(
+                "Display index {d_idx} is out of range ({} display(s) available). Call listSources first.",
+                displays.len()
+            ));
+        };
+        ctx.state.rec_source_idx = idx;
+    } else if let Some(primary) = ctx
+        .state
+        .rec_sources
+        .iter()
+        .position(|s| s.source_type != "window" && s.is_primary)
+        .or_else(|| {
+            ctx.state
+                .rec_sources
+                .iter()
+                .position(|s| s.source_type != "window")
+        })
+    {
+        ctx.state.rec_source_idx = primary;
+    }
+
+    ctx.state.rec_system_audio = request
+        .get("systemAudio")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+
+    match request.get("microphone") {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {
+            ctx.state.rec_mic = false;
+        }
+        Some(serde_json::Value::Bool(true)) => {
+            ctx.state.rec_mic = true;
+        }
+        Some(serde_json::Value::String(q)) => {
+            let q_lower = q.trim().to_ascii_lowercase();
+            let found = ctx
+                .state
+                .rec_mic_devices
+                .iter()
+                .position(|m| m.to_ascii_lowercase().contains(&q_lower));
+            let Some(idx) = found else {
+                return Err(format!(
+                    "No microphone matched \"{q}\". Call listSources to inspect available microphones."
+                ));
+            };
+            ctx.state.rec_mic_device_idx = idx;
+            ctx.state.rec_mic = true;
+        }
+        Some(_) => return Err("`microphone` must be a boolean or device name string.".into()),
+    }
+
+    match request.get("camera") {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {
+            ctx.state.rec_camera = false;
+        }
+        Some(serde_json::Value::Bool(true)) => {
+            ctx.state.rec_camera = true;
+        }
+        Some(serde_json::Value::String(q)) => {
+            let q_lower = q.trim().to_ascii_lowercase();
+            let found = ctx
+                .state
+                .rec_cam_devices
+                .iter()
+                .position(|c| c.to_ascii_lowercase().contains(&q_lower));
+            let Some(idx) = found else {
+                return Err(format!(
+                    "No camera matched \"{q}\". Call listSources to inspect available cameras."
+                ));
+            };
+            ctx.state.rec_cam_device_idx = idx;
+            ctx.state.rec_camera = true;
+        }
+        Some(_) => return Err("`camera` must be a boolean or device name string.".into()),
+    }
+
+    ctx.state.rec_editable_cursor = match request
+        .get("cursor")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("editable")
+    {
+        "editable" => true,
+        "system" => false,
+        other => {
+            return Err(format!(
+                "Unsupported `cursor` mode \"{other}\"; expected \"editable\" or \"system\"."
+            ))
+        }
+    };
+
+    let selected_label = ctx
+        .state
+        .rec_sources
+        .get(ctx.state.rec_source_idx)
+        .map(|s| s.label.clone())
+        .unwrap_or_else(|| "Primary Display".into());
+    ctx.hud.source_label = selected_label.clone();
+
+    preflight_recording_dir(&ctx.state.effective_recordings_dir())?;
+    ctx.state.status_banner = None;
+    ctx.hud.status_notice = None;
+    start_wgc_recording_now(ctx.editor_hwnd, ctx, RecTargetMode::NewProject, false);
+    if ctx.capture.is_none() {
+        let msg = ctx
+            .state
+            .status_banner
+            .clone()
+            .or_else(|| ctx.hud.status_notice.clone())
+            .unwrap_or_else(|| "Failed to start Windows WGC screen capture.".into());
+        return Err(msg);
+    }
+    let started_at = ctx.mcp_capture_shared.started_at_ms();
+    Ok(serde_json::json!({
+        "recording": true,
+        "startedAt": started_at,
+        "source": selected_label,
+        "systemAudio": ctx.state.rec_system_audio,
+        "microphone": ctx.state.rec_mic,
+        "camera": ctx.state.rec_camera,
+        "cursor": if ctx.state.rec_editable_cursor { "editable" } else { "system" },
+    }))
+}
+
+fn drain_mcp_live_requests(ctx: &mut EditorWindowCtx) {
+    let requests: Vec<McpLiveRequest> = {
+        let Ok(mut q) = ctx.mcp_live_queue.lock() else {
+            return;
+        };
+        q.drain(..).collect()
+    };
+    if requests.is_empty() {
+        return;
+    }
+
+    for req in requests {
+        ctx.state.sync_doc_revision();
+        let editor_open = unsafe { IsWindowVisible(ctx.editor_hwnd) }.as_bool()
+            && !ctx.state.doc.project.id.trim().is_empty();
+        match req {
+            McpLiveRequest::Snapshot { reply } => {
+                let snap = editor_open.then(|| crate::mcp_runtime::LiveEditorSnapshot {
+                    project_id: ctx.state.doc.project.id.clone(),
+                    revision: ctx.state.doc_revision,
+                    document: ctx.state.doc.clone(),
+                });
+                let _ = reply.send(snap);
+            }
+            McpLiveRequest::Apply {
+                expected_revision,
+                next_doc,
+                summary,
+                reply,
+            } => {
+                if !editor_open {
+                    let _ = reply.send(crate::mcp_runtime::LiveApplyResult::NoEditor);
+                    continue;
+                }
+                if ctx.state.doc_revision != expected_revision {
+                    let _ = reply.send(crate::mcp_runtime::LiveApplyResult::StaleRevision {
+                        current_revision: ctx.state.doc_revision,
+                    });
+                    continue;
+                }
+                let prev = ctx.state.doc.clone();
+                let label = if summary.trim().is_empty() {
+                    "MCP Edit".to_string()
+                } else {
+                    format!("MCP: {summary}")
+                };
+                ctx.state.history.push_snapshot(label, prev);
+                ctx.state.doc = next_doc;
+                ctx.state.narration.after_history();
+                ctx.state.sync_legacy_speed_regions();
+                ctx.state.sync_cached_fields_from_doc();
+                ctx.state.avatar_profile =
+                    crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
+                find_silences(ctx);
+                ctx.gpu.reset_compositor_session();
+                ctx.cam_sidebar_path = None;
+                spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
+                sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                ctx.audio_clock.request_seek(ctx.state.timeline_sec);
+                ctx.state.dirty = true;
+                ctx.state.scene_dirty = true;
+                ctx.state.status_banner = Some(if summary.trim().is_empty() {
+                    "Updated via MCP".into()
+                } else {
+                    format!("Updated via MCP ({summary})")
+                });
+                ctx.layout_dirty = true;
+                ctx.needs_render = true;
+                ctx.uia_deferred = true;
+                let new_revision = ctx.state.bump_doc_revision();
+                unsafe {
+                    let _ = InvalidateRect(ctx.editor_hwnd, None, false);
+                }
+                let _ = reply.send(crate::mcp_runtime::LiveApplyResult::Applied { new_revision });
+            }
+            McpLiveRequest::ListSources { reply } => {
+                let _ = reply.send(handle_mcp_list_sources(ctx));
+            }
+            McpLiveRequest::StartRecording { request, reply } => {
+                let _ = reply.send(handle_mcp_start_recording(ctx, &request));
+            }
+            McpLiveRequest::StopRecording { title, reply } => {
+                if ctx.capture.is_none() && !ctx.hud.saving {
+                    let _ = reply.send(Err("No recording is in progress.".into()));
+                    continue;
+                }
+                let gen = {
+                    if let Ok(mut w) = ctx.mcp_capture_shared.wait_lock.lock() {
+                        w.in_flight = true;
+                        if title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                            w.pending_title = title;
+                        }
+                        w.generation
+                    } else {
+                        let _ = reply.send(Err("Capture state lock poisoned.".into()));
+                        continue;
+                    }
+                };
+                if ctx.capture.is_some() {
+                    finish_wgc_recording(ctx.editor_hwnd, ctx, false);
+                }
+                let _ = reply.send(Ok(gen));
+            }
+        }
+    }
+}
 
 /// Process-lifetime OS mutex guard implementing single-instance lock keyed on `settings_dir` (`DEF-6`).
 pub struct SingleInstanceGuard {
@@ -1115,6 +1775,9 @@ struct EditorWindowCtx {
     editor_tracking_mouse: bool,
     capture: Option<ActiveWgcCapture>,
     mcp_runtime: crate::mcp_runtime::McpRuntimeController,
+    mcp_live_host: Arc<WinLiveEditorHost>,
+    mcp_live_queue: Arc<Mutex<VecDeque<McpLiveRequest>>>,
+    mcp_capture_shared: Arc<WinMcpCaptureShared>,
     whisper_child: Option<std::process::Child>,
     chat_cancel: Arc<AtomicBool>,
     export_cancel: Arc<AtomicBool>,
@@ -2418,6 +3081,23 @@ impl Win32PilotSession {
             client_screen_origin(cam_preview_hwnd),
             hud_scale,
         );
+        let mcp_live_queue = Arc::new(Mutex::new(VecDeque::new()));
+        let mcp_capture_shared = Arc::new(WinMcpCaptureShared::default());
+        let mcp_live_host = Arc::new(WinLiveEditorHost::new(
+            editor_hwnd,
+            Arc::clone(&mcp_live_queue),
+            Arc::clone(&mcp_capture_shared),
+        ));
+        mcp_runtime.set_live_editor(Some(
+            Arc::clone(&mcp_live_host) as Arc<dyn crate::mcp_runtime::LiveEditorHost>
+        ));
+        mcp_runtime.set_live_capture(Some(
+            Arc::clone(&mcp_live_host) as Arc<dyn crate::mcp_runtime::LiveCaptureHost>
+        ));
+        if let Err(err) = mcp_runtime.start_app_channel() {
+            eprintln!("[win_shell] MCP app channel start failed: {err:#}");
+        }
+
         let settings_dir_hash = settings_dir_instance_hash(&state.settings_dir);
         let restore_instance_msg = single_instance_restore_msg();
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
@@ -2476,6 +3156,9 @@ impl Win32PilotSession {
             editor_tracking_mouse: false,
             capture: None,
             mcp_runtime,
+            mcp_live_host,
+            mcp_live_queue,
+            mcp_capture_shared,
             whisper_child: None,
             chat_cancel: Arc::new(AtomicBool::new(false)),
             export_cancel: Arc::new(AtomicBool::new(false)),
@@ -2996,8 +3679,18 @@ impl Win32PilotSession {
                 self.ctx.state.chat_undo_batch_doc = Some(prev.clone());
                 self.ctx.state.doc = next_doc;
                 self.ctx.state.history.push_snapshot("AI Assistant Edit", prev);
+                self.ctx.state.sync_legacy_speed_regions();
+                self.ctx.state.avatar_profile =
+                    crate::avatar_store::load_avatar_profile(&self.ctx.state.settings_dir);
+                self.ctx.gpu.reset_compositor_session();
+                self.ctx.cam_sidebar_path = None;
+                spawn_decode_audio_for_doc_opts(&self.ctx.state.doc, &self.ctx.audio, false);
+                sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
+                self.ctx.audio_clock.request_seek(self.ctx.state.timeline_sec);
                 self.ctx.state.dirty = true;
                 self.ctx.state.scene_dirty = true;
+                self.ctx.state.bump_doc_revision();
+                self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             } else if let Some(tr) = ai.pending_transcript.take() {
                 let prev = self.ctx.state.doc.clone();
@@ -3663,6 +4356,7 @@ impl Win32PilotSession {
                 self.ctx.needs_render = true;
             }
         }
+        drain_mcp_live_requests(&mut self.ctx);
         // MCP live sync hook: reload avatar profile + invalidate cached portrait bitmap
         // immediately whenever an MCP client mutates the avatar (e.g. `configureAvatar`).
         let open_avatar_studio = self.ctx.mcp_runtime.take_open_avatar_studio_request();
@@ -4188,7 +4882,10 @@ impl Drop for Win32PilotSession {
                 let _ = DestroyWindow(nh);
             }
         }
-        self.ctx.mcp_runtime.stop();
+        self.ctx.mcp_live_host.detach();
+        self.ctx.mcp_runtime.set_live_editor(None);
+        self.ctx.mcp_runtime.set_live_capture(None);
+        self.ctx.mcp_runtime.stop_all();
         if let Some(mut child) = self.ctx.whisper_child.take() {
             let _ = child.kill();
         }
@@ -4847,6 +5544,10 @@ unsafe extern "system" fn editor_wnd_proc(
                 ctx.hud.notes_open = false;
                 ctx.hud_needs_paint = true;
                 ctx.needs_render = true;
+                return LRESULT(0);
+            }
+            WM_APP_MCP_LIVE => {
+                drain_mcp_live_requests(ctx);
                 return LRESULT(0);
             }
             WM_APP_CAPTURE_STOPPED
@@ -7779,7 +8480,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         let _ = DestroyWindow(nh);
                     }
                 }
-                ctx.mcp_runtime.stop();
+                ctx.mcp_live_host.detach();
+                ctx.mcp_runtime.set_live_editor(None);
+                ctx.mcp_runtime.set_live_capture(None);
+                ctx.mcp_runtime.stop_all();
                 if let Some(mut child) = ctx.whisper_child.take() {
                     let _ = child.kill();
                 }
@@ -9103,6 +9807,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 let probe = probe_stt_runtime(&ctx.state.settings_dir);
                 ctx.state.stt_status = probe.summary;
                 ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
+                let vault = open_native_vault();
+                ctx.state.refresh_credential_statuses(vault.as_ref());
                 // Smart contextual default tab when opening AI Settings from Chat/Audio/Transcript/Captions.
                 if ctx.state.chat_open && ctx.state.focused_input == Some(InputFocusTarget::ChatInput) {
                     ctx.state.settings_tab = SettingsTab::Llm;
@@ -9867,6 +10573,18 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                     ctx.state.refresh_credential_statuses(vault.as_ref());
                     ctx.state.settings_status_line = format!("Cleared {label} key");
+                }
+                InspectorControlAction::OpenSettingsFromChat => {
+                    let probe = probe_stt_runtime(&ctx.state.settings_dir);
+                    ctx.state.stt_status = probe.summary;
+                    ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
+                    let vault = open_native_vault();
+                    ctx.state.refresh_credential_statuses(vault.as_ref());
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::OpenSettingsFromChat);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
                 }
                 InspectorControlAction::OpenAvatarStudioSettings | InspectorControlAction::OpenVoiceSettings => {
                     refresh_voice_settings(ctx);
@@ -11008,6 +11726,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         other,
                         InspectorControlAction::SelectLlmProvider(_)
                             | InspectorControlAction::SettingsOpenProvider(_)
+                            | InspectorControlAction::ActivateFalForChat
                             | InspectorControlAction::SelectLlmModel(_)
                             | InspectorControlAction::SelectReasoningEffort(_)
                             | InspectorControlAction::DialogToggleAgentEdits
@@ -11422,6 +12141,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 let provider_id = ctx.state.provider_id.clone();
                 let model = ctx.state.model_id.clone();
                 let allow_agent_edits = ctx.state.allow_agent_edits;
+                let config_dir = ctx.state.settings_dir.clone();
+                let reasoning_effort = crate::settings_store::provider_supports_reasoning(&provider_id)
+                    .then(|| openscreen_core::ai::parse_reasoning_effort(&ctx.state.reasoning_effort))
+                    .flatten();
                 let doc_clone = ctx.state.doc.clone();
                 let prompt_owned = prompt.clone();
                 std::thread::spawn(move || {
@@ -11430,10 +12153,24 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         provider_id,
                         model,
                         allow_agent_edits,
-                        reasoning_effort: None,
-                        max_turns: 8,
+                        reasoning_effort,
+                        max_turns: openscreen_app::agent_host::DEFAULT_CHAT_MAX_TURNS,
                     };
-                    let res = run_agent_loop(&doc_clone, &hist_clone, &prompt_owned, &loop_cfg, &mut transport);
+                    #[cfg(windows)]
+                    let secret_vault: Arc<dyn openscreen_core::secrets::SecretStore + Send + Sync> =
+                        Arc::new(crate::vault::credman::WindowsCredentialVault::new());
+                    #[cfg(not(windows))]
+                    let secret_vault: Arc<dyn openscreen_core::secrets::SecretStore + Send + Sync> =
+                        Arc::new(openscreen_core::secrets::InMemorySecretStore::new());
+                    let res = openscreen_app::agent_host::run_mcp_chat_turn_with_vault(
+                        &config_dir,
+                        &doc_clone,
+                        &hist_clone,
+                        &prompt_owned,
+                        &loop_cfg,
+                        &mut transport,
+                        Some(secret_vault),
+                    );
                     if let Ok(mut j) = ai_arc.lock() {
                         if cancel_flag.load(Ordering::Relaxed) {
                             return;
@@ -12885,6 +13622,8 @@ fn map_uia_action_to_hit(
         "media.regenTranscript" => Some(UiControlHit::MediaRegenerateTranscript),
         "chat.compact" => Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize)),
         "chat.settings" | "chat.setupProvider" => Some(UiControlHit::OpenDialog(ActiveDialog::Settings)),
+        "chat.useFalForChat" => Some(UiControlHit::PanelControl(InspectorControlAction::ActivateFalForChat)),
+        "chat.chooseAnotherProvider" => Some(UiControlHit::PanelControl(InspectorControlAction::OpenSettingsFromChat)),
         "chat.history" => Some(UiControlHit::PanelControl(InspectorControlAction::OpenChatHistory)),
         "chat.new" => Some(UiControlHit::PanelControl(InspectorControlAction::ChatNewConversation)),
         "chat.send" => Some(UiControlHit::SendChat),
@@ -13268,6 +14007,7 @@ fn start_wgc_recording_now(
             sync_floating_camera_preview(ctx);
             let tip = format!("Recording: {}", ctx.hud.source_label);
             update_tray_icon(editor_hwnd, ctx.tray_icon_rec, &tip);
+            ctx.mcp_capture_shared.mark_started(unix_millis_now() as f64);
             ctx.hud_needs_paint = true;
         }
         Err(err) => {
@@ -13401,6 +14141,9 @@ fn complete_wgc_recording_stop(
             }
             let rec_dir = ctx.state.effective_recordings_dir();
             let auto_zoom_on = ctx.state.rec_auto_zoom;
+            let mcp_pending_title = ctx.mcp_capture_shared.take_pending_title();
+            let mcp_started_at = ctx.mcp_capture_shared.started_at_ms();
+            let mut auto_zooms_added = 0usize;
             if completed.target_mode == RecTargetMode::NewProject {
                 let stem = res
                     .screen_path
@@ -13408,9 +14151,14 @@ fn complete_wgc_recording_stop(
                     .and_then(|s| s.to_str())
                     .unwrap_or("Recording")
                     .to_string();
+                let proj_title = mcp_pending_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(stem.as_str());
                 let mut new_doc = create_empty_document(
                     next_unique_id("proj"),
-                    &stem,
+                    proj_title,
                     utc_iso_now(),
                 );
                 let (_asset_id, clip_id) =
@@ -13428,6 +14176,7 @@ fn complete_wgc_recording_stop(
                             clip.timeline_start_sec,
                             clip.source_start_sec,
                         );
+                        auto_zooms_added = auto_zooms.len();
                         append_non_overlapping_zooms(&mut new_doc.zoom_ranges, auto_zooms);
                     }
                 }
@@ -13531,6 +14280,15 @@ fn complete_wgc_recording_stop(
             }
             sync_floating_camera_preview(ctx);
             enqueue_auto_transcribe_for_doc(ctx);
+            ctx.mcp_capture_shared.finish(Ok(serde_json::json!({
+                "projectId": ctx.state.doc.project.id,
+                "videoPath": res.screen_path.to_string_lossy(),
+                "durationSec": completed.elapsed,
+                "recordingStartedAt": mcp_started_at,
+                "autoZooms": auto_zooms_added,
+                "hasWebcam": res.webcam_path.is_some(),
+                "hasCursorTrack": res.cursor_path.is_some(),
+            })));
             ctx.layout_dirty = true;
             ctx.needs_render = true;
         }
@@ -13538,7 +14296,8 @@ fn complete_wgc_recording_stop(
             let msg = format!("Stop capture failed: {err}");
             eprintln!("[win_shell] {msg}");
             ctx.state.status_banner = Some(msg.clone());
-            ctx.hud.status_notice = Some(msg);
+            ctx.hud.status_notice = Some(msg.clone());
+            ctx.mcp_capture_shared.finish(Err(msg));
             sync_floating_camera_preview(ctx);
             ctx.hud_needs_paint = true;
             if completed.launched_from_editor {
@@ -13575,6 +14334,8 @@ fn cancel_wgc_recording(hud_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     ctx.hud.recompute_layout();
     update_tray_icon(ctx.editor_hwnd, ctx.tray_icon_idle, "OpenScreen");
     sync_floating_camera_preview(ctx);
+    ctx.mcp_capture_shared
+        .finish(Err("Recording was cancelled.".to_string()));
     ctx.hud_needs_paint = true;
     // Return to Editor ONLY if recording was launched from Editor's Add-to-project flow;
     // otherwise stay cleanly on the Idle HUD bar (matching v2.5.0).

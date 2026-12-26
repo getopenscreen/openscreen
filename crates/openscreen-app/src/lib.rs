@@ -15,13 +15,19 @@
 //! - [`auto_zoom`]: Deterministic click-clustered auto-zoom planner (`zoom-suggestions.ts` parity)
 //! - [`ffi`]: Pure C-ABI (`openscreen_app.h`) for macOS SwiftUI and external native consumers
 
+pub mod agent_host;
+pub mod app_channel;
+pub mod audio_report;
 pub mod auto_zoom;
 pub mod avatar_store;
 pub mod catalogs;
 pub mod chat_store;
 pub mod clip_wave;
+pub mod contact_sheet;
+pub mod cursor_track;
 pub use openscreen_core::take_sounds;
 pub mod ffi;
+pub mod frame_extract;
 pub mod live_mix;
 pub mod local_stt;
 pub mod lucide_data;

@@ -697,6 +697,7 @@ struct NarrationSettingsView: View {
                             try settings.secretStore.setSecret(account: account, value: key.trimmingCharacters(in: .whitespacesAndNewlines))
                             key = ""
                             saved = true
+                            settings.services.notifyCredentialsChanged()
                         } catch { settings.statusBanner = error.localizedDescription }
                     }
                     .buttonStyle(.osBordered)
@@ -705,7 +706,9 @@ struct NarrationSettingsView: View {
                         Button(fr ? "Retirer" : "Remove") {
                             do {
                                 try settings.secretStore.deleteSecret(account: account)
+                                try? settings.secretStore.deleteSecret(account: OpenScreenSecretAccounts.legacyTtsFal)
                                 saved = false
+                                settings.services.notifyCredentialsChanged()
                             } catch { settings.statusBanner = error.localizedDescription }
                         }
                         .buttonStyle(.osBordered)

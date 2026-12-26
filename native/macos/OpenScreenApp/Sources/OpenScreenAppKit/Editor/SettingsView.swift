@@ -84,8 +84,23 @@ public final class SettingsViewModel: ObservableObject {
         label: "fal.ai (All-in-One)",
         defaultModel: "google/gemini-4-hydrogen",
         requiresBaseUrl: false,
-        supportsReasoning: false
+        supportsReasoning: true
     )
+
+    public enum ProviderCardBadgeState: Equatable, Sendable {
+        case active
+        case keySaved
+        case notConfigured
+    }
+
+    public static func providerCardBadgeState(
+        providerId: String,
+        activeProvider: String,
+        isConfigured: Bool
+    ) -> ProviderCardBadgeState {
+        guard isConfigured else { return .notConfigured }
+        return activeProvider == providerId ? .active : .keySaved
+    }
 
     public static let canonicalEightProviders: [LLMProviderCardSpec] = [
         LLMProviderCardSpec(id: "anthropic", label: "Claude API", defaultModel: "claude-haiku-4-5", requiresBaseUrl: false, supportsReasoning: true),
@@ -240,15 +255,21 @@ public final class SettingsViewModel: ObservableObject {
 
     public let secretStore: SecretStoreProtocol
     public let services: AppServicesStore
+    public let environment: [String: String]
 
     private let falVoiceDefaultsKey = "openscreen-fal-voice-model"
     private let falLipSyncDefaultsKey = "openscreen-fal-lipsync-model"
     private let falResolutionDefaultsKey = "openscreen-fal-video-resolution"
     private let falTimingDefaultsKey = "openscreen-fal-lipsync-timing"
 
-    public init(secretStore: SecretStoreProtocol = KeychainSecretStore(), services: AppServicesStore = .shared) {
+    public init(
+        secretStore: SecretStoreProtocol = KeychainSecretStore(),
+        services: AppServicesStore = .shared,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
         self.secretStore = secretStore
         self.services = services
+        self.environment = environment
         self.providers = (try? OpenScreenEngine.aiProviders()) ?? []
         self.sttManifest = try? OpenScreenEngine.sttModelManifest()
 
@@ -289,12 +310,38 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func isProviderConfigured(_ providerId: String) -> Bool {
+        if providerId == "fal" {
+            return OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) != nil
+        }
+        if providerId == "openai-compatible",
+           services.settings.llmConfig.provider == "openai-compatible",
+           let rawUrl = services.settings.llmConfig.baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           rawUrl.lowercased().hasPrefix("http://127.0.0.1") || rawUrl.lowercased().hasPrefix("http://localhost") {
+            return true
+        }
         let acct = OpenScreenSecretAccounts.llmProvider(providerId)
-        return ((try? secretStore.getSecret(account: acct)) ?? "").isEmpty == false
+        if let key = try? secretStore.getSecret(account: acct),
+           !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        if let def = providers.first(where: { $0.id == providerId }) {
+            return def.envKeys.contains {
+                !(environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            }
+        }
+        return false
     }
 
     public func maskedPreview(for account: String) -> String {
         OpenScreenSecretAccounts.maskedPreview(try? secretStore.getSecret(account: account))
+    }
+
+    public func falMaskedPlaceholder() -> String? {
+        guard let resolved = OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) else {
+            return nil
+        }
+        let preview = OpenScreenSecretAccounts.maskedPreview(resolved.key)
+        return resolved.fromEnv ? "Env (\(preview))" : "Keychain (\(preview))"
     }
 
     public func openProviderForm(_ spec: LLMProviderCardSpec) {
@@ -332,6 +379,7 @@ public final class SettingsViewModel: ObservableObject {
                 allowAgentEdits: allowAgentEdits
             )
             services.saveSettings()
+            services.notifyCredentialsChanged()
             statusBanner = "Saved \(selectedProviderId) configuration in macOS Keychain."
         } catch {
             statusBanner = error.localizedDescription
@@ -341,6 +389,10 @@ public final class SettingsViewModel: ObservableObject {
     public func disconnectSelectedProvider() {
         let account = OpenScreenSecretAccounts.llmProvider(selectedProviderId)
         try? secretStore.deleteSecret(account: account)
+        if selectedProviderId == "fal" {
+            try? secretStore.deleteSecret(account: OpenScreenSecretAccounts.legacyTtsFal)
+        }
+        services.notifyCredentialsChanged()
         statusBanner = "Removed \(selectedProviderId) key from macOS Keychain."
     }
 
@@ -352,6 +404,7 @@ public final class SettingsViewModel: ObservableObject {
             falKeyInput = ""
             services.settings.ttsAudioConfig.ttsProvider = "fal"
             services.saveSettings()
+            services.notifyCredentialsChanged()
             statusBanner = "Saved fal.ai API key in macOS Keychain."
         } catch {
             statusBanner = error.localizedDescription
@@ -360,7 +413,26 @@ public final class SettingsViewModel: ObservableObject {
 
     public func removeFalKey() {
         try? secretStore.deleteSecret(account: OpenScreenSecretAccounts.llmProvider("fal"))
+        try? secretStore.deleteSecret(account: OpenScreenSecretAccounts.legacyTtsFal)
+        services.notifyCredentialsChanged()
         statusBanner = "Removed fal.ai API key from macOS Keychain."
+    }
+
+    public func activateFalForChat() {
+        let defaultModel = Self.featuredFalProvider.defaultModel
+        selectedProviderId = "fal"
+        modelInput = defaultModel
+        baseUrlInput = ""
+        services.settings.llmConfig = LlmConfigDTO(
+            provider: "fal",
+            model: defaultModel,
+            baseUrl: nil,
+            reasoningEffort: services.settings.llmConfig.reasoningEffort ?? reasoningEffort,
+            allowAgentEdits: services.settings.llmConfig.allowAgentEdits ?? allowAgentEdits
+        )
+        services.saveSettings()
+        services.notifyCredentialsChanged()
+        statusBanner = "Activated fal.ai (\(defaultModel)) for Chat AI."
     }
 
     public func persistFalMediaPreferences() {
@@ -704,20 +776,59 @@ public struct SettingsView: View {
         }
     }
 
+    private func providerBadgePill(
+        for state: SettingsViewModel.ProviderCardBadgeState,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        let text: String
+        let fg: Color
+        let bg: Color
+        let border: Color
+        switch state {
+        case .active:
+            text = "✓ \(i18n.string("settings.active"))"
+            fg = p.brand
+            bg = p.accentSoft
+            border = p.brand.opacity(0.45)
+        case .keySaved:
+            text = i18n.string("settings.keySaved")
+            fg = p.fg2
+            bg = p.surface2
+            border = p.border
+        case .notConfigured:
+            text = i18n.string("settings.apiKeyChip")
+            fg = p.muted
+            bg = p.surface2
+            border = Color.clear
+        }
+        return Text(text)
+            .font(.system(size: 11, weight: state == .active ? .semibold : .medium))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(bg, in: Capsule())
+            .overlay(Capsule().stroke(border, lineWidth: state == .notConfigured ? 0 : 1))
+    }
+
     private func featuredFalCard(palette p: ResolvedThemePalette) -> some View {
+        let _ = services.credentialsRevision
         let spec = SettingsViewModel.featuredFalProvider
-        let isActive = services.settings.llmConfig.provider == spec.id
         let isReady = vm.isProviderConfigured(spec.id)
+        let badgeState = SettingsViewModel.providerCardBadgeState(
+            providerId: spec.id,
+            activeProvider: services.settings.llmConfig.provider,
+            isConfigured: isReady
+        )
         let modelLabel = SettingsViewModel.displayModel(
             for: spec,
             activeProvider: services.settings.llmConfig.provider,
             activeModel: services.settings.llmConfig.model,
             isConfigured: isReady
         )
-        return Button {
-            vm.openProviderForm(spec)
-        } label: {
-            HStack(spacing: 12) {
+        return HStack(spacing: 12) {
+            Button {
+                vm.openProviderForm(spec)
+            } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(spec.label)
@@ -725,41 +836,57 @@ public struct SettingsView: View {
                             .foregroundStyle(p.fgEmphasis)
                         Text(modelLabel)
                             .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(p.brand)
+                            .foregroundStyle(badgeState == .active ? p.brand : p.muted)
                             .lineLimit(1)
                     }
                     Text(i18n.string("settings.allInOneDesc"))
                         .font(.system(size: 12))
                         .foregroundStyle(p.muted)
                 }
-                Spacer()
-                Text(isReady ? i18n.string("settings.connected") : i18n.string("settings.apiKeyChip"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isReady ? p.brand : p.muted)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(isReady ? p.accentSoft : p.surface2, in: Capsule())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke((isActive && isReady) ? p.brand : p.brand.opacity(0.35), lineWidth: (isActive && isReady) ? 1.5 : 1)
-            )
+            .buttonStyle(.osPlain)
+
+            HStack(spacing: 8) {
+                providerBadgePill(for: badgeState, palette: p)
+                if badgeState == .keySaved {
+                    Button {
+                        vm.activateFalForChat()
+                    } label: {
+                        Text(i18n.string("settings.useForChat"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.accentOn)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.osPlain)
+                }
+            }
         }
-        .buttonStyle(.osPlain)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(badgeState == .active ? p.brand : p.border, lineWidth: badgeState == .active ? 1.5 : 1)
+        )
     }
 
     private func providerGridView(palette p: ResolvedThemePalette) -> some View {
+        let _ = services.credentialsRevision
         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return LazyVGrid(columns: cols, spacing: 10) {
             ForEach(SettingsViewModel.canonicalEightProviders) { spec in
-                let isActive = services.settings.llmConfig.provider == spec.id
                 let isReady = vm.isProviderConfigured(spec.id)
-                let statusText = isReady ? i18n.string("settings.connected") : i18n.string("settings.apiKeyChip")
-                let statusColor = isReady ? p.brand : p.muted
+                let badgeState = SettingsViewModel.providerCardBadgeState(
+                    providerId: spec.id,
+                    activeProvider: services.settings.llmConfig.provider,
+                    isConfigured: isReady
+                )
                 let modelLabel = SettingsViewModel.displayModel(
                     for: spec,
                     activeProvider: services.settings.llmConfig.provider,
@@ -776,15 +903,7 @@ public struct SettingsView: View {
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(p.fgEmphasis)
                             Spacer()
-                            Text(statusText)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(statusColor)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(
-                                    (isReady ? p.accentSoft : p.surface2),
-                                    in: Capsule()
-                                )
+                            providerBadgePill(for: badgeState, palette: p)
                         }
                         Text(modelLabel)
                             .font(.system(size: 11.5, design: .monospaced))
@@ -797,7 +916,7 @@ public struct SettingsView: View {
                     .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke((isActive && isReady) ? p.brand : p.border, lineWidth: (isActive && isReady) ? 1.5 : 1)
+                            .stroke(badgeState == .active ? p.brand : p.border, lineWidth: badgeState == .active ? 1.5 : 1)
                     )
                 }
                 .buttonStyle(.osPlain)
@@ -806,8 +925,21 @@ public struct SettingsView: View {
     }
 
     private func providerFormView(_ spec: LLMProviderCardSpec, palette p: ResolvedThemePalette) -> some View {
+        let _ = services.credentialsRevision
         let curated = services.curatedModels(for: spec.id)
+        let isReady = vm.isProviderConfigured(spec.id)
+        let badgeState = SettingsViewModel.providerCardBadgeState(
+            providerId: spec.id,
+            activeProvider: services.settings.llmConfig.provider,
+            isConfigured: isReady
+        )
         let preview = vm.maskedPreview(for: OpenScreenSecretAccounts.llmProvider(spec.id))
+        let placeholder: String = {
+            if spec.id == "fal", let falHint = vm.falMaskedPlaceholder() {
+                return falHint
+            }
+            return preview.isEmpty ? i18n.string("settings.enterApiKey") : "Keychain (\(preview))"
+        }()
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
@@ -830,19 +962,23 @@ public struct SettingsView: View {
 
                 Spacer()
 
-                Text(vm.isProviderConfigured(spec.id) ? i18n.string("settings.ready") : i18n.string("settings.notSet"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(vm.isProviderConfigured(spec.id) ? p.brand : p.muted)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(vm.isProviderConfigured(spec.id) ? p.accentSoft : p.surface2, in: Capsule())
+                if badgeState == .notConfigured {
+                    Text(i18n.string("settings.notSet"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(p.surface2, in: Capsule())
+                } else {
+                    providerBadgePill(for: badgeState, palette: p)
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(i18n.string("settings.apiKey"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(p.muted)
-                SecureField(preview.isEmpty ? i18n.string("settings.enterApiKey") : "Keychain (\(preview))", text: $vm.apiKeyInput)
+                SecureField(placeholder, text: $vm.apiKeyInput)
                     .textFieldStyle(.roundedBorder)
                     .osTextCursor()
             }
@@ -1256,9 +1392,10 @@ public struct SettingsView: View {
     // MARK: - Tab 4: Voice & Lip-Sync (My video reference 10s capture, fal.ai Key, Voice Model, Lip-Sync Model, Resolution & Sync Mode)
 
     private func voiceLipSyncSection(palette p: ResolvedThemePalette) -> some View {
+        let _ = services.credentialsRevision
         let isFr = i18n.currentLocale.hasPrefix("fr")
         let falConfigured = vm.isProviderConfigured("fal")
-        let falPreview = vm.maskedPreview(for: OpenScreenSecretAccounts.llmProvider("fal"))
+        let falPlaceholder = vm.falMaskedPlaceholder()
         let usesCloning = AvatarProfileRecord.voiceModelUsesCloning(vm.falVoiceModel)
 
         return VStack(alignment: .leading, spacing: 16) {
@@ -1302,7 +1439,7 @@ public struct SettingsView: View {
 
                 HStack(spacing: 8) {
                     SecureField(
-                        falConfigured ? "Keychain (\(falPreview))" : i18n.string("settings.enterApiKey"),
+                        falPlaceholder ?? i18n.string("settings.enterApiKey"),
                         text: $vm.falKeyInput
                     )
                     .textFieldStyle(.roundedBorder)
@@ -1322,6 +1459,13 @@ public struct SettingsView: View {
                         .buttonStyle(.osBordered)
                         .foregroundStyle(p.danger)
                     }
+                }
+
+                if falConfigured {
+                    Text(i18n.string("settings.falSharedVoiceNote"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(14)

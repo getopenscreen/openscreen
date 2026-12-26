@@ -394,6 +394,7 @@ fn main() -> glib::ExitCode {
                         None => load_most_recent_real_project(&root_ref).unzip(),
                     };
                     let h_slot_for_rec = Rc::clone(&h_slot);
+                    let h_slot_for_stop = Rc::clone(&h_slot);
                     let win = OpenScreenAppWindow::build_with_project_path(
                         &app_ref,
                         doc_to_use,
@@ -405,6 +406,13 @@ fn main() -> glib::ExitCode {
                             }
                         }),
                     );
+                    win.attach_mcp_capture_stop(Rc::new(move || {
+                        if let Some(hud) = h_slot_for_stop.borrow().as_ref() {
+                            if hud.policy.borrow().recording {
+                                hud.record_btn.emit_clicked();
+                            }
+                        }
+                    }));
                     win.window.present();
                     *ed_slot.borrow_mut() = Some(win);
                 },
@@ -434,8 +442,12 @@ fn main() -> glib::ExitCode {
                 },
                 on_toggle_record: {
                     let ts = Arc::clone(&tray_state);
+                    let ed_slot_rec = Rc::clone(&editor_slot);
                     Rc::new(move |recording| {
                         ts.lock().expect("tray state").set_recording(recording);
+                        if let Some(ed) = ed_slot_rec.borrow().as_ref() {
+                            ed.notify_mcp_recording_state(recording);
+                        }
                     })
                 },
                 on_recording_finished: {
@@ -446,13 +458,31 @@ fn main() -> glib::ExitCode {
                         if add_to_current {
                             if let Some(ed) = ed_slot.borrow().as_ref() {
                                 ed.append_finished_recording(&rec);
+                                let pid = ed.doc.borrow().project.id.clone();
+                                let zooms = ed.doc.borrow().zoom_ranges.len();
+                                ed.notify_mcp_recording_finished(&pid, &rec, zooms);
                                 return;
                             }
                         }
+                        let pending_title = ed_slot
+                            .borrow()
+                            .as_ref()
+                            .and_then(|ed| ed.take_mcp_pending_recording_title());
                         let store = ProjectStore::new(root_ref.clone());
-                        if let Ok((saved_doc, saved_path)) =
+                        if let Ok((mut saved_doc, saved_path)) =
                             create_and_save_project_from_recording(&store, &rec)
                         {
+                            if let Some(title) = pending_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                saved_doc.project.title = title.to_owned();
+                                if let Ok(updated) = store.save_project(saved_doc.clone()) {
+                                    saved_doc = updated;
+                                }
+                            }
+                            let pid = saved_doc.project.id.clone();
+                            let zooms = saved_doc.zoom_ranges.len();
+                            if let Some(ed) = ed_slot.borrow().as_ref() {
+                                ed.notify_mcp_recording_finished(&pid, &rec, zooms);
+                            }
                             open_fn(Some(saved_doc), Some(saved_path));
                         }
                     })

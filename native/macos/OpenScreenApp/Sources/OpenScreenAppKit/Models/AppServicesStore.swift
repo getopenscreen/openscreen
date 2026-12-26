@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import CoreGraphics
 import Foundation
 import OpenScreenCoreBridge
 import Security
@@ -214,6 +216,291 @@ public enum OnnxSegmentationProbe {
     }
 }
 
+private final class McpLiveEditorBridgeBox: @unchecked Sendable {
+    weak var controller: AppDocumentController?
+    var recordingStartedAtMs: Double?
+}
+
+private func runOnMainActorSync<T: Sendable>(_ work: @MainActor () -> T) -> T {
+    if Thread.isMainThread {
+        return MainActor.assumeIsolated(work)
+    }
+    return DispatchQueue.main.sync {
+        MainActor.assumeIsolated(work)
+    }
+}
+
+private func runOnMainActorAsyncSync<T: Sendable>(_ work: @escaping @MainActor () async -> T) -> T {
+    final class ResultBox<Value>: @unchecked Sendable {
+        var value: Value?
+    }
+    let box = ResultBox<T>()
+    let sem = DispatchSemaphore(value: 0)
+    Task { @MainActor in
+        box.value = await work()
+        sem.signal()
+    }
+    sem.wait()
+    return box.value!
+}
+
+private func encodeMcpJson(_ dict: [String: Any]) -> String {
+    guard JSONSerialization.isValidJSONObject(dict),
+          let data = try? JSONSerialization.data(withJSONObject: dict),
+          let text = String(data: data, encoding: .utf8) else {
+        return "{\"error\":\"Failed to encode native capture response JSON.\"}"
+    }
+    return text
+}
+
+@MainActor
+private func handleMacLiveCaptureOp(box: McpLiveEditorBridgeBox, opJSON: String) async -> String {
+    guard let data = opJSON.data(using: .utf8),
+          let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let op = payload["op"] as? String else {
+        return encodeMcpJson(["error": "Invalid native capture request JSON."])
+    }
+
+    let capture = NativeScreenCaptureManager.shared
+    let webcam = WebcamCaptureManager.shared
+
+    switch op {
+    case "isRecording":
+        return encodeMcpJson(["isRecording": capture.isRecording || capture.isSaving])
+
+    case "listSources":
+        let hasScreenPerm = CGPreflightScreenCaptureAccess()
+        if !hasScreenPerm {
+            let pickerHint = PermissionsManager.usesSystemPickerByDefault()
+                ? " On macOS 15.2+, either grant Screen Recording permission in System Settings -> Privacy & Security -> Screen Recording (and launch with OPENSCREEN_MAC_SOURCE_PICKER=legacy for unattended MCP capture) or pick a source via Apple's system picker in the OpenScreen HUD."
+                : " Grant OpenScreen Screen Recording permission in System Settings -> Privacy & Security -> Screen Recording and retry."
+            return encodeMcpJson([
+                "error": "Screen Recording permission is required to enumerate macOS displays and windows.\(pickerHint)",
+            ])
+        }
+        await capture.refreshShareableSources()
+        webcam.refreshDevices()
+
+        var displays: [[String: Any]] = []
+        var windows: [[String: Any]] = []
+        var displayIdx = 0
+        for src in capture.availableSources {
+            switch src.kind {
+            case .display:
+                displays.append([
+                    "index": displayIdx,
+                    "id": src.id,
+                    "name": src.title,
+                    "width": src.width,
+                    "height": src.height,
+                    "primary": displayIdx == 0,
+                ])
+                displayIdx += 1
+            case .window:
+                windows.append([
+                    "id": src.id,
+                    "name": src.title,
+                    "app": src.subtitle,
+                    "width": src.width,
+                    "height": src.height,
+                ])
+            }
+        }
+        let micAuth = AVCaptureDevice.authorizationStatus(for: .audio)
+        let camAuth = AVCaptureDevice.authorizationStatus(for: .video)
+        return encodeMcpJson([
+            "displays": displays,
+            "windows": windows,
+            "microphones": webcam.microphones.map(\.name),
+            "cameras": webcam.cameras.map(\.name),
+            "microphoneLabelsUnavailable": micAuth != .authorized,
+            "cameraLabelsUnavailable": camAuth != .authorized,
+            "recording": capture.isRecording || capture.isSaving,
+            "usesSystemPicker": PermissionsManager.usesSystemPickerByDefault(),
+        ])
+
+    case "startRecording":
+        if capture.isRecording || capture.isSaving {
+            return encodeMcpJson([
+                "error": "A recording is already in progress. Call stopRecording or waitForRecording first.",
+            ])
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            return encodeMcpJson([
+                "error": "Screen Recording permission is not granted on macOS. Grant OpenScreen permission in System Settings -> Privacy & Security -> Screen Recording and retry.",
+            ])
+        }
+        if PermissionsManager.usesSystemPickerByDefault() && capture.needsSourceSelection {
+            return encodeMcpJson([
+                "error": "macOS 15.2+ uses Apple's system Content Sharing Picker by default, which requires an interactive user selection in the OpenScreen HUD. Either select a source in the HUD first or relaunch OpenScreen with OPENSCREEN_MAC_SOURCE_PICKER=legacy for programmatic MCP source selection.",
+            ])
+        }
+
+        let req = (payload["request"] as? [String: Any]) ?? [:]
+        if capture.availableSources.isEmpty {
+            await capture.refreshShareableSources()
+        }
+        webcam.refreshDevices()
+
+        if let windowQuery = (req["window"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !windowQuery.isEmpty {
+            let lower = windowQuery.lowercased()
+            let windows = capture.availableSources.filter { $0.kind == .window }
+            guard let matched = windows.first(where: {
+                $0.id == windowQuery || $0.title.lowercased().contains(lower) || $0.subtitle.lowercased().contains(lower)
+            }) else {
+                let names = windows.prefix(12).map(\.title)
+                return encodeMcpJson([
+                    "error": "No shareable window matched \"\(windowQuery)\". Available windows: \(names)",
+                ])
+            }
+            capture.selectedSource = matched
+        } else if let displayNum = req["display"] as? NSNumber {
+            let idx = displayNum.intValue
+            let displays = capture.availableSources.filter { $0.kind == .display }
+            guard idx >= 0, idx < displays.count else {
+                return encodeMcpJson([
+                    "error": "Display index \(idx) is out of range (\(displays.count) display(s) available). Call listSources first.",
+                ])
+            }
+            capture.selectedSource = displays[idx]
+        } else if capture.selectedSource == nil {
+            capture.selectedSource = capture.availableSources.first(where: { $0.kind == .display })
+                ?? capture.availableSources.first
+        }
+
+        capture.captureSystemAudio = (req["systemAudio"] as? Bool) ?? false
+
+        if let micBool = req["microphone"] as? Bool {
+            capture.captureMicrophone = micBool
+        } else if let micName = (req["microphone"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !micName.isEmpty {
+            let lower = micName.lowercased()
+            guard let dev = webcam.microphones.first(where: { $0.name.lowercased().contains(lower) || $0.id == micName }) else {
+                return encodeMcpJson([
+                    "error": "No microphone matched \"\(micName)\". Call listSources to inspect available microphones.",
+                ])
+            }
+            webcam.selectedMicrophoneId = dev.id
+            capture.captureMicrophone = true
+        } else {
+            capture.captureMicrophone = false
+        }
+
+        if let camBool = req["camera"] as? Bool {
+            capture.captureWebcam = camBool
+        } else if let camName = (req["camera"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !camName.isEmpty {
+            let lower = camName.lowercased()
+            guard let dev = webcam.cameras.first(where: { $0.name.lowercased().contains(lower) || $0.id == camName }) else {
+                return encodeMcpJson([
+                    "error": "No camera matched \"\(camName)\". Call listSources to inspect available cameras.",
+                ])
+            }
+            webcam.selectedCameraId = dev.id
+            capture.captureWebcam = true
+        } else {
+            capture.captureWebcam = false
+        }
+
+        let cursorMode = (req["cursor"] as? String) ?? "editable"
+        if cursorMode == "editable" {
+            capture.captureEditableCursor = true
+        } else if cursorMode == "system" {
+            capture.captureEditableCursor = false
+        } else {
+            return encodeMcpJson([
+                "error": "Unsupported `cursor` mode \"\(cursorMode)\"; expected \"editable\" or \"system\".",
+            ])
+        }
+
+        await capture.startRecording(outputDirectory: nil, appendToCurrentProject: false)
+        guard capture.isRecording else {
+            return encodeMcpJson([
+                "error": capture.lastError ?? "Failed to start macOS ScreenCaptureKit recording.",
+            ])
+        }
+        let startedAt = Date().timeIntervalSince1970 * 1000.0
+        box.recordingStartedAtMs = startedAt
+        return encodeMcpJson([
+            "recording": true,
+            "startedAt": startedAt,
+            "source": capture.selectedSource?.title ?? "Screen",
+            "systemAudio": capture.captureSystemAudio,
+            "microphone": capture.captureMicrophone,
+            "camera": capture.captureWebcam,
+            "cursor": capture.captureEditableCursor ? "editable" : "system",
+        ])
+
+    case "stopRecording":
+        guard capture.isRecording || capture.isSaving else {
+            return encodeMcpJson(["error": "No recording is in progress."])
+        }
+        if capture.isRecording {
+            _ = await capture.stopRecording()
+        } else {
+            let deadline = Date().addingTimeInterval(60)
+            while capture.isSaving && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        guard let session = capture.lastSession else {
+            return encodeMcpJson([
+                "error": capture.lastError ?? "Recording stopped without producing a video file.",
+            ])
+        }
+        let projectId = box.controller?.document.project.id ?? ""
+        let autoZooms = box.controller?.document.zoomRanges.count ?? 0
+        let startedAt = box.recordingStartedAtMs ?? (Date().timeIntervalSince1970 * 1000.0)
+        box.recordingStartedAtMs = nil
+        return encodeMcpJson([
+            "projectId": projectId,
+            "videoPath": session.videoURL.path,
+            "durationSec": session.durationSec,
+            "recordingStartedAt": startedAt,
+            "autoZooms": autoZooms,
+            "hasWebcam": session.webcamURL != nil,
+            "hasCursorTrack": session.cursorURL != nil,
+        ])
+
+    case "waitForRecording":
+        guard capture.isRecording || capture.isSaving else {
+            return encodeMcpJson(["error": "No recording is in progress."])
+        }
+        let timeoutMs = (payload["timeoutMs"] as? NSNumber)?.doubleValue ?? 300_000.0
+        let deadline = Date().addingTimeInterval(max(1.0, timeoutMs / 1000.0))
+        while (capture.isRecording || capture.isSaving) && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if capture.isRecording || capture.isSaving {
+            return encodeMcpJson([
+                "error": "Timed out waiting for the macOS recording to finish.",
+            ])
+        }
+        guard let session = capture.lastSession else {
+            return encodeMcpJson([
+                "error": capture.lastError ?? "Recording ended without producing a video file.",
+            ])
+        }
+        let projectId = box.controller?.document.project.id ?? ""
+        let autoZooms = box.controller?.document.zoomRanges.count ?? 0
+        let startedAt = box.recordingStartedAtMs ?? (Date().timeIntervalSince1970 * 1000.0)
+        box.recordingStartedAtMs = nil
+        return encodeMcpJson([
+            "projectId": projectId,
+            "videoPath": session.videoURL.path,
+            "durationSec": session.durationSec,
+            "recordingStartedAt": startedAt,
+            "autoZooms": autoZooms,
+            "hasWebcam": session.webcamURL != nil,
+            "hasCursorTrack": session.cursorURL != nil,
+        ])
+
+    default:
+        return encodeMcpJson(["error": "Unknown native capture op: \(op)"])
+    }
+}
+
 /// Centralized application service store backed strictly by Rust `openscreen-app` C-ABI
 /// (`os_app_*`) and macOS Keychain (`SecretStoreProtocol`).
 @MainActor
@@ -224,6 +511,7 @@ public final class AppServicesStore: ObservableObject {
     public let projectsDir: URL
     public let secretStore: SecretStoreProtocol
     private let mcpRuntime: OpenScreenMcpRuntime
+    private let liveEditorBox = McpLiveEditorBridgeBox()
 
     @Published public var darkMode: Bool = true {
         didSet {
@@ -257,6 +545,11 @@ public final class AppServicesStore: ObservableObject {
     @Published public var lastStatusMessage: String?
     @Published public var onnxSegmentationAvailable: Bool = false
     @Published public var isCapturingShortcut: Bool = false
+    @Published public var credentialsRevision: Int = 0
+
+    public func notifyCredentialsChanged() {
+        credentialsRevision &+= 1
+    }
 
     public var recordingsDirectory: URL {
         if let custom = settings.recordingsDir, !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -305,9 +598,16 @@ public final class AppServicesStore: ObservableObject {
 
         refreshSttProbe()
         refreshRecordings()
+        registerMcpLiveHostCallbacks()
         if settings.mcpSettings.enabled {
             applyMcpSettings()
         }
+    }
+
+    deinit {
+        mcpRuntime.clearLiveHost()
+        mcpRuntime.stopAppChannel()
+        mcpRuntime.stop()
     }
 
     // MARK: - Settings Persistence
@@ -479,6 +779,84 @@ public final class AppServicesStore: ObservableObject {
         if let st = try? mcpRuntime.status() {
             mcpStatus = st
         }
+    }
+
+    private func registerMcpLiveHostCallbacks() {
+        let ctxPtr = Unmanaged.passUnretained(liveEditorBox).toOpaque()
+        let snapCb: McpLiveSnapshotCallback = { rawCtx in
+            guard let rawCtx else { return nil }
+            let box = Unmanaged<McpLiveEditorBridgeBox>.fromOpaque(rawCtx).takeUnretainedValue()
+            let json = runOnMainActorSync {
+                box.controller?.liveEditorSnapshotJSON()
+            }
+            guard let json else { return nil }
+            return strdup(json)
+        }
+        let applyCb: McpLiveApplyCallback = { rawCtx, expectedRevision, nextDocPtr, summaryPtr in
+            guard let rawCtx, let nextDocPtr else {
+                return strdup("{\"status\":\"no_editor\"}")
+            }
+            let nextDocJSON = String(cString: nextDocPtr)
+            let summary = summaryPtr.map { String(cString: $0) } ?? ""
+            let box = Unmanaged<McpLiveEditorBridgeBox>.fromOpaque(rawCtx).takeUnretainedValue()
+            let resp = runOnMainActorSync { () -> String in
+                guard let controller = box.controller else {
+                    return "{\"status\":\"no_editor\"}"
+                }
+                return controller.applyLiveMcpDocument(
+                    expectedRevision: expectedRevision,
+                    nextDocJSON: nextDocJSON,
+                    summary: summary
+                )
+            }
+            return strdup(resp)
+        }
+        let captureCb: McpLiveCaptureCallback = { rawCtx, opPtr in
+            guard let rawCtx, let opPtr else {
+                return strdup("{\"error\":\"Missing native capture context or payload.\"}")
+            }
+            let opJSON = String(cString: opPtr)
+            let box = Unmanaged<McpLiveEditorBridgeBox>.fromOpaque(rawCtx).takeUnretainedValue()
+            let resp = runOnMainActorAsyncSync {
+                await handleMacLiveCaptureOp(box: box, opJSON: opJSON)
+            }
+            return strdup(resp)
+        }
+        let freeCb: McpLiveFreeStringCallback = { ptr in
+            if let ptr {
+                free(ptr)
+            }
+        }
+        try? mcpRuntime.setLiveHost(
+            context: ctxPtr,
+            snapshot: snapCb,
+            apply: applyCb,
+            capture: captureCb,
+            freeString: freeCb
+        )
+    }
+
+    public func attachLiveEditorController(_ controller: AppDocumentController) {
+        liveEditorBox.controller = controller
+    }
+
+    public func detachLiveEditorController(_ controller: AppDocumentController? = nil) {
+        if let controller, liveEditorBox.controller !== controller {
+            return
+        }
+        liveEditorBox.controller = nil
+    }
+
+    public func startMcpAppChannel() {
+        do {
+            try mcpRuntime.startAppChannel(configDirectory: configDir)
+        } catch {
+            lastStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func stopMcpAppChannel() {
+        mcpRuntime.stopAppChannel()
     }
 
     // MARK: - Recordings Manager & Diagnostics ZIP

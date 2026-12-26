@@ -17,11 +17,77 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::{
-    apply_project_mutation, require_str, McpCallToolResult, McpCoreContext, McpToolAnnotations,
-    McpToolDefinition,
+    apply_project_mutation, project_id_property, require_str, resolve_project_id,
+    McpCallToolResult, McpCoreContext, McpToolAnnotations, McpToolDefinition,
 };
 
+fn add_annotation_schema() -> Value {
+    let figure_data = json!({
+        "type": "object",
+        "properties": {
+            "arrowDirection": { "type": "string", "enum": ["up", "down", "left", "right", "up-right", "up-left", "down-right", "down-left"] },
+            "color": { "type": "string" },
+            "strokeWidth": { "type": "number", "exclusiveMinimum": 0 }
+        }
+    });
+    let blur_data = json!({
+        "type": "object",
+        "properties": {
+            "type": { "type": "string", "enum": ["blur", "mosaic"] },
+            "shape": { "type": "string", "enum": ["rectangle", "oval", "freehand"] },
+            "color": { "type": "string", "enum": ["white", "black"] },
+            "intensity": { "type": "number", "minimum": 0 },
+            "blockSize": { "type": "number", "exclusiveMinimum": 0 },
+            "freehandPoints": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "x": { "type": "number" },
+                        "y": { "type": "number" }
+                    },
+                    "required": ["x", "y"]
+                }
+            }
+        }
+    });
+    let mut props = serde_json::Map::new();
+    for (k, v) in [
+        ("projectId", project_id_property()),
+        ("type", json!({ "type": "string", "enum": ["text", "figure", "blur"] })),
+        ("kind", json!({ "type": "string", "enum": ["text", "figure", "blur", "image"], "default": "text" })),
+        ("startSec", json!({ "type": "number", "minimum": 0 })),
+        ("endSec", json!({ "type": "number", "exclusiveMinimum": 0 })),
+        ("startMs", json!({ "type": "number", "minimum": 0 })),
+        ("endMs", json!({ "type": "number", "exclusiveMinimum": 0 })),
+        ("text", json!({ "type": "string" })),
+        ("content", json!({ "type": "string", "default": "" })),
+        ("x", json!({ "type": "number", "minimum": 0, "maximum": 100 })),
+        ("y", json!({ "type": "number", "minimum": 0, "maximum": 100 })),
+        ("width", json!({ "type": "number", "exclusiveMinimum": 0, "maximum": 100 })),
+        ("height", json!({ "type": "number", "exclusiveMinimum": 0, "maximum": 100 })),
+        ("fontSize", json!({ "type": "number", "minimum": 8, "maximum": 200 })),
+        ("fontFamily", json!({ "type": "string" })),
+        ("color", json!({ "type": "string" })),
+        ("background", json!({ "type": ["string", "null"] })),
+        ("bold", json!({ "type": "boolean" })),
+        ("animation", json!({ "type": "string", "enum": ["none", "fade", "pop", "slide-up", "slide-down", "typewriter"] })),
+        ("space", json!({ "type": ["string", "null"] })),
+        ("zIndex", json!({ "type": "integer", "minimum": 0 })),
+        ("style", json!({ "type": "object" })),
+        ("figureData", figure_data),
+        ("blurData", blur_data),
+    ] {
+        props.insert(k.to_owned(), v);
+    }
+    json!({
+        "type": "object",
+        "properties": Value::Object(props)
+    })
+}
+
 pub(super) fn definitions() -> [McpToolDefinition; 5] {
+    let project_id = project_id_property();
     let write = McpToolAnnotations {
         read_only_hint: false,
         destructive_hint: false,
@@ -35,54 +101,8 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
     [
         McpToolDefinition {
             name: "addAnnotation",
-            description: "Add a text, figure, blur, or image annotation over `[startMs, endMs]` (validated via openscreen-core).",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "projectId": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["text", "figure", "blur", "image"], "default": "text" },
-                    "startMs": { "type": "number", "minimum": 0 },
-                    "endMs": { "type": "number", "exclusiveMinimum": 0 },
-                    "content": { "type": "string", "default": "" },
-                    "x": { "type": "number", "minimum": 0, "maximum": 100, "default": 20 },
-                    "y": { "type": "number", "minimum": 0, "maximum": 100, "default": 20 },
-                    "width": { "type": "number", "minimum": 1, "maximum": 100, "default": 30 },
-                    "height": { "type": "number", "minimum": 1, "maximum": 100, "default": 15 },
-                    "space": { "type": ["string", "null"] },
-                    "zIndex": { "type": "integer", "minimum": 0 },
-                    "style": { "type": "object" },
-                    "figureData": {
-                        "type": "object",
-                        "properties": {
-                            "arrowDirection": { "type": "string", "enum": ["up", "down", "left", "right", "up-right", "up-left", "down-right", "down-left"] },
-                            "color": { "type": "string" },
-                            "strokeWidth": { "type": "number", "exclusiveMinimum": 0 }
-                        }
-                    },
-                    "blurData": {
-                        "type": "object",
-                        "properties": {
-                            "type": { "type": "string", "enum": ["blur", "mosaic"] },
-                            "shape": { "type": "string", "enum": ["rectangle", "oval", "freehand"] },
-                            "color": { "type": "string", "enum": ["white", "black"] },
-                            "intensity": { "type": "number", "minimum": 0 },
-                            "blockSize": { "type": "number", "exclusiveMinimum": 0 },
-                            "freehandPoints": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "x": { "type": "number" },
-                                        "y": { "type": "number" }
-                                    },
-                                    "required": ["x", "y"]
-                                }
-                            }
-                        }
-                    }
-                },
-                "required": ["projectId", "startMs", "endMs"]
-            }),
+            description: "Add a text, figure (arrow), blur, or image annotation. Accepts v2.5 arguments (`startSec`, `endSec`, `type`, `text`, `x`/`y` centre, `width`, `height`, `fontSize`, `fontFamily`, `color`, `background`, `bold`, `animation`, `figureData`, `blurData`) as well as legacy V3 arguments (`startMs`, `endMs`, `kind`, `content`, `style`).",
+            input_schema: add_annotation_schema(),
             annotations: write.clone(),
         },
         McpToolDefinition {
@@ -91,7 +111,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "id": { "type": "string" },
                     "startMs": { "type": "number", "minimum": 0 },
                     "endMs": { "type": "number", "exclusiveMinimum": 0 },
@@ -106,7 +126,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
                     "figureData": { "type": ["object", "null"] },
                     "blurData": { "type": ["object", "null"] }
                 },
-                "required": ["projectId", "id"]
+                "required": ["id"]
             }),
             annotations: write.clone(),
         },
@@ -116,7 +136,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "id": { "type": "string" },
                     "startMs": { "type": "number", "minimum": 0 },
                     "endMs": { "type": "number", "exclusiveMinimum": 0 },
@@ -128,7 +148,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
                     "customScale": { "type": ["number", "null"], "exclusiveMinimum": 0 },
                     "hideCursor": { "type": ["boolean", "null"] }
                 },
-                "required": ["projectId", "id"]
+                "required": ["id"]
             }),
             annotations: write.clone(),
         },
@@ -138,7 +158,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "id": { "type": "string" },
                     "startSec": { "type": "number", "minimum": 0 },
                     "endSec": { "type": "number", "exclusiveMinimum": 0 },
@@ -147,7 +167,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
                         "enum": ["picture-in-picture", "dual-frame", "vertical-stack", "camera-only", "no-webcam"]
                     }
                 },
-                "required": ["projectId", "preset"]
+                "required": ["preset"]
             }),
             annotations: write,
         },
@@ -157,10 +177,10 @@ pub(super) fn definitions() -> [McpToolDefinition; 5] {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectId": { "type": "string" },
+                    "projectId": project_id,
                     "id": { "type": "string" }
                 },
-                "required": ["projectId", "id"]
+                "required": ["id"]
             }),
             annotations: delete,
         },
@@ -236,7 +256,22 @@ pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<Mcp
 }
 
 fn add_annotation(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
-    let project_id = require_str(args, "projectId")?;
+    let project_id = resolve_project_id(ctx, args)?;
+    let is_v25 = args.get("startMs").is_none()
+        && (args.get("startSec").is_some()
+            || args.get("type").is_some()
+            || args.get("text").is_some()
+            || args.get("fontSize").is_some()
+            || args.get("fontFamily").is_some()
+            || args.get("color").is_some()
+            || args.get("background").is_some()
+            || args.get("bold").is_some()
+            || args.get("animation").is_some());
+    if is_v25 {
+        return apply_project_mutation(ctx, name, &project_id, true, |doc| {
+            super::editing::add_annotation_v25_into_doc(doc, args)
+        });
+    }
     let kind: AnnotationType = match args.get("kind") {
         Some(v) => serde_json::from_value(v.clone())?,
         None => AnnotationType::Text,
@@ -273,7 +308,7 @@ fn add_annotation(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpC
         ..AnnotationPatch::default()
     };
 
-    apply_project_mutation(ctx, name, project_id, true, |doc| {
+    apply_project_mutation(ctx, name, &project_id, true, |doc| {
         let before_ids: HashSet<String> = doc.annotations.iter().map(|a| a.id.clone()).collect();
         let outcome = apply_command_raw(
             doc,
@@ -323,7 +358,7 @@ fn add_annotation(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpC
 }
 
 fn move_annotation(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
-    let project_id = require_str(args, "projectId")?;
+    let project_id = resolve_project_id(ctx, args)?;
     let id = require_str(args, "id")?.to_string();
     let start_ms = optional_finite(args, "startMs")?;
     let end_ms = optional_finite(args, "endMs")?;
@@ -356,7 +391,7 @@ fn move_annotation(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<Mcp
         bail!("moveAnnotation requires at least one field to update");
     }
 
-    apply_project_mutation(ctx, name, project_id, true, |doc| {
+    apply_project_mutation(ctx, name, &project_id, true, |doc| {
         let existing = doc
             .annotations
             .iter()
@@ -441,7 +476,7 @@ fn move_annotation(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<Mcp
 }
 
 fn move_zoom(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
-    let project_id = require_str(args, "projectId")?;
+    let project_id = resolve_project_id(ctx, args)?;
     let id = require_str(args, "id")?.to_string();
     let start_ms = optional_finite(args, "startMs")?;
     let end_ms = optional_finite(args, "endMs")?;
@@ -479,7 +514,7 @@ fn move_zoom(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallTo
         bail!("moveZoom requires at least one field to update");
     }
 
-    apply_project_mutation(ctx, name, project_id, true, |doc| {
+    apply_project_mutation(ctx, name, &project_id, true, |doc| {
         let existing = doc
             .zoom_ranges
             .iter()
@@ -550,7 +585,7 @@ fn move_zoom(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallTo
 }
 
 fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
-    let project_id = require_str(args, "projectId")?;
+    let project_id = resolve_project_id(ctx, args)?;
     let preset: LayoutPreset = match args.get("preset") {
         Some(v) => serde_json::from_value(v.clone())?,
         None => bail!("missing required string argument `preset`"),
@@ -573,7 +608,7 @@ fn set_layout_region(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<M
         }
     }
 
-    apply_project_mutation(ctx, name, project_id, true, |doc| {
+    apply_project_mutation(ctx, name, &project_id, true, |doc| {
         if let Some(region_id) = id {
             apply_command_raw(
                 doc,
@@ -669,9 +704,9 @@ fn remove_layout_region(
     name: &str,
     args: &Value,
 ) -> Result<McpCallToolResult> {
-    let project_id = require_str(args, "projectId")?;
+    let project_id = resolve_project_id(ctx, args)?;
     let id = require_str(args, "id")?.to_string();
-    apply_project_mutation(ctx, name, project_id, true, |doc| {
+    apply_project_mutation(ctx, name, &project_id, true, |doc| {
         apply_command_raw(doc, DocumentCommand::RemoveLayoutChange { id: id.clone() })?;
         Ok(json!({
             "removed": id,

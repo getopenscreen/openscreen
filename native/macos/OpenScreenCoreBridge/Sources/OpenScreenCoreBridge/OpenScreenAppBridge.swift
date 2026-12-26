@@ -133,6 +133,19 @@ public final class OpenScreenPlaybackClock: @unchecked Sendable {
 
 // MARK: - Embedded Loopback MCP HTTP/JSON-RPC Server (`os_app_mcp_*`)
 
+public typealias McpLiveSnapshotCallback = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
+public typealias McpLiveApplyCallback = @convention(c) (
+    UnsafeMutableRawPointer?,
+    UInt64,
+    UnsafePointer<CChar>?,
+    UnsafePointer<CChar>?
+) -> UnsafeMutablePointer<CChar>?
+public typealias McpLiveCaptureCallback = @convention(c) (
+    UnsafeMutableRawPointer?,
+    UnsafePointer<CChar>?
+) -> UnsafeMutablePointer<CChar>?
+public typealias McpLiveFreeStringCallback = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
+
 public final class OpenScreenMcpRuntime: @unchecked Sendable {
     internal let handle: OpaquePointer
 
@@ -190,6 +203,36 @@ public final class OpenScreenMcpRuntime: @unchecked Sendable {
 
     public func stop() {
         os_app_mcp_stop(handle)
+    }
+
+    public func setLiveHost(
+        context: UnsafeMutableRawPointer?,
+        snapshot: McpLiveSnapshotCallback?,
+        apply: McpLiveApplyCallback?,
+        capture: McpLiveCaptureCallback? = nil,
+        freeString: McpLiveFreeStringCallback?
+    ) throws {
+        try checkStatus(
+            os_app_mcp_set_live_host(handle, context, snapshot, apply, capture, freeString)
+        )
+    }
+
+    public func clearLiveHost() {
+        _ = os_app_mcp_set_live_host(handle, nil, nil, nil, nil, nil)
+    }
+
+    public func startAppChannel(configDirectory: URL? = nil) throws {
+        if let path = configDirectory?.path, !path.isEmpty {
+            try path.withCString { ptr in
+                try checkStatus(os_app_mcp_start_app_channel(handle, ptr, path.utf8.count))
+            }
+        } else {
+            try checkStatus(os_app_mcp_start_app_channel(handle, nil, 0))
+        }
+    }
+
+    public func stopAppChannel() {
+        os_app_mcp_stop_app_channel(handle)
     }
 }
 
@@ -582,6 +625,26 @@ public enum OpenScreenAppServices {
         let json = consumeOwnedString(owned)
         guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode(ChatCompactResultDTO.self, from: data)
+    }
+
+    public static func runAiChatTurnJSON(_ reqJSON: String) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try reqJSON.withCString { cstr in
+            try checkStatus(os_app_ai_chat_turn_json(cstr, reqJSON.utf8.count, &owned))
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public static func runAiChatTurn(request: AppAiChatTurnRequestDTO) throws -> AppAiChatTurnResultDTO {
+        let payload = try bridgeEncoder.encode(request)
+        guard let reqJSON = String(data: payload, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        let respJSON = try runAiChatTurnJSON(reqJSON)
+        guard let data = respJSON.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(AppAiChatTurnResultDTO.self, from: data)
     }
 
     // MARK: Recordings, Diagnostics ZIP, Scene Assets & Auto-Zoom

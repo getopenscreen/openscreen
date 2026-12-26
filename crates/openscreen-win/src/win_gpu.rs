@@ -85,7 +85,8 @@ use crate::theme::{
 };
 use crate::win_design::{resolve_fluent_specular_border, FluentSurfaceSpec};
 use crate::ui_model::{
-    chat_input_text_box_geometry, compute_chat_onboarding_layout, compute_editor_layout,
+    chat_input_text_box_geometry, compute_chat_fal_onboarding_layout,
+    compute_chat_onboarding_layout, compute_editor_layout,
     editable_text_box_geometry_for_control, format_timecode, format_timecode_pair,
     hit_test_crop_handles, ActiveDialog, ActiveDrag,
     AppMenuAction, CamBackgroundMode, CamLayoutPreset, CamMaskShape, ControlVisual, CropHandleKind,
@@ -4554,94 +4555,180 @@ impl ZeroCopyGpuPipeline {
             .collect();
         self.draw_panel_controls(state, &footer_chat_ctrls)?;
 
-        // ── Onboarding Welcome (`06_chat_panel.png`: Bring your own AI + 3 mint bullets + CTA) ──
-        let unconfigured = state.settings_api_key_status == "Not set";
+        // ── Onboarding Welcome (`06_chat_panel.png`: Bring your own AI + 3 mint bullets + CTA,
+        //    or explicit fal.ai confirmation card when a fal.ai key is already saved) ──
+        let unconfigured = !state.is_chat_provider_configured();
         if unconfigured && state.chat_history.is_empty() {
             let feed_r = layout.chat_messages_rect;
-            let ob = compute_chat_onboarding_layout(feed_r, state.chat_scroll_y);
             self.d2d_context.PushAxisAlignedClip(
                 &d2d_rect(feed_r),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
-            self.draw_text(
-                state.tr("editor.chat.byokTitle", "Bring your own AI"),
-                ob.title_rect,
-                if ob.compact { 13.0 } else { 14.5 },
-                DWRITE_FONT_WEIGHT_BOLD,
-                FontFamilyKind::Ui,
-                TextAlignKind::Center,
-                tokens.fg_emphasis,
-                &state.locale,
-            )?;
-            self.draw_text_wrapped_center(
-                state.tr(
-                    "editor.chat.byokSubtitle",
-                    "The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.",
-                ),
-                ob.subtitle_rect,
-                if ob.compact { 11.0 } else { 12.0 },
-                DWRITE_FONT_WEIGHT_NORMAL,
-                tokens.muted,
-                &state.locale,
-            )?;
-
-            // Capabilities card with 3 mint bullets
-            let r_panel = state.design_profile().radii.panel;
-            let cap_card = ob.card_rect;
-            self.fill_round(cap_card, r_panel, &card_b);
-            self.stroke_fluent_specular_border(
-                cap_card,
-                r_panel,
-                &tokens,
-                state.accessibility,
-                false,
-            )?;
-            let bullets = [
-                "Cut silences, tighten pauses, drop filler words",
-                "Add captions, zoom on the camera, generate a title",
-                "Rewrite a section, rephrase, or rearrange clips on request",
-            ];
-            let bullet_fs = if ob.compact { 10.5 } else { 11.5 };
-            for (bi, line) in bullets.iter().enumerate() {
-                let by = cap_card.y + ob.bullet_pad_top + (bi as f32) * ob.bullet_row_h;
-                self.d2d_context.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: cap_card.x + 14.0,
-                            y: by + ob.bullet_row_h * 0.42,
-                        },
-                        radiusX: 2.5,
-                        radiusY: 2.5,
+            if state.fal_key_saved_for_chat_cta() {
+                let fal_ob = compute_chat_fal_onboarding_layout(feed_r, state.chat_scroll_y);
+                let fr = state.locale.starts_with("fr");
+                let r_panel = state.design_profile().radii.panel;
+                self.fill_round(fal_ob.card_rect, r_panel, &card_b);
+                self.stroke_fluent_specular_border(
+                    fal_ob.card_rect,
+                    r_panel,
+                    &tokens,
+                    state.accessibility,
+                    false,
+                )?;
+                self.draw_text(
+                    if fr {
+                        "Utiliser votre clé fal.ai ?"
+                    } else {
+                        "Use your fal.ai key?"
                     },
-                    &brand_b,
-                );
+                    fal_ob.title_rect,
+                    if fal_ob.compact { 13.0 } else { 14.5 },
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
                 self.draw_text_wrapped_center(
-                    line,
-                    RectF {
-                        x: cap_card.x + 24.0,
-                        y: by - 2.0,
-                        width: (cap_card.width - 32.0).max(40.0),
-                        height: ob.bullet_row_h + 2.0,
+                    if fr {
+                        "Votre clé fal.ai est déjà enregistrée pour Voix & Synchro labiale. Confirmez pour l’utiliser dans le Chat IA (google/gemini-4-hydrogen), ou choisissez un autre fournisseur."
+                    } else {
+                        "Your fal.ai key is already saved for Voice & Lip-Sync. Confirm to use it for Chat AI (google/gemini-4-hydrogen), or pick another provider."
                     },
-                    bullet_fs,
+                    fal_ob.body_rect,
+                    if fal_ob.compact { 11.0 } else { 12.0 },
                     DWRITE_FONT_WEIGHT_NORMAL,
+                    tokens.muted,
+                    &state.locale,
+                )?;
+
+                let pri_hov = is_chat_hov(fal_ob.primary_btn_rect);
+                let pri_fill = if pri_hov {
+                    self.make_brush(tokens.brand_lo)?
+                } else {
+                    brand_b.clone()
+                };
+                self.fill_round(fal_ob.primary_btn_rect, 10.0, &pri_fill);
+                self.draw_text(
+                    if fr {
+                        "Utiliser la clé fal.ai pour le Chat IA"
+                    } else {
+                        "Use fal.ai key for Chat AI"
+                    },
+                    fal_ob.primary_btn_rect,
+                    if fal_ob.compact { 11.5 } else { 12.5 },
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    tokens.accent_on,
+                    &state.locale,
+                )?;
+
+                let sec_hov = is_chat_hov(fal_ob.secondary_btn_rect);
+                self.fill_round(fal_ob.secondary_btn_rect, 10.0, &s2_b);
+                self.stroke_round(
+                    fal_ob.secondary_btn_rect,
+                    10.0,
+                    if sec_hov { &border_hi_b } else { &border_b },
+                    1.0,
+                );
+                self.draw_text(
+                    if fr {
+                        "Choisir un autre fournisseur"
+                    } else {
+                        "Choose another provider"
+                    },
+                    fal_ob.secondary_btn_rect,
+                    if fal_ob.compact { 11.5 } else { 12.0 },
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
                     tokens.fg_2,
                     &state.locale,
                 )?;
-            }
+            } else {
+                let ob = compute_chat_onboarding_layout(feed_r, state.chat_scroll_y);
+                self.draw_text(
+                    state.tr("editor.chat.byokTitle", "Bring your own AI"),
+                    ob.title_rect,
+                    if ob.compact { 13.0 } else { 14.5 },
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
+                self.draw_text_wrapped_center(
+                    state.tr(
+                        "editor.chat.byokSubtitle",
+                        "The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.",
+                    ),
+                    ob.subtitle_rect,
+                    if ob.compact { 11.0 } else { 12.0 },
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    tokens.muted,
+                    &state.locale,
+                )?;
 
-            // Full-width mint CTA `Set up a provider →`
-            self.fill_round(ob.btn_rect, 10.0, &brand_b);
-            self.draw_text(
-                state.tr("editor.chat.setupProvider", "Set up a provider  →"),
-                ob.btn_rect,
-                if ob.compact { 12.5 } else { 13.0 },
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                FontFamilyKind::Ui,
-                TextAlignKind::Center,
-                tokens.accent_on,
-                &state.locale,
-            )?;
+                // Capabilities card with 3 mint bullets
+                let r_panel = state.design_profile().radii.panel;
+                let cap_card = ob.card_rect;
+                self.fill_round(cap_card, r_panel, &card_b);
+                self.stroke_fluent_specular_border(
+                    cap_card,
+                    r_panel,
+                    &tokens,
+                    state.accessibility,
+                    false,
+                )?;
+                let bullets = [
+                    "Cut silences, tighten pauses, drop filler words",
+                    "Add captions, zoom on the camera, generate a title",
+                    "Rewrite a section, rephrase, or rearrange clips on request",
+                ];
+                let bullet_fs = if ob.compact { 10.5 } else { 11.5 };
+                for (bi, line) in bullets.iter().enumerate() {
+                    let by = cap_card.y + ob.bullet_pad_top + (bi as f32) * ob.bullet_row_h;
+                    self.d2d_context.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F {
+                                x: cap_card.x + 14.0,
+                                y: by + ob.bullet_row_h * 0.42,
+                            },
+                            radiusX: 2.5,
+                            radiusY: 2.5,
+                        },
+                        &brand_b,
+                    );
+                    self.draw_text_wrapped_center(
+                        line,
+                        RectF {
+                            x: cap_card.x + 24.0,
+                            y: by - 2.0,
+                            width: (cap_card.width - 32.0).max(40.0),
+                            height: ob.bullet_row_h + 2.0,
+                        },
+                        bullet_fs,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        tokens.fg_2,
+                        &state.locale,
+                    )?;
+                }
+
+                // Full-width mint CTA `Set up a provider →`
+                self.fill_round(ob.btn_rect, 10.0, &brand_b);
+                self.draw_text(
+                    state.tr("editor.chat.setupProvider", "Set up a provider  →"),
+                    ob.btn_rect,
+                    if ob.compact { 12.5 } else { 13.0 },
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    tokens.accent_on,
+                    &state.locale,
+                )?;
+            }
             self.d2d_context.PopAxisAlignedClip();
         } else {
             // F4-1..F4-4: Full scrollable message feed (no `.take(6)` cap) with User/Assistant bubbles,
@@ -6670,9 +6757,12 @@ impl ZeroCopyGpuPipeline {
                     }
                     if let ControlVisual::ProviderCard {
                         ref model,
-                        connected,
+                        badge_state,
+                        ..
                     } = ctrl.visual
                     {
+                        let is_active = badge_state == crate::ui_model::ProviderCardBadgeState::Active;
+                        let is_saved = badge_state == crate::ui_model::ProviderCardBadgeState::KeySaved;
                         self.fill_round(
                             ctrl.rect,
                             10.0,
@@ -6681,16 +6771,36 @@ impl ZeroCopyGpuPipeline {
                         self.stroke_round(
                             ctrl.rect,
                             10.0,
-                            if connected {
+                            if is_active {
                                 &accent_brd_b
                             } else if hov {
                                 &border_hi_b
                             } else {
                                 &border_b
                             },
-                            1.0,
+                            if is_active { 1.5 } else { 1.0 },
                         );
-                        let badge_w = if connected { 90.0 } else { 76.0 };
+                        let badge_txt = if !ctrl.value_label.is_empty() {
+                            ctrl.value_label.as_str()
+                        } else if is_active {
+                            "✓ Active"
+                        } else if is_saved {
+                            "Key saved"
+                        } else {
+                            "•••  API key"
+                        };
+                        let measured_bw = self.measure_text_width(
+                            badge_txt,
+                            10.5,
+                            if is_active {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_MEDIUM
+                            },
+                            FontFamilyKind::Ui,
+                            &state.locale,
+                        );
+                        let badge_w = (measured_bw + 20.0).clamp(68.0, (ctrl.rect.width * 0.44).max(74.0));
                         self.draw_text(
                             &ctrl.label,
                             RectF {
@@ -6730,27 +6840,44 @@ impl ZeroCopyGpuPipeline {
                         self.fill_round(
                             badge_r,
                             12.0,
-                            if connected { &accent_soft_b } else { &s1_b },
+                            if is_active {
+                                &accent_soft_b
+                            } else if is_saved {
+                                &s3_b
+                            } else {
+                                &s1_b
+                            },
                         );
                         self.stroke_round(
                             badge_r,
                             12.0,
-                            if connected { &accent_brd_b } else { &border_b },
+                            if is_active {
+                                &accent_brd_b
+                            } else if is_saved {
+                                &border_hi_b
+                            } else {
+                                &border_b
+                            },
                             1.0,
                         );
-                        let badge_txt = if connected {
-                            "✓ Connected"
-                        } else {
-                            "•••  API key"
-                        };
                         self.draw_text(
                             badge_txt,
                             badge_r,
                             10.5,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            if is_active {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_MEDIUM
+                            },
                             FontFamilyKind::Ui,
                             TextAlignKind::Center,
-                            if connected { tokens.brand } else { tokens.muted },
+                            if is_active {
+                                tokens.brand
+                            } else if is_saved {
+                                tokens.fg_2
+                            } else {
+                                tokens.muted
+                            },
                             &state.locale,
                         )?;
                         continue;

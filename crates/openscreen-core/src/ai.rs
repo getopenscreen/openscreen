@@ -186,6 +186,19 @@ pub fn normalize_provider_id(provider: &str) -> Option<&'static str> {
     }
 }
 
+pub fn parse_reasoning_effort(raw: &str) -> Option<ReasoningEffort> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "none" | "off" => Some(ReasoningEffort::None),
+        "minimal" => Some(ReasoningEffort::Minimal),
+        "low" => Some(ReasoningEffort::Low),
+        "medium" => Some(ReasoningEffort::Medium),
+        "high" => Some(ReasoningEffort::High),
+        "xhigh" | "extra-high" | "extra_high" => Some(ReasoningEffort::Xhigh),
+        _ => None,
+    }
+}
+
 pub fn get_provider_definition(id: &str) -> Option<&'static ProviderDefinition> {
     let normalized = normalize_provider_id(id)?;
     PROVIDER_DEFINITIONS.iter().find(|p| p.id == normalized)
@@ -2352,12 +2365,83 @@ impl Default for AgentLoopConfig {
     }
 }
 
+/// Pluggable tool host for [`run_agent_loop_with_host`].
+///
+/// Allows callers (such as `openscreen-app`'s `McpAgentToolHost`) to expose a
+/// single source of truth tool registry (e.g. `openscreen-mcp`) without
+/// duplicating schemas or dispatch logic inside `openscreen-core`.
+pub trait AgentToolHost {
+    fn tool_schemas(&self) -> Vec<Value>;
+    fn is_mutating(&self, name: &str) -> bool;
+    fn system_prompt_extra(&self, _allow_agent_edits: bool) -> String {
+        String::new()
+    }
+    fn execute(
+        &mut self,
+        doc: &AxcutDocument,
+        name: &str,
+        args_json: &str,
+        allow_agent_edits: bool,
+    ) -> AgentToolExecution;
+}
+
+/// Default pure-core tool host delegating to [`agent_tool_schemas`] and
+/// [`execute_agent_tool_with_checker`].
+#[derive(Default)]
+pub struct CoreDocumentToolHost<'a> {
+    pub shader_checker: Option<&'a ShaderEffectChecker<'a>>,
+}
+
+impl<'a> CoreDocumentToolHost<'a> {
+    pub fn new() -> Self {
+        Self {
+            shader_checker: None,
+        }
+    }
+
+    pub fn with_shader_checker(shader_checker: Option<&'a ShaderEffectChecker<'a>>) -> Self {
+        Self { shader_checker }
+    }
+}
+
+impl AgentToolHost for CoreDocumentToolHost<'_> {
+    fn tool_schemas(&self) -> Vec<Value> {
+        agent_tool_schemas()
+    }
+
+    fn is_mutating(&self, name: &str) -> bool {
+        is_mutating_tool(name)
+    }
+
+    fn execute(
+        &mut self,
+        doc: &AxcutDocument,
+        name: &str,
+        args_json: &str,
+        allow_agent_edits: bool,
+    ) -> AgentToolExecution {
+        execute_agent_tool_with_checker(doc, name, args_json, allow_agent_edits, self.shader_checker)
+    }
+}
+
 pub fn run_agent_loop(
     initial_doc: &AxcutDocument,
     history: &[ChatMessage],
     user_prompt: &str,
     config: &AgentLoopConfig,
     transport: &mut dyn AgentTransport,
+) -> Result<AgentRunResult> {
+    let mut host = CoreDocumentToolHost::new();
+    run_agent_loop_with_host(initial_doc, history, user_prompt, config, transport, &mut host)
+}
+
+pub fn run_agent_loop_with_host(
+    initial_doc: &AxcutDocument,
+    history: &[ChatMessage],
+    user_prompt: &str,
+    config: &AgentLoopConfig,
+    transport: &mut dyn AgentTransport,
+    host: &mut dyn AgentToolHost,
 ) -> Result<AgentRunResult> {
     let before = initial_doc.clone();
     let mut current_doc = initial_doc.clone();
@@ -2371,7 +2455,8 @@ pub fn run_agent_loop(
         tool_call_id: None,
     });
 
-    let tools = agent_tool_schemas();
+    let tools = host.tool_schemas();
+    let extra_prompt = host.system_prompt_extra(config.allow_agent_edits);
     let mut wire_calls = Vec::new();
     let mut total_usage = TokenUsage::default();
     let mut turns = 0usize;
@@ -2379,7 +2464,11 @@ pub fn run_agent_loop(
 
     for turn_idx in 0..config.max_turns.max(1) {
         turns = turn_idx + 1;
-        let system_prompt = build_agent_system_prompt(config.allow_agent_edits, &current_doc);
+        let mut system_prompt = build_agent_system_prompt(config.allow_agent_edits, &current_doc);
+        if !extra_prompt.trim().is_empty() {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(extra_prompt.trim());
+        }
         let (_, wire_req) = build_wire_request(
             &config.provider_id,
             &config.model,
@@ -2414,15 +2503,21 @@ pub fn run_agent_loop(
         }
 
         for tc in out.tool_calls {
-            let mutating = is_mutating_tool(&tc.name);
-            let exec = execute_agent_tool(
+            let mutating = host.is_mutating(&tc.name);
+            let exec = host.execute(
                 &current_doc,
                 &tc.name,
                 &tc.arguments_json,
                 config.allow_agent_edits,
             );
+            let mut reported_mutation = exec.mutated;
             if let Some(updated) = exec.document {
-                current_doc = updated;
+                if updated != current_doc {
+                    current_doc = updated;
+                    reported_mutation = true;
+                } else {
+                    reported_mutation = false;
+                }
             }
             wire_calls.push(WireToolCallRecord {
                 turn_index: turn_idx,
@@ -2431,7 +2526,7 @@ pub fn run_agent_loop(
                 args_json: tc.arguments_json.clone(),
                 mutating,
                 ok: exec.ok,
-                mutated_document: exec.mutated,
+                mutated_document: reported_mutation,
                 result_json: exec.result_json.clone(),
             });
             messages.push(ChatMessage {

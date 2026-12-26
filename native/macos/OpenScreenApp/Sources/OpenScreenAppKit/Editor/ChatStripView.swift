@@ -333,9 +333,11 @@ public final class ChatAgentViewModel: ObservableObject {
     @Published public private(set) var providers: [AIProviderDefinitionDTO] = []
     @Published public var compactionBanner: String?
     @Published public private(set) var aiEditUndoStack: [AiEditUndoEntry] = []
+    @Published public private(set) var credentialsRevision: Int = 0
 
     public let secretStore: SecretStoreProtocol
     public let services: AppServicesStore
+    public let environment: [String: String]
 
     private var activeStreamTask: Task<Void, Never>?
     private var activeTurnNonce: UInt64 = 0
@@ -348,13 +350,19 @@ public final class ChatAgentViewModel: ObservableObject {
         !aiEditUndoStack.isEmpty
     }
 
-    public init(secretStore: SecretStoreProtocol = KeychainSecretStore(), services: AppServicesStore = .shared) {
+    public init(
+        secretStore: SecretStoreProtocol = KeychainSecretStore(),
+        services: AppServicesStore = .shared,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
         self.secretStore = secretStore
         self.services = services
+        self.environment = environment
         self.providers = (try? OpenScreenEngine.aiProviders()) ?? []
         self.selectedProviderId = services.settings.llmConfig.provider
         self.selectedModel = services.settings.llmConfig.model
         self.reasoningEffort = ChatReasoningEffort.normalized(from: services.settings.llmConfig.reasoningEffort).rawValue
+        self.credentialsRevision = services.credentialsRevision
         syncMessagesFromRustStoreIfNonEmpty()
     }
 
@@ -362,6 +370,7 @@ public final class ChatAgentViewModel: ObservableObject {
         selectedProviderId = services.settings.llmConfig.provider
         selectedModel = services.settings.llmConfig.model
         reasoningEffort = ChatReasoningEffort.normalized(from: services.settings.llmConfig.reasoningEffort).rawValue
+        credentialsRevision = services.credentialsRevision
     }
 
     public func setReasoningEffort(_ effort: ChatReasoningEffort) {
@@ -406,6 +415,7 @@ public final class ChatAgentViewModel: ObservableObject {
             controller.hydrateCompositionFromLegacyEditor()
             controller.syncCoreDocumentFromModel()
         }
+        controller.narration.reload(controller)
         controller.selection = nil
     }
 
@@ -511,14 +521,47 @@ public final class ChatAgentViewModel: ObservableObject {
     }
 
     public var hasConfiguredCredential: Bool {
+        if selectedProviderId == "openai-compatible",
+           let rawUrl = services.settings.llmConfig.baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           rawUrl.lowercased().hasPrefix("http://127.0.0.1") || rawUrl.lowercased().hasPrefix("http://localhost") {
+            return true
+        }
+        if selectedProviderId == "fal" {
+            return OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) != nil
+        }
         let account = OpenScreenSecretAccounts.llmProvider(selectedProviderId)
-        if let key = try? secretStore.getSecret(account: account), !key.isEmpty {
+        if let key = try? secretStore.getSecret(account: account),
+           !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return true
         }
         if let def = providers.first(where: { $0.id == selectedProviderId }) {
-            return def.envKeys.contains { !(ProcessInfo.processInfo.environment[$0] ?? "").isEmpty }
+            return def.envKeys.contains {
+                !(environment[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            }
         }
         return false
+    }
+
+    public var hasSavedFalKey: Bool {
+        OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) != nil
+    }
+
+    public var canOfferSavedFalForChat: Bool {
+        !hasConfiguredCredential && hasSavedFalKey
+    }
+
+    public func activateSavedFalForChat() {
+        let defaultModel = SettingsViewModel.featuredFalProvider.defaultModel
+        services.settings.llmConfig = LlmConfigDTO(
+            provider: "fal",
+            model: defaultModel,
+            baseUrl: nil,
+            reasoningEffort: services.settings.llmConfig.reasoningEffort,
+            allowAgentEdits: services.settings.llmConfig.allowAgentEdits ?? true
+        )
+        services.saveSettings()
+        services.notifyCredentialsChanged()
+        syncSettingsFromStore()
     }
 
     public func startPrompt(controller: AppDocumentController) {
@@ -651,120 +694,90 @@ public final class ChatAgentViewModel: ObservableObject {
         prompt: String,
         controller: AppDocumentController
     ) async {
-        let key = (try? secretStore.getSecret(account: OpenScreenSecretAccounts.llmProvider(provider.id)))
+        let key = ((try? secretStore.getSecret(account: OpenScreenSecretAccounts.llmProvider(provider.id)))
             ?? provider.envKeys.compactMap { ProcessInfo.processInfo.environment[$0] }.first
-            ?? ""
-        guard !key.isEmpty, let base = provider.baseUrl, let baseURL = URL(string: base) else {
+            ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let falKeyRaw = ((try? secretStore.getSecret(account: OpenScreenSecretAccounts.llmProvider("fal")))
+            ?? ProcessInfo.processInfo.environment["FAL_KEY"]
+            ?? ProcessInfo.processInfo.environment["FAL_API_KEY"]
+            ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let customBaseUrl = services.settings.llmConfig.baseUrl?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBaseUrl: String? = (provider.requiresBaseUrl || provider.baseUrl == nil)
+            ? ((customBaseUrl?.isEmpty == false) ? customBaseUrl : provider.baseUrl)
+            : provider.baseUrl
+        let isLocalLoopback = (effectiveBaseUrl ?? "").hasPrefix("http://127.0.0.1")
+            || (effectiveBaseUrl ?? "").hasPrefix("http://localhost")
+        guard (!key.isEmpty || isLocalLoopback), let resolvedBase = effectiveBaseUrl, !resolvedBase.isEmpty else {
             messages.append(ChatMessageModel(role: .assistant, content: "Provider \(provider.label) is missing an endpoint or API key."))
             return
         }
 
-        let effort = reasoningEffortLevel
-        var request: URLRequest
-        if provider.wireProtocol == .anthropic {
-            request = URLRequest(url: baseURL.appendingPathComponent("v1/messages"))
-            request.setValue(key, forHTTPHeaderField: "x-api-key")
-            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            var body: [String: Any] = [
-                "model": selectedModel,
-                "max_tokens": 1024,
-                "stream": true,
-                "system": "You are OpenScreen's native macOS editing assistant for project '\(controller.document.project.title)'.",
-                "messages": [["role": "user", "content": prompt]],
-            ]
-            if provider.supportsReasoningEffort, let budget = effort.anthropicThinkingBudgetTokens {
-                body["thinking"] = ["type": "enabled", "budget_tokens": budget]
-                body["max_tokens"] = max(2048, budget + 1024)
-            }
-            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        } else {
-            request = URLRequest(url: baseURL.appendingPathComponent("chat/completions"))
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            var body: [String: Any] = [
-                "model": selectedModel,
-                "stream": true,
-                "tools": AgentToolExecutor.toolSchemasOpenAI(),
-                "messages": [
-                    ["role": "system", "content": "You are OpenScreen's native macOS editing assistant for project '\(controller.document.project.title)'."],
-                    ["role": "user", "content": prompt],
-                ],
-            ]
-            if provider.supportsReasoningEffort && effort != .off {
-                body["reasoning_effort"] = effort.rawValue
-            }
-            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        // Prior conversation history before the user prompt that `sendPrompt` just appended.
+        // Drop any leading placeholder assistant greeting so Anthropic `/v1/messages` always
+        // begins with a `user` turn.
+        let priorMessages = messages.dropLast()
+        let firstUserIdx = priorMessages.firstIndex(where: { $0.role == .user })
+        let historySlice = firstUserIdx.map { priorMessages[$0...] } ?? priorMessages[priorMessages.endIndex...]
+        let historyMessages: [AiChatMessageDTO] = historySlice
+            .filter { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { AiChatMessageDTO(role: $0.role.rawValue, content: $0.content) }
+
+        controller.syncCoreDocumentFromModel()
+        guard let documentJson = try? controller.makeSnapshot() else {
+            messages.append(ChatMessageModel(role: .assistant, content: "Unable to serialize current project document."))
+            return
         }
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
 
         let assistantMsg = ChatMessageModel(role: .assistant, content: "")
         messages.append(assistantMsg)
         let msgIndex = messages.count - 1
 
-        if (provider.baseUrl ?? "").hasPrefix("http://127.0.0.1") || (provider.baseUrl ?? "").hasPrefix("http://localhost") {
-            if Task.isCancelled { return }
-            let coreReq = AiChatTurnRequestDTO(
-                provider: provider.id,
-                model: selectedModel,
-                apiKey: key,
-                baseUrl: provider.baseUrl,
-                prompt: prompt,
-                allowAgentEdits: true,
-                history: messages.dropLast().map { AiChatMessageDTO(role: $0.role.rawValue, content: $0.content) },
-                maxTurns: 6
-            )
-            if let result = controller.runCoreAiTurn(request: coreReq) {
-                if messages.indices.contains(msgIndex) {
-                    messages[msgIndex].content = result.answer
-                    if result.mutated {
-                        messages[msgIndex].steps.append(
-                            AgentExecutionStep(id: UUID().uuidString, title: "os_ai_chat_turn_json (\(result.turns) turn)", status: .succeeded)
-                        )
-                    }
-                }
-                return
-            }
-        }
+        let effort = reasoningEffortLevel
+        let request = AppAiChatTurnRequestDTO(
+            configDir: services.configDir.path,
+            documentJson: documentJson,
+            provider: provider.id,
+            model: selectedModel,
+            apiKey: key,
+            falApiKey: falKeyRaw.isEmpty ? nil : falKeyRaw,
+            baseUrl: resolvedBase,
+            prompt: prompt,
+            allowAgentEdits: services.settings.llmConfig.allowAgentEdits ?? true,
+            reasoningEffort: provider.supportsReasoningEffort ? effort.rawValue : nil,
+            history: historyMessages,
+            maxTurns: 12
+        )
 
         do {
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            let result = try await Task.detached(priority: .userInitiated) {
+                try OpenScreenAppServices.runAiChatTurn(request: request)
+            }.value
             if Task.isCancelled { return }
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                if messages.indices.contains(msgIndex) {
-                    messages[msgIndex].content = "Provider returned HTTP \(http.statusCode)."
-                }
-                return
+            guard messages.indices.contains(msgIndex) else { return }
+
+            messages[msgIndex].steps = result.wireCalls.map { call in
+                AgentExecutionStep(
+                    id: call.toolCallId.isEmpty ? UUID().uuidString : call.toolCallId,
+                    title: call.name,
+                    status: call.ok ? .succeeded : .failed
+                )
             }
-            let parser = SSEStreamParser(protocolKind: provider.wireProtocol)
-            for try await line in bytes.lines {
-                if Task.isCancelled { break }
-                guard messages.indices.contains(msgIndex) else { break }
-                for event in parser.feedLine(line) {
-                    switch event {
-                    case let .textDelta(delta):
-                        messages[msgIndex].content += delta
-                    case let .toolCallReady(call):
-                        _ = AgentToolExecutor.execute(call, on: controller)
-                        messages[msgIndex].steps.append(
-                            AgentExecutionStep(id: call.id, title: call.name, status: .succeeded)
-                        )
-                    case .done:
-                        break
-                    }
-                }
+            if result.mutated, let updatedJson = result.documentJson {
+                try controller.applyAgentDocumentJSON(updatedJson)
             }
-            // `stopStreaming` has already closed the message of a cancelled turn.
-            if Task.isCancelled { return }
-            if messages.indices.contains(msgIndex),
-               messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               !messages[msgIndex].steps.isEmpty {
-                messages[msgIndex].content = "Executed \(messages[msgIndex].steps.count) timeline tool call(s)."
+            let trimmedAnswer = result.answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedAnswer.isEmpty {
+                messages[msgIndex].content = result.answer
+            } else if !result.wireCalls.isEmpty {
+                messages[msgIndex].content = "Executed \(result.wireCalls.count) tool call(s) across \(result.turns) turn(s)."
             }
         } catch {
             if Task.isCancelled { return }
             if messages.indices.contains(msgIndex) {
-                messages[msgIndex].content = "SSE network error contacting \(provider.label): \(error.localizedDescription)"
+                messages[msgIndex].content = "AI error contacting \(provider.label): \(error.localizedDescription)"
             }
         }
     }
@@ -1081,46 +1094,94 @@ public struct ChatStripView: View {
         .onChange(of: services.settings.llmConfig) { _ in
             viewModel.syncSettingsFromStore()
         }
+        .onChange(of: services.credentialsRevision) { _ in
+            viewModel.syncSettingsFromStore()
+        }
     }
 
     private func chatWelcomeView(palette p: ResolvedThemePalette) -> some View {
-        VStack(spacing: 14) {
-            VStack(spacing: 8) {
-                Text("Bring your own AI")
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(p.fgEmphasis)
-                Text("The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(p.muted)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .frame(maxWidth: 272)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.top, 12)
+        let _ = services.credentialsRevision
+        return VStack(spacing: 14) {
+            if viewModel.canOfferSavedFalForChat {
+                VStack(spacing: 12) {
+                    VStack(spacing: 8) {
+                        Text(i18n.string("chat.falSavedTitle"))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        Text(i18n.string("chat.falSavedExplain"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.muted)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
-            VStack(alignment: .leading, spacing: 9) {
-                bulletRow("Cut silences, tighten pauses, drop filler words", palette: p)
-                bulletRow("Add captions, zoom on the camera, generate a title", palette: p)
-                bulletRow("Rewrite a section, rephrase, or rearrange clips on request", palette: p)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.borderSoft, lineWidth: 1))
+                    Button {
+                        viewModel.activateSavedFalForChat()
+                    } label: {
+                        Text(i18n.string("chat.useFalForChat"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.accentOn)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.osPlain)
 
-            Button(action: onOpenProviderSettings) {
-                HStack(spacing: 6) {
-                    Text("Set up a provider")
-                        .font(.system(size: 13, weight: .semibold))
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 12, weight: .semibold))
+                    Button(action: onOpenProviderSettings) {
+                        Text(i18n.string("chat.chooseAnotherProvider"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.osPlain)
                 }
-                .foregroundStyle(p.accentOn)
-                .frame(maxWidth: .infinity, minHeight: 38)
-                .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
+                .padding(14)
+                .frame(maxWidth: .infinity)
+                .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.borderSoft, lineWidth: 1))
+                .padding(.top, 12)
+            } else {
+                VStack(spacing: 8) {
+                    Text("Bring your own AI")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(p.fgEmphasis)
+                    Text("The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.muted)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(3)
+                        .frame(maxWidth: 272)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 12)
+
+                VStack(alignment: .leading, spacing: 9) {
+                    bulletRow("Cut silences, tighten pauses, drop filler words", palette: p)
+                    bulletRow("Add captions, zoom on the camera, generate a title", palette: p)
+                    bulletRow("Rewrite a section, rephrase, or rearrange clips on request", palette: p)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.borderSoft, lineWidth: 1))
+
+                Button(action: onOpenProviderSettings) {
+                    HStack(spacing: 6) {
+                        Text("Set up a provider")
+                            .font(.system(size: 13, weight: .semibold))
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(p.accentOn)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.osPlain)
             }
-            .buttonStyle(.osPlain)
 
             Spacer(minLength: 4)
         }

@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 use gtk4::prelude::*;
+use openscreen_app::agent_host::{run_mcp_chat_turn_with_vault, DEFAULT_CHAT_MAX_TURNS};
 use openscreen_app::chat_store::ChatSessionStore;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::settings_store::{
@@ -24,7 +25,7 @@ use openscreen_app::settings_store::{
     LLM_PROVIDER_SPECS,
 };
 use openscreen_core::ai::{
-    apply_compaction, budget_snapshot, compaction_split_index, run_agent_loop, AgentLoopConfig,
+    apply_compaction, budget_snapshot, compaction_split_index, AgentLoopConfig,
     AgentRunResult, AgentTransport, ChatMessage, ChatRole, ModelTurnOutput, ReasoningEffort,
     DEFAULT_BUDGET_TOKENS,
 };
@@ -39,6 +40,9 @@ use crate::icons::lucide_image;
 use crate::secrets_linux::LinuxSecretServiceStore;
 use crate::theme::apply_interactive_cursors;
 use crate::ui_state::markdown_to_pango_markup;
+use crate::widgets::dialogs::{
+    activate_fal_for_chat, has_saved_fal_key_for_chat_cta, is_active_chat_provider_configured,
+};
 
 const REASONING_CHOICES: &[(&str, &str, Option<ReasoningEffort>)] = &[
     ("none", "Reasoning: Off", None),
@@ -106,6 +110,7 @@ impl AgentTransport for CancellableSseTransport {
 }
 
 struct AgentTurnRequest {
+    config_dir: PathBuf,
     doc: AxcutDocument,
     history: Vec<ChatMessage>,
     user_prompt: String,
@@ -152,9 +157,19 @@ fn run_cancellable_agent_turn(
         model: req.auth.model,
         allow_agent_edits: req.allow_agent_edits,
         reasoning_effort: req.reasoning_effort,
-        max_turns: 8,
+        max_turns: DEFAULT_CHAT_MAX_TURNS,
     };
-    run_agent_loop(&req.doc, &req.history, &req.user_prompt, &loop_cfg, &mut transport)
+    let vault: Arc<dyn openscreen_core::secrets::SecretStore + Send + Sync> =
+        Arc::new(LinuxSecretServiceStore::open_default());
+    run_mcp_chat_turn_with_vault(
+        &req.config_dir,
+        &req.doc,
+        &req.history,
+        &req.user_prompt,
+        &loop_cfg,
+        &mut transport,
+        Some(vault),
+    )
 }
 
 fn remove_stream_card(container: &gtk4::Box, card: &gtk4::Box) {
@@ -318,10 +333,14 @@ struct ChatViewCtx {
     budget_bar: gtk4::ProgressBar,
     budget_label: gtk4::Label,
     onboard_box: gtk4::Box,
+    fal_onboard_box: gtk4::Box,
     status_label: gtk4::Label,
     undo_ai_btn: gtk4::Button,
+    cfg_btn: gtk4::Button,
+    reasoning_dropdown: gtk4::DropDown,
     composer: gtk4::TextView,
     doc: Rc<RefCell<AxcutDocument>>,
+    settings: Rc<RefCell<PersistedNativeSettings>>,
     session_store: Rc<RefCell<ChatSessionStore>>,
     messages: Rc<RefCell<Vec<ChatMessage>>>,
     undo_ai_stack: Rc<RefCell<Vec<(usize, AxcutDocument)>>>,
@@ -331,6 +350,8 @@ struct ChatViewCtx {
     on_cancel_active: Rc<dyn Fn()>,
     /// Model the next message will use, or `None` until a provider is connected.
     active_model: Rc<dyn Fn() -> Option<String>>,
+    /// True when the active Chat provider is unconfigured yet a `fal.ai` key is already saved.
+    has_saved_fal_cta: Rc<dyn Fn() -> bool>,
 }
 
 pub struct ChatStripPanelWidget {
@@ -517,6 +538,9 @@ impl ChatStripPanelWidget {
             let (vault, settings) = (Rc::clone(&vault), Rc::clone(&settings));
             Rc::new(move || {
                 let cfg = settings.borrow().llm_config.clone();
+                if !is_active_chat_provider_configured(vault.as_ref(), &cfg) {
+                    return None;
+                }
                 let auth = resolve_provider_auth(
                     vault.as_ref(),
                     &cfg.provider,
@@ -524,7 +548,14 @@ impl ChatStripPanelWidget {
                     cfg.base_url.as_deref(),
                 )
                 .ok()?;
-                (auth.api_key.is_some() || auth.base_url.is_some()).then_some(auth.model)
+                Some(auth.model)
+            })
+        };
+        let has_saved_fal_cta: Rc<dyn Fn() -> bool> = {
+            let (vault, settings) = (Rc::clone(&vault), Rc::clone(&settings));
+            Rc::new(move || {
+                let cfg = settings.borrow().llm_config.clone();
+                has_saved_fal_key_for_chat_cta(vault.as_ref(), &cfg)
             })
         };
 
@@ -677,6 +708,92 @@ impl ChatStripPanelWidget {
         onboard.append(&ob_card);
         onboard.append(&setup_cta);
         body_vbox.append(&onboard);
+
+        // Explicit fal.ai confirmation card shown when a fal.ai key is already saved for Voice & Lip-Sync
+        // while the currently selected Chat LLM provider is unconfigured.
+        let fal_onboard = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        fal_onboard.add_css_class("openscreen-card");
+        fal_onboard.set_margin_start(12);
+        fal_onboard.set_margin_end(12);
+        fal_onboard.set_margin_top(6);
+        fal_onboard.set_visible(false);
+        let init_fr = cat_init.locale.starts_with("fr");
+        let fal_ob_title = gtk4::Label::new(Some(if init_fr {
+            "Utiliser votre clé fal.ai ?"
+        } else {
+            "Use your fal.ai key?"
+        }));
+        fal_ob_title.add_css_class("heading");
+        let fal_ob_sub = gtk4::Label::new(Some(if init_fr {
+            "Votre clé fal.ai est déjà enregistrée pour Voix & Synchro labiale. Confirmez pour l’utiliser dans le Chat IA (google/gemini-4-hydrogen), ou choisissez un autre fournisseur."
+        } else {
+            "Your fal.ai key is already saved for Voice & Lip-Sync. Confirm to use it for Chat AI (google/gemini-4-hydrogen), or pick another provider."
+        }));
+        fal_ob_sub.add_css_class("caption");
+        fal_ob_sub.add_css_class("openscreen-muted");
+        fal_ob_sub.set_wrap(true);
+        fal_ob_sub.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        fal_ob_sub.set_justify(gtk4::Justification::Center);
+        let fal_use_cta = gtk4::Button::with_label(if init_fr {
+            "Utiliser la clé fal.ai pour le Chat IA"
+        } else {
+            "Use fal.ai key for Chat AI"
+        });
+        fal_use_cta.add_css_class("openscreen-export-btn");
+        fal_use_cta.set_height_request(34);
+        let fal_choose_other_cta = gtk4::Button::with_label(if init_fr {
+            "Choisir un autre fournisseur"
+        } else {
+            "Choose another provider"
+        });
+        fal_choose_other_cta.add_css_class("openscreen-seg-btn");
+        fal_choose_other_cta.set_height_request(32);
+        {
+            let tw = fal_ob_title.downgrade();
+            let sw = fal_ob_sub.downgrade();
+            let uw = fal_use_cta.downgrade();
+            let cw = fal_choose_other_cta.downgrade();
+            locale_reg.bind_custom(move |c| {
+                let is_fr = c.locale.starts_with("fr");
+                if let Some(l) = tw.upgrade() {
+                    l.set_text(if is_fr {
+                        "Utiliser votre clé fal.ai ?"
+                    } else {
+                        "Use your fal.ai key?"
+                    });
+                }
+                if let Some(l) = sw.upgrade() {
+                    l.set_text(if is_fr {
+                        "Votre clé fal.ai est déjà enregistrée pour Voix & Synchro labiale. Confirmez pour l’utiliser dans le Chat IA (google/gemini-4-hydrogen), ou choisissez un autre fournisseur."
+                    } else {
+                        "Your fal.ai key is already saved for Voice & Lip-Sync. Confirm to use it for Chat AI (google/gemini-4-hydrogen), or pick another provider."
+                    });
+                }
+                if let Some(b) = uw.upgrade() {
+                    b.set_label(if is_fr {
+                        "Utiliser la clé fal.ai pour le Chat IA"
+                    } else {
+                        "Use fal.ai key for Chat AI"
+                    });
+                }
+                if let Some(b) = cw.upgrade() {
+                    b.set_label(if is_fr {
+                        "Choisir un autre fournisseur"
+                    } else {
+                        "Choose another provider"
+                    });
+                }
+            });
+        }
+        {
+            let open_prefs = Rc::clone(&on_open_preferences);
+            fal_choose_other_cta.connect_clicked(move |_| open_prefs());
+        }
+        fal_onboard.append(&fal_ob_title);
+        fal_onboard.append(&fal_ob_sub);
+        fal_onboard.append(&fal_use_cta);
+        fal_onboard.append(&fal_choose_other_cta);
+        body_vbox.append(&fal_onboard);
 
         // Scrollable message list inside `body_scroll`
         let messages_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
@@ -837,10 +954,14 @@ impl ChatStripPanelWidget {
             budget_bar: budget_bar.clone(),
             budget_label: budget_label.clone(),
             onboard_box: onboard,
+            fal_onboard_box: fal_onboard,
             status_label: status_label.clone(),
             undo_ai_btn: undo_ai_btn.clone(),
+            cfg_btn: cfg_btn.clone(),
+            reasoning_dropdown: reasoning_dropdown.clone(),
             composer: composer.clone(),
             doc: Rc::clone(&doc),
+            settings: Rc::clone(&settings),
             session_store: Rc::clone(&session_store),
             messages: Rc::clone(&messages),
             undo_ai_stack: Rc::clone(&undo_ai_stack),
@@ -849,7 +970,20 @@ impl ChatStripPanelWidget {
             on_doc_mutated: Rc::clone(&on_doc_mutated),
             on_cancel_active: Rc::clone(&cancel_active_turn),
             active_model,
+            has_saved_fal_cta,
         };
+
+        // Wire explicit confirmation CTA: activate fal.ai + default model and enter live Chat view
+        {
+            let ctx = view_ctx.clone();
+            fal_use_cta.connect_clicked(move |_| {
+                {
+                    let mut s = ctx.settings.borrow_mut();
+                    let _ = activate_fal_for_chat(&mut s, &ctx.config_dir);
+                }
+                refresh_chat_view(&ctx, &ctx.catalog.borrow());
+            });
+        }
 
         // Undo AI button handler: pops the latest pre-turn document snapshot and restores it
         {
@@ -1009,6 +1143,7 @@ impl ChatStripPanelWidget {
                 stop_ref.set_visible(true);
                 stop_ref.set_sensitive(true);
                 ctx.onboard_box.set_visible(false);
+                ctx.fal_onboard_box.set_visible(false);
                 ctx.messages_box.set_visible(true);
                 ctx.status_label.set_visible(true);
                 ctx.status_label
@@ -1042,6 +1177,7 @@ impl ChatStripPanelWidget {
                 let worker_tx = tx.clone();
 
                 let turn_req = AgentTurnRequest {
+                    config_dir: ctx.config_dir.clone(),
                     doc: doc_snapshot,
                     history: history_snapshot,
                     user_prompt: prompt_owned,
@@ -1409,9 +1545,24 @@ fn refresh_chat_view(ctx: &ChatViewCtx, catalog: &LocaleCatalog) {
         ctx.messages_box.remove(&child);
     }
     let msgs_snapshot = ctx.messages.borrow().clone();
-    let onboarding = msgs_snapshot.is_empty() && (ctx.active_model)().is_none();
-    ctx.onboard_box.set_visible(onboarding);
+    let current_model = (ctx.active_model)();
+    let onboarding = msgs_snapshot.is_empty() && current_model.is_none();
+    let show_fal_cta = onboarding && (ctx.has_saved_fal_cta)();
+    ctx.fal_onboard_box.set_visible(show_fal_cta);
+    ctx.onboard_box.set_visible(onboarding && !show_fal_cta);
     ctx.messages_box.set_visible(!onboarding);
+    ctx.cfg_btn.set_label(&format!(
+        "≡  {}",
+        current_model.unwrap_or_else(|| catalog
+            .t_or("editor.chat.configureModel", "Configure AI Model"))
+    ));
+    {
+        let cfg = ctx.settings.borrow().llm_config.clone();
+        ctx.reasoning_dropdown
+            .set_sensitive(provider_supports_reasoning(&cfg.provider));
+        ctx.reasoning_dropdown
+            .set_selected(reasoning_index_from_str(cfg.reasoning_effort.as_deref()));
+    }
     if msgs_snapshot.is_empty() && !onboarding {
         let empty = gtk4::Label::new(Some(&catalog.t_or(
             "editor.chat.emptyState",

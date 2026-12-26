@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use openscreen_core::store::ProjectStore;
+pub use tools::{
+    LiveApplyResult, LiveCaptureHost, LiveEditorHost, LiveEditorSnapshot, McpBeforeAfterPair,
+    McpBeforeAfterSheet, McpCallToolResult, McpContactSheetTile, McpContent, McpExtractedFrame,
+    McpFrameRegion, McpPerceptionBackend, McpProbedMedia, McpStillClip,
+};
 use tools::{call_tool, list_tool_definitions, McpCoreContext};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -103,7 +108,24 @@ impl McpServer {
         let id = req.id.clone();
         match req.method.as_str() {
             "initialize" => {
-                const BASE_INSTRUCTIONS: &str = "OpenScreen native MCP. Closed project edits require createCheckpoint first and edits enabled. For Transcript V3 call getNarration, editNarration, reviewNarration, then generateNarration. Only request paid generation with explicit user approval of the reviewed work. Legacy direct speech and photo-avatar tools can charge immediately without a review. Use the V3 workflow for transcript and lip-sync requests.";
+                const BASE_INSTRUCTIONS: &str = "\
+OpenScreen native MCP. Full v2.5 + V3 native toolset.\n\
+\n\
+## Live Mode vs Closed-Project Mode\n\
+- **Live Mode (project open in OpenScreen desktop editor):** Omit `projectId` (or pass the open project's ID from `listProjects`, where `open: true`) to read and edit the live in-memory document directly. No `createCheckpoint` is required and every edit is atomic and undoable with Ctrl+Z / Cmd+Z.\n\
+- **Closed-Project Mode (stored `.openscreen` on disk):** Pass `projectId` from `listProjects` and call `createCheckpoint` first before mutating; `restoreCheckpoint` reverts all edits in one step. Edits require MCP edits enabled (`--allow-edits` or the app's MCP edits toggle).\n\
+\n\
+## Inspection & Visual/Audio Perception Workflow\n\
+- Inspect structure, clips, regions, settings, and inactive knobs with `getCurrentDocument` (or `getProjectSummary`) and Transcript V3 text/offsets with `getNarration`.\n\
+- Visually verify edits and exports with multimodal image tools: `getFrames` (up to 12 JPEGs, with optional full-res `region` crop), `getContactSheet` (up to 36 timestamped tiles in one 1280px JPEG), and `getBeforeAfter` (paired checkpoint vs current diff sheet with `changedRegion` boxes).\n\
+- Inspect recorded pointer telemetry with `getCursorTrack`, measure loudness/true-peak/RMS/silences with `getAudioReport`, and export mixed or solo audio with `exportAudio`.\n\
+\n\
+## Embedded OpenScreen Skills (Self-Sufficient)\n\
+- Call `listSkills` and `getSkill` (e.g. `openscreen-demo`, `openscreen-capture`, `openscreen-motion`, `openscreen-effects` + `references/cookbook.md`, `openscreen-sound`, `openscreen-review`, `openscreen-deliver`, `openscreen-avatar`) whenever you need workflow guidance, motion rules, review checklists, or WGSL shader recipes—even without filesystem access.\n\
+\n\
+## Transcript V3 & Explicit Paid-Provider Approval Gate\n\
+- For Transcript V3 narration, voiceover, and camera lip-sync, call `getNarration` -> `editNarration` -> `reviewNarration` -> `generateNarration`.\n\
+- NEVER call `generateNarration` with `allowPaid: true` until the user has explicitly approved the reviewed `reviewNarration` plan (passing that exact `reviewId` + `allowPaid: true`). Legacy direct speech/photo-avatar tools (`insertTranscriptSpeech`, `generateAvatarClip`, `generateAvatarTimeline`, `ensureAvatarIdleLoop`) can charge immediately without review—prefer the V3 workflow.";
                 let instructions = match self.update_notice.as_deref() {
                     Some(notice) if !notice.trim().is_empty() => {
                         format!("{notice}\n\n{BASE_INSTRUCTIONS}")
@@ -152,12 +174,20 @@ impl McpServer {
             "resources/list" => JsonRpcResponse::ok(
                 id,
                 json!({
-                    "resources": [{
-                        "uri": "openscreen://schema/v9",
-                        "name": "AxcutDocument v9",
-                        "description": "OpenScreen native project schema version 9",
-                        "mimeType": "application/json"
-                    }]
+                    "resources": [
+                        {
+                            "uri": "openscreen://schema/v9",
+                            "name": "AxcutDocument v9",
+                            "description": "OpenScreen native project schema version 9",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "openscreen://effects/contract",
+                            "name": "OpenScreen Off-Menu WGSL Effects Contract",
+                            "description": "WGSL shader effect guide and validated cookbook for addEffect/setEffectDefinition",
+                            "mimeType": "text/markdown"
+                        }
+                    ]
                 }),
             ),
             "resources/read" => {
@@ -170,6 +200,19 @@ impl McpServer {
                                 "uri": uri,
                                 "mimeType": "application/json",
                                 "text": json!({ "schemaVersion": openscreen_core::document::AXCUT_SCHEMA_VERSION }).to_string()
+                            }]
+                        }),
+                    )
+                } else if uri == "openscreen://effects/contract" {
+                    let guide = include_str!("../../../plugin/skills/openscreen-effects/SKILL.md");
+                    let cookbook = include_str!("../../../plugin/skills/openscreen-effects/references/cookbook.md");
+                    JsonRpcResponse::ok(
+                        id,
+                        json!({
+                            "contents": [{
+                                "uri": uri,
+                                "mimeType": "text/markdown",
+                                "text": format!("{guide}\n\n---\n\n{cookbook}")
                             }]
                         }),
                     )

@@ -662,7 +662,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             openscreen_core::ai::get_provider_definition(&state.provider_id)
                                 .map(|d| d.label)
                                 .unwrap_or(&state.provider_id);
-                        let connected = state.settings_api_key_status != "Not set";
+                        let connected = state.is_chat_provider_configured();
                         let is_fal_detail = state.provider_id == "fal";
                         let get_fal_w = if is_fal_detail { 130.0_f32 } else { 0.0_f32 };
                         let title_w = if is_fal_detail {
@@ -681,9 +681,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             kind: PanelControlKind::SectionHeader,
                             label: prov_title.to_string(),
                             value_label: if connected {
-                                "Connected ✓".into()
+                                tr("✓ Active", "✓ Actif").into()
                             } else {
-                                "Not set".into()
+                                tr("Not set", "Non configuré").into()
                             },
                             active: connected,
                             slider_frac: 0.0,
@@ -956,10 +956,20 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         y += 28.0;
                     } else {
                         // Featured unified `fal.ai (All-in-One)` card first + 2-col × 4-row grid of all 8 BYOK LLM providers
-                        let vault = crate::vault::open_native_vault();
                         let card_gap = 12.0_f32;
                         let card_w = (iw - card_gap) * 0.5;
                         let card_h = 58.0_f32;
+                        let pill_for = |bs: ProviderCardBadgeState| -> String {
+                            match bs {
+                                ProviderCardBadgeState::Active => tr("✓ Active", "✓ Actif").into(),
+                                ProviderCardBadgeState::KeySaved => {
+                                    tr("Key saved", "Clé enregistrée").into()
+                                }
+                                ProviderCardBadgeState::NotConfigured => {
+                                    tr("•••  API key", "•••  Clé API").into()
+                                }
+                            }
+                        };
                         {
                             let pid = "fal";
                             let def = openscreen_core::ai::get_provider_definition(pid);
@@ -973,44 +983,77 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 } else {
                                     def_model.to_string()
                                 };
-                            let env_keys = def.map(|d| d.env_keys).unwrap_or(&["FAL_KEY", "FAL_API_KEY"]);
-                            let connected = openscreen_core::secrets::resolve_provider_api_key(
-                                vault.as_ref(),
-                                pid,
-                                env_keys,
-                            )
-                            .ok()
-                            .and_then(|(s, _)| s)
-                            .is_some();
+                            let is_configured = state.is_llm_provider_configured(pid);
+                            let badge_state =
+                                provider_card_badge_state(pid, &state.provider_id, is_configured);
                             let spec_idx = crate::settings_store::LLM_PROVIDER_SPECS
                                 .iter()
                                 .position(|(id, _)| *id == pid)
                                 .unwrap_or(0);
-                            let subtitle = if connected {
-                                format!("{shown_model} · Shared with Voice & Lip-Sync")
+                            let subtitle = if is_configured {
+                                format!(
+                                    "{shown_model} · {}",
+                                    tr(
+                                        "Shared with Voice & Lip-Sync",
+                                        "Partagée avec Voix & Synchro labiale"
+                                    )
+                                )
                             } else {
                                 format!("{shown_model} · Chat AI + Voice Clone + PiP Lip-Sync")
+                            };
+                            let use_btn_lbl = tr("Use for Chat", "Utiliser pour le Chat");
+                            let show_use_btn = badge_state == ProviderCardBadgeState::KeySaved;
+                            let use_btn_w = if show_use_btn {
+                                (crate::ui_model::button_label_width(use_btn_lbl) + 22.0)
+                                    .clamp(108.0, 168.0)
+                            } else {
+                                0.0
+                            };
+                            let fal_card_w = if show_use_btn {
+                                (iw - use_btn_w - 8.0).max(200.0)
+                            } else {
+                                iw
                             };
                             body_ctrls.push(PanelControl {
                                 id: "dlg.set.llm.prov.fal".into(),
                                 rect: RectF {
                                     x: ix,
                                     y,
-                                    width: iw,
+                                    width: fal_card_w,
                                     height: card_h,
                                 },
                                 kind: PanelControlKind::PillButton,
                                 label: plabel.to_string(),
-                                value_label: if connected { "Connected ✓" } else { "API key" }.into(),
-                                active: state.provider_id == pid && connected,
+                                value_label: pill_for(badge_state),
+                                active: badge_state == ProviderCardBadgeState::Active,
                                 slider_frac: 0.0,
                                 swatch_colors: None,
                                 visual: ControlVisual::ProviderCard {
                                     model: subtitle,
-                                    connected,
+                                    connected: badge_state == ProviderCardBadgeState::Active,
+                                    badge_state,
                                 },
                                 action: InspectorControlAction::SettingsOpenProvider(spec_idx),
                             });
+                            if show_use_btn {
+                                body_ctrls.push(PanelControl {
+                                    id: "dlg.set.llm.useFalForChat".into(),
+                                    rect: RectF {
+                                        x: ix + iw - use_btn_w,
+                                        y: y + (card_h - 34.0) * 0.5,
+                                        width: use_btn_w,
+                                        height: 34.0,
+                                    },
+                                    kind: PanelControlKind::ActionButton,
+                                    label: use_btn_lbl.into(),
+                                    value_label: String::new(),
+                                    active: true,
+                                    slider_frac: 0.0,
+                                    swatch_colors: None,
+                                    visual: ControlVisual::Default,
+                                    action: InspectorControlAction::ActivateFalForChat,
+                                });
+                            }
                             y += card_h + card_gap;
                         }
                         const LEGACY_PROVIDER_ORDER: &[&str] = &[
@@ -1043,15 +1086,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 } else {
                                     def_model.to_string()
                                 };
-                            let env_keys = def.map(|d| d.env_keys).unwrap_or(&[]);
-                            let connected = openscreen_core::secrets::resolve_provider_api_key(
-                                vault.as_ref(),
-                                pid,
-                                env_keys,
-                            )
-                            .ok()
-                            .and_then(|(s, _)| s)
-                            .is_some();
+                            let is_configured = state.is_llm_provider_configured(pid);
+                            let badge_state =
+                                provider_card_badge_state(pid, &state.provider_id, is_configured);
                             let spec_idx = crate::settings_store::LLM_PROVIDER_SPECS
                                 .iter()
                                 .position(|(id, _)| *id == pid)
@@ -1066,13 +1103,14 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 },
                                 kind: PanelControlKind::PillButton,
                                 label: plabel.to_string(),
-                                value_label: if connected { "Connected ✓" } else { "API key" }.into(),
-                                active: state.provider_id == pid && connected,
+                                value_label: pill_for(badge_state),
+                                active: badge_state == ProviderCardBadgeState::Active,
                                 slider_frac: 0.0,
                                 swatch_colors: None,
                                 visual: ControlVisual::ProviderCard {
                                     model: shown_model,
-                                    connected,
+                                    connected: badge_state == ProviderCardBadgeState::Active,
+                                    badge_state,
                                 },
                                 action: InspectorControlAction::SettingsOpenProvider(spec_idx),
                             });
@@ -1283,6 +1321,26 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             action: InspectorControlAction::ClearTtsApiKey,
                         });
                         y += 40.0;
+
+                        if tts_connected {
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.falSharedNote".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                                kind: PanelControlKind::SectionHeader,
+                                label: tr(
+                                    "Shared with Chat AI. Voice & lip-sync generation always asks for confirmation before running.",
+                                    "Partagée avec le Chat IA. La génération voix & synchro labiale demande toujours confirmation avant de se lancer.",
+                                )
+                                .into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            y += 36.0;
+                        }
 
                         // Voice Model dropdown (`MiniMax Speech 2.8 HD (Studio)` default)
                         body_ctrls.push(PanelControl {

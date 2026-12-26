@@ -17,6 +17,7 @@ members = [
     "compositor-view-napi",
     "openscreen-core",
     "openscreen-mcp",
+    "openscreen-acp",
     "openscreen-app",
     "openscreen-cli",
     "openscreen-eval",
@@ -35,6 +36,7 @@ edition = "2021"
 openscreen-compositor = { path = "compositor" }
 openscreen-core = { path = "openscreen-core" }
 openscreen-mcp = { path = "openscreen-mcp" }
+openscreen-acp = { path = "openscreen-acp" }
 openscreen-app = { path = "openscreen-app" }
 openscreen-eval = { path = "openscreen-eval" }
 anyhow = "1"

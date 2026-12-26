@@ -1501,4 +1501,118 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(LiveAudioEngine.shared.primaryMutedApplied, true)
         XCTAssertEqual(LiveAudioEngine.shared.trackStates.count, 1)
     }
+
+    @MainActor
+    func testFalSavedKeyDoesNotAutoActivateChatAndExplicitConfirmActivates() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_fal_ux_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        XCTAssertTrue(SettingsViewModel.featuredFalProvider.supportsReasoning)
+
+        let store = InMemorySecretStore()
+        let services = AppServicesStore(configDir: tmpDir, secretStore: store)
+        services.settings.llmConfig = LlmConfigDTO(
+            provider: "anthropic",
+            model: "claude-haiku-4-5",
+            baseUrl: nil,
+            reasoningEffort: "medium",
+            allowAgentEdits: true
+        )
+        services.saveSettings()
+
+        let settingsVM = SettingsViewModel(secretStore: store, services: services, environment: [:])
+        let chatVM = ChatAgentViewModel(secretStore: store, services: services, environment: [:])
+        let initialRev = services.credentialsRevision
+
+        XCTAssertFalse(chatVM.hasConfiguredCredential)
+        XCTAssertFalse(chatVM.hasSavedFalKey)
+        XCTAssertFalse(chatVM.canOfferSavedFalForChat)
+
+        // Saving a fal.ai key in Voice & Lip-Sync must NOT silently switch Chat LLM off anthropic.
+        settingsVM.falKeyInput = "fal-voice-shared-9999"
+        settingsVM.saveFalKey()
+        XCTAssertEqual(services.credentialsRevision, initialRev + 1)
+        XCTAssertEqual(services.settings.llmConfig.provider, "anthropic")
+        XCTAssertTrue(settingsVM.isProviderConfigured("fal"))
+
+        chatVM.syncSettingsFromStore()
+        XCTAssertEqual(chatVM.credentialsRevision, services.credentialsRevision)
+        XCTAssertFalse(chatVM.hasConfiguredCredential)
+        XCTAssertTrue(chatVM.hasSavedFalKey)
+        XCTAssertTrue(chatVM.canOfferSavedFalForChat)
+        XCTAssertEqual(
+            SettingsViewModel.providerCardBadgeState(
+                providerId: "fal",
+                activeProvider: services.settings.llmConfig.provider,
+                isConfigured: true
+            ),
+            .keySaved
+        )
+        XCTAssertEqual(
+            SettingsViewModel.providerCardBadgeState(
+                providerId: "anthropic",
+                activeProvider: services.settings.llmConfig.provider,
+                isConfigured: false
+            ),
+            .notConfigured
+        )
+
+        // Explicit confirmation activates fal + canonical default model and persists settings.
+        chatVM.activateSavedFalForChat()
+        XCTAssertEqual(services.settings.llmConfig.provider, "fal")
+        XCTAssertEqual(services.settings.llmConfig.model, "google/gemini-4-hydrogen")
+        XCTAssertEqual(chatVM.selectedProviderId, "fal")
+        XCTAssertEqual(chatVM.selectedModel, "google/gemini-4-hydrogen")
+        XCTAssertTrue(chatVM.hasConfiguredCredential)
+        XCTAssertFalse(chatVM.canOfferSavedFalForChat)
+        XCTAssertEqual(
+            SettingsViewModel.providerCardBadgeState(
+                providerId: "fal",
+                activeProvider: services.settings.llmConfig.provider,
+                isConfigured: true
+            ),
+            .active
+        )
+
+        let reloaded = try OpenScreenAppServices.loadSettings(configDir: tmpDir)
+        XCTAssertEqual(reloaded.llmConfig.provider, "fal")
+        XCTAssertEqual(reloaded.llmConfig.model, "google/gemini-4-hydrogen")
+
+        // Removing the fal key increments credentialsRevision and clears configured status.
+        let revBeforeRemove = services.credentialsRevision
+        settingsVM.removeFalKey()
+        XCTAssertEqual(services.credentialsRevision, revBeforeRemove + 1)
+        chatVM.syncSettingsFromStore()
+        XCTAssertFalse(chatVM.hasConfiguredCredential)
+        XCTAssertFalse(chatVM.hasSavedFalKey)
+
+        // Legacy `openscreen.tts.fal` fallback and `FAL_KEY` env check are both recognized.
+        try store.setSecret(account: OpenScreenSecretAccounts.legacyTtsFal, value: "fal-legacy-1234")
+        XCTAssertTrue(chatVM.hasSavedFalKey)
+        XCTAssertTrue(chatVM.hasConfiguredCredential)
+        try store.deleteSecret(account: OpenScreenSecretAccounts.legacyTtsFal)
+        XCTAssertFalse(chatVM.hasSavedFalKey)
+
+        let envChatVM = ChatAgentViewModel(
+            secretStore: store,
+            services: services,
+            environment: ["FAL_KEY": "fal-env-key-5678"]
+        )
+        XCTAssertTrue(envChatVM.hasSavedFalKey)
+        XCTAssertTrue(envChatVM.hasConfiguredCredential)
+
+        // Local custom openai-compatible URL counts as configured and does not show fal CTA.
+        services.settings.llmConfig = LlmConfigDTO(
+            provider: "openai-compatible",
+            model: "llama3.2",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            reasoningEffort: nil,
+            allowAgentEdits: true
+        )
+        envChatVM.syncSettingsFromStore()
+        XCTAssertTrue(envChatVM.hasConfiguredCredential)
+        XCTAssertFalse(envChatVM.canOfferSavedFalForChat)
+    }
 }

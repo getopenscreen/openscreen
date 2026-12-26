@@ -3916,7 +3916,7 @@ fn select_h264_encoder_args_from_list(
     &["-c:v", "mpeg4", "-q:v", "3"]
 }
 
-fn select_h264_encoder_args(ffmpeg: &Path) -> &'static [&'static str] {
+pub(crate) fn select_h264_encoder_args(ffmpeg: &Path) -> &'static [&'static str] {
     let mut cmd = std::process::Command::new(ffmpeg);
     configure_hidden_command(&mut cmd);
     if let Ok(out) = cmd.args(["-hide_banner", "-encoders"]).output() {

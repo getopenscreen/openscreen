@@ -1080,6 +1080,7 @@ pub enum ControlVisual {
     ProviderCard {
         model: String,
         connected: bool,
+        badge_state: ProviderCardBadgeState,
     },
     PrimaryIconButton(crate::lucide_data::VectorIcon),
     SettingsToggleRow {
@@ -1291,6 +1292,7 @@ pub enum InspectorControlAction {
     SaveLlmApiKey,
     ClearLlmApiKey,
     TestLlmConnection,
+    ActivateFalForChat,
     SaveTtsApiKey,
     ClearTtsApiKey,
     ToggleMcpServer,
@@ -1658,6 +1660,8 @@ pub struct EditorLayout {
     pub chat_history_btn: RectF,
     pub chat_new_btn: RectF,
     pub chat_onboarding_btn: RectF,
+    pub chat_fal_primary_btn: Option<RectF>,
+    pub chat_fal_secondary_btn: Option<RectF>,
     pub topbar_update_btn: RectF,
     pub chat_model_pill_rect: RectF,
     pub chat_content_height: f32,
@@ -3948,6 +3952,8 @@ pub enum InputFocusTarget {
 
 pub struct EditorPilotState {
     pub doc: AxcutDocument,
+    pub doc_revision: u64,
+    doc_revision_fingerprint: u64,
     pub narration: crate::narration::Editor,
     pub transcript_review: crate::transcript_review::Review,
     pub(crate) transcript_projection: crate::narration::projection::Cache,
@@ -4140,6 +4146,11 @@ pub struct EditorPilotState {
     pub llm_base_url: String,
     pub settings_api_key_draft: String,
     pub settings_api_key_status: String,
+    /// True when a `fal.ai` key exists in vault (`openscreen.llm.fal` / legacy `openscreen.tts.fal`)
+    /// or env (`FAL_KEY` / `FAL_API_KEY`), refreshed by `refresh_credential_statuses`.
+    pub fal_key_saved: bool,
+    /// Set of LLM provider IDs that currently have a configured credential in vault/env.
+    pub configured_llm_providers: std::collections::BTreeSet<String>,
     pub stt_language: String,
     pub stt_status: String,
     pub tts_voice: String,
@@ -4652,8 +4663,11 @@ impl EditorPilotState {
             .unwrap_or("")
             .to_string();
 
+        let doc_revision_fingerprint = Self::compute_doc_fingerprint(&doc);
         Self {
             doc,
+            doc_revision: 1,
+            doc_revision_fingerprint,
             history: CommandHistory::default(),
             theme,
             locale,
@@ -4847,6 +4861,8 @@ impl EditorPilotState {
             llm_base_url: String::new(),
             settings_api_key_draft: String::new(),
             settings_api_key_status: "Not set".into(),
+            fal_key_saved: false,
+            configured_llm_providers: std::collections::BTreeSet::new(),
             stt_language: "auto".into(),
             stt_status: "Not checked".into(),
             tts_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
@@ -6905,6 +6921,53 @@ impl EditorPilotState {
         self.recordings_entries = crate::recordings_store::scan_recordings_dir(&dir);
     }
 
+    pub fn is_local_openai_compatible(&self) -> bool {
+        if self.provider_id != "openai-compatible" {
+            return false;
+        }
+        let u = self.llm_base_url.trim().to_ascii_lowercase();
+        u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")
+    }
+
+    pub fn is_chat_provider_configured(&self) -> bool {
+        if self.is_local_openai_compatible() {
+            return true;
+        }
+        self.settings_api_key_status != "Not set"
+            && self.settings_api_key_status != "Vault error"
+    }
+
+    /// True when the active Chat provider is unconfigured (and not a local custom URL),
+    /// yet a `fal.ai` key is already saved for Voice & Lip-Sync / env.
+    pub fn fal_key_saved_for_chat_cta(&self) -> bool {
+        !self.is_chat_provider_configured() && self.fal_key_saved
+    }
+
+    pub fn is_llm_provider_configured(&self, provider_id: &str) -> bool {
+        if provider_id == "openai-compatible" && self.is_local_openai_compatible() {
+            return true;
+        }
+        if self.configured_llm_providers.contains(provider_id) {
+            return true;
+        }
+        if provider_id == "fal" && self.fal_key_saved {
+            return true;
+        }
+        provider_id == self.provider_id && self.is_chat_provider_configured()
+    }
+
+    pub fn activate_fal_for_chat(
+        &mut self,
+        vault: &dyn openscreen_core::secrets::SecretStore,
+    ) -> Result<()> {
+        self.apply_panel_action(InspectorControlAction::ActivateFalForChat);
+        self.refresh_credential_statuses(vault);
+        crate::settings_store::save_persisted_settings(
+            &self.settings_dir,
+            &self.to_persisted_settings(),
+        )
+    }
+
     pub fn refresh_credential_statuses(&mut self, vault: &dyn openscreen_core::secrets::SecretStore) {
         let env_keys = openscreen_core::ai::get_provider_definition(&self.provider_id)
             .map(|d| d.env_keys)
@@ -6917,6 +6980,21 @@ impl EditorPilotState {
             Ok((sec, src)) => crate::settings_store::format_credential_status(&sec, src),
             Err(_) => "Vault error".into(),
         };
+
+        self.configured_llm_providers.clear();
+        for &(pid, _) in crate::settings_store::LLM_PROVIDER_SPECS {
+            let p_env = openscreen_core::ai::get_provider_definition(pid)
+                .map(|d| d.env_keys)
+                .unwrap_or(&[]);
+            if openscreen_core::secrets::resolve_provider_api_key(vault, pid, p_env)
+                .ok()
+                .and_then(|(s, _)| s)
+                .is_some_and(|s| !s.is_empty())
+            {
+                self.configured_llm_providers.insert(pid.to_string());
+            }
+        }
+        self.fal_key_saved = self.configured_llm_providers.contains("fal");
 
         let (tts_id, _, _, is_local) = crate::settings_store::TTS_PROVIDER_SPECS
             [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()];
@@ -7622,10 +7700,41 @@ impl EditorPilotState {
         resolve_audio_mix(&self.doc, self.timeline_sec, self.mute_recording)
     }
 
+    fn compute_doc_fingerprint(doc: &AxcutDocument) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        if let Ok(raw) = serde_json::to_string(doc) {
+            raw.hash(&mut hasher);
+        } else {
+            doc.project.id.hash(&mut hasher);
+            doc.project.updated_at.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Explicitly advance `doc_revision` and record the new document fingerprint.
+    pub fn bump_doc_revision(&mut self) -> u64 {
+        self.doc_revision = self.doc_revision.wrapping_add(1).max(1);
+        self.doc_revision_fingerprint = Self::compute_doc_fingerprint(&self.doc);
+        self.doc_revision
+    }
+
+    /// Detect any direct in-place UI edits to `self.doc` since the last revision check
+    /// and advance `doc_revision` so concurrent MCP edits reliably catch stale revisions.
+    pub fn sync_doc_revision(&mut self) -> u64 {
+        let fp = Self::compute_doc_fingerprint(&self.doc);
+        if fp != self.doc_revision_fingerprint {
+            self.doc_revision_fingerprint = fp;
+            self.doc_revision = self.doc_revision.wrapping_add(1).max(1);
+        }
+        self.doc_revision
+    }
+
     pub fn apply_command(&mut self, cmd: DocumentCommand) -> Result<CommandOutcome> {
         let out = self.history.apply(&mut self.doc, cmd)?;
         self.dirty = true;
         self.scene_dirty = true;
+        self.bump_doc_revision();
         Ok(out)
     }
 
@@ -7907,6 +8016,7 @@ impl EditorPilotState {
             self.sync_cached_fields_from_doc();
             self.dirty = true;
             self.scene_dirty = true;
+            self.bump_doc_revision();
         }
         res
     }
@@ -7918,6 +8028,7 @@ impl EditorPilotState {
             self.sync_cached_fields_from_doc();
             self.dirty = true;
             self.scene_dirty = true;
+            self.bump_doc_revision();
         }
         res
     }
@@ -10119,6 +10230,24 @@ impl EditorPilotState {
             | InspectorControlAction::ManageRecDelete(_) => {}
             InspectorControlAction::OpenSettingsFromChat => {
                 self.dialog = ActiveDialog::Settings;
+                self.settings_tab = SettingsTab::Llm;
+                self.settings_provider_detail_open = false;
+                self.dialog_scroll_y = 0.0;
+            }
+            InspectorControlAction::ActivateFalForChat => {
+                let fal_idx = crate::settings_store::LLM_PROVIDER_SPECS
+                    .iter()
+                    .position(|(id, _)| *id == "fal")
+                    .unwrap_or(8);
+                self.apply_llm_provider_selection(fal_idx);
+                self.settings_provider_detail_open = false;
+                let msg = if self.locale.starts_with("fr") {
+                    format!("fal.ai ({}) activé pour le Chat IA", self.model_id)
+                } else {
+                    format!("Activated fal.ai ({}) for Chat AI", self.model_id)
+                };
+                self.settings_status_line = msg.clone();
+                self.status_banner = Some(msg);
             }
             InspectorControlAction::ChatNewConversation => {
                 let rec_title = self.chat_sessions.create_session().title.clone();
@@ -10848,6 +10977,7 @@ impl EditorPilotState {
             crate::capture::utc_iso_now(),
         );
         self.doc = fresh_doc;
+        self.bump_doc_revision();
         self.load_project_chat();
         self.transcript_review = Default::default();
         self.history = CommandHistory::default();
@@ -12988,10 +13118,23 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         }
     }
     let ob_layout = compute_chat_onboarding_layout(chat_messages_rect, state.chat_scroll_y);
-    if state.settings_api_key_status == "Not set" && state.chat_history.is_empty() {
-        chat_content_height = ob_layout.content_height;
-    }
-    let chat_onboarding_btn = ob_layout.btn_rect;
+    let mut chat_fal_primary_btn = None;
+    let mut chat_fal_secondary_btn = None;
+    let chat_onboarding_btn = if !state.is_chat_provider_configured() && state.chat_history.is_empty()
+    {
+        if state.fal_key_saved_for_chat_cta() {
+            let fal_ob = compute_chat_fal_onboarding_layout(chat_messages_rect, state.chat_scroll_y);
+            chat_content_height = fal_ob.content_height;
+            chat_fal_primary_btn = Some(fal_ob.primary_btn_rect);
+            chat_fal_secondary_btn = Some(fal_ob.secondary_btn_rect);
+            fal_ob.secondary_btn_rect
+        } else {
+            chat_content_height = ob_layout.content_height;
+            ob_layout.btn_rect
+        }
+    } else {
+        ob_layout.btn_rect
+    };
     let chat_send_btn = RectF {
         x: chat_input_rect.x + (chat_input_rect.width - 42.0).max(0.0),
         y: chat_input_rect.y + chat_input_rect.height - 40.0,
@@ -14807,7 +14950,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
         let has_transcript = !state.doc.transcripts.is_empty()
             || state.doc.transcript.is_some();
-        let has_ai = state.settings_api_key_status != "Not set";
+        let has_ai = state.is_chat_provider_configured();
         let smart_badge = if !has_transcript {
             "No transcript"
         } else if !has_ai {
@@ -15196,6 +15339,8 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         chat_history_btn,
         chat_new_btn,
         chat_onboarding_btn,
+        chat_fal_primary_btn,
+        chat_fal_secondary_btn,
         topbar_update_btn,
         chat_model_pill_rect,
         chat_content_height,
@@ -16116,12 +16261,29 @@ pub fn hit_test_editor_ui(
         if layout.chat_summarize_btn.contains(px, py) {
             return Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize));
         }
-        if state.settings_api_key_status == "Not set"
+        if !state.is_chat_provider_configured()
             && state.chat_history.is_empty()
             && layout.chat_messages_rect.contains(px, py)
-            && layout.chat_onboarding_btn.contains(px, py)
         {
-            return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
+            if layout
+                .chat_fal_primary_btn
+                .is_some_and(|r| r.contains(px, py))
+            {
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::ActivateFalForChat,
+                ));
+            }
+            if layout
+                .chat_fal_secondary_btn
+                .is_some_and(|r| r.contains(px, py))
+            {
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::OpenSettingsFromChat,
+                ));
+            }
+            if !state.fal_key_saved_for_chat_cta() && layout.chat_onboarding_btn.contains(px, py) {
+                return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
+            }
         }
         for ctrl in &layout.chat_controls {
             if ctrl.rect.contains(px, py)
@@ -17601,17 +17763,53 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 });
             }
         }
-        if state.settings_api_key_status == "Not set" && state.chat_history.is_empty() {
-            chat_children.push(UiAutomationNode {
-                automation_id: "chat.setupProvider".into(),
-                role: UiaRole::Button,
-                name: "Set up a provider".into(),
-                locale: state.locale.clone(),
-                rtl: layout.rtl,
-                bounds: layout.chat_onboarding_btn,
-                value: None,
-                children: Vec::new(),
-            });
+        if !state.is_chat_provider_configured() && state.chat_history.is_empty() {
+            if let (Some(primary_r), Some(secondary_r)) =
+                (layout.chat_fal_primary_btn, layout.chat_fal_secondary_btn)
+            {
+                let fr = state.locale.starts_with("fr");
+                chat_children.push(UiAutomationNode {
+                    automation_id: "chat.useFalForChat".into(),
+                    role: UiaRole::Button,
+                    name: if fr {
+                        "Utiliser la clé fal.ai pour le Chat IA"
+                    } else {
+                        "Use fal.ai key for Chat AI"
+                    }
+                    .into(),
+                    locale: state.locale.clone(),
+                    rtl: layout.rtl,
+                    bounds: primary_r,
+                    value: None,
+                    children: Vec::new(),
+                });
+                chat_children.push(UiAutomationNode {
+                    automation_id: "chat.chooseAnotherProvider".into(),
+                    role: UiaRole::Button,
+                    name: if fr {
+                        "Choisir un autre fournisseur"
+                    } else {
+                        "Choose another provider"
+                    }
+                    .into(),
+                    locale: state.locale.clone(),
+                    rtl: layout.rtl,
+                    bounds: secondary_r,
+                    value: None,
+                    children: Vec::new(),
+                });
+            } else {
+                chat_children.push(UiAutomationNode {
+                    automation_id: "chat.setupProvider".into(),
+                    role: UiaRole::Button,
+                    name: "Set up a provider".into(),
+                    locale: state.locale.clone(),
+                    rtl: layout.rtl,
+                    bounds: layout.chat_onboarding_btn,
+                    value: None,
+                    children: Vec::new(),
+                });
+            }
         }
         chat_children.push(UiAutomationNode {
             automation_id: "chat.input".into(),
@@ -19547,6 +19745,107 @@ fn apply_annotation_text_plate(style: &mut AnnotationStyle, plate: &str) {
         _ => {
             style.background_color = "transparent".into();
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderCardBadgeState {
+    Active,
+    KeySaved,
+    NotConfigured,
+}
+
+pub fn provider_card_badge_state(
+    provider_id: &str,
+    active_provider: &str,
+    is_configured: bool,
+) -> ProviderCardBadgeState {
+    if !is_configured {
+        ProviderCardBadgeState::NotConfigured
+    } else if active_provider == provider_id {
+        ProviderCardBadgeState::Active
+    } else {
+        ProviderCardBadgeState::KeySaved
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChatFalOnboardingLayout {
+    pub card_rect: RectF,
+    pub title_rect: RectF,
+    pub body_rect: RectF,
+    pub primary_btn_rect: RectF,
+    pub secondary_btn_rect: RectF,
+    pub content_height: f32,
+    pub compact: bool,
+}
+
+/// Layout geometry for the Chat welcome confirmation card shown when a `fal.ai` key is already
+/// saved for Voice & Lip-Sync while the active Chat AI provider is unconfigured.
+pub fn compute_chat_fal_onboarding_layout(
+    feed_rect: RectF,
+    scroll_y: f32,
+) -> ChatFalOnboardingLayout {
+    let card_w = (feed_rect.width - 8.0)
+        .clamp(180.0, 326.0)
+        .min(feed_rect.width.max(40.0));
+    let card_x = feed_rect.x + ((feed_rect.width - card_w) * 0.5).max(0.0);
+    let compact = feed_rect.height < 260.0;
+    let (pad, title_h, gap1, body_h, gap2, pri_h, gap3, sec_h) = if feed_rect.height < 210.0 {
+        (10.0_f32, 18.0_f32, 4.0_f32, 54.0_f32, 8.0_f32, 30.0_f32, 6.0_f32, 28.0_f32)
+    } else if compact {
+        (12.0_f32, 20.0_f32, 6.0_f32, 64.0_f32, 10.0_f32, 34.0_f32, 8.0_f32, 30.0_f32)
+    } else {
+        (16.0_f32, 22.0_f32, 8.0_f32, 74.0_f32, 14.0_f32, 38.0_f32, 8.0_f32, 34.0_f32)
+    };
+    let card_h = pad + title_h + gap1 + body_h + gap2 + pri_h + gap3 + sec_h + pad;
+    let content_height = card_h + 12.0;
+    let max_scroll = (content_height - feed_rect.height).max(0.0);
+    let eff_scroll = scroll_y.clamp(0.0, max_scroll);
+    let card_y = if feed_rect.height >= card_h + 8.0 {
+        feed_rect.y + ((feed_rect.height - card_h) * 0.5).max(4.0)
+    } else {
+        feed_rect.y + 4.0 - eff_scroll
+    };
+    let inner_x = card_x + pad;
+    let inner_w = (card_w - pad * 2.0).max(40.0);
+    let title_rect = RectF {
+        x: inner_x,
+        y: card_y + pad,
+        width: inner_w,
+        height: title_h,
+    };
+    let body_rect = RectF {
+        x: inner_x,
+        y: title_rect.y + title_h + gap1,
+        width: inner_w,
+        height: body_h,
+    };
+    let primary_btn_rect = RectF {
+        x: inner_x,
+        y: body_rect.y + body_h + gap2,
+        width: inner_w,
+        height: pri_h,
+    };
+    let secondary_btn_rect = RectF {
+        x: inner_x,
+        y: primary_btn_rect.y + pri_h + gap3,
+        width: inner_w,
+        height: sec_h,
+    };
+    ChatFalOnboardingLayout {
+        card_rect: RectF {
+            x: card_x,
+            y: card_y,
+            width: card_w,
+            height: card_h,
+        },
+        title_rect,
+        body_rect,
+        primary_btn_rect,
+        secondary_btn_rect,
+        content_height,
+        compact,
     }
 }
 

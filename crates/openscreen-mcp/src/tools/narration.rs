@@ -1,8 +1,9 @@
 //! Transcript V3 tools. The native document engine owns projection, edits and
 //! restoration. Rendering and credentials live in the host, never in the DSL.
 use super::{
-    apply_project_mutation, consent_refusal, require_str, McpAvatarReference, McpCallToolResult,
-    McpCoreContext, McpSpeechBackend, McpToolAnnotations, McpToolDefinition,
+    apply_project_mutation, consent_refusal, project_id_property, require_str, resolve_project_id,
+    McpAvatarReference, McpCallToolResult, McpCoreContext, McpSpeechBackend, McpToolAnnotations,
+    McpToolDefinition,
 };
 use anyhow::{ensure, Context, Result};
 use openscreen_core::{
@@ -29,9 +30,9 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
             "voiceTranscript":{"type":"string","maxLength":4096}
         },"required":["videoSamplePath"]
     });
-    let project = json!({"type":"string","minLength":1});
+    let project = project_id_property();
     let read = json!({
-        "type":"object","additionalProperties":false,"properties":{"projectId":project},"required":["projectId"]
+        "type":"object","additionalProperties":false,"properties":{"projectId":project}
     });
     let read_only = McpToolAnnotations {
         read_only_hint: true,
@@ -46,7 +47,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
         },
         McpToolDefinition{
             name:"editNarration",
-            description:"Edit a closed project locally after createCheckpoint. Insert creates a freeze-frame clip. Overtype uses existing time. Preview a write with preview=true and use extendIfNeeded for a freeze frame only when the text needs more time. Erase keeps footage, cut shortens playback. Set voice and camera independently or fill missing media. Restore one layer by occurrence and source time. This never calls a provider.",
+            description:"Edit the open project live (or a closed project locally after createCheckpoint). Insert creates a freeze-frame clip. Overtype uses existing time. Preview a write with preview=true and use extendIfNeeded for a freeze frame only when the text needs more time. Erase keeps footage, cut shortens playback. Set voice and camera independently or fill missing media. Restore one layer by occurrence and source time. This never calls a provider.",
             input_schema:json!({
                 "type":"object","additionalProperties":false,
                 "properties":{
@@ -62,7 +63,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
                         {"properties":{"op":{"const":"restore"},"clipId":{"type":"string"},"sourceSec":{"type":"number","minimum":0},"layer":{"enum":["voice","camera","cut"]}},"required":["op","clipId","sourceSec","layer"],"additionalProperties":false},
                         {"properties":{"op":{"const":"duplicate"},"clipId":{"type":"string"}},"required":["op","clipId"],"additionalProperties":false}
                     ]}
-                },"required":["projectId","edit"]
+                },"required":["edit"]
             }),
             annotations:McpToolAnnotations{read_only_hint:false,destructive_hint:true,open_world_hint:false},
         },
@@ -70,7 +71,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
             name:"reviewNarration",
             description:"Preview pending voice and video-to-video lip-sync, cache hits, costs requiring confirmation, skipped silent spans and setup issues. No rendering, network upload or provider charges.",
             input_schema:json!({"type":"object","additionalProperties":false,
-                "properties":{"projectId":project,"avatarReference":reference},"required":["projectId"]
+                "properties":{"projectId":project,"avatarReference":reference}
             }),annotations:read_only,
         },
         McpToolDefinition{
@@ -82,7 +83,7 @@ pub(super) fn definitions() -> [McpToolDefinition; 4] {
                     "avatarReference":reference,
                     "allowPaid":{"type":"boolean","default":false},
                     "reviewId":{"type":"string","description":"Confirmation bound to the reviewed media plan, required for provider calls."}
-                },"required":["projectId"]
+                }
             }),
             annotations:McpToolAnnotations{read_only_hint:false,destructive_hint:false,open_world_hint:true},
         },
@@ -142,7 +143,7 @@ fn checked_revision(doc: &AxcutDocument, args: &Value) -> Result<String> {
 }
 
 pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
-    let id = require_str(args, "projectId")?;
+    let id = resolve_project_id(ctx, args)?;
     let reference: Option<McpAvatarReference> = if let Some(value) = args.get("avatarReference") {
         ensure!(
             matches!(name, "reviewNarration" | "generateNarration"),
@@ -157,10 +158,10 @@ pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<Mcp
     };
     match name {
         "getNarration" => {
-            McpCallToolResult::ok_json(&with_revision(narration::inspect(&ctx.read_project(id)?)?))
+            McpCallToolResult::ok_json(&with_revision(narration::inspect(&ctx.read_project(&id)?)?))
         }
         "reviewNarration" => McpCallToolResult::ok_json(
-            &host(ctx)?.review_narration(&ctx.read_project(id)?, reference.as_ref())?,
+            &host(ctx)?.review_narration(&ctx.read_project(&id)?, reference.as_ref())?,
         ),
         "editNarration" => {
             let preview = args
@@ -174,7 +175,7 @@ pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<Mcp
                     matches!(edit, NarrationEdit::Write { .. }),
                     "Only write supports preview"
                 );
-                let mut scratch = ctx.read_project(id)?;
+                let mut scratch = ctx.read_project(&id)?;
                 let current = checked_revision(&scratch, args)?;
                 let view = narration::edit(&mut scratch, edit)?;
                 // Newly allocated hold IDs belong to the simulation only.
@@ -185,14 +186,14 @@ pub(super) fn call(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<Mcp
                     "rawDurationSec": openscreen_core::audio_live::raw_timeline_duration_sec(&scratch)
                 }));
             }
-            apply_project_mutation(ctx, name, id, true, |doc| {
+            apply_project_mutation(ctx, name, &id, true, |doc| {
                 if args.get("expectedRevision").is_some() {
                     checked_revision(doc, args)?;
                 }
                 apply(ctx, doc, edit)
             })
         }
-        "generateNarration" => apply_project_mutation(ctx, name, id, true, |doc| {
+        "generateNarration" => apply_project_mutation(ctx, name, &id, true, |doc| {
             let paid = args
                 .get("allowPaid")
                 .and_then(Value::as_bool)

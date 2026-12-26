@@ -11,14 +11,17 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use adw::prelude::*;
 use gtk4::gdk;
 use libadwaita as adw;
 use openscreen_app::lucide_data::VectorIcon;
-use openscreen_app::mcp_runtime::{load_or_create_mcp_token, McpRuntimeController};
+use openscreen_app::mcp_runtime::{
+    load_or_create_mcp_token, LiveApplyResult, LiveCaptureHost, LiveEditorHost,
+    LiveEditorSnapshot, McpRuntimeController,
+};
 use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
     load_editor_window_bounds, load_persisted_settings, onnx_segmentation_ready,
@@ -290,6 +293,291 @@ fn is_text_input_focused(window: &adw::ApplicationWindow) -> bool {
         || focus.is::<gtk4::Editable>()
 }
 
+enum LinuxMcpLiveRequest {
+    Snapshot {
+        reply: std::sync::mpsc::SyncSender<Option<LiveEditorSnapshot>>,
+    },
+    Apply {
+        expected_revision: u64,
+        next_doc: AxcutDocument,
+        summary: String,
+        reply: std::sync::mpsc::SyncSender<LiveApplyResult>,
+    },
+    ListSources {
+        reply: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    },
+    StartRecording {
+        request: serde_json::Value,
+        reply: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    },
+    StopRecording {
+        title: Option<String>,
+        reply: std::sync::mpsc::SyncSender<Result<u64, String>>,
+    },
+}
+
+#[derive(Default)]
+struct LinuxMcpCaptureWait {
+    generation: u64,
+    in_flight: bool,
+    started_at_ms: Option<f64>,
+    pending_title: Option<String>,
+    last_result: Option<Result<serde_json::Value, String>>,
+}
+
+#[derive(Default)]
+struct LinuxMcpCaptureShared {
+    active: AtomicBool,
+    wait_lock: Mutex<LinuxMcpCaptureWait>,
+    wait_cv: Condvar,
+}
+
+impl LinuxMcpCaptureShared {
+    fn unix_millis_now() -> f64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0)
+    }
+
+    fn mark_recording(&self, recording: bool) {
+        self.active.store(recording, Ordering::Release);
+        if recording {
+            if let Ok(mut w) = self.wait_lock.lock() {
+                w.in_flight = true;
+                if w.started_at_ms.is_none() {
+                    w.started_at_ms = Some(Self::unix_millis_now());
+                }
+                w.last_result = None;
+            }
+        }
+    }
+
+    fn take_pending_title(&self) -> Option<String> {
+        self.wait_lock
+            .lock()
+            .ok()
+            .and_then(|mut w| w.pending_title.take())
+    }
+
+    fn finish(&self, outcome: Result<serde_json::Value, String>) {
+        self.active.store(false, Ordering::Release);
+        if let Ok(mut w) = self.wait_lock.lock() {
+            w.in_flight = false;
+            w.generation = w.generation.wrapping_add(1);
+            w.started_at_ms = None;
+            w.pending_title = None;
+            w.last_result = Some(outcome);
+            self.wait_cv.notify_all();
+        }
+    }
+
+    fn wait_until_generation_advances(
+        &self,
+        from_gen: u64,
+        timeout: Duration,
+    ) -> anyhow::Result<serde_json::Value> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self
+            .wait_lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Linux capture wait lock poisoned"))?;
+        while guard.generation == from_gen && guard.in_flight {
+            let now = Instant::now();
+            if now >= deadline {
+                anyhow::bail!(
+                    "Timed out after {} s waiting for the Linux recording to finish.",
+                    timeout.as_secs()
+                );
+            }
+            let (next_guard, wait_res) = self
+                .wait_cv
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .map_err(|_| anyhow::anyhow!("Linux capture wait condvar poisoned"))?;
+            guard = next_guard;
+            if wait_res.timed_out() && guard.generation == from_gen && guard.in_flight {
+                anyhow::bail!(
+                    "Timed out after {} s waiting for the Linux recording to finish.",
+                    timeout.as_secs()
+                );
+            }
+        }
+        match guard.last_result.clone() {
+            Some(Ok(val)) => Ok(val),
+            Some(Err(msg)) => anyhow::bail!("{msg}"),
+            None => anyhow::bail!("Recording ended without producing a project result."),
+        }
+    }
+}
+
+static LINUX_LIVE_HOST_NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static LINUX_LIVE_HANDLERS: RefCell<HashMap<u64, Rc<dyn Fn(LinuxMcpLiveRequest)>>> =
+        RefCell::new(HashMap::new());
+}
+
+struct LinuxLiveEditorHost {
+    host_id: u64,
+    alive: Arc<AtomicBool>,
+    capture_shared: Arc<LinuxMcpCaptureShared>,
+}
+
+impl LinuxLiveEditorHost {
+    fn detach(&self) {
+        self.alive.store(false, Ordering::Release);
+        let id = self.host_id;
+        LINUX_LIVE_HANDLERS.with(|map| {
+            map.borrow_mut().remove(&id);
+        });
+        self.capture_shared
+            .finish(Err("OpenScreen Linux window closed.".into()));
+    }
+}
+
+impl LiveEditorHost for LinuxLiveEditorHost {
+    fn snapshot(&self) -> Option<LiveEditorSnapshot> {
+        if !self.alive.load(Ordering::Acquire) {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let host_id = self.host_id;
+        gtk4::glib::MainContext::default().invoke(move || {
+            let handler = LINUX_LIVE_HANDLERS.with(|map| map.borrow().get(&host_id).cloned());
+            if let Some(cb) = handler {
+                cb(LinuxMcpLiveRequest::Snapshot { reply: tx });
+            } else {
+                let _ = tx.send(None);
+            }
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .ok()
+            .flatten()
+    }
+
+    fn apply(
+        &self,
+        expected_revision: u64,
+        next_doc: AxcutDocument,
+        summary: &str,
+    ) -> LiveApplyResult {
+        if !self.alive.load(Ordering::Acquire) {
+            return LiveApplyResult::NoEditor;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let host_id = self.host_id;
+        let summary = summary.to_owned();
+        gtk4::glib::MainContext::default().invoke(move || {
+            let handler = LINUX_LIVE_HANDLERS.with(|map| map.borrow().get(&host_id).cloned());
+            if let Some(cb) = handler {
+                cb(LinuxMcpLiveRequest::Apply {
+                    expected_revision,
+                    next_doc,
+                    summary,
+                    reply: tx,
+                });
+            } else {
+                let _ = tx.send(LiveApplyResult::NoEditor);
+            }
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(res) => res,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => LiveApplyResult::Timeout,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => LiveApplyResult::NoEditor,
+        }
+    }
+}
+
+impl LiveCaptureHost for LinuxLiveEditorHost {
+    fn list_sources(&self) -> anyhow::Result<serde_json::Value> {
+        if !self.alive.load(Ordering::Acquire) {
+            anyhow::bail!("OpenScreen Linux desktop window is not running.");
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let host_id = self.host_id;
+        gtk4::glib::MainContext::default().invoke(move || {
+            let handler = LINUX_LIVE_HANDLERS.with(|map| map.borrow().get(&host_id).cloned());
+            if let Some(cb) = handler {
+                cb(LinuxMcpLiveRequest::ListSources { reply: tx });
+            } else {
+                let _ = tx.send(Err("OpenScreen Linux desktop window closed.".into()));
+            }
+        });
+        rx.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| anyhow::anyhow!("Timed out listing Linux capture sources."))?
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn start_recording(&self, request: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        if !self.alive.load(Ordering::Acquire) {
+            anyhow::bail!("OpenScreen Linux desktop window is not running.");
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let host_id = self.host_id;
+        let req_clone = request.clone();
+        gtk4::glib::MainContext::default().invoke(move || {
+            let handler = LINUX_LIVE_HANDLERS.with(|map| map.borrow().get(&host_id).cloned());
+            if let Some(cb) = handler {
+                cb(LinuxMcpLiveRequest::StartRecording {
+                    request: req_clone,
+                    reply: tx,
+                });
+            } else {
+                let _ = tx.send(Err("OpenScreen Linux desktop window closed.".into()));
+            }
+        });
+        rx.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| anyhow::anyhow!("Timed out starting Linux recording."))?
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn stop_recording(&self, title: Option<&str>) -> anyhow::Result<serde_json::Value> {
+        if !self.alive.load(Ordering::Acquire) {
+            anyhow::bail!("OpenScreen Linux desktop window is not running.");
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let host_id = self.host_id;
+        let title_owned = title.map(ToOwned::to_owned);
+        gtk4::glib::MainContext::default().invoke(move || {
+            let handler = LINUX_LIVE_HANDLERS.with(|map| map.borrow().get(&host_id).cloned());
+            if let Some(cb) = handler {
+                cb(LinuxMcpLiveRequest::StopRecording {
+                    title: title_owned,
+                    reply: tx,
+                });
+            } else {
+                let _ = tx.send(Err("OpenScreen Linux desktop window closed.".into()));
+            }
+        });
+        let gen = rx
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| anyhow::anyhow!("Timed out requesting Linux recording stop."))?
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.capture_shared
+            .wait_until_generation_advances(gen, Duration::from_secs(60))
+    }
+
+    fn wait_for_recording(&self, timeout_ms: u64) -> anyhow::Result<serde_json::Value> {
+        let from_gen = {
+            let guard = self
+                .capture_shared
+                .wait_lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Linux capture wait lock poisoned"))?;
+            if !guard.in_flight && !self.capture_shared.active.load(Ordering::Acquire) {
+                anyhow::bail!("No recording is in progress.");
+            }
+            guard.generation
+        };
+        self.capture_shared
+            .wait_until_generation_advances(from_gen, Duration::from_millis(timeout_ms.max(1000)))
+    }
+
+    fn is_recording(&self) -> bool {
+        self.capture_shared.active.load(Ordering::Acquire)
+    }
+}
+
 pub struct OpenScreenAppWindow {
     pub window: adw::ApplicationWindow,
     pub doc: Rc<RefCell<AxcutDocument>>,
@@ -335,6 +623,8 @@ pub struct OpenScreenAppWindow {
     on_save: Rc<dyn Fn()>,
     guard_unsaved: UnsavedGuard,
     show_document: Rc<dyn Fn(AxcutDocument, Option<PathBuf>)>,
+    mcp_capture_shared: Arc<LinuxMcpCaptureShared>,
+    mcp_capture_stop_cb: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 }
 
 impl OpenScreenAppWindow {
@@ -786,8 +1076,10 @@ impl OpenScreenAppWindow {
         };
 
         let in_doc_changed = Rc::new(Cell::new(false));
+        let doc_revision = Rc::new(Cell::new(1_u64));
         let on_doc_changed: Rc<dyn Fn()> = {
             let reentrancy = Rc::clone(&in_doc_changed);
+            let rev_ref = Rc::clone(&doc_revision);
             let media_slot = Rc::clone(&media_tab_slot);
             let dirty_ref = Rc::clone(&dirty_flag);
             let hdr_slot = Rc::clone(&header_slot);
@@ -813,6 +1105,7 @@ impl OpenScreenAppWindow {
                 }
                 let _guard = ReentrancyGuard(Rc::clone(&reentrancy));
 
+                rev_ref.set(rev_ref.get().wrapping_add(1).max(1));
                 *dirty_ref.borrow_mut() = true;
                 let doc_snap = doc_ref.borrow().clone();
                 let is_empty = doc_snap.timeline.clips.is_empty();
@@ -868,6 +1161,306 @@ impl OpenScreenAppWindow {
                 }
             })
         };
+
+        // Wire LinuxLiveEditorHost + LiveCaptureHost onto McpRuntimeController so MCP clients
+        // (both loopback HTTP and the local Unix-socket app channel) read & edit this live GTK4
+        // document directly with revision guards and 1-step Ctrl+Z undo, and enumerate/control
+        // Linux PipeWire/V4L2 live capture.
+        let mcp_capture_shared = Arc::new(LinuxMcpCaptureShared::default());
+        let mcp_capture_stop_cb: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        let linux_live_host = {
+            let host_id = LINUX_LIVE_HOST_NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let alive = Arc::new(AtomicBool::new(true));
+            let doc_ref = Rc::clone(&doc);
+            let hist_ref = Rc::clone(&history);
+            let rev_ref = Rc::clone(&doc_revision);
+            let ch_cb = Rc::clone(&on_doc_changed);
+            let launch_hud_ref = Rc::clone(&on_launch_hud);
+            let cap_shared = Arc::clone(&mcp_capture_shared);
+            let stop_cb_ref = Rc::clone(&mcp_capture_stop_cb);
+            let handler: Rc<dyn Fn(LinuxMcpLiveRequest)> = Rc::new(move |req| match req {
+                LinuxMcpLiveRequest::Snapshot { reply } => {
+                    let cur = doc_ref.borrow();
+                    let snap = (!cur.project.id.trim().is_empty()).then(|| LiveEditorSnapshot {
+                        project_id: cur.project.id.clone(),
+                        revision: rev_ref.get(),
+                        document: cur.clone(),
+                    });
+                    let _ = reply.send(snap);
+                }
+                LinuxMcpLiveRequest::Apply {
+                    expected_revision,
+                    next_doc,
+                    summary,
+                    reply,
+                } => {
+                    let current = rev_ref.get();
+                    if current != expected_revision {
+                        let _ = reply.send(LiveApplyResult::StaleRevision {
+                            current_revision: current,
+                        });
+                        return;
+                    }
+                    let prev = doc_ref.borrow().clone();
+                    let label = if summary.trim().is_empty() {
+                        "MCP Edit".to_string()
+                    } else {
+                        format!("MCP: {summary}")
+                    };
+                    hist_ref.borrow_mut().push_snapshot(label, prev);
+                    *doc_ref.borrow_mut() = next_doc;
+                    ch_cb();
+                    let new_revision = rev_ref.get();
+                    let _ = reply.send(LiveApplyResult::Applied { new_revision });
+                }
+                LinuxMcpLiveRequest::ListSources { reply } => {
+                    let session = crate::desktop::detect_session_kind();
+                    let session_str = match session {
+                        crate::desktop::DesktopSessionKind::Wayland => "wayland",
+                        crate::desktop::DesktopSessionKind::X11 => "x11",
+                        crate::desktop::DesktopSessionKind::Headless => "headless",
+                    };
+                    let mut displays = Vec::new();
+                    if let Some(display) = gdk::Display::default() {
+                        let list = display.monitors();
+                        let count = list.n_items();
+                        for idx in 0..count {
+                            if let Some(mon) = list.item(idx).and_downcast::<gdk::Monitor>() {
+                                let rect = mon.geometry();
+                                let scale = mon.scale_factor().max(1);
+                                let name = mon
+                                    .model()
+                                    .or_else(|| mon.connector())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| format!("Display {}", idx + 1));
+                                displays.push(serde_json::json!({
+                                    "index": idx,
+                                    "id": mon.connector().map(|s| s.to_string()).unwrap_or_else(|| format!("display:{idx}")),
+                                    "name": name,
+                                    "width": rect.width().max(0) * scale,
+                                    "height": rect.height().max(0) * scale,
+                                    "x": rect.x() * scale,
+                                    "y": rect.y() * scale,
+                                    "primary": idx == 0,
+                                }));
+                            }
+                        }
+                    }
+                    let mics = crate::capture::enumerate_linux_microphones();
+                    let cams = crate::webcam::enumerate_v4l2_devices();
+                    let helper_available = discover_pipewire_helper().is_some();
+                    let _ = reply.send(Ok(serde_json::json!({
+                        "displays": displays,
+                        "windows": [],
+                        "microphones": mics.iter().map(|m| m.display_name.clone()).collect::<Vec<_>>(),
+                        "cameras": cams.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+                        "microphoneLabelsUnavailable": false,
+                        "cameraLabelsUnavailable": false,
+                        "sessionKind": session_str,
+                        "portalInteractive": matches!(session, crate::desktop::DesktopSessionKind::Wayland),
+                        "helperAvailable": helper_available,
+                        "recording": cap_shared.active.load(Ordering::Acquire),
+                        "note": if matches!(session, crate::desktop::DesktopSessionKind::Wayland) {
+                            "Wayland uses the XDG Desktop Portal ScreenCast dialog for screen/window selection; startRecording opens the portal confirmation prompt."
+                        } else {
+                            "Linux X11 capture uses openscreen-pipewire-helper on the active monitor."
+                        },
+                    })));
+                }
+                LinuxMcpLiveRequest::StartRecording { request, reply } => {
+                    let session = crate::desktop::detect_session_kind();
+                    if matches!(session, crate::desktop::DesktopSessionKind::Headless) {
+                        let _ = reply.send(Err(
+                            "Headless Linux session detected (no Wayland or X11 display). Live screen capture requires an active desktop session.".into()
+                        ));
+                        return;
+                    }
+                    if discover_pipewire_helper().is_none() {
+                        let _ = reply.send(Err(
+                            "openscreen-pipewire-helper was not found next to openscreen-linux. Build or install the Linux PipeWire capture helper to record.".into()
+                        ));
+                        return;
+                    }
+                    if cap_shared.active.load(Ordering::Acquire) {
+                        let _ = reply.send(Err(
+                            "A recording is already in progress. Call stopRecording or waitForRecording first.".into()
+                        ));
+                        return;
+                    }
+                    let system_audio = request
+                        .get("systemAudio")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let mut microphone = false;
+                    let mut selected_mic: Option<String> = None;
+                    match request.get("microphone") {
+                        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {}
+                        Some(serde_json::Value::Bool(true)) => {
+                            microphone = true;
+                        }
+                        Some(serde_json::Value::String(q)) => {
+                            let q_lower = q.trim().to_ascii_lowercase();
+                            let mics = crate::capture::enumerate_linux_microphones();
+                            if let Some(found) = mics.iter().find(|m| {
+                                m.display_name.to_ascii_lowercase().contains(&q_lower)
+                                    || m.node_name.eq_ignore_ascii_case(q.trim())
+                            }) {
+                                microphone = true;
+                                selected_mic = Some(found.node_name.clone());
+                            } else {
+                                let _ = reply.send(Err(format!(
+                                    "No Linux microphone matched \"{q}\". Call listSources to inspect available microphones."
+                                )));
+                                return;
+                            }
+                        }
+                        Some(_) => {
+                            let _ = reply.send(Err("`microphone` must be a boolean or device name string.".into()));
+                            return;
+                        }
+                    }
+                    let mut camera = false;
+                    let mut selected_camera: Option<PathBuf> = None;
+                    match request.get("camera") {
+                        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {}
+                        Some(serde_json::Value::Bool(true)) => {
+                            camera = true;
+                        }
+                        Some(serde_json::Value::String(q)) => {
+                            let q_lower = q.trim().to_ascii_lowercase();
+                            let cams = crate::webcam::enumerate_v4l2_devices();
+                            if let Some(found) = cams.iter().find(|c| {
+                                c.name.to_ascii_lowercase().contains(&q_lower)
+                                    || c.path.to_string_lossy().eq_ignore_ascii_case(q.trim())
+                            }) {
+                                camera = true;
+                                selected_camera = Some(found.path.clone());
+                            } else {
+                                let _ = reply.send(Err(format!(
+                                    "No V4L2 camera matched \"{q}\". Call listSources to inspect available cameras."
+                                )));
+                                return;
+                            }
+                        }
+                        Some(_) => {
+                            let _ = reply.send(Err("`camera` must be a boolean or device name string.".into()));
+                            return;
+                        }
+                    }
+                    let editable_cursor = match request
+                        .get("cursor")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("editable")
+                    {
+                        "editable" => true,
+                        "system" => false,
+                        other => {
+                            let _ = reply.send(Err(format!(
+                                "Unsupported `cursor` mode \"{other}\"; expected \"editable\" or \"system\"."
+                            )));
+                            return;
+                        }
+                    };
+                    let opts = RecordOptions {
+                        append: false,
+                        system_audio,
+                        microphone,
+                        camera,
+                        editable_cursor,
+                        auto_zoom: true,
+                        countdown_sec: 0,
+                        selected_mic,
+                        selected_camera,
+                        recordings_dir: None,
+                        auto_start: true,
+                    };
+                    cap_shared.mark_recording(true);
+                    launch_hud_ref(opts);
+                    let started_at = LinuxMcpCaptureShared::unix_millis_now();
+                    let is_wayland = matches!(session, crate::desktop::DesktopSessionKind::Wayland);
+                    let _ = reply.send(Ok(serde_json::json!({
+                        "recording": true,
+                        "startedAt": started_at,
+                        "systemAudio": system_audio,
+                        "microphone": microphone,
+                        "camera": camera,
+                        "cursor": if editable_cursor { "editable" } else { "system" },
+                        "portalConfirmationRequired": is_wayland,
+                        "note": if is_wayland {
+                            "Wayland ScreenCast portal opened; confirm the screen or window in the desktop portal dialog to begin capture."
+                        } else {
+                            "Linux capture launched via OpenScreen HUD."
+                        },
+                    })));
+                }
+                LinuxMcpLiveRequest::StopRecording { title, reply } => {
+                    if !cap_shared.active.load(Ordering::Acquire) {
+                        let _ = reply.send(Err("No recording is in progress.".into()));
+                        return;
+                    }
+                    let Some(stop_fn) = stop_cb_ref.borrow().clone() else {
+                        let _ = reply.send(Err(
+                            "Linux HUD stop hook is not attached; stop the recording from the OpenScreen HUD bar or system tray.".into()
+                        ));
+                        return;
+                    };
+                    let gen = match cap_shared.wait_lock.lock() {
+                        Ok(mut w) => {
+                            w.in_flight = true;
+                            if title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                                w.pending_title = title;
+                            }
+                            w.generation
+                        }
+                        Err(_) => {
+                            let _ = reply.send(Err("Linux capture wait lock poisoned.".into()));
+                            return;
+                        }
+                    };
+                    stop_fn();
+                    let _ = reply.send(Ok(gen));
+                }
+            });
+            LINUX_LIVE_HANDLERS.with(|map| {
+                map.borrow_mut().insert(host_id, handler);
+            });
+            let host = Arc::new(LinuxLiveEditorHost {
+                host_id,
+                alive,
+                capture_shared: Arc::clone(&mcp_capture_shared),
+            });
+            {
+                let mut rt = mcp_runtime.borrow_mut();
+                rt.set_live_editor(Some(Arc::clone(&host) as Arc<dyn LiveEditorHost>));
+                rt.set_live_capture(Some(Arc::clone(&host) as Arc<dyn LiveCaptureHost>));
+                if !cfg!(test) {
+                    if let Err(err) = rt.start_app_channel() {
+                        eprintln!("[linux] MCP app channel start failed: {err:#}");
+                    }
+                }
+            }
+            host
+        };
+        {
+            let host_close = Arc::clone(&linux_live_host);
+            let mcp_close = Rc::clone(&mcp_runtime);
+            window.connect_destroy(move |_| {
+                host_close.detach();
+                let mut rt = mcp_close.borrow_mut();
+                rt.set_live_editor(None);
+                rt.set_live_capture(None);
+                rt.stop_all();
+            });
+            let host_shut = Arc::clone(&linux_live_host);
+            let mcp_shut = Rc::clone(&mcp_runtime);
+            app.connect_shutdown(move |_| {
+                host_shut.detach();
+                let mut rt = mcp_shut.borrow_mut();
+                rt.set_live_editor(None);
+                rt.set_live_capture(None);
+                rt.stop_all();
+            });
+        }
 
         let do_undo: Rc<dyn Fn()> = {
             let hist_ref = Rc::clone(&history);
@@ -1458,6 +2051,14 @@ impl OpenScreenAppWindow {
                 if let Some(prev) = ad_ref.borrow_mut().take() {
                     prev.close();
                 }
+                let on_ai_settings_changed: Rc<dyn Fn()> = {
+                    let (chat_r, cat_r) = (Rc::clone(&chat_ref), Rc::clone(&cat_ref));
+                    Rc::new(move || {
+                        if let Some(chat) = chat_r.borrow().as_ref() {
+                            chat.refresh(&cat_r.borrow());
+                        }
+                    })
+                };
                 let dlg = build_ai_settings_dialog(
                     AiSettingsDialogDeps {
                         vault: Rc::clone(&v_ref),
@@ -1467,6 +2068,7 @@ impl OpenScreenAppWindow {
                         doc: Rc::clone(&doc_ref),
                         config_dir: dir_ref.clone(),
                         on_doc_changed: Rc::clone(&ch),
+                        on_ai_settings_changed,
                         initial_tab,
                     },
                     &cat_ref.borrow(),
@@ -2763,7 +3365,49 @@ impl OpenScreenAppWindow {
             on_save: do_save,
             guard_unsaved,
             show_document,
+            mcp_capture_shared,
+            mcp_capture_stop_cb,
         })
+    }
+
+    /// Attach the HUD stop callback so MCP `stopRecording` can stop an active Linux take.
+    pub fn attach_mcp_capture_stop(&self, stop_cb: Rc<dyn Fn()>) {
+        *self.mcp_capture_stop_cb.borrow_mut() = Some(stop_cb);
+    }
+
+    /// Update the live MCP capture recording indicator when HUD recording starts or cancels.
+    pub fn notify_mcp_recording_state(&self, recording: bool) {
+        self.mcp_capture_shared.mark_recording(recording);
+    }
+
+    /// Notify any MCP `stopRecording` / `waitForRecording` waiter that a take finished.
+    pub fn notify_mcp_recording_finished(
+        &self,
+        project_id: &str,
+        rec: &FinishedRecording,
+        auto_zooms: usize,
+    ) {
+        let started_at = self
+            .mcp_capture_shared
+            .wait_lock
+            .lock()
+            .ok()
+            .and_then(|w| w.started_at_ms)
+            .unwrap_or_else(LinuxMcpCaptureShared::unix_millis_now);
+        self.mcp_capture_shared.finish(Ok(serde_json::json!({
+            "projectId": project_id,
+            "videoPath": rec.screen_path.to_string_lossy(),
+            "durationSec": rec.duration_sec,
+            "recordingStartedAt": started_at,
+            "autoZooms": auto_zooms,
+            "hasWebcam": rec.webcam_path.is_some(),
+            "hasCursorTrack": rec.cursor_sidecar_path.is_some(),
+        })));
+    }
+
+    /// Consume any project title requested by MCP `stopRecording`.
+    pub fn take_mcp_pending_recording_title(&self) -> Option<String> {
+        self.mcp_capture_shared.take_pending_title()
     }
 
     /// False once the user has closed this window.

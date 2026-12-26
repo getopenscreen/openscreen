@@ -138,6 +138,10 @@ struct OsStatus os_app_chat_compact_json(
     const char *store_json_ptr,
     size_t store_json_len,
     struct OsOwnedStr *out_json);
+struct OsStatus os_app_ai_chat_turn_json(
+    const char *req_json_ptr,
+    size_t req_json_len,
+    struct OsOwnedStr *out_result_json);
 
 struct OsStatus os_app_copy_region_json(
     const struct OsDocument *doc,
@@ -180,6 +184,15 @@ struct OsStatus os_app_transcript_cut_silences(
     double min_gap_sec,
     size_t *out_added);
 
+typedef char *(*OsMcpSnapshotCb)(void *ctx);
+typedef char *(*OsMcpApplyCb)(
+    void *ctx,
+    uint64_t expected_revision,
+    const char *next_doc_json,
+    const char *summary);
+typedef char *(*OsMcpCaptureCb)(void *ctx, const char *op_json);
+typedef void (*OsMcpFreeStrCb)(char *ptr);
+
 struct OsMcpRuntime *os_app_mcp_create(
     const char *projects_dir_ptr,
     size_t projects_dir_len);
@@ -195,6 +208,18 @@ struct OsStatus os_app_mcp_status_json(
     const struct OsMcpRuntime *rt,
     struct OsOwnedStr *out_status_json);
 void os_app_mcp_stop(struct OsMcpRuntime *rt);
+struct OsStatus os_app_mcp_set_live_host(
+    struct OsMcpRuntime *rt,
+    void *ctx,
+    OsMcpSnapshotCb snapshot_cb,
+    OsMcpApplyCb apply_cb,
+    OsMcpCaptureCb capture_cb,
+    OsMcpFreeStrCb free_str_cb);
+struct OsStatus os_app_mcp_start_app_channel(
+    struct OsMcpRuntime *rt,
+    const char *config_dir_ptr,
+    size_t config_dir_len);
+void os_app_mcp_stop_app_channel(struct OsMcpRuntime *rt);
 
 struct OsStatus os_app_recordings_scan_json(
     const char *dir_ptr,

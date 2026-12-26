@@ -7,9 +7,11 @@
 //!   `os_bytes_free` (from `openscreen_core`).
 //! - Opaque handles (`OsMcpRuntime*`) MUST be freed with `os_app_mcp_destroy`.
 
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::slice;
+use std::sync::Arc;
+use std::time::Duration;
 
 use openscreen_core::ffi_abi::{OsDocument, OsOwnedBytes, OsOwnedStr, OsStatus, OsStatusCode};
 use openscreen_core::scene::SceneDescription;
@@ -18,7 +20,9 @@ use openscreen_core::secrets::McpSettings;
 use crate::auto_zoom::plan_auto_zooms_from_cursor_str;
 use crate::chat_store::{curated_models_for_provider, ChatSessionStore};
 use crate::lucide_data::{icon_by_name, icon_shapes};
-use crate::mcp_runtime::McpRuntimeController;
+use crate::mcp_runtime::{
+    LiveApplyResult, LiveCaptureHost, LiveEditorHost, LiveEditorSnapshot, McpRuntimeController,
+};
 use crate::presets_store::{StylePresetAppearance, StylePresetStore};
 use crate::recordings_store::{
     build_diagnostics_zip_from_snapshot, default_recordings_dir, delete_project_chat_file,
@@ -711,6 +715,209 @@ pub unsafe extern "C" fn os_app_chat_compact_json(
     write_json_out(&payload, out_json)
 }
 
+/// Execute a multi-turn AI Chat turn backed by the SSOT `openscreen-mcp` tool host
+/// (`McpAgentToolHost`) over `HttpsSseTransport` (`Authorization: Key` for `fal`,
+/// `x-api-key` for Anthropic/MiniMax, `Bearer` for OpenAI/Gemini/OpenRouter/Mistral).
+///
+/// Request JSON:
+/// `{ configDir, documentJson, provider, model, apiKey, falApiKey?, baseUrl?, prompt, allowAgentEdits, reasoningEffort?, history, maxTurns? }`
+///
+/// Response JSON:
+/// `{ answer, mutated, documentJson?, wireCalls, turns, usage }`
+///
+/// # Safety
+/// `req_json_ptr` and `out_result_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_ai_chat_turn_json(
+    req_json_ptr: *const c_char,
+    req_json_len: usize,
+    out_result_json: *mut OsOwnedStr,
+) -> OsStatus {
+    use openscreen_core::ai::{
+        normalize_provider_id, parse_reasoning_effort, AgentLoopConfig, ChatMessage, ChatRole,
+        ModelToolCall,
+    };
+    use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
+    use openscreen_core::document::parse_document_file;
+    use openscreen_core::secrets::{InMemorySecretStore, SecretStore, SecretString};
+    use openscreen_core::store::{next_unique_id, now_iso8601};
+    use std::sync::Arc;
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct HistoryEntry {
+        #[serde(default)]
+        id: Option<String>,
+        role: ChatRole,
+        content: String,
+        #[serde(default)]
+        created_at: Option<String>,
+        #[serde(default)]
+        tool_calls: Vec<ModelToolCall>,
+        #[serde(default)]
+        tool_call_id: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct AppAiChatTurnReq {
+        #[serde(default)]
+        config_dir: Option<PathBuf>,
+        document_json: String,
+        provider: String,
+        model: String,
+        #[serde(default)]
+        api_key: String,
+        #[serde(default)]
+        fal_api_key: Option<String>,
+        #[serde(default)]
+        base_url: Option<String>,
+        prompt: String,
+        #[serde(default = "default_true")]
+        allow_agent_edits: bool,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+        #[serde(default)]
+        history: Vec<HistoryEntry>,
+        #[serde(default = "default_max_turns")]
+        max_turns: usize,
+    }
+    fn default_true() -> bool {
+        true
+    }
+    fn default_max_turns() -> usize {
+        crate::agent_host::DEFAULT_CHAT_MAX_TURNS
+    }
+
+    if out_result_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_result_json in os_app_ai_chat_turn_json",
+        );
+    }
+    let Some(req_str) = (unsafe { optional_utf8(req_json_ptr, req_json_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid UTF-8 AI chat turn request JSON",
+        );
+    };
+    let req: AppAiChatTurnReq = match serde_json::from_str(req_str) {
+        Ok(r) => r,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid AI chat turn request JSON: {err}"),
+            )
+        }
+    };
+
+    let doc = match parse_document_file(&req.document_json) {
+        Ok(d) => d,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid documentJson: {err:#}"),
+            )
+        }
+    };
+
+    let config_dir = req
+        .config_dir
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(default_app_config_dir);
+
+    let fal_secret = req
+        .fal_api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            (normalize_provider_id(&req.provider) == Some("fal") && !req.api_key.trim().is_empty())
+                .then(|| req.api_key.trim().to_owned())
+        });
+    let vault: Option<Arc<dyn SecretStore + Send + Sync>> = fal_secret.map(|key| {
+        let store = Arc::new(InMemorySecretStore::new());
+        let _ = store.set_secret(
+            &crate::settings_store::tts_secret_account("fal"),
+            &SecretString::new(key),
+        );
+        store as Arc<dyn SecretStore + Send + Sync>
+    });
+
+    let cfg = match HttpsTransportConfig::for_provider(
+        &req.provider,
+        SecretString::new(req.api_key),
+        req.base_url.as_deref(),
+    ) {
+        Ok(c) => c,
+        Err(err) => return OsStatus::err(OsStatusCode::InvalidArgument, format!("{err:#}")),
+    };
+    let mut transport = HttpsSseTransport::new(cfg);
+
+    let history: Vec<ChatMessage> = req
+        .history
+        .into_iter()
+        .map(|h| ChatMessage {
+            id: h.id.unwrap_or_else(|| next_unique_id("msg")),
+            role: h.role,
+            content: h.content,
+            created_at: h.created_at.unwrap_or_else(now_iso8601),
+            tool_calls: h.tool_calls,
+            tool_call_id: h.tool_call_id,
+        })
+        .collect();
+
+    let loop_cfg = AgentLoopConfig {
+        provider_id: req.provider,
+        model: req.model,
+        allow_agent_edits: req.allow_agent_edits,
+        reasoning_effort: req
+            .reasoning_effort
+            .as_deref()
+            .and_then(parse_reasoning_effort),
+        max_turns: req.max_turns.max(1),
+    };
+
+    match crate::agent_host::run_mcp_chat_turn_with_vault(
+        &config_dir,
+        &doc,
+        &history,
+        &req.prompt,
+        &loop_cfg,
+        &mut transport,
+        vault,
+    ) {
+        Ok(res) => {
+            let document_json = if res.mutated {
+                match serde_json::to_string(&res.after) {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        return OsStatus::err(
+                            OsStatusCode::Internal,
+                            format!("failed to serialize mutated document: {err:#}"),
+                        )
+                    }
+                }
+            } else {
+                None
+            };
+            let mut payload = serde_json::json!({
+                "answer": res.answer,
+                "mutated": res.mutated,
+                "wireCalls": res.wire_calls,
+                "turns": res.turns,
+                "usage": res.usage,
+            });
+            if let Some(doc_json) = document_json {
+                payload["documentJson"] = serde_json::Value::String(doc_json);
+            }
+            write_json_out(&payload, out_result_json)
+        }
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
 // ── Timeline Clipboard ──────────────────────────────────────────────────────────────────
 
 /// Copy one timeline item. Paste it back with the `pasteRegion` document command.
@@ -965,6 +1172,351 @@ pub unsafe extern "C" fn os_app_mcp_status_json(
 pub unsafe extern "C" fn os_app_mcp_stop(rt: *mut OsMcpRuntime) {
     if !rt.is_null() {
         unsafe { &mut *rt }.ctrl.stop();
+    }
+}
+
+pub type OsMcpSnapshotCb = Option<unsafe extern "C" fn(ctx: *mut c_void) -> *mut c_char>;
+pub type OsMcpApplyCb = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        expected_revision: u64,
+        next_doc_json: *const c_char,
+        summary: *const c_char,
+    ) -> *mut c_char,
+>;
+pub type OsMcpCaptureCb =
+    Option<unsafe extern "C" fn(ctx: *mut c_void, op_json: *const c_char) -> *mut c_char>;
+pub type OsMcpFreeStrCb = Option<unsafe extern "C" fn(ptr: *mut c_char)>;
+
+const FFI_LIVE_HOST_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct FfiLiveEditorHost {
+    ctx_addr: usize,
+    snapshot_cb: unsafe extern "C" fn(ctx: *mut c_void) -> *mut c_char,
+    apply_cb: unsafe extern "C" fn(
+        ctx: *mut c_void,
+        expected_revision: u64,
+        next_doc_json: *const c_char,
+        summary: *const c_char,
+    ) -> *mut c_char,
+    free_str_cb: unsafe extern "C" fn(ptr: *mut c_char),
+}
+
+unsafe impl Send for FfiLiveEditorHost {}
+unsafe impl Sync for FfiLiveEditorHost {}
+
+impl LiveEditorHost for FfiLiveEditorHost {
+    fn snapshot(&self) -> Option<LiveEditorSnapshot> {
+        let ctx_addr = self.ctx_addr;
+        let snapshot_cb = self.snapshot_cb;
+        let free_str_cb = self.free_str_cb;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(1);
+        let _ = std::thread::Builder::new()
+            .name("openscreen-ffi-mcp-snapshot".into())
+            .spawn(move || {
+                let raw = unsafe {
+                    let ptr = snapshot_cb(ctx_addr as *mut c_void);
+                    if ptr.is_null() {
+                        None
+                    } else {
+                        let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                        free_str_cb(ptr);
+                        Some(s)
+                    }
+                };
+                let _ = tx.send(raw);
+            });
+
+        let raw = rx.recv_timeout(FFI_LIVE_HOST_TIMEOUT).ok().flatten()?;
+        let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let project_id = val.get("projectId")?.as_str()?.trim().to_owned();
+        if project_id.is_empty() {
+            return None;
+        }
+        let revision = val.get("revision")?.as_u64()?;
+        let doc_json = if let Some(s) = val.get("documentJson").and_then(serde_json::Value::as_str) {
+            s.to_owned()
+        } else if let Some(obj) = val.get("document") {
+            serde_json::to_string(obj).ok()?
+        } else {
+            return None;
+        };
+        let document = openscreen_core::document::parse_document_file(&doc_json).ok()?;
+        Some(LiveEditorSnapshot {
+            project_id,
+            revision,
+            document,
+        })
+    }
+
+    fn apply(
+        &self,
+        expected_revision: u64,
+        next_doc: openscreen_core::document::AxcutDocument,
+        summary: &str,
+    ) -> LiveApplyResult {
+        let Ok(doc_json) = serde_json::to_string(&next_doc) else {
+            return LiveApplyResult::Failed("failed to serialize document".into());
+        };
+        let Ok(doc_cstr) = CString::new(doc_json) else {
+            return LiveApplyResult::Failed("document JSON contained interior NUL".into());
+        };
+        let Ok(sum_cstr) = CString::new(summary.replace('\0', "")) else {
+            return LiveApplyResult::Failed("invalid summary".into());
+        };
+
+        let ctx_addr = self.ctx_addr;
+        let apply_cb = self.apply_cb;
+        let free_str_cb = self.free_str_cb;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(1);
+        if std::thread::Builder::new()
+            .name("openscreen-ffi-mcp-apply".into())
+            .spawn(move || {
+                let raw = unsafe {
+                    let ptr = apply_cb(
+                        ctx_addr as *mut c_void,
+                        expected_revision,
+                        doc_cstr.as_ptr(),
+                        sum_cstr.as_ptr(),
+                    );
+                    if ptr.is_null() {
+                        None
+                    } else {
+                        let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                        free_str_cb(ptr);
+                        Some(s)
+                    }
+                };
+                let _ = tx.send(raw);
+            })
+            .is_err()
+        {
+            return LiveApplyResult::Failed("failed to spawn FFI apply thread".into());
+        }
+
+        match rx.recv_timeout(FFI_LIVE_HOST_TIMEOUT) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => LiveApplyResult::Timeout,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) | Ok(None) => {
+                LiveApplyResult::NoEditor
+            }
+            Ok(Some(raw)) => {
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                    return LiveApplyResult::Failed(format!("invalid FFI apply response: {raw}"));
+                };
+                match val.get("status").and_then(serde_json::Value::as_str) {
+                    Some("applied") => LiveApplyResult::Applied {
+                        new_revision: val
+                            .get("newRevision")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(expected_revision.saturating_add(1)),
+                    },
+                    Some("stale_revision") => LiveApplyResult::StaleRevision {
+                        current_revision: val
+                            .get("currentRevision")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                    },
+                    Some("no_editor") => LiveApplyResult::NoEditor,
+                    Some("timeout") => LiveApplyResult::Timeout,
+                    Some("failed") => LiveApplyResult::Failed(
+                        val.get("message")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("live editor apply failed")
+                            .to_owned(),
+                    ),
+                    other => LiveApplyResult::Failed(format!("unknown FFI apply status: {other:?}")),
+                }
+            }
+        }
+    }
+}
+
+struct FfiLiveCaptureHost {
+    ctx_addr: usize,
+    capture_cb: unsafe extern "C" fn(ctx: *mut c_void, op_json: *const c_char) -> *mut c_char,
+    free_str_cb: unsafe extern "C" fn(ptr: *mut c_char),
+}
+
+unsafe impl Send for FfiLiveCaptureHost {}
+unsafe impl Sync for FfiLiveCaptureHost {}
+
+impl FfiLiveCaptureHost {
+    fn invoke(&self, payload: serde_json::Value, timeout: Duration) -> anyhow::Result<serde_json::Value> {
+        let op_cstr = CString::new(serde_json::to_string(&payload)?)?;
+        let ctx_addr = self.ctx_addr;
+        let capture_cb = self.capture_cb;
+        let free_str_cb = self.free_str_cb;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(1);
+        std::thread::Builder::new()
+            .name("openscreen-ffi-mcp-capture".into())
+            .spawn(move || {
+                let raw = unsafe {
+                    let ptr = capture_cb(ctx_addr as *mut c_void, op_cstr.as_ptr());
+                    if ptr.is_null() {
+                        None
+                    } else {
+                        let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+                        free_str_cb(ptr);
+                        Some(s)
+                    }
+                };
+                let _ = tx.send(raw);
+            })?;
+        let raw = rx
+            .recv_timeout(timeout)
+            .map_err(|_| anyhow::anyhow!("timed out waiting for native capture host"))?
+            .ok_or_else(|| anyhow::anyhow!("native capture host returned null"))?;
+        let val: serde_json::Value = serde_json::from_str(&raw)?;
+        if let Some(err) = val.get("error").and_then(serde_json::Value::as_str) {
+            anyhow::bail!("{err}");
+        }
+        Ok(val)
+    }
+}
+
+impl LiveCaptureHost for FfiLiveCaptureHost {
+    fn list_sources(&self) -> anyhow::Result<serde_json::Value> {
+        self.invoke(serde_json::json!({ "op": "listSources" }), FFI_LIVE_HOST_TIMEOUT)
+    }
+
+    fn start_recording(&self, request: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        self.invoke(
+            serde_json::json!({ "op": "startRecording", "request": request }),
+            FFI_LIVE_HOST_TIMEOUT,
+        )
+    }
+
+    fn stop_recording(&self, title: Option<&str>) -> anyhow::Result<serde_json::Value> {
+        self.invoke(
+            serde_json::json!({ "op": "stopRecording", "title": title }),
+            FFI_LIVE_HOST_TIMEOUT,
+        )
+    }
+
+    fn wait_for_recording(&self, timeout_ms: u64) -> anyhow::Result<serde_json::Value> {
+        let dur = Duration::from_millis(timeout_ms.saturating_add(5_000));
+        self.invoke(
+            serde_json::json!({ "op": "waitForRecording", "timeoutMs": timeout_ms }),
+            dur,
+        )
+    }
+
+    fn is_recording(&self) -> bool {
+        self.invoke(serde_json::json!({ "op": "isRecording" }), Duration::from_secs(5))
+            .ok()
+            .and_then(|v| v.get("isRecording").and_then(serde_json::Value::as_bool))
+            .unwrap_or(false)
+    }
+}
+
+/// Register or clear C callbacks bridging [`OsMcpRuntime`] to a native live editor (and optional
+/// capture host), such as SwiftUI `AppDocumentController` on macOS.
+///
+/// Passing `snapshot_cb == NULL` and `apply_cb == NULL` detaches the live editor cleanly.
+///
+/// # Safety
+/// `rt` must be valid; any non-null callbacks and `ctx` must remain valid until detached via
+/// another `os_app_mcp_set_live_host(rt, NULL, NULL, NULL, NULL, NULL)` or `os_app_mcp_destroy`.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_mcp_set_live_host(
+    rt: *mut OsMcpRuntime,
+    ctx: *mut c_void,
+    snapshot_cb: OsMcpSnapshotCb,
+    apply_cb: OsMcpApplyCb,
+    capture_cb: OsMcpCaptureCb,
+    free_str_cb: OsMcpFreeStrCb,
+) -> OsStatus {
+    if rt.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null rt pointer in os_app_mcp_set_live_host",
+        );
+    }
+    let ctrl = &mut unsafe { &mut *rt }.ctrl;
+    match (snapshot_cb, apply_cb) {
+        (Some(snap), Some(app)) => {
+            let Some(free_cb) = free_str_cb else {
+                return OsStatus::err(
+                    OsStatusCode::InvalidArgument,
+                    "free_str_cb is required when live callbacks are set",
+                );
+            };
+            ctrl.set_live_editor(Some(Arc::new(FfiLiveEditorHost {
+                ctx_addr: ctx as usize,
+                snapshot_cb: snap,
+                apply_cb: app,
+                free_str_cb: free_cb,
+            })));
+        }
+        (None, None) => {
+            ctrl.set_live_editor(None);
+        }
+        _ => {
+            return OsStatus::err(
+                OsStatusCode::InvalidArgument,
+                "snapshot_cb and apply_cb must either both be set or both be null",
+            );
+        }
+    }
+
+    match capture_cb {
+        Some(cap) => {
+            let Some(free_cb) = free_str_cb else {
+                return OsStatus::err(
+                    OsStatusCode::InvalidArgument,
+                    "free_str_cb is required when capture_cb is set",
+                );
+            };
+            ctrl.set_live_capture(Some(Arc::new(FfiLiveCaptureHost {
+                ctx_addr: ctx as usize,
+                capture_cb: cap,
+                free_str_cb: free_cb,
+            })));
+        }
+        None => {
+            ctrl.set_live_capture(None);
+        }
+    }
+    OsStatus::ok()
+}
+
+/// Start the local authenticated MCP app channel (`<config_dir>/mcp-app.json` + Unix socket /
+/// Named Pipe) on `rt`.
+///
+/// # Safety
+/// `rt` must be valid; `config_dir_ptr` may be null/0 to use the default config directory.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_mcp_start_app_channel(
+    rt: *mut OsMcpRuntime,
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+) -> OsStatus {
+    if rt.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null rt pointer in os_app_mcp_start_app_channel",
+        );
+    }
+    let dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    match unsafe { &mut *rt }.ctrl.start_app_channel_in(dir) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(
+            OsStatusCode::IoError,
+            format!("failed to start MCP app channel: {err:#}"),
+        ),
+    }
+}
+
+/// Stop the local authenticated MCP app channel on `rt` and remove `mcp-app.json`.
+///
+/// # Safety
+/// `rt` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_app_mcp_stop_app_channel(rt: *mut OsMcpRuntime) {
+    if !rt.is_null() {
+        unsafe { &mut *rt }.ctrl.stop_app_channel();
     }
 }
 
@@ -1650,5 +2202,321 @@ mod tests {
             let none_lbl = take_owned_str(none_out);
             assert_eq!(none_lbl, "null");
         }
+    }
+
+    #[test]
+    fn ffi_ai_chat_turn_json_runs_multi_turn_narration_and_fal_key_auth() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{Shutdown, TcpListener};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openscreen_app_ffi_ai_{}",
+            openscreen_core::store::next_unique_id("ai")
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut doc = openscreen_core::document::create_empty_document(
+            "ffi_nar_proj",
+            "FFI Narration",
+            "2026-12-26T00:00:00Z",
+        );
+        doc.assets.push(openscreen_core::document::AxcutAsset {
+            id: "a1".into(),
+            kind: openscreen_core::document::AssetKind::Video,
+            label: "demo.mp4".into(),
+            original_path: "/nonexistent/demo.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(8.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(openscreen_core::document::AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(8.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 8.0,
+            word_refs: vec!["w1".into()],
+            origin: openscreen_core::document::RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        let tr = openscreen_core::document::AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![openscreen_core::document::AxcutTranscriptSegment {
+                id: "s1".into(),
+                kind: openscreen_core::document::TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 1.5,
+                text: "Hello".into(),
+                word_ids: vec!["w1".into()],
+            }],
+            words: vec![openscreen_core::document::AxcutWord {
+                id: "w1".into(),
+                segment_id: "s1".into(),
+                start_sec: 0.5,
+                end_sec: 1.5,
+                text: "Hello".into(),
+                original_text: None,
+                source: Some(openscreen_core::document::WordSource::Asr),
+                fragment_of: None,
+                keep_voice: false,
+                camera_requested: None,
+            }],
+        };
+        doc.transcripts.push(tr.clone());
+        doc.transcript = Some(tr);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for turn in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut content_length = 0usize;
+                let mut auth_header = String::new();
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap();
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_length = v.trim().parse().unwrap_or(0);
+                        } else if k.trim().eq_ignore_ascii_case("authorization") {
+                            auth_header = v.trim().to_string();
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(
+                    auth_header, "Key fal-cabi-test-key",
+                    "fal provider must send Authorization: Key <FAL_KEY>"
+                );
+                let body_val: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body_val["reasoning_effort"], "high");
+                let tools = body_val["tools"].as_array().expect("tools array");
+                assert!(
+                    tools.iter().any(|t| t["function"]["name"] == "getNarration"),
+                    "wire tools must expose SSOT getNarration"
+                );
+                if turn == 1 {
+                    let msgs = body_val["messages"].as_array().unwrap();
+                    assert!(
+                        msgs.iter().any(|m| {
+                            m["role"] == "tool"
+                                && m["content"].as_str().unwrap_or("").contains("Hello")
+                        }),
+                        "second turn must carry real getNarration tool result"
+                    );
+                }
+
+                let sse = if turn == 0 {
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_nar\",\"function\":{\"name\":\"getNarration\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+                } else {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Narration says Hello.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                sock.write_all(resp.as_bytes()).unwrap();
+                sock.flush().unwrap();
+                let _ = sock.shutdown(Shutdown::Write);
+            }
+        });
+
+        let req_json = serde_json::json!({
+            "configDir": tmp.to_string_lossy(),
+            "documentJson": serde_json::to_string(&doc).unwrap(),
+            "provider": "fal",
+            "model": "google/gemini-4-hydrogen",
+            "apiKey": "fal-cabi-test-key",
+            "baseUrl": format!("http://127.0.0.1:{port}"),
+            "prompt": "Read my narration.",
+            "allowAgentEdits": true,
+            "reasoningEffort": "high",
+            "history": [{ "role": "user", "content": "Previous message without id" }],
+            "maxTurns": 12
+        })
+        .to_string();
+
+        unsafe {
+            let mut out = OsOwnedStr::empty();
+            let st = os_app_ai_chat_turn_json(
+                req_json.as_ptr() as *const c_char,
+                req_json.len(),
+                &mut out,
+            );
+            assert_eq!(st.code, OsStatusCode::Ok);
+            let resp_str = take_owned_str(out);
+            let resp: serde_json::Value = serde_json::from_str(&resp_str).unwrap();
+            assert_eq!(resp["answer"], "Narration says Hello.");
+            assert_eq!(resp["mutated"], false);
+            assert!(resp.get("documentJson").is_none());
+            assert_eq!(resp["turns"], 2);
+            let calls = resp["wireCalls"].as_array().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["name"], "getNarration");
+            assert_eq!(calls[0]["ok"], true);
+        }
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ffi_mcp_live_host_and_app_channel_roundtrip() {
+        use std::sync::Mutex;
+        use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
+        use openscreen_core::store::next_unique_id;
+
+        struct MockSwiftController {
+            doc: Mutex<(openscreen_core::document::AxcutDocument, u64)>,
+        }
+
+        unsafe extern "C" fn snap_cb(ctx: *mut c_void) -> *mut c_char {
+            let ctrl = unsafe { &*(ctx as *const MockSwiftController) };
+            let g = ctrl.doc.lock().unwrap();
+            let payload = serde_json::json!({
+                "projectId": g.0.project.id,
+                "revision": g.1,
+                "documentJson": serde_json::to_string(&g.0).unwrap()
+            })
+            .to_string();
+            CString::new(payload).unwrap().into_raw()
+        }
+
+        unsafe extern "C" fn apply_cb(
+            ctx: *mut c_void,
+            expected_revision: u64,
+            next_doc_json: *const c_char,
+            _summary: *const c_char,
+        ) -> *mut c_char {
+            let ctrl = unsafe { &*(ctx as *const MockSwiftController) };
+            let mut g = ctrl.doc.lock().unwrap();
+            if g.1 != expected_revision {
+                let payload = serde_json::json!({
+                    "status": "stale_revision",
+                    "currentRevision": g.1
+                })
+                .to_string();
+                return CString::new(payload).unwrap().into_raw();
+            }
+            let raw = unsafe { CStr::from_ptr(next_doc_json) }.to_str().unwrap();
+            let parsed = openscreen_core::document::parse_document_file(raw).unwrap();
+            g.0 = parsed;
+            g.1 += 1;
+            let payload = serde_json::json!({
+                "status": "applied",
+                "newRevision": g.1
+            })
+            .to_string();
+            CString::new(payload).unwrap().into_raw()
+        }
+
+        unsafe extern "C" fn free_cb(ptr: *mut c_char) {
+            if !ptr.is_null() {
+                drop(unsafe { CString::from_raw(ptr) });
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("os_ffi_live_mcp_{}", next_unique_id("t")));
+        let proj_dir = dir.join("projects");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+
+        let mut doc = create_empty_document("proj_swift_live", "Swift Live", "2026-12-26T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(8.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 8.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        let mock = Box::new(MockSwiftController {
+            doc: Mutex::new((doc, 1)),
+        });
+
+        let proj_str = proj_dir.to_string_lossy().into_owned();
+        let cfg_str = dir.to_string_lossy().into_owned();
+        unsafe {
+            let rt = os_app_mcp_create(proj_str.as_ptr() as *const c_char, proj_str.len());
+            assert!(!rt.is_null());
+
+            let st_host = os_app_mcp_set_live_host(
+                rt,
+                (&*mock as *const MockSwiftController) as *mut c_void,
+                Some(snap_cb),
+                Some(apply_cb),
+                None,
+                Some(free_cb),
+            );
+            assert_eq!(st_host.code, OsStatusCode::Ok);
+
+            let st_ch = os_app_mcp_start_app_channel(
+                rt,
+                cfg_str.as_ptr() as *const c_char,
+                cfg_str.len(),
+            );
+            assert_eq!(st_ch.code, OsStatusCode::Ok);
+
+            // Connect over the real local app channel and mutate WITHOUT projectId or checkpoint!
+            let mut client = crate::app_channel::AppChannelClient::connect_if_running(&dir)
+                .expect("AppChannelClient must connect to FFI app channel");
+            let resp_raw = client
+                .forward_json_line(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "addZoom",
+                            "arguments": { "startMs": 500, "endMs": 2000, "depth": 3 }
+                        }
+                    })
+                    .to_string(),
+                )
+                .unwrap()
+                .unwrap();
+            let resp: serde_json::Value = serde_json::from_str(&resp_raw).unwrap();
+            assert_eq!(resp["result"]["isError"], false, "got {resp_raw}");
+            {
+                let g = mock.doc.lock().unwrap();
+                assert_eq!(g.0.zoom_ranges.len(), 1);
+                assert_eq!(g.1, 2);
+            }
+            drop(client);
+
+            // Detach live host and stop app channel cleanly.
+            let st_clear = os_app_mcp_set_live_host(rt, std::ptr::null_mut(), None, None, None, None);
+            assert_eq!(st_clear.code, OsStatusCode::Ok);
+            os_app_mcp_stop_app_channel(rt);
+            assert!(!crate::app_channel::discovery_file_path(&dir).exists());
+            os_app_mcp_destroy(rt);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

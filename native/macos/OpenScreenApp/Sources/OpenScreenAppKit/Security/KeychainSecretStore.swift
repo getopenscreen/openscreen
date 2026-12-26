@@ -159,7 +159,36 @@ public enum OpenScreenSecretAccounts {
     public static let ttsElevenLabs = "openscreen.tts.elevenlabs"
     public static let ttsOpenAI = "openscreen.tts.openai"
     public static let ttsAzure = "openscreen.tts.azure"
+    public static let legacyTtsFal = "openscreen.tts.fal"
     public static let heygenApiKey = "openscreen.avatar.heygen"
+    public static let falEnvKeys = ["FAL_KEY", "FAL_API_KEY"]
+
+    /// Resolves a saved `fal.ai` key across env (`FAL_KEY` / `FAL_API_KEY`),
+    /// unified vault account (`openscreen.llm.fal`), and legacy `openscreen.tts.fal`.
+    public static func resolveFalKey(
+        in secretStore: SecretStoreProtocol,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (key: String, fromEnv: Bool)? {
+        for envKey in falEnvKeys {
+            if let val = environment[envKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !val.isEmpty {
+                return (val, true)
+            }
+        }
+        if let raw = try? secretStore.getSecret(account: llmProvider("fal")) {
+            let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty {
+                return (key, false)
+            }
+        }
+        if let raw = try? secretStore.getSecret(account: legacyTtsFal) {
+            let legacy = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !legacy.isEmpty {
+                return (legacy, false)
+            }
+        }
+        return nil
+    }
 
     public static func maskedPreview(_ secret: String?) -> String {
         guard let secret, !secret.isEmpty else { return "" }

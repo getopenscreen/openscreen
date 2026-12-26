@@ -324,6 +324,7 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertEqual(reset.binding(for: .addZoom)?.keyLabel, "Z")
 
         // Settings, STT probe, curated models
+        XCTAssertFalse(NativeTtsAudioConfigDTO().autoTranscribeImport)
         var settings = try OpenScreenAppServices.loadSettings(configDir: tmpDir)
         settings.recCountdownSec = 3
         try OpenScreenAppServices.saveSettings(configDir: tmpDir, settings: settings)

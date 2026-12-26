@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 import Foundation
 import SwiftUI
 
@@ -831,9 +832,56 @@ public enum NotesRichTextCommand: Equatable, Sendable {
     case resetScroll
 }
 
+public struct NotesWindowAppearanceColors: Equatable, Sendable {
+    public let isDark: Bool
+    public let appearanceName: NSAppearance.Name
+    public let editorBackgroundHex: String
+    public let editorTextHex: String
+    public let insertionPointHex: String
+
+    public var editorBackground: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0x14 / 255.0, green: 0x18 / 255.0, blue: 0x1f / 255.0, alpha: 1.0)
+            : NSColor(srgbRed: 0xf8 / 255.0, green: 0xfa / 255.0, blue: 0xfc / 255.0, alpha: 1.0)
+    }
+
+    public var editorText: NSColor {
+        isDark
+            ? NSColor(srgbRed: 0xe6 / 255.0, green: 0xe9 / 255.0, blue: 0xef / 255.0, alpha: 1.0)
+            : NSColor(srgbRed: 0x0f / 255.0, green: 0x17 / 255.0, blue: 0x2a / 255.0, alpha: 1.0)
+    }
+
+    public var insertionPoint: NSColor {
+        isDark
+            ? .white
+            : NSColor(srgbRed: 0x0f / 255.0, green: 0x17 / 255.0, blue: 0x2a / 255.0, alpha: 1.0)
+    }
+
+    public static func resolved(darkMode: Bool) -> NotesWindowAppearanceColors {
+        if darkMode {
+            return NotesWindowAppearanceColors(
+                isDark: true,
+                appearanceName: .darkAqua,
+                editorBackgroundHex: "#14181f",
+                editorTextHex: "#e6e9ef",
+                insertionPointHex: "#ffffff"
+            )
+        } else {
+            return NotesWindowAppearanceColors(
+                isDark: false,
+                appearanceName: .aqua,
+                editorBackgroundHex: "#f8fafc",
+                editorTextHex: "#0f172a",
+                insertionPointHex: "#0f172a"
+            )
+        }
+    }
+}
+
 @MainActor
 public final class NotesWindowController: NSObject, ObservableObject, NSWindowDelegate {
     public static let shared = NotesWindowController()
+    public let services: AppServicesStore
     @Published public var state: NotesTeleprompterState
     @Published public var isVisible: Bool = false
     @Published public var isSelectionBold: Bool = false
@@ -841,21 +889,44 @@ public final class NotesWindowController: NSObject, ObservableObject, NSWindowDe
     @Published public private(set) var commandNonce: UInt64 = 0
     @Published public private(set) var pendingCommand: NotesRichTextCommand?
     public private(set) var panel: NSPanel?
+    private var themeCancellable: AnyCancellable?
 
     private var notesFileURL: URL {
-        AppServicesStore.shared.configDir.appendingPathComponent("notes.txt")
+        services.configDir.appendingPathComponent("notes.txt")
     }
 
     private var notesRTFURL: URL {
-        AppServicesStore.shared.configDir.appendingPathComponent("notes.rtf")
+        services.configDir.appendingPathComponent("notes.rtf")
     }
 
-    public override init() {
-        let url = AppServicesStore.shared.configDir.appendingPathComponent("notes.txt")
+    public var currentAppearanceColors: NotesWindowAppearanceColors {
+        .resolved(darkMode: services.darkMode)
+    }
+
+    public init(services: AppServicesStore? = nil) {
+        let resolvedServices = services ?? .shared
+        self.services = resolvedServices
+        let url = resolvedServices.configDir.appendingPathComponent("notes.txt")
         let saved = (try? String(contentsOf: url, encoding: .utf8))
             ?? "Welcome! Introduce the key workflow and press Record when ready."
         self.state = NotesTeleprompterState(text: saved)
         super.init()
+        self.themeCancellable = resolvedServices.$darkMode.sink { [weak self] isDark in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.syncTheme(darkMode: isDark)
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.syncTheme(darkMode: isDark)
+                }
+            }
+        }
+    }
+
+    public func syncTheme(darkMode: Bool) {
+        let colors = NotesWindowAppearanceColors.resolved(darkMode: darkMode)
+        panel?.appearance = NSAppearance(named: colors.appearanceName)
     }
 
     public func windowWillClose(_ notification: Notification) {
@@ -910,7 +981,9 @@ public final class NotesWindowController: NSObject, ObservableObject, NSWindowDe
             return
         }
         if panel == nil {
-            let hosting = NSHostingController(rootView: NotesTeleprompterView(controller: self))
+            let hosting = NSHostingController(
+                rootView: NotesTeleprompterView(controller: self, services: services)
+            )
             let p = FloatingHUDPanel(
                 contentRect: NSRect(x: 100, y: 180, width: 484, height: 348),
                 styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel],
@@ -921,7 +994,7 @@ public final class NotesWindowController: NSObject, ObservableObject, NSWindowDe
             p.title = "OpenScreen Notes"
             p.level = .floating
             p.allowsToolTipsWhenApplicationIsInactive = true
-            p.appearance = NSAppearance(named: .darkAqua)
+            p.appearance = NSAppearance(named: currentAppearanceColors.appearanceName)
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.isReleasedWhenClosed = false
             p.delegate = self
@@ -929,6 +1002,7 @@ public final class NotesWindowController: NSObject, ObservableObject, NSWindowDe
             p.setContentSize(NSSize(width: 484, height: 348))
             self.panel = p
         }
+        syncTheme(darkMode: services.darkMode)
         panel?.orderFrontRegardless()
         isVisible = true
     }
@@ -936,19 +1010,21 @@ public final class NotesWindowController: NSObject, ObservableObject, NSWindowDe
 
 private struct TeleprompterTextView: NSViewRepresentable {
     @ObservedObject var controller: NotesWindowController
+    let darkMode: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
+        let colors = NotesWindowAppearanceColors.resolved(darkMode: darkMode)
         let scrollView = NSTextView.scrollableTextView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor(srgbRed: 0x14 / 255.0, green: 0x18 / 255.0, blue: 0x1f / 255.0, alpha: 1.0)
+        scrollView.backgroundColor = colors.editorBackground
 
         let textView = (scrollView.documentView as? NSTextView) ?? NSTextView(frame: scrollView.contentView.bounds)
         textView.minSize = NSSize(width: 0, height: 0)
@@ -968,11 +1044,11 @@ private struct TeleprompterTextView: NSViewRepresentable {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.drawsBackground = true
-        textView.backgroundColor = NSColor(srgbRed: 0x14 / 255.0, green: 0x18 / 255.0, blue: 0x1f / 255.0, alpha: 1.0)
-        textView.insertionPointColor = .white
+        textView.backgroundColor = colors.editorBackground
+        textView.insertionPointColor = colors.insertionPoint
 
         let defaultFont = NSFont.systemFont(ofSize: CGFloat(controller.state.fontSize))
-        let defaultColor = NSColor(srgbRed: 0xe6 / 255.0, green: 0xe9 / 255.0, blue: 0xef / 255.0, alpha: 1.0)
+        let defaultColor = colors.editorText
         textView.typingAttributes = [
             .font: defaultFont,
             .foregroundColor: defaultColor,
@@ -997,12 +1073,18 @@ private struct TeleprompterTextView: NSViewRepresentable {
         context.coordinator.attach(scrollView: scrollView, textView: textView)
         context.coordinator.lastAppliedFontSize = controller.state.fontSize
         context.coordinator.lastCommandNonce = controller.commandNonce
+        context.coordinator.lastAppliedDarkMode = darkMode
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         let coord = context.coordinator
         guard let textView = coord.textView else { return }
+
+        if coord.lastAppliedDarkMode != darkMode {
+            coord.lastAppliedDarkMode = darkMode
+            coord.applyTheme(darkMode: darkMode)
+        }
 
         if coord.lastCommandNonce != controller.commandNonce {
             coord.lastCommandNonce = controller.commandNonce
@@ -1046,6 +1128,7 @@ private struct TeleprompterTextView: NSViewRepresentable {
         var isProgrammaticScroll: Bool = false
         var lastAppliedFontSize: Double = 18
         var lastCommandNonce: UInt64 = 0
+        var lastAppliedDarkMode: Bool = true
 
         init(controller: NotesWindowController) {
             self.controller = controller
@@ -1114,6 +1197,22 @@ private struct TeleprompterTextView: NSViewRepresentable {
             if controller.isSelectionItalic != italic { controller.isSelectionItalic = italic }
         }
 
+        func applyTheme(darkMode: Bool) {
+            guard let scrollView, let textView else { return }
+            let colors = NotesWindowAppearanceColors.resolved(darkMode: darkMode)
+            scrollView.backgroundColor = colors.editorBackground
+            textView.backgroundColor = colors.editorBackground
+            textView.insertionPointColor = colors.insertionPoint
+            textView.typingAttributes[.foregroundColor] = colors.editorText
+            if let storage = textView.textStorage, storage.length > 0 {
+                let fullRange = NSRange(location: 0, length: storage.length)
+                storage.beginEditing()
+                storage.addAttribute(.foregroundColor, value: colors.editorText, range: fullRange)
+                storage.endEditing()
+            }
+            textView.needsDisplay = true
+        }
+
         func applyFontSize(_ newSize: Double) {
             guard let textView, let storage = textView.textStorage else { return }
             let size = CGFloat(min(48, max(12, newSize)))
@@ -1141,7 +1240,7 @@ private struct TeleprompterTextView: NSViewRepresentable {
                 toggleBulletPrefix()
             case .clearAll:
                 let defaultFont = NSFont.systemFont(ofSize: CGFloat(controller.state.fontSize))
-                let defaultColor = NSColor(srgbRed: 0xe6 / 255.0, green: 0xe9 / 255.0, blue: 0xef / 255.0, alpha: 1.0)
+                let defaultColor = NotesWindowAppearanceColors.resolved(darkMode: lastAppliedDarkMode).editorText
                 storage.setAttributedString(NSAttributedString(string: "", attributes: [.font: defaultFont, .foregroundColor: defaultColor]))
                 textView.typingAttributes = [.font: defaultFont, .foregroundColor: defaultColor]
                 scrollToTop()
@@ -1248,15 +1347,17 @@ private struct TeleprompterTextView: NSViewRepresentable {
 
 private struct NotesTeleprompterView: View {
     @ObservedObject var controller: NotesWindowController
+    @ObservedObject var services: AppServicesStore
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
-    private let mint = Color(hex: "#10b981")
-    private let surface = Color(hex: "#14181f")
-    private let surface2 = Color(hex: "#1c2029")
-    private let border = Color(hex: "#252a35")
-    private let muted = Color(hex: "#8b95a3")
-
     var body: some View {
+        let p = services.palette
+        let isDark = services.darkMode
+        let editorBg = Color(nsColor: NotesWindowAppearanceColors.resolved(darkMode: isDark).editorBackground)
+        let toolbarBg = isDark ? p.bg : p.surface1
+        let buttonBg = isDark ? p.surface2 : p.surface
+        let buttonBorder = isDark ? p.border : p.borderHi
+
         VStack(spacing: 0) {
             // Row 1: Rich-text formatting toolbar + Font size -/+ + Mirror + Clear
             HStack(spacing: 5) {
@@ -1264,6 +1365,9 @@ private struct NotesTeleprompterView: View {
                     label: "B",
                     isBoldText: true,
                     active: controller.isSelectionBold,
+                    palette: p,
+                    buttonBg: buttonBg,
+                    buttonBorder: buttonBorder,
                     help: "Bold"
                 ) {
                     controller.dispatchCommand(.toggleBold)
@@ -1273,6 +1377,9 @@ private struct NotesTeleprompterView: View {
                     label: "I",
                     isItalicText: true,
                     active: controller.isSelectionItalic,
+                    palette: p,
+                    buttonBg: buttonBg,
+                    buttonBorder: buttonBorder,
                     help: "Italic"
                 ) {
                     controller.dispatchCommand(.toggleItalic)
@@ -1281,23 +1388,26 @@ private struct NotesTeleprompterView: View {
                 toolbarSymbolButton(
                     systemName: "list.bullet",
                     active: false,
+                    palette: p,
+                    buttonBg: buttonBg,
+                    buttonBorder: buttonBorder,
                     help: "Bullet list"
                 ) {
                     controller.dispatchCommand(.toggleBulletList)
                 }
 
-                Divider().frame(height: 16).overlay(border).padding(.horizontal, 2)
+                Divider().frame(height: 16).overlay(buttonBorder).padding(.horizontal, 2)
 
                 // Font Size - / label / +
                 HStack(spacing: 2) {
-                    toolbarIconButton(label: "A−", active: false, width: 28, help: "Decrease font size") {
+                    toolbarIconButton(label: "A−", active: false, width: 28, palette: p, buttonBg: buttonBg, buttonBorder: buttonBorder, help: "Decrease font size") {
                         controller.state.adjustFontSize(by: -2)
                     }
                     Text("\(Int(controller.state.fontSize))")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color(hex: "#e6e9ef"))
+                        .foregroundStyle(p.fg)
                         .frame(width: 24)
-                    toolbarIconButton(label: "A+", active: false, width: 28, help: "Increase font size") {
+                    toolbarIconButton(label: "A+", active: false, width: 28, palette: p, buttonBg: buttonBg, buttonBorder: buttonBorder, help: "Increase font size") {
                         controller.state.adjustFontSize(by: 2)
                     }
                 }
@@ -1316,11 +1426,11 @@ private struct NotesTeleprompterView: View {
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
-                    .foregroundStyle(controller.state.isMirrored ? Color(hex: "#0a0d12") : Color(hex: "#e6e9ef"))
+                    .foregroundStyle(controller.state.isMirrored ? p.accentOn : p.fg)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(controller.state.isMirrored ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(controller.state.isMirrored ? mint : border, lineWidth: 1))
+                    .background(controller.state.isMirrored ? p.brand : buttonBg, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(controller.state.isMirrored ? p.brand : buttonBorder, lineWidth: 1))
                 }
                 .buttonStyle(.osPlain)
                 .help("Mirror text horizontally for teleprompter glass")
@@ -1328,7 +1438,10 @@ private struct NotesTeleprompterView: View {
                 toolbarSymbolButton(
                     systemName: "trash",
                     active: false,
-                    tint: Color(hex: "#f87171"),
+                    tint: p.danger,
+                    palette: p,
+                    buttonBg: buttonBg,
+                    buttonBorder: buttonBorder,
                     help: "Clear notes"
                 ) {
                     controller.dispatchCommand(.clearAll)
@@ -1351,28 +1464,28 @@ private struct NotesTeleprompterView: View {
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
-                    .foregroundStyle(controller.state.isAutoScrolling ? Color(hex: "#0a0d12") : .white)
+                    .foregroundStyle(controller.state.isAutoScrolling ? p.accentOn : p.fgEmphasis)
                     .padding(.horizontal, 10)
                     .frame(height: 26)
-                    .background(controller.state.isAutoScrolling ? mint : surface2, in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(controller.state.isAutoScrolling ? mint : border, lineWidth: 1))
+                    .background(controller.state.isAutoScrolling ? p.brand : buttonBg, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(controller.state.isAutoScrolling ? p.brand : buttonBorder, lineWidth: 1))
                 }
                 .buttonStyle(.osPlain)
 
                 HStack(spacing: 4) {
-                    toolbarIconButton(label: "−", active: false, width: 22, help: "Slower scroll") {
+                    toolbarIconButton(label: "−", active: false, width: 22, palette: p, buttonBg: buttonBg, buttonBorder: buttonBorder, help: "Slower scroll") {
                         controller.state.adjustSpeed(by: -6)
                     }
                     Slider(value: $controller.state.scrollSpeedPxPerSec, in: 10...120)
                         .frame(width: 82)
-                        .tint(mint)
+                        .tint(p.brand)
                         .osInteractiveCursor()
-                    toolbarIconButton(label: "+", active: false, width: 22, help: "Faster scroll") {
+                    toolbarIconButton(label: "+", active: false, width: 22, palette: p, buttonBg: buttonBg, buttonBorder: buttonBorder, help: "Faster scroll") {
                         controller.state.adjustSpeed(by: 6)
                     }
                     Text("\(Int(controller.state.scrollSpeedPxPerSec))px/s")
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(muted)
+                        .foregroundStyle(p.muted)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .frame(minWidth: 44, alignment: .trailing)
@@ -1391,11 +1504,11 @@ private struct NotesTeleprompterView: View {
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
-                    .foregroundStyle(Color(hex: "#e6e9ef"))
+                    .foregroundStyle(p.fg)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(surface2, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(border, lineWidth: 1))
+                    .background(buttonBg, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(buttonBorder, lineWidth: 1))
                 }
                 .buttonStyle(.osPlain)
                 .help("Reset teleprompter scroll to top")
@@ -1403,15 +1516,15 @@ private struct NotesTeleprompterView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
 
-            Divider().overlay(border)
+            Divider().overlay(buttonBorder)
 
-            TeleprompterTextView(controller: controller)
+            TeleprompterTextView(controller: controller, darkMode: isDark)
                 .scaleEffect(x: controller.state.isMirrored ? -1 : 1, y: 1)
-                .background(surface)
+                .background(editorBg)
         }
         .frame(minWidth: 460, idealWidth: 484, minHeight: 280, idealHeight: 348)
-        .background(Color(hex: "#0a0d12"))
-        .preferredColorScheme(.dark)
+        .background(toolbarBg)
+        .preferredColorScheme(isDark ? .dark : .light)
         .osDefaultCursor()
         .onReceive(timer) { _ in
             guard controller.state.isAutoScrolling else { return }
@@ -1425,6 +1538,9 @@ private struct NotesTeleprompterView: View {
         isItalicText: Bool = false,
         active: Bool,
         width: CGFloat = 26,
+        palette p: ResolvedThemePalette,
+        buttonBg: Color,
+        buttonBorder: Color,
         help: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -1432,10 +1548,10 @@ private struct NotesTeleprompterView: View {
         return Button(action: action) {
             Text(label)
                 .font(isItalicText ? base.italic() : base)
-                .foregroundStyle(active ? Color(hex: "#0a0d12") : Color(hex: "#e6e9ef"))
+                .foregroundStyle(active ? p.accentOn : p.fg)
                 .frame(width: width, height: 24)
-                .background(active ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? mint : border, lineWidth: 1))
+                .background(active ? p.brand : buttonBg, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : buttonBorder, lineWidth: 1))
         }
         .buttonStyle(.osPlain)
         .help(help)
@@ -1445,16 +1561,19 @@ private struct NotesTeleprompterView: View {
         systemName: String,
         active: Bool,
         tint: Color? = nil,
+        palette p: ResolvedThemePalette,
+        buttonBg: Color,
+        buttonBorder: Color,
         help: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(active ? Color(hex: "#0a0d12") : (tint ?? Color(hex: "#e6e9ef")))
+                .foregroundStyle(active ? p.accentOn : (tint ?? p.fg))
                 .frame(width: 26, height: 24)
-                .background(active ? mint : surface2, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? mint : border, lineWidth: 1))
+                .background(active ? p.brand : buttonBg, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : buttonBorder, lineWidth: 1))
         }
         .buttonStyle(.osPlain)
         .help(help)

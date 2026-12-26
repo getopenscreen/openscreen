@@ -719,7 +719,14 @@ public final class CaptureAudioTrackMixer {
         guard presentationTime.isValid, presentationTime.isNumeric else {
             return
         }
-        guard let frames = decodeInterleavedStereo(sampleBuffer, gain: gain(for: source)),
+        let startFrame = frameIndex(of: presentationTime, from: anchor)
+        guard let frames = decodeInterleavedStereo(
+            sampleBuffer,
+            gain: gain(for: source),
+            presentationTime: presentationTime,
+            anchor: anchor,
+            startFrame: startFrame
+        ),
               !frames.isEmpty else {
             warnAboutDecodeFailure(source, sampleBuffer)
             return
@@ -727,7 +734,6 @@ public final class CaptureAudioTrackMixer {
 
         let now = clock()
         discountQueueStall(until: now)
-        let startFrame = frameIndex(of: presentationTime, from: anchor)
         noteDelivery(source, from: startFrame, frameCount: Int64(frames.count / MixFormat.channelCount))
         sources[source.rawValue].ingest(frames, atFrame: startFrame)
         sources[source.rawValue].lastDeliveryFrame = frameIndex(of: now, from: anchor)
@@ -938,7 +944,13 @@ public final class CaptureAudioTrackMixer {
         }
     }
 
-    private func decodeInterleavedStereo(_ sampleBuffer: CMSampleBuffer, gain: Float) -> [Float]? {
+    private func decodeInterleavedStereo(
+        _ sampleBuffer: CMSampleBuffer,
+        gain: Float,
+        presentationTime: CMTime,
+        anchor: CMTime,
+        startFrame: Int64
+    ) -> [Float]? {
         guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
               let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription) else {
             return nil
@@ -1010,12 +1022,25 @@ public final class CaptureAudioTrackMixer {
                 )
             }
 
-            let targetFrames = asbd.mSampleRate == Double(MixFormat.sampleRate)
-                ? sourceFrames
-                : max(
-                    1,
-                    Int((Double(sourceFrames) * Double(MixFormat.sampleRate) / asbd.mSampleRate).rounded())
-                )
+            let targetFrames: Int
+            if asbd.mSampleRate == Double(MixFormat.sampleRate) {
+                targetFrames = sourceFrames
+            } else {
+                let duration: CMTime
+                if let timescale = CMTimeScale(exactly: asbd.mSampleRate) {
+                    duration = CMTime(value: Int64(sourceFrames), timescale: timescale)
+                } else {
+                    duration = CMTime(
+                        seconds: Double(sourceFrames) / asbd.mSampleRate,
+                        preferredTimescale: 1_000_000_000
+                    )
+                }
+                // Round both endpoints on the same timeline grid. Rounding the length
+                // independently can leave holes even when the source buffers touch.
+                let endTime = CMTimeAdd(presentationTime, duration)
+                let endFrame = frameIndex(of: endTime, from: anchor)
+                targetFrames = max(1, Int(endFrame - startFrame))
+            }
             let ratio = Double(sourceFrames) / Double(targetFrames)
 
             var output = [Float](repeating: 0, count: targetFrames * MixFormat.channelCount)
@@ -2079,6 +2104,41 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         onRecordingCancelled?(wasAppend)
     }
 
+    /// Synchronously cancels an active capture during immediate app termination ("Discard & Quit"),
+    /// removing partial recording artifacts before returning so `applicationShouldTerminate` can
+    /// safely return `.terminateNow`.
+    public func cancelRecordingForQuit() {
+        guard isRecording || isSaving else { return }
+        stopTimersAndCursorSampling()
+        DesktopIconsOverlayController.shared.hide()
+        isRecording = false
+        isPaused = false
+        isSaving = false
+        appendToCurrentProjectOnStop = false
+
+        let activeStream = stream
+        let activeSystemAudioStream = systemAudioStream
+        stream = nil
+        systemAudioStream = nil
+        pendingPickerFilter = nil
+        if activeStream != nil || activeSystemAudioStream != nil {
+            Task {
+                if let activeStream { try? await activeStream.stopCapture() }
+                if let activeSystemAudioStream { try? await activeSystemAudioStream.stopCapture() }
+            }
+        }
+
+        writerSink.cancelSynchronously(on: writerQueue)
+        WebcamCaptureManager.shared.cancelRecordingWebcam()
+
+        if let outURL = lastOutputURL {
+            CaptureSourceWav.removeTake(at: outURL)
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".cursor.json"))
+        }
+        lastOutputURL = nil
+        elapsedSeconds = 0
+    }
+
     public func restartRecording() async {
         guard isRecording, !isChoosingRestartSource, canStartRecording() else { return }
         guard PermissionsManager.usesSystemPickerByDefault() else {
@@ -2917,6 +2977,16 @@ public final class CaptureWriterSink: @unchecked Sendable {
             } else {
                 work()
             }
+        }
+    }
+
+    public func cancelSynchronously(on queue: DispatchQueue? = nil) {
+        if let queue {
+            queue.sync {
+                self.cancelOnCurrentQueue()
+            }
+        } else {
+            self.cancelOnCurrentQueue()
         }
     }
 

@@ -224,6 +224,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
     private let launchArgs = LaunchArguments.parse(CommandLine.arguments)
     private var didFinishLaunching = false
     private var pendingOpenURLs: [URL] = []
+    private var isSavingRecordingForQuit = false
 
     nonisolated override init() {
         super.init()
@@ -329,28 +330,9 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        capture.onSessionCompleted = { session in
-            Task { @MainActor in
-                MenuBarStatusController.shared.updateState(isRecording: false, sourceTitle: nil)
-                hud.hide()
-                camPreview.hide()
-                let shouldAutoZoom = services.autoZoomAfterRecording && capture.captureEditableCursor
-                let shouldAutoTranscribe = services.settings.ttsAudioConfig.autoTranscribeImport
-                if session.appendToCurrentProject {
-                    editor.controller.appendCapturedSession(
-                        session,
-                        autoZoom: shouldAutoZoom,
-                        autoTranscribe: shouldAutoTranscribe
-                    )
-                } else {
-                    editor.controller.loadCapturedSession(
-                        session,
-                        autoZoom: shouldAutoZoom,
-                        autoTranscribe: shouldAutoTranscribe
-                    )
-                }
-                editor.show()
-            }
+        capture.onSessionCompleted = { [weak self] session in
+            guard let self else { return }
+            self.completeRecordedSession(session, showEditor: !self.isSavingRecordingForQuit)
         }
 
         capture.onRecordingCancelled = { wasAppend in
@@ -726,12 +708,97 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard EditorMainWindowController.shared.confirmClosing() else {
-            return .terminateCancel
+    private func completeRecordedSession(_ session: CapturedSessionResult, showEditor: Bool) {
+        let services = AppServicesStore.shared
+        let capture = NativeScreenCaptureManager.shared
+        let hud = FloatingHUDController.shared
+        let camPreview = FloatingCameraPreviewController.shared
+        let editor = EditorMainWindowController.shared
+
+        MenuBarStatusController.shared.updateState(isRecording: false, sourceTitle: nil)
+        hud.hide()
+        camPreview.hide()
+        let shouldAutoZoom = services.autoZoomAfterRecording && capture.captureEditableCursor
+        let shouldAutoTranscribe: Bool
+        if showEditor,
+           services.settings.ttsAudioConfig.autoTranscribeImport,
+           AppDocumentController.probeAudioTrackMetadata(at: session.videoURL) != nil {
+            shouldAutoTranscribe = services.confirmSttModelDownloadIfNeeded(i18n: .shared)
+        } else {
+            shouldAutoTranscribe = false
         }
-        PermissionsWindowController.shared.markAppTerminating()
-        return .terminateNow
+        if session.appendToCurrentProject {
+            editor.controller.appendCapturedSession(
+                session,
+                autoZoom: shouldAutoZoom,
+                autoTranscribe: shouldAutoTranscribe
+            )
+        } else {
+            editor.controller.loadCapturedSession(
+                session,
+                autoZoom: shouldAutoZoom,
+                autoTranscribe: shouldAutoTranscribe
+            )
+        }
+        if showEditor {
+            editor.show()
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let capture = NativeScreenCaptureManager.shared
+        let decision = EditorMainWindowController.decideQuitWhileRecording(
+            isRecording: capture.isRecording,
+            isSaving: capture.isSaving,
+            quitSaveInFlight: isSavingRecordingForQuit
+        )
+        switch decision.choice {
+        case .cancel:
+            return .terminateCancel
+        case .discardAndQuit:
+            guard EditorMainWindowController.shared.confirmClosing() else {
+                return .terminateCancel
+            }
+            capture.cancelRecordingForQuit()
+            MenuBarStatusController.shared.updateState(isRecording: false, sourceTitle: nil)
+            PermissionsWindowController.shared.markAppTerminating()
+            return .terminateNow
+        case .saveAndQuit:
+            if isSavingRecordingForQuit {
+                return .terminateLater
+            }
+            isSavingRecordingForQuit = true
+            Task { @MainActor in
+                let savedOK: Bool
+                if capture.isRecording {
+                    let savedURL = await capture.stopRecording()
+                    savedOK = (savedURL != nil)
+                } else if capture.isSaving {
+                    let deadline = Date().addingTimeInterval(120)
+                    while capture.isSaving && Date() < deadline {
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    savedOK = (capture.lastSession != nil && capture.lastError == nil)
+                } else {
+                    savedOK = true
+                }
+
+                if savedOK || EditorMainWindowController.confirmQuitAfterRecordingSaveFailure() {
+                    PermissionsWindowController.shared.markAppTerminating()
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                } else {
+                    self.isSavingRecordingForQuit = false
+                    NSApp.reply(toApplicationShouldTerminate: false)
+                }
+            }
+            return .terminateLater
+        case .proceed:
+            guard EditorMainWindowController.shared.confirmClosing() else {
+                return .terminateCancel
+            }
+            PermissionsWindowController.shared.markAppTerminating()
+            return .terminateNow
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

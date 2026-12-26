@@ -29,7 +29,7 @@ public struct AudioTTSHeyGenPreferences: Codable, Equatable, Sendable {
     public var ttsVoiceId: String = "Kore"
     public var heygenAvatarId: String = ""
     public var heygenVoiceId: String = ""
-    public var autoTranscribe: Bool = true
+    public var autoTranscribe: Bool = false
     public var voiceEnhanceEnabled: Bool = true
     public var muteRecording: Bool = false
     public var mcpEnabled: Bool = false
@@ -364,6 +364,9 @@ public final class SettingsViewModel: ObservableObject {
         }
         refreshInstalledWhisperModels()
         services.refreshSttProbe()
+        if !services.hasLocalSttModelsInstalled {
+            services.sttDownloadApprovedForSession = false
+        }
     }
 
     // MARK: - Legacy T-002 & Keychain Migration
@@ -1138,6 +1141,9 @@ public struct SettingsView: View {
                 Toggle("", isOn: Binding(
                     get: { services.settings.ttsAudioConfig.autoTranscribeImport },
                     set: { val in
+                        if val && !services.confirmSttModelDownloadIfNeeded(i18n: i18n) {
+                            return
+                        }
                         services.settings.ttsAudioConfig.autoTranscribeImport = val
                         vm.prefs.autoTranscribe = val
                         services.saveSettings()

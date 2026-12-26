@@ -1283,7 +1283,7 @@ public final class AppDocumentController: ObservableObject {
         if case let .string(theme) = legacy["cursorTheme"] {
             next.cursorTheme = CursorAssetCatalog.shared.normalizedThemeId(theme)
         }
-        if let cs = num("cursorSize") { next.cursorScale = max(1.5, min(6.0, cs)) }
+        if let cs = num("cursorSize") { next.cursorScale = max(0.5, min(6.0, cs)) }
         if let sm = num("cursorSmoothing") { next.cursorSmoothing = max(0.0, min(1.0, sm)) }
         if let mb = num("cursorMotionBlur") { next.cursorMotionBlur = max(0.0, min(1.0, mb)) }
         if case let .bool(m3d) = legacy["cursorModel3d"] { next.cursor3D = m3d }
@@ -2259,6 +2259,9 @@ public final class AppDocumentController: ObservableObject {
         let services = AppServicesStore.shared
         let enabled = overrideEnabled ?? services.settings.ttsAudioConfig.autoTranscribeImport
         guard enabled else { return }
+        guard services.hasLocalSttModelsInstalled || services.sttDownloadApprovedForSession else {
+            return
+        }
         guard let clip = document.timeline.clips.first(where: { $0.id == clipId }),
               let asset = document.assets.first(where: { $0.id == clip.assetId }),
               asset.audio != nil,

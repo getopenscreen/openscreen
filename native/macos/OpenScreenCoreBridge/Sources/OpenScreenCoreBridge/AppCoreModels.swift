@@ -420,7 +420,7 @@ public struct NativeTtsAudioConfigDTO: Codable, Equatable, Sendable {
         ttsVoice: String = "Kore",
         whisperModel: String = "Base",
         sttLanguage: String = "auto",
-        autoTranscribeImport: Bool = true,
+        autoTranscribeImport: Bool = false,
         voiceEnhanceEnabled: Bool = true,
         muteRecording: Bool = false
     ) {

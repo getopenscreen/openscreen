@@ -537,6 +537,7 @@ public final class AppServicesStore: ObservableObject {
     public private(set) var chatProjectId = ""
     @Published public private(set) var mcpStatus: McpRuntimeStatusDTO
     @Published public private(set) var sttProbe: SttProbeStatusDTO?
+    @Published public var sttDownloadApprovedForSession: Bool = false
     @Published public private(set) var recordings: [RecordingFolderEntryDTO] = []
     @Published public var acpConfig: AcpHarnessConfigDTO
     @Published public private(set) var acpDetection: AcpDetectionSnapshotDTO?
@@ -678,6 +679,60 @@ public final class AppServicesStore: ObservableObject {
             let legacyModelsDir = configDir.appendingPathComponent("models", isDirectory: true)
             sttProbe = try? OpenScreenAppServices.probeStt(modelsDir: legacyModelsDir)
         }
+    }
+
+    /// Approximate combined size of the default Whisper + Silero VAD download (~266 MB).
+    public nonisolated static let approximateSttDownloadSizeLabel = "~266 MB"
+
+    /// Returns `true` when a local Whisper speech model is already present on disk.
+    public var hasLocalSttModelsInstalled: Bool {
+        refreshSttProbe()
+        return sttProbe?.whisperModelPresent == true
+    }
+
+    /// Gates first-time Whisper/VAD model download (~266 MB) behind an explicit localized user
+    /// confirmation when no local Whisper model is installed yet (#1733).
+    /// Returns `true` immediately when a model is already installed or the user already approved
+    /// downloading in this session.
+    public func confirmSttModelDownloadIfNeeded(
+        i18n: LocalizationManager? = nil,
+        runAlert: ((NSAlert) -> NSApplication.ModalResponse)? = nil
+    ) -> Bool {
+        if hasLocalSttModelsInstalled || sttDownloadApprovedForSession {
+            return true
+        }
+        let approved = Self.presentSttDownloadConfirmation(
+            sizeLabel: Self.approximateSttDownloadSizeLabel,
+            i18n: i18n,
+            runAlert: runAlert
+        )
+        if approved {
+            sttDownloadApprovedForSession = true
+        }
+        return approved
+    }
+
+    public static func presentSttDownloadConfirmation(
+        sizeLabel: String = approximateSttDownloadSizeLabel,
+        i18n: LocalizationManager? = nil,
+        runAlert: ((NSAlert) -> NSApplication.ModalResponse)? = nil
+    ) -> Bool {
+        let resolvedI18n = i18n ?? .shared
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = resolvedI18n.string("stt.downloadConfirmTitle")
+        alert.informativeText = resolvedI18n.string("stt.downloadConfirmBody")
+            .replacingOccurrences(of: "{{size}}", with: sizeLabel)
+        alert.addButton(withTitle: resolvedI18n.string("stt.downloadNow"))
+        alert.addButton(withTitle: resolvedI18n.string("settings.cancel"))
+        let response: NSApplication.ModalResponse
+        if let runAlert {
+            response = runAlert(alert)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            response = alert.runModal()
+        }
+        return response == .alertFirstButtonReturn
     }
 
     // MARK: - Style Presets CRUD (`os_app_presets_*`)

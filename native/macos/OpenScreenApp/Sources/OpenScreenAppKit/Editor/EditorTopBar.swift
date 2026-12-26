@@ -361,8 +361,8 @@ private struct EditorTopBarContentView: View, Equatable {
                             capsuleDivider: capsuleDivider
                         )
                     }
-                    .padding(.leading, layout.leadingInset)
-                    .padding(.trailing, layout.trailingInset)
+                    .padding(.leading, i18n.isRTL ? layout.trailingInset : layout.leadingInset)
+                    .padding(.trailing, i18n.isRTL ? layout.leadingInset : layout.trailingInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ZStack {
@@ -388,8 +388,8 @@ private struct EditorTopBarContentView: View, Equatable {
                                 capsuleDivider: capsuleDivider
                             )
                         }
-                        .padding(.leading, layout.leadingInset)
-                        .padding(.trailing, layout.trailingInset)
+                        .padding(.leading, i18n.isRTL ? layout.trailingInset : layout.leadingInset)
+                        .padding(.trailing, i18n.isRTL ? layout.leadingInset : layout.trailingInset)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

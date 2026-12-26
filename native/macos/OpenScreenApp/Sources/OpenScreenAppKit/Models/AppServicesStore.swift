@@ -693,7 +693,9 @@ public final class AppServicesStore: ObservableObject {
     /// Gates first-time Whisper/VAD model download (~266 MB) behind an explicit localized user
     /// confirmation when no local Whisper model is installed yet (#1733).
     /// Returns `true` immediately when a model is already installed or the user already approved
-    /// downloading in this session.
+    /// downloading in this session without overwriting a manual `autoTranscribeImport = false`.
+    /// When transitioning from "model missing -> user confirms download", also enables and
+    /// persists `autoTranscribeImport = true`.
     public func confirmSttModelDownloadIfNeeded(
         i18n: LocalizationManager? = nil,
         runAlert: ((NSAlert) -> NSApplication.ModalResponse)? = nil
@@ -708,6 +710,10 @@ public final class AppServicesStore: ObservableObject {
         )
         if approved {
             sttDownloadApprovedForSession = true
+            if !settings.ttsAudioConfig.autoTranscribeImport {
+                settings.ttsAudioConfig.autoTranscribeImport = true
+                saveSettings()
+            }
         }
         return approved
     }

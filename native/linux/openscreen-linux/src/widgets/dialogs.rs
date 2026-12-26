@@ -274,6 +274,17 @@ fn attach_escape_to_close(widget: &impl IsA<gtk4::Widget>, dialog: &adw::Dialog)
 /// Canonical 5-model Whisper catalog sourced directly from `openscreen_core::stt`.
 pub const LINUX_WHISPER_MODELS: &[WhisperCatalogEntry] = WHISPER_DOWNLOAD_CATALOG;
 
+/// Canonical DTW-safe Whisper model (`Small`) downloaded when enabling automatic transcription
+/// before any local Whisper model is installed (#1733).
+pub fn canonical_default_whisper_entry() -> WhisperCatalogEntry {
+    LINUX_WHISPER_MODELS
+        .iter()
+        .find(|e| e.dtw_compatible)
+        .or_else(|| LINUX_WHISPER_MODELS.iter().find(|e| e.id == "small"))
+        .copied()
+        .unwrap_or(LINUX_WHISPER_MODELS[0])
+}
+
 fn find_installed_silero_vad(config_dir: &Path) -> Option<(PathBuf, u64)> {
     let primary = resolve_model_paths(&default_stt_models_dir(config_dir)).vad_path;
     if primary.is_file() {
@@ -4219,16 +4230,8 @@ pub fn build_ai_settings_dialog(
     auto_tr_lbl.set_hexpand(true);
     auto_tr_lbl.set_xalign(0.0);
     let auto_tr_sw = gtk4::Switch::new();
+    let syncing_auto_tr = Rc::new(Cell::new(false));
     auto_tr_sw.set_active(settings.borrow().tts_audio_config.auto_transcribe_import);
-    {
-        let s_ref = Rc::clone(&settings);
-        let dir_ref = config_dir.clone();
-        auto_tr_sw.connect_active_notify(move |sw| {
-            let mut s = s_ref.borrow_mut();
-            s.tts_audio_config.auto_transcribe_import = sw.is_active();
-            let _ = save_persisted_settings(&dir_ref, &s);
-        });
-    }
     auto_tr_row.append(&auto_tr_lbl);
     auto_tr_row.append(&auto_tr_sw);
     trans_box.append(&auto_tr_row);
@@ -4286,6 +4289,200 @@ pub fn build_ai_settings_dialog(
     }
 
     let rebuild_whisper_slot: RebuildSlot = Rc::new(RefCell::new(None));
+    let start_whisper_download: Rc<dyn Fn(WhisperCatalogEntry)> = {
+        let dir_c = config_dir.clone();
+        let s_c = Rc::clone(&settings);
+        let busy_c = Rc::clone(&stt_dl_busy);
+        let cancel_c = Arc::clone(&stt_dl_cancel);
+        let dl_r_c = dl_row.clone();
+        let dl_p_c = dl_progress.clone();
+        let st_c = stt_action_status.clone();
+        let slot = Rc::clone(&rebuild_whisper_slot);
+        let dw = dialog.downgrade();
+        let sw_c = auto_tr_sw.clone();
+        let sync_c = Rc::clone(&syncing_auto_tr);
+        Rc::new(move |entry_copy: WhisperCatalogEntry| {
+            if busy_c.get() {
+                return;
+            }
+            busy_c.set(true);
+            cancel_c.store(false, Ordering::Relaxed);
+            dl_r_c.set_visible(true);
+            dl_p_c.set_fraction(0.0);
+            dl_p_c.set_text(Some(&format!(
+                "Downloading Whisper {}…",
+                entry_copy.display_name
+            )));
+            if let Some(f) = slot.borrow().clone() {
+                f();
+            }
+
+            enum DlMsg {
+                Progress(String, u64, u64),
+                Done(anyhow::Result<PathBuf>),
+            }
+            let (tx, rx) = mpsc::channel::<DlMsg>();
+            let dir_w = dir_c.clone();
+            let cancel_w = Arc::clone(&cancel_c);
+            std::thread::spawn(move || {
+                let tx_p = tx.clone();
+                let res = download_whisper_catalog_model(
+                    &dir_w,
+                    &entry_copy,
+                    &cancel_w,
+                    move |lbl, done, total| {
+                        let _ = tx_p.send(DlMsg::Progress(lbl.to_string(), done, total));
+                    },
+                );
+                let _ = tx.send(DlMsg::Done(res));
+            });
+
+            let busy_p = Rc::clone(&busy_c);
+            let cancel_p = Arc::clone(&cancel_c);
+            let dl_r_p = dl_r_c.clone();
+            let dl_p_p = dl_p_c.clone();
+            let st_p = st_c.clone();
+            let s_p = Rc::clone(&s_c);
+            let dir_p = dir_c.clone();
+            let slot_p = Rc::clone(&slot);
+            let dw_p = dw.clone();
+            let sw_p = sw_c.clone();
+            let sync_p = Rc::clone(&sync_c);
+            gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+                if dw_p.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                while let Ok(msg) = rx.try_recv() {
+                    match msg {
+                        DlMsg::Progress(lbl, done, total) => {
+                            let frac = if total > 0 {
+                                (done as f64 / total as f64).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            dl_p_p.set_fraction(frac);
+                            dl_p_p.set_text(Some(&format!(
+                                "{lbl} · {:.0}% ({} / {})",
+                                frac * 100.0,
+                                format_bytes_human(done),
+                                format_bytes_human(total)
+                            )));
+                        }
+                        DlMsg::Done(res) => {
+                            busy_p.set(false);
+                            dl_r_p.set_visible(false);
+                            match res {
+                                Ok(_) => {
+                                    {
+                                        let mut s = s_p.borrow_mut();
+                                        s.tts_audio_config.whisper_model =
+                                            entry_copy.display_name.to_string();
+                                        s.tts_audio_config.auto_transcribe_import = true;
+                                        let _ = save_persisted_settings(&dir_p, &s);
+                                    }
+                                    sync_p.set(true);
+                                    sw_p.set_active(true);
+                                    sync_p.set(false);
+                                    st_p.set_text(&if fr {
+                                        format!(
+                                            "✓ Modèle Whisper {} téléchargé et activé.",
+                                            entry_copy.display_name
+                                        )
+                                    } else {
+                                        format!(
+                                            "✓ Downloaded and activated Whisper {}.",
+                                            entry_copy.display_name
+                                        )
+                                    });
+                                }
+                                Err(_) if cancel_p.load(Ordering::Relaxed) => {
+                                    st_p.set_text(if fr {
+                                        "Téléchargement annulé."
+                                    } else {
+                                        "Model download cancelled."
+                                    });
+                                }
+                                Err(err) => {
+                                    st_p.set_text(&format!("Download failed: {err:#}"));
+                                }
+                            }
+                            if let Some(f) = slot_p.borrow().clone() {
+                                f();
+                            }
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                    }
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        })
+    };
+
+    {
+        let s_ref = Rc::clone(&settings);
+        let dir_ref = config_dir.clone();
+        let sync_ref = Rc::clone(&syncing_auto_tr);
+        let start_dl = Rc::clone(&start_whisper_download);
+        let cat_clone = catalog.clone();
+        let dlg_weak = dialog.downgrade();
+        auto_tr_sw.connect_active_notify(move |sw| {
+            if sync_ref.get() {
+                return;
+            }
+            let turning_on = sw.is_active();
+            let configured_model = s_ref.borrow().tts_audio_config.whisper_model.clone();
+            let model_missing =
+                crate::stt_client::needs_whisper_model_download(&dir_ref, Some(&configured_model));
+            match crate::stt_client::decide_settings_auto_transcribe_toggle(
+                turning_on,
+                model_missing,
+            ) {
+                crate::stt_client::SettingsAutoTranscribeAction::KeepDisabled => {
+                    let mut s = s_ref.borrow_mut();
+                    s.tts_audio_config.auto_transcribe_import = false;
+                    let _ = save_persisted_settings(&dir_ref, &s);
+                }
+                crate::stt_client::SettingsAutoTranscribeAction::EnableNoDownload => {
+                    let mut s = s_ref.borrow_mut();
+                    s.tts_audio_config.auto_transcribe_import = true;
+                    let _ = save_persisted_settings(&dir_ref, &s);
+                }
+                crate::stt_client::SettingsAutoTranscribeAction::PromptThenEnableAndDownload => {
+                    let confirm_dlg = build_whisper_download_opt_in_dialog(&cat_clone, false);
+                    let s_c = Rc::clone(&s_ref);
+                    let dir_c = dir_ref.clone();
+                    let sync_c = Rc::clone(&sync_ref);
+                    let sw_c = sw.clone();
+                    let dl_c = Rc::clone(&start_dl);
+                    confirm_dlg.connect_response(None, move |_, resp| {
+                        if crate::stt_client::WhisperDownloadChoice::from_response(resp)
+                            == crate::stt_client::WhisperDownloadChoice::Download
+                        {
+                            {
+                                let mut s = s_c.borrow_mut();
+                                s.tts_audio_config.auto_transcribe_import = true;
+                                let _ = save_persisted_settings(&dir_c, &s);
+                            }
+                            dl_c(canonical_default_whisper_entry());
+                        } else {
+                            sync_c.set(true);
+                            sw_c.set_active(false);
+                            sync_c.set(false);
+                            let mut s = s_c.borrow_mut();
+                            s.tts_audio_config.auto_transcribe_import = false;
+                            let _ = save_persisted_settings(&dir_c, &s);
+                        }
+                    });
+                    if let Some(parent_dlg) = dlg_weak.upgrade() {
+                        confirm_dlg.present(Some(&parent_dlg));
+                    } else {
+                        confirm_dlg.present(Some(sw));
+                    }
+                }
+            }
+        });
+    }
+
     let rebuild_whisper_models: Rc<dyn Fn()> = {
         let list_b = models_list_box.clone();
         let probe_l = stt_probe_lbl.clone();
@@ -4298,6 +4495,9 @@ pub fn build_ai_settings_dialog(
         let dir_ref = config_dir.clone();
         let self_slot = Rc::clone(&rebuild_whisper_slot);
         let d_weak = dialog.downgrade();
+        let start_dl_ref = Rc::clone(&start_whisper_download);
+        let sw_ref = auto_tr_sw.clone();
+        let sync_ref = Rc::clone(&syncing_auto_tr);
 
         Rc::new(move || {
             while let Some(ch) = list_b.first_child() {
@@ -4391,24 +4591,40 @@ pub fn build_ai_settings_dialog(
                     del_btn.set_sensitive(!is_busy);
                     {
                         let dir_c = dir_ref.clone();
+                        let s_c = Rc::clone(&s_ref);
+                        let sw_c = sw_ref.clone();
+                        let sync_c = Rc::clone(&sync_ref);
                         let st_c = status_l.clone();
                         let slot = Rc::clone(&self_slot);
                         let entry_copy = *entry;
                         del_btn.connect_clicked(move |_| {
                             match delete_whisper_catalog_model(&dir_c, &entry_copy) {
-                                Ok(freed) => st_c.set_text(&if fr {
-                                    format!(
-                                        "Modèle Whisper {} supprimé ({} libérés).",
-                                        entry_copy.display_name,
-                                        format_bytes_human(freed)
-                                    )
-                                } else {
-                                    format!(
-                                        "Deleted Whisper {} ({} freed).",
-                                        entry_copy.display_name,
-                                        format_bytes_human(freed)
-                                    )
-                                }),
+                                Ok(freed) => {
+                                    let disabled = {
+                                        let mut s = s_c.borrow_mut();
+                                        crate::stt_client::disable_auto_transcribe_if_models_missing(
+                                            &dir_c, &mut s,
+                                        )
+                                    };
+                                    if disabled {
+                                        sync_c.set(true);
+                                        sw_c.set_active(false);
+                                        sync_c.set(false);
+                                    }
+                                    st_c.set_text(&if fr {
+                                        format!(
+                                            "Modèle Whisper {} supprimé ({} libérés).",
+                                            entry_copy.display_name,
+                                            format_bytes_human(freed)
+                                        )
+                                    } else {
+                                        format!(
+                                            "Deleted Whisper {} ({} freed).",
+                                            entry_copy.display_name,
+                                            format_bytes_human(freed)
+                                        )
+                                    });
+                                }
                                 Err(err) => st_c.set_text(&format!("Delete failed: {err:#}")),
                             }
                             if let Some(f) = slot.borrow().clone() {
@@ -4424,130 +4640,10 @@ pub fn build_ai_settings_dialog(
                     dl_btn.set_valign(gtk4::Align::Center);
                     dl_btn.set_sensitive(!is_busy);
                     {
-                        let dir_c = dir_ref.clone();
-                        let s_c = Rc::clone(&s_ref);
-                        let busy_c = Rc::clone(&busy_ref);
-                        let cancel_c = Arc::clone(&cancel_ref);
-                        let dl_r_c = dl_r.clone();
-                        let dl_p_c = dl_p.clone();
-                        let st_c = status_l.clone();
-                        let slot = Rc::clone(&self_slot);
-                        let dw = d_weak.clone();
+                        let start_dl = Rc::clone(&start_dl_ref);
                         let entry_copy = *entry;
                         dl_btn.connect_clicked(move |_| {
-                            if busy_c.get() {
-                                return;
-                            }
-                            busy_c.set(true);
-                            cancel_c.store(false, Ordering::Relaxed);
-                            dl_r_c.set_visible(true);
-                            dl_p_c.set_fraction(0.0);
-                            dl_p_c.set_text(Some(&format!(
-                                "Downloading Whisper {}…",
-                                entry_copy.display_name
-                            )));
-                            if let Some(f) = slot.borrow().clone() {
-                                f();
-                            }
-
-                            enum DlMsg {
-                                Progress(String, u64, u64),
-                                Done(anyhow::Result<PathBuf>),
-                            }
-                            let (tx, rx) = mpsc::channel::<DlMsg>();
-                            let dir_w = dir_c.clone();
-                            let cancel_w = Arc::clone(&cancel_c);
-                            std::thread::spawn(move || {
-                                let tx_p = tx.clone();
-                                let res = download_whisper_catalog_model(
-                                    &dir_w,
-                                    &entry_copy,
-                                    &cancel_w,
-                                    move |lbl, done, total| {
-                                        let _ = tx_p.send(DlMsg::Progress(
-                                            lbl.to_string(),
-                                            done,
-                                            total,
-                                        ));
-                                    },
-                                );
-                                let _ = tx.send(DlMsg::Done(res));
-                            });
-
-                            let busy_p = Rc::clone(&busy_c);
-                            let cancel_p = Arc::clone(&cancel_c);
-                            let dl_r_p = dl_r_c.clone();
-                            let dl_p_p = dl_p_c.clone();
-                            let st_p = st_c.clone();
-                            let s_p = Rc::clone(&s_c);
-                            let dir_p = dir_c.clone();
-                            let slot_p = Rc::clone(&slot);
-                            let dw_p = dw.clone();
-                            gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
-                                if dw_p.upgrade().is_none() {
-                                    return gtk4::glib::ControlFlow::Break;
-                                }
-                                while let Ok(msg) = rx.try_recv() {
-                                    match msg {
-                                        DlMsg::Progress(lbl, done, total) => {
-                                            let frac = if total > 0 {
-                                                (done as f64 / total as f64).clamp(0.0, 1.0)
-                                            } else {
-                                                0.0
-                                            };
-                                            dl_p_p.set_fraction(frac);
-                                            dl_p_p.set_text(Some(&format!(
-                                                "{lbl} · {:.0}% ({} / {})",
-                                                frac * 100.0,
-                                                format_bytes_human(done),
-                                                format_bytes_human(total)
-                                            )));
-                                        }
-                                        DlMsg::Done(res) => {
-                                            busy_p.set(false);
-                                            dl_r_p.set_visible(false);
-                                            match res {
-                                                Ok(_) => {
-                                                    {
-                                                        let mut s = s_p.borrow_mut();
-                                                        s.tts_audio_config.whisper_model =
-                                                            entry_copy.display_name.to_string();
-                                                        let _ = save_persisted_settings(&dir_p, &s);
-                                                    }
-                                                    st_p.set_text(&if fr {
-                                                        format!(
-                                                            "✓ Modèle Whisper {} téléchargé et activé.",
-                                                            entry_copy.display_name
-                                                        )
-                                                    } else {
-                                                        format!(
-                                                            "✓ Downloaded and activated Whisper {}.",
-                                                            entry_copy.display_name
-                                                        )
-                                                    });
-                                                }
-                                                Err(_) if cancel_p.load(Ordering::Relaxed) => {
-                                                    st_p.set_text(if fr {
-                                                        "Téléchargement annulé."
-                                                    } else {
-                                                        "Model download cancelled."
-                                                    });
-                                                }
-                                                Err(err) => {
-                                                    st_p.set_text(&format!(
-                                                        "Download failed: {err:#}"
-                                                    ));
-                                                }
-                                            }
-                                            if let Some(f) = slot_p.borrow().clone() {
-                                                f();
-                                            }
-                                            return gtk4::glib::ControlFlow::Break;
-                                        }
-                                    }
-                                }
-                                gtk4::glib::ControlFlow::Continue
-                            });
+                            start_dl(entry_copy);
                         });
                     }
                     row.append(&dl_btn);

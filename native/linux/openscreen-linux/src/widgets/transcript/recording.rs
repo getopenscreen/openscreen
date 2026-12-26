@@ -90,6 +90,9 @@ pub(super) fn toggle(p: &Rc<Pane>) {
                     == crate::stt_client::WhisperDownloadChoice::Download
                 {
                     if let Some(p) = weak.upgrade().filter(|p| !p.locked()) {
+                        crate::stt_client::enable_auto_transcribe_after_download_opt_in(
+                            &p.settings,
+                        );
                         if let Err(e) = start(&p) {
                             p.message(&e.to_string());
                         }

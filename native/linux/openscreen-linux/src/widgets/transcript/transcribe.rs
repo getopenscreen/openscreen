@@ -75,6 +75,7 @@ pub(super) fn start(p: &Rc<Pane>) {
                 == crate::stt_client::WhisperDownloadChoice::Download
             {
                 if let (Some(p), Some(src)) = (weak.upgrade(), src_slot.borrow_mut().take()) {
+                    crate::stt_client::enable_auto_transcribe_after_download_opt_in(&p.settings);
                     recognize(&p, src);
                 }
             }

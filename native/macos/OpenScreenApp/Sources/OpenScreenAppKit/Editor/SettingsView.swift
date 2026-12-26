@@ -300,16 +300,30 @@ public final class SettingsViewModel: ObservableObject {
         }
     }
 
+    /// Canonical DTW-safe Whisper model downloaded when enabling automatic transcription
+    /// before any local Whisper model is installed (#1733).
+    public static var defaultDownloadWhisperModel: WhisperModelOption {
+        whisperModels.first(where: \.dtwCompatible)
+            ?? whisperModels.first(where: { $0.id == "small" })
+            ?? whisperModels[0]
+    }
+
     // MARK: - Local Whisper Models
+
+    private var whisperModelDirectories: [URL] {
+        [
+            services.configDir.appendingPathComponent("stt-models/whisper-ggml", isDirectory: true),
+            services.configDir.appendingPathComponent("stt-models", isDirectory: true),
+            services.configDir.appendingPathComponent("models", isDirectory: true),
+        ]
+    }
 
     public func refreshInstalledWhisperModels() {
         let fm = FileManager.default
-        let primaryDir = services.configDir.appendingPathComponent("stt-models", isDirectory: true)
-        let legacyDir = services.configDir.appendingPathComponent("models", isDirectory: true)
+        let dirs = whisperModelDirectories
         var found = Set<String>()
         for opt in Self.whisperModels {
-            if fm.fileExists(atPath: primaryDir.appendingPathComponent(opt.fileName).path)
-                || fm.fileExists(atPath: legacyDir.appendingPathComponent(opt.fileName).path) {
+            if dirs.contains(where: { fm.fileExists(atPath: $0.appendingPathComponent(opt.fileName).path) }) {
                 found.insert(opt.fileName)
             }
         }
@@ -322,6 +336,59 @@ public final class SettingsViewModel: ObservableObject {
         services.refreshSttProbe()
     }
 
+    /// Finalizes an explicit Settings model download: activates the model and enables
+    /// `autoTranscribeImport` so future recordings/imports auto-transcribe (#1733).
+    public func completeWhisperModelDownload(_ option: WhisperModelOption) {
+        refreshInstalledWhisperModels()
+        selectWhisperModel(option)
+        services.sttDownloadApprovedForSession = true
+        if !services.settings.ttsAudioConfig.autoTranscribeImport {
+            services.settings.ttsAudioConfig.autoTranscribeImport = true
+            prefs.autoTranscribe = true
+            services.saveSettings()
+        }
+        statusBanner = "Downloaded Whisper \(option.label)."
+    }
+
+    /// Bidirectional Settings toggle for `autoTranscribeImport` (#1733):
+    /// enabling while no Whisper model is installed prompts for the ~266 MB download;
+    /// accepting persists `true` and starts downloading immediately, while cancelling reverts
+    /// the toggle to `false`.
+    @discardableResult
+    public func setAutoTranscribeImport(
+        _ enabled: Bool,
+        i18n: LocalizationManager = .shared,
+        runAlert: ((NSAlert) -> NSApplication.ModalResponse)? = nil,
+        startDownload: ((WhisperModelOption) -> Void)? = nil
+    ) -> Bool {
+        if !enabled {
+            services.settings.ttsAudioConfig.autoTranscribeImport = false
+            prefs.autoTranscribe = false
+            services.saveSettings()
+            return false
+        }
+        let missingModels = !services.hasLocalSttModelsInstalled
+        if missingModels {
+            guard services.confirmSttModelDownloadIfNeeded(i18n: i18n, runAlert: runAlert) else {
+                services.settings.ttsAudioConfig.autoTranscribeImport = false
+                prefs.autoTranscribe = false
+                return false
+            }
+        }
+        services.settings.ttsAudioConfig.autoTranscribeImport = true
+        prefs.autoTranscribe = true
+        services.saveSettings()
+        if missingModels {
+            let model = Self.defaultDownloadWhisperModel
+            if let startDownload {
+                startDownload(model)
+            } else {
+                downloadWhisperModel(model)
+            }
+        }
+        return true
+    }
+
     public func downloadWhisperModel(_ option: WhisperModelOption) {
         guard downloadingWhisperModelId == nil else { return }
         let urlString = sttManifest?.models.first(where: { $0.id.lowercased() == option.id || $0.file == option.fileName })?.url ?? option.fallbackURL
@@ -329,7 +396,7 @@ public final class SettingsViewModel: ObservableObject {
         downloadingWhisperModelId = option.id
         whisperDownloadProgress = 0.1
         statusBanner = "Downloading Whisper \(option.label) (\(option.sizeLabel))…"
-        let destDir = services.configDir.appendingPathComponent("stt-models", isDirectory: true)
+        let destDir = services.configDir.appendingPathComponent("stt-models/whisper-ggml", isDirectory: true)
         let destURL = destDir.appendingPathComponent(option.fileName)
         Task {
             defer {
@@ -344,9 +411,7 @@ public final class SettingsViewModel: ObservableObject {
                 }
                 try? FileManager.default.removeItem(at: destURL)
                 try FileManager.default.moveItem(at: tmpURL, to: destURL)
-                refreshInstalledWhisperModels()
-                selectWhisperModel(option)
-                statusBanner = "Downloaded Whisper \(option.label)."
+                completeWhisperModelDownload(option)
             } catch {
                 statusBanner = "Whisper download failed: \(error.localizedDescription)"
             }
@@ -355,17 +420,18 @@ public final class SettingsViewModel: ObservableObject {
 
     public func deleteWhisperModel(_ option: WhisperModelOption) {
         let fm = FileManager.default
-        let dirs = [
-            services.configDir.appendingPathComponent("stt-models", isDirectory: true),
-            services.configDir.appendingPathComponent("models", isDirectory: true),
-        ]
-        for dir in dirs {
+        for dir in whisperModelDirectories {
             try? fm.removeItem(at: dir.appendingPathComponent(option.fileName))
         }
         refreshInstalledWhisperModels()
         services.refreshSttProbe()
         if !services.hasLocalSttModelsInstalled {
             services.sttDownloadApprovedForSession = false
+            if services.settings.ttsAudioConfig.autoTranscribeImport {
+                services.settings.ttsAudioConfig.autoTranscribeImport = false
+                prefs.autoTranscribe = false
+                services.saveSettings()
+            }
         }
     }
 
@@ -1141,12 +1207,7 @@ public struct SettingsView: View {
                 Toggle("", isOn: Binding(
                     get: { services.settings.ttsAudioConfig.autoTranscribeImport },
                     set: { val in
-                        if val && !services.confirmSttModelDownloadIfNeeded(i18n: i18n) {
-                            return
-                        }
-                        services.settings.ttsAudioConfig.autoTranscribeImport = val
-                        vm.prefs.autoTranscribe = val
-                        services.saveSettings()
+                        _ = vm.setAutoTranscribeImport(val, i18n: i18n)
                     }
                 ))
                 .labelsHidden()

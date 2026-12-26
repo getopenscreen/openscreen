@@ -1359,6 +1359,55 @@ final class InteractionBehaviorTests: XCTestCase {
             0.0,
             accuracy: 0.001
         )
+
+        // RTL zoomed scrub/overlay/span coordinates stay aligned with physical track geometry.
+        XCTAssertEqual(
+            V4TimelineView.scrubOverlayLocalX(
+                timeSec: 18.0,
+                scrollOffsetPx: scrollPx4x,
+                pixelsPerSecond: pps4x,
+                usableTrackWidth: trackWidth,
+                isRTL: true
+            ),
+            0.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            V4TimelineView.scrubOverlayLocalX(
+                timeSec: 12.0,
+                scrollOffsetPx: scrollPx4x,
+                pixelsPerSecond: pps4x,
+                usableTrackWidth: trackWidth,
+                isRTL: true
+            ),
+            trackWidth,
+            accuracy: 0.001
+        )
+        let rtlStartX = V4TimelineView.trackSpanX(
+            startSec: 2.0,
+            width: 300,
+            scrollOffsetPx: 0,
+            pixelsPerSecond: 100,
+            usableTrackWidth: 1000,
+            isRTL: true
+        )
+        XCTAssertEqual(rtlStartX, 500, accuracy: 0.001)
+        let roundTripped = V4TimelineView.scrubTimeSec(
+            viewportX: insetLeft + V4TimelineView.scrubOverlayLocalX(
+                timeSec: 15.0,
+                scrollOffsetPx: scrollPx4x,
+                pixelsPerSecond: pps4x,
+                usableTrackWidth: trackWidth,
+                isRTL: true
+            ),
+            trackInsetLeft: insetLeft,
+            scrollOffsetPx: scrollPx4x,
+            pixelsPerSecond: pps4x,
+            timelineDuration: duration,
+            usableTrackWidth: trackWidth,
+            isRTL: true
+        )
+        XCTAssertEqual(roundTripped, 15.0, accuracy: 0.001)
     }
 
     func testTimelineEmptyBackgroundAndRulerMouseDragScrubPlayhead() throws {

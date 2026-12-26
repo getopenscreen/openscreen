@@ -1593,6 +1593,7 @@ public struct FloatingHUDView: View {
             .onChange(of: layoutSignature) { _ in
                 hud.schedulePanelSizeSync()
             }
+            .environment(\.layoutDirection, i18n.layoutDirection)
             .preferredColorScheme(.dark)
     }
 
@@ -2062,6 +2063,7 @@ private struct FloatingHUDPopoverContentView: View {
         .onExitCommand {
             hud.dismissActivePopover()
         }
+        .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(.dark)
     }
 

@@ -491,6 +491,7 @@ pub struct NativeTtsAudioConfig {
     pub fal_minimax_voice_id: Option<String>,
     pub whisper_model: String,
     pub stt_language: String,
+    #[serde(default)]
     pub auto_transcribe_import: bool,
     pub voice_enhance_enabled: bool,
     pub mute_recording: bool,
@@ -509,7 +510,7 @@ impl Default for NativeTtsAudioConfig {
             fal_minimax_voice_id: None,
             whisper_model: "Base".to_string(),
             stt_language: "auto".to_string(),
-            auto_transcribe_import: true,
+            auto_transcribe_import: false,
             voice_enhance_enabled: true,
             mute_recording: false,
         }
@@ -6508,6 +6509,42 @@ mod tests {
             let restored: NativeTtsAudioConfig = serde_json::from_value(legacy).unwrap();
             assert_eq!(restored, config);
         }
+    }
+
+    #[test]
+    fn auto_transcribe_import_defaults_off_and_preserves_saved_true() {
+        let default_cfg = NativeTtsAudioConfig::default();
+        assert!(!default_cfg.auto_transcribe_import);
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_auto_transcribe_optin_{}",
+            openscreen_core::store::next_unique_id("stt_optin")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Fresh install without tts-config.json keeps auto-transcribe off by default (#1733).
+        let fresh = load_persisted_settings(&dir);
+        assert!(!fresh.tts_audio_config.auto_transcribe_import);
+
+        // Existing user who explicitly opted in (autoTranscribeImport: true) keeps it enabled.
+        let mut opted_in = PersistedNativeSettings::default();
+        opted_in.tts_audio_config.auto_transcribe_import = true;
+        save_persisted_settings(&dir, &opted_in).unwrap();
+        let reloaded_true = load_persisted_settings(&dir);
+        assert!(reloaded_true.tts_audio_config.auto_transcribe_import);
+
+        // Legacy/partial tts-config.json omitting autoTranscribeImport defaults to false.
+        let mut partial = serde_json::to_value(&default_cfg).unwrap();
+        partial.as_object_mut().unwrap().remove("autoTranscribeImport");
+        std::fs::write(
+            dir.join(TTS_CONFIG_FILE),
+            serde_json::to_string_pretty(&partial).unwrap(),
+        )
+        .unwrap();
+        let reloaded_partial = load_persisted_settings(&dir);
+        assert!(!reloaded_partial.tts_audio_config.auto_transcribe_import);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

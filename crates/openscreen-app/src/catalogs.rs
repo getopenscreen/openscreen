@@ -273,7 +273,7 @@ pub const DEFAULT_STYLE_RANGES: StyleRanges = StyleRanges {
     cam_roundness_default_rectangle:
         openscreen_core::style_math::DEFAULT_WEBCAM_ROUNDNESS_RECTANGLE,
     cam_crop_min_side: openscreen_core::style_math::WEBCAM_FREE_MIN_CROP_SIZE,
-    cursor_size_min: 1.5,
+    cursor_size_min: 0.5,
     cursor_size_max: 6.0,
     cursor_size_default: 3.6,
 };
@@ -457,6 +457,9 @@ mod tests {
         assert_eq!(DEFAULT_STYLE_RANGES.cam_size_pct_max, 60);
         assert_eq!(DEFAULT_STYLE_RANGES.cam_size_pct_default, 40);
         assert_eq!(DEFAULT_STYLE_RANGES.cam_crop_min_side, 0.15);
+        assert_eq!(DEFAULT_STYLE_RANGES.cursor_size_min, 0.5);
+        assert_eq!(DEFAULT_STYLE_RANGES.cursor_size_max, 6.0);
+        assert_eq!(DEFAULT_STYLE_RANGES.cursor_size_default, 3.6);
     }
 
     #[test]

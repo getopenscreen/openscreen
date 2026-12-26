@@ -1965,10 +1965,12 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 let cat = cat_ref.borrow().clone();
                 let dlg = crate::widgets::dialogs::build_whisper_download_opt_in_dialog(&cat, false);
                 let run_cb = Rc::clone(&run_regen);
+                let cfg_cb = cfg_dir.clone();
                 dlg.connect_response(None, move |_, resp| {
                     if crate::stt_client::WhisperDownloadChoice::from_response(resp)
                         == crate::stt_client::WhisperDownloadChoice::Download
                     {
+                        crate::stt_client::enable_auto_transcribe_after_download_opt_in(&cfg_cb);
                         run_cb(aid.clone(), orig_path.clone(), vocab.clone(), lang_code.clone());
                     }
                 });

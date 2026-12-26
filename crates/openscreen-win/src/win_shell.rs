@@ -1499,6 +1499,7 @@ struct SttJobState {
     pending_stt_status: Option<String>,
     pending_settings_status: Option<String>,
     pending_error: Option<String>,
+    pending_auto_enable_auto_transcribe: bool,
     finished: bool,
 }
 
@@ -3750,6 +3751,19 @@ impl Win32PilotSession {
             if let Some(msg) = stt.pending_status.take() {
                 self.ctx.state.status_banner = Some(msg);
                 self.ctx.needs_render = true;
+            }
+            if stt.pending_auto_enable_auto_transcribe {
+                stt.pending_auto_enable_auto_transcribe = false;
+                self.ctx.stt_download_confirmed = true;
+                if !self.ctx.state.auto_transcribe_import {
+                    self.ctx.state.auto_transcribe_import = true;
+                    let _ = save_persisted_settings(
+                        &self.ctx.state.settings_dir,
+                        &self.ctx.state.to_persisted_settings(),
+                    );
+                    self.ctx.layout_dirty = true;
+                    self.ctx.needs_render = true;
+                }
             }
             if let Some((project, clip_id, tr)) = stt.pending_transcript.take() {
                 let state = &mut self.ctx.state;
@@ -11894,6 +11908,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                     Ok(_) => {
                                         s.phase = SttPhase::Idle;
                                         s.progress_pct = 100.0;
+                                        s.pending_auto_enable_auto_transcribe = true;
                                         let msg = format!("Downloaded Whisper {mname} model");
                                         s.pending_settings_status = Some(msg.clone());
                                         s.pending_status = Some(msg);
@@ -11990,6 +12005,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                     Ok(()) => {
                                         s.phase = SttPhase::Idle;
                                         s.progress_pct = 100.0;
+                                        if missing_stt_models_download_mb(&config_dir).is_none() {
+                                            s.pending_auto_enable_auto_transcribe = true;
+                                        }
                                         let msg = "Downloaded Silero VAD model".to_string();
                                         s.pending_settings_status = Some(msg.clone());
                                         s.pending_status = Some(msg);
@@ -12199,18 +12217,22 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 InspectorControlAction::ToggleAutoTranscribe => {
-                    let turning_on = !ctx.state.auto_transcribe_import;
-                    if turning_on {
-                        if let Some(approx_mb) =
-                            missing_stt_models_download_mb(&ctx.state.settings_dir)
-                        {
-                            if !ctx.stt_download_confirmed
-                                && !confirm_stt_model_download(hwnd, &ctx.state.locale, approx_mb)
-                            {
-                                return;
-                            }
-                            ctx.stt_download_confirmed = true;
-                        }
+                    let missing_mb = missing_stt_models_download_mb(&ctx.state.settings_dir);
+                    let outcome = apply_auto_transcribe_toggle(
+                        ctx.state.auto_transcribe_import,
+                        missing_mb.is_none(),
+                        ctx.stt_download_confirmed,
+                        || {
+                            confirm_stt_model_download(
+                                hwnd,
+                                &ctx.state.locale,
+                                missing_mb.unwrap_or(DEFAULT_STT_DOWNLOAD_APPROX_MB),
+                            )
+                        },
+                    );
+                    ctx.stt_download_confirmed = outcome.confirmed;
+                    if outcome.auto_transcribe == ctx.state.auto_transcribe_import {
+                        return;
                     }
                     ctx.state
                         .apply_panel_action(InspectorControlAction::ToggleAutoTranscribe);
@@ -12221,13 +12243,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
                     }
                     if ctx.state.auto_transcribe_import {
-                        if missing_stt_models_download_mb(&ctx.state.settings_dir).is_some() {
-                            enqueue_auto_transcribe_for_doc(ctx);
-                            if !ctx.stt_job.lock().is_ok_and(|s| s.running) {
-                                spawn_stt_models_download(ctx);
-                            }
-                        } else {
-                            enqueue_auto_transcribe_for_doc(ctx);
+                        enqueue_auto_transcribe_for_doc(ctx);
+                        if outcome.start_download && !ctx.stt_job.lock().is_ok_and(|s| s.running) {
+                            spawn_stt_models_download(ctx);
                         }
                     }
                     ctx.uia_deferred = true;
@@ -13671,6 +13689,61 @@ fn decide_stt_model_download(
     }
 }
 
+/// First-time opt-in confirmation (when models were missing and user confirmed the download)
+/// enables `auto_transcribe_import`. When models are already installed, manual transcription
+/// preserves the user's explicit `auto_transcribe_import` choice (#1733).
+fn should_auto_enable_after_stt_confirmation(
+    models_installed_before: bool,
+    confirmed_download: bool,
+) -> bool {
+    !models_installed_before && confirmed_download
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AutoTranscribeToggleOutcome {
+    auto_transcribe: bool,
+    confirmed: bool,
+    start_download: bool,
+}
+
+/// Bidirectional Settings toggle state machine (#1733): turning `auto_transcribe_import` ON
+/// while models are missing prompts for confirmation; accepting persists `true` and starts the
+/// model download immediately, while cancelling reverts to `false`.
+fn apply_auto_transcribe_toggle(
+    currently_on: bool,
+    models_installed: bool,
+    confirmed_in_session: bool,
+    confirm_fn: impl FnOnce() -> bool,
+) -> AutoTranscribeToggleOutcome {
+    if currently_on {
+        return AutoTranscribeToggleOutcome {
+            auto_transcribe: false,
+            confirmed: confirmed_in_session,
+            start_download: false,
+        };
+    }
+    if models_installed {
+        return AutoTranscribeToggleOutcome {
+            auto_transcribe: true,
+            confirmed: confirmed_in_session,
+            start_download: false,
+        };
+    }
+    let confirmed = confirmed_in_session || confirm_fn();
+    if !confirmed {
+        return AutoTranscribeToggleOutcome {
+            auto_transcribe: false,
+            confirmed: false,
+            start_download: false,
+        };
+    }
+    AutoTranscribeToggleOutcome {
+        auto_transcribe: true,
+        confirmed: true,
+        start_download: true,
+    }
+}
+
 fn stt_models_not_downloaded_hint(locale: &str) -> &'static str {
     if locale.starts_with("fr") {
         "Modèles vocaux (~266 Mo) non téléchargés. Téléchargez-les dans Paramètres → Transcription."
@@ -13928,6 +14001,16 @@ fn spawn_stt_transcription(
                 return;
             }
             ctx.stt_download_confirmed = true;
+            if should_auto_enable_after_stt_confirmation(missing_mb.is_none(), true)
+                && !ctx.state.auto_transcribe_import
+            {
+                ctx.state.auto_transcribe_import = true;
+                let _ = save_persisted_settings(
+                    &ctx.state.settings_dir,
+                    &ctx.state.to_persisted_settings(),
+                );
+                ctx.layout_dirty = true;
+            }
         }
     }
     let french = ctx.state.locale.starts_with("fr");
@@ -17145,5 +17228,68 @@ mod perf_regression_tests {
         assert!(en_confirm.contains("266 MB") && en_confirm.contains("Hugging Face"));
         let (_, fr_confirm) = stt_model_download_confirm_text("fr", 266);
         assert!(fr_confirm.contains("266 Mo") && fr_confirm.contains("Hugging Face"));
+
+        // Direction 1: first-time opt-in confirmation enables auto_transcribe_import, whereas
+        // already-installed models preserve an explicit user `false`.
+        assert!(should_auto_enable_after_stt_confirmation(false, true));
+        assert!(!should_auto_enable_after_stt_confirmation(false, false));
+        assert!(!should_auto_enable_after_stt_confirmation(true, true));
+
+        // Direction 2: enabling auto_transcribe_import in Settings while models are missing
+        // prompts and starts download immediately when accepted, or reverts to false if cancelled.
+        let mut prompts = 0;
+        let cancelled = apply_auto_transcribe_toggle(false, false, false, || {
+            prompts += 1;
+            false
+        });
+        assert_eq!(
+            cancelled,
+            AutoTranscribeToggleOutcome {
+                auto_transcribe: false,
+                confirmed: false,
+                start_download: false,
+            }
+        );
+        assert_eq!(prompts, 1);
+
+        let accepted = apply_auto_transcribe_toggle(false, false, false, || {
+            prompts += 1;
+            true
+        });
+        assert_eq!(
+            accepted,
+            AutoTranscribeToggleOutcome {
+                auto_transcribe: true,
+                confirmed: true,
+                start_download: true,
+            }
+        );
+        assert_eq!(prompts, 2);
+
+        // When models are already installed, toggling ON enables without prompting or downloading.
+        let already_installed = apply_auto_transcribe_toggle(false, true, false, || {
+            panic!("must not prompt when models are already installed")
+        });
+        assert_eq!(
+            already_installed,
+            AutoTranscribeToggleOutcome {
+                auto_transcribe: true,
+                confirmed: false,
+                start_download: false,
+            }
+        );
+
+        // Toggling OFF never prompts or downloads.
+        let turned_off = apply_auto_transcribe_toggle(true, true, true, || {
+            panic!("must not prompt when turning auto-transcribe off")
+        });
+        assert_eq!(
+            turned_off,
+            AutoTranscribeToggleOutcome {
+                auto_transcribe: false,
+                confirmed: true,
+                start_download: false,
+            }
+        );
     }
 }

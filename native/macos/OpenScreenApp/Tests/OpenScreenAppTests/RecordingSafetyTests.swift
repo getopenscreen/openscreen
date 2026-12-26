@@ -347,7 +347,7 @@ final class RecordingSafetyTests: XCTestCase {
         let fr = LocalizationManager(locale: "fr")
         var alertCount = 0
 
-        // Declining the localized ~266 MB download prompt blocks download and leaves approval false.
+        // Declining the localized ~266 MB download prompt blocks download and leaves approval + auto-transcribe false.
         let declined = services.confirmSttModelDownloadIfNeeded(i18n: en) { alert in
             alertCount += 1
             XCTAssertTrue(alert.informativeText.contains("266 MB"), "Expected ~266 MB size in body: \(alert.informativeText)")
@@ -356,9 +356,10 @@ final class RecordingSafetyTests: XCTestCase {
         }
         XCTAssertFalse(declined)
         XCTAssertFalse(services.sttDownloadApprovedForSession)
+        XCTAssertFalse(services.settings.ttsAudioConfig.autoTranscribeImport)
         XCTAssertEqual(alertCount, 1)
 
-        // Approving in French records session approval so subsequent calls do not double-prompt.
+        // Approving in French records session approval AND auto-enables + persists autoTranscribeImport.
         let approved = services.confirmSttModelDownloadIfNeeded(i18n: fr) { alert in
             alertCount += 1
             XCTAssertTrue(alert.informativeText.contains("266 MB"), "Expected ~266 MB size in FR body: \(alert.informativeText)")
@@ -367,6 +368,9 @@ final class RecordingSafetyTests: XCTestCase {
         }
         XCTAssertTrue(approved)
         XCTAssertTrue(services.sttDownloadApprovedForSession)
+        XCTAssertTrue(services.settings.ttsAudioConfig.autoTranscribeImport)
+        let persistedAfterConfirm = try OpenScreenAppServices.loadSettings(configDir: root)
+        XCTAssertTrue(persistedAfterConfirm.ttsAudioConfig.autoTranscribeImport)
         XCTAssertEqual(alertCount, 2)
 
         // Already approved this session -> proceeds without prompting again.
@@ -376,8 +380,11 @@ final class RecordingSafetyTests: XCTestCase {
         })
         XCTAssertEqual(alertCount, 2)
 
-        // When a local Whisper model exists on disk, skips the prompt even without session approval.
+        // When a local Whisper model exists on disk and the user manually turned autoTranscribeImport OFF,
+        // manual transcription skips the prompt and MUST preserve the user's explicit `false`.
         services.sttDownloadApprovedForSession = false
+        services.settings.ttsAudioConfig.autoTranscribeImport = false
+        services.saveSettings()
         let modelDir = root.appendingPathComponent("stt-models/whisper-ggml", isDirectory: true)
         try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
         try Data(repeating: 0xAB, count: 64).write(to: modelDir.appendingPathComponent("ggml-small-q8_0.bin"))
@@ -386,6 +393,76 @@ final class RecordingSafetyTests: XCTestCase {
             alertCount += 1
             return .alertSecondButtonReturn
         })
+        XCTAssertFalse(services.settings.ttsAudioConfig.autoTranscribeImport)
         XCTAssertEqual(alertCount, 2)
+    }
+
+    func testWhisperSettingsToggleDownloadAndDeleteBidirectionalSync() throws {
+        let services = AppServicesStore(configDir: root, secretStore: InMemorySecretStore())
+        let vm = SettingsViewModel(secretStore: InMemorySecretStore(), services: services)
+        let en = LocalizationManager(locale: "en")
+        var startedDownloads: [WhisperModelOption] = []
+
+        // Enabling in Settings while model is missing: cancelling reverts to false and starts no download.
+        let cancelled = vm.setAutoTranscribeImport(
+            true,
+            i18n: en,
+            runAlert: { _ in .alertSecondButtonReturn },
+            startDownload: { startedDownloads.append($0) }
+        )
+        XCTAssertFalse(cancelled)
+        XCTAssertFalse(services.settings.ttsAudioConfig.autoTranscribeImport)
+        XCTAssertFalse(vm.prefs.autoTranscribe)
+        XCTAssertTrue(startedDownloads.isEmpty)
+
+        // Accepting persists true and immediately kicks off downloading the canonical Small model.
+        let accepted = vm.setAutoTranscribeImport(
+            true,
+            i18n: en,
+            runAlert: { _ in .alertFirstButtonReturn },
+            startDownload: { startedDownloads.append($0) }
+        )
+        XCTAssertTrue(accepted)
+        XCTAssertTrue(services.settings.ttsAudioConfig.autoTranscribeImport)
+        XCTAssertTrue(vm.prefs.autoTranscribe)
+        XCTAssertEqual(startedDownloads.map(\.fileName), ["ggml-small-q8_0.bin"])
+        XCTAssertTrue(try OpenScreenAppServices.loadSettings(configDir: root).ttsAudioConfig.autoTranscribeImport)
+
+        // Deleting the last installed Whisper model resets session approval AND flips autoTranscribeImport back to false.
+        let modelDir = root.appendingPathComponent("stt-models/whisper-ggml", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        try Data(repeating: 0xCD, count: 64).write(to: modelDir.appendingPathComponent("ggml-small-q8_0.bin"))
+        vm.refreshInstalledWhisperModels()
+        XCTAssertTrue(vm.installedWhisperFiles.contains("ggml-small-q8_0.bin"))
+        vm.deleteWhisperModel(SettingsViewModel.defaultDownloadWhisperModel)
+        XCTAssertFalse(services.hasLocalSttModelsInstalled)
+        XCTAssertFalse(services.sttDownloadApprovedForSession)
+        XCTAssertFalse(services.settings.ttsAudioConfig.autoTranscribeImport)
+        XCTAssertFalse(vm.prefs.autoTranscribe)
+        XCTAssertFalse(try OpenScreenAppServices.loadSettings(configDir: root).ttsAudioConfig.autoTranscribeImport)
+
+        // Explicit Settings Download button completion auto-enables and persists autoTranscribeImport.
+        try Data(repeating: 0xEF, count: 64).write(to: modelDir.appendingPathComponent("ggml-small-q8_0.bin"))
+        vm.completeWhisperModelDownload(SettingsViewModel.defaultDownloadWhisperModel)
+        XCTAssertTrue(services.settings.ttsAudioConfig.autoTranscribeImport)
+        XCTAssertTrue(vm.prefs.autoTranscribe)
+        XCTAssertTrue(try OpenScreenAppServices.loadSettings(configDir: root).ttsAudioConfig.autoTranscribeImport)
+
+        // With model installed, manually toggling OFF then ON does not trigger a redundant download.
+        XCTAssertFalse(vm.setAutoTranscribeImport(false, i18n: en))
+        XCTAssertFalse(services.settings.ttsAudioConfig.autoTranscribeImport)
+        startedDownloads.removeAll()
+        let reEnabled = vm.setAutoTranscribeImport(
+            true,
+            i18n: en,
+            runAlert: { _ in
+                XCTFail("Must not prompt when Whisper model is already installed")
+                return .alertSecondButtonReturn
+            },
+            startDownload: { startedDownloads.append($0) }
+        )
+        XCTAssertTrue(reEnabled)
+        XCTAssertTrue(services.settings.ttsAudioConfig.autoTranscribeImport)
+        XCTAssertTrue(startedDownloads.isEmpty)
     }
 }

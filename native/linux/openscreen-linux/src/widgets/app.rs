@@ -1846,7 +1846,13 @@ impl OpenScreenAppWindow {
                     return;
                 }
                 let (enabled, configured_model) = {
-                    let s = set_ref.borrow();
+                    let disk_auto = openscreen_app::settings_store::load_persisted_settings(&cfg_ref)
+                        .tts_audio_config
+                        .auto_transcribe_import;
+                    let mut s = set_ref.borrow_mut();
+                    if disk_auto && !s.tts_audio_config.auto_transcribe_import {
+                        s.tts_audio_config.auto_transcribe_import = true;
+                    }
                     (
                         s.tts_audio_config.auto_transcribe_import,
                         s.tts_audio_config.whisper_model.clone(),
@@ -2173,9 +2179,17 @@ impl OpenScreenAppWindow {
             let ad_ref = Rc::clone(&active_dialog);
             let ch = Rc::clone(&on_doc_changed);
             let chat_ref = Rc::clone(&chat_slot);
+            let consent_ref = Rc::clone(&whisper_consent);
             Rc::new(move |initial_tab: AiSettingsTab| {
                 if let Some(prev) = ad_ref.borrow_mut().take() {
                     prev.close();
+                }
+                {
+                    let disk_auto =
+                        openscreen_app::settings_store::load_persisted_settings(&dir_ref)
+                            .tts_audio_config
+                            .auto_transcribe_import;
+                    s_ref.borrow_mut().tts_audio_config.auto_transcribe_import = disk_auto;
                 }
                 let on_ai_settings_changed: Rc<dyn Fn()> = {
                     let (chat_r, cat_r) = (Rc::clone(&chat_ref), Rc::clone(&cat_ref));
@@ -2200,9 +2214,17 @@ impl OpenScreenAppWindow {
                     &cat_ref.borrow(),
                 );
                 let (chat_ref, cat_ref) = (Rc::clone(&chat_ref), Rc::clone(&cat_ref));
+                let s_close = Rc::clone(&s_ref);
+                let dir_close = dir_ref.clone();
+                let consent_close = Rc::clone(&consent_ref);
                 dlg.connect_closed(move |_| {
                     if let Some(chat) = chat_ref.borrow().as_ref() {
                         chat.refresh(&cat_ref.borrow());
+                    }
+                    if needs_whisper_model_download(&dir_close, None)
+                        && !s_close.borrow().tts_audio_config.auto_transcribe_import
+                    {
+                        consent_close.borrow_mut().reset();
                     }
                 });
                 present_responsive_dialog(&dlg, &win_ref);

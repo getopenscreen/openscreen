@@ -222,6 +222,81 @@ impl WhisperDownloadConsent {
     pub fn is_approved(&self) -> bool {
         self.approved
     }
+
+    pub fn reset(&mut self) {
+        self.prompt_open = false;
+        self.approved = false;
+        self.declined_this_session = false;
+        self.pending_asset_ids.clear();
+    }
+}
+
+/// Decision for toggling `auto_transcribe_import` in Linux Preferences (#1733).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsAutoTranscribeAction {
+    /// Turning automatic transcription OFF: persist `false`, no prompt, no download.
+    KeepDisabled,
+    /// Turning automatic transcription ON when a compatible model is already installed.
+    EnableNoDownload,
+    /// Turning automatic transcription ON when models are missing: show ~266 MB prompt,
+    /// and if accepted persist `true` and kick off background download immediately.
+    PromptThenEnableAndDownload,
+}
+
+pub fn decide_settings_auto_transcribe_toggle(
+    turning_on: bool,
+    model_missing: bool,
+) -> SettingsAutoTranscribeAction {
+    if !turning_on {
+        SettingsAutoTranscribeAction::KeepDisabled
+    } else if model_missing {
+        SettingsAutoTranscribeAction::PromptThenEnableAndDownload
+    } else {
+        SettingsAutoTranscribeAction::EnableNoDownload
+    }
+}
+
+/// Called after the user confirms a first-time ~266 MB Whisper/VAD download (transitioning
+/// from "model missing -> user confirms download"): enables and persists
+/// `auto_transcribe_import = true` (#1733).
+/// Callers only invoke this when `needs_whisper_model_download(...)` was `true`, so manual
+/// transcription with an already-installed model preserves an explicit user `false`.
+pub fn enable_auto_transcribe_after_download_opt_in(config_dir: &Path) -> bool {
+    let mut settings = openscreen_app::settings_store::load_persisted_settings(config_dir);
+    if settings.tts_audio_config.auto_transcribe_import {
+        return false;
+    }
+    settings.tts_audio_config.auto_transcribe_import = true;
+    let _ = openscreen_app::settings_store::save_persisted_settings(config_dir, &settings);
+    true
+}
+
+/// Core state transition for model deletion: when `model_missing` is true and
+/// `auto_transcribe_import` is currently enabled, flips it back to `false` and persists (#1733).
+pub fn disable_auto_transcribe_when_missing(
+    config_dir: &Path,
+    settings: &mut openscreen_app::settings_store::PersistedNativeSettings,
+    model_missing: bool,
+) -> bool {
+    if model_missing && settings.tts_audio_config.auto_transcribe_import {
+        settings.tts_audio_config.auto_transcribe_import = false;
+        let _ = openscreen_app::settings_store::save_persisted_settings(config_dir, settings);
+        return true;
+    }
+    false
+}
+
+/// After deleting a Whisper model in Settings, if no compatible local Whisper model remains on
+/// disk, flips `auto_transcribe_import` back to `false` and persists (#1733).
+pub fn disable_auto_transcribe_if_models_missing(
+    config_dir: &Path,
+    settings: &mut openscreen_app::settings_store::PersistedNativeSettings,
+) -> bool {
+    disable_auto_transcribe_when_missing(
+        config_dir,
+        settings,
+        needs_whisper_model_download(config_dir, None),
+    )
 }
 
 #[cfg(test)]
@@ -380,5 +455,99 @@ mod tests {
         std::fs::write(&model_file, b"stub").unwrap();
         assert!(!needs_whisper_model_download(&dir, None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bidirectional_whisper_opt_in_syncs_confirm_settings_toggle_and_delete() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openscreen_linux_stt_bidir_{}",
+            openscreen_core::store::next_unique_id("b")
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // Direction 2: Settings toggle decision state machine.
+        assert_eq!(
+            decide_settings_auto_transcribe_toggle(true, true),
+            SettingsAutoTranscribeAction::PromptThenEnableAndDownload
+        );
+        assert_eq!(
+            decide_settings_auto_transcribe_toggle(true, false),
+            SettingsAutoTranscribeAction::EnableNoDownload
+        );
+        assert_eq!(
+            decide_settings_auto_transcribe_toggle(false, true),
+            SettingsAutoTranscribeAction::KeepDisabled
+        );
+        assert_eq!(
+            decide_settings_auto_transcribe_toggle(false, false),
+            SettingsAutoTranscribeAction::KeepDisabled
+        );
+
+        // Fresh default is false.
+        assert!(
+            !openscreen_app::settings_store::load_persisted_settings(&tmp)
+                .tts_audio_config
+                .auto_transcribe_import
+        );
+
+        // Direction 1: first-time download opt-in confirmation enables & persists auto_transcribe_import.
+        assert!(enable_auto_transcribe_after_download_opt_in(&tmp));
+        assert!(
+            openscreen_app::settings_store::load_persisted_settings(&tmp)
+                .tts_audio_config
+                .auto_transcribe_import
+        );
+        // Second call when already enabled is a no-op returning false.
+        assert!(!enable_auto_transcribe_after_download_opt_in(&tmp));
+
+        // Once model is on disk, manual transcribe sees needs_whisper_model_download == false
+        // and therefore preserves a user's explicit `auto_transcribe_import = false`.
+        let ggml_dir = tmp.join("stt-models").join("whisper-ggml");
+        std::fs::create_dir_all(&ggml_dir).unwrap();
+        let small = ggml_dir.join("ggml-small-q8_0.bin");
+        std::fs::write(&small, b"model").unwrap();
+        let mut s = openscreen_app::settings_store::load_persisted_settings(&tmp);
+        s.tts_audio_config.auto_transcribe_import = false;
+        openscreen_app::settings_store::save_persisted_settings(&tmp, &s).unwrap();
+        assert!(!needs_whisper_model_download(&tmp, Some("small")));
+        assert!(!disable_auto_transcribe_when_missing(&tmp, &mut s, false));
+        assert!(
+            !openscreen_app::settings_store::load_persisted_settings(&tmp)
+                .tts_audio_config
+                .auto_transcribe_import
+        );
+
+        // Deleting the last Whisper model flips auto_transcribe_import back to false and persists.
+        s.tts_audio_config.auto_transcribe_import = true;
+        openscreen_app::settings_store::save_persisted_settings(&tmp, &s).unwrap();
+        assert!(!disable_auto_transcribe_when_missing(&tmp, &mut s, false));
+        assert!(s.tts_audio_config.auto_transcribe_import);
+
+        std::fs::remove_file(&small).unwrap();
+        assert!(disable_auto_transcribe_when_missing(&tmp, &mut s, true));
+        assert!(!s.tts_audio_config.auto_transcribe_import);
+        assert!(
+            !openscreen_app::settings_store::load_persisted_settings(&tmp)
+                .tts_audio_config
+                .auto_transcribe_import
+        );
+
+        // Resetting session consent after model deletion forces a fresh prompt.
+        let mut consent = WhisperDownloadConsent::default();
+        assert_eq!(
+            consent.evaluate_auto_transcribe("x1", true),
+            AutoTranscribeGate::PromptUser
+        );
+        let _ = consent.resolve_choice(WhisperDownloadChoice::Download);
+        assert!(consent.is_approved());
+        consent.reset();
+        assert!(!consent.is_approved());
+        assert_eq!(
+            consent.evaluate_auto_transcribe("x2", true),
+            AutoTranscribeGate::PromptUser
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

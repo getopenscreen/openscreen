@@ -3606,6 +3606,7 @@ private extension FloatingInspectorView {
 }
 
 private struct CustomGradientPopoverView: View {
+    @ObservedObject private var i18n = LocalizationManager.shared
     let startHex: String
     let endHex: String
     let angleDeg: Double

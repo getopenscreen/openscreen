@@ -98,9 +98,109 @@ pub fn is_cjk_locale(locale: &str) -> bool {
     matches!(norm, "ja-JP" | "ko-KR" | "zh-CN" | "zh-TW")
 }
 
-/// Built-in English fallback labels when external `src/i18n/locales/` JSON files are not on disk.
-fn builtin_fallback(key: &str) -> Option<&'static str> {
+/// Built-in English/French fallback labels when external `src/i18n/locales/` JSON files
+/// are not on disk or do not yet contain a key.
+fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> {
+    let fr = locale.starts_with("fr");
     Some(match key {
+        "common.actions.cancel" => {
+            if fr {
+                "Annuler"
+            } else {
+                "Cancel"
+            }
+        }
+        "dialogs.recording.quitTitle" => {
+            if fr {
+                "Un enregistrement est en cours. Enregistrer avant de quitter ?"
+            } else {
+                "A recording is in progress. Save before quitting?"
+            }
+        }
+        "dialogs.recording.quitDetail" => {
+            if fr {
+                "OpenScreen est toujours en train d'enregistrer. Enregistrez et quittez pour conserver la capture, ignorez et quittez, ou annulez pour continuer l'enregistrement."
+            } else {
+                "OpenScreen is still recording. Save and quit to keep your recording, discard and quit, or cancel to keep recording."
+            }
+        }
+        "dialogs.recording.saveAndQuit" => {
+            if fr {
+                "Enregistrer et quitter"
+            } else {
+                "Save & Quit"
+            }
+        }
+        "dialogs.recording.discardAndQuit" => {
+            if fr {
+                "Ignorer et quitter"
+            } else {
+                "Discard & Quit"
+            }
+        }
+        "dialogs.recording.quitSaveFailedTitle" => {
+            if fr {
+                "Impossible d'enregistrer la capture"
+            } else {
+                "Recording could not be saved"
+            }
+        }
+        "dialogs.recording.quitSaveFailedDetail" => {
+            if fr {
+                "La capture n'a pas pu être terminée et enregistrée. Quittez quand même et perdez-la, ou annulez pour rester dans OpenScreen."
+            } else {
+                "The recording could not be finished and saved. Quit anyway and lose it, or cancel to stay in OpenScreen."
+            }
+        }
+        "dialogs.recording.quitAnyway" => {
+            if fr {
+                "Quitter quand même"
+            } else {
+                "Quit Anyway"
+            }
+        }
+        "dialogs.sttDownload.title" => {
+            if fr {
+                "Télécharger les modèles de reconnaissance vocale ?"
+            } else {
+                "Download speech recognition models?"
+            }
+        }
+        "dialogs.sttDownload.body" => {
+            if fr {
+                "La transcription locale nécessite le téléchargement des modèles de reconnaissance vocale Whisper et de détection de voix (~266 Mo). Rien n'est téléchargé sans votre accord."
+            } else {
+                "Local transcription requires downloading the Whisper speech recognition and voice detection models (~266 MB). Nothing is downloaded without your approval."
+            }
+        }
+        "dialogs.sttDownload.confirm" => {
+            if fr {
+                "Télécharger (~266 Mo)"
+            } else {
+                "Download (~266 MB)"
+            }
+        }
+        "dialogs.sttDownload.notNow" => {
+            if fr {
+                "Plus tard"
+            } else {
+                "Not now"
+            }
+        }
+        "dialogs.sttDownload.disableAuto" => {
+            if fr {
+                "Ne plus demander"
+            } else {
+                "Don't ask again"
+            }
+        }
+        "editor.project.openFailed" => {
+            if fr {
+                "Impossible d'ouvrir le projet"
+            } else {
+                "Could not open project"
+            }
+        }
         "editor.topbar.modes.media" => "Media",
         "editor.topbar.modes.edit" => "Edit",
         "editor.topbar.modes.rec" => "Record",
@@ -195,7 +295,7 @@ impl LocaleCatalog {
     }
 
     pub fn t(&self, key: &str) -> String {
-        let fallback = builtin_fallback(key).unwrap_or(key);
+        let fallback = builtin_fallback_for_locale(&self.locale, key).unwrap_or(key);
         self.bundle.get(key, fallback).to_string()
     }
 
@@ -381,5 +481,37 @@ mod tests {
         assert_eq!(fr.t_or("settings.effects.blurBg", "Blur background"), "Flou arrière-plan");
         assert_eq!(fr.t_or("editor.exportDialog.title", "Export"), "Exporter");
         assert_eq!(fr.t_or("editor.providerSettings.title", "AI settings"), "Paramètres IA");
+    }
+
+    #[test]
+    fn en_and_fr_fallbacks_cover_quit_stt_opt_in_and_project_open_error() {
+        let en = LocaleCatalog::load("en", None);
+        let fr = LocaleCatalog::load("fr", None);
+
+        assert_eq!(
+            en.t("dialogs.recording.quitTitle"),
+            "A recording is in progress. Save before quitting?"
+        );
+        assert_eq!(en.t("dialogs.recording.saveAndQuit"), "Save & Quit");
+        assert_eq!(en.t("dialogs.recording.discardAndQuit"), "Discard & Quit");
+        assert!(en.t("dialogs.sttDownload.body").contains("266 MB"));
+        assert!(en.t("dialogs.sttDownload.confirm").contains("266 MB"));
+        assert_eq!(en.t("editor.project.openFailed"), "Could not open project");
+
+        assert!(fr.t("dialogs.recording.quitTitle").contains("enregistrement"));
+        assert_eq!(
+            fr.t("dialogs.recording.saveAndQuit"),
+            "Enregistrer et quitter"
+        );
+        assert_eq!(
+            fr.t("dialogs.recording.discardAndQuit"),
+            "Ignorer et quitter"
+        );
+        assert!(fr.t("dialogs.sttDownload.body").contains("266 Mo"));
+        assert!(fr.t("dialogs.sttDownload.confirm").contains("266 Mo"));
+        assert_eq!(
+            fr.t("editor.project.openFailed"),
+            "Impossible d'ouvrir le projet"
+        );
     }
 }

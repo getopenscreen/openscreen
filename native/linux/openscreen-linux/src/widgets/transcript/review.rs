@@ -1,6 +1,7 @@
 //! « Générer… » review. Every choice lives in a scratch plan of the shared core:
 //! playback and the project only change once the user applies it.
 use super::*;
+use libadwaita::prelude::{AdwApplicationWindowExt, AdwDialogExt};
 use openscreen_core::narration::review::{self as core_review, Choice, Plan};
 
 fn tr(fr: bool, french: &'static str, english: &'static str) -> &'static str {
@@ -317,7 +318,20 @@ pub(super) fn open(p: &Rc<Pane>) {
             }
             dlg.close();
             match (next.get(), current(&p)) {
-                (Next::Settings, _) => (p.open_preferences)(),
+                (Next::Settings, _) => {
+                    // Closing the settings returns to the summary, unless they opened something else.
+                    let weak = weak.clone();
+                    (p.open_preferences)().connect_closed(move |_| {
+                        let weak = weak.clone();
+                        glib::idle_add_local_once(move || {
+                            let Some(p) = weak.upgrade() else { return };
+                            let window = p.view.root().and_downcast::<libadwaita::ApplicationWindow>();
+                            if window.is_some_and(|w| w.visible_dialog().is_none()) {
+                                open(&p);
+                            }
+                        });
+                    });
+                }
                 (Next::Apply, Ok(plan)) => media::generate(&p, plan.into_document()),
                 (_, Err(e)) => p.message(&e.to_string()),
                 _ => {}

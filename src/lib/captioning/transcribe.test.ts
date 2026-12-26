@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 
+import { STT_CANCELLED } from "../../../electron/stt/transcriptionContract";
 import { transcribeSourceFileToSegments } from "./transcribe";
 
 /**
@@ -162,5 +163,16 @@ describe("transcribeSourceFileToSegments", () => {
 			transcribeSourceFileToSegments("/tmp/a.mp4", { signal: controller.signal }),
 		).rejects.toMatchObject({ name: "AbortError" });
 		expect(mockApi.transcribe).not.toHaveBeenCalled();
+	});
+
+	it("converts an IPC-wrapped STT cancellation into AbortError even without a caller abort", async () => {
+		mockApi.transcribe.mockRejectedValueOnce(
+			new Error(
+				`Error invoking remote method 'stt:transcribe': Error: ${STT_CANCELLED}: Transcription cancelled`,
+			),
+		);
+		await expect(transcribeSourceFileToSegments("/tmp/a.mp4")).rejects.toMatchObject({
+			name: "AbortError",
+		});
 	});
 });

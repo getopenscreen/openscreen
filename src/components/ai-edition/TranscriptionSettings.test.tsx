@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { useTranscriptionStore } from "@/lib/ai-edition/store/transcriptionStore";
@@ -154,5 +154,98 @@ describe("TranscriptionSettings", () => {
 		await waitFor(() => {
 			expect(screen.getByRole("alert")).toHaveTextContent("Could not remove the speech models");
 		});
+	});
+
+	it("refreshes model info after a download finishes while settings stays mounted", async () => {
+		let statusListener: (event: { phase: "model" | "transcribe" }) => void = () => undefined;
+		const getModelsInfo = vi
+			.fn()
+			.mockResolvedValueOnce({
+				modelsPresent: false,
+				diskBytes: 0,
+				downloadBytes: 264_885_098,
+			})
+			.mockResolvedValueOnce({
+				modelsPresent: true,
+				diskBytes: 264_885_098,
+				downloadBytes: 264_885_098,
+			});
+		window.electronAPI = {
+			stt: {
+				getModelsInfo,
+				removeModels: vi.fn(),
+				onStatus: vi.fn((cb: (event: { phase: "model" | "transcribe" }) => void) => {
+					statusListener = cb;
+					return () => {
+						statusListener = () => undefined;
+					};
+				}),
+			},
+		} as unknown as typeof window.electronAPI;
+
+		renderSection();
+		await waitFor(() => {
+			expect(screen.getByTestId("stt-models-status")).toHaveTextContent("Not downloaded");
+		});
+		expect(screen.queryByTestId("remove-stt-models-button")).not.toBeInTheDocument();
+
+		act(() => {
+			statusListener({ phase: "model" });
+			statusListener({ phase: "transcribe" });
+		});
+
+		await waitFor(() => {
+			expect(screen.getByTestId("stt-models-status")).toHaveTextContent("Downloaded (253 MB)");
+		});
+		expect(screen.getByTestId("remove-stt-models-button")).toBeInTheDocument();
+		expect(getModelsInfo).toHaveBeenCalledTimes(2);
+	});
+
+	it("disables the toggle during pending removal and clears a live autoTranscribe change", async () => {
+		let resolveRemove: (info: {
+			modelsPresent: boolean;
+			diskBytes: number;
+			downloadBytes: number;
+		}) => void = () => undefined;
+		vi.spyOn(window, "confirm").mockReturnValue(true);
+		window.electronAPI = {
+			stt: {
+				getModelsInfo: vi.fn(async () => ({
+					modelsPresent: true,
+					diskBytes: 264_885_098,
+					downloadBytes: 264_885_098,
+				})),
+				removeModels: vi.fn(
+					() =>
+						new Promise((resolve) => {
+							resolveRemove = resolve;
+						}),
+				),
+			},
+		} as unknown as typeof window.electronAPI;
+		useTranscriptionStore.setState({ autoTranscribe: false });
+
+		renderSection();
+		await waitFor(() => {
+			expect(screen.getByTestId("remove-stt-models-button")).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByTestId("remove-stt-models-button"));
+		expect(screen.getByTestId("auto-transcribe-toggle")).toBeDisabled();
+
+		// Simulate the preference flipping on while removal is still pending.
+		act(() => {
+			useTranscriptionStore.setState({ autoTranscribe: true });
+			resolveRemove({
+				modelsPresent: false,
+				diskBytes: 0,
+				downloadBytes: 264_885_098,
+			});
+		});
+
+		await waitFor(() => {
+			expect(screen.getByTestId("auto-transcribe-toggle")).not.toBeDisabled();
+		});
+		expect(useTranscriptionStore.getState().autoTranscribe).toBe(false);
 	});
 });

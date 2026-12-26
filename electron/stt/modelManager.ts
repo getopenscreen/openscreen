@@ -303,6 +303,18 @@ export interface DownloadOptions {
 	stallMs?: number;
 }
 
+async function isCachedFileValid(
+	filePath: string,
+	expectedSha256: string | null,
+): Promise<boolean> {
+	if (!existsSync(filePath)) return false;
+	const s = await stat(filePath);
+	if (!s.isFile() || s.size <= 0) return false;
+	if (!expectedSha256) return true;
+	const actual = await sha256OfFile(filePath);
+	return actual.toLowerCase() === expectedSha256.toLowerCase();
+}
+
 /**
  * Stream a model file to disk atomically (<filename>.partial → rename on
  * success), optionally verify the SHA-256.
@@ -317,19 +329,12 @@ async function ensureFile(
 	expectedSha256: string | null,
 	options: DownloadOptions = {},
 ): Promise<void> {
-	if (existsSync(filePath)) {
-		const s = await stat(filePath);
-		if (s.isFile() && s.size > 0) {
-			if (!expectedSha256) return;
-			const actual = await sha256OfFile(filePath);
-			if (actual.toLowerCase() === expectedSha256.toLowerCase()) return;
-			// Deliberately leave the stale file where it is. Moving it aside now
-			// would buy nothing — the rename at the end of this function is already
-			// atomic, so there is no window to close — while costing the user their
-			// only model if the replacement never lands (offline, HF 5xx, ENOSPC)
-			// and stranding 264 MB that nothing ever cleans up.
-		}
-	}
+	if (await isCachedFileValid(filePath, expectedSha256)) return;
+	// Deliberately leave any stale file where it is. Moving it aside now
+	// would buy nothing — the rename at the end of this function is already
+	// atomic, so there is no window to close — while costing the user their
+	// only model if the replacement never lands (offline, HF 5xx, ENOSPC)
+	// and stranding 264 MB that nothing ever cleans up.
 
 	await mkdir(path.dirname(filePath), { recursive: true });
 
@@ -417,10 +422,25 @@ async function directoryBytes(dir: string): Promise<number> {
 	return total;
 }
 
-/** Report whether the required STT models are cached and how much disk space the cache uses. */
+async function areModelsValid(
+	baseDir: string,
+	only: SttModelId[] = ["whisper", "silero-vad"],
+): Promise<boolean> {
+	const paths = modelPaths(baseDir);
+	try {
+		const results = await Promise.all(
+			only.map((id) => isCachedFileValid(paths[id], STT_MODELS[id].files[0].expectedSha256)),
+		);
+		return results.every(Boolean);
+	} catch {
+		return false;
+	}
+}
+
+/** Report whether the required STT models are cached and valid, and how much disk space the cache uses. */
 export async function inspectModels(baseDir: string): Promise<SttModelsInfo> {
 	const [modelsPresent, diskBytes] = await Promise.all([
-		areModelsPresent(baseDir),
+		areModelsValid(baseDir),
 		directoryBytes(baseDir),
 	]);
 	return {

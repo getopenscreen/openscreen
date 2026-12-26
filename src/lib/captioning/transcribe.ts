@@ -1,6 +1,7 @@
 import type { TrimRegion } from "@/components/video-editor/types";
 import type { SttWordSegment } from "../../../electron/stt/transcriptionContract";
 import { segmentsFromStt } from "../ai-edition/transcription/fromStt";
+import { isAbortError } from "../ai-edition/transcription/status";
 
 export interface CaptionSegment {
 	startSec: number;
@@ -122,7 +123,9 @@ export function transcribeSourceFileToSegments(
 			// A run the caller cancelled surfaces as an abort, not as an engine
 			// failure: the store drops it silently instead of toasting the user
 			// about something they asked for.
-			if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+			if (options?.signal?.aborted || isAbortError(error)) {
+				throw new DOMException("Aborted", "AbortError");
+			}
 			throw error;
 		})
 		.finally(() => {

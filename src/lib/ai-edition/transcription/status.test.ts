@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { STT_MEDIA_UNREADABLE } from "../../../../electron/stt/transcriptionContract";
+import {
+	STT_CANCELLED,
+	STT_MEDIA_UNREADABLE,
+} from "../../../../electron/stt/transcriptionContract";
 import type { AxcutDocument, AxcutTranscript } from "../schema";
 import {
 	type AssetTranscriptionView,
@@ -8,6 +11,7 @@ import {
 	deriveAssetStatus,
 	firstBusyView,
 	firstTimelineBusyView,
+	isAbortError,
 	isCpuBackend,
 	isModelDownloadInFlight,
 	isPermanentFailure,
@@ -167,6 +171,17 @@ describe("classifyTranscriptionError", () => {
 		expect(transcriptionFailureHintKey({ kind: "unsupported-audio", message: "x" })).toBe(
 			"mediaStage.noAudioTrackHint",
 		);
+	});
+
+	it("recognizes an IPC-wrapped STT cancellation as an abort error", () => {
+		expect(
+			isAbortError(
+				new Error(
+					`Error invoking remote method 'stt:transcribe': Error: ${STT_CANCELLED}: Transcription cancelled`,
+				),
+			),
+		).toBe(true);
+		expect(isAbortError(new Error("whisper-server exited"))).toBe(false);
 	});
 });
 

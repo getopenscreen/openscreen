@@ -146,6 +146,14 @@ export interface SttTranscribeRequest {
  */
 export const STT_MEDIA_UNREADABLE = "stt:media-unreadable";
 
+/**
+ * Marker carried in the error message when the main process cancels an in-flight
+ * STT operation (e.g. model removal interrupting inference or init). A string
+ * rather than an error class because `ipcRenderer.invoke` rebuilds a plain
+ * `Error` and drops `error.name`.
+ */
+export const STT_CANCELLED = "stt:cancelled";
+
 /** IPC response: main → renderer. */
 export interface SttTranscribeResponse {
 	segments: SttPhraseSegment[];
@@ -171,7 +179,7 @@ export interface SttVadSegment {
 
 /** On-disk status and approximate download size of the local STT models. */
 export interface SttModelsInfo {
-	/** True when both the Whisper and Silero VAD model files exist and are non-empty. */
+	/** True when both the Whisper and Silero VAD model files exist, are non-empty, and pass SHA-256 verification. */
 	modelsPresent: boolean;
 	/** Total bytes used by files under the `stt-models` directory (including aligners). */
 	diskBytes: number;

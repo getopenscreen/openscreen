@@ -11,14 +11,15 @@ import {
 	modelPaths,
 	removeModels as removeModelFiles,
 } from "./modelManager";
-import type {
-	SttModelsInfo,
-	SttPhraseSegment,
-	SttStatusEvent,
-	SttTiming,
-	SttTranscribeRequest,
-	SttTranscribeResponse,
-	SttWordSegment,
+import {
+	STT_CANCELLED,
+	type SttModelsInfo,
+	type SttPhraseSegment,
+	type SttStatusEvent,
+	type SttTiming,
+	type SttTranscribeRequest,
+	type SttTranscribeResponse,
+	type SttWordSegment,
 } from "./transcriptionContract";
 import { WhisperServerManager } from "./whisperServer";
 
@@ -82,7 +83,7 @@ const fetchThroughChromium: typeof fetch = (input, init) =>
  * user asked for this" rather than an engine failure worth a toast.
  */
 function cancelledError(): Error {
-	const error = new Error("Transcription cancelled");
+	const error = new Error(`${STT_CANCELLED}: Transcription cancelled`);
 	error.name = "AbortError";
 	return error;
 }
@@ -120,6 +121,7 @@ export class SttManager {
 	private readonly statusSinks = new Set<(event: SttStatusEvent) => void>();
 	private initPromise: Promise<void> | null = null;
 	private initAbort: AbortController | null = null;
+	private removePromise: Promise<SttModelsInfo> | null = null;
 	/** Kept from `prepare()` so a chunk retry can respawn a helper that died mid-run. */
 	private modelPath: string | null = null;
 	private vadModelPath: string | null = null;
@@ -146,26 +148,37 @@ export class SttManager {
 	private readonly alignersChecked = new Set<string>();
 	private readonly alignerDownloads = new Map<string, AbortController>();
 	private readonly alignersFailed = new Set<string>();
+	/** Bumped by `removeModels()` so in-flight aligner checks/downloads cannot repopulate state after removal. */
+	private alignerGeneration = 0;
 
 	private readonly alignerFor = async (language: string): Promise<string | null> => {
+		if (this.removePromise) return null;
 		const ready = this.alignersReady.get(language);
 		if (ready) return ready;
 		if (!alignerPath(this.getModelsDir(), language)) return null;
+		const generation = this.alignerGeneration;
 		if (!this.alignersChecked.has(language)) {
 			this.alignersChecked.add(language);
 			const cached = await cachedAligner(this.getModelsDir(), language);
+			if (generation !== this.alignerGeneration || this.removePromise) return null;
 			if (cached) {
 				this.alignersReady.set(language, cached);
 				return cached;
 			}
 		}
-		if (!this.alignersFailed.has(language) && !this.alignerDownloads.has(language)) {
+		if (
+			generation === this.alignerGeneration &&
+			!this.removePromise &&
+			!this.alignersFailed.has(language) &&
+			!this.alignerDownloads.has(language)
+		) {
 			this.downloadAligner(language);
 		}
 		return null;
 	};
 
 	private downloadAligner(language: string): void {
+		const generation = this.alignerGeneration;
 		const controller = new AbortController();
 		this.alignerDownloads.set(language, controller);
 		console.info(`[stt] downloading the "${language}" word aligner in the background`);
@@ -176,17 +189,23 @@ export class SttManager {
 			fetcher: fetchThroughChromium,
 		})
 			.then((file) => {
+				if (generation !== this.alignerGeneration || controller.signal.aborted) return;
 				if (file) this.alignersReady.set(language, file);
 				console.info(`[stt] "${language}" word aligner ready`);
 			})
 			.catch((error: unknown) => {
+				if (generation !== this.alignerGeneration || controller.signal.aborted) return;
 				this.alignersFailed.add(language);
 				console.warn(
 					`[stt] no word aligner for "${language}", keeping whisper's word times: ` +
 						`${error instanceof Error ? error.message : String(error)}`,
 				);
 			})
-			.finally(() => this.alignerDownloads.delete(language));
+			.finally(() => {
+				if (this.alignerDownloads.get(language) === controller) {
+					this.alignerDownloads.delete(language);
+				}
+			});
 	}
 
 	/**
@@ -236,7 +255,7 @@ export class SttManager {
 	 * means the second caller just awaits the same completion.
 	 */
 	init(options: SttManagerInitOptions = {}): Promise<void> {
-		if (this.shuttingDown) return Promise.reject(cancelledError());
+		if (this.shuttingDown || this.removePromise) return Promise.reject(cancelledError());
 		if (options.statusSink) this.addStatusSink(options.statusSink);
 		if (options.modelsBaseDir) this.modelsBaseDir = options.modelsBaseDir;
 		if (!this.initPromise) {
@@ -311,20 +330,28 @@ export class SttManager {
 	}
 
 	/** Stop any running transcription/helper, remove all cached STT models, and report the new state. */
-	async removeModels(): Promise<SttModelsInfo> {
-		this.cancel();
-		this.initAbort?.abort(cancelledError());
-		await this.initPromise?.catch(() => undefined);
-		this.initPromise = null;
-		this.modelPath = null;
-		this.vadModelPath = null;
-		await this.server.stop();
-		this.alignersReady.clear();
-		this.alignersChecked.clear();
-		this.alignersFailed.clear();
-		const modelsDir = this.getModelsDir();
-		await removeModelFiles(modelsDir);
-		return inspectModels(modelsDir);
+	removeModels(): Promise<SttModelsInfo> {
+		if (this.removePromise) return this.removePromise;
+		this.alignerGeneration++;
+		const operation = (async () => {
+			this.cancel();
+			this.initAbort?.abort(cancelledError());
+			await this.initPromise?.catch(() => undefined);
+			this.initPromise = null;
+			this.modelPath = null;
+			this.vadModelPath = null;
+			await this.server.stop();
+			this.alignersReady.clear();
+			this.alignersChecked.clear();
+			this.alignersFailed.clear();
+			const modelsDir = this.getModelsDir();
+			await removeModelFiles(modelsDir);
+			return inspectModels(modelsDir);
+		})().finally(() => {
+			if (this.removePromise === operation) this.removePromise = null;
+		});
+		this.removePromise = operation;
+		return operation;
 	}
 
 	/**
@@ -346,10 +373,11 @@ export class SttManager {
 		samples: Float32Array,
 		language: string | undefined,
 		prompt: string | undefined,
+		epoch: number,
 	): Promise<Awaited<ReturnType<WhisperServerManager["transcribe"]>>> {
 		let lastError: unknown;
 		for (let attempt = 1; attempt <= CHUNK_ATTEMPTS; attempt++) {
-			if (this.shuttingDown) throw cancelledError();
+			if (this.shuttingDown || this.cancelEpoch !== epoch) throw cancelledError();
 			try {
 				return await this.server.transcribe({
 					samples,
@@ -359,14 +387,14 @@ export class SttManager {
 				});
 			} catch (error) {
 				lastError = error;
-				if (this.shuttingDown) throw cancelledError();
+				if (this.shuttingDown || this.cancelEpoch !== epoch) throw cancelledError();
 				if (attempt === CHUNK_ATTEMPTS) break;
 				if (this.modelPath) {
 					await this.server
 						.start({ modelPath: this.modelPath, vadModelPath: this.vadModelPath })
 						.catch(() => undefined);
 				}
-				if (this.shuttingDown) throw cancelledError();
+				if (this.shuttingDown || this.cancelEpoch !== epoch) throw cancelledError();
 				await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
 			}
 		}
@@ -453,6 +481,7 @@ export class SttManager {
 				samples.subarray(chunk.startSample, chunk.endSample),
 				language,
 				req.prompt,
+				epoch,
 			).catch((error) => {
 				if (error instanceof Error && error.name === "AbortError") throw error;
 				// Say where it died. Without this the user gets "Transcription

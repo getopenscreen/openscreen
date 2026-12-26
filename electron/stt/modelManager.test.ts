@@ -404,20 +404,42 @@ describe("modelManager", () => {
 			});
 		});
 
-		it("sums whisper, silero-vad, and aligner files and reports when required models are present", async () => {
+		it("sums whisper, silero-vad, and aligner files and reports when required models are valid", async () => {
 			const paths = modelPaths(dir);
+			const whisperBytes = Buffer.alloc(1200, 1);
+			const vadBytes = Buffer.alloc(300, 2);
 			await mkdir(path.dirname(paths.whisper), { recursive: true });
-			await writeFile(paths.whisper, Buffer.alloc(1200));
-			await writeFile(paths["silero-vad"], Buffer.alloc(300));
+			await writeFile(paths.whisper, whisperBytes);
+			await writeFile(paths["silero-vad"], vadBytes);
 			const aligner = alignerPath(dir, "en") as string;
 			await mkdir(path.dirname(aligner), { recursive: true });
 			await writeFile(aligner, Buffer.alloc(500));
 
+			// Corrupt/mismatched files are counted in diskBytes but reported as not ready.
 			expect(await inspectModels(dir)).toEqual({
-				modelsPresent: true,
+				modelsPresent: false,
 				diskBytes: 2000,
 				downloadBytes: REQUIRED_MODELS_DOWNLOAD_BYTES,
 			});
+
+			const originalWhisperSha = STT_MODELS.whisper.files[0].expectedSha256;
+			const originalVadSha = STT_MODELS["silero-vad"].files[0].expectedSha256;
+			STT_MODELS.whisper.files[0].expectedSha256 = createHash("sha256")
+				.update(whisperBytes)
+				.digest("hex");
+			STT_MODELS["silero-vad"].files[0].expectedSha256 = createHash("sha256")
+				.update(vadBytes)
+				.digest("hex");
+			try {
+				expect(await inspectModels(dir)).toEqual({
+					modelsPresent: true,
+					diskBytes: 2000,
+					downloadBytes: REQUIRED_MODELS_DOWNLOAD_BYTES,
+				});
+			} finally {
+				STT_MODELS.whisper.files[0].expectedSha256 = originalWhisperSha;
+				STT_MODELS["silero-vad"].files[0].expectedSha256 = originalVadSha;
+			}
 
 			await removeModels(dir);
 			expect(existsSync(dir)).toBe(false);
@@ -432,6 +454,10 @@ describe("modelManager", () => {
 			const controller = new AbortController();
 			const stalled: typeof fetch = (_url, init) =>
 				new Promise((_resolve, reject) => {
+					if (init?.signal?.aborted) {
+						reject(init.signal.reason);
+						return;
+					}
 					init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
 						once: true,
 					});

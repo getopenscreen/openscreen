@@ -6,7 +6,10 @@
 // plain data — `store/transcriptionStore.ts` owns the queue and the side
 // effects, this module owns the vocabulary.
 
-import { STT_MEDIA_UNREADABLE } from "../../../../electron/stt/transcriptionContract";
+import {
+	STT_CANCELLED,
+	STT_MEDIA_UNREADABLE,
+} from "../../../../electron/stt/transcriptionContract";
 import type { AxcutDocument, AxcutTranscript } from "../schema";
 import { voiceoverPlacements } from "../timeline/aggregated-transcript";
 import { isStillAsset } from "../timeline/clip-parts";
@@ -216,7 +219,8 @@ export function isSilentFailure(view: {
 export function isAbortError(error: unknown): boolean {
 	return (
 		(error instanceof DOMException && error.name === "AbortError") ||
-		(error instanceof Error && error.name === "AbortError")
+		(error instanceof Error &&
+			(error.name === "AbortError" || error.message.includes(STT_CANCELLED)))
 	);
 }
 

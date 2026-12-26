@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 
 import { planChunks } from "./chunking";
 import { _resetSttManagerForTests, getSttManager, SttManager, shutdownStt } from "./index";
-import type { SttStatusEvent, SttTranscribeResponse } from "./transcriptionContract";
+import {
+	STT_CANCELLED,
+	type SttStatusEvent,
+	type SttTranscribeResponse,
+} from "./transcriptionContract";
 
 // We swap the long-lived modules for fakes so the manager's `init()` and
 // `transcribe()` paths can be exercised without spawning real processes.
@@ -726,5 +730,111 @@ describe("SttManager", () => {
 
 		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
 		expect(mm.ensureModels).toHaveBeenCalledTimes(2);
+	});
+
+	it("removeModels blocks concurrent init() until removal completes", async () => {
+		let releaseStop: () => void = () => undefined;
+		fakeWhisperServer.stop.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseStop = resolve;
+				}),
+		);
+		const mm = await import("./modelManager");
+		vi.mocked(mm.ensureModels).mockClear();
+
+		const mgr = new SttManager();
+		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
+		const removing = mgr.removeModels();
+
+		const concurrentError = await mgr
+			.init({ modelsBaseDir: "/tmp/fake-stt-models" })
+			.catch((value: unknown) => value);
+		expect((concurrentError as Error).name).toBe("AbortError");
+		expect((concurrentError as Error).message).toContain(STT_CANCELLED);
+		expect(mm.ensureModels).toHaveBeenCalledTimes(1);
+
+		releaseStop();
+		await removing;
+
+		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
+		expect(mm.ensureModels).toHaveBeenCalledTimes(2);
+	});
+
+	it("returns a transport-safe cancellation when removeModels interrupts inference", async () => {
+		const mgr = new SttManager();
+		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
+		fakeWhisperServer.transcribe.mockImplementationOnce(async () => {
+			await mgr.removeModels();
+			throw new Error("helper stopped");
+		});
+
+		const error = await mgr
+			.transcribe({ samples: new Float32Array(16_000), language: "en" })
+			.catch((value: unknown) => value);
+
+		expect((error as Error).name).toBe("AbortError");
+		expect((error as Error).message).toContain(STT_CANCELLED);
+		expect(fakeWhisperServer.transcribe).toHaveBeenCalledOnce();
+		expect(fakeWhisperServer.start).toHaveBeenCalledOnce();
+	});
+
+	it("discards in-flight aligner cache lookups that resume after removeModels", async () => {
+		const mm = await import("./modelManager");
+		const cached = vi.mocked(mm.cachedAligner);
+		const ensure = vi.mocked(mm.ensureAligner);
+		cached.mockReset();
+		ensure.mockReset();
+
+		let resolveCached: (file: string | null) => void = () => undefined;
+		cached.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveCached = resolve;
+				}),
+		);
+
+		const mgr = new SttManager();
+		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
+		fakeWhisperServer.transcribe.mockImplementationOnce(
+			async (opts: { alignerFor?: (language: string) => Promise<string | null> }) => {
+				const pendingLookup = opts.alignerFor?.("fr");
+				await mgr.removeModels();
+				resolveCached("/fake/deleted-fr.gguf");
+				const result = await pendingLookup;
+				expect(result).toBeNull();
+				return {
+					segments: [],
+					wordSegments: [],
+					detectedLanguage: "fr",
+					backend: "whispercpp-cpu" as const,
+				};
+			},
+		);
+
+		const error = await mgr
+			.transcribe({ samples: new Float32Array(16_000), language: "fr" })
+			.catch((value: unknown) => value);
+		expect((error as Error).name).toBe("AbortError");
+		expect(ensure).not.toHaveBeenCalled();
+
+		// A fresh lookup after removal should re-check disk instead of reusing the deleted path.
+		cached.mockResolvedValueOnce(null);
+		ensure.mockResolvedValueOnce("/fake/fresh-fr.gguf");
+		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
+		fakeWhisperServer.transcribe.mockImplementationOnce(
+			async (opts: { alignerFor?: (language: string) => Promise<string | null> }) => {
+				expect(await opts.alignerFor?.("fr")).toBeNull();
+				return {
+					segments: [],
+					wordSegments: [],
+					detectedLanguage: "fr",
+					backend: "whispercpp-cpu" as const,
+				};
+			},
+		);
+		await mgr.transcribe({ samples: new Float32Array(16_000), language: "fr" });
+		expect(cached).toHaveBeenCalledTimes(2);
+		expect(ensure).toHaveBeenCalledOnce();
 	});
 });

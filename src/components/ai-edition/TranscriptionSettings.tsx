@@ -4,7 +4,7 @@
 // models from huggingface.co, so automatic transcription defaults to off and
 // enabling it or starting a run asks first (issues #1419, #1733).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useScopedT } from "@/contexts/I18nContext";
 import { useTranscriptionStore } from "@/lib/ai-edition/store/transcriptionStore";
 import { confirmSttModelDownload } from "@/lib/ai-edition/transcription/models";
@@ -26,47 +26,68 @@ export function TranscriptionSettings() {
 	const [modelsInfo, setModelsInfo] = useState<SttModelsInfo | null>(null);
 	const [removing, setRemoving] = useState(false);
 	const [removeError, setRemoveError] = useState<string | null>(null);
+	const removingRef = useRef(false);
+	const refreshIdRef = useRef(0);
 
 	useEffect(() => {
 		const getModelsInfo = window.electronAPI?.stt?.getModelsInfo;
 		if (typeof getModelsInfo !== "function") return;
 		let cancelled = false;
-		void getModelsInfo()
-			.then((info) => {
-				if (!cancelled) setModelsInfo(info);
-			})
-			.catch(() => {
-				if (!cancelled) setModelsInfo(null);
-			});
+		const refreshModelsInfo = () => {
+			const requestId = ++refreshIdRef.current;
+			void getModelsInfo()
+				.then((info) => {
+					if (!cancelled && requestId === refreshIdRef.current) setModelsInfo(info);
+				})
+				.catch(() => {
+					if (!cancelled && requestId === refreshIdRef.current) setModelsInfo(null);
+				});
+		};
+		refreshModelsInfo();
+		let sawModelPhase = false;
+		const unsubscribe = window.electronAPI?.stt?.onStatus?.((event) => {
+			if (event.phase === "model") {
+				sawModelPhase = true;
+			} else if (event.phase === "transcribe" && sawModelPhase) {
+				sawModelPhase = false;
+				refreshModelsInfo();
+			}
+		});
 		return () => {
 			cancelled = true;
+			unsubscribe?.();
 		};
 	}, []);
 
 	const handleToggleAutoTranscribe = async () => {
-		if (!autoTranscribe) {
+		if (removingRef.current) return;
+		if (!useTranscriptionStore.getState().autoTranscribe) {
 			const approved = await confirmSttModelDownload((size) =>
 				te("transcriptionSettings.confirmDownload", { size }),
 			);
-			if (!approved) return;
+			if (!approved || removingRef.current) return;
 		}
-		setAutoTranscribe(!autoTranscribe);
+		setAutoTranscribe(!useTranscriptionStore.getState().autoTranscribe);
 	};
 
 	const handleRemoveModels = async () => {
+		if (removingRef.current) return;
 		const removeModels = window.electronAPI?.stt?.removeModels;
 		if (!modelsInfo || modelsInfo.diskBytes <= 0 || typeof removeModels !== "function") return;
 		const size = formatBytes(modelsInfo.diskBytes);
 		if (!window.confirm(te("transcriptionSettings.confirmRemoveModels", { size }))) return;
+		removingRef.current = true;
 		setRemoving(true);
 		setRemoveError(null);
 		try {
 			const updated = await removeModels();
+			refreshIdRef.current++;
 			setModelsInfo(updated);
-			if (autoTranscribe) setAutoTranscribe(false);
+			if (useTranscriptionStore.getState().autoTranscribe) setAutoTranscribe(false);
 		} catch {
 			setRemoveError(te("transcriptionSettings.removeModelsFailed"));
 		} finally {
+			removingRef.current = false;
 			setRemoving(false);
 		}
 	};
@@ -89,7 +110,7 @@ export function TranscriptionSettings() {
 					text={te("transcriptionSettings.auto")}
 					testId="auto-transcribe-toggle"
 					on={autoTranscribe}
-					disabled={false}
+					disabled={removing}
 					onToggle={() => void handleToggleAutoTranscribe()}
 				/>
 				{hasModelsApi && modelsInfo ? (

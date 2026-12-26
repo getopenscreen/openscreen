@@ -6285,6 +6285,34 @@ pub fn gdk_key_to_keycode(keyval: gdk::Key) -> Option<KeyCode> {
     None
 }
 
+/// Build the explicit opt-in Libadwaita confirmation dialog shown before first-time local
+/// transcription downloads the ~266 MB Whisper Small + Silero VAD models (#1733).
+pub fn build_whisper_download_opt_in_dialog(
+    catalog: &LocaleCatalog,
+    allow_disable_auto: bool,
+) -> adw::AlertDialog {
+    let heading = catalog.t("dialogs.sttDownload.title");
+    let body = catalog.t("dialogs.sttDownload.body");
+    let confirm = catalog.t("dialogs.sttDownload.confirm");
+    let dlg = adw::AlertDialog::new(Some(&heading), Some(&body));
+    if allow_disable_auto {
+        let not_now = catalog.t("dialogs.sttDownload.notNow");
+        let disable_auto = catalog.t("dialogs.sttDownload.disableAuto");
+        dlg.add_responses(&[
+            ("cancel", &not_now),
+            ("disable", &disable_auto),
+            ("download", &confirm),
+        ]);
+    } else {
+        let cancel = catalog.t("common.actions.cancel");
+        dlg.add_responses(&[("cancel", &cancel), ("download", &confirm)]);
+    }
+    dlg.set_response_appearance("download", adw::ResponseAppearance::Suggested);
+    dlg.set_default_response(Some("download"));
+    dlg.set_close_response("cancel");
+    dlg
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

@@ -2,7 +2,7 @@
 //! Silero VAD filtering (`filter_segments_by_vad`), and word boundary anchoring
 //! (`anchor_words_on_speech`) into `AxcutTranscript`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use openscreen_core::document::{
@@ -133,6 +133,97 @@ pub fn realign_transcript_with_vad(
     }
 }
 
+/// Returns `true` when starting local Whisper transcription would have to download the
+/// canonical ~266 MB Whisper Small + Silero VAD models because no compatible local model
+/// is currently installed on disk (#1733).
+pub fn needs_whisper_model_download(config_dir: &Path, configured_model: Option<&str>) -> bool {
+    let model = configured_model.map(str::trim).filter(|m| !m.is_empty());
+    openscreen_app::local_stt::discover_local_whisper_model(config_dir, model).is_none()
+}
+
+/// User response to the opt-in Whisper/VAD (~266 MB) download confirmation dialog (#1733).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhisperDownloadChoice {
+    Download,
+    NotNow,
+    DisableAuto,
+}
+
+impl WhisperDownloadChoice {
+    pub fn from_response(id: &str) -> Self {
+        match id {
+            "download" => Self::Download,
+            "disable" => Self::DisableAuto,
+            _ => Self::NotNow,
+        }
+    }
+}
+
+/// Action returned by [`WhisperDownloadConsent::evaluate_auto_transcribe`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoTranscribeGate {
+    /// Model is already installed (or download was approved) — start transcription immediately.
+    RunNow,
+    /// Model is missing and no prompt is open yet — show the opt-in confirmation dialog.
+    PromptUser,
+    /// Prompt is already open (asset queued) or user declined this session — do not download.
+    Skip,
+}
+
+/// Coordinates opt-in consent before automatic transcription downloads ~266 MB of
+/// Whisper/VAD models (#1733), avoiding duplicate prompts when multiple assets arrive.
+#[derive(Debug, Default)]
+pub struct WhisperDownloadConsent {
+    prompt_open: bool,
+    approved: bool,
+    declined_this_session: bool,
+    pending_asset_ids: Vec<String>,
+}
+
+impl WhisperDownloadConsent {
+    pub fn evaluate_auto_transcribe(
+        &mut self,
+        asset_id: &str,
+        model_missing: bool,
+    ) -> AutoTranscribeGate {
+        if !model_missing || self.approved {
+            return AutoTranscribeGate::RunNow;
+        }
+        if self.declined_this_session {
+            return AutoTranscribeGate::Skip;
+        }
+        if !self.pending_asset_ids.iter().any(|id| id == asset_id) {
+            self.pending_asset_ids.push(asset_id.to_string());
+        }
+        if self.prompt_open {
+            AutoTranscribeGate::Skip
+        } else {
+            self.prompt_open = true;
+            AutoTranscribeGate::PromptUser
+        }
+    }
+
+    pub fn resolve_choice(&mut self, choice: WhisperDownloadChoice) -> Vec<String> {
+        self.prompt_open = false;
+        match choice {
+            WhisperDownloadChoice::Download => {
+                self.approved = true;
+                self.declined_this_session = false;
+                std::mem::take(&mut self.pending_asset_ids)
+            }
+            WhisperDownloadChoice::NotNow | WhisperDownloadChoice::DisableAuto => {
+                self.declined_this_session = true;
+                self.pending_asset_ids.clear();
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn is_approved(&self) -> bool {
+        self.approved
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +300,85 @@ mod tests {
         );
         assert_eq!(tr.words.len(), 2);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn whisper_download_consent_blocks_silent_download_and_coalesces_assets() {
+        let mut consent = WhisperDownloadConsent::default();
+
+        // When model is already present, transcription proceeds immediately without prompting.
+        assert_eq!(
+            consent.evaluate_auto_transcribe("a0", false),
+            AutoTranscribeGate::RunNow
+        );
+
+        // Missing model triggers a single prompt and queues additional assets without stacking.
+        assert_eq!(
+            consent.evaluate_auto_transcribe("a1", true),
+            AutoTranscribeGate::PromptUser
+        );
+        assert_eq!(
+            consent.evaluate_auto_transcribe("a2", true),
+            AutoTranscribeGate::Skip
+        );
+        assert_eq!(
+            consent.evaluate_auto_transcribe("a1", true),
+            AutoTranscribeGate::Skip
+        );
+
+        // Declining cancels queued assets and suppresses further auto-prompts in this session.
+        assert!(consent.resolve_choice(WhisperDownloadChoice::NotNow).is_empty());
+        assert!(!consent.is_approved());
+        assert_eq!(
+            consent.evaluate_auto_transcribe("a3", true),
+            AutoTranscribeGate::Skip
+        );
+
+        // Approving drains all queued assets once and marks the session approved.
+        let mut approved = WhisperDownloadConsent::default();
+        assert_eq!(
+            approved.evaluate_auto_transcribe("b1", true),
+            AutoTranscribeGate::PromptUser
+        );
+        assert_eq!(
+            approved.evaluate_auto_transcribe("b2", true),
+            AutoTranscribeGate::Skip
+        );
+        assert_eq!(
+            approved.resolve_choice(WhisperDownloadChoice::Download),
+            vec!["b1".to_string(), "b2".to_string()]
+        );
+        assert!(approved.is_approved());
+        assert_eq!(
+            approved.evaluate_auto_transcribe("b3", true),
+            AutoTranscribeGate::RunNow
+        );
+
+        assert_eq!(
+            WhisperDownloadChoice::from_response("download"),
+            WhisperDownloadChoice::Download
+        );
+        assert_eq!(
+            WhisperDownloadChoice::from_response("disable"),
+            WhisperDownloadChoice::DisableAuto
+        );
+        assert_eq!(
+            WhisperDownloadChoice::from_response("cancel"),
+            WhisperDownloadChoice::NotNow
+        );
+    }
+
+    #[test]
+    fn needs_whisper_model_download_detects_installed_dtw_safe_model() {
+        let dir = std::env::temp_dir().join(format!(
+            "os_stt_optin_{}",
+            openscreen_core::store::next_unique_id("m")
+        ));
+        let model_dir = dir.join("stt-models").join("whisper-ggml");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let model_file = model_dir.join("ggml-small-q8_0.bin");
+        std::fs::write(&model_file, b"stub").unwrap();
+        assert!(!needs_whisper_model_download(&dir, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

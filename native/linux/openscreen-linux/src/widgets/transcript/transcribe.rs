@@ -1,7 +1,9 @@
 //! Transcribe a clip locally without altering unrelated occurrences.
 use anyhow::{ensure, Context, Result};
+use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 use openscreen_app::{
-    settings_store::find_ffmpeg_binary, transcript_ops::spawn_managed_whisper_server,
+    settings_store::{find_ffmpeg_binary, load_persisted_settings},
+    transcript_ops::spawn_managed_whisper_server,
 };
 use openscreen_core::{
     document::AxcutTranscript,
@@ -60,6 +62,26 @@ pub(super) fn start(p: &Rc<Pane>) {
         duration: asset.duration_sec,
     };
     drop(d);
+    let configured_model = load_persisted_settings(&p.settings)
+        .tts_audio_config
+        .whisper_model;
+    if crate::stt_client::needs_whisper_model_download(&p.settings, Some(&configured_model)) {
+        let cat = p.catalog.borrow().clone();
+        let dlg = crate::widgets::dialogs::build_whisper_download_opt_in_dialog(&cat, false);
+        let weak = Rc::downgrade(p);
+        let src_slot = RefCell::new(Some(src));
+        dlg.connect_response(None, move |_, resp| {
+            if crate::stt_client::WhisperDownloadChoice::from_response(resp)
+                == crate::stt_client::WhisperDownloadChoice::Download
+            {
+                if let (Some(p), Some(src)) = (weak.upgrade(), src_slot.borrow_mut().take()) {
+                    recognize(&p, src);
+                }
+            }
+        });
+        dlg.present(Some(&p.view));
+        return;
+    }
     recognize(p, src);
 }
 

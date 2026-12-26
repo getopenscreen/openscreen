@@ -26,8 +26,8 @@ use openscreen_app::mcp_runtime::{
 use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
     load_editor_window_bounds, load_persisted_settings, onnx_segmentation_ready,
-    resolve_ffmpeg_executable, save_editor_window_bounds, EditorWindowBounds,
-    PersistedNativeSettings,
+    resolve_ffmpeg_executable, save_editor_window_bounds, save_persisted_settings,
+    EditorWindowBounds, PersistedNativeSettings,
 };
 use openscreen_app::shortcuts_store::{ShortcutActionId, ShortcutMap};
 use openscreen_core::commands::{CommandHistory, DocumentCommand};
@@ -46,6 +46,9 @@ use crate::gpu_surface::{InteractivePreviewStage, PresentCompositedOutcome};
 use crate::i18n::{apply_gtk_locale_direction, LocaleCatalog, LocaleRegistry};
 use crate::icons::{brand_logo_image, lucide_image};
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
+use crate::stt_client::{
+    needs_whisper_model_download, AutoTranscribeGate, WhisperDownloadChoice, WhisperDownloadConsent,
+};
 use crate::theme::{
     apply_adwaita_theme, apply_interactive_cursors, present_responsive_dialog, ThemeMode,
     ThemeTokens, ThemeTokensGtkExt,
@@ -61,8 +64,9 @@ use crate::video_player::AsyncVideoDecodeWorker;
 use crate::widgets::chat_panel::{ChatPanelDeps, ChatStripPanelWidget};
 use crate::widgets::dialogs::{
     build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_export_hook,
-    build_recordings_manager_dialog, build_shortcuts_dialog, gdk_key_to_keycode,
-    AiSettingsDialogDeps, AiSettingsTab, EditClipDialogDeps, RecordingsDialogDeps,
+    build_recordings_manager_dialog, build_shortcuts_dialog, build_whisper_download_opt_in_dialog,
+    gdk_key_to_keycode, AiSettingsDialogDeps, AiSettingsTab, EditClipDialogDeps,
+    RecordingsDialogDeps,
 };
 use crate::widgets::header_bar::{HeaderBarCallbacks, HeaderBarWidget};
 use crate::widgets::inspector::{FloatingInspectorWidget, InspectorDeps};
@@ -583,8 +587,23 @@ impl LiveCaptureHost for LinuxLiveEditorHost {
     }
 }
 
+/// Callback invoked when the editor window receives a close request; returns `true` when an
+/// active recording intercepted the close (and will run `proceed` if the user confirms quit).
+pub type RecordingQuitInterceptor = Rc<dyn Fn(&gtk4::Widget, Rc<dyn Fn()>) -> bool>;
+type OptionalRecordingQuitSlot = Rc<RefCell<Option<RecordingQuitInterceptor>>>;
+
+/// Read and validate an `.openscreen` project file from disk, returning a human-readable error
+/// string when unreadable or corrupt so the caller can preserve the active project and notify
+/// the user (PR #1838).
+pub fn load_project_file(path: &std::path::Path) -> Result<AxcutDocument, String> {
+    let raw = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    parse_document_file(&raw).map_err(|err| err.to_string())
+}
+
 pub struct OpenScreenAppWindow {
     pub window: adw::ApplicationWindow,
+    pub toast_overlay: adw::ToastOverlay,
+    pub last_toast_message: Rc<RefCell<Option<String>>>,
     pub doc: Rc<RefCell<AxcutDocument>>,
     pub history: Rc<RefCell<CommandHistory>>,
     pub opened_project_path: Rc<RefCell<Option<PathBuf>>>,
@@ -628,6 +647,9 @@ pub struct OpenScreenAppWindow {
     on_save: Rc<dyn Fn()>,
     guard_unsaved: UnsavedGuard,
     show_document: Rc<dyn Fn(AxcutDocument, Option<PathBuf>)>,
+    load_project_path_fn: Rc<dyn Fn(PathBuf) -> bool>,
+    show_error_toast_fn: Rc<dyn Fn(&str)>,
+    recording_quit_guard: OptionalRecordingQuitSlot,
     mcp_capture_shared: Arc<LinuxMcpCaptureShared>,
     mcp_capture_stop_cb: OptionalVoidCallbackSlot,
 }
@@ -769,6 +791,18 @@ impl OpenScreenAppWindow {
         let chat_slot: Rc<RefCell<Option<Rc<ChatStripPanelWidget>>>> = Rc::new(RefCell::new(None));
         let media_tab_slot: Rc<RefCell<Option<Rc<MediaTabWidget>>>> = Rc::new(RefCell::new(None));
         let active_dialog: Rc<RefCell<Option<adw::Dialog>>> = Rc::new(RefCell::new(None));
+        let toast_overlay = adw::ToastOverlay::new();
+        let last_toast_message: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let recording_quit_guard: OptionalRecordingQuitSlot = Rc::new(RefCell::new(None));
+        let show_error_toast: Rc<dyn Fn(&str)> = {
+            let toast_ov = toast_overlay.clone();
+            let last_msg = Rc::clone(&last_toast_message);
+            Rc::new(move |msg: &str| {
+                *last_msg.borrow_mut() = Some(msg.to_string());
+                let toast = adw::Toast::builder().title(msg).timeout(6).build();
+                toast_ov.add_toast(toast);
+            })
+        };
         let modal_scrim = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         modal_scrim.add_css_class("openscreen-modal-scrim");
         modal_scrim.set_hexpand(true);
@@ -1711,7 +1745,9 @@ impl OpenScreenAppWindow {
 
         let auto_tr_in_flight: Rc<RefCell<std::collections::HashSet<String>>> =
             Rc::new(RefCell::new(std::collections::HashSet::new()));
-        let maybe_auto_transcribe: Rc<dyn Fn(String)> = {
+        let whisper_consent: Rc<RefCell<WhisperDownloadConsent>> =
+            Rc::new(RefCell::new(WhisperDownloadConsent::default()));
+        let run_auto_transcribe: Rc<dyn Fn(String)> = {
             let doc_ref = Rc::clone(&doc);
             let set_ref = Rc::clone(&settings);
             let cfg_ref = config_dir.clone();
@@ -1721,16 +1757,7 @@ impl OpenScreenAppWindow {
                 if asset_id.trim().is_empty() {
                     return;
                 }
-                let (enabled, stt_lang) = {
-                    let s = set_ref.borrow();
-                    (
-                        s.tts_audio_config.auto_transcribe_import,
-                        s.tts_audio_config.stt_language.clone(),
-                    )
-                };
-                if !enabled {
-                    return;
-                }
+                let stt_lang = set_ref.borrow().tts_audio_config.stt_language.clone();
                 if !flight_ref.borrow_mut().insert(asset_id.clone()) {
                     return;
                 }
@@ -1745,7 +1772,11 @@ impl OpenScreenAppWindow {
                     } else {
                         d.assets
                             .iter()
-                            .find(|a| a.id == asset_id && !a.original_path.trim().is_empty())
+                            .find(|a| {
+                                a.id == asset_id
+                                    && !a.original_path.trim().is_empty()
+                                    && std::path::Path::new(&a.original_path).is_file()
+                            })
                             .map(|a| (a.original_path.clone(), d.project.vocabulary.clone()))
                     }
                 };
@@ -1800,6 +1831,78 @@ impl OpenScreenAppWindow {
                         }
                     },
                 );
+            })
+        };
+        let maybe_auto_transcribe: Rc<dyn Fn(String)> = {
+            let doc_ref = Rc::clone(&doc);
+            let set_ref = Rc::clone(&settings);
+            let cfg_ref = config_dir.clone();
+            let cat_ref = Rc::clone(&catalog);
+            let win_ref = window.clone();
+            let consent_ref = Rc::clone(&whisper_consent);
+            let run_ref = Rc::clone(&run_auto_transcribe);
+            Rc::new(move |asset_id: String| {
+                if asset_id.trim().is_empty() {
+                    return;
+                }
+                let (enabled, configured_model) = {
+                    let s = set_ref.borrow();
+                    (
+                        s.tts_audio_config.auto_transcribe_import,
+                        s.tts_audio_config.whisper_model.clone(),
+                    )
+                };
+                if !enabled {
+                    return;
+                }
+                let has_transcribable_file = {
+                    let d = doc_ref.borrow();
+                    let already = d
+                        .transcripts
+                        .iter()
+                        .any(|t| t.asset_id == asset_id && !t.words.is_empty());
+                    !already
+                        && d.assets.iter().any(|a| {
+                            a.id == asset_id
+                                && !a.original_path.trim().is_empty()
+                                && std::path::Path::new(&a.original_path).is_file()
+                        })
+                };
+                if !has_transcribable_file {
+                    return;
+                }
+                let model_missing =
+                    needs_whisper_model_download(&cfg_ref, Some(&configured_model));
+                match consent_ref
+                    .borrow_mut()
+                    .evaluate_auto_transcribe(&asset_id, model_missing)
+                {
+                    AutoTranscribeGate::RunNow => run_ref(asset_id),
+                    AutoTranscribeGate::Skip => {}
+                    AutoTranscribeGate::PromptUser => {
+                        let cat = cat_ref.borrow().clone();
+                        let dlg = build_whisper_download_opt_in_dialog(&cat, true);
+                        let consent_r = Rc::clone(&consent_ref);
+                        let run_r = Rc::clone(&run_ref);
+                        let set_r = Rc::clone(&set_ref);
+                        let dir_r = cfg_ref.clone();
+                        dlg.connect_response(None, move |_, resp| {
+                            let choice = WhisperDownloadChoice::from_response(resp);
+                            let pending = consent_r.borrow_mut().resolve_choice(choice);
+                            if choice == WhisperDownloadChoice::DisableAuto {
+                                let mut s = set_r.borrow_mut();
+                                s.tts_audio_config.auto_transcribe_import = false;
+                                let _ = save_persisted_settings(&dir_r, &s);
+                            }
+                            if choice == WhisperDownloadChoice::Download {
+                                for aid in pending {
+                                    run_r(aid);
+                                }
+                            }
+                        });
+                        dlg.present(Some(&win_ref));
+                    }
+                }
             })
         };
 
@@ -1874,16 +1977,26 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let load_project_from_path: Rc<dyn Fn(PathBuf)> = {
+        let load_project_path_fn: Rc<dyn Fn(PathBuf) -> bool> = {
             let show = Rc::clone(&show_document);
+            let toast_fn = Rc::clone(&show_error_toast);
+            let cat_ref = Rc::clone(&catalog);
+            Rc::new(move |path: PathBuf| match load_project_file(&path) {
+                Ok(parsed) => {
+                    show(parsed, Some(path));
+                    true
+                }
+                Err(err) => {
+                    let heading = cat_ref.borrow().t("editor.project.openFailed");
+                    toast_fn(&format!("{heading}: {err}"));
+                    false
+                }
+            })
+        };
+        let load_project_from_path: Rc<dyn Fn(PathBuf)> = {
+            let load_fn = Rc::clone(&load_project_path_fn);
             Rc::new(move |path: PathBuf| {
-                let Ok(raw) = std::fs::read_to_string(&path) else {
-                    return;
-                };
-                let Ok(parsed) = parse_document_file(&raw) else {
-                    return;
-                };
-                show(parsed, Some(path));
+                let _ = load_fn(path);
             })
         };
 
@@ -2048,7 +2161,7 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let open_preferences_on_tab: Rc<dyn Fn(AiSettingsTab)> = {
+        let open_preferences_on_tab: Rc<dyn Fn(AiSettingsTab) -> adw::Dialog> = {
             let win_ref = window.clone();
             let v_ref = Rc::clone(&vault);
             let s_ref = Rc::clone(&settings);
@@ -2093,12 +2206,13 @@ impl OpenScreenAppWindow {
                     }
                 });
                 present_responsive_dialog(&dlg, &win_ref);
-                *ad_ref.borrow_mut() = Some(dlg);
+                *ad_ref.borrow_mut() = Some(dlg.clone());
+                dlg
             })
         };
         let open_preferences: Rc<dyn Fn()> = {
             let open_tab = Rc::clone(&open_preferences_on_tab);
-            Rc::new(move || open_tab(AiSettingsTab::Chat))
+            Rc::new(move || drop(open_tab(AiSettingsTab::Chat)))
         };
 
         let open_edit_clip: Rc<dyn Fn(String)> = {
@@ -2297,7 +2411,7 @@ impl OpenScreenAppWindow {
             on_open_edit_clip: Rc::clone(&open_edit_clip),
             on_open_preferences: {
                 let open_tab = Rc::clone(&open_preferences_on_tab);
-                Rc::new(move || open_tab(AiSettingsTab::Voice))
+                Rc::new(move || drop(open_tab(AiSettingsTab::Voice)))
             },
             on_doc_changed: Rc::clone(&on_doc_changed),
             on_toggle_mute: Rc::clone(&do_toggle_mute),
@@ -2407,7 +2521,7 @@ impl OpenScreenAppWindow {
         let live_mcp_handle = mcp_runtime.borrow().acp_live_handle();
         let open_voice_for_chat: Rc<dyn Fn()> = {
             let open_tab = Rc::clone(&open_preferences_on_tab);
-            Rc::new(move || open_tab(AiSettingsTab::Voice))
+            Rc::new(move || drop(open_tab(AiSettingsTab::Voice)))
         };
         let chat = Rc::new(ChatStripPanelWidget::new(ChatPanelDeps {
             doc: Rc::clone(&doc),
@@ -2986,7 +3100,8 @@ impl OpenScreenAppWindow {
         root_overlay.add_overlay(&presets_overlay_card);
         root_overlay.add_overlay(&modal_scrim);
 
-        window.set_content(Some(&root_overlay));
+        toast_overlay.set_child(Some(&root_overlay));
+        window.set_content(Some(&toast_overlay));
 
         // A voice take owns the keyboard, whatever has the focus.
         let take_keys = gtk4::EventControllerKey::new();
@@ -3160,7 +3275,8 @@ impl OpenScreenAppWindow {
             });
         }
 
-        // Guard unsaved changes on window close, flush `OPENSCREEN_PERF_LOG`, stop vsync clock, and release Record previews
+        // Guard active recordings (#1785) and unsaved changes on window close, flush
+        // `OPENSCREEN_PERF_LOG`, stop vsync clock, and release Record previews
         {
             let force_close = Rc::new(Cell::new(false));
             let perf_close = perf.clone();
@@ -3171,7 +3287,29 @@ impl OpenScreenAppWindow {
             let cat_close = Rc::clone(&catalog);
             let ad_close = Rc::clone(&active_dialog);
             let save_close = Rc::clone(&do_save);
+            let rec_guard_close = Rc::clone(&recording_quit_guard);
             window.connect_close_request(move |win| {
+                if !force_close.get() {
+                    if let Some(intercept) = rec_guard_close.borrow().as_ref().cloned() {
+                        let force_inner = Rc::clone(&force_close);
+                        let rec_inner = Rc::clone(&rec_tab_close);
+                        let stop_inner = Rc::clone(&stop_clk_close);
+                        let perf_inner = perf_close.clone();
+                        let win_weak = win.downgrade();
+                        let proceed = Rc::new(move || {
+                            force_inner.set(true);
+                            stop_inner();
+                            rec_inner.set_active(false);
+                            perf_inner.flush_now();
+                            if let Some(w) = win_weak.upgrade() {
+                                w.close();
+                            }
+                        });
+                        if intercept(win.upcast_ref::<gtk4::Widget>(), proceed) {
+                            return gtk4::glib::Propagation::Stop;
+                        }
+                    }
+                }
                 if !cfg!(test) && !force_close.get() && *dirty_close.borrow() {
                     if let Some(prev) = ad_close.borrow_mut().take() {
                         prev.close();
@@ -3340,14 +3478,24 @@ impl OpenScreenAppWindow {
                 })
                 .collect()
         };
-        for aid in startup_assets {
-            maybe_auto_transcribe(aid);
+        if !startup_assets.is_empty() {
+            let auto_tr = Rc::clone(&maybe_auto_transcribe);
+            let win_weak = window.downgrade();
+            gtk4::glib::idle_add_local_once(move || {
+                if win_weak.upgrade().is_some_and(|w| w.is_visible()) {
+                    for aid in startup_assets {
+                        auto_tr(aid);
+                    }
+                }
+            });
         }
 
         apply_interactive_cursors(&window);
 
         Rc::new(Self {
             window,
+            toast_overlay,
+            last_toast_message,
             doc,
             history,
             opened_project_path,
@@ -3391,9 +3539,34 @@ impl OpenScreenAppWindow {
             on_save: do_save,
             guard_unsaved,
             show_document,
+            load_project_path_fn,
+            show_error_toast_fn: show_error_toast,
+            recording_quit_guard,
             mcp_capture_shared,
             mcp_capture_stop_cb,
         })
+    }
+
+    /// Attach a guard invoked when the user tries to close the editor while recording (#1785).
+    pub fn attach_recording_quit_guard(&self, guard: RecordingQuitInterceptor) {
+        *self.recording_quit_guard.borrow_mut() = Some(guard);
+    }
+
+    /// Attempt to open an `.openscreen` project file; on error, preserves the current project
+    /// and displays a localized error toast (PR #1838).
+    pub fn load_project_path(&self, path: PathBuf) -> bool {
+        (self.load_project_path_fn)(path)
+    }
+
+    /// Show a localized project-open error toast without disturbing the open project (PR #1838).
+    pub fn show_project_open_error(&self, detail: &str) {
+        let heading = self.catalog.borrow().t("editor.project.openFailed");
+        let msg = if detail.trim().is_empty() {
+            heading
+        } else {
+            format!("{heading}: {detail}")
+        };
+        (self.show_error_toast_fn)(&msg);
     }
 
     /// Attach the HUD stop callback so MCP `stopRecording` can stop an active Linux take.
@@ -3576,6 +3749,16 @@ impl OpenScreenAppWindow {
         }
         self.header.mode_edit_btn.set_active(true);
         self.window.present();
+    }
+
+    /// Append a finalized recording and persist immediately before quitting (skips auto-transcribe).
+    pub fn append_finished_recording_for_quit(&self, rec: &FinishedRecording) {
+        {
+            let mut d = self.doc.borrow_mut();
+            append_recording_to_document(&mut d, rec);
+        }
+        (self.on_doc_changed)();
+        self.save_pending_edits();
     }
 
     pub fn set_scrubbing(&self, active: bool) {
@@ -3771,6 +3954,14 @@ mod tests {
         assert_eq!(win.inspector.facet_buttons.len(), InspectorFacet::ALL.len());
         assert!(win.header.export_btn.is_sensitive());
 
+        // #1847: Cursor size slider accepts 0.5x..=6.0x while keeping default 3.6x.
+        let cursor_adj = win.inspector.cursor_size_scale().adjustment();
+        assert!((cursor_adj.lower() - 0.5).abs() < 1e-6);
+        assert!((cursor_adj.upper() - 6.0).abs() < 1e-6);
+        assert!((win.inspector.cursor_size_scale().value() - 3.6).abs() < 1e-6);
+        win.inspector.cursor_size_scale().set_value(0.5);
+        assert!((win.inspector.cursor_size_scale().value() - 0.5).abs() < 1e-6);
+
         // Exercise interactive timeline buttons + Undo/Redo under Xvfb
         win.timeline.zoom_btn.emit_clicked();
         assert_eq!(win.doc.borrow().zoom_ranges.len(), 1);
@@ -3816,6 +4007,63 @@ mod tests {
         assert_eq!(empty_win.doc.borrow().project.title, "Other");
         assert!(!empty_win.history.borrow().can_undo());
         assert!(!*empty_win.dirty.borrow());
+
+        // PR #1838: Opening a corrupt or missing .openscreen file preserves the current project
+        // and surfaces a localized error toast.
+        let bad_file = projects_root.join("corrupt.openscreen");
+        std::fs::write(&bad_file, "{ not valid json").unwrap();
+        assert!(!empty_win.load_project_path(bad_file.clone()));
+        assert_eq!(empty_win.doc.borrow().project.title, "Other");
+        assert_eq!(
+            empty_win.opened_project_path.borrow().as_deref(),
+            Some(projects_root.join("other.openscreen").as_path())
+        );
+        let en_toast = empty_win
+            .last_toast_message
+            .borrow()
+            .clone()
+            .expect("corrupt project must emit error toast");
+        assert!(en_toast.contains("Could not open project"), "got: {en_toast}");
+
+        *empty_win.catalog.borrow_mut() = LocaleCatalog::load("fr", None);
+        assert!(!empty_win.load_project_path(projects_root.join("does_not_exist.openscreen")));
+        assert_eq!(empty_win.doc.borrow().project.title, "Other");
+        let fr_toast = empty_win
+            .last_toast_message
+            .borrow()
+            .clone()
+            .expect("missing project must emit localized error toast");
+        assert!(
+            fr_toast.contains("Impossible d'ouvrir le projet"),
+            "got: {fr_toast}"
+        );
+
+        // #1785 & #1733: Verify quit-while-recording and Whisper ~266 MB opt-in AdwAlertDialogs
+        // build cleanly under Libadwaita 1.5 with localized EN/FR copy.
+        let quit_dlg =
+            crate::widgets::hud::build_recording_quit_dialog(&LocaleCatalog::load("en", None));
+        assert_eq!(
+            quit_dlg.heading().as_deref(),
+            Some("A recording is in progress. Save before quitting?")
+        );
+        assert!(quit_dlg.has_response("cancel"));
+        assert!(quit_dlg.has_response("discard"));
+        assert!(quit_dlg.has_response("save"));
+        assert_eq!(quit_dlg.default_response().as_deref(), Some("save"));
+        assert_eq!(quit_dlg.close_response().as_str(), "cancel");
+
+        let stt_dlg = build_whisper_download_opt_in_dialog(&LocaleCatalog::load("en", None), true);
+        assert!(stt_dlg.body().contains("266 MB"));
+        assert!(stt_dlg.has_response("cancel"));
+        assert!(stt_dlg.has_response("disable"));
+        assert!(stt_dlg.has_response("download"));
+
+        let stt_dlg_fr =
+            build_whisper_download_opt_in_dialog(&LocaleCatalog::load("fr", None), false);
+        assert!(stt_dlg_fr.body().contains("266 Mo"));
+        assert!(stt_dlg_fr.has_response("cancel"));
+        assert!(!stt_dlg_fr.has_response("disable"));
+        assert!(stt_dlg_fr.has_response("download"));
 
         // Verify EXP-P0-1 export preview pause suspends playback, video worker, and frame clock!
         win.toggle_playback();

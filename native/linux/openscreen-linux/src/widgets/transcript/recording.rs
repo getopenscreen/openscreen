@@ -1,6 +1,7 @@
 //! Microphone takes. The voice goes in the text, under its own clip, and is
 //! never a pill on the timeline.
 use anyhow::{Context, Result};
+use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 use openscreen_app::{
     local_stt::hear,
     settings_store::{find_ffmpeg_binary, load_persisted_settings},
@@ -77,6 +78,27 @@ pub(super) fn toggle(p: &Rc<Pane>) {
     if p.take.borrow().is_some() {
         finish(p);
     } else if !p.locked() {
+        let configured_model = load_persisted_settings(&p.settings)
+            .tts_audio_config
+            .whisper_model;
+        if crate::stt_client::needs_whisper_model_download(&p.settings, Some(&configured_model)) {
+            let cat = p.catalog.borrow().clone();
+            let dlg = crate::widgets::dialogs::build_whisper_download_opt_in_dialog(&cat, false);
+            let weak = Rc::downgrade(p);
+            dlg.connect_response(None, move |_, resp| {
+                if crate::stt_client::WhisperDownloadChoice::from_response(resp)
+                    == crate::stt_client::WhisperDownloadChoice::Download
+                {
+                    if let Some(p) = weak.upgrade().filter(|p| !p.locked()) {
+                        if let Err(e) = start(&p) {
+                            p.message(&e.to_string());
+                        }
+                    }
+                }
+            });
+            dlg.present(Some(&p.view));
+            return;
+        }
         if let Err(e) = start(p) {
             p.message(&e.to_string());
         }

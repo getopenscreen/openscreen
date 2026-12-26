@@ -19,6 +19,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use gtk4::{gdk, glib, prelude::*};
 use libadwaita as adw;
+use adw::prelude::{AdwDialogExt, AlertDialogExt};
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::recordings_store::format_bytes_human;
 use openscreen_app::settings_store::STT_LANGUAGE_CODES;
@@ -1837,6 +1838,100 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         let drawer_fn = Rc::clone(&refresh_drawer);
         let ch = Rc::clone(&on_doc_changed);
         let drawer_weak = detail_drawer.downgrade();
+        let win_ref = window.clone();
+        let cat_ref = Rc::clone(&catalog);
+        let run_regen: Rc<dyn Fn(String, String, Option<String>, String)> = {
+            let doc_ref = Rc::clone(&doc_ref);
+            let hist_ref = Rc::clone(&hist_ref);
+            let busy_ref = Rc::clone(&busy_ref);
+            let notice_ref = Rc::clone(&notice_ref);
+            let cfg_dir = cfg_dir.clone();
+            let drawer_fn = Rc::clone(&drawer_fn);
+            let ch = Rc::clone(&ch);
+            let drawer_weak = drawer_weak.clone();
+            Rc::new(move |aid: String, orig_path: String, vocab: Option<String>, lang_code: String| {
+                if busy_ref.borrow().is_some() {
+                    return;
+                }
+                *busy_ref.borrow_mut() = Some(aid.clone());
+                *notice_ref.borrow_mut() = Some("Transcribing source audio locally…".to_string());
+                drawer_fn();
+
+                let (tx, rx) = mpsc::channel::<std::result::Result<AxcutTranscript, String>>();
+                let worker_cfg = cfg_dir.clone();
+                let worker_aid = aid;
+                std::thread::spawn(move || {
+                    let res = transcribe_asset_file(
+                        &worker_cfg,
+                        &worker_aid,
+                        &orig_path,
+                        Some(&lang_code),
+                        vocab.as_deref(),
+                    )
+                    .map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(res);
+                });
+
+                let d_poll = Rc::clone(&doc_ref);
+                let h_poll = Rc::clone(&hist_ref);
+                let busy_poll = Rc::clone(&busy_ref);
+                let notice_poll = Rc::clone(&notice_ref);
+                let drawer_poll = Rc::clone(&drawer_fn);
+                let ch_poll = Rc::clone(&ch);
+                let w_weak = drawer_weak.clone();
+                glib::timeout_add_local(Duration::from_millis(80), move || {
+                    if w_weak.upgrade().is_none() {
+                        return glib::ControlFlow::Break;
+                    }
+                    match rx.try_recv() {
+                        Ok(Ok(transcript)) => {
+                            let apply_res = {
+                                let mut d = d_poll.borrow_mut();
+                                let before = d.clone();
+                                match openscreen_app::local_stt::apply_recognition(
+                                    &mut d, transcript, None,
+                                ) {
+                                    Ok(()) => {
+                                        h_poll
+                                            .borrow_mut()
+                                            .push_snapshot("Regenerate transcript", before);
+                                        Ok(())
+                                    }
+                                    Err(err) => Err(format!("{err:#}")),
+                                }
+                            };
+                            *busy_poll.borrow_mut() = None;
+                            match apply_res {
+                                Ok(()) => {
+                                    *notice_poll.borrow_mut() =
+                                        Some("Transcript regenerated.".to_string());
+                                    ch_poll();
+                                }
+                                Err(msg) => {
+                                    *notice_poll.borrow_mut() = Some(msg);
+                                    drawer_poll();
+                                }
+                            }
+                            glib::ControlFlow::Break
+                        }
+                        Ok(Err(err_msg)) => {
+                            *busy_poll.borrow_mut() = None;
+                            *notice_poll.borrow_mut() = Some(err_msg);
+                            drawer_poll();
+                            glib::ControlFlow::Break
+                        }
+                        Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            *busy_poll.borrow_mut() = None;
+                            *notice_poll.borrow_mut() =
+                                Some("Transcription worker stopped unexpectedly.".to_string());
+                            drawer_poll();
+                            glib::ControlFlow::Break
+                        }
+                    }
+                });
+            })
+        };
         detail_regen_btn.connect_clicked(move |_| {
             if busy_ref.borrow().is_some() {
                 return;
@@ -1863,83 +1958,24 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 .unwrap_or("auto")
                 .to_string();
 
-            *busy_ref.borrow_mut() = Some(aid.clone());
-            *notice_ref.borrow_mut() = Some("Transcribing source audio locally…".to_string());
-            drawer_fn();
-
-            let (tx, rx) = mpsc::channel::<std::result::Result<AxcutTranscript, String>>();
-            let worker_cfg = cfg_dir.clone();
-            let worker_aid = aid;
-            std::thread::spawn(move || {
-                let res = transcribe_asset_file(
-                    &worker_cfg,
-                    &worker_aid,
-                    &orig_path,
-                    Some(&lang_code),
-                    vocab.as_deref(),
-                )
-                .map_err(|e| format!("{e:#}"));
-                let _ = tx.send(res);
-            });
-
-            let d_poll = Rc::clone(&doc_ref);
-            let h_poll = Rc::clone(&hist_ref);
-            let busy_poll = Rc::clone(&busy_ref);
-            let notice_poll = Rc::clone(&notice_ref);
-            let drawer_poll = Rc::clone(&drawer_fn);
-            let ch_poll = Rc::clone(&ch);
-            let w_weak = drawer_weak.clone();
-            glib::timeout_add_local(Duration::from_millis(80), move || {
-                if w_weak.upgrade().is_none() {
-                    return glib::ControlFlow::Break;
-                }
-                match rx.try_recv() {
-                    Ok(Ok(transcript)) => {
-                        let apply_res = {
-                            let mut d = d_poll.borrow_mut();
-                            let before = d.clone();
-                            match openscreen_app::local_stt::apply_recognition(
-                                &mut d, transcript, None,
-                            ) {
-                                Ok(()) => {
-                                    h_poll
-                                        .borrow_mut()
-                                        .push_snapshot("Regenerate transcript", before);
-                                    Ok(())
-                                }
-                                Err(err) => Err(format!("{err:#}")),
-                            }
-                        };
-                        *busy_poll.borrow_mut() = None;
-                        match apply_res {
-                            Ok(()) => {
-                                *notice_poll.borrow_mut() =
-                                    Some("Transcript regenerated.".to_string());
-                                ch_poll();
-                            }
-                            Err(msg) => {
-                                *notice_poll.borrow_mut() = Some(msg);
-                                drawer_poll();
-                            }
-                        }
-                        glib::ControlFlow::Break
+            let configured_model = openscreen_app::settings_store::load_persisted_settings(&cfg_dir)
+                .tts_audio_config
+                .whisper_model;
+            if crate::stt_client::needs_whisper_model_download(&cfg_dir, Some(&configured_model)) {
+                let cat = cat_ref.borrow().clone();
+                let dlg = crate::widgets::dialogs::build_whisper_download_opt_in_dialog(&cat, false);
+                let run_cb = Rc::clone(&run_regen);
+                dlg.connect_response(None, move |_, resp| {
+                    if crate::stt_client::WhisperDownloadChoice::from_response(resp)
+                        == crate::stt_client::WhisperDownloadChoice::Download
+                    {
+                        run_cb(aid.clone(), orig_path.clone(), vocab.clone(), lang_code.clone());
                     }
-                    Ok(Err(err_msg)) => {
-                        *busy_poll.borrow_mut() = None;
-                        *notice_poll.borrow_mut() = Some(err_msg);
-                        drawer_poll();
-                        glib::ControlFlow::Break
-                    }
-                    Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        *busy_poll.borrow_mut() = None;
-                        *notice_poll.borrow_mut() =
-                            Some("Transcription worker stopped unexpectedly.".to_string());
-                        drawer_poll();
-                        glib::ControlFlow::Break
-                    }
-                }
-            });
+                });
+                dlg.present(Some(&win_ref));
+                return;
+            }
+            run_regen(aid, orig_path, vocab, lang_code);
         });
     }
 

@@ -1602,6 +1602,10 @@ impl FloatingInspectorWidget {
         }
     }
 
+    pub fn cursor_size_scale(&self) -> &gtk4::Scale {
+        &self.cursor_controls.size_scale
+    }
+
     pub fn sync_cursor_controls(&self, doc: &AxcutDocument) {
         self.session.with_sync_guard(|| {
             let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
@@ -1638,7 +1642,7 @@ impl FloatingInspectorWidget {
                 .and_then(|m| m.get("cursorSize"))
                 .and_then(|v| v.as_f64())
                 .unwrap_or(3.6)
-                .clamp(1.5, 6.0);
+                .clamp(0.5, 6.0);
             let smooth = le
                 .and_then(|m| m.get("cursorSmoothing"))
                 .and_then(|v| v.as_f64())
@@ -7664,7 +7668,7 @@ fn build_cursor_page(
         .and_then(|m| m.get("cursorSize"))
         .and_then(|v| v.as_f64())
         .unwrap_or(3.6)
-        .clamp(1.5, 6.0);
+        .clamp(0.5, 6.0);
     let init_smooth = le
         .and_then(|m| m.get("cursorSmoothing"))
         .and_then(|v| v.as_f64())
@@ -7950,7 +7954,7 @@ fn build_cursor_page(
         "Size",
         cat,
         reg,
-        1.5,
+        0.5,
         6.0,
         init_size,
         0.1,

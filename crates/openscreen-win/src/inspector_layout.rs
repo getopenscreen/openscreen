@@ -3854,7 +3854,7 @@ pub(crate) fn build_inspector_controls(
                 label: state.tr("settings.cursor.size", "Size").to_string(),
                 value_label: format!("{:.2}×", state.cursor_size_pct / 50.0),
                 active: false,
-                slider_frac: ((state.cursor_size_pct - 75.0) / 225.0).clamp(0.0, 1.0),
+                slider_frac: ((state.cursor_size_pct - 25.0) / 275.0).clamp(0.0, 1.0),
                 swatch_colors: None,
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::SetCursorSize(state.cursor_size_pct),

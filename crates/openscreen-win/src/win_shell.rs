@@ -678,7 +678,7 @@ fn handle_mcp_start_recording(
     preflight_recording_dir(&ctx.state.effective_recordings_dir())?;
     ctx.state.status_banner = None;
     ctx.hud.status_notice = None;
-    start_wgc_recording_now(ctx.editor_hwnd, ctx, RecTargetMode::NewProject, false);
+    start_wgc_recording_inner(ctx.editor_hwnd, ctx, RecTargetMode::NewProject, false, false);
     if ctx.capture.is_none() {
         let msg = ctx
             .state
@@ -1805,6 +1805,10 @@ struct EditorWindowCtx {
     pending_stop_out: Arc<Mutex<Option<CompletedCaptureStop>>>,
     /// The take Restart replaces, kept until the new one has an image.
     replaced_take: Option<CompletedCaptureStop>,
+    /// Coordinates Quit / Close requests while a WGC recording is running or saving (#1785).
+    quit_guard: QuitRecordingGuardState,
+    /// True once the user explicitly confirmed downloading local STT models in this session (#1733).
+    stt_download_confirmed: bool,
     drag_undo_snapshot: Option<(&'static str, AxcutDocument)>,
     input_all_selected: bool,
     last_synth_word_click: Option<(String, f32, f32, Instant)>,
@@ -2263,17 +2267,7 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
                 ctx.needs_render = true;
             }
             205 => {
-                if ask_before_quitting(ctx) {
-                    return;
-                }
-                if let Some(cap) = ctx.capture.take() {
-                    if let Some(cs) = cap.cursor_sampler {
-                        cs.cancel();
-                    }
-                    cap.process.cancel();
-                }
-                persist_editor_window_bounds(ctx.editor_hwnd, &ctx.state.settings_dir);
-                PostQuitMessage(0);
+                request_app_quit(ctx);
             }
             206 => {
                 trigger_windows_update_install(ctx.editor_hwnd, ctx);
@@ -2533,6 +2527,273 @@ fn guard_or_run_destructive_action(
         ctx.needs_render = true;
     } else {
         execute_pending_unsaved_action(hwnd, ctx, action);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuitRecordingChoice {
+    SaveAndQuit,
+    DiscardAndQuit,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuitRecordingAction {
+    ProceedNormalQuit,
+    WaitForPendingSaveQuit,
+    StopSaveThenQuit,
+    AttachQuitToInFlightSave,
+    DiscardAndQuit,
+    Stay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct QuitRecordingGuardState {
+    quit_after_save: bool,
+    prompt_open: bool,
+}
+
+impl QuitRecordingGuardState {
+    fn decide_on_quit_request(
+        &mut self,
+        recording_active: bool,
+        recording_saving: bool,
+        prompt: impl FnOnce() -> QuitRecordingChoice,
+    ) -> QuitRecordingAction {
+        if self.prompt_open {
+            return QuitRecordingAction::WaitForPendingSaveQuit;
+        }
+        if self.quit_after_save {
+            if recording_active || recording_saving {
+                return QuitRecordingAction::WaitForPendingSaveQuit;
+            }
+            self.quit_after_save = false;
+        }
+        if !recording_active && !recording_saving {
+            return QuitRecordingAction::ProceedNormalQuit;
+        }
+        self.prompt_open = true;
+        let choice = prompt();
+        self.prompt_open = false;
+        match choice {
+            QuitRecordingChoice::SaveAndQuit => {
+                self.quit_after_save = true;
+                if recording_active {
+                    QuitRecordingAction::StopSaveThenQuit
+                } else {
+                    QuitRecordingAction::AttachQuitToInFlightSave
+                }
+            }
+            QuitRecordingChoice::DiscardAndQuit => {
+                self.quit_after_save = false;
+                QuitRecordingAction::DiscardAndQuit
+            }
+            QuitRecordingChoice::Cancel => {
+                self.quit_after_save = false;
+                QuitRecordingAction::Stay
+            }
+        }
+    }
+
+    fn on_save_completed(
+        &mut self,
+        save_ok: bool,
+        confirm_quit_on_error: impl FnOnce() -> bool,
+    ) -> bool {
+        if !self.quit_after_save {
+            return false;
+        }
+        self.quit_after_save = false;
+        if save_ok {
+            return true;
+        }
+        self.prompt_open = true;
+        let quit_anyway = confirm_quit_on_error();
+        self.prompt_open = false;
+        quit_anyway
+    }
+}
+
+fn quit_choice_from_messagebox(
+    ret: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_RESULT,
+) -> QuitRecordingChoice {
+    use windows::Win32::UI::WindowsAndMessaging::{IDNO, IDYES};
+    if ret == IDYES {
+        QuitRecordingChoice::SaveAndQuit
+    } else if ret == IDNO {
+        QuitRecordingChoice::DiscardAndQuit
+    } else {
+        QuitRecordingChoice::Cancel
+    }
+}
+
+fn quit_while_recording_dialog_copy(
+    locale: &str,
+    already_saving: bool,
+) -> (&'static str, &'static str) {
+    let fr = locale.starts_with("fr");
+    match (already_saving, fr) {
+        (false, true) => (
+            "Enregistrement en cours — OpenScreen",
+            "Un enregistrement est en cours. Arrêter et sauvegarder avant de quitter ?\n\n• Oui — Sauvegarder et quitter\n• Non — Abandonner et quitter\n• Annuler — Continuer l'enregistrement",
+        ),
+        (false, false) => (
+            "Recording in progress — OpenScreen",
+            "A recording is in progress. Stop and save before quitting?\n\n• Yes — Save & Quit\n• No — Discard & Quit\n• Cancel — Keep recording",
+        ),
+        (true, true) => (
+            "Sauvegarde en cours — OpenScreen",
+            "Un enregistrement est en cours de sauvegarde. Attendre la fin avant de quitter ?\n\n• Oui — Sauvegarder et quitter\n• Non — Abandonner et quitter\n• Annuler — Rester dans OpenScreen",
+        ),
+        (true, false) => (
+            "Saving recording — OpenScreen",
+            "A recording is being saved. Wait for it to finish before quitting?\n\n• Yes — Save & Quit\n• No — Discard & Quit\n• Cancel — Stay in OpenScreen",
+        ),
+    }
+}
+
+fn confirm_quit_during_recording(
+    owner: HWND,
+    locale: &str,
+    already_saving: bool,
+) -> QuitRecordingChoice {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_DEFBUTTON1, MB_ICONWARNING, MB_YESNOCANCEL,
+    };
+    let (title_str, body_str) = quit_while_recording_dialog_copy(locale, already_saving);
+    let title: Vec<u16> = title_str.encode_utf16().chain([0]).collect();
+    let body: Vec<u16> = body_str.encode_utf16().chain([0]).collect();
+    let ret = unsafe {
+        MessageBoxW(
+            owner,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON1,
+        )
+    };
+    quit_choice_from_messagebox(ret)
+}
+
+fn confirm_quit_after_save_failure(owner: HWND, locale: &str, err: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_YESNO,
+    };
+    let fr = locale.starts_with("fr");
+    let title_str = if fr {
+        "Impossible d'enregistrer — OpenScreen"
+    } else {
+        "Recording could not be saved — OpenScreen"
+    };
+    let body_str = if fr {
+        format!(
+            "L'enregistrement n'a pas pu être finalisé et sauvegardé :\n{err}\n\nQuitter quand même et perdre l'enregistrement ?"
+        )
+    } else {
+        format!(
+            "The recording failed to finish and save:\n{err}\n\nQuit anyway and lose the recording?"
+        )
+    };
+    let title: Vec<u16> = title_str.encode_utf16().chain([0]).collect();
+    let body: Vec<u16> = body_str.encode_utf16().chain([0]).collect();
+    // Staying is the safe default (`MB_DEFBUTTON2`) so pressing Enter does not lose the take.
+    unsafe {
+        MessageBoxW(
+            owner,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONERROR | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
+
+fn confirm_open_microphone_privacy_settings(owner: HWND, locale: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON1, MB_ICONWARNING, MB_YESNO,
+    };
+    let title_str = if locale.starts_with("fr") {
+        "Accès au micro bloqué — OpenScreen"
+    } else {
+        "Microphone blocked — OpenScreen"
+    };
+    let body_str = crate::capture::windows_microphone_blocked_prompt(locale);
+    let title: Vec<u16> = title_str.encode_utf16().chain([0]).collect();
+    let body: Vec<u16> = body_str.encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            owner,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1,
+        ) == IDYES
+    }
+}
+
+fn quit_dialog_owner(ctx: &EditorWindowCtx) -> HWND {
+    unsafe {
+        if IsWindowVisible(ctx.editor_hwnd).as_bool() {
+            ctx.editor_hwnd
+        } else if IsWindowVisible(ctx.hud_hwnd).as_bool() {
+            ctx.hud_hwnd
+        } else {
+            HWND::default()
+        }
+    }
+}
+
+/// Intercepts Quit / Close while a WGC recording is running or being saved (#1785).
+/// Returns `true` when the quit is held (cancelled or waiting on Save & Quit finalization),
+/// and `false` when the caller may proceed with normal shutdown checks.
+fn handle_quit_while_recording(ctx: &mut EditorWindowCtx) -> bool {
+    let recording_active = ctx.capture.is_some() || ctx.hud.recording;
+    let recording_saving = ctx.hud.saving;
+    let owner = quit_dialog_owner(ctx);
+    let locale = ctx.state.locale.clone();
+    let action = ctx.quit_guard.decide_on_quit_request(
+        recording_active,
+        recording_saving,
+        || confirm_quit_during_recording(owner, &locale, !recording_active && recording_saving),
+    );
+    match action {
+        QuitRecordingAction::ProceedNormalQuit => false,
+        QuitRecordingAction::WaitForPendingSaveQuit
+        | QuitRecordingAction::AttachQuitToInFlightSave
+        | QuitRecordingAction::Stay => true,
+        QuitRecordingAction::StopSaveThenQuit => {
+            if ctx.capture.is_some() {
+                finish_wgc_recording(ctx.editor_hwnd, ctx, false);
+                true
+            } else if ctx.hud.saving {
+                true
+            } else {
+                // Take finished while the confirmation dialog was open.
+                ctx.quit_guard.quit_after_save = false;
+                false
+            }
+        }
+        QuitRecordingAction::DiscardAndQuit => {
+            if ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() {
+                cancel_wgc_recording(ctx.hud_hwnd, ctx);
+            }
+            false
+        }
+    }
+}
+
+/// Unified quit entry point for Tray Quit and HUD Quit (including Alt+F4 on HUD).
+fn request_app_quit(ctx: &mut EditorWindowCtx) {
+    if handle_quit_while_recording(ctx) {
+        return;
+    }
+    if ask_before_quitting(ctx) {
+        return;
+    }
+    if ctx.rec_countdown_pending.is_some() {
+        cancel_countdown(ctx);
+    }
+    persist_editor_window_bounds(ctx.editor_hwnd, &ctx.state.settings_dir);
+    save_notes_window_text(ctx);
+    unsafe {
+        PostQuitMessage(0);
     }
 }
 
@@ -3191,6 +3452,8 @@ impl Win32PilotSession {
             cam_sidebar_out: Arc::new(Mutex::new(None)),
             pending_stop_out: Arc::new(Mutex::new(None)),
             replaced_take: None,
+            quit_guard: QuitRecordingGuardState::default(),
+            stt_download_confirmed: false,
             drag_undo_snapshot: None,
             input_all_selected: false,
             last_synth_word_click: None,
@@ -5478,6 +5741,9 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_CLOSE => {
                 narration_mic::cancel(ctx);
+                if handle_quit_while_recording(ctx) {
+                    return LRESULT(0);
+                }
                 // CHK-1: Never silently drop unsaved changes or an active export on window close!
                 guard_or_run_destructive_action(hwnd, ctx, PendingUnsavedAction::Close);
                 return LRESULT(0);
@@ -11666,6 +11932,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             let probe = probe_stt_runtime(&ctx.state.settings_dir);
                             ctx.state.stt_status = probe.summary;
                             ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
+                            if missing_stt_models_download_mb(&ctx.state.settings_dir).is_some() {
+                                ctx.stt_download_confirmed = false;
+                                if ctx.state.auto_transcribe_import {
+                                    ctx.state.auto_transcribe_import = false;
+                                    let _ = save_persisted_settings(
+                                        &ctx.state.settings_dir,
+                                        &ctx.state.to_persisted_settings(),
+                                    );
+                                }
+                            }
                             let msg = format!("Deleted Whisper {mname} ({mb:.0} MB freed)");
                             ctx.state.settings_status_line = msg.clone();
                             ctx.state.status_banner = Some(msg);
@@ -11735,6 +12011,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             let probe = probe_stt_runtime(&ctx.state.settings_dir);
                             ctx.state.stt_status = probe.summary;
                             ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
+                            if missing_stt_models_download_mb(&ctx.state.settings_dir).is_some() {
+                                ctx.stt_download_confirmed = false;
+                                if ctx.state.auto_transcribe_import {
+                                    ctx.state.auto_transcribe_import = false;
+                                    let _ = save_persisted_settings(
+                                        &ctx.state.settings_dir,
+                                        &ctx.state.to_persisted_settings(),
+                                    );
+                                }
+                            }
                             let msg = "Deleted Silero VAD model".to_string();
                             ctx.state.settings_status_line = msg.clone();
                             ctx.state.status_banner = Some(msg);
@@ -11912,6 +12198,40 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             Some("Smart Cuts prompt ready in AI Chat — press Enter to run".into());
                     }
                 }
+                InspectorControlAction::ToggleAutoTranscribe => {
+                    let turning_on = !ctx.state.auto_transcribe_import;
+                    if turning_on {
+                        if let Some(approx_mb) =
+                            missing_stt_models_download_mb(&ctx.state.settings_dir)
+                        {
+                            if !ctx.stt_download_confirmed
+                                && !confirm_stt_model_download(hwnd, &ctx.state.locale, approx_mb)
+                            {
+                                return;
+                            }
+                            ctx.stt_download_confirmed = true;
+                        }
+                    }
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::ToggleAutoTranscribe);
+                    if let Err(err) = save_persisted_settings(
+                        &ctx.state.settings_dir,
+                        &ctx.state.to_persisted_settings(),
+                    ) {
+                        eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
+                    }
+                    if ctx.state.auto_transcribe_import {
+                        if missing_stt_models_download_mb(&ctx.state.settings_dir).is_some() {
+                            enqueue_auto_transcribe_for_doc(ctx);
+                            if !ctx.stt_job.lock().is_ok_and(|s| s.running) {
+                                spawn_stt_models_download(ctx);
+                            }
+                        } else {
+                            enqueue_auto_transcribe_for_doc(ctx);
+                        }
+                    }
+                    ctx.uia_deferred = true;
+                }
                 other => {
                     let is_mcp_runtime_change = matches!(
                         other,
@@ -11923,7 +12243,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         InspectorControlAction::DialogToggleAgentEdits
                             | InspectorControlAction::AcpToggleAllowEdits
                             | InspectorControlAction::SelectWhisperModel(_)
-                            | InspectorControlAction::ToggleAutoTranscribe
                             | InspectorControlAction::SelectSttLanguage(_)
                             | InspectorControlAction::SelectMediaTranscriptLang(_)
                             | InspectorControlAction::ToggleVoiceEnhance
@@ -13309,8 +13628,178 @@ fn stt_checks_legacy_video_before_downloading_models() {
     assert!(!video_without_audio(&asset, |_| panic!("audio-only file")));
 }
 
+/// Approximate combined download size (MB) of Whisper Small q8_0 + Silero VAD (#1733).
+const DEFAULT_STT_DOWNLOAD_APPROX_MB: u64 = 266;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SttDownloadDecision {
+    /// Required models are already installed locally (or user already opted in this session).
+    Proceed,
+    /// Explicit user transcription request when models are missing: prompt with ~266 MB size first.
+    PromptForDownload,
+    /// Automatic background transcription when models are missing: never download silently.
+    SkipSilentAutoDownload,
+}
+
+fn approximate_stt_download_mb(whisper_present: bool, vad_present: bool) -> Option<u64> {
+    match (whisper_present, vad_present) {
+        (true, true) => None,
+        (false, false) => Some(DEFAULT_STT_DOWNLOAD_APPROX_MB),
+        (false, true) => Some(265),
+        (true, false) => Some(1),
+    }
+}
+
+fn missing_stt_models_download_mb(config_dir: &std::path::Path) -> Option<u64> {
+    let whisper_present =
+        openscreen_app::local_stt::discover_local_whisper_model(config_dir, None).is_some();
+    let vad_present = crate::settings_store::resolve_installed_vad_model(config_dir).is_some();
+    approximate_stt_download_mb(whisper_present, vad_present)
+}
+
+fn decide_stt_model_download(
+    models_installed: bool,
+    is_auto: bool,
+    download_confirmed_in_session: bool,
+) -> SttDownloadDecision {
+    if models_installed || download_confirmed_in_session {
+        SttDownloadDecision::Proceed
+    } else if is_auto {
+        SttDownloadDecision::SkipSilentAutoDownload
+    } else {
+        SttDownloadDecision::PromptForDownload
+    }
+}
+
+fn stt_models_not_downloaded_hint(locale: &str) -> &'static str {
+    if locale.starts_with("fr") {
+        "Modèles vocaux (~266 Mo) non téléchargés. Téléchargez-les dans Paramètres → Transcription."
+    } else {
+        "Speech models (~266 MB) not downloaded. Download them in Settings → Transcription."
+    }
+}
+
+fn stt_model_download_confirm_text(locale: &str, approx_mb: u64) -> (&'static str, String) {
+    if locale.starts_with("fr") {
+        (
+            "Télécharger les modèles vocaux — OpenScreen",
+            format!(
+                "La transcription doit télécharger des modèles de reconnaissance vocale et de détection de la voix (environ {approx_mb} Mo) depuis Hugging Face. Les télécharger maintenant ?"
+            ),
+        )
+    } else {
+        (
+            "Download speech models — OpenScreen",
+            format!(
+                "Transcription needs to download speech recognition and voice detection models (about {approx_mb} MB) from Hugging Face. Download them now?"
+            ),
+        )
+    }
+}
+
+fn confirm_stt_model_download(owner: HWND, locale: &str, approx_mb: u64) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON1, MB_ICONQUESTION, MB_YESNO,
+    };
+    let (title_str, body_str) = stt_model_download_confirm_text(locale, approx_mb);
+    let title: Vec<u16> = title_str.encode_utf16().chain([0]).collect();
+    let body: Vec<u16> = body_str.encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            owner,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1,
+        ) == IDYES
+    }
+}
+
+fn spawn_stt_models_download(ctx: &mut EditorWindowCtx) {
+    if ctx.stt_job.lock().is_ok_and(|s| s.running) {
+        return;
+    }
+    ctx.stt_cancel.store(false, Ordering::Relaxed);
+    let cancel = Arc::clone(&ctx.stt_cancel);
+    let stt_arc = Arc::clone(&ctx.stt_job);
+    let config_dir = ctx.state.settings_dir.clone();
+    let fr = ctx.state.locale.starts_with("fr");
+    let init_label = if fr {
+        "Téléchargement des modèles vocaux…"
+    } else {
+        "Downloading speech models…"
+    };
+    if let Ok(mut s) = stt_arc.lock() {
+        s.running = true;
+        s.finished = false;
+        s.phase = SttPhase::Downloading;
+        s.progress_pct = 0.0;
+        s.progress_label = init_label.into();
+        s.pending_error = None;
+    }
+    ctx.state.stt_phase = SttPhase::Downloading;
+    ctx.state.stt_progress_pct = 0.0;
+    ctx.state.stt_progress_label = init_label.into();
+    std::thread::spawn(move || {
+        let stt_cb = Arc::clone(&stt_arc);
+        let res = crate::settings_store::ensure_stt_models_with_progress(
+            &config_dir,
+            &cancel,
+            move |label, done, total| {
+                let pct = if total > 0 {
+                    ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+                } else {
+                    0.0
+                };
+                if let Ok(mut s) = stt_cb.lock() {
+                    s.phase = SttPhase::Downloading;
+                    s.progress_pct = pct;
+                    s.progress_label = format!("Downloading {label} ({pct:.0}%)");
+                }
+            },
+        );
+        let probe = probe_stt_runtime(&config_dir);
+        if let Ok(mut s) = stt_arc.lock() {
+            s.running = false;
+            s.finished = true;
+            s.models_disk_bytes = Some(probe.models_disk_bytes);
+            s.pending_stt_status = Some(probe.summary);
+            match res {
+                Ok(_) => {
+                    s.phase = SttPhase::Idle;
+                    s.progress_pct = 100.0;
+                    let msg = if fr {
+                        "Modèles vocaux téléchargés".to_string()
+                    } else {
+                        "Downloaded speech models".to_string()
+                    };
+                    s.pending_settings_status = Some(msg.clone());
+                    s.pending_status = Some(msg);
+                }
+                Err(_) if cancel.load(Ordering::Relaxed) => {
+                    s.phase = SttPhase::Idle;
+                    s.pending_settings_status = Some("Model download cancelled".into());
+                }
+                Err(err) => {
+                    let msg = format!("Download failed: {err:#}");
+                    s.phase = SttPhase::Error;
+                    s.pending_error = Some(msg.clone());
+                    s.pending_settings_status = Some(msg);
+                }
+            }
+        }
+    });
+}
+
 fn enqueue_auto_transcribe_asset(ctx: &mut EditorWindowCtx, asset_id: String) {
     if !ctx.state.auto_transcribe_import {
+        return;
+    }
+    let models_installed = missing_stt_models_download_mb(&ctx.state.settings_dir).is_none();
+    if matches!(
+        decide_stt_model_download(models_installed, true, ctx.stt_download_confirmed),
+        SttDownloadDecision::SkipSilentAutoDownload
+    ) {
+        ctx.state.stt_status = stt_models_not_downloaded_hint(&ctx.state.locale).to_string();
         return;
     }
     let already_has = ctx
@@ -13355,6 +13844,14 @@ fn find_silences(ctx: &EditorWindowCtx) {
 
 fn enqueue_auto_transcribe_for_doc(ctx: &mut EditorWindowCtx) {
     if !ctx.state.auto_transcribe_import {
+        return;
+    }
+    let models_installed = missing_stt_models_download_mb(&ctx.state.settings_dir).is_none();
+    if matches!(
+        decide_stt_model_download(models_installed, true, ctx.stt_download_confirmed),
+        SttDownloadDecision::SkipSilentAutoDownload
+    ) {
+        ctx.state.stt_status = stt_models_not_downloaded_hint(&ctx.state.locale).to_string();
         return;
     }
     let mut candidate_ids: Vec<String> = Vec::new();
@@ -13418,6 +13915,21 @@ fn spawn_stt_transcription(
     let source_media = PathBuf::from(&target_asset.original_path);
     let dur_hint_opt = target_asset.duration_sec;
     let config_dir = ctx.state.settings_dir.clone();
+    let missing_mb = missing_stt_models_download_mb(&config_dir);
+    match decide_stt_model_download(missing_mb.is_none(), is_auto, ctx.stt_download_confirmed) {
+        SttDownloadDecision::Proceed => {}
+        SttDownloadDecision::SkipSilentAutoDownload => {
+            ctx.state.stt_status = stt_models_not_downloaded_hint(&ctx.state.locale).to_string();
+            return;
+        }
+        SttDownloadDecision::PromptForDownload => {
+            let approx_mb = missing_mb.unwrap_or(DEFAULT_STT_DOWNLOAD_APPROX_MB);
+            if !confirm_stt_model_download(ctx.editor_hwnd, &ctx.state.locale, approx_mb) {
+                return;
+            }
+            ctx.stt_download_confirmed = true;
+        }
+    }
     let french = ctx.state.locale.starts_with("fr");
     let stt_lang = ctx.state.stt_language.clone();
     let vocab = ctx.state.stt_vocabulary.trim().to_string();
@@ -13860,6 +14372,16 @@ fn start_wgc_recording_now(
     target_mode: RecTargetMode,
     launched_from_editor: bool,
 ) {
+    start_wgc_recording_inner(editor_hwnd, ctx, target_mode, launched_from_editor, true);
+}
+
+fn start_wgc_recording_inner(
+    editor_hwnd: HWND,
+    ctx: &mut EditorWindowCtx,
+    target_mode: RecTargetMode,
+    launched_from_editor: bool,
+    interactive: bool,
+) {
     if ctx.capture.is_some() {
         return;
     }
@@ -14134,22 +14656,65 @@ fn start_wgc_recording_now(
                     let _ = std::fs::remove_file(orphan);
                 }
             }
-            let msg = format!("Capture launch failed: {err:#}");
-            eprintln!("[win_shell] {msg}");
-            ctx.state.status_banner = Some(msg.clone());
-            ctx.hud.status_notice = Some(msg);
-            ctx.hud.recording = false;
-            ctx.hud.saving = false;
-            ctx.hud.recompute_layout();
-            sync_floating_camera_preview(ctx);
-            ctx.hud_needs_paint = true;
-            if launched_from_editor {
-                unsafe {
-                    let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
-                    let _ = ShowWindow(editor_hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(editor_hwnd);
+            if crate::capture::is_windows_microphone_blocked_error(&err) {
+                let msg = crate::capture::windows_microphone_blocked_message(&ctx.state.locale)
+                    .to_string();
+                eprintln!("[win_shell] microphone blocked by Windows privacy settings: {err:#}");
+                ctx.state.status_banner = Some(msg.clone());
+                ctx.hud.status_notice = Some(msg);
+                ctx.hud.recording = false;
+                ctx.hud.saving = false;
+                ctx.hud.recompute_layout();
+                sync_floating_camera_preview(ctx);
+                ctx.hud_needs_paint = true;
+                if launched_from_editor {
+                    unsafe {
+                        let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
+                        let _ = ShowWindow(editor_hwnd, SW_SHOW);
+                        let _ = SetForegroundWindow(editor_hwnd);
+                    }
+                    ctx.needs_render = true;
                 }
-                ctx.needs_render = true;
+                if interactive {
+                    let owner = if launched_from_editor {
+                        editor_hwnd
+                    } else {
+                        ctx.hud_hwnd
+                    };
+                    if confirm_open_microphone_privacy_settings(owner, &ctx.state.locale)
+                        && !open_url_in_browser(
+                            owner,
+                            crate::capture::WINDOWS_MIC_PRIVACY_SETTINGS_URL,
+                        )
+                    {
+                        let fallback = crate::capture::windows_microphone_settings_failed_message(
+                            &ctx.state.locale,
+                        )
+                        .to_string();
+                        ctx.state.status_banner = Some(fallback.clone());
+                        ctx.hud.status_notice = Some(fallback);
+                        ctx.hud_needs_paint = true;
+                        ctx.needs_render = true;
+                    }
+                }
+            } else {
+                let msg = format!("Capture launch failed: {err:#}");
+                eprintln!("[win_shell] {msg}");
+                ctx.state.status_banner = Some(msg.clone());
+                ctx.hud.status_notice = Some(msg);
+                ctx.hud.recording = false;
+                ctx.hud.saving = false;
+                ctx.hud.recompute_layout();
+                sync_floating_camera_preview(ctx);
+                ctx.hud_needs_paint = true;
+                if launched_from_editor {
+                    unsafe {
+                        let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
+                        let _ = ShowWindow(editor_hwnd, SW_SHOW);
+                        let _ = SetForegroundWindow(editor_hwnd);
+                    }
+                    ctx.needs_render = true;
+                }
             }
         }
     }
@@ -14235,8 +14800,10 @@ fn complete_wgc_recording_stop(
     update_tray_icon(editor_hwnd, ctx.tray_icon_idle, "OpenScreen");
     ctx.hud_needs_paint = true;
 
+    let quit_requested = ctx.quit_guard.quit_after_save;
     match completed.stop_res {
         Ok(mut res) => {
+            let mut project_save_err: Option<String> = None;
             res.cursor_path = completed.cursor_path;
             // Discard corrupt/0-frame webcam recordings (e.g. inactive virtual camera leaving an
             // unfinalized MP4 with `moov atom not found`) before attaching `cameraTrack`.
@@ -14337,11 +14904,18 @@ fn complete_wgc_recording_stop(
                         ctx.state.history = openscreen_core::commands::CommandHistory::default();
                     }
                 }
-                if let Ok(json_bytes) = serde_json::to_vec_pretty(&ctx.state.doc) {
-                    if let Err(err) =
-                        openscreen_core::store::write_file_atomic(&proj_path, &json_bytes)
-                    {
-                        eprintln!("[win_shell] failed saving {}: {err:#}", proj_path.display());
+                match serde_json::to_vec_pretty(&ctx.state.doc) {
+                    Ok(json_bytes) => {
+                        if let Err(err) =
+                            openscreen_core::store::write_file_atomic(&proj_path, &json_bytes)
+                        {
+                            eprintln!("[win_shell] failed saving {}: {err:#}", proj_path.display());
+                            project_save_err = Some(format!("{err:#}"));
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[win_shell] failed serializing {}: {err:#}", proj_path.display());
+                        project_save_err = Some(format!("{err:#}"));
                     }
                 }
                 record_recent_project(&mut ctx.state, &proj_path);
@@ -14373,6 +14947,68 @@ fn complete_wgc_recording_stop(
                 ctx.state.history.push_snapshot("Add recorded clip", prev);
                 ctx.state.selected_id = Some(clip_id);
                 ctx.state.dirty = true;
+                if quit_requested {
+                    let target_path = ctx.state.project_path.clone().unwrap_or_else(|| {
+                        let stem = res
+                            .screen_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Recording");
+                        rec_dir.join(format!("{stem}.openscreen"))
+                    });
+                    match serde_json::to_vec_pretty(&ctx.state.doc) {
+                        Ok(json_bytes) => {
+                            if let Err(err) = openscreen_core::store::write_file_atomic(
+                                &target_path,
+                                &json_bytes,
+                            ) {
+                                eprintln!(
+                                    "[win_shell] failed saving {}: {err:#}",
+                                    target_path.display()
+                                );
+                                project_save_err = Some(format!("{err:#}"));
+                            } else {
+                                record_recent_project(&mut ctx.state, &target_path);
+                                ctx.state.project_path = Some(target_path);
+                                ctx.state.dirty = false;
+                            }
+                        }
+                        Err(err) => {
+                            project_save_err = Some(format!("{err:#}"));
+                        }
+                    }
+                }
+            }
+            ctx.mcp_capture_shared.finish(Ok(serde_json::json!({
+                "projectId": ctx.state.doc.project.id,
+                "videoPath": res.screen_path.to_string_lossy(),
+                "durationSec": completed.elapsed,
+                "recordingStartedAt": mcp_started_at,
+                "autoZooms": auto_zooms_added,
+                "hasWebcam": res.webcam_path.is_some(),
+                "hasCursorTrack": res.cursor_path.is_some(),
+            })));
+            if quit_requested {
+                let save_ok = project_save_err.is_none();
+                let owner = quit_dialog_owner(ctx);
+                let locale = ctx.state.locale.clone();
+                let should_quit = ctx.quit_guard.on_save_completed(save_ok, || {
+                    confirm_quit_after_save_failure(
+                        owner,
+                        &locale,
+                        project_save_err
+                            .as_deref()
+                            .unwrap_or("Failed to save project file"),
+                    )
+                });
+                if should_quit {
+                    persist_editor_window_bounds(editor_hwnd, &ctx.state.settings_dir);
+                    save_notes_window_text(ctx);
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                    return;
+                }
             }
             ctx.state.mode = EditorWorkspaceMode::Edit;
             ctx.state.scene_dirty = true;
@@ -14391,15 +15027,6 @@ fn complete_wgc_recording_stop(
             }
             sync_floating_camera_preview(ctx);
             enqueue_auto_transcribe_for_doc(ctx);
-            ctx.mcp_capture_shared.finish(Ok(serde_json::json!({
-                "projectId": ctx.state.doc.project.id,
-                "videoPath": res.screen_path.to_string_lossy(),
-                "durationSec": completed.elapsed,
-                "recordingStartedAt": mcp_started_at,
-                "autoZooms": auto_zooms_added,
-                "hasWebcam": res.webcam_path.is_some(),
-                "hasCursorTrack": res.cursor_path.is_some(),
-            })));
             ctx.layout_dirty = true;
             ctx.needs_render = true;
         }
@@ -14411,6 +15038,18 @@ fn complete_wgc_recording_stop(
             ctx.mcp_capture_shared.finish(Err(msg));
             sync_floating_camera_preview(ctx);
             ctx.hud_needs_paint = true;
+            let owner = quit_dialog_owner(ctx);
+            let locale = ctx.state.locale.clone();
+            if ctx.quit_guard.on_save_completed(false, || {
+                confirm_quit_after_save_failure(owner, &locale, &err)
+            }) {
+                persist_editor_window_bounds(editor_hwnd, &ctx.state.settings_dir);
+                save_notes_window_text(ctx);
+                unsafe {
+                    PostQuitMessage(0);
+                }
+                return;
+            }
             if completed.launched_from_editor {
                 unsafe {
                     let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
@@ -14719,14 +15358,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
         },
         HudHitAction::CloseHud => unsafe {
             if !IsWindowVisible(ctx.editor_hwnd).as_bool() {
-                if ask_before_quitting(ctx) {
-                    return;
-                }
-                if ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() {
-                    cancel_wgc_recording(hwnd, ctx);
-                }
-                persist_editor_window_bounds(ctx.editor_hwnd, &ctx.state.settings_dir);
-                PostQuitMessage(0);
+                request_app_quit(ctx);
             } else {
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
@@ -15060,6 +15692,10 @@ unsafe extern "system" fn hud_wnd_proc(
                     ctx.hud_needs_paint = true;
                     return LRESULT(0);
                 }
+            }
+            WM_CLOSE => {
+                execute_hud_action(hwnd, ctx, HudHitAction::CloseHud);
+                return LRESULT(0);
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 refresh_windows_accessibility(ctx, msg == WM_THEMECHANGED);
@@ -16397,5 +17033,117 @@ mod perf_regression_tests {
         assert_eq!(added, 3);
         let ids: Vec<&str> = existing.iter().map(|z| z.id.as_str()).collect();
         assert_eq!(ids, vec!["z_exist", "z_touch_left", "z_touch_right", "z_clean"]);
+    }
+
+    #[test]
+    fn quit_while_recording_state_machine_covers_save_discard_cancel_and_failures() {
+        use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDNO, IDYES};
+
+        assert_eq!(quit_choice_from_messagebox(IDYES), QuitRecordingChoice::SaveAndQuit);
+        assert_eq!(quit_choice_from_messagebox(IDNO), QuitRecordingChoice::DiscardAndQuit);
+        assert_eq!(quit_choice_from_messagebox(IDCANCEL), QuitRecordingChoice::Cancel);
+
+        // 1. Idle (neither recording nor saving) -> proceeds straight to normal quit without prompting.
+        let mut guard = QuitRecordingGuardState::default();
+        assert_eq!(
+            guard.decide_on_quit_request(false, false, || panic!("must not prompt when idle")),
+            QuitRecordingAction::ProceedNormalQuit
+        );
+        assert!(!guard.quit_after_save);
+
+        // 2. Active recording + Cancel -> stays recording and asks again on subsequent quit.
+        assert_eq!(
+            guard.decide_on_quit_request(true, false, || QuitRecordingChoice::Cancel),
+            QuitRecordingAction::Stay
+        );
+        assert!(!guard.quit_after_save);
+
+        // 3. Active recording + Discard & Quit -> discards and quits without setting quit_after_save.
+        assert_eq!(
+            guard.decide_on_quit_request(true, false, || QuitRecordingChoice::DiscardAndQuit),
+            QuitRecordingAction::DiscardAndQuit
+        );
+        assert!(!guard.quit_after_save);
+
+        // 4. Active recording + Save & Quit -> stops & saves, holds duplicate quit while saving,
+        //    and quits automatically once save succeeds.
+        assert_eq!(
+            guard.decide_on_quit_request(true, false, || QuitRecordingChoice::SaveAndQuit),
+            QuitRecordingAction::StopSaveThenQuit
+        );
+        assert!(guard.quit_after_save);
+        assert_eq!(
+            guard.decide_on_quit_request(false, true, || panic!("must not prompt twice")),
+            QuitRecordingAction::WaitForPendingSaveQuit
+        );
+        assert!(guard.on_save_completed(true, || panic!("must not prompt on save success")));
+        assert!(!guard.quit_after_save);
+
+        // 5. Already saving (normal Stop in flight) + Save & Quit -> attaches quit to in-flight save.
+        assert_eq!(
+            guard.decide_on_quit_request(false, true, || QuitRecordingChoice::SaveAndQuit),
+            QuitRecordingAction::AttachQuitToInFlightSave
+        );
+        // Save failure + user chooses Cancel -> stays in app and clears pending quit.
+        assert!(!guard.on_save_completed(false, || false));
+        assert!(!guard.quit_after_save);
+
+        // 6. Save failure + user explicitly confirms Quit anyway -> quits.
+        assert_eq!(
+            guard.decide_on_quit_request(true, false, || QuitRecordingChoice::SaveAndQuit),
+            QuitRecordingAction::StopSaveThenQuit
+        );
+        assert!(guard.on_save_completed(false, || true));
+        assert!(!guard.quit_after_save);
+
+        // 7. Normal Stop completion when no quit was requested never triggers quit.
+        assert!(!guard.on_save_completed(true, || panic!("not quitting")));
+
+        // 8. Localized dialog copy mentions Save & Quit / Discard & Quit / Cancel in EN and FR.
+        let (en_t, en_b) = quit_while_recording_dialog_copy("en", false);
+        assert!(en_t.contains("Recording"));
+        assert!(en_b.contains("Stop and save before quitting?"));
+        assert!(en_b.contains("Save & Quit") && en_b.contains("Discard & Quit"));
+        let (fr_t, fr_b) = quit_while_recording_dialog_copy("fr", false);
+        assert!(fr_t.contains("Enregistrement"));
+        assert!(fr_b.contains("Sauvegarder et quitter"));
+    }
+
+    #[test]
+    fn stt_download_opt_in_policy_blocks_silent_auto_download_and_prompts_explicit_run() {
+        // Missing models: auto-transcription must NEVER silently download (~266 MB).
+        assert_eq!(
+            decide_stt_model_download(false, true, false),
+            SttDownloadDecision::SkipSilentAutoDownload
+        );
+        // Missing models: explicit user transcription prompts with download size first.
+        assert_eq!(
+            decide_stt_model_download(false, false, false),
+            SttDownloadDecision::PromptForDownload
+        );
+        // Once models are installed locally (or user opted in during session), proceed cleanly.
+        assert_eq!(
+            decide_stt_model_download(true, true, false),
+            SttDownloadDecision::Proceed
+        );
+        assert_eq!(
+            decide_stt_model_download(true, false, false),
+            SttDownloadDecision::Proceed
+        );
+        assert_eq!(
+            decide_stt_model_download(false, true, true),
+            SttDownloadDecision::Proceed
+        );
+
+        // Approximate download size reporting.
+        assert_eq!(approximate_stt_download_mb(true, true), None);
+        assert_eq!(approximate_stt_download_mb(false, false), Some(266));
+        assert_eq!(approximate_stt_download_mb(false, true), Some(265));
+        assert_eq!(approximate_stt_download_mb(true, false), Some(1));
+
+        let (_, en_confirm) = stt_model_download_confirm_text("en", 266);
+        assert!(en_confirm.contains("266 MB") && en_confirm.contains("Hugging Face"));
+        let (_, fr_confirm) = stt_model_download_confirm_text("fr", 266);
+        assert!(fr_confirm.contains("266 Mo") && fr_confirm.contains("Hugging Face"));
     }
 }

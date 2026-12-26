@@ -1160,7 +1160,7 @@ public final class LocalizationManager: ObservableObject {
             "inspector.themeLight": "روشن",
             "inspector.themeDark": "تاریک",
             "inspector.shadow": "سایه",
-            "inspector.levelNone": "بدون سایه",
+            "inspector.levelNone": "هیچ‌کدام",
             "inspector.levelLight": "ملایم",
             "inspector.levelMedium": "متوسط",
             "inspector.levelStrong": "قوی",

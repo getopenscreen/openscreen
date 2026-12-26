@@ -350,54 +350,6 @@ struct TimelineScrollEventCaptureView: NSViewRepresentable {
     }
 }
 
-// MARK: - Canonical AI Chat Reasoning Effort
-
-public enum ChatReasoningEffort: String, CaseIterable, Identifiable, Equatable, Sendable {
-    case off
-    case low
-    case medium
-    case high
-
-    public var id: String { rawValue }
-
-    public var displayLabel: String {
-        switch self {
-        case .off: return "Off"
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
-        }
-    }
-
-    public func localizedLabel(isFrench: Bool) -> String {
-        guard isFrench else { return displayLabel }
-        switch self {
-        case .off: return "Désactivé"
-        case .low: return "Faible"
-        case .medium: return "Moyen"
-        case .high: return "Élevé"
-        }
-    }
-
-    public static func normalized(from raw: String?) -> ChatReasoningEffort {
-        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "off", "none": return .off
-        case "low": return .low
-        case "high": return .high
-        default: return .medium
-        }
-    }
-
-    public var anthropicThinkingBudgetTokens: Int? {
-        switch self {
-        case .off: return nil
-        case .low: return 1024
-        case .medium: return 2048
-        case .high: return 4096
-        }
-    }
-}
-
 // MARK: - Timeline Pill Coalescing (Multi-Clip Fragment Merge — 100% openscreen-core Parity)
 
 public struct CoalescedZoomPill: Identifiable, Equatable, Sendable {

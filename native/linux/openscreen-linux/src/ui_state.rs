@@ -12,8 +12,8 @@ use openscreen_app::transcript_ops::{
     toggle_trim_for_word as app_toggle_trim_for_word,
 };
 use openscreen_core::ai::{
-    apply_compaction, budget_snapshot, compaction_split_index, run_agent_loop, AgentLoopConfig,
-    AgentRunResult, AgentTransport, ChatMessage, CompactionBudget, DEFAULT_BUDGET_TOKENS,
+    apply_compaction, budget_snapshot, compaction_split_index, ChatMessage, CompactionBudget,
+    DEFAULT_BUDGET_TOKENS,
 };
 use openscreen_core::audio_live::{
     edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
@@ -1521,27 +1521,11 @@ impl LinuxEditorState {
             apply_compaction(&self.chat_messages, split, summary.into(), now_iso8601());
         true
     }
-
-    pub fn run_ai_prompt(
-        &mut self,
-        prompt: &str,
-        config: &AgentLoopConfig,
-        transport: &mut dyn AgentTransport,
-    ) -> Result<AgentRunResult> {
-        let result = run_agent_loop(&self.doc, &self.chat_messages, prompt, config, transport)?;
-        self.doc = result.after.clone();
-        self.chat_messages = result.final_history.clone();
-        if result.mutated {
-            self.dirty = true;
-        }
-        Ok(result)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openscreen_core::ai::{MockWireTransport, ModelTurnOutput};
     use openscreen_core::document::{
         create_empty_document, AssetKind, AxcutAsset, AxcutClip, AxcutTranscript, AxcutZoomRegion,
         RegionOrigin, ZoomFocus,
@@ -1787,19 +1771,6 @@ mod tests {
         let scene = state.export.build_scene_for_export(&state.doc);
         assert_eq!(scene.output.width, 1920);
         assert_eq!(scene.clips.len(), 2);
-
-        // AI AgentLoop integration
-        let mut mock = MockWireTransport::from_turns([ModelTurnOutput {
-            text: "Done!".into(),
-            tool_calls: Vec::new(),
-            usage: None,
-            raw_sse: None,
-        }]);
-        let res = state
-            .run_ai_prompt("Tighten pauses", &AgentLoopConfig::default(), &mut mock)
-            .unwrap();
-        assert_eq!(res.answer, "Done!");
-        assert_eq!(state.chat_messages.len(), 2);
     }
 
     #[test]

@@ -194,6 +194,15 @@ impl ThemeTokensGtkExt for ThemeTokens {
         let danger_soft = self.danger_soft.to_css_rgba();
         let warn = self.warn.to_css_rgba();
         let warn_soft = self.warn_soft.to_css_rgba();
+        let ai_violet = self.ai_violet.to_css_rgba();
+        let ai_violet_soft = self
+            .ai_violet
+            .with_alpha(if opaque { 0.28 } else { 0.14 })
+            .to_css_rgba();
+        let ai_violet_border = self
+            .ai_violet
+            .with_alpha(if opaque { 1.0 } else { 0.42 })
+            .to_css_rgba();
         let playhead = self.playhead.to_css_rgba();
 
         // CornerRadiusScale::Linux (`12px` panels/popovers/modals, `16px` HUD `.osd`,
@@ -804,6 +813,41 @@ switch:checked {{
     padding: 10px 12px;
     color: {fg_emph};
 }}
+.openscreen-card-featured {{
+    background-color: {surface_1};
+    border: 1.5px solid {accent_border};
+    border-radius: {r_control_lg}px;
+    padding: 11px 12px;
+    color: {fg};
+}}
+.openscreen-card-warn {{
+    background-color: {warn_soft};
+    border: {panel_border_w} solid {warn};
+    border-radius: {r_control_lg}px;
+    padding: 10px 12px;
+    color: {fg};
+}}
+.openscreen-card-danger {{
+    background-color: {danger_soft};
+    border: 1.5px solid {danger};
+    border-radius: {r_control_lg}px;
+    padding: 10px 12px;
+    color: {fg};
+}}
+.openscreen-card-ai {{
+    background-color: {ai_violet_soft};
+    border: {panel_border_w} solid {ai_violet_border};
+    border-radius: {r_control_lg}px;
+    padding: 9px 11px;
+    color: {fg};
+}}
+.openscreen-plan-box {{
+    background-color: {ai_violet_soft};
+    border: {panel_border_w} solid {ai_violet_border};
+    border-radius: {r_control}px;
+    padding: 8px 10px;
+    color: {fg_2};
+}}
 .openscreen-rail {{
     background-color: {surface};
     border: {panel_border_w} solid {panel_border_color};
@@ -877,6 +921,33 @@ switch:checked {{
     background-color: {warn_soft};
     color: {warn};
     border: {panel_border_w} solid {warn};
+    border-radius: {r_badge}px;
+    font-weight: 600;
+    font-size: 11px;
+    padding: 2px 8px;
+}}
+.openscreen-badge-paid {{
+    background-color: {warn_soft};
+    color: {warn};
+    border: {panel_border_w} solid {warn};
+    border-radius: {r_badge}px;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 2px 8px;
+}}
+.openscreen-badge-danger {{
+    background-color: {danger_soft};
+    color: {danger};
+    border: {panel_border_w} solid {danger};
+    border-radius: {r_badge}px;
+    font-weight: 700;
+    font-size: 11px;
+    padding: 2px 8px;
+}}
+.openscreen-badge-ai {{
+    background-color: {ai_violet_soft};
+    color: {ai_violet};
+    border: {panel_border_w} solid {ai_violet_border};
     border-radius: {r_badge}px;
     font-weight: 600;
     font-size: 11px;
@@ -1613,6 +1684,13 @@ mod tests {
         assert!(css.contains(".openscreen-rec-start-btn"));
         assert!(css.contains(".os-pill-active"));
         assert!(css.contains("#10b981"));
+        assert!(css.contains(".openscreen-badge-ai"));
+        assert!(css.contains(".openscreen-card-ai"));
+        assert!(css.contains(".openscreen-badge-paid"));
+        assert!(css.contains(".openscreen-badge-danger"));
+        assert!(css.contains(".openscreen-card-danger"));
+        assert!(css.contains(".openscreen-card-warn"));
+        assert!(css.contains("#9361e3"));
     }
 
     #[test]

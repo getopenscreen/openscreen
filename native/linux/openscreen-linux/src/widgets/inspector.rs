@@ -31,7 +31,7 @@ use openscreen_app::settings_store::{
     onnx_segmentation_ready, PersistedNativeSettings, CURSOR_THEME_IDS, TRANSLATION_LANGUAGES,
 };
 use openscreen_app::style_types::ShadowLevelKind;
-use openscreen_app::transcript_ops::translate_segments_via_llm;
+use openscreen_app::transcript_ops::{translate_segments_via_fal, DEFAULT_FAL_TRANSLATE_MODEL};
 use openscreen_core::annotation_space;
 use openscreen_core::captions::{
     apply_named_caption_style, delete_caption_translation, format_subtitle_file, raw_caption_cues,
@@ -53,7 +53,7 @@ use openscreen_core::style_math::{
 };
 use openscreen_core::timeline::pills;
 
-use crate::ai_client::resolve_provider_auth;
+use crate::ai_client::resolve_fal_api_key;
 use crate::audio::doc_voice_enhance_enabled;
 use openscreen_core::{clip_sound::Curve, level_lane};
 use crate::gpu_surface::{
@@ -3771,7 +3771,7 @@ impl FloatingInspectorWidget {
                     }
                     let after = d.shader_effect_ranges.as_ref().map_or(0, Vec::len);
                     if after < before {
-                        openscreen_core::ai::prune_unused_shader_effects(d);
+                        openscreen_core::shader_effects::prune_unused_shader_effects(d);
                         true
                     } else {
                         false
@@ -8112,7 +8112,7 @@ fn build_captions_page(
     reg: &LocaleRegistry,
     session: EditSession,
     vault: Rc<LinuxSecretServiceStore>,
-    settings: Rc<RefCell<PersistedNativeSettings>>,
+    _settings: Rc<RefCell<PersistedNativeSettings>>,
     on_open_preferences: Rc<dyn Fn()>,
 ) -> (gtk4::Box, CaptionsControls) {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -8661,7 +8661,6 @@ fn build_captions_page(
         let err_lbl = tr_error_lbl.clone();
         let setup_ref = tr_setup_btn.clone();
         let v_ref = Rc::clone(&vault);
-        let s_ref = Rc::clone(&settings);
         let sess = session.clone();
         let loc_ref = Rc::clone(&locale);
         let busy_flag = Rc::clone(&translating);
@@ -8709,48 +8708,17 @@ fn build_captions_page(
                 return;
             }
 
-            let (pid, model, base) = {
-                let s = s_ref.borrow();
-                (
-                    s.llm_config.provider.clone(),
-                    s.llm_config.model.clone(),
-                    s.llm_config.base_url.clone(),
-                )
-            };
-            let auth = match resolve_provider_auth(
-                v_ref.as_ref(),
-                &pid,
-                Some(model.as_str()),
-                base.as_deref(),
-            ) {
-                Ok(a) => a,
-                Err(err) => {
-                    prog_row.set_visible(false);
-                    err_lbl.set_text(&format!(
-                        "{} ({err})",
-                        if fr {
-                            "Configurez un fournisseur IA dans Paramètres IA pour traduire les sous-titres."
-                        } else {
-                            "Configure an AI provider in AI Settings to translate captions."
-                        }
-                    ));
-                    setup_ref.set_visible(true);
-                    err_box.set_visible(true);
-                    return;
-                }
-            };
-            let api_key = auth.api_key.clone().unwrap_or_default();
-            if api_key.is_empty() && auth.base_url.is_none() {
+            let Some(api_key) = resolve_fal_api_key(v_ref.as_ref()) else {
                 prog_row.set_visible(false);
                 err_lbl.set_text(if fr {
-                    "Configurez une clé API dans Paramètres IA pour traduire les sous-titres."
+                    "Configurez votre clé fal.ai dans Paramètres IA → Voix & Lip-Sync pour traduire les sous-titres."
                 } else {
-                    "Configure an API key in AI Settings to translate captions."
+                    "Configure your fal.ai API key in AI Settings -> Voice & Lip-Sync to translate captions."
                 });
                 setup_ref.set_visible(true);
                 err_box.set_visible(true);
                 return;
-            }
+            };
 
             busy_flag.set(true);
             btn_ref.set_sensitive(false);
@@ -8778,9 +8746,7 @@ fn build_captions_page(
             }
 
             let (tx, rx) = mpsc::channel::<TranslateOutcome>();
-            let provider_id = auth.provider_id.clone();
-            let model_name = auth.model.clone();
-            let base_url = auth.base_url.clone();
+            let model_name = DEFAULT_FAL_TRANSLATE_MODEL.to_string();
             let code_owned = code.to_string();
             let label_owned = label.to_string();
             let target_prompt = format!("{label} ({code})");
@@ -8789,11 +8755,9 @@ fn build_captions_page(
                 let mut results = Vec::new();
                 let mut total_segments = 0usize;
                 for batch in batches {
-                    match translate_segments_via_llm(
-                        &provider_id,
-                        &model_name,
-                        base_url.as_deref(),
+                    match translate_segments_via_fal(
                         api_key.clone(),
+                        Some(model_name.as_str()),
                         &target_prompt,
                         &batch.segments,
                     ) {

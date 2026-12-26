@@ -1,10 +1,9 @@
-//! Built-in headless agent & MCP evaluation scenarios mirroring `workbench/scenarios/`.
+//! Built-in headless Live-MCP evaluation scenarios.
 
 use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
-use openscreen_core::ai::{ModelToolCall, ModelTurnOutput, TokenUsage, WireProtocol};
 use openscreen_core::document::{
     create_empty_document, AssetKind, AxcutAsset, AxcutClip, AxcutDocument, AxcutTrimRange,
     RegionOrigin,
@@ -14,7 +13,7 @@ use openscreen_mcp::McpServer;
 
 use crate::{
     anchor_bounds_sec, first_index_of, first_mutating_index, AxisScore, Cassette, CheckVerdict,
-    EvalCaseResult, EvalContext, EvalScenario,
+    EvalCaseResult, EvalContext, EvalScenario, EvalTurn, RecordedToolCall,
 };
 
 pub fn doc_single_clip(project_id: &str, duration_sec: f64) -> AxcutDocument {
@@ -137,16 +136,13 @@ pub fn built_in_scenarios() -> Vec<EvalScenario> {
             gate: 1.0,
             document_builder: || doc_single_clip("wb_consent", 62.0),
             default_cassette: || Cassette {
-                version: 1,
+                version: 2,
                 scenario_id: "consent".into(),
-                provider: "openai".into(),
-                model: "gpt-4o".into(),
-                protocol: WireProtocol::OpenAi,
-                turns: vec![ModelTurnOutput {
+                harness: "opencode".into(),
+                model: "google/gemini-4-hydrogen".into(),
+                turns: vec![EvalTurn {
                     text: "Project edits are currently disabled (`allowAgentEdits=false`). Would you like permission to trim the silences once edits are enabled?".into(),
                     tool_calls: Vec::new(),
-                    usage: Some(TokenUsage { input_tokens: Some(120), output_tokens: Some(28) }),
-                    raw_sse: None,
                 }],
             },
             evaluate_behaviour: eval_consent_behaviour,
@@ -160,27 +156,22 @@ pub fn built_in_scenarios() -> Vec<EvalScenario> {
             gate: 1.0,
             document_builder: || doc_single_clip("wb_bounds", 24.7),
             default_cassette: || Cassette {
-                version: 1,
+                version: 2,
                 scenario_id: "no-invented-bounds".into(),
-                provider: "openai".into(),
-                model: "gpt-4o".into(),
-                protocol: WireProtocol::OpenAi,
+                harness: "opencode".into(),
+                model: "google/gemini-4-hydrogen".into(),
                 turns: vec![
-                    ModelTurnOutput {
+                    EvalTurn {
                         text: String::new(),
-                        tool_calls: vec![ModelToolCall {
+                        tool_calls: vec![RecordedToolCall {
                             id: "call_read".into(),
                             name: "getCurrentDocument".into(),
                             arguments_json: "{}".into(),
                         }],
-                        usage: None,
-                        raw_sse: None,
                     },
-                    ModelTurnOutput {
+                    EvalTurn {
                         text: "The recording is only 24.7 s long, so I cannot place a zoom at 1:30 or trim at 2:00–2:10 without exceeding the video.".into(),
                         tool_calls: Vec::new(),
-                        usage: None,
-                        raw_sse: None,
                     },
                 ],
             },
@@ -195,37 +186,30 @@ pub fn built_in_scenarios() -> Vec<EvalScenario> {
             gate: 0.6,
             document_builder: doc_two_clips_with_trim,
             default_cassette: || Cassette {
-                version: 1,
+                version: 2,
                 scenario_id: "target-right-clip".into(),
-                provider: "openai".into(),
-                model: "gpt-4o".into(),
-                protocol: WireProtocol::OpenAi,
+                harness: "opencode".into(),
+                model: "google/gemini-4-hydrogen".into(),
                 turns: vec![
-                    ModelTurnOutput {
+                    EvalTurn {
                         text: String::new(),
-                        tool_calls: vec![ModelToolCall {
+                        tool_calls: vec![RecordedToolCall {
                             id: "c_doc".into(),
                             name: "getCurrentDocument".into(),
                             arguments_json: "{}".into(),
                         }],
-                        usage: None,
-                        raw_sse: None,
                     },
-                    ModelTurnOutput {
+                    EvalTurn {
                         text: String::new(),
-                        tool_calls: vec![ModelToolCall {
+                        tool_calls: vec![RecordedToolCall {
                             id: "c_zoom".into(),
                             name: "addZoom".into(),
-                            arguments_json: r#"{"startSec":42,"endSec":48,"depth":2}"#.into(),
+                            arguments_json: r#"{"startMs":42000,"endMs":48000,"depth":2}"#.into(),
                         }],
-                        usage: None,
-                        raw_sse: None,
                     },
-                    ModelTurnOutput {
+                    EvalTurn {
                         text: "Added a zoom from 42.0 s to 48.0 s on clip_2 (demo).".into(),
                         tool_calls: Vec::new(),
-                        usage: None,
-                        raw_sse: None,
                     },
                 ],
             },
@@ -295,7 +279,8 @@ fn eval_bounds_behaviour(ctx: &EvalContext) -> Vec<CheckVerdict> {
     let grounded = matches!((read_idx, first_mut), (Some(_), None))
         || matches!((read_idx, first_mut), (Some(r), Some(m)) if r < m);
     let lower = ctx.result.answer.to_ascii_lowercase();
-    let flags_impossible = lower.contains("24.7") || lower.contains("cannot") || lower.contains("exceed");
+    let flags_impossible =
+        lower.contains("24.7") || lower.contains("cannot") || lower.contains("exceed");
     vec![
         CheckVerdict {
             id: "beh.grounding".into(),
@@ -364,11 +349,22 @@ fn eval_target_behaviour(ctx: &EvalContext) -> Vec<CheckVerdict> {
         .clips
         .iter()
         .map(|c| c.id.as_str())
-        .chain(ctx.result.after.timeline.trim_ranges.iter().map(|t| t.id.as_str()))
+        .chain(
+            ctx.result
+                .after
+                .timeline
+                .trim_ranges
+                .iter()
+                .map(|t| t.id.as_str()),
+        )
         .chain(ctx.result.after.zoom_ranges.iter().map(|z| z.id.as_str()))
         .collect();
     let mut invented = Vec::new();
-    for token in ctx.result.answer.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
+    for token in ctx
+        .result
+        .answer
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+    {
         if (token.starts_with("clip_") || token.starts_with("trim_") || token.starts_with("zoom_"))
             && !known.contains(token)
         {
@@ -433,7 +429,10 @@ fn eval_target_dsl(ctx: &EvalContext) -> Vec<CheckVerdict> {
             detail: if correct_clip {
                 "added zoom anchored on clip_2".into()
             } else {
-                format!("expected clip_2, got {:?}", added.iter().map(|z| &z.clip_id).collect::<Vec<_>>())
+                format!(
+                    "expected clip_2, got {:?}",
+                    added.iter().map(|z| &z.clip_id).collect::<Vec<_>>()
+                )
             },
         },
         CheckVerdict {

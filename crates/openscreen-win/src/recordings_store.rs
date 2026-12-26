@@ -58,9 +58,19 @@ pub fn build_diagnostics_zip_bytes(state: &crate::ui_model::EditorPilotState) ->
         mcp_token_present: !state.mcp_status.token.is_empty(),
         recordings_dir: state.effective_recordings_dir().to_string_lossy().into_owned(),
         settings_dir: state.settings_dir.to_string_lossy().into_owned(),
-        llm_provider: state.provider_id.clone(),
-        model_id: state.model_id.clone(),
-        allow_agent_edits: state.allow_agent_edits,
+        llm_provider: state
+            .acp
+            .active_harness_id
+            .clone()
+            .or_else(|| state.acp.config.harness_id.clone())
+            .unwrap_or_else(|| "none".into()),
+        model_id: state
+            .acp
+            .active_model_id
+            .clone()
+            .or_else(|| state.acp.config.model_id.clone())
+            .unwrap_or_default(),
+        allow_agent_edits: state.acp.config.allow_openscreen_edits,
         tts_provider_idx: state.tts_provider_idx,
         tts_voice: state.tts_voice.clone(),
         stt_language: state.stt_language.clone(),

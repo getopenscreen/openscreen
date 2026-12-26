@@ -1440,24 +1440,6 @@ public final class AppDocumentController: ObservableObject {
         return try? coreDocument?.exportPlan(config)
     }
 
-    public func runCoreAiTurn(request: AiChatTurnRequestDTO) -> AiChatTurnResultDTO? {
-        syncCoreDocumentFromModel()
-        guard let coreDocument else { return nil }
-        do {
-            let result = try coreDocument.runAiChatTurn(request)
-            if result.mutated {
-                undoSources.append(.localSnapshot(document))
-                redoSources.removeAll()
-                syncModelFromCoreDocument()
-                dirty = true
-            }
-            return result
-        } catch {
-            lastError = error.localizedDescription
-            return nil
-        }
-    }
-
     /// Serialize the current in-memory document and revision for the native MCP live editor host.
     public func liveEditorSnapshotJSON() -> String? {
         guard !document.project.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1502,9 +1484,9 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
-    /// Apply a mutated `AxcutDocument` JSON produced by the SSOT MCP chat turn
-    /// (`os_app_ai_chat_turn_json`), updating undo history, legacy composition state,
-    /// live audio engine assets, and Transcript V3 narration projection.
+    /// Apply a mutated `AxcutDocument` JSON produced by the SSOT Live MCP host
+    /// (invoked by ACP agents or external MCP clients), updating undo history, legacy
+    /// composition state, live audio engine assets, and Transcript V3 narration projection.
     public func applyAgentDocumentJSON(_ json: String) throws {
         guard let data = json.data(using: .utf8) else {
             throw OpenScreenCoreError.invalidUtf8

@@ -701,18 +701,18 @@ pub fn build_enriched_search_paths(env: &SearchEnv) -> Vec<PathBuf> {
             }
         }
         TargetOs::Windows => {
+            if let Some(home) = &env.home_dir {
+                paths.push(home.join(".opencode").join("bin"));
+                paths.push(home.join(".local").join("bin"));
+                paths.push(home.join(".cargo").join("bin"));
+                paths.push(home.join(".volta").join("bin"));
+            }
             if let Some(lad) = &env.local_app_data {
-                paths.extend(collect_immediate_subdirs(&lad.join("Programs"), true));
+                paths.push(lad.join("agy").join("bin"));
                 paths.extend(collect_immediate_subdirs(
                     &lad.join("fnm_multishells"),
                     false,
                 ));
-            }
-            if let Some(home) = &env.home_dir {
-                paths.push(home.join(".local").join("bin"));
-                paths.push(home.join(".cargo").join("bin"));
-                paths.push(home.join(".opencode").join("bin"));
-                paths.push(home.join(".volta").join("bin"));
             }
             if let Some(ad) = &env.app_data {
                 paths.push(ad.join("npm"));
@@ -730,6 +730,11 @@ pub fn build_enriched_search_paths(env: &SearchEnv) -> Vec<PathBuf> {
             }
             if let Some(pf) = &env.program_files {
                 paths.push(pf.join("nodejs"));
+            }
+            // Keep `%LOCALAPPDATA%\Programs\*` last so desktop GUI apps (such as
+            // `@opencode-aidesktop\opencode.exe`) never shadow real CLI binaries.
+            if let Some(lad) = &env.local_app_data {
+                paths.extend(collect_immediate_subdirs(&lad.join("Programs"), true));
             }
         }
         TargetOs::Linux => {
@@ -935,6 +940,31 @@ fn detect_node_adapter_harness(
     }
 }
 
+fn is_desktop_gui_opencode_dir(dir: &Path) -> bool {
+    // Check only the leaf directory name (and immediate parent when dir is `.../bin`)
+    // so unrelated ancestor folder names never cause false positives.
+    let check_component = |comp: &std::ffi::OsStr| -> bool {
+        let lower = comp.to_string_lossy().to_ascii_lowercase();
+        lower.contains("opencode-aidesktop")
+            || lower.contains("opencode desktop")
+            || lower.contains("opencode-desktop")
+            || lower == "opencode.app"
+    };
+    if let Some(leaf) = dir.file_name() {
+        if check_component(leaf) {
+            return true;
+        }
+        if leaf.eq_ignore_ascii_case("bin") {
+            if let Some(parent_leaf) = dir.parent().and_then(Path::file_name) {
+                if check_component(parent_leaf) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Detect readiness of a single built-in harness using an explicit [`SearchEnv`]
 /// and [`SandboxKind`] (deterministic for cross-platform unit tests).
 pub fn detect_harness_with_env(
@@ -956,7 +986,12 @@ pub fn detect_harness_with_env(
             };
         }
         if !sandbox.blocks_host_harnesses() {
-            if let Some(host_bin) = resolve_binary_in_paths("opencode", &all_paths, env.os) {
+            let cli_paths: Vec<PathBuf> = all_paths
+                .iter()
+                .filter(|d| !is_desktop_gui_opencode_dir(d))
+                .cloned()
+                .collect();
+            if let Some(host_bin) = resolve_binary_in_paths("opencode", &cli_paths, env.os) {
                 return HarnessDetectionStatus::Ready {
                     command: host_bin.clone(),
                     args: vec!["acp".to_string()],
@@ -1803,6 +1838,45 @@ mod tests {
     }
 
     #[test]
+    fn windows_local_app_data_agy_bin_is_detected_with_empty_path() {
+        let root = make_temp_dir("win_agy_lad");
+        let lad = root.join("LocalAppData");
+        let agy_exe = lad.join("agy").join("bin").join("agy.exe");
+        touch_exec(&agy_exe);
+
+        let env = SearchEnv {
+            os: TargetOs::Windows,
+            home_dir: Some(root.join("home")),
+            config_dir: None,
+            local_app_data: Some(lad),
+            app_data: None,
+            program_files: None,
+            nvm_home: None,
+            nvm_symlink: None,
+            xdg_data_home: None,
+            current_path: None,
+        };
+
+        match detect_harness_with_env(HarnessId::Antigravity, &env, SandboxKind::None) {
+            HarnessDetectionStatus::Ready {
+                command,
+                args,
+                resolved_path,
+                source,
+                ..
+            } => {
+                assert_eq!(command, agy_exe);
+                assert_eq!(resolved_path, agy_exe);
+                assert_eq!(args, vec!["acp"]);
+                assert_eq!(source, DetectionSource::NativeBinary);
+            }
+            other => panic!("expected Ready for %LOCALAPPDATA%\\agy\\bin\\agy.exe, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn detection_reports_ready_missing_adapter_not_installed_and_sandbox_blocked() {
         let root = make_temp_dir("detect");
         let bin_dir = root.join("bin");
@@ -2111,6 +2185,52 @@ mod tests {
             ),
             HarnessDetectionStatus::Ready {
                 source: DetectionSource::CustomPath,
+                ..
+            }
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_opencode_detection_skips_desktop_gui_and_picks_cli() {
+        let root = make_temp_dir("opencode_desktop_shadow");
+        let lad = root.join("AppData").join("Local");
+        let app_data = root.join("AppData").join("Roaming");
+        let gui_exe = lad
+            .join("Programs")
+            .join("@opencode-aidesktop")
+            .join("opencode.exe");
+        let cli_cmd = app_data.join("npm").join("opencode.cmd");
+        touch_exec(&gui_exe);
+        touch_exec(&cli_cmd);
+
+        let env = SearchEnv {
+            os: TargetOs::Windows,
+            home_dir: Some(root.join("Users").join("dev")),
+            config_dir: Some(root.join("config")),
+            local_app_data: Some(lad.clone()),
+            app_data: Some(app_data),
+            program_files: None,
+            nvm_home: None,
+            nvm_symlink: None,
+            xdg_data_home: None,
+            current_path: None,
+        };
+
+        match detect_harness_with_env(HarnessId::OpenCode, &env, SandboxKind::None) {
+            HarnessDetectionStatus::Ready { command, .. } => {
+                assert_eq!(command, cli_cmd, "must pick CLI shim over Desktop GUI app");
+            }
+            other => panic!("expected Ready with npm CLI opencode.cmd, got {other:?}"),
+        }
+
+        // Even when ONLY Desktop GUI exists, it must NOT be reported as a Ready CLI harness.
+        let _ = fs::remove_file(&cli_cmd);
+        assert!(matches!(
+            detect_harness_with_env(HarnessId::OpenCode, &env, SandboxKind::None),
+            HarnessDetectionStatus::NotInstalled {
+                supports_managed_download: true,
                 ..
             }
         ));

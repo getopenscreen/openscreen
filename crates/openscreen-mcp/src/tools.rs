@@ -1655,7 +1655,8 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     })
                 })
                 .collect();
-            let (effects, effect_definitions) = openscreen_core::ai::shader_effect_summary_json(&doc);
+            let (effects, effect_definitions) =
+                openscreen_core::shader_effects::shader_effect_summary_json(&doc);
             McpCallToolResult::ok_json(&json!({
                 "project": doc.project,
                 "schemaVersion": doc.schema_version,
@@ -2109,7 +2110,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                         .as_mut()
                         .is_some_and(|ranges| pills::remove_region_pill(ranges, id));
                     if hit {
-                        openscreen_core::ai::prune_unused_shader_effects(doc);
+                        openscreen_core::shader_effects::prune_unused_shader_effects(doc);
                         removed = true;
                         matched_kind = Some("shaderEffect");
                         removed_ids.push(id.to_owned());
@@ -2127,22 +2128,12 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         }
 
         "checkShaderEffect" => {
-            let empty = openscreen_core::document::create_empty_document(
-                "shader_check",
-                "Shader Check",
-                "1970-01-01T00:00:00Z",
-            );
-            let args_json = serde_json::to_string(args)?;
             let checker_fn = ctx.shader_checker;
-            let checker_ref: Option<&openscreen_core::ai::ShaderEffectChecker<'_>> =
-                checker_fn.as_ref().map(|f| f as &openscreen_core::ai::ShaderEffectChecker<'_>);
-            let exec = openscreen_core::ai::execute_agent_tool_with_checker(
-                &empty,
-                "checkShaderEffect",
-                &args_json,
-                false,
-                checker_ref,
-            );
+            let checker_ref: Option<&openscreen_core::shader_effects::ShaderEffectChecker<'_>> =
+                checker_fn
+                    .as_ref()
+                    .map(|f| f as &openscreen_core::shader_effects::ShaderEffectChecker<'_>);
+            let exec = openscreen_core::shader_effects::check_shader_effect_json(args, checker_ref);
             let val: Value =
                 serde_json::from_str(&exec.result_json).unwrap_or_else(|_| json!({ "raw": exec.result_json }));
             if exec.ok {
@@ -2155,8 +2146,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
         "getEffect" => {
             let project_id = resolve_project_id(ctx, args)?;
             let doc = ctx.read_project(&project_id)?;
-            let args_json = serde_json::to_string(args)?;
-            let exec = openscreen_core::ai::execute_agent_tool(&doc, "getEffect", &args_json, false);
+            let exec = openscreen_core::shader_effects::get_shader_effect_json(&doc, args);
             let val: Value =
                 serde_json::from_str(&exec.result_json).unwrap_or_else(|_| json!({ "raw": exec.result_json }));
             if exec.ok {
@@ -2168,16 +2158,16 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
 
         "addEffect" | "setEffect" | "setEffectDefinition" => {
             let project_id = resolve_project_id(ctx, args)?;
-            let args_json = serde_json::to_string(args)?;
             let checker_fn = ctx.shader_checker;
             apply_project_mutation(ctx, name, &project_id, true, |doc| {
-                let checker_ref: Option<&openscreen_core::ai::ShaderEffectChecker<'_>> =
-                    checker_fn.as_ref().map(|f| f as &openscreen_core::ai::ShaderEffectChecker<'_>);
-                let exec = openscreen_core::ai::execute_agent_tool_with_checker(
+                let checker_ref: Option<&openscreen_core::shader_effects::ShaderEffectChecker<'_>> =
+                    checker_fn
+                        .as_ref()
+                        .map(|f| f as &openscreen_core::shader_effects::ShaderEffectChecker<'_>);
+                let exec = openscreen_core::shader_effects::apply_shader_effect_op(
                     doc,
                     name,
-                    &args_json,
-                    true,
+                    args,
                     checker_ref,
                 );
                 let val: Value = serde_json::from_str(&exec.result_json)

@@ -64,7 +64,11 @@
 		},
 		{
 			"id": "mcp-parity-no-mutation",
-			"description": "Packaged native MCP server (stdio & loopback HTTP) must pass MCP-01..16 with aligned SRT/WebVTT/MP4 timings and never mutate project revisions on read-only export."
+			"description": "Packaged native MCP server (stdio with mcp-app.json forwarding & loopback HTTP, including Live MCP on open projects with optional projectId, Ctrl+Z/Cmd+Z undo, listSkills/getSkill, and v2.5 tool parity) must pass MCP-01..16 + MCP-LIVE with aligned SRT/WebVTT/MP4 timings and never mutate project revisions on read-only export."
+		},
+		{
+			"id": "acp-wizard-and-live-chat",
+			"description": "All 3 desktops must drive Chat exclusively via unified ACP client + Live MCP (zero in-house LLM agent loop), advertise fs:false/terminal:false, visually distinguish OpenScreen MCP vs paid fal.ai vs external local PermissionRequests, keep FAL_KEY out of opencode.json on disk, support session/cancel + Ctrl+Z rewind, and leave zero orphan ACP child processes on exit."
 		},
 		{
 			"id": "updater-click-only",

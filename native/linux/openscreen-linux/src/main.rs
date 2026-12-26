@@ -636,6 +636,7 @@ fn main() -> glib::ExitCode {
                                     &cat,
                                     Some(Rc::new(move || {
                                         let s = load_persisted_settings(&cfg_diag);
+                                        let acp_cfg = openscreen_app::acp_runtime::load_acp_config(&cfg_diag);
                                         let snap = DiagnosticsSnapshot {
                                             app_version: env!("CARGO_PKG_VERSION").to_string(),
                                             onnx_ready: onnx_segmentation_ready(),
@@ -655,12 +656,11 @@ fn main() -> glib::ExitCode {
                                             .display()
                                             .to_string(),
                                             settings_dir: cfg_diag.display().to_string(),
-                                            llm_provider: s.llm_config.provider.clone(),
-                                            model_id: s.llm_config.model.clone(),
-                                            allow_agent_edits: s
-                                                .llm_config
-                                                .allow_agent_edits
-                                                .unwrap_or(true),
+                                            llm_provider: acp_cfg
+                                                .harness_id
+                                                .unwrap_or_else(|| "acp:unconfigured".to_string()),
+                                            model_id: acp_cfg.model_id.unwrap_or_default(),
+                                            allow_agent_edits: acp_cfg.allow_openscreen_edits,
                                             tts_provider_idx: 5,
                                             tts_voice: s.tts_audio_config.tts_voice.clone(),
                                             stt_language: s.tts_audio_config.stt_language.clone(),
@@ -694,6 +694,7 @@ fn main() -> glib::ExitCode {
                                 ed.save_diagnostics();
                             } else {
                                 let s = load_persisted_settings(&cfg_dir);
+                                let acp_cfg = openscreen_app::acp_runtime::load_acp_config(&cfg_dir);
                                 let snap = DiagnosticsSnapshot {
                                     app_version: env!("CARGO_PKG_VERSION").to_string(),
                                     onnx_ready: onnx_segmentation_ready(),
@@ -713,12 +714,11 @@ fn main() -> glib::ExitCode {
                                     .display()
                                     .to_string(),
                                     settings_dir: cfg_dir.display().to_string(),
-                                    llm_provider: s.llm_config.provider.clone(),
-                                    model_id: s.llm_config.model.clone(),
-                                    allow_agent_edits: s
-                                        .llm_config
-                                        .allow_agent_edits
-                                        .unwrap_or(true),
+                                    llm_provider: acp_cfg
+                                        .harness_id
+                                        .unwrap_or_else(|| "acp:unconfigured".to_string()),
+                                    model_id: acp_cfg.model_id.unwrap_or_default(),
+                                    allow_agent_edits: acp_cfg.allow_openscreen_edits,
                                     tts_provider_idx: 5,
                                     tts_voice: s.tts_audio_config.tts_voice.clone(),
                                     stt_language: s.tts_audio_config.stt_language.clone(),

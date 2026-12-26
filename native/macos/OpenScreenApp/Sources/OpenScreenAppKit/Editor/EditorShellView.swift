@@ -438,7 +438,6 @@ public struct EditorShellView: View {
     @ObservedObject var services: AppServicesStore
     @ObservedObject var capture: NativeScreenCaptureManager
     @ObservedObject var webcam: WebcamCaptureManager
-    @StateObject private var chatViewModel = ChatAgentViewModel()
     @State private var activeModal: EditorModalKind
     @State private var aiSettingsInitialTab: SettingsTab
     private let initialExportFormat: NativeExportFormat
@@ -501,7 +500,7 @@ public struct EditorShellView: View {
         initialMenu: TopBarMenuKind = .none,
         initialInspectorScrollBottom: Bool = false,
         initialCaptionsOpen: Bool = false,
-        initialSettingsTab: SettingsTab = .chatAI,
+        initialSettingsTab: SettingsTab = .acpHarness,
         initialExportFormat: NativeExportFormat = .mp4,
         initialEditClipRatio: String? = nil,
         initialEditClipRotation: Int? = nil,
@@ -539,7 +538,7 @@ public struct EditorShellView: View {
                         activeModal = .export
                     },
                     onOpenSettings: {
-                        aiSettingsInitialTab = .chatAI
+                        aiSettingsInitialTab = .acpHarness
                         activeModal = .aiSettings
                     },
                     onOpenShortcuts: { activeModal = .shortcuts },
@@ -560,11 +559,14 @@ public struct EditorShellView: View {
                         ChatStripView(
                             controller: controller,
                             i18n: i18n,
-                            viewModel: chatViewModel,
                             services: services,
                             panelWidth: splitMetrics.chatWidth,
-                            onOpenProviderSettings: {
-                                aiSettingsInitialTab = .chatAI
+                            onOpenAcpSettings: {
+                                aiSettingsInitialTab = .acpHarness
+                                activeModal = .aiSettings
+                            },
+                            onOpenVoiceSettings: {
+                                aiSettingsInitialTab = .voiceLipSync
                                 activeModal = .aiSettings
                             }
                         )
@@ -596,7 +598,7 @@ public struct EditorShellView: View {
                                 showCaptionsSubpane: $showCaptionsSubpane,
                                 onEditClip: { clipId in activeModal = .editClip(clipId, dragged: false) },
                                 onOpenAiSettings: {
-                                    aiSettingsInitialTab = .chatAI
+                                    aiSettingsInitialTab = .acpHarness
                                     activeModal = .aiSettings
                                 },
                                 onOpenVoiceSettings: {
@@ -680,7 +682,7 @@ public struct EditorShellView: View {
                         onOpenRecordings: { activeModal = .manageRecordings },
                         onOpenShortcuts: { activeModal = .shortcuts },
                         onOpenSettings: {
-                            aiSettingsInitialTab = .chatAI
+                            aiSettingsInitialTab = .acpHarness
                             activeModal = .aiSettings
                         },
                         onSaveDiagnostics: saveDiagnosticsZipPanel,
@@ -783,10 +785,10 @@ public struct EditorShellView: View {
         }
         .onChange(of: controller.document.project.id) { projectId in
             toolTipRefreshSignal?.requestSync()
-            chatViewModel.openProject(id: projectId)
+            services.openAcpProject(id: projectId)
         }
         .onAppear {
-            chatViewModel.openProject(id: controller.document.project.id)
+            services.openAcpProject(id: controller.document.project.id)
             installKeyboardMonitor()
             let layer = activeModal != .none ? 2 : (openMenu != .none ? 1 : 0)
             toolTipRefreshSignal?.requestSync(activeLayer: layer)
@@ -2758,7 +2760,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         initialMenu: TopBarMenuKind,
         initialInspectorScrollBottom: Bool,
         initialCaptionsOpen: Bool,
-        initialSettingsTab: SettingsTab = .chatAI,
+        initialSettingsTab: SettingsTab = .acpHarness,
         initialExportFormat: NativeExportFormat = .mp4,
         initialEditClipRatio: String? = nil,
         initialEditClipRotation: Int? = nil
@@ -2813,14 +2815,14 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
         initialMenu: TopBarMenuKind = .none,
         initialInspectorScrollBottom: Bool = false,
         initialCaptionsOpen: Bool = false,
-        initialSettingsTab: SettingsTab = .chatAI,
+        initialSettingsTab: SettingsTab = .acpHarness,
         initialExportFormat: NativeExportFormat = .mp4,
         initialEditClipRatio: String? = nil,
         initialEditClipRotation: Int? = nil
     ) {
         if let existing = window {
             if initialModal != .none || initialMenu != .none || initialInspectorScrollBottom || initialCaptionsOpen
-                || initialSettingsTab != .chatAI || initialExportFormat != .mp4
+                || initialSettingsTab != .acpHarness || initialExportFormat != .mp4
                 || initialEditClipRatio != nil || initialEditClipRotation != nil {
                 let targetSize = existing.contentView?.bounds.size ?? NSSize(width: 1438, height: 898)
                 existing.contentView = makeEditorContentView(
@@ -2983,6 +2985,7 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
 
     public func windowWillClose(_ notification: Notification) {
         window?.saveFrame(usingName: NSWindow.FrameAutosaveName("OpenScreenStudioWindow"))
+        AppServicesStore.shared.disconnectAcp()
         AppServicesStore.shared.detachLiveEditorController(controller)
         controller.playing = false
         LiveAudioEngine.shared.stopEngine()

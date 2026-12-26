@@ -1,140 +1,74 @@
-# LLM providers
+# ACP harnesses & cloud credentials
 
-The provider layer defines model metadata, protects credentials, discovers models, and builds the chat model every AI feature runs on. It lives in:
+In OpenScreen V3, in-app AI Chat **no longer configures 9 direct LLM API providers or runs an in-house SSE agent loop**. Instead, Chat connects to an external or OpenScreen-managed **Agent Client Protocol (ACP)** coding/editing harness over stdio JSON-RPC 2.0, while a single optional `fal.ai` API key powers Voice, Lip-Sync, one-shot Subtitle Translation, and (optionally) 1-click **OpenCode + `fal.ai`** chat.
 
-| File | Role |
-|---|---|
-| [`electron/ai-edition/provider-registry.ts`](../../electron/ai-edition/provider-registry.ts) | Static `ProviderDefinition[]`, id normalization, reasoning-effort option lists and labels. No runtime deps. |
-| [`electron/ai-edition/llm-config-store.ts`](../../electron/ai-edition/llm-config-store.ts) | `LlmConfigStore` — plain JSON for selection, `safeStorage` blob for credentials. |
-| [`electron/ai-edition/llm-provider-auth.ts`](../../electron/ai-edition/llm-provider-auth.ts) | Model-list discovery per provider. Despite the filename it performs no authentication any more — see [Known gaps](#known-gaps). |
-| [`electron/ai-edition/deep-agent/chat-model.ts`](../../electron/ai-edition/deep-agent/chat-model.ts) | `createOpenScreenChatModel` — the single transport. Picks a `@langchain/*` chat model class per provider. |
-| [`electron/ai-edition/deep-agent/chat-model.ts`](../../electron/ai-edition/deep-agent/chat-model.ts) | Per-provider reasoning-effort capability and its LangChain wire options. |
-| [`electron/native-bridge/services/aiEditionService.ts`](../../electron/native-bridge/services/aiEditionService.ts) | IPC surface: connect / disconnect, snapshot, `llmListProviderModels`. |
-| [`src/components/ai-edition/ProviderSettings.tsx`](../../src/components/ai-edition/ProviderSettings.tsx) | Renders cards and forms directly from `PROVIDER_DEFINITIONS`. `ProviderSettingsDialog`, in the same file, is its one mount — `App.tsx`, beside `ShortcutsConfigDialog`. |
-| [`src/contexts/EditorDialogsContext.tsx`](../../src/contexts/EditorDialogsContext.tsx) | Which editor dialog is open (`section`), so every entry point opens the same one. |
+See [ai-agent.md](ai-agent.md) for the ACP protocol flow, Live MCP auto-binding, and permission model.
 
-> **Two doors, one dialog.** The settings dialog is opened from the AI panel — its gear, the
-> welcome card's CTA, the model pill with nothing configured, the quick-pick popover's "full
-> settings" row, and a send attempt with no provider — and from the app menu under the
-> wordmark. Its open state lives in a context rather than in `ChatStripPanel` because that panel
-> mounts only in Edit mode with the chat panel expanded, which would have left the menu item
-> dead in Media and Rec (issue #420).
+## Built-in ACP harnesses
 
-> **There is one transport.** `llm-call.ts` (`streamLlm` / `callLlm`) and
-> `codex-session.ts` were deleted in 1.8.0 along with the two account-backed
-> providers that needed them. Everything now goes through
-> `createOpenScreenChatModel`; neither symbol has any remaining reference in
-> the repo. The duplicated fetch-vs-LangChain routing that earlier revisions
-> of this document called out as a gap no longer exists.
+Harnesses appear in the Chat Setup Wizard and **Settings → AI Agent (ACP)** in canonical order (defined in [`crates/openscreen-acp/src/harnesses.rs`](../../crates/openscreen-acp/src/harnesses.rs) and orchestrated by [`crates/openscreen-app/src/acp_runtime.rs`](../../crates/openscreen-app/src/acp_runtime.rs)):
 
-## The registry
+| Order | ID | Display name | Launch command | Notes |
+|---|---|---|---|---|
+| 1 | `opencode` | **OpenCode** | `opencode acp` | **1st-class zero-Node.js harness.** Supports explicit-click SHA-256 verified managed download to `<configDir>/tools/opencode/` (works even inside sandboxes) and 1-click **`fal.ai` mode** via an isolated OpenScreen config file. |
+| 2 | `claude-code` | **Claude Code** | `claude-agent-acp` or `npx -y @agentclientprotocol/claude-agent-acp` | Uses the user's own Claude Code CLI (`claude login`). Prefers native `claude-agent-acp` on PATH; falls back to `npx` when Node.js 20+ is present. |
+| 3 | `codex` | **Codex** | `codex-acp` or `npx -y @agentclientprotocol/codex-acp` | Uses the user's own OpenAI Codex CLI (`codex login`). Prefers native `codex-acp` on PATH; falls back to `npx` when Node.js 20+ is present. |
+| 4 | `antigravity` | **Antigravity (`agy`)** | `agy acp` | Native CLI harness (`agy login`). Windows discovery explicitly searches `%LOCALAPPDATA%\agy\bin` in addition to `PATH`. |
+| 5 | `deepseek-harness` | **DeepSeek Harness (`dsh`)** | `dsh --profile acp` | Native CLI harness (`dsh login`). |
+| 6 | `custom` | **Custom ACP Agent** | User command + args | Accepts any ACP-compatible stdio binary, or an entry chosen from the **opt-in** ACP Registry (`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`, fetched only on explicit user click). |
 
-Each `ProviderDefinition` carries a stable id and label, default model, `authKind`, env-var fallbacks, reasoning-effort support, and optional base URL, setup hint, `requiresBaseUrl` marker, and `wireProtocol`.
+## Isolated OpenCode + `fal.ai` mode
 
-| ID | Display name | Default model | Wire shape |
-|---|---|---|---|
-| `anthropic` | Claude API | `claude-haiku-4-5` | Anthropic Messages (`ChatAnthropic`) |
-| `openai` | OpenAI API | `gpt-4o` | OpenAI-compatible (`ChatOpenAI`) |
-| `google` | Gemini API | `gemini-3-flash-preview` | Google's OpenAI-compatible endpoint (`/v1beta/openai`) |
-| `mistral` | Mistral API | `mistral-large-latest` | First-party Mistral (`ChatMistralAI`) |
-| `openrouter` | OpenRouter API | `anthropic/claude-3.5-sonnet` | OpenAI-compatible |
-| `minimax` | MiniMax API | `MiniMax-M3` | Anthropic-shaped, via `ChatAnthropic` at `https://api.minimax.io/anthropic` |
-| `minimax-token-plan` | MiniMax Token Plan | `MiniMax-M3` | Same as `minimax`, different env key |
-| `openai-compatible` | OpenAI Compatible | *(user-supplied)* | OpenAI-compatible at a required custom base URL |
+Users who already entered a `fal.ai` key for Voice/Lip-Sync/Translation (or want pay-as-you-go multi-model access without installing Node.js or configuring another CLI) can connect **OpenCode + `fal.ai`** in one click:
 
-`normalizeProviderId` coerces historical aliases before lookup: `claude` and `anthropic-proxy` → `anthropic`, `gemini` → `google`. `createOpenScreenChatModel` normalizes once on entry, so every provider comparison downstream is an exact match against a registry id.
+1. OpenScreen writes an isolated config file at `<configDir>/acp/opencode/opencode.json` (never touching `$HOME/.config/opencode/`).
+2. The generated JSON targets `https://fal.run/openrouter/router/openai/v1` with header `"Authorization": "Key {env:FAL_KEY}"` and advertises OpenScreen's curated tool-capable models (`FAL_LLM_DEFAULT_MODELS`, defaulting to `google/gemini-4-hydrogen`).
+3. OpenScreen launches `opencode acp` with `OPENCODE_CONFIG=<configDir>/acp/opencode/opencode.json` and injects `FAL_KEY` **only in the child process environment** (`LaunchEnv::set_secret`).
+4. The raw `FAL_KEY` value is **never written to `opencode.json`, `acp-config.json`, `<projectId>.chat.json`, or logs**.
 
-MiniMax's `baseUrl` deliberately omits `/v1`: `ChatAnthropic` wraps `@anthropic-ai/sdk`, which appends `/v1/messages` itself.
+## Harness detection & sandbox behavior
 
-### Removed in 1.8.0
+GUI-launched desktop apps frequently inherit a minimal `PATH`. `build_enriched_search_paths` probes standard tool locations deterministically before resolving binaries (preferring `.exe` → `.cmd` → `.bat` on Windows so npm `.cmd` shims win over POSIX shims):
 
-`openai-oauth` (ChatGPT) and `copilot-proxy` (GitHub Copilot) were deleted. Both reached a user's subscription by presenting GitHub's and OpenAI's own client IDs and an editor `User-Agent` against endpoints reserved for first-party clients (`api.github.com/copilot_internal`, `chatgpt.com/backend-api`) — from inside a signed installer. Both vendors expose a sanctioned surface instead: GitHub's Copilot SDK (register our own OAuth App, pass the user's `gho_` token) and `codex app-server` (drives the user's own `codex login`, ships no client ID at all). Those are separate integrations rather than a header swap, so they return in their own PR.
+- **Managed tools (highest priority):** `<configDir>/tools/opencode`, `<configDir>/tools/bin`, and OS app-data tool folders.
+- **macOS:** `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`, `~/.opencode/bin`, `~/.volta/bin`, `~/.asdf/shims`, `~/.mise/shims`, plus `~/.nvm/versions/node/*/bin` and `~/.fnm/node-versions/*/installation/bin` sorted newest semver first.
+- **Windows:** `%LOCALAPPDATA%\agy\bin`, `%LOCALAPPDATA%\Programs\*` (and `*\bin`), `%LOCALAPPDATA%\fnm_multishells\*`, `%USERPROFILE%\.{local,cargo,opencode,volta}\bin`, `%APPDATA%\npm`, `%APPDATA%\nvm\*`, `%APPDATA%\fnm\node-versions\*\installation`, `%NVM_SYMLINK%`, `%NVM_HOME%\*`, and `%ProgramFiles%\nodejs`.
+- **Linux:** `~/.local/bin`, `~/.cargo/bin`, `~/.opencode/bin`, `~/.volta/bin`, `~/.asdf/shims`, `~/.mise/shims`, nvm/fnm semver-sorted bins, `/usr/local/bin`, `/usr/bin`.
 
-The removal note lives at [`provider-registry.ts:92`](../../electron/ai-edition/provider-registry.ts). `authKind` is narrowed to the literal `"api-key"` so the type widens again only when one of those lands.
+Detection returns one of four granular `HarnessDetectionStatus` states shown directly in the Setup Wizard:
 
-## Auth
+| Status | Meaning | Remediation shown in UI |
+|---|---|---|
+| `Ready` | Executable (and adapter if required) resolved (`ManagedInstall`, `NativeBinary`, `NpxAdapter`, or `CustomPath`). | Ready to connect. |
+| `MissingAdapter` | Base CLI (`claude` or `codex`) is installed, but neither the native ACP adapter binary nor `node` + `npx` was found. | Exact install command (`npm install -g @agentclientprotocol/...` or Node.js 20+). |
+| `NotInstalled` | Neither the CLI nor adapter was found. | OS-specific install steps, plus 1-click **Install OpenCode** when `supportsManagedDownload` is true. |
+| `SandboxBlocked` | Process is confined in Flatpak, Snap, or macOS App Sandbox (`SandboxKind::blocks_host_harnesses()`). | Suggests managed **OpenCode** (inside OpenScreen's own data dir) or connecting the host CLI externally to OpenScreen's Live MCP HTTP server. |
 
-One mode. The user pastes a key in `ProviderSettings`, or the main process resolves the first populated env var listed by the definition — `getCredential` checks `envKeys` **before** the stored blob, so an env var always wins.
+## Authentication & quota remediation
 
-A custom OpenAI-compatible endpoint may omit authentication entirely; `resolveOpenAIChatApiKey` substitutes the `OPENAI_COMPATIBLE_NO_AUTH_API_KEY` placeholder so the SDK has something to send.
+OpenScreen **never scrapes, copies, or reuses third-party CLI OAuth tokens** (and does not bundle vendor OAuth client IDs). Each external harness owns its own sign-in and billing state.
+
+When an ACP agent returns an authentication or quota/rate-limit failure, `classify_agent_error` ([`crates/openscreen-acp/src/protocol.rs`](../../crates/openscreen-acp/src/protocol.rs)) detects `AuthRequired` vs `QuotaExceeded` and renders:
+
+1. The harness's official interactive login command (`opencode auth login`, `claude login`, `codex login`, `agy login`, or `dsh login`) with a one-click copy button and retry action.
+2. A one-click **Switch to OpenCode + `fal.ai`** fallback whenever the user wants pay-as-you-go access without troubleshooting a subscription CLI.
 
 ## Credential storage
 
-`LlmConfigStore` writes non-secret selection data — provider, model, base URL, reasoning effort, and the `allowAgentEdits` toggle — to `llm-config.json`. Credentials never land in that file.
+Non-secret ACP harness preferences (selected `harnessId`, `useFalWithOpencode`, `modelId`, `modeId`, custom command/args, managed OpenCode path, and `allowOpenscreenEdits`) live in `<configDir>/acp-config.json`. **Secrets never land in JSON files on disk.**
 
-Keys are serialized together, encrypted with Electron `safeStorage`, and written to `llm-credentials.enc`. Electron delegates the encryption to the OS credential store. `saveCredentials` **throws rather than falling back to plaintext** when `safeStorage.isEncryptionAvailable()` is false.
+All cloud API keys and the persistent external MCP bearer token live exclusively in the OS-sanctioned credential vault via [`crates/openscreen-core/src/secrets.rs`](../../crates/openscreen-core/src/secrets.rs):
 
-Two compatibility behaviours in the loader are load-bearing:
+- **Windows:** Windows Credential Manager (`CredWriteW` / `CredReadW`).
+- **macOS:** macOS Keychain (`SecItemAdd` / `SecItemCopyMatching`).
+- **Linux:** Secret Service / `libsecret` (`oo7`).
 
-- A legacy string-only row (`{[providerId]: "sk-…"}`, written before entries were typed) is coerced to `{kind: "api-key", apiKey}`.
-- `getCredential` matches on **a usable `apiKey` field, not on `kind`**. A blob written by a pre-1.8.0 build still carries `kind: "codex"` / `"github-device"` / `"github-pat"` rows; narrowing on the current one-member union would make those unreadable and crash the read. They resolve to nothing instead, because no provider claims those ids — so no migration is needed.
+Key writes fail loudly rather than silently falling back to plaintext storage. Environment variables (such as `FAL_KEY` / `FAL_API_KEY`) take precedence when present. Legacy Electron `safeStorage` migration (`openscreen-cli migrate-keys` / `os_migrate_safestorage_json`) extracts valid `{ apiKey }` entries and ignores retired pre-1.8.0 `codex` / `github-device` / `github-pat` credential rows without failing the read.
 
-Renderer snapshots expose connection summaries, never raw credential values.
+## Role of the `fal.ai` key
 
-## Calling a model
+The `fal.ai` API key is configured in **Settings → Voice, Lip-Sync & Translation** and powers three distinct features:
 
-`createOpenScreenChatModel({provider, model, apiKey, baseUrl, reasoningEffort})` normalizes the provider id, builds the reasoning options, and returns a `BaseChatModel`:
-
-- `minimax` / `minimax-token-plan` → `ChatAnthropic` with `anthropicApiUrl` pointed at the MiniMax base and an explicit `maxTokens` (`ANTHROPIC_API_MAX_OUTPUT_TOKENS`, 16384). ChatAnthropic's default-output table only knows Claude slugs (16k) and falls back to 4096 for anything else — with adaptive thinking on, a cold-start MiniMax turn could spend that entire budget on reasoning and truncate before any text block (the "first call returns empty" bug, #181).
-- `anthropic` → `ChatAnthropic`, plus `thinking` / `outputConfig` when reasoning is on. Known `claude-*` slugs keep LangChain's per-model `maxTokens` default (overriding it would exceed legacy limits like claude-3-haiku's 4096); non-Claude model names — a self-hosted Anthropic-compatible endpoint behind `baseUrl` — get the same 16384 floor as MiniMax.
-- `mistral` → `ChatMistralAI`.
-- everything else (`openai`, `google`, `openrouter`, `openai-compatible`) → `ChatOpenAI`, with the base URL defaulted per provider and `disableStreaming` set for Gemini 3, whose OpenAI-compat path cannot stream and tool-call at the same time.
-
-The `maxTokens` floor is Anthropic-wire-only by design: the OpenAI-shaped transports send no `max_tokens` by default (the provider's own limit applies), so there is no 4096 fallback to fix — and adding a cap would truncate outputs that are uncapped today.
-
-An unrecognised provider reaching `createLocalProviderChatModel` throws rather than silently defaulting to OpenAI.
-
-Three call sites share that factory:
-
-| Caller | What it does |
-|---|---|
-| [`deep-agent/service.ts`](../../electron/ai-edition/deep-agent/service.ts) `invokeOpenScreenAgent` | The chat agent. Builds a fresh `createDeepAgent` per turn with the timeline tools bound; each turn is single-shot (no checkpointer yet). |
-| [`chat-service.ts`](../../electron/ai-edition/chat-service.ts) `tryCompactSession` | One-shot summary of older turns for context compaction. A failure here is swallowed — it must not break the chat turn. |
-| [`caption-translate.ts`](../../electron/ai-edition/caption-translate.ts) | One-shot caption translation. Deliberately not the agent loop: a pure text transform has no reason to hold document-mutating tools. |
-
-`messageContentToText` flattens LangChain `MessageContent` for the two one-shot callers without dragging in the agent tool graph.
-
-## Reasoning effort
-
-`getReasoningCapability(provider, model)` decides whether the *model* supports reasoning at all, and by which strategy — `openai-responses`, `anthropic-thinking`, `minimax-thinking`, `openrouter-reasoning`, or `google-thinking`. The check is model-shaped, not just provider-shaped: `openai` only reports support for `o*`/`gpt-5*`, `anthropic` for `claude-{opus,sonnet,haiku}-4*`, `google` for `gemini-2.5*`/`gemini-3*`.
-
-`buildLangChainReasoningOptions` then maps the effort onto that provider's wire field: `reasoning.effort` + `useResponsesApi` for OpenAI, `thinking` blocks (adaptive with `outputConfig.effort` on Claude 4.6/4.7, otherwise `budget_tokens`) for Anthropic, `modelKwargs.reasoning` for OpenRouter, `thinkingConfig` for Google.
-
-MiniMax's `thinking` block is binary (`{type: "adaptive"}` or absent), so `getReasoningEffortOptions` shows it only `none` / `medium` and `getReasoningEffortLabel` renders that `medium` as **On** — advertising six tiers would imply a granularity it doesn't have. Both helpers are the SSOT shared by `ProviderSettings.tsx` and the in-chat quick-pick in `LeftPanel.tsx`.
-
-## Using a subscription through MCP instead
-
-Claude.ai (Pro/Max) and ChatGPT sign-ins are not providers here and are not meant to become ones: Anthropic's terms forbid third-party apps offering Claude.ai login or routing requests through a user's plan credentials, and the ChatGPT path is the one removed in 1.8.0. The supported route runs the other way round — the user runs their own Claude Code or Codex, signed in as themselves, and connects it to OpenScreen's local MCP server, which exposes the same tools. See [mcp-server.md](mcp-server.md).
-
-## Model discovery
-
-`aiEditionService.llmListProviderModels(providerId)` resolves the credential, then dispatches per provider:
-
-| Provider | Source |
-|---|---|
-| `anthropic` | `GET /v1/models` with `x-api-key` |
-| `google` | `GET /v1beta/openai/models`, filtered to `gemini-*` |
-| `mistral` | `GET /v1/models` |
-| `openrouter` | `GET /api/v1/models` (unauthenticated) |
-| `openai`, `openai-compatible` | `GET {baseUrl}/models` — errors with "Missing base URL" if unset |
-| `minimax`, `minimax-token-plan` | No list endpoint exists: probes nine known slugs with a `max_tokens: 1` completion and keeps the ones that answer |
-
-Everything returns `{models, error?}` rather than throwing, so the settings UI can show a reason instead of an empty list. When every MiniMax probe fails, the first failure's status is surfaced in the message.
-
-## Adding a provider
-
-1. Add a complete `ProviderDefinition` in `provider-registry.ts` (auth kind, env keys, default model, base URL, `wireProtocol`, reasoning support). Widen `authKind` if the provider is not API-key-based.
-2. Add a branch in `createOpenScreenChatModel` if none of the three existing adapters fits.
-3. Add a capability branch in `chat-model.ts` if the provider exposes reasoning, and constrain `getReasoningEffortOptions` if its scale is not the full six tiers.
-4. Add a discovery branch in `aiEditionService.llmListProviderModels`, plus its fetch helper in `llm-provider-auth.ts`.
-5. Extend the native-bridge contracts if the provider needs operations the existing IPC surface doesn't cover.
-6. Confirm `ProviderSettings.tsx` renders the right fields from the registry metadata alone, then add registry, transport, and UI tests.
-
-## Known gaps
-
-- **`normalizeReasoningEffort` in `provider-registry.ts` is dead.** It is exported but has no caller anywhere in the repo; `normalizeReasoningEffortForCapability` in `chat-model.ts` is the live one. The two also disagree — the dead copy's strategy union knows `custom-openai-account` but not `minimax-thinking`. Delete it rather than fixing it.
-- **`custom-openai-account` is a phantom strategy.** It appears in `ReasoningCapability["strategy"]` but no branch of `getReasoningCapability` returns it, and no branch of `buildLangChainReasoningOptions` handles it. Left over from the removed ChatGPT provider.
-- **`llm-provider-auth.ts` is misnamed.** It performs no authentication since the device flows were removed — it is purely model-list discovery. `model-discovery.ts` would say what it does.
-- **MiniMax discovery spends the user's key.** Nine probe requests per discovery click, uncached, at `max_tokens: 1`. Cache per key if it ever moves to a hot path.
-- **No reasoning-effort validation at the IPC boundary.** `LlmConfig.reasoningEffort` is a bare `string` in `llm-config-store.ts` and is cast with `as never` into `buildLangChainReasoningOptions`; an unrecognised value falls through to the capability default rather than being rejected.
-- **The agent is stateless per turn.** `invokeOpenScreenAgent` builds a fresh `createDeepAgent` for every message; conversation continuity comes from replaying `history`. Passing a `checkpointer` would make langgraph threads stateful — noted in the code as a later step.
+1. **Voice cloning, speech synthesis & webcam lip-sync / talking avatars** ([`crates/openscreen-app/src/narration_generate.rs`](../../crates/openscreen-app/src/narration_generate.rs)) — Transcript V3 narration generation (`reviewNarration` → explicit user approval → `generateNarration`).
+2. **One-shot subtitle translation** ([`crates/openscreen-app/src/transcript_ops.rs`](../../crates/openscreen-app/src/transcript_ops.rs) `translate_segments_via_fal`) — A pure, agent-loop-free one-shot JSON POST via [`crates/openscreen-core/src/ai_http.rs`](../../crates/openscreen-core/src/ai_http.rs) `post_json` (`Authorization: Key <FAL_KEY>`, `stream: false`, zero tools) against `https://fal.run/openrouter/router/openai/v1/chat/completions`.
+3. **Optional OpenCode + `fal.ai` ACP Chat** — Reuses the same vault key via in-memory `FAL_KEY` child-environment injection so users who want a single key for voice, lip-sync, translation, and chat need no second credential.

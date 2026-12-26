@@ -17,11 +17,16 @@ use openscreen_core::ffi_abi::{OsDocument, OsOwnedBytes, OsOwnedStr, OsStatus, O
 use openscreen_core::scene::SceneDescription;
 use openscreen_core::secrets::McpSettings;
 
+use crate::acp_runtime::{
+    detect_harnesses_for_app, fetch_registry_catalog, install_managed_opencode, load_acp_config,
+    save_acp_config, AcpChatController, AcpConnectRequest, AcpHarnessConfig, AcpPromptRequest,
+};
 use crate::auto_zoom::plan_auto_zooms_from_cursor_str;
 use crate::chat_store::{curated_models_for_provider, ChatSessionStore};
 use crate::lucide_data::{icon_by_name, icon_shapes};
 use crate::mcp_runtime::{
-    LiveApplyResult, LiveCaptureHost, LiveEditorHost, LiveEditorSnapshot, McpRuntimeController,
+    AcpLiveMcpHandle, LiveApplyResult, LiveCaptureHost, LiveEditorHost, LiveEditorSnapshot,
+    McpRuntimeController,
 };
 use crate::presets_store::{StylePresetAppearance, StylePresetStore};
 use crate::recordings_store::{
@@ -713,209 +718,6 @@ pub unsafe extern "C" fn os_app_chat_compact_json(
         "store": store,
     });
     write_json_out(&payload, out_json)
-}
-
-/// Execute a multi-turn AI Chat turn backed by the SSOT `openscreen-mcp` tool host
-/// (`McpAgentToolHost`) over `HttpsSseTransport` (`Authorization: Key` for `fal`,
-/// `x-api-key` for Anthropic/MiniMax, `Bearer` for OpenAI/Gemini/OpenRouter/Mistral).
-///
-/// Request JSON:
-/// `{ configDir, documentJson, provider, model, apiKey, falApiKey?, baseUrl?, prompt, allowAgentEdits, reasoningEffort?, history, maxTurns? }`
-///
-/// Response JSON:
-/// `{ answer, mutated, documentJson?, wireCalls, turns, usage }`
-///
-/// # Safety
-/// `req_json_ptr` and `out_result_json` must be valid non-null pointers.
-#[no_mangle]
-pub unsafe extern "C" fn os_app_ai_chat_turn_json(
-    req_json_ptr: *const c_char,
-    req_json_len: usize,
-    out_result_json: *mut OsOwnedStr,
-) -> OsStatus {
-    use openscreen_core::ai::{
-        normalize_provider_id, parse_reasoning_effort, AgentLoopConfig, ChatMessage, ChatRole,
-        ModelToolCall,
-    };
-    use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
-    use openscreen_core::document::parse_document_file;
-    use openscreen_core::secrets::{InMemorySecretStore, SecretStore, SecretString};
-    use openscreen_core::store::{next_unique_id, now_iso8601};
-    use std::sync::Arc;
-
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct HistoryEntry {
-        #[serde(default)]
-        id: Option<String>,
-        role: ChatRole,
-        content: String,
-        #[serde(default)]
-        created_at: Option<String>,
-        #[serde(default)]
-        tool_calls: Vec<ModelToolCall>,
-        #[serde(default)]
-        tool_call_id: Option<String>,
-    }
-
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct AppAiChatTurnReq {
-        #[serde(default)]
-        config_dir: Option<PathBuf>,
-        document_json: String,
-        provider: String,
-        model: String,
-        #[serde(default)]
-        api_key: String,
-        #[serde(default)]
-        fal_api_key: Option<String>,
-        #[serde(default)]
-        base_url: Option<String>,
-        prompt: String,
-        #[serde(default = "default_true")]
-        allow_agent_edits: bool,
-        #[serde(default)]
-        reasoning_effort: Option<String>,
-        #[serde(default)]
-        history: Vec<HistoryEntry>,
-        #[serde(default = "default_max_turns")]
-        max_turns: usize,
-    }
-    fn default_true() -> bool {
-        true
-    }
-    fn default_max_turns() -> usize {
-        crate::agent_host::DEFAULT_CHAT_MAX_TURNS
-    }
-
-    if out_result_json.is_null() {
-        return OsStatus::err(
-            OsStatusCode::InvalidArgument,
-            "null out_result_json in os_app_ai_chat_turn_json",
-        );
-    }
-    let Some(req_str) = (unsafe { optional_utf8(req_json_ptr, req_json_len) }) else {
-        return OsStatus::err(
-            OsStatusCode::InvalidArgument,
-            "invalid UTF-8 AI chat turn request JSON",
-        );
-    };
-    let req: AppAiChatTurnReq = match serde_json::from_str(req_str) {
-        Ok(r) => r,
-        Err(err) => {
-            return OsStatus::err(
-                OsStatusCode::ValidationError,
-                format!("invalid AI chat turn request JSON: {err}"),
-            )
-        }
-    };
-
-    let doc = match parse_document_file(&req.document_json) {
-        Ok(d) => d,
-        Err(err) => {
-            return OsStatus::err(
-                OsStatusCode::ValidationError,
-                format!("invalid documentJson: {err:#}"),
-            )
-        }
-    };
-
-    let config_dir = req
-        .config_dir
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(default_app_config_dir);
-
-    let fal_secret = req
-        .fal_api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            (normalize_provider_id(&req.provider) == Some("fal") && !req.api_key.trim().is_empty())
-                .then(|| req.api_key.trim().to_owned())
-        });
-    let vault: Option<Arc<dyn SecretStore + Send + Sync>> = fal_secret.map(|key| {
-        let store = Arc::new(InMemorySecretStore::new());
-        let _ = store.set_secret(
-            &crate::settings_store::tts_secret_account("fal"),
-            &SecretString::new(key),
-        );
-        store as Arc<dyn SecretStore + Send + Sync>
-    });
-
-    let cfg = match HttpsTransportConfig::for_provider(
-        &req.provider,
-        SecretString::new(req.api_key),
-        req.base_url.as_deref(),
-    ) {
-        Ok(c) => c,
-        Err(err) => return OsStatus::err(OsStatusCode::InvalidArgument, format!("{err:#}")),
-    };
-    let mut transport = HttpsSseTransport::new(cfg);
-
-    let history: Vec<ChatMessage> = req
-        .history
-        .into_iter()
-        .map(|h| ChatMessage {
-            id: h.id.unwrap_or_else(|| next_unique_id("msg")),
-            role: h.role,
-            content: h.content,
-            created_at: h.created_at.unwrap_or_else(now_iso8601),
-            tool_calls: h.tool_calls,
-            tool_call_id: h.tool_call_id,
-        })
-        .collect();
-
-    let loop_cfg = AgentLoopConfig {
-        provider_id: req.provider,
-        model: req.model,
-        allow_agent_edits: req.allow_agent_edits,
-        reasoning_effort: req
-            .reasoning_effort
-            .as_deref()
-            .and_then(parse_reasoning_effort),
-        max_turns: req.max_turns.max(1),
-    };
-
-    match crate::agent_host::run_mcp_chat_turn_with_vault(
-        &config_dir,
-        &doc,
-        &history,
-        &req.prompt,
-        &loop_cfg,
-        &mut transport,
-        vault,
-    ) {
-        Ok(res) => {
-            let document_json = if res.mutated {
-                match serde_json::to_string(&res.after) {
-                    Ok(s) => Some(s),
-                    Err(err) => {
-                        return OsStatus::err(
-                            OsStatusCode::Internal,
-                            format!("failed to serialize mutated document: {err:#}"),
-                        )
-                    }
-                }
-            } else {
-                None
-            };
-            let mut payload = serde_json::json!({
-                "answer": res.answer,
-                "mutated": res.mutated,
-                "wireCalls": res.wire_calls,
-                "turns": res.turns,
-                "usage": res.usage,
-            });
-            if let Some(doc_json) = document_json {
-                payload["documentJson"] = serde_json::Value::String(doc_json);
-            }
-            write_json_out(&payload, out_result_json)
-        }
-        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
-    }
 }
 
 // ── Timeline Clipboard ──────────────────────────────────────────────────────────────────
@@ -1826,6 +1628,492 @@ pub unsafe extern "C" fn os_app_shortcuts_fixed_conflict_json(
     write_json_out(&label, out_label)
 }
 
+// ── Unified ACP Chat Runtime (`os_app_acp_*`) ───────────────────────────────────────────
+
+/// Opaque handle owning the cross-platform [`AcpChatController`] wired into an
+/// [`OsMcpRuntime`]'s shared live editor/capture hosts and ephemeral Live MCP server.
+pub struct OsAcpController {
+    ctrl: std::sync::Mutex<AcpChatController>,
+}
+
+fn parse_scalar_or_object_id(raw: &str, keys: &[&str]) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{') {
+        let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+        for k in keys {
+            if let Some(s) = val.get(*k).and_then(serde_json::Value::as_str) {
+                let t = s.trim();
+                if !t.is_empty() {
+                    return Some(t.to_owned());
+                }
+            }
+        }
+        return None;
+    }
+    if trimmed.starts_with('"') {
+        if let Ok(s) = serde_json::from_str::<String>(trimmed) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return Some(t.to_owned());
+            }
+        }
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Detect installed ACP harnesses and sandbox status for `config_dir`, returning
+/// [`crate::acp_runtime::AcpDetectionSnapshot`] JSON.
+///
+/// # Safety
+/// `config_dir_ptr` may be null/0 (falls back to default config dir); `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_detect_harnesses_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    has_fal_key: bool,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_json in os_app_acp_detect_harnesses_json",
+        );
+    }
+    let dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let snap = detect_harnesses_for_app(&dir, has_fal_key);
+    write_json_out(&snap, out_json)
+}
+
+/// Load persisted [`AcpHarnessConfig`] JSON from `<config_dir>/acp-config.json`.
+///
+/// # Safety
+/// `config_dir_ptr` may be null/0; `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_load_config_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_json in os_app_acp_load_config_json",
+        );
+    }
+    let dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let cfg = load_acp_config(&dir);
+    write_json_out(&cfg, out_json)
+}
+
+/// Atomically persist [`AcpHarnessConfig`] JSON into `<config_dir>/acp-config.json`.
+///
+/// # Safety
+/// `json_ptr` must be valid UTF-8 for `json_len` bytes; `config_dir_ptr` may be null/0.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_save_config_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    json_ptr: *const c_char,
+    json_len: usize,
+) -> OsStatus {
+    let Some(raw) = (unsafe { optional_utf8(json_ptr, json_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid config JSON in os_app_acp_save_config_json",
+        );
+    };
+    let dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let cfg: AcpHarnessConfig = match serde_json::from_str(raw) {
+        Ok(c) => c,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid AcpHarnessConfig JSON: {err}"),
+            )
+        }
+    };
+    match save_acp_config(&dir, &cfg) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Opt-in fetch of the ACP Registry catalog JSON (`Vec<RegistryAgentSpec>`).
+///
+/// # Safety
+/// `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_fetch_registry_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_json in os_app_acp_fetch_registry_json",
+        );
+    }
+    match fetch_registry_catalog() {
+        Ok(agents) => write_json_out(&agents, out_json),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Explicitly download, SHA-256 verify, and install managed OpenCode into
+/// `<config_dir>/tools/opencode/`, returning the installed executable path.
+///
+/// # Safety
+/// `config_dir_ptr` may be null/0; `out_path` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_install_opencode(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_path: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_path.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_path in os_app_acp_install_opencode",
+        );
+    }
+    let dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    match install_managed_opencode(&dir) {
+        Ok(path) => {
+            unsafe { *out_path = OsOwnedStr::from_string(path.to_string_lossy().into_owned()) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Create an [`OsAcpController`] bound to `mcp_rt`'s shared live editor/capture hosts and
+/// ephemeral Live MCP server. Passing null `mcp_rt` creates a standalone fallback handle.
+///
+/// # Safety
+/// `mcp_rt` must be null or a valid pointer returned by [`os_app_mcp_create`];
+/// `config_dir_ptr` may be null/0.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_create(
+    mcp_rt: *mut OsMcpRuntime,
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+) -> *mut OsAcpController {
+    let dir = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let live_mcp = if !mcp_rt.is_null() {
+        unsafe { &*mcp_rt }.ctrl.acp_live_handle()
+    } else {
+        AcpLiveMcpHandle::standalone(dir.join("projects"), dir.clone())
+    };
+    Box::into_raw(Box::new(OsAcpController {
+        ctrl: std::sync::Mutex::new(AcpChatController::new(dir, live_mcp)),
+    }))
+}
+
+/// Disconnect and destroy an [`OsAcpController`] handle cleanly.
+///
+/// # Safety
+/// `acp` must be null or a pointer returned by [`os_app_acp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_destroy(acp: *mut OsAcpController) {
+    if !acp.is_null() {
+        drop(unsafe { Box::from_raw(acp) });
+    }
+}
+
+/// Connect `acp` using an [`AcpConnectRequest`] JSON payload, auto-starting the ephemeral
+/// Live MCP HTTP server and returning [`crate::acp_runtime::AcpConnectOutcome`] JSON.
+///
+/// # Safety
+/// `acp`, `req_json_ptr`, and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_connect_json(
+    acp: *mut OsAcpController,
+    req_json_ptr: *const c_char,
+    req_json_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if acp.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_app_acp_connect_json",
+        );
+    }
+    let Some(raw) = (unsafe { optional_utf8(req_json_ptr, req_json_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid request JSON in os_app_acp_connect_json",
+        );
+    };
+    let req: AcpConnectRequest = match serde_json::from_str(raw) {
+        Ok(r) => r,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid AcpConnectRequest JSON: {err}"),
+            )
+        }
+    };
+    let mut guard = match unsafe { &*acp }.ctrl.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return OsStatus::err(OsStatusCode::Internal, "ACP controller mutex poisoned");
+        }
+    };
+    match guard.connect(req) {
+        Ok(outcome) => write_json_out(&outcome, out_json),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Send a user prompt turn non-blockingly using an [`AcpPromptRequest`] JSON payload.
+///
+/// # Safety
+/// `acp` and `req_json_ptr` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_prompt_json(
+    acp: *mut OsAcpController,
+    req_json_ptr: *const c_char,
+    req_json_len: usize,
+) -> OsStatus {
+    if acp.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null acp pointer in os_app_acp_prompt_json",
+        );
+    }
+    let Some(raw) = (unsafe { optional_utf8(req_json_ptr, req_json_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid prompt JSON in os_app_acp_prompt_json",
+        );
+    };
+    let req: AcpPromptRequest = match serde_json::from_str(raw) {
+        Ok(r) => r,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid AcpPromptRequest JSON: {err}"),
+            )
+        }
+    };
+    let mut guard = match unsafe { &*acp }.ctrl.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return OsStatus::err(OsStatusCode::Internal, "ACP controller mutex poisoned");
+        }
+    };
+    match guard.send_prompt(
+        &req.text,
+        req.project_context.as_ref(),
+        req.resume_summary.as_deref(),
+    ) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Immediately send ACP `session/cancel` for any active prompt turn.
+///
+/// # Safety
+/// `acp` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_cancel(acp: *mut OsAcpController) -> OsStatus {
+    if acp.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null acp pointer in os_app_acp_cancel",
+        );
+    }
+    let guard = match unsafe { &*acp }.ctrl.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return OsStatus::err(OsStatusCode::Internal, "ACP controller mutex poisoned");
+        }
+    };
+    match guard.cancel() {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Reply to a pending ACP `session/request_permission` prompt using a
+/// [`openscreen_acp::PermissionResponse`] JSON payload.
+///
+/// # Safety
+/// `acp` and `req_json_ptr` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_respond_permission_json(
+    acp: *mut OsAcpController,
+    req_json_ptr: *const c_char,
+    req_json_len: usize,
+) -> OsStatus {
+    if acp.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null acp pointer in os_app_acp_respond_permission_json",
+        );
+    }
+    let Some(raw) = (unsafe { optional_utf8(req_json_ptr, req_json_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid permission response JSON",
+        );
+    };
+    let resp: openscreen_acp::PermissionResponse = match serde_json::from_str(raw) {
+        Ok(r) => r,
+        Err(err) => {
+            return OsStatus::err(
+                OsStatusCode::ValidationError,
+                format!("invalid PermissionResponse JSON: {err}"),
+            )
+        }
+    };
+    let guard = match unsafe { &*acp }.ctrl.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return OsStatus::err(OsStatusCode::Internal, "ACP controller mutex poisoned");
+        }
+    };
+    match guard.respond_permission(&resp.request_id, resp.option_id.as_deref(), resp.allow) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Switch the active model for the current ACP session (`session/set_model`).
+/// Accepts a bare model id string, a JSON string, or `{ "modelId": "..." }`.
+///
+/// # Safety
+/// `acp` and `model_ptr` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_set_model_json(
+    acp: *mut OsAcpController,
+    model_ptr: *const c_char,
+    model_len: usize,
+) -> OsStatus {
+    if acp.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null acp pointer in os_app_acp_set_model_json",
+        );
+    }
+    let Some(raw) = (unsafe { optional_utf8(model_ptr, model_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid model argument in os_app_acp_set_model_json",
+        );
+    };
+    let Some(model_id) = parse_scalar_or_object_id(raw, &["modelId", "model_id", "id"]) else {
+        return OsStatus::err(
+            OsStatusCode::ValidationError,
+            "missing modelId in os_app_acp_set_model_json",
+        );
+    };
+    let guard = match unsafe { &*acp }.ctrl.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return OsStatus::err(OsStatusCode::Internal, "ACP controller mutex poisoned");
+        }
+    };
+    match guard.set_model(&model_id) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Switch the active mode for the current ACP session (`session/set_mode`).
+/// Accepts a bare mode id string, a JSON string, or `{ "modeId": "..." }`.
+///
+/// # Safety
+/// `acp` and `mode_ptr` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_set_mode_json(
+    acp: *mut OsAcpController,
+    mode_ptr: *const c_char,
+    mode_len: usize,
+) -> OsStatus {
+    if acp.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null acp pointer in os_app_acp_set_mode_json",
+        );
+    }
+    let Some(raw) = (unsafe { optional_utf8(mode_ptr, mode_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid mode argument in os_app_acp_set_mode_json",
+        );
+    };
+    let Some(mode_id) = parse_scalar_or_object_id(raw, &["modeId", "mode_id", "id"]) else {
+        return OsStatus::err(
+            OsStatusCode::ValidationError,
+            "missing modeId in os_app_acp_set_mode_json",
+        );
+    };
+    let guard = match unsafe { &*acp }.ctrl.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return OsStatus::err(OsStatusCode::Internal, "ACP controller mutex poisoned");
+        }
+    };
+    match guard.set_mode(&mode_id) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Drain all queued normalized [`openscreen_acp::AcpEvent`] entries as a JSON array.
+/// Non-blocking: if a background `connect` is currently in progress, returns `[]`.
+///
+/// # Safety
+/// `acp` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_poll_events_json(
+    acp: *mut OsAcpController,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if acp.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_app_acp_poll_events_json",
+        );
+    }
+    match unsafe { &*acp }.ctrl.try_lock() {
+        Ok(guard) => write_json_out(&guard.poll_events(), out_json),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let empty: Vec<openscreen_acp::AcpEvent> = Vec::new();
+            write_json_out(&empty, out_json)
+        }
+        Err(std::sync::TryLockError::Poisoned(_)) => {
+            OsStatus::err(OsStatusCode::Internal, "ACP controller mutex poisoned")
+        }
+    }
+}
+
+/// Disconnect the active ACP agent child process and stop its ephemeral Live MCP server.
+///
+/// # Safety
+/// `acp` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_app_acp_disconnect(acp: *mut OsAcpController) {
+    if !acp.is_null() {
+        if let Ok(mut guard) = unsafe { &*acp }.ctrl.lock() {
+            guard.disconnect();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2202,181 +2490,6 @@ mod tests {
             let none_lbl = take_owned_str(none_out);
             assert_eq!(none_lbl, "null");
         }
-    }
-
-    #[test]
-    fn ffi_ai_chat_turn_json_runs_multi_turn_narration_and_fal_key_auth() {
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::{Shutdown, TcpListener};
-
-        let tmp = std::env::temp_dir().join(format!(
-            "openscreen_app_ffi_ai_{}",
-            openscreen_core::store::next_unique_id("ai")
-        ));
-        std::fs::create_dir_all(&tmp).unwrap();
-
-        let mut doc = openscreen_core::document::create_empty_document(
-            "ffi_nar_proj",
-            "FFI Narration",
-            "2026-12-26T00:00:00Z",
-        );
-        doc.assets.push(openscreen_core::document::AxcutAsset {
-            id: "a1".into(),
-            kind: openscreen_core::document::AssetKind::Video,
-            label: "demo.mp4".into(),
-            original_path: "/nonexistent/demo.mp4".into(),
-            proxy_path: None,
-            waveform_path: None,
-            duration_sec: Some(8.0),
-            size_bytes: None,
-            video: None,
-            audio: None,
-            transcription_failure: None,
-            camera_track: None,
-        });
-        doc.timeline.clips.push(openscreen_core::document::AxcutClip {
-            id: "c1".into(),
-            asset_id: "a1".into(),
-            source_start_sec: 0.0,
-            source_end_sec: Some(8.0),
-            timeline_start_sec: 0.0,
-            timeline_end_sec: 8.0,
-            word_refs: vec!["w1".into()],
-            origin: openscreen_core::document::RegionOrigin::System,
-            reason: "primary".into(),
-            crop_region: None,
-            rotation: None,
-            inserted_speech: None,
-            sound: None,
-        });
-        let tr = openscreen_core::document::AxcutTranscript {
-            asset_id: "a1".into(),
-            language: "en".into(),
-            source_dsl_path: None,
-            source_json_path: None,
-            segments: vec![openscreen_core::document::AxcutTranscriptSegment {
-                id: "s1".into(),
-                kind: openscreen_core::document::TranscriptSegmentKind::Speech,
-                start_sec: 0.5,
-                end_sec: 1.5,
-                text: "Hello".into(),
-                word_ids: vec!["w1".into()],
-            }],
-            words: vec![openscreen_core::document::AxcutWord {
-                id: "w1".into(),
-                segment_id: "s1".into(),
-                start_sec: 0.5,
-                end_sec: 1.5,
-                text: "Hello".into(),
-                original_text: None,
-                source: Some(openscreen_core::document::WordSource::Asr),
-                fragment_of: None,
-                keep_voice: false,
-                camera_requested: None,
-            }],
-        };
-        doc.transcripts.push(tr.clone());
-        doc.transcript = Some(tr);
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            for turn in 0..2 {
-                let (mut sock, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(sock.try_clone().unwrap());
-                let mut content_length = 0usize;
-                let mut auth_header = String::new();
-                loop {
-                    let mut line = String::new();
-                    let n = reader.read_line(&mut line).unwrap();
-                    if n == 0 || line == "\r\n" || line == "\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            content_length = v.trim().parse().unwrap_or(0);
-                        } else if k.trim().eq_ignore_ascii_case("authorization") {
-                            auth_header = v.trim().to_string();
-                        }
-                    }
-                }
-                let mut body = vec![0u8; content_length];
-                reader.read_exact(&mut body).unwrap();
-                assert_eq!(
-                    auth_header, "Key fal-cabi-test-key",
-                    "fal provider must send Authorization: Key <FAL_KEY>"
-                );
-                let body_val: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(body_val["reasoning_effort"], "high");
-                let tools = body_val["tools"].as_array().expect("tools array");
-                assert!(
-                    tools.iter().any(|t| t["function"]["name"] == "getNarration"),
-                    "wire tools must expose SSOT getNarration"
-                );
-                if turn == 1 {
-                    let msgs = body_val["messages"].as_array().unwrap();
-                    assert!(
-                        msgs.iter().any(|m| {
-                            m["role"] == "tool"
-                                && m["content"].as_str().unwrap_or("").contains("Hello")
-                        }),
-                        "second turn must carry real getNarration tool result"
-                    );
-                }
-
-                let sse = if turn == 0 {
-                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_nar\",\"function\":{\"name\":\"getNarration\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
-                } else {
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"Narration says Hello.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    sse.len(),
-                    sse
-                );
-                sock.write_all(resp.as_bytes()).unwrap();
-                sock.flush().unwrap();
-                let _ = sock.shutdown(Shutdown::Write);
-            }
-        });
-
-        let req_json = serde_json::json!({
-            "configDir": tmp.to_string_lossy(),
-            "documentJson": serde_json::to_string(&doc).unwrap(),
-            "provider": "fal",
-            "model": "google/gemini-4-hydrogen",
-            "apiKey": "fal-cabi-test-key",
-            "baseUrl": format!("http://127.0.0.1:{port}"),
-            "prompt": "Read my narration.",
-            "allowAgentEdits": true,
-            "reasoningEffort": "high",
-            "history": [{ "role": "user", "content": "Previous message without id" }],
-            "maxTurns": 12
-        })
-        .to_string();
-
-        unsafe {
-            let mut out = OsOwnedStr::empty();
-            let st = os_app_ai_chat_turn_json(
-                req_json.as_ptr() as *const c_char,
-                req_json.len(),
-                &mut out,
-            );
-            assert_eq!(st.code, OsStatusCode::Ok);
-            let resp_str = take_owned_str(out);
-            let resp: serde_json::Value = serde_json::from_str(&resp_str).unwrap();
-            assert_eq!(resp["answer"], "Narration says Hello.");
-            assert_eq!(resp["mutated"], false);
-            assert!(resp.get("documentJson").is_none());
-            assert_eq!(resp["turns"], 2);
-            let calls = resp["wireCalls"].as_array().unwrap();
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0]["name"], "getNarration");
-            assert_eq!(calls[0]["ok"], true);
-        }
-
-        server.join().unwrap();
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

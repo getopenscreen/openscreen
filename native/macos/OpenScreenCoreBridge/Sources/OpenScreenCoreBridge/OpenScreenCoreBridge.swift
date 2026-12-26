@@ -112,20 +112,6 @@ public final class OpenScreenEngine {
         return try bridgeDecoder.decode(STTModelManifestDTO.self, from: data)
     }
 
-    public static func aiProvidersJSON() throws -> String {
-        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
-        try checkStatus(os_ai_providers_json(&owned))
-        return consumeOwnedString(owned)
-    }
-
-    public static func aiProviders() throws -> [AIProviderDefinitionDTO] {
-        let json = try aiProvidersJSON()
-        guard let data = json.data(using: .utf8) else {
-            throw OpenScreenCoreError.invalidUtf8
-        }
-        return try bridgeDecoder.decode([AIProviderDefinitionDTO].self, from: data)
-    }
-
     public static func migrateSafeStorageJSON(
         userDataDirectory: URL,
         handoffJSON: String? = nil,
@@ -393,26 +379,6 @@ public final class OpenScreenDocument {
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
         try checkStatus(os_redo(handle, history.handle, &owned))
         return consumeOwnedString(owned)
-    }
-
-    public func runAiChatTurnJSON(_ reqJSON: String) throws -> String {
-        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
-        try reqJSON.withCString { cstr in
-            try checkStatus(os_ai_chat_turn_json(handle, cstr, reqJSON.utf8.count, &owned))
-        }
-        return consumeOwnedString(owned)
-    }
-
-    public func runAiChatTurn(_ request: AiChatTurnRequestDTO) throws -> AiChatTurnResultDTO {
-        let reqData = try bridgeEncoder.encode(request)
-        guard let reqJSON = String(data: reqData, encoding: .utf8) else {
-            throw OpenScreenCoreError.invalidUtf8
-        }
-        let respJSON = try runAiChatTurnJSON(reqJSON)
-        guard let respData = respJSON.data(using: .utf8) else {
-            throw OpenScreenCoreError.invalidUtf8
-        }
-        return try bridgeDecoder.decode(AiChatTurnResultDTO.self, from: respData)
     }
 
     public func exportPlanJSON(configJSON: String) throws -> String {

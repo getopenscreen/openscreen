@@ -12,8 +12,6 @@ use std::path::PathBuf;
 use std::ptr;
 use std::slice;
 
-use crate::ai::{run_agent_loop, AgentLoopConfig, ChatMessage, PROVIDER_DEFINITIONS};
-use crate::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use crate::audio_live::{resolve_audio_mix, AtomicPlaybackClock};
 use crate::commands::{apply_command_raw, CommandHistory, CommandOutcome, DocumentCommand};
 use crate::document::{parse_document_file, validate_document, AxcutDocument};
@@ -22,7 +20,7 @@ use crate::perf_telemetry::PerfTelemetry;
 use crate::scene::{build_scene_description, SceneOutput};
 use crate::secrets::{
     migrate_electron_safestorage, InMemorySecretStore, NativeSafeStorageDecryptor,
-    SafeStorageHandoffPayload, SecretString,
+    SafeStorageHandoffPayload,
 };
 use crate::store::ProjectStore;
 use crate::stt::{
@@ -526,24 +524,6 @@ pub unsafe extern "C" fn os_stt_model_manifest_json(out_json: *mut OsOwnedStr) -
     }
 }
 
-/// Return the static multi-provider LLM registry metadata JSON.
-///
-/// # Safety
-/// `out_json` must be a valid non-null pointer.
-#[no_mangle]
-pub unsafe extern "C" fn os_ai_providers_json(out_json: *mut OsOwnedStr) -> OsStatus {
-    if out_json.is_null() {
-        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
-    }
-    match serde_json::to_string_pretty(PROVIDER_DEFINITIONS) {
-        Ok(json) => {
-            unsafe { *out_json = OsOwnedStr::from_string(json) };
-            OsStatus::ok()
-        }
-        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
-    }
-}
-
 /// Inspect and optionally dry-run migrate legacy Electron `safeStorage` files (`user_data_dir`)
 /// or an optional handoff JSON payload, returning a [`MigrationReport`] JSON.
 ///
@@ -817,92 +797,6 @@ pub unsafe extern "C" fn os_redo(
             OsStatus::ok()
         }
         None => OsStatus::err(OsStatusCode::NotFound, "nothing to redo"),
-    }
-}
-
-/// Execute an AI editing/chat turn over [`HttpsSseTransport`] + [`run_agent_loop`], updating
-/// `doc` when edits are permitted and returning a JSON summary `{ answer, mutated, wireCalls, turns, usage }`.
-///
-/// # Safety
-/// `doc`, `req_json_ptr`, and `out_result_json` must be valid non-null pointers.
-#[no_mangle]
-pub unsafe extern "C" fn os_ai_chat_turn_json(
-    doc: *mut OsDocument,
-    req_json_ptr: *const c_char,
-    req_json_len: usize,
-    out_result_json: *mut OsOwnedStr,
-) -> OsStatus {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct AiTurnReq {
-        provider: String,
-        model: String,
-        #[serde(default)]
-        api_key: String,
-        #[serde(default)]
-        base_url: Option<String>,
-        prompt: String,
-        #[serde(default = "default_true")]
-        allow_agent_edits: bool,
-        #[serde(default)]
-        history: Vec<ChatMessage>,
-        #[serde(default = "default_max_turns")]
-        max_turns: usize,
-    }
-    fn default_true() -> bool {
-        true
-    }
-    fn default_max_turns() -> usize {
-        8
-    }
-
-    if doc.is_null() || out_result_json.is_null() {
-        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_ai_chat_turn_json");
-    }
-    let Some(req_str) = (unsafe { slice_to_utf8(req_json_ptr, req_json_len) }) else {
-        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 AI request JSON");
-    };
-    let req: AiTurnReq = match serde_json::from_str(req_str) {
-        Ok(r) => r,
-        Err(err) => {
-            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid AI request JSON: {err}"))
-        }
-    };
-
-    let cfg = match HttpsTransportConfig::for_provider(
-        &req.provider,
-        SecretString::new(req.api_key),
-        req.base_url.as_deref(),
-    ) {
-        Ok(c) => c,
-        Err(err) => return OsStatus::err(OsStatusCode::InvalidArgument, format!("{err:#}")),
-    };
-    let mut transport = HttpsSseTransport::new(cfg);
-    let doc_handle = unsafe { &mut *doc };
-    let loop_cfg = AgentLoopConfig {
-        provider_id: req.provider,
-        model: req.model,
-        allow_agent_edits: req.allow_agent_edits,
-        reasoning_effort: None,
-        max_turns: req.max_turns,
-    };
-
-    match run_agent_loop(&doc_handle.doc, &req.history, &req.prompt, &loop_cfg, &mut transport) {
-        Ok(res) => {
-            if res.mutated {
-                doc_handle.doc = res.after;
-            }
-            let payload = serde_json::json!({
-                "answer": res.answer,
-                "mutated": res.mutated,
-                "wireCalls": res.wire_calls,
-                "turns": res.turns,
-                "usage": res.usage,
-            });
-            unsafe { *out_result_json = OsOwnedStr::from_string(payload.to_string()) };
-            OsStatus::ok()
-        }
-        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
     }
 }
 

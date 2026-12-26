@@ -85,8 +85,7 @@ use crate::theme::{
 };
 use crate::win_design::{resolve_fluent_specular_border, FluentSurfaceSpec};
 use crate::ui_model::{
-    chat_input_text_box_geometry, compute_chat_fal_onboarding_layout,
-    compute_chat_onboarding_layout, compute_editor_layout,
+    chat_input_text_box_geometry, compute_editor_layout,
     editable_text_box_geometry_for_control, format_timecode, format_timecode_pair,
     hit_test_crop_handles, ActiveDialog, ActiveDrag,
     AppMenuAction, CamBackgroundMode, CamLayoutPreset, CamMaskShape, ControlVisual, CropHandleKind,
@@ -4473,7 +4472,7 @@ impl ZeroCopyGpuPipeline {
             None,
         );
 
-        // ── Exact v2.5.0 Left Chat Header (`06_chat_panel.png`, 48px high) ──
+        // ── Left ACP Chat Header (48px high) ──
         let hdr_h = 48.0_f32;
         self.d2d_context.DrawLine(
             D2D_POINT_2F { x: box_rect.x, y: box_rect.y + hdr_h },
@@ -4482,395 +4481,345 @@ impl ZeroCopyGpuPipeline {
             1.0,
             None,
         );
-        let raw_budget = state.chat_sessions.active_budget_label();
-        let pct_label = if raw_budget.contains('%') {
-            raw_budget
-        } else {
-            "0% context".to_string()
-        };
-        let hdr_pill = RectF {
-            x: box_rect.x + 14.0,
-            y: box_rect.y + 12.0,
-            width: 98.0,
-            height: 24.0,
-        };
-        self.fill_round(hdr_pill, 12.0, &accent_soft_b);
-        self.d2d_context.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F {
-                    x: hdr_pill.x + 12.0,
-                    y: hdr_pill.y + hdr_pill.height * 0.5,
-                },
-                radiusX: 3.2,
-                radiusY: 3.2,
-            },
-            &brand_b,
-        );
-        self.draw_text(
-            &pct_label,
-            RectF {
-                x: hdr_pill.x + 20.0,
-                y: hdr_pill.y,
-                width: hdr_pill.width - 24.0,
-                height: hdr_pill.height,
-            },
-            11.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            FontFamilyKind::UiTabular,
-            TextAlignKind::Natural,
-            tokens.brand,
-            &state.locale,
-        )?;
         let hov_pt = state.hover_point;
         let is_chat_hov = |r: RectF| hov_pt.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let is_connected = state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connected;
+        let is_connecting = state.acp.phase == crate::acp_ui::AcpConnectionPhase::Connecting;
+        let show_wizard = state.acp.should_show_wizard();
+        if layout.chat_harness_pill_rect.width > 0.0 {
+            let hdr_pill = layout.chat_harness_pill_rect;
+            let dot_color = if is_connected {
+                tokens.brand
+            } else if is_connecting {
+                tokens.warn
+            } else {
+                tokens.muted
+            };
+            let dot_b = self.make_brush(dot_color)?;
+            self.fill_round(
+                hdr_pill,
+                12.0,
+                if is_connected {
+                    &accent_soft_b
+                } else if is_chat_hov(hdr_pill) {
+                    &s2_b
+                } else {
+                    &card_b
+                },
+            );
+            self.stroke_round(
+                hdr_pill,
+                12.0,
+                if is_chat_hov(hdr_pill) { &border_hi_b } else { &border_b },
+                1.0,
+            );
+            self.d2d_context.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: hdr_pill.x + 11.0,
+                        y: hdr_pill.y + hdr_pill.height * 0.5,
+                    },
+                    radiusX: 3.4,
+                    radiusY: 3.4,
+                },
+                &dot_b,
+            );
+            let pill_txt = if is_connected {
+                format!("{} ⇄", state.acp.active_harness_label())
+            } else if is_connecting {
+                "Connecting…".to_string()
+            } else {
+                "ACP Setup".to_string()
+            };
+            self.draw_text(
+                &pill_txt,
+                RectF {
+                    x: hdr_pill.x + 19.0,
+                    y: hdr_pill.y,
+                    width: (hdr_pill.width - 24.0).max(24.0),
+                    height: hdr_pill.height,
+                },
+                11.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                if is_connected { tokens.brand } else { tokens.fg_2 },
+                &state.locale,
+            )?;
+        }
         for (r, icon) in [
-            (layout.chat_summarize_btn, VectorIcon::FoldVertical),
             (layout.chat_settings_btn, VectorIcon::Settings),
             (layout.chat_history_btn, VectorIcon::Clock),
             (layout.chat_new_btn, VectorIcon::MessageSquare),
         ] {
-            if is_chat_hov(r) {
-                self.fill_round(r, 7.0, &s2_b);
+            if r.width > 0.0 {
+                if is_chat_hov(r) {
+                    self.fill_round(r, 7.0, &s2_b);
+                }
+                self.draw_vec_icon(
+                    icon,
+                    r.x + r.width * 0.5,
+                    r.y + r.height * 0.5,
+                    15.0,
+                    tokens.muted,
+                );
             }
-            self.draw_vec_icon(
-                icon,
-                r.x + r.width * 0.5,
-                r.y + r.height * 0.5,
-                15.0,
-                tokens.muted,
-            );
         }
-        // Draw footer chat controls (Undo AI / Confirm revert) outside the message scroll clip
+
+        // Partition chat controls: scrolled feed/wizard items clip to `chat_messages_rect`;
+        // pinned overlay/footer controls (Plan, Permission, Auth banner, Undo AI, Switch harness) draw unclipped.
+        let is_scrolled_ctrl = |id: &str| {
+            id.starts_with("chat.copy.")
+                || id.starts_with("chat.revert.")
+                || id.starts_with("chat.thought.")
+                || id.starts_with("chat.tool.")
+                || id.starts_with("chat.wiz.")
+        };
         let footer_chat_ctrls: Vec<PanelControl> = layout
             .chat_controls
             .iter()
-            .filter(|c| !c.id.starts_with("chat.copy.") && !c.id.starts_with("chat.revert."))
+            .filter(|c| !is_scrolled_ctrl(&c.id))
             .cloned()
             .collect();
         let msg_chat_ctrls: Vec<PanelControl> = layout
             .chat_controls
             .iter()
-            .filter(|c| c.id.starts_with("chat.copy.") || c.id.starts_with("chat.revert."))
+            .filter(|c| is_scrolled_ctrl(&c.id))
             .cloned()
             .collect();
-        self.draw_panel_controls(state, &footer_chat_ctrls)?;
 
-        // ── Onboarding Welcome (`06_chat_panel.png`: Bring your own AI + 3 mint bullets + CTA,
-        //    or explicit fal.ai confirmation card when a fal.ai key is already saved) ──
-        let unconfigured = !state.is_chat_provider_configured();
-        if unconfigured && state.chat_history.is_empty() {
-            let feed_r = layout.chat_messages_rect;
+        let feed_r = layout.chat_messages_rect;
+        if feed_r.height > 4.0 && feed_r.width > 20.0 {
             self.d2d_context.PushAxisAlignedClip(
                 &d2d_rect(feed_r),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
-            if state.fal_key_saved_for_chat_cta() {
-                let fal_ob = compute_chat_fal_onboarding_layout(feed_r, state.chat_scroll_y);
-                let fr = state.locale.starts_with("fr");
-                let r_panel = state.design_profile().radii.panel;
-                self.fill_round(fal_ob.card_rect, r_panel, &card_b);
-                self.stroke_fluent_specular_border(
-                    fal_ob.card_rect,
-                    r_panel,
-                    &tokens,
-                    state.accessibility,
-                    false,
-                )?;
-                self.draw_text(
-                    if fr {
-                        "Utiliser votre clé fal.ai ?"
-                    } else {
-                        "Use your fal.ai key?"
-                    },
-                    fal_ob.title_rect,
-                    if fal_ob.compact { 13.0 } else { 14.5 },
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Center,
-                    tokens.fg_emphasis,
-                    &state.locale,
-                )?;
-                self.draw_text_wrapped_center(
-                    if fr {
-                        "Votre clé fal.ai est déjà enregistrée pour Voix & Synchro labiale. Confirmez pour l’utiliser dans le Chat IA (google/gemini-4-hydrogen), ou choisissez un autre fournisseur."
-                    } else {
-                        "Your fal.ai key is already saved for Voice & Lip-Sync. Confirm to use it for Chat AI (google/gemini-4-hydrogen), or pick another provider."
-                    },
-                    fal_ob.body_rect,
-                    if fal_ob.compact { 11.0 } else { 12.0 },
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    tokens.muted,
-                    &state.locale,
-                )?;
-
-                let pri_hov = is_chat_hov(fal_ob.primary_btn_rect);
-                let pri_fill = if pri_hov {
-                    self.make_brush(tokens.brand_lo)?
-                } else {
-                    brand_b.clone()
-                };
-                self.fill_round(fal_ob.primary_btn_rect, 10.0, &pri_fill);
-                self.draw_text(
-                    if fr {
-                        "Utiliser la clé fal.ai pour le Chat IA"
-                    } else {
-                        "Use fal.ai key for Chat AI"
-                    },
-                    fal_ob.primary_btn_rect,
-                    if fal_ob.compact { 11.5 } else { 12.5 },
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Center,
-                    tokens.accent_on,
-                    &state.locale,
-                )?;
-
-                let sec_hov = is_chat_hov(fal_ob.secondary_btn_rect);
-                self.fill_round(fal_ob.secondary_btn_rect, 10.0, &s2_b);
-                self.stroke_round(
-                    fal_ob.secondary_btn_rect,
-                    10.0,
-                    if sec_hov { &border_hi_b } else { &border_b },
-                    1.0,
-                );
-                self.draw_text(
-                    if fr {
-                        "Choisir un autre fournisseur"
-                    } else {
-                        "Choose another provider"
-                    },
-                    fal_ob.secondary_btn_rect,
-                    if fal_ob.compact { 11.5 } else { 12.0 },
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Center,
-                    tokens.fg_2,
-                    &state.locale,
-                )?;
+            if show_wizard {
+                // Inline ACP Harness Setup Wizard rendered through `msg_chat_ctrls` (`chat.wiz.*`)
+                let _ = self.draw_panel_controls(state, &msg_chat_ctrls);
             } else {
-                let ob = compute_chat_onboarding_layout(feed_r, state.chat_scroll_y);
-                self.draw_text(
-                    state.tr("editor.chat.byokTitle", "Bring your own AI"),
-                    ob.title_rect,
-                    if ob.compact { 13.0 } else { 14.5 },
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Center,
-                    tokens.fg_emphasis,
-                    &state.locale,
-                )?;
-                self.draw_text_wrapped_center(
-                    state.tr(
-                        "editor.chat.byokSubtitle",
-                        "The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.",
-                    ),
-                    ob.subtitle_rect,
-                    if ob.compact { 11.0 } else { 12.0 },
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    tokens.muted,
-                    &state.locale,
-                )?;
-
-                // Capabilities card with 3 mint bullets
-                let r_panel = state.design_profile().radii.panel;
-                let cap_card = ob.card_rect;
-                self.fill_round(cap_card, r_panel, &card_b);
-                self.stroke_fluent_specular_border(
-                    cap_card,
-                    r_panel,
-                    &tokens,
-                    state.accessibility,
-                    false,
-                )?;
-                let bullets = [
-                    "Cut silences, tighten pauses, drop filler words",
-                    "Add captions, zoom on the camera, generate a title",
-                    "Rewrite a section, rephrase, or rearrange clips on request",
-                ];
-                let bullet_fs = if ob.compact { 10.5 } else { 11.5 };
-                for (bi, line) in bullets.iter().enumerate() {
-                    let by = cap_card.y + ob.bullet_pad_top + (bi as f32) * ob.bullet_row_h;
-                    self.d2d_context.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: cap_card.x + 14.0,
-                                y: by + ob.bullet_row_h * 0.42,
-                            },
-                            radiusX: 2.5,
-                            radiusY: 2.5,
-                        },
-                        &brand_b,
+                // Active ACP Chat message stream
+                let msg_w = (feed_r.width - 10.0).max(120.0);
+                let user_fill = self.make_brush(tokens.accent_soft)?;
+                let user_brd = self.make_brush(tokens.brand.with_alpha(0.35))?;
+                let err_fill = self.make_brush(tokens.danger_soft)?;
+                let err_brd = self.make_brush(tokens.danger.with_alpha(0.55))?;
+                let thought_fill = self.make_brush(tokens.ai_violet.with_alpha(0.10))?;
+                let text_brush = self.make_brush(tokens.fg)?;
+                let muted_b = self.make_brush(tokens.muted)?;
+                let effective_chat_scroll = state
+                    .chat_scroll_y
+                    .clamp(0.0, (layout.chat_content_height - feed_r.height).max(0.0));
+                let (rows, _) = crate::acp_ui::compute_acp_chat_item_metrics(
+                    &state.acp.items,
+                    &state.chat_checkpoints,
+                    msg_w,
+                );
+                if rows.is_empty() {
+                    let welcome = state.tr_bi(
+                        "editor.chat.welcome",
+                        "Ask your ACP agent to add zooms, cut pauses, or polish captions.",
+                        "Demandez à votre agent ACP d’ajouter des zooms, couper les silences ou corriger les sous-titres.",
                     );
-                    self.draw_text_wrapped_center(
-                        line,
+                    let _ = self.draw_text_wrapped_center(
+                        welcome,
                         RectF {
-                            x: cap_card.x + 24.0,
-                            y: by - 2.0,
-                            width: (cap_card.width - 32.0).max(40.0),
-                            height: ob.bullet_row_h + 2.0,
+                            x: feed_r.x + 12.0,
+                            y: feed_r.y + 18.0,
+                            width: (feed_r.width - 24.0).max(80.0),
+                            height: 64.0,
                         },
-                        bullet_fs,
+                        12.0,
                         DWRITE_FONT_WEIGHT_NORMAL,
-                        tokens.fg_2,
+                        tokens.muted,
                         &state.locale,
-                    )?;
+                    );
                 }
 
-                // Full-width mint CTA `Set up a provider →`
-                self.fill_round(ob.btn_rect, 10.0, &brand_b);
-                self.draw_text(
-                    state.tr("editor.chat.setupProvider", "Set up a provider  →"),
-                    ob.btn_rect,
-                    if ob.compact { 12.5 } else { 13.0 },
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Center,
-                    tokens.accent_on,
-                    &state.locale,
-                )?;
-            }
-            self.d2d_context.PopAxisAlignedClip();
-        } else {
-            // F4-1..F4-4: Full scrollable message feed (no `.take(6)` cap) with User/Assistant bubbles,
-            // live thinking/streaming + tool-call chips, Copy/Revert buttons, and scrollbar.
-            let feed_r = layout.chat_messages_rect;
-            self.d2d_context.PushAxisAlignedClip(
-                &d2d_rect(feed_r),
-                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            );
-            let msg_w = (feed_r.width - 14.0).max(120.0);
-            let chars_per_line = ((msg_w - 28.0) / 6.7).floor().max(18.0) as usize;
-            let user_fill = self.make_brush(tokens.accent_soft)?;
-            let user_brd = self.make_brush(tokens.brand.with_alpha(0.35))?;
-            let text_brush = self.make_brush(tokens.fg)?;
-            let muted_b = self.make_brush(tokens.muted)?;
-            let effective_chat_scroll = state
-                .chat_scroll_y
-                .clamp(0.0, (layout.chat_content_height - feed_r.height).max(0.0));
-            let mut cy = 4.0_f32;
-
-            for (idx, msg) in state.chat_messages.iter().enumerate() {
-                let is_user = msg.starts_with("User: ");
-                let is_asst = msg.starts_with("Assistant: ");
-                let body = msg
-                    .strip_prefix("User: ")
-                    .or_else(|| msg.strip_prefix("Assistant: "))
-                    .or_else(|| msg.strip_prefix("Tool: "))
-                    .or_else(|| msg.strip_prefix("System: "))
-                    .unwrap_or(msg.as_str());
-                let lines = body
-                    .split('\n')
-                    .map(|ln| ln.chars().count().max(1).div_ceil(chars_per_line))
-                    .sum::<usize>()
-                    .clamp(1, 16);
-                let has_checkpoint = is_user
-                    && state.chat_checkpoints.iter().any(|(ci, _)| *ci == idx);
-                let footer_h = if is_asst || has_checkpoint { 22.0 } else { 0.0 };
-                let bh = 16.0 + (lines as f32) * 16.5 + footer_h;
-                let screen_y = feed_r.y + cy - effective_chat_scroll;
-                if screen_y + bh >= feed_r.y - 4.0 && screen_y <= feed_r.y + feed_r.height + 4.0 {
-                    let bubble_x = if is_user { feed_r.x + 14.0 } else { feed_r.x };
-                    let bubble_w = if is_user { (msg_w - 14.0).max(100.0) } else { msg_w };
-                    let bubble = RectF {
-                        x: bubble_x,
-                        y: screen_y,
-                        width: bubble_w,
-                        height: bh,
+                let r_bubble = state.design_profile().radii.panel;
+                for row in &rows {
+                    let screen_y = feed_r.y + row.y - effective_chat_scroll;
+                    if screen_y + row.height < feed_r.y - 4.0
+                        || screen_y > feed_r.y + feed_r.height + 4.0
+                    {
+                        continue;
+                    }
+                    let Some(item) = state.acp.items.get(row.item_idx) else {
+                        continue;
                     };
-                    let r_bubble = state.design_profile().radii.panel;
-                    if is_user {
-                        self.fill_round(bubble, r_bubble, &user_fill);
-                        self.stroke_round(bubble, r_bubble, &user_brd, 1.0);
-                    } else {
-                        self.fill_round(bubble, r_bubble, &card_b);
-                        self.stroke_round(bubble, r_bubble, &border_b, 1.0);
-                    }
-                    if let Ok(measured) = self.create_styled_text_layout(
-                        body,
-                        &state.locale,
-                        12.0,
-                        DWRITE_FONT_WEIGHT_NORMAL,
-                        FontFamilyKind::Ui,
-                        TextAlignKind::Natural,
-                        TextWrapMode::WrapTop,
-                        (bubble.width - 20.0).max(40.0),
-                        (bh - 12.0 - footer_h).max(16.0),
-                    ) {
-                        self.d2d_context.DrawTextLayout(
-                            D2D_POINT_2F { x: bubble.x + 10.0, y: bubble.y + 8.0 },
-                            &measured,
-                            &text_brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                        );
-                    }
-                }
-                cy += bh + 8.0;
-            }
-
-            // Live Thinking / Streaming + Active Tool-Call Chips (`F4-1`)
-            if state.chat_running {
-                let stream_text = if state.chat_stream_partial.trim().is_empty() {
-                    "Thinking…"
-                } else {
-                    state.chat_stream_partial.as_str()
-                };
-                let stream_lines = stream_text
-                    .chars()
-                    .count()
-                    .div_ceil(chars_per_line)
-                    .clamp(1, 10);
-                let steps_h = (state.chat_active_steps.len().min(4) as f32) * 20.0;
-                let bh = 28.0 + (stream_lines as f32) * 16.5 + steps_h;
-                let screen_y = feed_r.y + cy - effective_chat_scroll;
-                if screen_y + bh >= feed_r.y - 4.0 && screen_y <= feed_r.y + feed_r.height + 4.0 {
-                    let bubble = RectF { x: feed_r.x, y: screen_y, width: msg_w, height: bh };
-                    self.fill_round(bubble, 10.0, &card_b);
-                    self.stroke_round(bubble, 10.0, &user_brd, 1.0);
-                    let mut sy = bubble.y + 8.0;
-                    for step in state.chat_active_steps.iter().rev().take(4).rev() {
-                        let chip = RectF { x: bubble.x + 10.0, y: sy, width: (bubble.width - 20.0).max(60.0), height: 18.0 };
-                        self.fill_round(chip, 5.0, &s2_b);
-                        let _ = self.draw_text(
-                            step,
-                            RectF { x: chip.x + 6.0, y: chip.y, width: chip.width - 12.0, height: chip.height },
-                            10.5,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            FontFamilyKind::UiTabular,
-                            TextAlignKind::Natural,
-                            tokens.brand,
-                            &state.locale,
-                        );
-                        sy += 20.0;
-                    }
-                    if let Ok(measured) = self.create_styled_text_layout(
-                        stream_text,
-                        &state.locale,
-                        12.0,
-                        DWRITE_FONT_WEIGHT_NORMAL,
-                        FontFamilyKind::Ui,
-                        TextAlignKind::Natural,
-                        TextWrapMode::WrapTop,
-                        (bubble.width - 20.0).max(40.0),
-                        (bh - (sy - bubble.y) - 6.0).max(16.0),
-                    ) {
-                        self.d2d_context.DrawTextLayout(
-                            D2D_POINT_2F { x: bubble.x + 10.0, y: sy + 2.0 },
-                            &measured,
-                            if state.chat_stream_partial.trim().is_empty() {
-                                &muted_b
+                    match item {
+                        crate::acp_ui::AcpChatItem::UserMessage { text, .. } => {
+                            let bubble = RectF {
+                                x: feed_r.x + 14.0,
+                                y: screen_y,
+                                width: (msg_w - 14.0).max(100.0),
+                                height: row.height,
+                            };
+                            self.fill_round(bubble, r_bubble, &user_fill);
+                            self.stroke_round(bubble, r_bubble, &user_brd, 1.0);
+                            if let Ok(measured) = self.create_styled_text_layout(
+                                text,
+                                &state.locale,
+                                12.0,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                TextWrapMode::WrapTop,
+                                (bubble.width - 20.0).max(40.0),
+                                row.text_height.max(16.0),
+                            ) {
+                                self.d2d_context.DrawTextLayout(
+                                    D2D_POINT_2F {
+                                        x: bubble.x + 10.0,
+                                        y: bubble.y + row.text_offset,
+                                    },
+                                    &measured,
+                                    &text_brush,
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                        | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                                );
+                            }
+                        }
+                        crate::acp_ui::AcpChatItem::AssistantTurn {
+                            text,
+                            thought,
+                            thought_expanded,
+                            tool_calls,
+                            streaming,
+                        } => {
+                            let bubble = RectF {
+                                x: feed_r.x,
+                                y: screen_y,
+                                width: msg_w,
+                                height: row.height,
+                            };
+                            self.fill_round(bubble, r_bubble, &card_b);
+                            self.stroke_round(
+                                bubble,
+                                r_bubble,
+                                if *streaming { &user_brd } else { &border_b },
+                                1.0,
+                            );
+                            if *thought_expanded {
+                                if let Some((tb_off, tb_h)) = row.thought_body_offset {
+                                    let tb_rect = RectF {
+                                        x: bubble.x + 8.0,
+                                        y: bubble.y + tb_off,
+                                        width: (bubble.width - 16.0).max(60.0),
+                                        height: tb_h,
+                                    };
+                                    self.fill_round(tb_rect, 6.0, &thought_fill);
+                                    if let Ok(measured) = self.create_styled_text_layout(
+                                        thought,
+                                        &state.locale,
+                                        11.0,
+                                        DWRITE_FONT_WEIGHT_NORMAL,
+                                        FontFamilyKind::Ui,
+                                        TextAlignKind::Natural,
+                                        TextWrapMode::WrapTop,
+                                        (tb_rect.width - 12.0).max(40.0),
+                                        (tb_h - 8.0).max(14.0),
+                                    ) {
+                                        self.d2d_context.DrawTextLayout(
+                                            D2D_POINT_2F {
+                                                x: tb_rect.x + 6.0,
+                                                y: tb_rect.y + 4.0,
+                                            },
+                                            &measured,
+                                            &muted_b,
+                                            D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                                | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                                        );
+                                    }
+                                }
+                            }
+                            let show_placeholder = *streaming
+                                && text.trim().is_empty()
+                                && thought.trim().is_empty()
+                                && tool_calls.is_empty();
+                            let body_text = if !text.trim().is_empty() {
+                                text.as_str()
+                            } else if show_placeholder {
+                                "Thinking…"
                             } else {
-                                &text_brush
-                            },
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                        );
+                                ""
+                            };
+                            if !body_text.is_empty() && row.text_height > 0.0 {
+                                if let Ok(measured) = self.create_styled_text_layout(
+                                    body_text,
+                                    &state.locale,
+                                    12.0,
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    FontFamilyKind::Ui,
+                                    TextAlignKind::Natural,
+                                    TextWrapMode::WrapTop,
+                                    (bubble.width - 20.0).max(40.0),
+                                    row.text_height.max(16.0),
+                                ) {
+                                    self.d2d_context.DrawTextLayout(
+                                        D2D_POINT_2F {
+                                            x: bubble.x + 10.0,
+                                            y: bubble.y + row.text_offset,
+                                        },
+                                        &measured,
+                                        if show_placeholder { &muted_b } else { &text_brush },
+                                        D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                            | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                                    );
+                                }
+                            }
+                        }
+                        crate::acp_ui::AcpChatItem::SystemNotice { text, is_error } => {
+                            let bubble = RectF {
+                                x: feed_r.x,
+                                y: screen_y,
+                                width: msg_w,
+                                height: row.height,
+                            };
+                            self.fill_round(
+                                bubble,
+                                8.0,
+                                if *is_error { &err_fill } else { &s2_b },
+                            );
+                            self.stroke_round(
+                                bubble,
+                                8.0,
+                                if *is_error { &err_brd } else { &border_b },
+                                1.0,
+                            );
+                            if let Ok(measured) = self.create_styled_text_layout(
+                                text,
+                                &state.locale,
+                                11.5,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                TextWrapMode::WrapTop,
+                                (bubble.width - 16.0).max(40.0),
+                                row.text_height.max(14.0),
+                            ) {
+                                self.d2d_context.DrawTextLayout(
+                                    D2D_POINT_2F {
+                                        x: bubble.x + 8.0,
+                                        y: bubble.y + row.text_offset,
+                                    },
+                                    &measured,
+                                    if *is_error { &text_brush } else { &muted_b },
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                        | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                                );
+                            }
+                        }
                     }
                 }
+                let _ = self.draw_panel_controls(state, &msg_chat_ctrls);
             }
-
-            let _ = self.draw_panel_controls(state, &msg_chat_ctrls);
             self.d2d_context.PopAxisAlignedClip();
 
             if layout.chat_content_height > feed_r.height + 4.0 {
+                let effective_chat_scroll = state
+                    .chat_scroll_y
+                    .clamp(0.0, (layout.chat_content_height - feed_r.height).max(0.0));
                 let max_s = (layout.chat_content_height - feed_r.height).max(1.0);
                 let thumb_h = crate::ui_model::safe_clamp_size(
                     (feed_r.height / layout.chat_content_height.max(1.0)) * feed_r.height,
@@ -4893,9 +4842,11 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
-        // ── Bottom Composer (`06_chat_panel.png`) ──────────────────────────
-        let comp_top = (layout.chat_messages_rect.y + layout.chat_messages_rect.height)
-            .min(layout.chat_input_rect.y - 4.0);
+        // Draw pinned overlay/footer controls (Plan, Permission Allow/Deny, Auth banner, Undo AI, Switch harness)
+        self.draw_panel_controls(state, &footer_chat_ctrls)?;
+
+        // ── Bottom Composer ────────────────────────────────────────────────
+        let comp_top = (layout.chat_input_rect.y - 4.0).max(box_rect.y + hdr_h);
         self.d2d_context.DrawLine(
             D2D_POINT_2F { x: box_rect.x, y: comp_top },
             D2D_POINT_2F { x: box_rect.x + box_rect.width, y: comp_top },
@@ -4912,8 +4863,8 @@ impl ZeroCopyGpuPipeline {
             if chat_focused { 1.4 } else { 1.0 },
         );
         let typed = state.ime.display_text();
-        let placeholder = if unconfigured {
-            "Set up a provider to start chatting."
+        let placeholder = if show_wizard {
+            "Connect an ACP harness above to start chatting."
         } else {
             state.tr("editor.chat.composerPlaceholder", "Describe the edit you want.")
         };
@@ -4929,49 +4880,81 @@ impl ZeroCopyGpuPipeline {
                 &tokens,
             )?;
         }
-        // Clickable bottom-left model badge pill (`F4-2`, opens model dropdown or AI Settings)
-        let model_pill = if layout.chat_model_pill_rect.width > 0.0 {
-            layout.chat_model_pill_rect
-        } else {
-            RectF {
-                x: layout.chat_input_rect.x + 10.0,
-                y: layout.chat_input_rect.y + layout.chat_input_rect.height - 38.0,
-                width: 158.0_f32.min((layout.chat_input_rect.width - 66.0).max(80.0)),
-                height: 28.0,
-            }
-        };
-        self.fill_round(model_pill, 8.0, &s2_b);
-        self.stroke_round(
-            model_pill,
-            8.0,
-            if is_chat_hov(model_pill) { &border_hi_b } else { &border_b },
-            1.0,
-        );
-        let model_txt = if unconfigured {
-            "≡  Configure AI Model".to_string()
-        } else {
-            format!("≡  {} ▾", state.model_id)
-        };
-        self.draw_text(
-            &model_txt,
-            RectF {
-                x: model_pill.x + 10.0,
-                y: model_pill.y,
-                width: (model_pill.width - 16.0).max(40.0),
-                height: model_pill.height,
-            },
-            11.0,
-            DWRITE_FONT_WEIGHT_MEDIUM,
-            FontFamilyKind::Ui,
-            TextAlignKind::Natural,
-            tokens.fg_2,
-            &state.locale,
-        )?;
-        // Circular Send / Stop button bottom-right inside composer (`F4-1`)
+        // Bottom-left Model selector pill
+        let model_pill = layout.chat_model_pill_rect;
+        if model_pill.width > 0.0 {
+            self.fill_round(model_pill, 8.0, &s2_b);
+            self.stroke_round(
+                model_pill,
+                8.0,
+                if is_chat_hov(model_pill) { &border_hi_b } else { &border_b },
+                1.0,
+            );
+            let model_txt = if show_wizard {
+                "≡  Configure ACP Harness".to_string()
+            } else if let Some(lbl) = state.acp.active_model_label() {
+                if state.acp.available_models.len() > 1 {
+                    format!("≡  {lbl} ▾")
+                } else {
+                    format!("≡  {lbl}")
+                }
+            } else {
+                format!("≡  {}", state.acp.active_harness_label())
+            };
+            self.draw_text(
+                &model_txt,
+                RectF {
+                    x: model_pill.x + 8.0,
+                    y: model_pill.y,
+                    width: (model_pill.width - 14.0).max(32.0),
+                    height: model_pill.height,
+                },
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                tokens.fg_2,
+                &state.locale,
+            )?;
+        }
+        // Optional Mode selector pill (shown when connected agent advertises modes)
+        let mode_pill = layout.chat_mode_pill_rect;
+        if mode_pill.width > 0.0 {
+            self.fill_round(mode_pill, 8.0, &s2_b);
+            self.stroke_round(
+                mode_pill,
+                8.0,
+                if is_chat_hov(mode_pill) { &border_hi_b } else { &border_b },
+                1.0,
+            );
+            let mode_txt = format!(
+                "{} ▾",
+                state
+                    .acp
+                    .active_mode_label()
+                    .unwrap_or_else(|| "Mode".to_string())
+            );
+            self.draw_text(
+                &mode_txt,
+                RectF {
+                    x: mode_pill.x + 6.0,
+                    y: mode_pill.y,
+                    width: (mode_pill.width - 12.0).max(24.0),
+                    height: mode_pill.height,
+                },
+                10.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                tokens.fg_2,
+                &state.locale,
+            )?;
+        }
+        // Circular Send / Stop button bottom-right inside composer
         let scx = layout.chat_send_btn.x + layout.chat_send_btn.width * 0.5;
         let scy = layout.chat_send_btn.y + layout.chat_send_btn.height * 0.5;
         let sr = layout.chat_send_btn.width * 0.5;
-        let stop_b = self.make_brush(RgbaColor::from_hex(0xef4444, 0.92))?;
+        let stop_b = self.make_brush(tokens.danger)?;
         self.d2d_context.FillEllipse(
             &D2D1_ELLIPSE {
                 point: D2D_POINT_2F { x: scx, y: scy },
@@ -4980,7 +4963,7 @@ impl ZeroCopyGpuPipeline {
             },
             if state.chat_running {
                 &stop_b
-            } else if unconfigured {
+            } else if show_wizard {
                 &s2_b
             } else {
                 &brand_b
@@ -4997,7 +4980,7 @@ impl ZeroCopyGpuPipeline {
             if state.chat_running { 11.5 } else { 13.5 },
             if state.chat_running {
                 RgbaColor::from_hex(0xffffff, 1.0)
-            } else if unconfigured {
+            } else if show_wizard {
                 tokens.muted
             } else {
                 tokens.accent_on
@@ -5922,6 +5905,318 @@ impl ZeroCopyGpuPipeline {
                             )?;
                         }
                     }
+                    ControlVisual::AcpStatusBanner { tone, ref subtitle } => {
+                        let (fill_c, brd_c, title_c) = match tone {
+                            crate::acp_ui::AcpBannerTone::Info => (
+                                tokens.surface_2,
+                                tokens.border_hi,
+                                tokens.fg_emphasis,
+                            ),
+                            crate::acp_ui::AcpBannerTone::Success => (
+                                tokens.accent_soft,
+                                tokens.accent_border,
+                                tokens.brand,
+                            ),
+                            crate::acp_ui::AcpBannerTone::Warning => (
+                                tokens.warn_soft,
+                                tokens.warn.with_alpha(0.60),
+                                tokens.warn,
+                            ),
+                            crate::acp_ui::AcpBannerTone::Error => (
+                                tokens.danger_soft,
+                                tokens.danger.with_alpha(0.60),
+                                tokens.danger,
+                            ),
+                        };
+                        let fb = self.make_brush(fill_c)?;
+                        let bb = self.make_brush(brd_c)?;
+                        let sub_b = self.make_brush(tokens.fg_2)?;
+                        self.fill_round(ctrl.rect, 8.0, &fb);
+                        self.stroke_round(ctrl.rect, 8.0, &bb, 1.0);
+                        self.draw_text(
+                            &ctrl.label,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + 5.0,
+                                width: (ctrl.rect.width - 30.0).max(40.0),
+                                height: 16.0,
+                            },
+                            11.5,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            title_c,
+                            &state.locale,
+                        )?;
+                        if !subtitle.is_empty() {
+                            if let Ok(measured) = self.create_styled_text_layout(
+                                subtitle,
+                                &state.locale,
+                                10.8,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                TextWrapMode::WrapTop,
+                                (ctrl.rect.width - 20.0).max(40.0),
+                                (ctrl.rect.height - 24.0).max(14.0),
+                            ) {
+                                self.d2d_context.DrawTextLayout(
+                                    D2D_POINT_2F {
+                                        x: ctrl.rect.x + 10.0,
+                                        y: ctrl.rect.y + 21.0,
+                                    },
+                                    &measured,
+                                    &sub_b,
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                        | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                                );
+                            }
+                        }
+                    }
+                    ControlVisual::AcpPermissionCard {
+                        scope,
+                        ref tool_name,
+                        ref description,
+                    } => {
+                        let (fill_c, brd_c, badge_txt, badge_fg) = match scope {
+                            openscreen_acp::PermissionScope::OpenScreenMcpRead => (
+                                tokens.accent_soft,
+                                tokens.accent_border,
+                                "OpenScreen MCP",
+                                tokens.brand,
+                            ),
+                            openscreen_acp::PermissionScope::OpenScreenMcpMutation => (
+                                tokens.accent_soft,
+                                tokens.brand.with_alpha(0.55),
+                                "OpenScreen MCP Edit",
+                                tokens.brand,
+                            ),
+                            openscreen_acp::PermissionScope::OpenScreenPaidMedia => (
+                                tokens.warn_soft,
+                                tokens.warn.with_alpha(0.72),
+                                "⚠ Paid fal.ai Media",
+                                tokens.warn,
+                            ),
+                            openscreen_acp::PermissionScope::ExternalLocalAction => (
+                                tokens.danger_soft,
+                                tokens.danger.with_alpha(0.72),
+                                "⚠ External Local Action",
+                                tokens.danger,
+                            ),
+                        };
+                        let fb = self.make_brush(fill_c)?;
+                        let bb = self.make_brush(brd_c)?;
+                        self.fill_round(ctrl.rect, 10.0, &fb);
+                        self.stroke_round(ctrl.rect, 10.0, &bb, 1.4);
+                        self.draw_text(
+                            badge_txt,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + 6.0,
+                                width: (ctrl.rect.width - 48.0).max(60.0),
+                                height: 15.0,
+                            },
+                            10.5,
+                            DWRITE_FONT_WEIGHT_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            badge_fg,
+                            &state.locale,
+                        )?;
+                        if !ctrl.value_label.is_empty() {
+                            self.draw_text(
+                                &ctrl.value_label,
+                                RectF {
+                                    x: ctrl.rect.x + ctrl.rect.width - 38.0,
+                                    y: ctrl.rect.y + 6.0,
+                                    width: 28.0,
+                                    height: 15.0,
+                                },
+                                10.0,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                FontFamilyKind::UiTabular,
+                                TextAlignKind::Trailing,
+                                tokens.muted,
+                                &state.locale,
+                            )?;
+                        }
+                        self.draw_text(
+                            &ctrl.label,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + 22.0,
+                                width: (ctrl.rect.width - 20.0).max(40.0),
+                                height: 17.0,
+                            },
+                            11.8,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.fg_emphasis,
+                            &state.locale,
+                        )?;
+                        let detail = if description.trim().is_empty() {
+                            tool_name.as_str()
+                        } else {
+                            description.as_str()
+                        };
+                        self.draw_text(
+                            detail,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + 39.0,
+                                width: (ctrl.rect.width - 20.0).max(40.0),
+                                height: 16.0,
+                            },
+                            10.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Mono,
+                            TextAlignKind::Natural,
+                            tokens.muted,
+                            &state.locale,
+                        )?;
+                    }
+                    ControlVisual::AcpToolCard {
+                        status,
+                        scope,
+                        ref summary,
+                    } => {
+                        let (dot_c, brd_c) = match status {
+                            crate::acp_ui::AcpToolCallStatus::Running => (
+                                tokens.ai_violet,
+                                tokens.ai_violet.with_alpha(0.45),
+                            ),
+                            crate::acp_ui::AcpToolCallStatus::Done => (
+                                tokens.brand,
+                                tokens.border,
+                            ),
+                            crate::acp_ui::AcpToolCallStatus::Failed => (
+                                tokens.danger,
+                                tokens.danger.with_alpha(0.55),
+                            ),
+                        };
+                        let db = self.make_brush(dot_c)?;
+                        let bb = self.make_brush(brd_c)?;
+                        self.fill_round(ctrl.rect, 7.0, &s2_b);
+                        self.stroke_round(ctrl.rect, 7.0, &bb, 1.0);
+                        self.d2d_context.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: ctrl.rect.x + 11.0,
+                                    y: ctrl.rect.y + 13.0,
+                                },
+                                radiusX: 3.2,
+                                radiusY: 3.2,
+                            },
+                            &db,
+                        );
+                        let scope_tag = match scope {
+                            openscreen_acp::PermissionScope::OpenScreenPaidMedia => "fal.ai",
+                            openscreen_acp::PermissionScope::ExternalLocalAction => "External",
+                            _ => "MCP",
+                        };
+                        let status_badge = format!("{scope_tag} · {}", ctrl.value_label);
+                        let bw = (self.measure_text_width(
+                            &status_badge,
+                            9.8,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::UiTabular,
+                            &state.locale,
+                        ) + 12.0)
+                            .clamp(48.0, (ctrl.rect.width * 0.45).max(52.0));
+                        self.draw_text(
+                            &ctrl.label,
+                            RectF {
+                                x: ctrl.rect.x + 20.0,
+                                y: ctrl.rect.y + 4.0,
+                                width: (ctrl.rect.width - bw - 26.0).max(40.0),
+                                height: 18.0,
+                            },
+                            11.0,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.fg,
+                            &state.locale,
+                        )?;
+                        self.draw_text(
+                            &status_badge,
+                            RectF {
+                                x: ctrl.rect.x + ctrl.rect.width - bw - 6.0,
+                                y: ctrl.rect.y + 4.0,
+                                width: bw,
+                                height: 18.0,
+                            },
+                            9.8,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::UiTabular,
+                            TextAlignKind::Trailing,
+                            dot_c,
+                            &state.locale,
+                        )?;
+                        if !summary.is_empty() && ctrl.rect.height >= 36.0 {
+                            self.draw_text(
+                                summary,
+                                RectF {
+                                    x: ctrl.rect.x + 10.0,
+                                    y: ctrl.rect.y + 22.0,
+                                    width: (ctrl.rect.width - 20.0).max(40.0),
+                                    height: 16.0,
+                                },
+                                10.2,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Mono,
+                                TextAlignKind::Natural,
+                                tokens.muted,
+                                &state.locale,
+                            )?;
+                        }
+                    }
+                    ControlVisual::AcpPlanStrip { ref entries } => {
+                        self.fill_round(ctrl.rect, 8.0, &s2_b);
+                        self.stroke_round(ctrl.rect, 8.0, &border_b, 1.0);
+                        self.draw_text(
+                            &ctrl.label,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + 4.0,
+                                width: (ctrl.rect.width - 40.0).max(40.0),
+                                height: 16.0,
+                            },
+                            10.5,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.muted,
+                            &state.locale,
+                        )?;
+                        for (ei, (st, content)) in entries.iter().enumerate() {
+                            let lower = st.to_ascii_lowercase();
+                            let (glyph, col) = if lower == "completed" || lower == "done" {
+                                ("✓", tokens.brand)
+                            } else if lower == "in_progress" || lower == "running" {
+                                ("●", tokens.ai_violet)
+                            } else {
+                                ("○", tokens.muted)
+                            };
+                            let ry = ctrl.rect.y + 21.0 + (ei as f32) * 16.0;
+                            self.draw_text(
+                                &format!("{glyph}  {content}"),
+                                RectF {
+                                    x: ctrl.rect.x + 10.0,
+                                    y: ry,
+                                    width: (ctrl.rect.width - 20.0).max(40.0),
+                                    height: 15.0,
+                                },
+                                10.5,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                col,
+                                &state.locale,
+                            )?;
+                        }
+                    }
                     ControlVisual::ReferenceVideoFrame => {
                         let mut drew_img = false;
                         if ctrl.active {
@@ -6755,14 +7050,14 @@ impl ZeroCopyGpuPipeline {
                         )?;
                         continue;
                     }
-                    if let ControlVisual::ProviderCard {
-                        ref model,
-                        badge_state,
-                        ..
+                    if let ControlVisual::AcpHarnessCard {
+                        ref tagline,
+                        badge_kind,
+                        ref badge_label,
+                        selected,
+                        connected,
                     } = ctrl.visual
                     {
-                        let is_active = badge_state == crate::ui_model::ProviderCardBadgeState::Active;
-                        let is_saved = badge_state == crate::ui_model::ProviderCardBadgeState::KeySaved;
                         self.fill_round(
                             ctrl.rect,
                             10.0,
@@ -6771,45 +7066,56 @@ impl ZeroCopyGpuPipeline {
                         self.stroke_round(
                             ctrl.rect,
                             10.0,
-                            if is_active {
+                            if selected || connected {
                                 &accent_brd_b
                             } else if hov {
                                 &border_hi_b
                             } else {
                                 &border_b
                             },
-                            if is_active { 1.5 } else { 1.0 },
+                            if selected || connected { 1.6 } else { 1.0 },
                         );
-                        let badge_txt = if !ctrl.value_label.is_empty() {
-                            ctrl.value_label.as_str()
-                        } else if is_active {
-                            "✓ Active"
-                        } else if is_saved {
-                            "Key saved"
-                        } else {
-                            "•••  API key"
+                        let (badge_fill, badge_brd, badge_fg) = match badge_kind {
+                            crate::acp_ui::AcpBadgeKind::Ready => (
+                                tokens.accent_soft,
+                                tokens.accent_border,
+                                tokens.brand,
+                            ),
+                            crate::acp_ui::AcpBadgeKind::MissingAdapter
+                            | crate::acp_ui::AcpBadgeKind::SandboxBlocked => (
+                                tokens.warn_soft,
+                                tokens.warn.with_alpha(0.60),
+                                tokens.warn,
+                            ),
+                            crate::acp_ui::AcpBadgeKind::NotInstalled => (
+                                tokens.surface_1,
+                                tokens.border,
+                                tokens.muted,
+                            ),
                         };
+                        let bf_b = self.make_brush(badge_fill)?;
+                        let bb_b = self.make_brush(badge_brd)?;
                         let measured_bw = self.measure_text_width(
-                            badge_txt,
-                            10.5,
-                            if is_active {
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD
-                            } else {
-                                DWRITE_FONT_WEIGHT_MEDIUM
-                            },
+                            badge_label,
+                            10.0,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             &state.locale,
                         );
-                        let badge_w = (measured_bw + 20.0).clamp(68.0, (ctrl.rect.width * 0.44).max(74.0));
+                        let badge_w =
+                            (measured_bw + 18.0).clamp(64.0, (ctrl.rect.width * 0.46).max(68.0));
+                        let compact_card = ctrl.rect.height <= 52.0;
+                        let title_y = if compact_card { 7.0 } else { 11.0 };
+                        let sub_y = if compact_card { 26.0 } else { 33.0 };
                         self.draw_text(
                             &ctrl.label,
                             RectF {
-                                x: ctrl.rect.x + 14.0,
-                                y: ctrl.rect.y + 11.0,
-                                width: (ctrl.rect.width - badge_w - 28.0).max(40.0),
-                                height: 20.0,
+                                x: ctrl.rect.x + 12.0,
+                                y: ctrl.rect.y + title_y,
+                                width: (ctrl.rect.width - badge_w - 24.0).max(40.0),
+                                height: 19.0,
                             },
-                            13.5,
+                            if compact_card { 12.5 } else { 13.5 },
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             TextAlignKind::Natural,
@@ -6817,14 +7123,14 @@ impl ZeroCopyGpuPipeline {
                             &state.locale,
                         )?;
                         self.draw_text(
-                            model,
+                            tagline,
                             RectF {
-                                x: ctrl.rect.x + 14.0,
-                                y: ctrl.rect.y + 33.0,
-                                width: (ctrl.rect.width - badge_w - 28.0).max(40.0),
-                                height: 18.0,
+                                x: ctrl.rect.x + 12.0,
+                                y: ctrl.rect.y + sub_y,
+                                width: (ctrl.rect.width - badge_w - 24.0).max(40.0),
+                                height: 17.0,
                             },
-                            11.5,
+                            if compact_card { 10.5 } else { 11.2 },
                             DWRITE_FONT_WEIGHT_NORMAL,
                             FontFamilyKind::Ui,
                             TextAlignKind::Natural,
@@ -6832,52 +7138,46 @@ impl ZeroCopyGpuPipeline {
                             &state.locale,
                         )?;
                         let badge_r = RectF {
-                            x: ctrl.rect.x + ctrl.rect.width - badge_w - 12.0,
-                            y: ctrl.rect.y + (ctrl.rect.height - 24.0) * 0.5,
+                            x: ctrl.rect.x + ctrl.rect.width - badge_w - 10.0,
+                            y: ctrl.rect.y + (ctrl.rect.height - 22.0) * 0.5,
                             width: badge_w,
-                            height: 24.0,
+                            height: 22.0,
                         };
-                        self.fill_round(
-                            badge_r,
-                            12.0,
-                            if is_active {
-                                &accent_soft_b
-                            } else if is_saved {
-                                &s3_b
-                            } else {
-                                &s1_b
-                            },
-                        );
-                        self.stroke_round(
-                            badge_r,
-                            12.0,
-                            if is_active {
-                                &accent_brd_b
-                            } else if is_saved {
-                                &border_hi_b
-                            } else {
-                                &border_b
-                            },
-                            1.0,
-                        );
+                        self.fill_round(badge_r, 11.0, &bf_b);
+                        self.stroke_round(badge_r, 11.0, &bb_b, 1.0);
                         self.draw_text(
-                            badge_txt,
+                            badge_label,
                             badge_r,
-                            10.5,
-                            if is_active {
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD
-                            } else {
-                                DWRITE_FONT_WEIGHT_MEDIUM
-                            },
+                            10.0,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             TextAlignKind::Center,
-                            if is_active {
-                                tokens.brand
-                            } else if is_saved {
-                                tokens.fg_2
-                            } else {
-                                tokens.muted
+                            badge_fg,
+                            &state.locale,
+                        )?;
+                        continue;
+                    }
+                    if let ControlVisual::AcpThoughtToggle { expanded } = ctrl.visual {
+                        let th_fill = self.make_brush(if hov {
+                            tokens.ai_violet.with_alpha(0.16)
+                        } else {
+                            tokens.ai_violet.with_alpha(0.10)
+                        })?;
+                        self.fill_round(ctrl.rect, 6.0, &th_fill);
+                        let glyph = if expanded { "▾" } else { "▸" };
+                        self.draw_text(
+                            &format!("{glyph}  {}", ctrl.label),
+                            RectF {
+                                x: ctrl.rect.x + 8.0,
+                                y: ctrl.rect.y,
+                                width: (ctrl.rect.width - 16.0).max(40.0),
+                                height: ctrl.rect.height,
                             },
+                            11.0,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.ai_violet,
                             &state.locale,
                         )?;
                         continue;

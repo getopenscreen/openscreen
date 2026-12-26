@@ -2,6 +2,7 @@
 //!
 //! Linked directly in-memory against `openscreen-core` and `openscreen-app` (zero FFI).
 
+pub mod acp_ui;
 pub mod ai_client;
 pub mod audio;
 pub mod capture;

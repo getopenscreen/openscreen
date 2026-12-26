@@ -58,21 +58,15 @@
 		{
 			"id": "transcript-prepare",
 			"commandId": "transcript.prepare",
-			"states": [
-				"TRReview"
-			],
+			"states": ["TRReview"],
 			"platforms": {
 				"windows": {
-					"files": [
-						"crates/openscreen-win/src/transcript_review.rs"
-					],
+					"files": ["crates/openscreen-win/src/transcript_review.rs"],
 					"pattern": "Plan::with_strategy\\(",
 					"min": 1
 				},
 				"linux": {
-					"files": [
-						"native/linux/openscreen-linux/src/widgets/transcript/review.rs"
-					],
+					"files": ["native/linux/openscreen-linux/src/widgets/transcript/review.rs"],
 					"pattern": "Plan::with_strategy\\(",
 					"min": 1
 				},
@@ -88,21 +82,15 @@
 		{
 			"id": "transcript-remove",
 			"commandId": "transcript.remove",
-			"states": [
-				"TRReview"
-			],
+			"states": ["TRReview"],
 			"platforms": {
 				"windows": {
-					"files": [
-						"crates/openscreen-win/src/transcript_review.rs"
-					],
+					"files": ["crates/openscreen-win/src/transcript_review.rs"],
 					"pattern": "plan\\.choose\\(",
 					"min": 1
 				},
 				"linux": {
-					"files": [
-						"native/linux/openscreen-linux/src/widgets/transcript/review.rs"
-					],
+					"files": ["native/linux/openscreen-linux/src/widgets/transcript/review.rs"],
 					"pattern": "Choice::Remove",
 					"min": 1
 				},
@@ -118,21 +106,15 @@
 		{
 			"id": "transcript-restore",
 			"commandId": "transcript.restore",
-			"states": [
-				"TRReview"
-			],
+			"states": ["TRReview"],
 			"platforms": {
 				"windows": {
-					"files": [
-						"crates/openscreen-win/src/transcript_review.rs"
-					],
+					"files": ["crates/openscreen-win/src/transcript_review.rs"],
 					"pattern": "review::restore\\(",
 					"min": 1
 				},
 				"linux": {
-					"files": [
-						"native/linux/openscreen-linux/src/widgets/transcript/review.rs"
-					],
+					"files": ["native/linux/openscreen-linux/src/widgets/transcript/review.rs"],
 					"pattern": "core_review::restore\\(",
 					"min": 1
 				},
@@ -148,21 +130,15 @@
 		{
 			"id": "transcript-playhead",
 			"commandId": "transcript.playhead",
-			"states": [
-				"TRWriting"
-			],
+			"states": ["TRWriting"],
 			"platforms": {
 				"windows": {
-					"files": [
-						"crates/openscreen-win/src/narration_view/writing.rs"
-					],
+					"files": ["crates/openscreen-win/src/narration_view/writing.rs"],
 					"pattern": "state\\.narration\\.spot\\(",
 					"min": 1
 				},
 				"linux": {
-					"files": [
-						"native/linux/openscreen-linux/src/widgets/transcript/writing.rs"
-					],
+					"files": ["native/linux/openscreen-linux/src/widgets/transcript/writing.rs"],
 					"pattern": "\\.spot\\(&sheet,",
 					"min": 1
 				},
@@ -178,14 +154,10 @@
 		{
 			"id": "transcript-script",
 			"commandId": "transcript.script",
-			"states": [
-				"TRWriting"
-			],
+			"states": ["TRWriting"],
 			"platforms": {
 				"windows": {
-					"files": [
-						"crates/openscreen-win/src/win_shell/narration_input.rs"
-					],
+					"files": ["crates/openscreen-win/src/win_shell/narration_input.rs"],
 					"pattern": "write_script",
 					"min": 1
 				},
@@ -197,9 +169,7 @@
 					"min": 1
 				},
 				"linux": {
-					"files": [
-						"native/linux/openscreen-linux/src/widgets/transcript.rs"
-					],
+					"files": ["native/linux/openscreen-linux/src/widgets/transcript.rs"],
 					"pattern": "write_script",
 					"min": 1
 				}
@@ -208,14 +178,10 @@
 		{
 			"id": "transcript-guide",
 			"commandId": "transcript.guide",
-			"states": [
-				"TRWriting"
-			],
+			"states": ["TRWriting"],
 			"platforms": {
 				"windows": {
-					"files": [
-						"crates/openscreen-win/src/narration/projection.rs"
-					],
+					"files": ["crates/openscreen-win/src/narration/projection.rs"],
 					"pattern": "speech_preview",
 					"min": 1
 				},
@@ -227,11 +193,91 @@
 					"min": 1
 				},
 				"linux": {
-					"files": [
-						"native/linux/openscreen-linux/src/ui_state.rs"
-					],
+					"files": ["native/linux/openscreen-linux/src/ui_state.rs"],
 					"pattern": "speech_preview",
 					"min": 1
+				}
+			}
+		},
+		{
+			"id": "acp-chat-engine",
+			"commandId": "chat.composer_and_controls",
+			"states": ["ACPChat"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/src/win_shell.rs"],
+					"pattern": "AcpChatController",
+					"min": 1,
+					"forbid": ["run_agent_loop", "SSEStreamParser", "AgentToolExecutor", "HttpsSseTransport"]
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift"
+					],
+					"pattern": "OpenScreenAcpRuntime",
+					"min": 1,
+					"forbid": ["run_agent_loop", "SSEStreamParser", "AgentToolExecutor", "HttpsSseTransport"]
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/chat_panel.rs"],
+					"pattern": "AcpChatController",
+					"min": 1,
+					"forbid": ["run_agent_loop", "SSEStreamParser", "AgentToolExecutor", "HttpsSseTransport"]
+				}
+			}
+		},
+		{
+			"id": "acp-wizard-spec",
+			"catalogId": "chat.acp_wizard",
+			"states": ["ACPChat"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/tests/ui_spec_parity.rs"],
+					"pattern": "\"chat\\.acp_wizard\"[\\s\\S]*\"chat\\.acp_permission_card\"[\\s\\S]*\"dlg\\.settings\\.acp_harness\"",
+					"min": 1,
+					"max": 1,
+					"forbid": ["\"dlg\\.settings\\.chat_ai\""]
+				},
+				"macos": {
+					"files": ["native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift"],
+					"pattern": "\"chat\\.acp_wizard\"[\\s\\S]*\"chat\\.acp_permission_card\"[\\s\\S]*\"dlg\\.settings\\.acp_harness\"",
+					"min": 1,
+					"max": 1,
+					"forbid": ["\"dlg\\.settings\\.chat_ai\""]
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/ui_parity.rs"],
+					"pattern": "\"chat\\.acp_wizard\"[\\s\\S]*\"chat\\.acp_permission_card\"[\\s\\S]*\"dlg\\.settings\\.acp_harness\"",
+					"min": 1,
+					"max": 1,
+					"forbid": ["\"dlg\\.settings\\.chat_ai\""]
+				}
+			}
+		},
+		{
+			"id": "acp-fal-translation",
+			"commandId": "cap.translate_and_export",
+			"states": ["ACPChat"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/src/win_shell.rs"],
+					"pattern": "translate_segments_via_fal",
+					"min": 1,
+					"forbid": ["translate_segments_via_llm"]
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/InspectorCaptionsParityHelpers.swift"
+					],
+					"pattern": "translateBatchesViaFal",
+					"min": 1,
+					"forbid": ["translate_segments_via_llm"]
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/ai_client.rs"],
+					"pattern": "translate_segments_via_fal",
+					"min": 1,
+					"forbid": ["translate_segments_via_llm"]
 				}
 			}
 		}

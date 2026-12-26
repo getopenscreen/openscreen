@@ -556,6 +556,50 @@ fn parse_modes(val: Option<&Value>) -> Vec<ModeOption> {
         .collect()
 }
 
+fn parse_config_options_models_and_modes(
+    val: Option<&Value>,
+) -> (Vec<ModelOption>, Vec<ModeOption>) {
+    let Some(items) = val.and_then(Value::as_array) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut models = Vec::new();
+    let mut modes = Vec::new();
+    for entry in items {
+        let category = str_field(entry, &["category", "id", "name"])
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let Some(opts) = entry.get("options").and_then(Value::as_array) else {
+            continue;
+        };
+        if category == "model" {
+            for opt in opts {
+                if let Some(id) = str_field(opt, &["value", "modelId", "model_id", "id"]) {
+                    let name = str_field(opt, &["name", "label", "title"]).unwrap_or(id);
+                    let description = str_field(opt, &["description"]).map(str::to_string);
+                    models.push(ModelOption {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        description,
+                    });
+                }
+            }
+        } else if category == "mode" {
+            for opt in opts {
+                if let Some(id) = str_field(opt, &["value", "modeId", "mode_id", "id"]) {
+                    let name = str_field(opt, &["name", "label", "title"]).unwrap_or(id);
+                    let description = str_field(opt, &["description"]).map(str::to_string);
+                    modes.push(ModeOption {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        description,
+                    });
+                }
+            }
+        }
+    }
+    (models, modes)
+}
+
 fn parse_auth_methods(val: Option<&Value>) -> Vec<AuthMethodInfo> {
     let Some(items) = val.and_then(Value::as_array) else {
         return Vec::new();
@@ -644,8 +688,19 @@ pub fn parse_initialize_result(result: &Value) -> InitializeResult {
         .or_else(|| bool_field(caps, &["httpMcp"]))
         .unwrap_or(true);
 
-    let models = parse_models(result.get("models"));
-    let modes = parse_modes(result.get("modes"));
+    let (cfg_models, cfg_modes) = parse_config_options_models_and_modes(
+        result
+            .get("configOptions")
+            .or_else(|| result.get("config_options")),
+    );
+    let mut models = parse_models(result.get("models"));
+    if models.is_empty() {
+        models = cfg_models;
+    }
+    let mut modes = parse_modes(result.get("modes"));
+    if modes.is_empty() {
+        modes = cfg_modes;
+    }
     let auth_methods = parse_auth_methods(
         result
             .get("authMethods")
@@ -670,8 +725,19 @@ pub fn parse_session_new_result(result: &Value) -> Result<SessionNewResult> {
     let session_id = str_field(result, &["sessionId", "session_id", "id"])
         .ok_or_else(|| anyhow!("ACP `session/new` response missing `sessionId`"))?
         .to_string();
-    let models = parse_models(result.get("models"));
-    let modes = parse_modes(result.get("modes"));
+    let (cfg_models, cfg_modes) = parse_config_options_models_and_modes(
+        result
+            .get("configOptions")
+            .or_else(|| result.get("config_options")),
+    );
+    let mut models = parse_models(result.get("models"));
+    if models.is_empty() {
+        models = cfg_models;
+    }
+    let mut modes = parse_modes(result.get("modes"));
+    if modes.is_empty() {
+        modes = cfg_modes;
+    }
     Ok(SessionNewResult {
         session_id,
         models,
@@ -728,6 +794,17 @@ const OPENSCREEN_READ_TOOLS: &[&str] = &[
     "getNarration",
     "reviewNarration",
     "getCaptionSettings",
+    "getCaptions",
+    "getCaptionTranslationUnits",
+    "getTranscript",
+    "getTranscriptWords",
+    "getFrames",
+    "getContactSheet",
+    "getBeforeAfter",
+    "getCursorTrack",
+    "getAudioReport",
+    "listStylePresets",
+    "listSources",
     "listSkills",
     "getSkill",
 ];
@@ -735,24 +812,58 @@ const OPENSCREEN_READ_TOOLS: &[&str] = &[
 const OPENSCREEN_MUTATION_TOOLS: &[&str] = &[
     "createProject",
     "importRecording",
+    "importMedia",
+    "removeMedia",
+    "setPointerTrack",
+    "startRecording",
+    "stopRecording",
+    "waitForRecording",
     "createCheckpoint",
     "restoreCheckpoint",
     "setProjectInfo",
     "setEditorSettings",
+    "setAspectRatio",
+    "applyStylePreset",
     "addTrim",
+    "addTrims",
+    "setTrim",
     "removeTrim",
+    "setClipRange",
+    "moveClip",
+    "insertClip",
+    "duplicateClip",
+    "removeClip",
+    "replaceTimeline",
     "addZoom",
+    "addZooms",
+    "addAutoZooms",
+    "setZoom",
     "moveZoom",
+    "addSpeed",
+    "setSpeed",
     "removeModifier",
     "addAnnotation",
+    "setAnnotation",
     "moveAnnotation",
+    "addLayoutChange",
+    "setLayoutPreset",
+    "moveLayoutBoundary",
     "setLayoutRegion",
     "removeLayoutRegion",
+    "addAudio",
+    "setAudio",
+    "exportAudio",
     "addEffect",
     "setEffect",
     "setEffectDefinition",
     "updateCaptions",
     "setCaptionSettings",
+    "putCaptionTranslation",
+    "removeCaptionTranslation",
+    "setVocabulary",
+    "setWordText",
+    "removeWords",
+    "transcribe",
     "exportCaptions",
     "setAudioSettings",
     "configureAvatar",
@@ -831,22 +942,55 @@ fn allow_paid_is_explicitly_false(raw_input: Option<&Value>) -> bool {
         == Some(false)
 }
 
+/// Unwrap generic MCP dispatch wrappers such as Antigravity's `call_mcp_tool`
+/// (`rawInput: { ServerName: "openscreen", ToolName: "addZooms", Arguments: {...} }`).
+fn unwrap_mcp_wrapper<'a>(
+    tool_name: &'a str,
+    raw_input: Option<&'a Value>,
+) -> Option<(&'a str, &'a str, Option<&'a Value>)> {
+    let bare = tool_name
+        .trim()
+        .rsplit(['/', ':', '.'])
+        .next()
+        .unwrap_or(tool_name.trim());
+    if !bare.eq_ignore_ascii_case("call_mcp_tool") {
+        return None;
+    }
+    let input = raw_input?;
+    let server = str_field(input, &["ServerName", "serverName", "server_name", "server"])?;
+    let inner_tool = str_field(input, &["ToolName", "toolName", "tool_name", "tool"])?;
+    let inner_args = input
+        .get("Arguments")
+        .or_else(|| input.get("arguments"))
+        .or_else(|| input.get("args"));
+    Some((server, inner_tool, inner_args))
+}
+
 /// Classify an ACP tool call or permission request into a [`PermissionScope`].
 ///
-/// Recognizes bare OpenScreen MCP tool names as well as namespaced forms
+/// Recognizes bare OpenScreen MCP tool names, namespaced forms
 /// (`mcp__openscreen__<tool>`, `openscreen/<tool>`, `openscreen:<tool>`,
-/// `openscreen.<tool>`, `openscreen__<tool>`). Any tool belonging to another
-/// MCP server or local runtime (`bash`, `write_file`, `terminal`, etc.) is
-/// strictly classified as [`PermissionScope::ExternalLocalAction`].
+/// `openscreen.<tool>`, `openscreen__<tool>`), and Antigravity's `call_mcp_tool`
+/// wrapper (`{ ServerName: "openscreen", ToolName: "<tool>", Arguments: ... }`).
+/// Any tool belonging to another MCP server or local runtime (`bash`, `write_file`,
+/// `terminal`, etc.) is strictly classified as [`PermissionScope::ExternalLocalAction`].
 pub fn classify_permission_scope(tool_name: &str, raw_input: Option<&Value>) -> PermissionScope {
-    let (explicit_openscreen, bare) = match parse_tool_namespace(tool_name) {
-        ParsedToolNamespace::OtherNamespace => return PermissionScope::ExternalLocalAction,
-        ParsedToolNamespace::OpenScreen(tool) => (true, tool),
-        ParsedToolNamespace::Unprefixed(tool) => (false, tool),
-    };
+    let (explicit_openscreen, bare, effective_input) =
+        if let Some((server, inner_tool, inner_args)) = unwrap_mcp_wrapper(tool_name, raw_input) {
+            if !server.eq_ignore_ascii_case("openscreen") {
+                return PermissionScope::ExternalLocalAction;
+            }
+            (true, inner_tool, inner_args)
+        } else {
+            match parse_tool_namespace(tool_name) {
+                ParsedToolNamespace::OtherNamespace => return PermissionScope::ExternalLocalAction,
+                ParsedToolNamespace::OpenScreen(tool) => (true, tool, raw_input),
+                ParsedToolNamespace::Unprefixed(tool) => (false, tool, raw_input),
+            }
+        };
 
     if bare.eq_ignore_ascii_case("generateNarration") {
-        if allow_paid_is_explicitly_false(raw_input) {
+        if allow_paid_is_explicitly_false(effective_input) {
             return PermissionScope::OpenScreenMcpMutation;
         }
         return PermissionScope::OpenScreenPaidMedia;
@@ -1146,19 +1290,30 @@ pub fn parse_session_update(params: &Value) -> Option<AcpEvent> {
             let id = str_field(update, &["toolCallId", "tool_call_id", "id"])
                 .unwrap_or("tool-call")
                 .to_string();
-            let name = str_field(update, &["name", "toolName", "tool_name", "title", "kind"])
-                .unwrap_or("unknown_tool")
-                .to_string();
-            let title = str_field(update, &["title", "name", "toolName", "tool_name"])
-                .unwrap_or(&name)
-                .to_string();
+            let raw_name = str_field(update, &["name", "toolName", "tool_name", "title", "kind"])
+                .unwrap_or("unknown_tool");
             let raw_input = update
                 .get("rawInput")
                 .or_else(|| update.get("raw_input"))
                 .or_else(|| update.get("input"))
                 .or_else(|| update.get("arguments"));
-            let scope = classify_permission_scope(&name, raw_input);
-            let args_summary = raw_input.and_then(|v| summarize_json_value(v, 240));
+            let scope = classify_permission_scope(raw_name, raw_input);
+            let (name, args_for_summary) =
+                if let Some((server, inner_tool, inner_args)) = unwrap_mcp_wrapper(raw_name, raw_input)
+                {
+                    let display = if server.eq_ignore_ascii_case("openscreen") {
+                        inner_tool.to_string()
+                    } else {
+                        format!("{server}/{inner_tool}")
+                    };
+                    (display, inner_args.or(raw_input))
+                } else {
+                    (raw_name.to_string(), raw_input)
+                };
+            let title = str_field(update, &["title", "name", "toolName", "tool_name"])
+                .unwrap_or(&name)
+                .to_string();
+            let args_summary = args_for_summary.and_then(|v| summarize_json_value(v, 240));
             Some(AcpEvent::ToolCallStart {
                 id,
                 name,
@@ -1226,17 +1381,11 @@ pub fn parse_permission_request(
         .or_else(|| params.get("tool_call"))
         .unwrap_or(&Value::Null);
 
-    let tool_name = str_field(tool_call, &["name", "toolName", "tool_name"])
+    let raw_tool_name = str_field(tool_call, &["name", "toolName", "tool_name"])
         .or_else(|| str_field(params, &["toolName", "tool_name", "name"]))
         .or_else(|| str_field(tool_call, &["title", "kind"]))
         .or_else(|| str_field(params, &["title", "kind"]))
-        .unwrap_or("unknown_tool")
-        .to_string();
-
-    let title = str_field(tool_call, &["title", "name"])
-        .or_else(|| str_field(params, &["title", "name"]))
-        .unwrap_or(&tool_name)
-        .to_string();
+        .unwrap_or("unknown_tool");
 
     let raw_input = tool_call
         .get("rawInput")
@@ -1246,12 +1395,30 @@ pub fn parse_permission_request(
         .or_else(|| params.get("raw_input"))
         .or_else(|| params.get("input"));
 
+    let scope = classify_permission_scope(raw_tool_name, raw_input);
+
+    let (tool_name, desc_value) = if let Some((server, inner_tool, inner_args)) =
+        unwrap_mcp_wrapper(raw_tool_name, raw_input)
+    {
+        let display = if server.eq_ignore_ascii_case("openscreen") {
+            inner_tool.to_string()
+        } else {
+            format!("{server}/{inner_tool}")
+        };
+        (display, inner_args.or(raw_input))
+    } else {
+        (raw_tool_name.to_string(), raw_input)
+    };
+
+    let title = str_field(tool_call, &["title", "name"])
+        .or_else(|| str_field(params, &["title", "name"]))
+        .unwrap_or(&tool_name)
+        .to_string();
+
     let description = str_field(params, &["description", "message"])
         .or_else(|| str_field(tool_call, &["description"]))
         .map(str::to_string)
-        .or_else(|| raw_input.and_then(|v| summarize_json_value(v, 240)));
-
-    let scope = classify_permission_scope(&tool_name, raw_input);
+        .or_else(|| desc_value.and_then(|v| summarize_json_value(v, 240)));
 
     let options: Vec<PermissionOption> = params
         .get("options")
@@ -1339,6 +1506,9 @@ pub fn classify_agent_error(
         || combined.contains("unauthenticated")
         || combined.contains("unauthorized")
         || combined.contains("invalid api key")
+        || combined.contains("incorrect api key")
+        || combined.contains("invalid_api_key")
+        || combined.contains("api key not valid")
         || combined.contains("missing api key")
         || combined.contains("expired token")
         || combined.contains("please login")
@@ -1705,6 +1875,160 @@ mod tests {
             perm_ev,
             AcpEvent::PermissionRequest {
                 scope: PermissionScope::OpenScreenPaidMedia,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn real_wire_agy_call_mcp_tool_unwraps_openscreen_vs_external_and_paid() {
+        // Real Antigravity ACP Server 1.6.4 `tool_call` & `permissionRequest` wire format:
+        let read_ev = parse_session_update(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "name": "call_mcp_tool",
+            "title": "MCP Tool getCurrentDocument",
+            "rawInput": {
+                "ServerName": "openscreen",
+                "ToolName": "getCurrentDocument",
+                "Arguments": {}
+            }
+        }))
+        .expect("tool_call event");
+        assert!(matches!(
+            read_ev,
+            AcpEvent::ToolCallStart {
+                ref name,
+                scope: PermissionScope::OpenScreenMcpRead,
+                ..
+            } if name == "getCurrentDocument"
+        ));
+
+        let (mut_ev, _) = parse_permission_request(
+            &JsonRpcId::Number(2),
+            &json!({
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "title": "MCP Tool addZooms",
+                    "rawInput": {
+                        "ServerName": "openscreen",
+                        "ToolName": "addZooms",
+                        "Arguments": { "zooms": [{ "startSec": 0.5, "endSec": 2.0, "depth": 2 }] }
+                    }
+                },
+                "options": [
+                    { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                ]
+            }),
+        );
+        assert!(matches!(
+            mut_ev,
+            AcpEvent::PermissionRequest {
+                ref tool_name,
+                scope: PermissionScope::OpenScreenMcpMutation,
+                ..
+            } if tool_name == "addZooms"
+        ));
+
+        // Paid media inside `call_mcp_tool` wrapper must still classify as OpenScreenPaidMedia
+        let (paid_ev, _) = parse_permission_request(
+            &JsonRpcId::Number(3),
+            &json!({
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "rawInput": {
+                        "ServerName": "openscreen",
+                        "ToolName": "generateNarration",
+                        "Arguments": { "reviewId": "r1", "allowPaid": true }
+                    }
+                },
+                "options": []
+            }),
+        );
+        assert!(matches!(
+            paid_ev,
+            AcpEvent::PermissionRequest {
+                ref tool_name,
+                scope: PermissionScope::OpenScreenPaidMedia,
+                ..
+            } if tool_name == "generateNarration"
+        ));
+
+        // External MCP server inside `call_mcp_tool` stays ExternalLocalAction
+        let (ext_ev, _) = parse_permission_request(
+            &JsonRpcId::Number(4),
+            &json!({
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "rawInput": {
+                        "ServerName": "github",
+                        "ToolName": "create_issue",
+                        "Arguments": {}
+                    }
+                },
+                "options": []
+            }),
+        );
+        assert!(matches!(
+            ext_ev,
+            AcpEvent::PermissionRequest {
+                ref tool_name,
+                scope: PermissionScope::ExternalLocalAction,
+                ..
+            } if tool_name == "github/create_issue"
+        ));
+    }
+
+    #[test]
+    fn real_wire_opencode_config_options_and_incorrect_api_key_error() {
+        // Real OpenCode 1.19.3 `session/new` response using `configOptions`:
+        let res = parse_session_new_result(&json!({
+            "sessionId": "ses_123",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "opencode/big-pickle",
+                    "options": [
+                        { "value": "openai/gpt-5.4-mini", "name": "OpenAI/GPT-5.4 Mini" },
+                        { "value": "fal/google/gemini-4-hydrogen", "name": "Gemini 4 Hydrogen" }
+                    ]
+                },
+                {
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "build",
+                    "options": [
+                        { "value": "build", "name": "build", "description": "Default agent" },
+                        { "value": "plan", "name": "plan", "description": "Read-only plan mode" }
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(res.session_id, "ses_123");
+        assert_eq!(res.models.len(), 2);
+        assert_eq!(res.models[0].id, "openai/gpt-5.4-mini");
+        assert_eq!(res.modes.len(), 2);
+        assert_eq!(res.modes[1].id, "plan");
+
+        // Real OpenCode 1.19.3 OpenAI bad-key error:
+        let ev = classify_agent_error(
+            Some(HarnessId::OpenCode),
+            Some(-32603),
+            "Internal error: Incorrect API key provided: sk-****.",
+            Some(&json!({ "service": "session", "errorName": "APIError" })),
+            &[],
+        );
+        assert!(matches!(
+            ev,
+            AcpEvent::AuthRequired {
+                suggest_fal_fallback: true,
                 ..
             }
         ));

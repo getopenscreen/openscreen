@@ -597,10 +597,18 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 other => other,
             };
             let tab_specs = [
-                ("dlg.set.tab.mcp", "MCP", SettingsTab::Mcp, 0.16),
-                ("dlg.set.tab.chat", tr("Chat AI", "Chat IA"), SettingsTab::Llm, 0.21),
-                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt, 0.28),
-                ("dlg.set.tab.voice", tr("Voice & Lip-Sync", "Voix et lip-sync"), SettingsTab::VoiceLipSync, 0.35),
+                ("dlg.set.tab.mcp", "MCP", SettingsTab::Mcp, 0.11),
+                ("dlg.set.tab.chat", tr("ACP Harness", "Harnais ACP"), SettingsTab::Llm, 0.22),
+                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt, 0.21),
+                (
+                    "dlg.set.tab.voice",
+                    tr(
+                        "Voice, Lip-Sync & Translation",
+                        "Voix, Lip-Sync & Traduction",
+                    ),
+                    SettingsTab::VoiceLipSync,
+                    0.46,
+                ),
             ];
             let mut tx = track_x + tab_pad;
             for (ti, (tab_id, tab_lbl, tab_kind, frac)) in tab_specs.into_iter().enumerate() {
@@ -645,522 +653,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
 
             match active_tab {
                 SettingsTab::Llm | SettingsTab::SafeStorageMigration => {
-                    if state.settings_provider_detail_open {
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.back".into(),
-                            rect: RectF { x: ix, y, width: 88.0, height: 30.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: "← Back".into(),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::SettingsBackToProviders,
-                        });
-                        let prov_title =
-                            openscreen_core::ai::get_provider_definition(&state.provider_id)
-                                .map(|d| d.label)
-                                .unwrap_or(&state.provider_id);
-                        let connected = state.is_chat_provider_configured();
-                        let is_fal_detail = state.provider_id == "fal";
-                        let get_fal_w = if is_fal_detail { 130.0_f32 } else { 0.0_f32 };
-                        let title_w = if is_fal_detail {
-                            (iw - 100.0 - get_fal_w - 8.0).max(150.0)
-                        } else {
-                            iw - 100.0
-                        };
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.provTitle".into(),
-                            rect: RectF {
-                                x: ix + 100.0,
-                                y: y + 4.0,
-                                width: title_w,
-                                height: 22.0,
-                            },
-                            kind: PanelControlKind::SectionHeader,
-                            label: prov_title.to_string(),
-                            value_label: if connected {
-                                tr("✓ Active", "✓ Actif").into()
-                            } else {
-                                tr("Not set", "Non configuré").into()
-                            },
-                            active: connected,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::None,
-                        });
-                        if is_fal_detail {
-                            body_ctrls.push(PanelControl {
-                                id: "dlg.set.getFalKey".into(),
-                                rect: RectF {
-                                    x: ix + iw - get_fal_w,
-                                    y,
-                                    width: get_fal_w,
-                                    height: 30.0,
-                                },
-                                kind: PanelControlKind::PillButton,
-                                label: "Get fal.ai key ↗".into(),
-                                value_label: String::new(),
-                                active: false,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::OpenExternalUrl(
-                                    "https://fal.ai/dashboard/keys",
-                                ),
-                            });
-                        }
-                        y += 44.0;
-
-                        let key_preview = if state.settings_api_key_draft.is_empty() {
-                            format!("{} (click & type/paste key)", state.settings_api_key_status)
-                        } else {
-                            let n = state.settings_api_key_draft.chars().count();
-                            if n > 8 {
-                                let head: String =
-                                    state.settings_api_key_draft.chars().take(4).collect();
-                                let tail: String =
-                                    state.settings_api_key_draft.chars().skip(n - 4).collect();
-                                format!("{head}...{tail} (unsaved)")
-                            } else {
-                                format!("{} (unsaved)", "*".repeat(n))
-                            }
-                        };
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.apiKey".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 36.0 },
-                            kind: PanelControlKind::TextInput,
-                            label: "API Key".into(),
-                            value_label: key_preview,
-                            active: state.focused_input == Some(InputFocusTarget::SettingsApiKey),
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::FocusSettingsField(
-                                InputFocusTarget::SettingsApiKey,
-                            ),
-                        });
-                        y += 48.0;
-
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.llmBaseUrl".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 36.0 },
-                            kind: PanelControlKind::TextInput,
-                            label: "Base URL".into(),
-                            value_label: if state.llm_base_url.is_empty() {
-                                openscreen_core::ai::get_provider_definition(&state.provider_id)
-                                    .and_then(|d| d.base_url)
-                                    .unwrap_or("http://127.0.0.1:11434/v1")
-                                    .to_string()
-                            } else {
-                                state.llm_base_url.clone()
-                            },
-                            active: state.focused_input == Some(InputFocusTarget::SettingsBaseUrl),
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::FocusSettingsField(
-                                InputFocusTarget::SettingsBaseUrl,
-                            ),
-                        });
-                        y += 48.0;
-
-                        let has_model_list = !state.available_llm_models.is_empty();
-                        let pick_w = if has_model_list { 76.0 } else { 0.0 };
-                        let refresh_w = 88.0;
-                        let model_input_w = (iw
-                            - refresh_w
-                            - pick_w
-                            - if has_model_list { 14.0 } else { 8.0 })
-                        .max(140.0);
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.llmModel".into(),
-                            rect: RectF { x: ix, y, width: model_input_w, height: 36.0 },
-                            kind: PanelControlKind::TextInput,
-                            label: "Model".into(),
-                            value_label: state.model_id.clone(),
-                            active: state.focused_input == Some(InputFocusTarget::SettingsModel),
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::FocusSettingsField(
-                                InputFocusTarget::SettingsModel,
-                            ),
-                        });
-                        if has_model_list {
-                            body_ctrls.push(PanelControl {
-                                id: "dlg.set.llmModelMenu".into(),
-                                rect: RectF {
-                                    x: ix + model_input_w + 6.0,
-                                    y,
-                                    width: pick_w,
-                                    height: 36.0,
-                                },
-                                kind: PanelControlKind::PillButton,
-                                label: "List".into(),
-                                value_label: "▾".into(),
-                                active: state
-                                    .open_dropdown
-                                    .as_ref()
-                                    .is_some_and(|d| d.kind == DropdownKind::LlmModel),
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::OpenDropdown(DropdownKind::LlmModel),
-                            });
-                        }
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.refreshModels".into(),
-                            rect: RectF { x: ix + iw - refresh_w, y, width: refresh_w, height: 36.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: if state.settings_loading_models {
-                                "Loading…".into()
-                            } else {
-                                "Models ↻".into()
-                            },
-                            value_label: String::new(),
-                            active: state.settings_loading_models,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: if state.settings_loading_models {
-                                InspectorControlAction::None
-                            } else {
-                                InspectorControlAction::RefreshLlmModels
-                            },
-                        });
-                        y += 48.0;
-
-                        if crate::settings_store::provider_supports_reasoning(&state.provider_id) {
-                            let eff_lbl = crate::settings_store::REASONING_EFFORTS
-                                .iter()
-                                .find(|(k, _)| k.eq_ignore_ascii_case(&state.reasoning_effort))
-                                .map(|(_, l)| *l)
-                                .unwrap_or("Medium");
-                            body_ctrls.push(PanelControl {
-                                id: "dlg.set.reasoningEffort".into(),
-                                rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                                kind: PanelControlKind::PillButton,
-                                label: "Reasoning effort".into(),
-                                value_label: format!("{eff_lbl} ▾"),
-                                active: state
-                                    .open_dropdown
-                                    .as_ref()
-                                    .is_some_and(|d| d.kind == DropdownKind::ReasoningEffort),
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::OpenDropdown(
-                                    DropdownKind::ReasoningEffort,
-                                ),
-                            });
-                            y += 46.0;
-                        }
-
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.edits".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                            kind: PanelControlKind::ToggleRow,
-                            label: state
-                                .tr("editor.providerSettings.allowAgentEdits", "Allow agent edits")
-                                .to_string(),
-                            value_label: if state.allow_agent_edits { "On" } else { "Off" }.into(),
-                            active: state.allow_agent_edits,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::DialogToggleAgentEdits,
-                        });
-                        y += 48.0;
-
-                        let bw = (iw - 18.0) / 4.0;
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.testLlm".into(),
-                            rect: RectF { x: ix, y, width: bw, height: 34.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: if state.settings_testing_llm {
-                                "Testing…".into()
-                            } else {
-                                "Test Connection".into()
-                            },
-                            value_label: String::new(),
-                            active: state.settings_testing_llm,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: if state.settings_testing_llm {
-                                InspectorControlAction::None
-                            } else {
-                                InspectorControlAction::TestLlmConnection
-                            },
-                        });
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.clearKey".into(),
-                            rect: RectF { x: ix + bw + 6.0, y, width: bw, height: 34.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: "Clear Key".into(),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::ClearLlmApiKey,
-                        });
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.detailCancel".into(),
-                            rect: RectF { x: ix + (bw + 6.0) * 2.0, y, width: bw, height: 34.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: "Cancel".into(),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::SettingsBackToProviders,
-                        });
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.saveKey".into(),
-                            rect: RectF { x: ix + (bw + 6.0) * 3.0, y, width: bw, height: 34.0 },
-                            kind: PanelControlKind::ActionButton,
-                            label: "Save".into(),
-                            value_label: String::new(),
-                            active: true,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::SaveLlmApiKey,
-                        });
-                        y += 48.0;
-
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.llmStatus".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 22.0 },
-                            kind: PanelControlKind::SectionHeader,
-                            label: if state.settings_status_line.is_empty() {
-                                format!(
-                                    "Vault: Windows Credential Manager · {}",
-                                    state.settings_api_key_status
-                                )
-                            } else {
-                                state.settings_status_line.clone()
-                            },
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::None,
-                        });
-                        y += 28.0;
-                    } else {
-                        // Featured unified `fal.ai (All-in-One)` card first + 2-col × 4-row grid of all 8 BYOK LLM providers
-                        let card_gap = 12.0_f32;
-                        let card_w = (iw - card_gap) * 0.5;
-                        let card_h = 58.0_f32;
-                        let pill_for = |bs: ProviderCardBadgeState| -> String {
-                            match bs {
-                                ProviderCardBadgeState::Active => tr("✓ Active", "✓ Actif").into(),
-                                ProviderCardBadgeState::KeySaved => {
-                                    tr("Key saved", "Clé enregistrée").into()
-                                }
-                                ProviderCardBadgeState::NotConfigured => {
-                                    tr("•••  API key", "•••  Clé API").into()
-                                }
-                            }
-                        };
-                        {
-                            let pid = "fal";
-                            let def = openscreen_core::ai::get_provider_definition(pid);
-                            let plabel = def.map(|d| d.label).unwrap_or("fal.ai (All-in-One)");
-                            let def_model = def
-                                .map(|d| d.default_model)
-                                .unwrap_or("google/gemini-4-hydrogen");
-                            let shown_model =
-                                if state.provider_id == pid && !state.model_id.is_empty() {
-                                    state.model_id.clone()
-                                } else {
-                                    def_model.to_string()
-                                };
-                            let is_configured = state.is_llm_provider_configured(pid);
-                            let badge_state =
-                                provider_card_badge_state(pid, &state.provider_id, is_configured);
-                            let spec_idx = crate::settings_store::LLM_PROVIDER_SPECS
-                                .iter()
-                                .position(|(id, _)| *id == pid)
-                                .unwrap_or(0);
-                            let subtitle = if is_configured {
-                                format!(
-                                    "{shown_model} · {}",
-                                    tr(
-                                        "Shared with Voice & Lip-Sync",
-                                        "Partagée avec Voix & Synchro labiale"
-                                    )
-                                )
-                            } else {
-                                format!("{shown_model} · Chat AI + Voice Clone + PiP Lip-Sync")
-                            };
-                            let use_btn_lbl = tr("Use for Chat", "Utiliser pour le Chat");
-                            let show_use_btn = badge_state == ProviderCardBadgeState::KeySaved;
-                            let use_btn_w = if show_use_btn {
-                                (crate::ui_model::button_label_width(use_btn_lbl) + 22.0)
-                                    .clamp(108.0, 168.0)
-                            } else {
-                                0.0
-                            };
-                            let fal_card_w = if show_use_btn {
-                                (iw - use_btn_w - 8.0).max(200.0)
-                            } else {
-                                iw
-                            };
-                            body_ctrls.push(PanelControl {
-                                id: "dlg.set.llm.prov.fal".into(),
-                                rect: RectF {
-                                    x: ix,
-                                    y,
-                                    width: fal_card_w,
-                                    height: card_h,
-                                },
-                                kind: PanelControlKind::PillButton,
-                                label: plabel.to_string(),
-                                value_label: pill_for(badge_state),
-                                active: badge_state == ProviderCardBadgeState::Active,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::ProviderCard {
-                                    model: subtitle,
-                                    connected: badge_state == ProviderCardBadgeState::Active,
-                                    badge_state,
-                                },
-                                action: InspectorControlAction::SettingsOpenProvider(spec_idx),
-                            });
-                            if show_use_btn {
-                                body_ctrls.push(PanelControl {
-                                    id: "dlg.set.llm.useFalForChat".into(),
-                                    rect: RectF {
-                                        x: ix + iw - use_btn_w,
-                                        y: y + (card_h - 34.0) * 0.5,
-                                        width: use_btn_w,
-                                        height: 34.0,
-                                    },
-                                    kind: PanelControlKind::ActionButton,
-                                    label: use_btn_lbl.into(),
-                                    value_label: String::new(),
-                                    active: true,
-                                    slider_frac: 0.0,
-                                    swatch_colors: None,
-                                    visual: ControlVisual::Default,
-                                    action: InspectorControlAction::ActivateFalForChat,
-                                });
-                            }
-                            y += card_h + card_gap;
-                        }
-                        const LEGACY_PROVIDER_ORDER: &[&str] = &[
-                            "anthropic",
-                            "openai",
-                            "google",
-                            "mistral",
-                            "openrouter",
-                            "minimax",
-                            "minimax-token-plan",
-                            "openai-compatible",
-                        ];
-                        for (gi, &pid) in LEGACY_PROVIDER_ORDER.iter().enumerate() {
-                            let col = gi % 2;
-                            let row = gi / 2;
-                            let def = openscreen_core::ai::get_provider_definition(pid);
-                            let plabel = def.map(|d| d.label).unwrap_or(pid);
-                            let def_model = def
-                                .map(|d| {
-                                    if d.default_model.is_empty() {
-                                        "—"
-                                    } else {
-                                        d.default_model
-                                    }
-                                })
-                                .unwrap_or("—");
-                            let shown_model =
-                                if state.provider_id == pid && !state.model_id.is_empty() {
-                                    state.model_id.clone()
-                                } else {
-                                    def_model.to_string()
-                                };
-                            let is_configured = state.is_llm_provider_configured(pid);
-                            let badge_state =
-                                provider_card_badge_state(pid, &state.provider_id, is_configured);
-                            let spec_idx = crate::settings_store::LLM_PROVIDER_SPECS
-                                .iter()
-                                .position(|(id, _)| *id == pid)
-                                .unwrap_or(0);
-                            body_ctrls.push(PanelControl {
-                                id: format!("dlg.set.llm.prov.{pid}"),
-                                rect: RectF {
-                                    x: ix + (col as f32) * (card_w + card_gap),
-                                    y: y + (row as f32) * (card_h + card_gap),
-                                    width: card_w,
-                                    height: card_h,
-                                },
-                                kind: PanelControlKind::PillButton,
-                                label: plabel.to_string(),
-                                value_label: pill_for(badge_state),
-                                active: badge_state == ProviderCardBadgeState::Active,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::ProviderCard {
-                                    model: shown_model,
-                                    connected: badge_state == ProviderCardBadgeState::Active,
-                                    badge_state,
-                                },
-                                action: InspectorControlAction::SettingsOpenProvider(spec_idx),
-                            });
-                        }
-                        y += 4.0 * card_h + 3.0 * card_gap + 20.0;
-
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.div.chat".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 1.0 },
-                            kind: PanelControlKind::SectionHeader,
-                            label: String::new(),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::DividerLine,
-                            action: InspectorControlAction::None,
-                        });
-                        y += 16.0;
-
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.edits".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                            kind: PanelControlKind::ToggleRow,
-                            label: state
-                                .tr("editor.providerSettings.allowAgentEdits", "Allow agent edits")
-                                .to_string(),
-                            value_label: if state.allow_agent_edits { "On" } else { "Off" }.into(),
-                            active: state.allow_agent_edits,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::DialogToggleAgentEdits,
-                        });
-                        y += 44.0;
-
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.mig.apply".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 32.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: "Migrate Legacy Electron Keys".into(),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::RunMigrationApply,
-                        });
-                        y += 42.0;
-                    }
+                    y = layout_acp_harness_panel(state, &mut body_ctrls, "dlg.set.acp", ix, y, iw, false);
                 }
 
                 SettingsTab::VoiceLipSync => {
@@ -1328,8 +821,8 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 rect: RectF { x: ix, y, width: iw, height: 32.0 },
                                 kind: PanelControlKind::SectionHeader,
                                 label: tr(
-                                    "Shared with Chat AI. Voice & lip-sync generation always asks for confirmation before running.",
-                                    "Partagée avec le Chat IA. La génération voix & synchro labiale demande toujours confirmation avant de se lancer.",
+                                    "Used for Voice, Lip-Sync, Caption Translation & optional OpenCode + fal.ai. Paid media always asks for confirmation.",
+                                    "Utilisée pour Voix, Lip-Sync, Traduction et OpenCode + fal.ai. Les médias payants demandent toujours confirmation.",
                                 )
                                 .into(),
                                 value_label: String::new(),
@@ -4427,4 +3920,893 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
         }
     }
 }
+
+/// Shared SSOT layout builder for BOTH the **AI Settings -> ACP Harness** tab (`compact = false`)
+/// and the inline **Chat Panel ACP Setup Wizard** (`compact = true`).
+pub(crate) fn layout_acp_harness_panel(
+    state: &EditorPilotState,
+    out: &mut Vec<PanelControl>,
+    prefix: &str,
+    ix: f32,
+    start_y: f32,
+    iw: f32,
+    compact: bool,
+) -> f32 {
+    use crate::acp_ui::{
+        classify_harness_badge, AcpBadgeKind, AcpBannerTone, AcpConnectionPhase,
+    };
+
+    let fr = state.locale.starts_with("fr");
+    let tr = |en: &'static str, french: &'static str| if fr { french } else { en };
+    let mut y = start_y;
+    let is_connected = state.acp.phase == AcpConnectionPhase::Connected;
+    let is_connecting = state.acp.phase == AcpConnectionPhase::Connecting;
+    let active_hid = state.acp.active_harness_id.as_deref();
+
+    // 1. Header & top toolbar
+    if compact {
+        out.push(PanelControl {
+            id: format!("{prefix}.title"),
+            rect: RectF { x: ix, y, width: iw, height: 22.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: tr("Connect an AI Agent (ACP)", "Connecter un agent IA (ACP)").into(),
+            value_label: if is_connected {
+                tr("Connected", "Connecté").into()
+            } else if is_connecting {
+                tr("Connecting…", "Connexion…").into()
+            } else {
+                String::new()
+            },
+            active: is_connected,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::None,
+        });
+        y += 26.0;
+
+        out.push(PanelControl {
+            id: format!("{prefix}.subtitle"),
+            rect: RectF { x: ix, y, width: iw, height: 38.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: tr("OpenScreen Live MCP", "OpenScreen Live MCP").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::AcpStatusBanner {
+                tone: AcpBannerTone::Info,
+                subtitle: tr(
+                    "Pick an ACP agent below to edit this project live.",
+                    "Choisissez un agent ACP ci-dessous pour éditer ce projet en direct.",
+                )
+                .into(),
+            },
+            action: InspectorControlAction::None,
+        });
+        y += 44.0;
+    } else {
+        let reg_w = 148.0_f32;
+        let chk_w = 96.0_f32;
+        let hdr_w = (iw - reg_w - chk_w - 14.0).max(140.0);
+        out.push(PanelControl {
+            id: format!("{prefix}.hdr"),
+            rect: RectF { x: ix, y: y + 3.0, width: hdr_w, height: 24.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: tr("ACP Harness", "Harnais ACP").into(),
+            value_label: if is_connected {
+                format!("✓ {}", state.acp.active_harness_label())
+            } else if is_connecting {
+                tr("Connecting…", "Connexion…").into()
+            } else {
+                tr("Not connected", "Non connecté").into()
+            },
+            active: is_connected,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::None,
+        });
+        out.push(PanelControl {
+            id: format!("{prefix}.recheckTop"),
+            rect: RectF { x: ix + iw - reg_w - chk_w - 6.0, y, width: chk_w, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: tr("Check again", "Revérifier").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::AcpRecheckHarnesses,
+        });
+        out.push(PanelControl {
+            id: format!("{prefix}.registryTop"),
+            rect: RectF { x: ix + iw - reg_w, y, width: reg_w, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: if state.acp.registry_loading {
+                tr("Loading…", "Chargement…").into()
+            } else {
+                tr("Browse ACP Registry", "Registre ACP").into()
+            },
+            value_label: String::new(),
+            active: state.acp.registry_open,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: if state.acp.registry_loading {
+                InspectorControlAction::None
+            } else {
+                InspectorControlAction::AcpBrowseRegistry
+            },
+        });
+        y += 38.0;
+    }
+
+    // 2. Featured 1st-class OpenCode card (zero Node.js, fal.ai toggle, managed install)
+    let oc_entry = state.acp.harness_entry("opencode");
+    let oc_badge = oc_entry
+        .map(|e| classify_harness_badge(&e.status, fr))
+        .unwrap_or_else(|| {
+            classify_harness_badge(
+                &openscreen_acp::HarnessDetectionStatus::NotInstalled {
+                    install_steps_for_os: Vec::new(),
+                    supports_managed_download: true,
+                },
+                fr,
+            )
+        });
+    let oc_selected = state.acp.selected_harness_id.eq_ignore_ascii_case("opencode");
+    let oc_connected = is_connected && active_hid == Some("opencode");
+    let oc_card_h = if compact { 54.0_f32 } else { 62.0_f32 };
+    let oc_tagline = oc_entry
+        .map(|e| e.tagline.clone())
+        .unwrap_or_else(|| "Zero-Node native ACP agent with 1-click fal.ai key support".into());
+    out.push(PanelControl {
+        id: format!("{prefix}.card.opencode"),
+        rect: RectF { x: ix, y, width: iw, height: oc_card_h },
+        kind: PanelControlKind::PillButton,
+        label: "OpenCode".into(),
+        value_label: oc_badge.label.clone(),
+        active: oc_selected,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::AcpHarnessCard {
+            tagline: oc_tagline,
+            badge_kind: oc_badge.kind,
+            badge_label: oc_badge.label.clone(),
+            selected: oc_selected,
+            connected: oc_connected,
+        },
+        action: InspectorControlAction::AcpSelectHarness("opencode".into()),
+    });
+    y += oc_card_h + 6.0;
+
+    // OpenCode fal.ai key toggle + vault presence indicator
+    let fal_present = state.fal_key_saved || state.acp.detection.has_fal_key;
+    let fal_btn_w = if !fal_present {
+        if compact { 88.0_f32 } else { 126.0_f32 }
+    } else {
+        0.0_f32
+    };
+    let fal_toggle_w = if fal_btn_w > 0.0 {
+        (iw - fal_btn_w - 6.0).max(120.0)
+    } else {
+        iw
+    };
+    out.push(PanelControl {
+        id: format!("{prefix}.opencodeFal"),
+        rect: RectF { x: ix, y, width: fal_toggle_w, height: 32.0 },
+        kind: PanelControlKind::ToggleRow,
+        label: if compact {
+            tr("Use my fal.ai key", "Utiliser ma clé fal.ai").into()
+        } else {
+            tr("Use my fal.ai key with OpenCode", "Utiliser ma clé fal.ai avec OpenCode").into()
+        },
+        value_label: if fal_present {
+            if state.acp.config.use_fal_with_opencode {
+                tr("On · Vault ✓", "Oui · Coffre ✓").into()
+            } else {
+                tr("Off · Vault ✓", "Non · Coffre ✓").into()
+            }
+        } else {
+            tr("No key", "Aucune clé").into()
+        },
+        active: state.acp.config.use_fal_with_opencode,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::AcpToggleUseFalWithOpenCode,
+    });
+    if fal_btn_w > 0.0 {
+        out.push(PanelControl {
+            id: format!("{prefix}.openFalVoice"),
+            rect: RectF { x: ix + iw - fal_btn_w, y, width: fal_btn_w, height: 32.0 },
+            kind: PanelControlKind::PillButton,
+            label: if compact {
+                tr("Add key →", "Clé fal →").into()
+            } else {
+                tr("Add fal.ai key →", "Clé fal.ai →").into()
+            },
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::AcpOpenFalVoiceSettings,
+        });
+    }
+    y += 38.0;
+
+    // Opt-in Managed OpenCode Install button & progress/status
+    if oc_badge.kind == AcpBadgeKind::NotInstalled || state.acp.installing_opencode {
+        out.push(PanelControl {
+            id: format!("{prefix}.installOpencode"),
+            rect: RectF { x: ix, y, width: iw, height: 32.0 },
+            kind: if oc_selected {
+                PanelControlKind::ActionButton
+            } else {
+                PanelControlKind::PillButton
+            },
+            label: if state.acp.installing_opencode {
+                tr("Installing OpenCode…", "Installation d’OpenCode…").into()
+            } else {
+                tr(
+                    "Install OpenCode (managed, no Node.js)",
+                    "Installer OpenCode (géré, sans Node.js)",
+                )
+                .into()
+            },
+            value_label: String::new(),
+            active: oc_selected && !state.acp.installing_opencode,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: if state.acp.installing_opencode {
+                InspectorControlAction::None
+            } else {
+                InspectorControlAction::AcpInstallManagedOpenCode
+            },
+        });
+        y += 38.0;
+    }
+    if let Some(ref err) = state.acp.install_error {
+        out.push(PanelControl {
+            id: format!("{prefix}.installErr"),
+            rect: RectF { x: ix, y, width: iw, height: 42.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: tr("OpenCode install failed", "Échec installation OpenCode").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::AcpStatusBanner {
+                tone: AcpBannerTone::Error,
+                subtitle: err.clone(),
+            },
+            action: InspectorControlAction::None,
+        });
+        y += 48.0;
+    } else if let Some(ref st) = state.acp.install_status {
+        out.push(PanelControl {
+            id: format!("{prefix}.installStatus"),
+            rect: RectF { x: ix, y, width: iw, height: 38.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: "OpenCode".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::AcpStatusBanner {
+                tone: if state.acp.installing_opencode {
+                    AcpBannerTone::Info
+                } else {
+                    AcpBannerTone::Success
+                },
+                subtitle: st.clone(),
+            },
+            action: InspectorControlAction::None,
+        });
+        y += 44.0;
+    }
+
+    // 3. Remaining Harnesses: Claude Code, Codex, Antigravity, DeepSeek Harness, Custom ACP
+    const OTHER_HARNESSES: &[&str] = &[
+        "claude-code",
+        "codex",
+        "antigravity",
+        "deepseek-harness",
+        "custom",
+    ];
+    let card_gap = if compact { 6.0_f32 } else { 10.0_f32 };
+    let card_h = if compact { 48.0_f32 } else { 56.0_f32 };
+    if compact {
+        for &hid in OTHER_HARNESSES {
+            if let Some(entry) = state.acp.harness_entry(hid) {
+                let badge = classify_harness_badge(&entry.status, fr);
+                let selected = state.acp.selected_harness_id.eq_ignore_ascii_case(hid);
+                let connected = is_connected && active_hid == Some(hid);
+                out.push(PanelControl {
+                    id: format!("{prefix}.card.{hid}"),
+                    rect: RectF { x: ix, y, width: iw, height: card_h },
+                    kind: PanelControlKind::PillButton,
+                    label: entry.label.clone(),
+                    value_label: badge.label.clone(),
+                    active: selected,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpHarnessCard {
+                        tagline: entry.tagline.clone(),
+                        badge_kind: badge.kind,
+                        badge_label: badge.label,
+                        selected,
+                        connected,
+                    },
+                    action: InspectorControlAction::AcpSelectHarness(hid.to_string()),
+                });
+                y += card_h + card_gap;
+            }
+        }
+    } else {
+        let card_w = (iw - card_gap) * 0.5;
+        for (gi, &hid) in OTHER_HARNESSES.iter().enumerate() {
+            if let Some(entry) = state.acp.harness_entry(hid) {
+                let badge = classify_harness_badge(&entry.status, fr);
+                let selected = state.acp.selected_harness_id.eq_ignore_ascii_case(hid);
+                let connected = is_connected && active_hid == Some(hid);
+                let is_last_full = gi == OTHER_HARNESSES.len() - 1;
+                let (cx, cy, cw) = if is_last_full {
+                    (ix, y + 2.0 * (card_h + card_gap), iw)
+                } else {
+                    let col = gi % 2;
+                    let row = gi / 2;
+                    (
+                        ix + (col as f32) * (card_w + card_gap),
+                        y + (row as f32) * (card_h + card_gap),
+                        card_w,
+                    )
+                };
+                out.push(PanelControl {
+                    id: format!("{prefix}.card.{hid}"),
+                    rect: RectF { x: cx, y: cy, width: cw, height: card_h },
+                    kind: PanelControlKind::PillButton,
+                    label: entry.label.clone(),
+                    value_label: badge.label.clone(),
+                    active: selected,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpHarnessCard {
+                        tagline: entry.tagline.clone(),
+                        badge_kind: badge.kind,
+                        badge_label: badge.label,
+                        selected,
+                        connected,
+                    },
+                    action: InspectorControlAction::AcpSelectHarness(hid.to_string()),
+                });
+            }
+        }
+        y += 3.0 * card_h + 2.0 * card_gap + 12.0;
+    }
+
+    // 4. Custom ACP command + args inputs when Custom is selected
+    if state.acp.selected_harness_id.eq_ignore_ascii_case("custom") {
+        out.push(PanelControl {
+            id: format!("{prefix}.customCmd"),
+            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+            kind: PanelControlKind::TextInput,
+            label: tr("Command", "Commande").into(),
+            value_label: if state.acp.custom_command_draft.is_empty() {
+                tr("e.g. opencode.exe or C:\\path\\agent.exe", "ex. opencode.exe").into()
+            } else {
+                state.acp.custom_command_draft.clone()
+            },
+            active: state.focused_input == Some(InputFocusTarget::AcpCustomCommand),
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::FocusSettingsField(InputFocusTarget::AcpCustomCommand),
+        });
+        y += 40.0;
+
+        out.push(PanelControl {
+            id: format!("{prefix}.customArgs"),
+            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+            kind: PanelControlKind::TextInput,
+            label: tr("Args", "Args").into(),
+            value_label: if state.acp.custom_args_draft.is_empty() {
+                tr("e.g. acp --stdio", "ex. acp --stdio").into()
+            } else {
+                state.acp.custom_args_draft.clone()
+            },
+            active: state.focused_input == Some(InputFocusTarget::AcpCustomArgs),
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::FocusSettingsField(InputFocusTarget::AcpCustomArgs),
+        });
+        y += 40.0;
+
+        out.push(PanelControl {
+            id: format!("{prefix}.saveCustom"),
+            rect: RectF { x: ix, y, width: iw, height: 30.0 },
+            kind: PanelControlKind::PillButton,
+            label: tr("Save & Check Command", "Enregistrer et vérifier").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::AcpSaveCustomHarness,
+        });
+        y += 36.0;
+    }
+
+    // 5. Granular Diagnostics box for the currently selected harness
+    if let Some(sel) = state.acp.selected_entry() {
+        let badge = classify_harness_badge(&sel.status, fr);
+        match badge.kind {
+            AcpBadgeKind::Ready => {
+                out.push(PanelControl {
+                    id: format!("{prefix}.diag"),
+                    rect: RectF { x: ix, y, width: iw, height: 42.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: format!("{} · {}", sel.label, badge.label),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpStatusBanner {
+                        tone: AcpBannerTone::Success,
+                        subtitle: badge.detail,
+                    },
+                    action: InspectorControlAction::None,
+                });
+                y += 48.0;
+            }
+            AcpBadgeKind::MissingAdapter => {
+                let diag_h = if compact { 76.0 } else { 64.0 };
+                let detail_line = if badge.install_steps.is_empty() {
+                    badge.detail
+                } else {
+                    format!("{} {}", badge.detail, badge.install_steps.join(" "))
+                };
+                out.push(PanelControl {
+                    id: format!("{prefix}.diag"),
+                    rect: RectF { x: ix, y, width: iw, height: diag_h },
+                    kind: PanelControlKind::SectionHeader,
+                    label: format!("{} · {}", sel.label, badge.label),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpStatusBanner {
+                        tone: AcpBannerTone::Warning,
+                        subtitle: detail_line,
+                    },
+                    action: InspectorControlAction::None,
+                });
+                y += diag_h + 6.0;
+
+                out.push(PanelControl {
+                    id: format!("{prefix}.copyInstall"),
+                    rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: tr("Copy adapter install command", "Copier la commande d’installation")
+                        .into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::AcpCopyInstallCommand,
+                });
+                y += 34.0;
+            }
+            AcpBadgeKind::NotInstalled => {
+                let diag_h = if compact { 72.0 } else { 58.0 };
+                let steps_txt = if badge.install_steps.is_empty() {
+                    badge.detail
+                } else {
+                    badge.install_steps.join(" · ")
+                };
+                out.push(PanelControl {
+                    id: format!("{prefix}.diag"),
+                    rect: RectF { x: ix, y, width: iw, height: diag_h },
+                    kind: PanelControlKind::SectionHeader,
+                    label: format!("{} · {}", sel.label, badge.label),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpStatusBanner {
+                        tone: AcpBannerTone::Info,
+                        subtitle: steps_txt,
+                    },
+                    action: InspectorControlAction::None,
+                });
+                y += diag_h + 6.0;
+
+                if !badge.install_steps.is_empty() && !sel.id.eq_ignore_ascii_case("custom") {
+                    out.push(PanelControl {
+                        id: format!("{prefix}.copyInstall"),
+                        rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: tr("Copy Windows install command", "Copier la commande Windows")
+                            .into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::AcpCopyInstallCommand,
+                    });
+                    y += 34.0;
+                }
+            }
+            AcpBadgeKind::SandboxBlocked => {
+                let diag_h = if compact { 76.0 } else { 64.0 };
+                out.push(PanelControl {
+                    id: format!("{prefix}.diag"),
+                    rect: RectF { x: ix, y, width: iw, height: diag_h },
+                    kind: PanelControlKind::SectionHeader,
+                    label: format!("{} · {}", sel.label, badge.label),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::AcpStatusBanner {
+                        tone: AcpBannerTone::Warning,
+                        subtitle: badge.detail,
+                    },
+                    action: InspectorControlAction::None,
+                });
+                y += diag_h + 6.0;
+
+                if badge.suggest_external_mcp_http {
+                    out.push(PanelControl {
+                        id: format!("{prefix}.copyMcpSnippet"),
+                        rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: tr(
+                            "Copy Live MCP HTTP snippet",
+                            "Copier la connexion Live MCP HTTP",
+                        )
+                        .into(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::AcpCopyLiveMcpSnippet,
+                    });
+                    y += 36.0;
+                }
+            }
+        }
+    }
+
+    // 6. Opt-in ACP Registry browser (button in compact wizard; results list in both)
+    if compact {
+        out.push(PanelControl {
+            id: format!("{prefix}.registry"),
+            rect: RectF { x: ix, y, width: iw, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: if state.acp.registry_loading {
+                tr("Fetching ACP Registry…", "Chargement du registre…").into()
+            } else {
+                tr("Browse ACP Registry", "Parcourir le registre ACP").into()
+            },
+            value_label: String::new(),
+            active: state.acp.registry_open,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: if state.acp.registry_loading {
+                InspectorControlAction::None
+            } else {
+                InspectorControlAction::AcpBrowseRegistry
+            },
+        });
+        y += 34.0;
+    }
+    if state.acp.registry_open {
+        if state.acp.registry_loading {
+            out.push(PanelControl {
+                id: format!("{prefix}.regLoading"),
+                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: tr("ACP Registry", "Registre ACP").into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::AcpStatusBanner {
+                    tone: AcpBannerTone::Info,
+                    subtitle: tr("Loading official ACP agent catalog…", "Chargement du catalogue…")
+                        .into(),
+                },
+                action: InspectorControlAction::None,
+            });
+            y += 40.0;
+        } else if let Some(ref err) = state.acp.registry_error {
+            out.push(PanelControl {
+                id: format!("{prefix}.regErr"),
+                rect: RectF { x: ix, y, width: iw, height: 44.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: tr("ACP Registry error", "Erreur Registre ACP").into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::AcpStatusBanner {
+                    tone: AcpBannerTone::Error,
+                    subtitle: err.clone(),
+                },
+                action: InspectorControlAction::None,
+            });
+            y += 50.0;
+        } else if state.acp.registry_agents.is_empty() {
+            out.push(PanelControl {
+                id: format!("{prefix}.regEmpty"),
+                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: tr("ACP Registry", "Registre ACP").into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::AcpStatusBanner {
+                    tone: AcpBannerTone::Info,
+                    subtitle: tr("No agents returned.", "Aucun agent trouvé.").into(),
+                },
+                action: InspectorControlAction::None,
+            });
+            y += 40.0;
+        } else {
+            for (ridx, agent) in state.acp.registry_agents.iter().take(8).enumerate() {
+                let cmd_preview = if agent.args.is_empty() {
+                    agent.command.clone()
+                } else {
+                    format!("{} {}", agent.command, agent.args.join(" "))
+                };
+                out.push(PanelControl {
+                    id: format!("{prefix}.reg.{ridx}"),
+                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: agent.name.clone(),
+                    value_label: cmd_preview,
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::AcpSelectRegistryAgent(ridx),
+                });
+                y += 36.0;
+            }
+        }
+    }
+
+    // 7. Live editing permission toggle (`allow_openscreen_edits`, default true)
+    out.push(PanelControl {
+        id: format!("{prefix}.allowEdits"),
+        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+        kind: PanelControlKind::ToggleRow,
+        label: tr("Allow OpenScreen edits", "Autoriser les éditions OpenScreen").into(),
+        value_label: if state.acp.config.allow_openscreen_edits {
+            tr("On", "Oui").into()
+        } else {
+            tr("Read-only", "Lecture seule").into()
+        },
+        active: state.acp.config.allow_openscreen_edits,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::AcpToggleAllowEdits,
+    });
+    y += 42.0;
+
+    // 8. Connection error banner (if any) + quick OpenCode + fal.ai shortcut on auth/quota error
+    if let Some(ref err) = state.acp.connection_error {
+        out.push(PanelControl {
+            id: format!("{prefix}.connErr"),
+            rect: RectF { x: ix, y, width: iw, height: 50.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: tr("Connection failed", "Échec de connexion").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::AcpStatusBanner {
+                tone: AcpBannerTone::Error,
+                subtitle: err.clone(),
+            },
+            action: InspectorControlAction::None,
+        });
+        y += 56.0;
+        if state.acp.auth_banner.is_some() {
+            out.push(PanelControl {
+                id: format!("{prefix}.connSwitchFal"),
+                rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                kind: PanelControlKind::ActionButton,
+                label: tr(
+                    "Switch to OpenCode + fal.ai",
+                    "Passer à OpenCode + fal.ai",
+                )
+                .into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::AcpSwitchToOpenCodeFal,
+            });
+            y += 36.0;
+        }
+    }
+
+    // 9. Action row: Check again | Connect | Disconnect / Change harness
+    let show_disconnect = is_connected || is_connecting;
+    if compact {
+        let chk_w = (iw * 0.42).clamp(84.0, 120.0);
+        let conn_w = (iw - chk_w - 6.0).max(84.0);
+        out.push(PanelControl {
+            id: format!("{prefix}.recheck"),
+            rect: RectF { x: ix, y, width: chk_w, height: 34.0 },
+            kind: PanelControlKind::PillButton,
+            label: tr("Check again", "Revérifier").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::AcpRecheckHarnesses,
+        });
+        out.push(PanelControl {
+            id: format!("{prefix}.connect"),
+            rect: RectF { x: ix + chk_w + 6.0, y, width: conn_w, height: 34.0 },
+            kind: PanelControlKind::ActionButton,
+            label: if is_connecting {
+                tr("Connecting…", "Connexion…").into()
+            } else {
+                tr("Connect", "Connecter").into()
+            },
+            value_label: String::new(),
+            active: state.acp.selected_is_ready() && !is_connecting,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: if is_connecting {
+                InspectorControlAction::None
+            } else {
+                InspectorControlAction::AcpConnect
+            },
+        });
+        y += 40.0;
+        if show_disconnect {
+            out.push(PanelControl {
+                id: format!("{prefix}.disconnect"),
+                rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: tr("Disconnect / Change harness", "Déconnecter / Changer").into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DangerOutline,
+                action: InspectorControlAction::AcpDisconnect,
+            });
+            y += 36.0;
+        }
+    } else if show_disconnect {
+        let bw = (iw - 12.0) / 3.0;
+        out.push(PanelControl {
+            id: format!("{prefix}.recheck"),
+            rect: RectF { x: ix, y, width: bw, height: 34.0 },
+            kind: PanelControlKind::PillButton,
+            label: tr("Check again", "Revérifier").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::AcpRecheckHarnesses,
+        });
+        out.push(PanelControl {
+            id: format!("{prefix}.disconnect"),
+            rect: RectF { x: ix + bw + 6.0, y, width: bw, height: 34.0 },
+            kind: PanelControlKind::PillButton,
+            label: tr("Disconnect / Change", "Déconnecter / Changer").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::DangerOutline,
+            action: InspectorControlAction::AcpDisconnect,
+        });
+        out.push(PanelControl {
+            id: format!("{prefix}.connect"),
+            rect: RectF { x: ix + (bw + 6.0) * 2.0, y, width: bw, height: 34.0 },
+            kind: PanelControlKind::ActionButton,
+            label: if is_connecting {
+                tr("Connecting…", "Connexion…").into()
+            } else if is_connected
+                && active_hid.is_some_and(|a| a.eq_ignore_ascii_case(&state.acp.selected_harness_id))
+            {
+                tr("Reconnect", "Reconnecter").into()
+            } else {
+                tr("Connect", "Connecter").into()
+            },
+            value_label: String::new(),
+            active: state.acp.selected_is_ready() && !is_connecting,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: if is_connecting {
+                InspectorControlAction::None
+            } else {
+                InspectorControlAction::AcpConnect
+            },
+        });
+        y += 42.0;
+    } else {
+        let bw = (iw - 8.0) * 0.5;
+        out.push(PanelControl {
+            id: format!("{prefix}.recheck"),
+            rect: RectF { x: ix, y, width: bw, height: 34.0 },
+            kind: PanelControlKind::PillButton,
+            label: tr("Check again", "Revérifier").into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::AcpRecheckHarnesses,
+        });
+        out.push(PanelControl {
+            id: format!("{prefix}.connect"),
+            rect: RectF { x: ix + bw + 8.0, y, width: bw, height: 34.0 },
+            kind: PanelControlKind::ActionButton,
+            label: tr("Connect", "Connecter").into(),
+            value_label: String::new(),
+            active: state.acp.selected_is_ready(),
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::AcpConnect,
+        });
+        y += 42.0;
+    }
+
+    // 10. Status line (live MCP endpoint / status feedback — never exposes tokens)
+    let status_txt = if let Some(ref mcp_url) = state.acp.active_mcp_url {
+        format!(
+            "{} · Live MCP: {mcp_url}",
+            state.acp.active_harness_label()
+        )
+    } else if let Some(ref msg) = state.acp.status_message {
+        msg.clone()
+    } else if !state.settings_status_line.is_empty() {
+        state.settings_status_line.clone()
+    } else {
+        String::new()
+    };
+    if !status_txt.is_empty() {
+        out.push(PanelControl {
+            id: format!("{prefix}.status"),
+            rect: RectF { x: ix, y, width: iw, height: 22.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: status_txt,
+            value_label: String::new(),
+            active: is_connected,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::None,
+        });
+        y += 28.0;
+    }
+
+    y
+}
+
 

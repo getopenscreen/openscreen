@@ -1351,8 +1351,48 @@
         {
           "id": "chat.composer_and_controls",
           "group": "AI Chat",
-          "label": "Multiline composer, Stop streaming, Copy, Rewind, Undo AI, History delete, Reasoning effort",
+          "label": "ACP Chat composer, Stop (session/cancel), Copy, Rewind, Undo AI, Switch harness, History delete",
           "kind": "text_input",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "chat.acp_wizard",
+          "group": "AI Chat",
+          "label": "ACP Harness Setup Wizard (OpenCode + fal.ai toggle + opt-in managed install, Claude Code, Codex, Antigravity, DeepSeek, Custom + ACP Registry, Ready/MissingAdapter/NotInstalled/Sandbox badges)",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "chat.acp_permission_card",
+          "group": "AI Chat",
+          "label": "Interactive ACP PermissionRequest card (Allow / Deny, visually distinguishing OpenScreen MCP vs paid fal.ai vs external local action)",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "chat.acp_auth_remediation",
+          "group": "AI Chat",
+          "label": "ACP AuthRequired / quota remediation banner (official login command + 1-click Switch to OpenCode + fal.ai + Wizard)",
+          "kind": "badge",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ]
+        },
+        {
+          "id": "chat.acp_model_mode",
+          "group": "AI Chat",
+          "label": "ACP active harness pill, model selector & mode selector (when advertised by agent)",
+          "kind": "dropdown",
           "scope": "all",
           "visibility": [
             "when_edit_mode"
@@ -1418,10 +1458,10 @@
           ]
         },
         {
-          "id": "dlg.settings.chat_ai",
+          "id": "dlg.settings.acp_harness",
           "group": "AI Settings",
-          "label": "Chat AI tab: Provider, Key, Base URL, Model picker/refresh, Reasoning effort, Test, Clear",
-          "kind": "text_input",
+          "label": "ACP Harness tab: 6 harnesses (OpenCode + fal.ai toggle + managed install, Claude Code, Codex, Antigravity, DeepSeek, Custom + Registry), Check again, Connect/Disconnect, Allow OpenScreen edits",
+          "kind": "list",
           "scope": "all",
           "visibility": [
             "always"
@@ -1440,7 +1480,7 @@
         {
           "id": "dlg.settings.voice",
           "group": "AI Settings",
-          "label": "Voice & Lip-Sync tab: 10s inline video/voice reference capture, fal.ai key (Save/Clear), Voice model, Video model, Resolution (480p/720p/1080p), Sync mode, Reset clone",
+          "label": "Voice, Lip-Sync & Translation tab: 10s inline video/voice reference capture, fal.ai key (Save/Clear, shared with OpenCode & caption translation), Voice model, Video model, Resolution (480p/720p/1080p), Sync mode, Reset clone",
           "kind": "dropdown",
           "scope": "all",
           "visibility": [

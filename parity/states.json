@@ -107,6 +107,75 @@
 			"visibilityRules": [],
 			"platformExceptions": [],
 			"rubric": ["transcript-playhead"]
+		},
+		{
+			"id": "ACPChat",
+			"group": "AI Chat & ACP",
+			"surface": "ACPChat · Unified ACP Harness Wizard, Live Chat, Permissions & Settings Contract",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-acp/**",
+				"crates/openscreen-app/src/acp_runtime.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-win/src/acp_ui.rs",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/tests/ui_spec_parity.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AcpChatState.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ChatStripView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/SettingsView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/InspectorCaptionsParityHelpers.swift",
+				"native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift",
+				"native/linux/openscreen-linux/src/widgets/chat_panel.rs",
+				"native/linux/openscreen-linux/src/widgets/dialogs.rs",
+				"native/linux/openscreen-linux/src/ai_client.rs",
+				"native/linux/openscreen-linux/src/ui_parity.rs"
+			],
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "chat.acp_wizard",
+					"cardinality": 1,
+					"labels": {
+						"en": "Connect an AI Agent (ACP)"
+					}
+				},
+				{
+					"id": "chat.acp_permission_card",
+					"cardinality": 1,
+					"labels": {
+						"en": "Allow / Deny"
+					}
+				},
+				{
+					"id": "chat.acp_auth_remediation",
+					"cardinality": 1,
+					"labels": {
+						"en": "Switch to OpenCode + fal.ai"
+					}
+				},
+				{
+					"id": "chat.acp_model_mode",
+					"cardinality": 1,
+					"labels": {
+						"en": "ACP Model / Mode"
+					}
+				},
+				{
+					"id": "dlg.settings.acp_harness",
+					"cardinality": 1,
+					"labels": {
+						"en": "ACP Harness"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["acp-wizard-and-live-chat"]
 		}
 	]
 }

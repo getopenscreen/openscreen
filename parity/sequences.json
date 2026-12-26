@@ -824,8 +824,8 @@
 				{
 					"id": "j11-ai-settings",
 					"type": "click",
-					"description": "Open AI Settings and navigate all 4 tabs, click Sync Mode and type in inputs",
-					"expect": "All 4 tabs render unclipped at 720p+ and accept live clicks and typed input"
+					"description": "Open AI Settings and navigate all 4 post-ACP tabs (ACP Harness, MCP, Transcription, Voice, Lip-Sync & Translation), click Sync Mode and type in inputs",
+					"expect": "All 4 post-ACP tabs (ACP Harness, MCP, Transcription, Voice, Lip-Sync & Translation) render unclipped at 720p+ and accept live clicks and typed input"
 				},
 				{
 					"id": "j11-presets",
@@ -1129,6 +1129,154 @@
 				}
 			],
 			"rubric": ["mcp-parity-no-mutation"]
+		},
+		{
+			"id": "MCP-LIVE",
+			"group": "MCP & CLI",
+			"surface": "Live MCP on Open Editor Projects (HTTP + Stdio mcp-app.json Forwarding, Frames, Skills & Ctrl+Z)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-mcp/**",
+				"crates/openscreen-app/src/mcp_runtime.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift",
+				"native/linux/openscreen-linux/src/widgets/app.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"packagedBuild": true
+			},
+			"actions": [
+				{
+					"id": "mcp-live-open-doc",
+					"type": "cli",
+					"description": "Open a live project in Editor and call getCurrentDocument (omitting projectId) over both Live MCP HTTP and openscreen-mcp stdio (mcp-app.json forwarding)",
+					"expect": "Both transports resolve the active open project cleanly without project_open_in_editor errors"
+				},
+				{
+					"id": "mcp-live-edits-skills",
+					"type": "cli",
+					"description": "Call addZooms, getFrames (image block), addEffect, and listSkills/getSkill against the live open project over both HTTP and stdio",
+					"expect": "Timeline and GPU preview update live in the open editor, getFrames returns valid image content blocks, and listSkills/getSkill match v2.5 tool parity"
+				},
+				{
+					"id": "mcp-live-undo",
+					"type": "hotkey",
+					"description": "Press Ctrl+Z / Cmd+Z in the open Editor after MCP mutations",
+					"expect": "Live MCP edits cleanly undo in one step and restore timeline & preview state"
+				}
+			],
+			"rubric": ["mcp-parity-no-mutation"],
+			"assertions": {
+				"minDurationSec": 2
+			}
+		},
+		{
+			"id": "ACP-WIZARD",
+			"group": "AI Chat & ACP",
+			"surface": "ACP Harness Setup Wizard (6-Harness Order, Detection Badges, OpenCode + fal.ai & Auth Remediation)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-acp/**",
+				"crates/openscreen-app/src/acp_runtime.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-win/src/acp_ui.rs",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AcpChatState.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ChatStripView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/SettingsView.swift",
+				"native/linux/openscreen-linux/src/widgets/chat_panel.rs",
+				"native/linux/openscreen-linux/src/widgets/dialogs.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "acp-wiz-order-badges",
+					"type": "inspect",
+					"description": "Open ACP Setup Wizard and AI Settings -> ACP Harness tab to verify 6-harness order (OpenCode, Claude Code, Codex, Antigravity, DeepSeek, Custom) and detection badges (Ready / MissingAdapter / NotInstalled / SandboxBlocked)",
+					"expect": "All 6 harnesses render in canonical order with accurate per-OS status badges and actionable install/remediation steps"
+				},
+				{
+					"id": "acp-wiz-opencode-fal",
+					"type": "click",
+					"description": "Toggle 'Use my fal.ai key' on OpenCode and inspect generated isolated OpenCode config on disk",
+					"expect": "Isolated opencode.json configures fal.ai provider cleanly with zero plaintext FAL_KEY secret written to disk"
+				},
+				{
+					"id": "acp-wiz-registry",
+					"type": "click",
+					"description": "Trigger opt-in Browse ACP Registry action and select an agent entry",
+					"expect": "Registry fetches on demand only when clicked and populates Custom ACP command & args cleanly"
+				},
+				{
+					"id": "acp-wiz-auth-banner",
+					"type": "verify",
+					"description": "Trigger AuthRequired / quota limit condition and verify remediation banner with official login command and 1-click Switch to OpenCode + fal.ai",
+					"expect": "Banner shows copyable official login command and 1-click Switch to OpenCode + fal.ai transitions directly to OpenCode setup/connect"
+				}
+			],
+			"rubric": ["acp-wizard-and-live-chat", "modals-responsive-unclipped"],
+			"assertions": {
+				"minDurationSec": 2
+			}
+		},
+		{
+			"id": "ACP-CHAT",
+			"group": "AI Chat & ACP",
+			"surface": "Live ACP Chat Session (Auto Ephemeral Live MCP, Streaming, Permissions, Cancel, Rewind & Cleanup)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-acp/**",
+				"crates/openscreen-app/src/acp_runtime.rs",
+				"crates/openscreen-app/src/chat_store.rs",
+				"crates/openscreen-win/src/acp_ui.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AcpChatState.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ChatStripView.swift",
+				"native/linux/openscreen-linux/src/widgets/chat_panel.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "acp-chat-connect-stream",
+					"type": "click",
+					"description": "Click Connect on a Ready ACP harness (auto-starting ephemeral Live MCP) and send an editing prompt",
+					"expect": "Connects with fs:false/terminal:false, streams TextDelta + collapsible ThoughtDelta + live ToolCall cards without legacy in-house LLM loops"
+				},
+				{
+					"id": "acp-chat-edit-rewind",
+					"type": "click",
+					"description": "Verify live timeline edit from ACP tool call, then trigger Ctrl+Z / Undo AI rewind",
+					"expect": "Timeline & preview reflect the ACP edit immediately and Ctrl+Z / Undo AI cleanly restores pre-turn document state"
+				},
+				{
+					"id": "acp-chat-permissions",
+					"type": "click",
+					"description": "Exercise interactive PermissionRequest cards: Allow an OpenScreen MCP action and Deny an external local action (verifying distinct visual styling for OpenScreen MCP vs paid fal.ai vs external local)",
+					"expect": "Allow executes the OpenScreen MCP call while Deny blocks the external local action; paid fal.ai and external actions are never auto-approved"
+				},
+				{
+					"id": "acp-chat-cancel-cleanup",
+					"type": "click",
+					"description": "Click Stop (session/cancel) mid-turn, then quit OpenScreen and inspect OS process table",
+					"expect": "Active turn cancels cleanly without wedging the session and zero orphan ACP child processes remain after app exit"
+				}
+			],
+			"rubric": ["acp-wizard-and-live-chat", "mcp-parity-no-mutation"],
+			"assertions": {
+				"minDurationSec": 3
+			}
 		},
 		{
 			"id": "UPD-V3",

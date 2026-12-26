@@ -25,7 +25,7 @@ private struct LaunchArguments {
     var selectShaderId: String?
     var hudVertical: Bool = false
     var hudPopover: HUDPopoverKind?
-    var settingsTab: SettingsTab = .chatAI
+    var settingsTab: SettingsTab = .acpHarness
     var exportFormat: NativeExportFormat = .mp4
     var editClipRatio: String?
     var editClipRotation: Int?
@@ -94,8 +94,8 @@ private struct LaunchArguments {
             case "--settings-tab":
                 if idx + 1 < args.count {
                     switch args[idx + 1].lowercased() {
-                    case "chat", "ai", "chatai":
-                        parsed.settingsTab = .chatAI
+                    case "acp", "harness", "chat", "ai", "chatai":
+                        parsed.settingsTab = .acpHarness
                         parsed.modalOverride = .aiSettings
                     case "mcp":
                         parsed.settingsTab = .mcp
@@ -736,6 +736,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         DesktopIconsOverlayController.shared.hide()
+        AppServicesStore.shared.disconnectAcp()
         AppServicesStore.shared.detachLiveEditorController()
         AppServicesStore.shared.stopMcpAppChannel()
         AppServicesStore.shared.stopMcpServer()

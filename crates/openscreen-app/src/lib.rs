@@ -10,12 +10,13 @@
 //! - [`chat_store`]: Multi-session AI chat history, compaction, and model listing
 //! - [`transcript_ops`]: Transcript word stream, inline edit/trim, filler/silence cuts, translation
 //! - [`mcp_runtime`]: Loopback HTTP/JSON-RPC MCP server lifecycle & CSPRNG bearer tokens
+//! - [`acp_runtime`]: Unified cross-platform ACP chat orchestrator, harness discovery & managed install
 //! - [`recordings_store`]: Recordings folder scanner, pure-Rust diagnostics ZIP, portable trash
 //! - [`scene_assets`]: Portable scene wallpaper/clip/cursor/ONNX asset path resolution
 //! - [`auto_zoom`]: Deterministic click-clustered auto-zoom planner (`zoom-suggestions.ts` parity)
 //! - [`ffi`]: Pure C-ABI (`openscreen_app.h`) for macOS SwiftUI and external native consumers
 
-pub mod agent_host;
+pub mod acp_runtime;
 pub mod app_channel;
 pub mod audio_report;
 pub mod auto_zoom;

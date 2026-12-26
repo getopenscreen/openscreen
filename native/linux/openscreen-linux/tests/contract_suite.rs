@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use openscreen_core::ai::{MockWireTransport, ModelTurnOutput, AgentLoopConfig};
+use openscreen_acp::{AcpEvent, PermissionScope};
 use openscreen_core::document::{
     AssetKind, AxcutAsset, AxcutClip, AxcutTranscript, AxcutWord, RegionOrigin, WordSource,
 };
@@ -128,16 +128,33 @@ fn end_to_end_linux_headless_contracts() {
     assert!(correct_transcript_word(&mut ed.doc, "w1", "Salut"));
     assert_eq!(extract_transcript_words(&ed.doc)[0].text, "Salut");
 
-    let mut mock = MockWireTransport::from_turns([ModelTurnOutput {
-        text: "- Checked `openscreen-core`".into(),
-        tool_calls: Vec::new(),
-        usage: None,
-        raw_sse: None,
-    }]);
-    let ai_res = ed
-        .run_ai_prompt("Check timeline", &AgentLoopConfig::default(), &mut mock)
-        .unwrap();
-    assert!(markdown_to_pango_markup(&ai_res.answer).contains("<tt>openscreen-core</tt>"));
+    // ACP Chat reducer + Markdown-to-Pango contract
+    let mut acp_reducer = openscreen_linux::acp_ui::AcpChatReducer::new();
+    acp_reducer.begin_user_turn("Check timeline", ed.doc.clone());
+    acp_reducer.apply_event(
+        AcpEvent::ToolCallStart {
+            id: "tc_1".into(),
+            name: "mcp__openscreen__getProjectSummary".into(),
+            title: "Get project summary".into(),
+            scope: PermissionScope::OpenScreenMcpRead,
+            args_summary: None,
+        },
+        false,
+    );
+    acp_reducer.apply_event(
+        AcpEvent::TextDelta {
+            text: "- Checked `openscreen-core`".into(),
+        },
+        false,
+    );
+    acp_reducer.apply_event(
+        AcpEvent::TurnComplete {
+            stop_reason: "end_turn".into(),
+        },
+        false,
+    );
+    assert!(markdown_to_pango_markup("- Checked `openscreen-core`").contains("<tt>openscreen-core</tt>"));
+    assert_eq!(acp_reducer.entries.len(), 3);
 
     // Cutting word w1 [0.5..1.2] inside [0.0..10.0] yields 2 exported segments
     let scene = ed.export.build_scene_for_export(&ed.doc);

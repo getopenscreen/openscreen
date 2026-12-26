@@ -230,11 +230,12 @@ private func runOnMainActorSync<T: Sendable>(_ work: @MainActor () -> T) -> T {
     }
 }
 
+private final class MainActorAsyncResultBox<Value>: @unchecked Sendable {
+    var value: Value?
+}
+
 private func runOnMainActorAsyncSync<T: Sendable>(_ work: @escaping @MainActor () async -> T) -> T {
-    final class ResultBox<Value>: @unchecked Sendable {
-        var value: Value?
-    }
-    let box = ResultBox<T>()
+    let box = MainActorAsyncResultBox<T>()
     let sem = DispatchSemaphore(value: 0)
     Task { @MainActor in
         box.value = await work()
@@ -510,8 +511,16 @@ public final class AppServicesStore: ObservableObject {
     public let configDir: URL
     public let projectsDir: URL
     public let secretStore: SecretStoreProtocol
+    public let environment: [String: String]
     private let mcpRuntime: OpenScreenMcpRuntime
+    private let acpRuntime: OpenScreenAcpRuntime
     private let liveEditorBox = McpLiveEditorBridgeBox()
+    private var acpPollTask: Task<Void, Never>?
+    private var acpConnectTask: Task<Void, Never>?
+    private var acpConnectNonce: UInt64 = 0
+    private var acpPendingResumeSummary: String?
+    private var acpActiveTurnPreSnapshot: (turnId: String, prompt: String, snapshot: AxcutDocumentModel)?
+    private weak var acpActiveController: AppDocumentController?
 
     @Published public var darkMode: Bool = true {
         didSet {
@@ -529,6 +538,23 @@ public final class AppServicesStore: ObservableObject {
     @Published public private(set) var mcpStatus: McpRuntimeStatusDTO
     @Published public private(set) var sttProbe: SttProbeStatusDTO?
     @Published public private(set) var recordings: [RecordingFolderEntryDTO] = []
+    @Published public var acpConfig: AcpHarnessConfigDTO
+    @Published public private(set) var acpDetection: AcpDetectionSnapshotDTO?
+    @Published public private(set) var acpRegistryCatalog: [AcpRegistryAgentDTO] = []
+    @Published public private(set) var acpRegistryLoading: Bool = false
+    @Published public private(set) var acpRegistryError: String?
+    @Published public private(set) var acpManagedInstallInProgress: Bool = false
+    @Published public private(set) var acpManagedInstallStatus: String?
+    @Published public private(set) var acpManagedInstallError: String?
+    @Published public private(set) var acpIsConnected: Bool = false
+    @Published public private(set) var acpIsConnecting: Bool = false
+    @Published public private(set) var acpIsStreaming: Bool = false
+    @Published public private(set) var acpConnectOutcome: AcpConnectOutcomeDTO?
+    @Published public private(set) var acpSelectedModelId: String?
+    @Published public private(set) var acpSelectedModeId: String?
+    @Published public private(set) var acpActiveSessionId: String?
+    @Published public private(set) var acpConnectionError: String?
+    @Published public var acpChat: AcpChatTimelineState = AcpChatTimelineState()
     @Published public var autoZoomAfterRecording: Bool = false {
         didSet {
             UserDefaults.standard.set(autoZoomAfterRecording, forKey: "openscreen-auto-zoom-after-recording")
@@ -547,8 +573,21 @@ public final class AppServicesStore: ObservableObject {
     @Published public var isCapturingShortcut: Bool = false
     @Published public var credentialsRevision: Int = 0
 
+    public var hasFalApiKey: Bool {
+        OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) != nil
+    }
+
+    public func falMaskedPlaceholder() -> String? {
+        guard let resolved = OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment) else {
+            return nil
+        }
+        let preview = OpenScreenSecretAccounts.maskedPreview(resolved.key)
+        return resolved.fromEnv ? "Env (\(preview))" : "Keychain (\(preview))"
+    }
+
     public func notifyCredentialsChanged() {
         credentialsRevision &+= 1
+        refreshAcpDetection()
     }
 
     public var recordingsDirectory: URL {
@@ -562,7 +601,8 @@ public final class AppServicesStore: ObservableObject {
 
     public init(
         configDir: URL? = nil,
-        secretStore: SecretStoreProtocol = KeychainSecretStore()
+        secretStore: SecretStoreProtocol = KeychainSecretStore(),
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         let resolvedConfig = configDir
             ?? (try? OpenScreenAppServices.defaultConfigDir())
@@ -576,7 +616,9 @@ public final class AppServicesStore: ObservableObject {
         self.configDir = resolvedConfig
         self.projectsDir = resolvedProjects
         self.secretStore = secretStore
+        self.environment = environment
         self.mcpRuntime = OpenScreenMcpRuntime(projectsDirectory: resolvedProjects)
+        self.acpRuntime = OpenScreenAcpRuntime(mcpRuntime: mcpRuntime, configDirectory: resolvedConfig)
 
         let savedTheme = UserDefaults.standard.string(forKey: "openscreen-theme")
         let initialDark = (savedTheme != "light")
@@ -585,6 +627,8 @@ public final class AppServicesStore: ObservableObject {
 
         self.settings = (try? OpenScreenAppServices.loadSettings(configDir: resolvedConfig))
             ?? PersistedNativeSettingsDTO()
+        self.acpConfig = (try? OpenScreenAcpRuntime.loadConfig(configDir: resolvedConfig))
+            ?? AcpHarnessConfigDTO()
         self.stylePresets = (try? OpenScreenAppServices.listPresets(configDir: resolvedConfig)) ?? []
         self.studioPresets = (try? OpenScreenAppServices.studioPresets()) ?? []
         self.shortcuts = (try? OpenScreenAppServices.loadShortcuts(configDir: resolvedConfig))
@@ -605,6 +649,7 @@ public final class AppServicesStore: ObservableObject {
     }
 
     deinit {
+        acpRuntime.disconnect()
         mcpRuntime.clearLiveHost()
         mcpRuntime.stopAppChannel()
         mcpRuntime.stop()
@@ -859,6 +904,578 @@ public final class AppServicesStore: ObservableObject {
         mcpRuntime.stopAppChannel()
     }
 
+    // MARK: - Unified ACP Harness Runtime (`os_app_acp_*`)
+
+    public func saveAcpConfig() {
+        do {
+            try OpenScreenAcpRuntime.saveConfig(acpConfig, configDir: configDir)
+        } catch {
+            lastStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func refreshAcpDetectionSync() {
+        let dir = configDir
+        let fal = hasFalApiKey
+        if let snap = try? OpenScreenAcpRuntime.detectHarnesses(configDir: dir, hasFalKey: fal) {
+            acpDetection = snap
+        }
+    }
+
+    public func refreshAcpDetection() {
+        let dir = configDir
+        let fal = hasFalApiKey
+        Task { @MainActor [weak self] in
+            let snap = await Task.detached(priority: .utility) {
+                try? OpenScreenAcpRuntime.detectHarnesses(configDir: dir, hasFalKey: fal)
+            }.value
+            guard let self, let snap else { return }
+            self.acpDetection = snap
+        }
+    }
+
+    /// Opt-in ACP Registry catalog fetch — invoked ONLY on explicit user click of "Browse ACP Registry".
+    public func fetchAcpRegistryCatalog() {
+        guard !acpRegistryLoading else { return }
+        acpRegistryLoading = true
+        acpRegistryError = nil
+        Task { @MainActor [weak self] in
+            let result: Result<[AcpRegistryAgentDTO], Error> = await Task.detached(priority: .userInitiated) {
+                Result { try OpenScreenAcpRuntime.fetchRegistry() }
+            }.value
+            guard let self else { return }
+            self.acpRegistryLoading = false
+            switch result {
+            case let .success(agents):
+                self.acpRegistryCatalog = agents
+            case let .failure(error):
+                self.acpRegistryError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Opt-in SHA-256 verified managed OpenCode install — invoked ONLY on explicit user click of "Install OpenCode".
+    public func installManagedOpenCode() {
+        guard !acpManagedInstallInProgress else { return }
+        acpManagedInstallInProgress = true
+        acpManagedInstallStatus = nil
+        acpManagedInstallError = nil
+        let dir = configDir
+        Task { @MainActor [weak self] in
+            let result: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try OpenScreenAcpRuntime.installManagedOpenCode(configDir: dir) }
+            }.value
+            guard let self else { return }
+            self.acpManagedInstallInProgress = false
+            switch result {
+            case let .success(binaryURL):
+                self.acpConfig.managedOpencodePath = binaryURL.path
+                if self.acpConfig.harnessId == nil {
+                    self.acpConfig.harnessId = "opencode"
+                }
+                self.saveAcpConfig()
+                self.acpManagedInstallStatus = binaryURL.path
+                self.refreshAcpDetectionSync()
+            case let .failure(error):
+                self.acpManagedInstallError = error.localizedDescription
+            }
+        }
+    }
+
+    public func selectRegistryAgent(_ agent: AcpRegistryAgentDTO) {
+        acpConfig.harnessId = "custom"
+        acpConfig.customCommand = agent.command
+        acpConfig.customArgs = agent.args
+        saveAcpConfig()
+        refreshAcpDetectionSync()
+    }
+
+    public func acpHarnessEntry(id: String) -> AcpHarnessEntryDTO? {
+        acpDetection?.harnesses.first(where: { $0.id == id })
+    }
+
+    public func buildAcpProjectContext(from controller: AppDocumentController?) -> AcpProjectContextSummaryDTO {
+        guard let controller else {
+            return AcpProjectContextSummaryDTO(
+                projectTitle: "Current Project",
+                durationSec: 0,
+                clipCount: 0,
+                trackCount: 0,
+                allowEdits: acpConfig.allowOpenscreenEdits,
+                hasTranscript: false,
+                mcpServerName: "openscreen",
+                alwaysInjectFirstTurnHeader: true
+            )
+        }
+        let doc = controller.document
+        let hasTranscript = !doc.transcripts.isEmpty || doc.transcript != nil
+        return AcpProjectContextSummaryDTO(
+            projectTitle: doc.project.title.isEmpty ? "Untitled Project" : doc.project.title,
+            durationSec: controller.totalDurationSec,
+            clipCount: doc.timeline.clips.count,
+            trackCount: doc.audioTracks.count + (doc.timeline.clips.isEmpty ? 0 : 1),
+            allowEdits: acpConfig.allowOpenscreenEdits,
+            hasTranscript: hasTranscript,
+            mcpServerName: "openscreen",
+            alwaysInjectFirstTurnHeader: true
+        )
+    }
+
+    /// Connect to the chosen ACP harness, wiring OpenScreen Live MCP and starting event polling.
+    public func connectAcp(
+        harnessId: String? = nil,
+        useFalWithOpencode: Bool? = nil,
+        controller: AppDocumentController? = nil
+    ) async {
+        let targetHarness = harnessId ?? acpConfig.harnessId
+        guard let targetHarness, !targetHarness.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            acpConnectionError = "Choose an ACP harness first."
+            return
+        }
+        let targetUseFal = useFalWithOpencode ?? acpConfig.useFalWithOpencode
+        acpConfig.harnessId = targetHarness
+        acpConfig.useFalWithOpencode = targetUseFal
+        saveAcpConfig()
+
+        if let controller {
+            attachLiveEditorController(controller)
+            acpActiveController = controller
+        }
+
+        acpPollTask?.cancel()
+        acpPollTask = nil
+        acpConnectTask?.cancel()
+        acpConnectTask = nil
+        acpConnectNonce &+= 1
+        let nonce = acpConnectNonce
+
+        acpIsConnecting = true
+        acpIsConnected = false
+        acpIsStreaming = false
+        acpConnectionError = nil
+        acpChat.authBanner = nil
+        acpChat.lastError = nil
+
+        let falKey: String? = (targetHarness == "opencode" && targetUseFal)
+            ? OpenScreenSecretAccounts.resolveFalKey(in: secretStore, environment: environment)?.key
+            : nil
+
+        let activeSession = chatStore.sessions.first(where: { $0.id == chatStore.activeSessionId })
+        let resumeSessionId: String? = (activeSession?.harnessId == targetHarness)
+            ? activeSession?.acpSessionId
+            : nil
+
+        let req = AcpConnectRequestDTO(
+            harnessId: targetHarness,
+            useFalWithOpencode: targetUseFal,
+            falApiKey: falKey,
+            modelId: acpConfig.modelId,
+            modeId: acpConfig.modeId,
+            customCommand: acpConfig.customCommand,
+            customArgs: acpConfig.customArgs,
+            extraEnv: [:],
+            cwd: nil,
+            resumeSessionId: resumeSessionId,
+            projectContext: buildAcpProjectContext(from: controller ?? acpActiveController),
+            allowOpenscreenEdits: acpConfig.allowOpenscreenEdits
+        )
+
+        let runtime = acpRuntime
+        let task = Task.detached(priority: .userInitiated) { () -> Result<AcpConnectOutcomeDTO, Error> in
+            Result { try runtime.connect(request: req) }
+        }
+        acpConnectTask = Task { _ = await task.value }
+        let result = await task.value
+
+        guard acpConnectNonce == nonce else { return }
+        acpConnectTask = nil
+        acpIsConnecting = false
+
+        switch result {
+        case let .success(outcome):
+            acpConnectOutcome = outcome
+            acpIsConnected = true
+            acpActiveSessionId = outcome.sessionId
+            acpChat.activeSessionId = outcome.sessionId
+            acpChat.activeAgentName = outcome.agentName
+            acpChat.activeAgentVersion = outcome.agentVersion
+            acpChat.availableModels = outcome.models
+            acpChat.availableModes = outcome.modes
+            if let savedModel = acpConfig.modelId, outcome.models.contains(where: { $0.id == savedModel }) {
+                acpSelectedModelId = savedModel
+            } else {
+                acpSelectedModelId = outcome.models.first?.id ?? acpConfig.modelId
+            }
+            if let savedMode = acpConfig.modeId, outcome.modes.contains(where: { $0.id == savedMode }) {
+                acpSelectedModeId = savedMode
+            } else {
+                acpSelectedModeId = outcome.modes.first?.id ?? acpConfig.modeId
+            }
+            acpChat.selectedModelId = acpSelectedModelId
+            acpChat.selectedModeId = acpSelectedModeId
+
+            if !outcome.resumed && !acpChat.turns.isEmpty {
+                acpPendingResumeSummary = AcpChatTimelineState.buildResumeSummary(from: acpChat.turns)
+            } else {
+                acpPendingResumeSummary = nil
+            }
+            persistActiveAcpSession()
+            startAcpEventPollLoop()
+
+        case let .failure(error):
+            let desc = error.localizedDescription
+            acpIsConnected = false
+            acpConnectionError = desc
+            let lower = desc.lowercased()
+            let looksAuthOrQuota = lower.contains("auth") || lower.contains("login") || lower.contains("unauthorized")
+                || lower.contains("quota") || lower.contains("rate limit") || lower.contains("429") || lower.contains("401")
+            if looksAuthOrQuota {
+                let loginCmd = acpHarnessEntry(id: targetHarness)?.loginCommand
+                acpChat.authBanner = AcpAuthBanner(
+                    harnessId: targetHarness,
+                    message: desc,
+                    loginCommand: loginCmd,
+                    remediation: nil,
+                    authMethods: [],
+                    suggestFalFallback: true,
+                    isQuotaOrRateLimit: lower.contains("quota") || lower.contains("rate") || lower.contains("429")
+                )
+            }
+        }
+    }
+
+    public func switchToOpenCodeWithFal(controller: AppDocumentController? = nil) async {
+        acpConfig.harnessId = "opencode"
+        acpConfig.useFalWithOpencode = true
+        saveAcpConfig()
+        refreshAcpDetectionSync()
+        await connectAcp(harnessId: "opencode", useFalWithOpencode: true, controller: controller)
+    }
+
+    public func sendAcpPrompt(_ rawText: String, controller: AppDocumentController) async {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, acpIsConnected, !acpIsStreaming else { return }
+
+        attachLiveEditorController(controller)
+        acpActiveController = controller
+
+        let preSnapshot = controller.document
+        let turnId = acpChat.beginUserPrompt(trimmed)
+        acpActiveTurnPreSnapshot = (turnId: turnId, prompt: trimmed, snapshot: preSnapshot)
+        acpIsStreaming = true
+        acpConnectionError = nil
+        persistActiveAcpSession()
+
+        let ctx = buildAcpProjectContext(from: controller)
+        let resumeSummary = acpPendingResumeSummary
+        acpPendingResumeSummary = nil
+
+        let runtime = acpRuntime
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                try runtime.sendPrompt(
+                    text: trimmed,
+                    projectContext: ctx,
+                    resumeSummary: resumeSummary
+                )
+            }
+        }.value
+
+        if case let .failure(error) = result {
+            acpIsStreaming = false
+            acpChat.apply(
+                event: .error(
+                    code: .protocolError,
+                    message: error.localizedDescription,
+                    remediation: nil,
+                    suggestFalFallback: false
+                ),
+                activeHarnessId: acpConfig.harnessId,
+                defaultLoginCommand: acpConfig.harnessId.flatMap { acpHarnessEntry(id: $0)?.loginCommand }
+            )
+            acpActiveTurnPreSnapshot = nil
+            persistActiveAcpSession()
+        }
+    }
+
+    public func cancelAcpTurn(stoppedLabel: String = "Stopped.") {
+        guard acpIsConnected else { return }
+        try? acpRuntime.cancel()
+        acpIsStreaming = false
+        acpChat.markCancelled(stoppedLabel: stoppedLabel)
+        commitActiveTurnUndoSnapshotIfNeeded()
+        persistActiveAcpSession()
+    }
+
+    public func respondAcpPermission(requestId: String, optionId: String?, allow: Bool) {
+        acpChat.resolvePendingPermission(requestId: requestId)
+        let runtime = acpRuntime
+        Task.detached(priority: .userInitiated) {
+            try? runtime.respondPermission(requestId: requestId, optionId: optionId, allow: allow)
+        }
+    }
+
+    public func setAcpModel(_ modelId: String) {
+        acpSelectedModelId = modelId
+        acpChat.selectedModelId = modelId
+        acpConfig.modelId = modelId
+        saveAcpConfig()
+        persistActiveAcpSession()
+        if acpIsConnected {
+            let runtime = acpRuntime
+            Task.detached(priority: .userInitiated) {
+                try? runtime.setModel(modelId)
+            }
+        }
+    }
+
+    public func setAcpMode(_ modeId: String) {
+        acpSelectedModeId = modeId
+        acpChat.selectedModeId = modeId
+        acpConfig.modeId = modeId
+        saveAcpConfig()
+        if acpIsConnected {
+            let runtime = acpRuntime
+            Task.detached(priority: .userInitiated) {
+                try? runtime.setMode(modeId)
+            }
+        }
+    }
+
+    public func disconnectAcp() {
+        acpConnectNonce &+= 1
+        acpPollTask?.cancel()
+        acpPollTask = nil
+        acpConnectTask?.cancel()
+        acpConnectTask = nil
+        acpRuntime.disconnect()
+        acpIsConnected = false
+        acpIsConnecting = false
+        acpIsStreaming = false
+        acpConnectOutcome = nil
+        acpActiveSessionId = nil
+        acpActiveTurnPreSnapshot = nil
+        acpChat.isStreaming = false
+        acpChat.pendingPermissions.removeAll()
+        acpChat.planEntries.removeAll()
+    }
+
+    private func startAcpEventPollLoop() {
+        acpPollTask?.cancel()
+        acpPollTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.acpIsConnected {
+                self.drainAcpEventsOnce()
+                let sleepNs: UInt64 = self.acpIsStreaming ? 50_000_000 : 200_000_000
+                try? await Task.sleep(nanoseconds: sleepNs)
+            }
+        }
+    }
+
+    public func drainAcpEventsOnce() {
+        guard let events = try? acpRuntime.pollEvents(), !events.isEmpty else { return }
+        let activeHarness = acpConfig.harnessId
+        let defaultLogin = activeHarness.flatMap { acpHarnessEntry(id: $0)?.loginCommand }
+        var shouldPersist = false
+
+        for event in events {
+            if case let .permissionRequest(requestId, _, _, _, scope, options) = event,
+               AcpWizardHelper.isAutoApprovable(scope: scope, allowOpenscreenEdits: acpConfig.allowOpenscreenEdits) {
+                let allowOpt = options.first(where: { $0.kind == .allowOnce })?.optionId
+                    ?? options.first(where: { $0.kind.isAllow })?.optionId
+                try? acpRuntime.respondPermission(requestId: requestId, optionId: allowOpt, allow: true)
+                continue
+            }
+
+            let effect = acpChat.apply(
+                event: event,
+                activeHarnessId: activeHarness,
+                defaultLoginCommand: defaultLogin
+            )
+            acpIsStreaming = acpChat.isStreaming
+            acpSelectedModelId = acpChat.selectedModelId ?? acpSelectedModelId
+            acpSelectedModeId = acpChat.selectedModeId ?? acpSelectedModeId
+            if let sid = acpChat.activeSessionId {
+                acpActiveSessionId = sid
+            }
+
+            switch effect {
+            case .turnFinished:
+                commitActiveTurnUndoSnapshotIfNeeded()
+                shouldPersist = true
+            case .authOrQuotaFailed:
+                commitActiveTurnUndoSnapshotIfNeeded()
+                shouldPersist = true
+            case .none, .permissionRequested:
+                break
+            }
+        }
+
+        if shouldPersist {
+            persistActiveAcpSession()
+        }
+    }
+
+    private func commitActiveTurnUndoSnapshotIfNeeded() {
+        guard let active = acpActiveTurnPreSnapshot else { return }
+        acpActiveTurnPreSnapshot = nil
+        if let controller = acpActiveController {
+            acpChat.recordUndoSnapshotIfMutated(
+                turnId: active.turnId,
+                summary: active.prompt,
+                before: active.snapshot,
+                after: controller.document
+            )
+        }
+    }
+
+    private func restoreAcpDocumentSnapshot(_ snapshot: AxcutDocumentModel, onto controller: AppDocumentController) {
+        let restoredLegacy = snapshot.legacyEditor
+        controller.mutate { doc in
+            doc = snapshot
+        }
+        if controller.document.legacyEditor != restoredLegacy {
+            controller.document.legacyEditor = restoredLegacy
+            controller.hydrateCompositionFromLegacyEditor()
+            controller.syncCoreDocumentFromModel()
+        }
+        controller.narration.reload(controller)
+        controller.selection = nil
+    }
+
+    @discardableResult
+    public func undoLastAcpAiEdit(controller: AppDocumentController) -> Bool {
+        guard let entry = acpChat.popLastUndoSnapshot() else { return false }
+        restoreAcpDocumentSnapshot(entry.snapshot, onto: controller)
+        return true
+    }
+
+    @discardableResult
+    public func undoAcpAiEdit(forTurnId turnId: String, controller: AppDocumentController) -> Bool {
+        guard let entry = acpChat.popUndoSnapshot(forTurnId: turnId) else { return false }
+        restoreAcpDocumentSnapshot(entry.snapshot, onto: controller)
+        return true
+    }
+
+    public func rewindAcpChat(toTurnId turnId: String, controller: AppDocumentController) {
+        if acpIsStreaming {
+            cancelAcpTurn()
+        }
+        if let snapshot = acpChat.rewind(toTurnId: turnId) {
+            restoreAcpDocumentSnapshot(snapshot, onto: controller)
+        }
+        persistActiveAcpSession()
+    }
+
+    public func openAcpProject(id: String) {
+        guard id != chatProjectId else { return }
+        if acpIsConnected || acpIsConnecting {
+            disconnectAcp()
+        }
+        openChatStore(projectId: id)
+        hydrateAcpStateFromActiveChatSession()
+    }
+
+    public func createNewAcpSession() {
+        if acpIsStreaming {
+            cancelAcpTurn()
+        }
+        if acpIsConnected {
+            disconnectAcp()
+        }
+        let idx = chatStore.sessions.count + 1
+        let rec = ChatSessionRecordDTO(
+            id: "chat_\(UUID().uuidString.prefix(8))",
+            title: "Session \(idx)",
+            updatedAt: ISO8601DateFormatter().string(from: Date()),
+            messages: [],
+            harnessId: acpConfig.harnessId,
+            acpSessionId: nil,
+            modelId: acpSelectedModelId ?? acpConfig.modelId,
+            uiEntries: []
+        )
+        chatStore.sessions.append(rec)
+        chatStore.activeSessionId = rec.id
+        saveChatStore()
+        acpChat.turns = []
+        acpChat.pendingPermissions = []
+        acpChat.planEntries = []
+        acpChat.aiEditUndoStack = []
+        acpChat.authBanner = nil
+        acpPendingResumeSummary = nil
+    }
+
+    public func selectAcpSession(id: String) {
+        guard chatStore.sessions.contains(where: { $0.id == id }) else { return }
+        if acpIsStreaming {
+            cancelAcpTurn()
+        }
+        if acpIsConnected {
+            disconnectAcp()
+        }
+        chatStore.activeSessionId = id
+        saveChatStore()
+        hydrateAcpStateFromActiveChatSession()
+    }
+
+    public func deleteAcpSession(id: String) {
+        if acpIsStreaming {
+            cancelAcpTurn()
+        }
+        if chatStore.sessions.count <= 1 {
+            chatStore.sessions[0].messages = []
+            chatStore.sessions[0].uiEntries = []
+            chatStore.sessions[0].acpSessionId = nil
+            chatStore.sessions[0].title = "Session 1"
+            acpChat.turns = []
+            acpChat.aiEditUndoStack = []
+            acpChat.pendingPermissions = []
+            acpChat.planEntries = []
+        } else {
+            chatStore.sessions.removeAll { $0.id == id }
+            if !chatStore.sessions.contains(where: { $0.id == chatStore.activeSessionId }) {
+                chatStore.activeSessionId = chatStore.sessions[0].id
+            }
+            selectAcpSession(id: chatStore.activeSessionId)
+            return
+        }
+        saveChatStore()
+    }
+
+    public func hydrateAcpStateFromActiveChatSession() {
+        acpChat.pendingPermissions = []
+        acpChat.planEntries = []
+        acpChat.aiEditUndoStack = []
+        acpChat.authBanner = nil
+        acpChat.isStreaming = false
+        if let active = chatStore.sessions.first(where: { $0.id == chatStore.activeSessionId }) {
+            acpChat.turns = AcpChatTimelineState.hydrateTurns(from: active)
+            acpPendingResumeSummary = AcpChatTimelineState.buildResumeSummary(from: acpChat.turns)
+        } else {
+            acpChat.turns = []
+            acpPendingResumeSummary = nil
+        }
+    }
+
+    public func persistActiveAcpSession() {
+        guard !chatProjectId.isEmpty else { return }
+        let activeId = chatStore.activeSessionId
+        if let idx = chatStore.sessions.firstIndex(where: { $0.id == activeId }) {
+            chatStore.sessions[idx].messages = acpChat.toLegacyMessages()
+            chatStore.sessions[idx].uiEntries = acpChat.toPersistedUiEntries()
+            chatStore.sessions[idx].harnessId = acpConfig.harnessId
+            chatStore.sessions[idx].acpSessionId = acpActiveSessionId ?? chatStore.sessions[idx].acpSessionId
+            chatStore.sessions[idx].modelId = acpSelectedModelId ?? acpConfig.modelId
+            if let firstUser = acpChat.turns.first(where: { $0.role == .user }) {
+                let preview = firstUser.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !preview.isEmpty {
+                    chatStore.sessions[idx].title = String(preview.prefix(28))
+                }
+            }
+            chatStore.sessions[idx].updatedAt = ISO8601DateFormatter().string(from: Date())
+            saveChatStore()
+        }
+    }
+
     // MARK: - Recordings Manager & Diagnostics ZIP
 
     public func refreshRecordings() {
@@ -880,9 +1497,9 @@ public final class AppServicesStore: ObservableObject {
             mcpTokenPresent: tokenPresent,
             recordingsDir: recordingsDirectory.path,
             settingsDir: configDir.path,
-            llmProvider: settings.llmConfig.provider,
-            modelId: settings.llmConfig.model,
-            allowAgentEdits: settings.llmConfig.allowAgentEdits ?? true,
+            llmProvider: acpConfig.harnessId ?? "acp-none",
+            modelId: acpSelectedModelId ?? acpConfig.modelId ?? "",
+            allowAgentEdits: acpConfig.allowOpenscreenEdits,
             ttsProviderIdx: 0,
             ttsVoice: settings.ttsAudioConfig.ttsVoice,
             sttLanguage: settings.ttsAudioConfig.sttLanguage,

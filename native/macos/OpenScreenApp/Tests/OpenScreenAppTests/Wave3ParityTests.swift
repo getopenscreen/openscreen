@@ -337,23 +337,10 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertTrue(frReview.setup?.contains("Voix & Synchro labiale") == true)
     }
 
-    // MARK: - P1-8: AI Settings V3 4 Tabs & Provider Defaults (No stale `deepseek-v4-pro`)
+    // MARK: - P1-8: AI Settings V3 4 Tabs (MCP | ACP Harness | Transcription | Voice, Lip-Sync & Translation)
 
-    func testAiSettingsFourTabsAndNoStaleDeepseekModelOnOpenAI() {
-        XCTAssertEqual(SettingsTab.allCases, [.mcp, .chatAI, .transcription, .voiceLipSync])
-        guard let openAiSpec = SettingsViewModel.canonicalEightProviders.first(where: { $0.id == "openai" }) else {
-            XCTFail("Expected OpenAI provider spec")
-            return
-        }
-        XCTAssertEqual(openAiSpec.defaultModel, "gpt-4o")
-        let resolvedStale = SettingsViewModel.displayModel(
-            for: openAiSpec,
-            activeProvider: "openai",
-            activeModel: "deepseek-v4-pro",
-            isConfigured: true
-        )
-        XCTAssertEqual(resolvedStale, "gpt-4o")
-        XCTAssertNotEqual(resolvedStale, "deepseek-v4-pro")
+    func testAiSettingsFourTabsUseAcpHarness() {
+        XCTAssertEqual(SettingsTab.allCases, [.mcp, .acpHarness, .transcription, .voiceLipSync])
     }
 
     // MARK: - P1-12: ONNX Probe Hides Camera Background When Absent
@@ -381,7 +368,8 @@ final class Wave3ParityTests: XCTestCase {
         XCTAssertEqual(fr.string("export.loopGif"), "Lire le GIF en boucle")
         XCTAssertEqual(fr.string("menu.newProject"), "Nouveau projet")
         XCTAssertEqual(fr.string("settings.aiTitle"), "Réglages IA")
-        XCTAssertEqual(fr.string("settings.tab.voiceLipSync"), "Voix & Synchro labiale")
+        XCTAssertEqual(fr.string("settings.tab.acpHarness"), "Agent ACP")
+        XCTAssertEqual(fr.string("settings.tab.voiceLipSync"), "Voix, Synchro & Traduction")
         XCTAssertEqual(fr.string("inspector.bringBack"), "Rétablir ce passage")
         XCTAssertEqual(fr.string("inspector.deleteZoom"), "Supprimer le zoom")
         XCTAssertEqual(fr.string("inspector.deleteAnnotation"), "Supprimer l’annotation")

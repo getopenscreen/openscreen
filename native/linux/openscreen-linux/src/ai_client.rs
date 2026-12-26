@@ -1,90 +1,67 @@
-//! Real `HttpsSseTransport` wiring for `ChatStripPanelWidget` using
-//! `openscreen_core::ai_http` and `LinuxSecretServiceStore`.
+//! Clean `fal.ai` key lookup and one-shot subtitle/caption translation client for Linux.
+//!
+//! Chat editing runs exclusively through external ACP agents via `openscreen_app::acp_runtime`.
+//! This module intentionally contains ZERO custom LLM agent loops or SSE chat loops.
 
-use std::path::Path;
+use std::collections::BTreeMap;
 
 use anyhow::Result;
-use openscreen_app::agent_host::{run_mcp_chat_turn, DEFAULT_CHAT_MAX_TURNS};
-use openscreen_core::ai::{
-    get_provider_definition, AgentLoopConfig, AgentRunResult, ChatMessage,
+use openscreen_app::settings_store::resolve_tts_api_key;
+use openscreen_app::transcript_ops::{
+    translate_segments_via_fal, translate_segments_via_fal_with_base_url,
+    DEFAULT_FAL_TRANSLATE_MODEL,
 };
-use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig, TextDeltaCallback};
-use openscreen_core::document::AxcutDocument;
-use openscreen_core::secrets::{
-    resolve_provider_api_key, CredentialSource, SecretStore, SecretString,
-};
+use openscreen_core::secrets::{SecretStore, SecretString};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedProviderAuth {
-    pub provider_id: String,
-    pub model: String,
-    pub base_url: Option<String>,
-    pub api_key: Option<SecretString>,
-    pub source: CredentialSource,
+/// Resolve the configured `fal.ai` API key from environment (`FAL_KEY` / `FAL_API_KEY`)
+/// or the Linux Secret Service vault (`openscreen.llm.fal` / legacy `openscreen.tts.fal`).
+pub fn resolve_fal_api_key(vault: &dyn SecretStore) -> Option<SecretString> {
+    resolve_tts_api_key(vault, "fal")
+        .ok()
+        .and_then(|(secret, _)| secret)
+        .filter(|s| !s.is_empty())
 }
 
-pub fn resolve_provider_auth(
+/// Return `true` when a non-empty `fal.ai` API key is available in vault or environment.
+pub fn has_fal_api_key(vault: &dyn SecretStore) -> bool {
+    resolve_fal_api_key(vault).is_some()
+}
+
+/// One-shot subtitle translation routed through `openscreen_app::transcript_ops::translate_segments_via_fal`
+/// using the `fal.ai` key stored in the vault.
+pub fn translate_captions_via_fal(
     vault: &dyn SecretStore,
-    provider_id: &str,
-    model_override: Option<&str>,
-    base_url_override: Option<&str>,
-) -> Result<ResolvedProviderAuth> {
-    let def = get_provider_definition(provider_id)
-        .ok_or_else(|| anyhow::anyhow!("unsupported provider `{provider_id}`"))?;
-    let (api_key, source) = resolve_provider_api_key(vault, def.id, def.env_keys)?;
-    let model = model_override
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or(def.default_model)
-        .to_string();
-    if model.is_empty() {
-        anyhow::bail!("No model chosen for `{}`. Open AI settings to pick one.", def.id);
-    }
-    let base_url = base_url_override
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-        .map(ToOwned::to_owned);
-    Ok(ResolvedProviderAuth {
-        provider_id: def.id.to_string(),
-        model,
-        base_url,
-        api_key,
-        source,
-    })
+    model: Option<&str>,
+    target_lang_label: &str,
+    segments: &[(String, String)],
+) -> Result<BTreeMap<String, String>> {
+    let key = resolve_fal_api_key(vault).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Missing fal.ai API key for subtitle translation. Save your fal.ai key in AI Settings -> Voice & Lip-Sync."
+        )
+    })?;
+    translate_segments_via_fal(key, model, target_lang_label, segments)
 }
 
-/// Execute one agent turn against a real `HttpsSseTransport` endpoint (HTTPS via curl on Linux
-/// or plain HTTP loopback `http://127.0.0.1:<port>` for local gateways and integration tests)
-/// backed by the SSOT `openscreen-mcp` tool host.
-pub fn run_live_https_agent_turn(
-    config_dir: &Path,
-    doc: &AxcutDocument,
-    history: &[ChatMessage],
-    user_prompt: &str,
-    auth: &ResolvedProviderAuth,
-    allow_agent_edits: bool,
-    on_delta: Option<TextDeltaCallback>,
-) -> Result<AgentRunResult> {
-    let key = auth.api_key.clone().unwrap_or_default();
-    if key.is_empty() && auth.base_url.is_none() {
-        anyhow::bail!(
-            "No API key configured for `{}`. Open AI Preferences to save a key in Secret Service.",
-            auth.provider_id
-        );
-    }
-    let cfg = HttpsTransportConfig::for_provider(&auth.provider_id, key, auth.base_url.as_deref())?;
-    let mut transport = HttpsSseTransport::new(cfg);
-    if let Some(cb) = on_delta {
-        transport.on_text_delta = Some(cb);
-    }
-    let loop_cfg = AgentLoopConfig {
-        provider_id: auth.provider_id.clone(),
-        model: auth.model.clone(),
-        allow_agent_edits,
-        reasoning_effort: None,
-        max_turns: DEFAULT_CHAT_MAX_TURNS,
-    };
-    run_mcp_chat_turn(config_dir, doc, history, user_prompt, &loop_cfg, &mut transport)
+/// Same as [`translate_captions_via_fal`] with an explicit base URL (for loopback tests).
+pub fn translate_captions_via_fal_with_base_url(
+    base_url: &str,
+    vault: &dyn SecretStore,
+    model: Option<&str>,
+    target_lang_label: &str,
+    segments: &[(String, String)],
+) -> Result<BTreeMap<String, String>> {
+    let key = resolve_fal_api_key(vault).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Missing fal.ai API key for subtitle translation. Save your fal.ai key in AI Settings -> Voice & Lip-Sync."
+        )
+    })?;
+    translate_segments_via_fal_with_base_url(base_url, key, model, target_lang_label, segments)
+}
+
+/// Default `fal.ai` OpenRouter model used for caption translation.
+pub fn default_fal_translate_model() -> &'static str {
+    DEFAULT_FAL_TRANSLATE_MODEL
 }
 
 #[cfg(test)]
@@ -93,18 +70,27 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{Shutdown, TcpListener};
 
-    use openscreen_core::document::create_empty_document;
-    use openscreen_core::secrets::{llm_secret_account, InMemorySecretStore};
+    use openscreen_app::settings_store::tts_secret_account;
+    use openscreen_core::secrets::InMemorySecretStore;
 
     #[test]
-    fn https_sse_transport_executes_loopback_sse_with_vault_secret() {
+    fn fal_caption_translation_uses_vault_key_and_rejects_missing_key() {
         let vault = InMemorySecretStore::new();
+        let segs = vec![("s1".to_string(), "Hello world".to_string())];
+
+        if std::env::var("FAL_KEY").is_err() && std::env::var("FAL_API_KEY").is_err() {
+            assert!(!has_fal_api_key(&vault));
+            let err = translate_captions_via_fal(&vault, None, "French (fr)", &segs).unwrap_err();
+            assert!(err.to_string().contains("fal.ai"));
+        }
+
         vault
             .set_secret(
-                &llm_secret_account("openai"),
-                &SecretString::new("sk-loopback-test"),
+                &tts_secret_account("fal"),
+                &SecretString::new("fal-test-key-linux-123"),
             )
             .unwrap();
+        assert!(has_fal_api_key(&vault));
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -128,16 +114,22 @@ mod tests {
             }
             let mut body = vec![0u8; content_length];
             reader.read_exact(&mut body).unwrap();
-            assert!(headers.contains("Authorization: Bearer sk-loopback-test"));
-            let sse_body = concat!(
-                "data: {\"choices\":[{\"delta\":{\"content\":\"Applied \"}}]}\n\n",
-                "data: {\"choices\":[{\"delta\":{\"content\":\"cut.\"}}]}\n\n",
-                "data: [DONE]\n\n"
-            );
+            let body_str = String::from_utf8_lossy(&body);
+            assert!(headers.contains("Authorization: Key "));
+            assert!(!body_str.contains("\"tools\""));
+
+            let json_body = serde_json::json!({
+                "choices": [{
+                    "message": {
+                        "content": "{\"s1\":\"Bonjour le monde\"}"
+                    }
+                }]
+            })
+            .to_string();
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse_body.len(),
-                sse_body
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                json_body.len(),
+                json_body
             );
             sock.write_all(resp.as_bytes()).unwrap();
             sock.flush().unwrap();
@@ -145,14 +137,15 @@ mod tests {
         });
 
         let base = format!("http://127.0.0.1:{port}");
-        let auth = resolve_provider_auth(&vault, "openai", Some("gpt-4o"), Some(&base)).unwrap();
-        assert_eq!(auth.source, CredentialSource::Vault);
-
-        let doc = create_empty_document("ai_http", "AI HTTP", "2026-01-01T00:00:00Z");
-        let tmp = std::env::temp_dir().join("openscreen_linux_ai_client_test");
-        let res = run_live_https_agent_turn(&tmp, &doc, &[], "Summarize", &auth, true, None).unwrap();
-        assert_eq!(res.answer, "Applied cut.");
-        assert_eq!(res.final_history.len(), 2);
+        let translated = translate_captions_via_fal_with_base_url(
+            &base,
+            &vault,
+            Some(default_fal_translate_model()),
+            "French (fr)",
+            &segs,
+        )
+        .unwrap();
+        assert_eq!(translated.get("s1").map(String::as_str), Some("Bonjour le monde"));
         server.join().unwrap();
     }
 }

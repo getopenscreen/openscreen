@@ -12,8 +12,6 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use openscreen_core::ai::{build_wire_request, AgentTransport, ChatMessage, ChatRole};
-use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use openscreen_core::document::{
     AssetKind, AudioTrackKind, AxcutAsset, AxcutAssetAudio, AxcutAudioTrack, AxcutCameraTrack,
     AxcutClip, AxcutDocument, AxcutTranscript, AxcutTranscriptSegment, AxcutTrimRange, AxcutWord,
@@ -1800,49 +1798,110 @@ pub fn spawn_managed_whisper_server(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("failed to start whisper-stt-server")))
 }
 
-/// Translate transcript segments into `target_lang_label` via the configured LLM provider.
-pub fn translate_segments_via_llm(
-    provider_id: &str,
-    model: &str,
-    base_url_override: Option<&str>,
+/// Default `fal.ai` OpenRouter model used for one-shot subtitle translation.
+pub const DEFAULT_FAL_TRANSLATE_MODEL: &str = "google/gemini-4-hydrogen";
+
+/// Clean, agent-loop-free one-shot subtitle translation over `fal.ai`'s OpenRouter
+/// OpenAI-compatible chat completions endpoint (`Authorization: Key <FAL_KEY>`,
+/// ZERO tools, ZERO agent loop).
+pub fn translate_segments_via_fal(
     api_key: SecretString,
+    model: Option<&str>,
+    target_lang_label: &str,
+    segments: &[(String, String)],
+) -> Result<BTreeMap<String, String>> {
+    translate_segments_via_fal_with_base_url(
+        openscreen_acp::FAL_OPENROUTER_BASE_URL,
+        api_key,
+        model,
+        target_lang_label,
+        segments,
+    )
+}
+
+/// Same as [`translate_segments_via_fal`] with an explicit base URL (for loopback tests).
+pub fn translate_segments_via_fal_with_base_url(
+    base_url: &str,
+    api_key: SecretString,
+    model: Option<&str>,
     target_lang_label: &str,
     segments: &[(String, String)],
 ) -> Result<BTreeMap<String, String>> {
     if segments.is_empty() {
         bail!("No transcript segments to translate");
     }
-    let cfg = HttpsTransportConfig::for_provider(provider_id, api_key, base_url_override)?;
-    let mut transport = HttpsSseTransport::new(cfg);
+    let key = api_key.expose().trim();
+    if key.is_empty() {
+        bail!("Missing fal.ai API key for subtitle translation");
+    }
+    let chosen_model = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_FAL_TRANSLATE_MODEL);
 
     let payload = serde_json::json!(segments
         .iter()
         .map(|(id, text)| serde_json::json!({ "id": id, "text": text }))
         .collect::<Vec<_>>());
-
-    let sys = format!(
+    let system_prompt = format!(
         "You are a concise subtitle translator. Translate every JSON item's `text` into {target_lang_label}. \
          Reply ONLY with a single raw JSON object mapping each `id` to its translated string, with no markdown fences."
     );
-    let user_msg = ChatMessage {
-        id: next_unique_id("tr_req"),
-        role: ChatRole::User,
-        content: payload.to_string(),
-        created_at: "2026-12-12T00:00:00Z".to_owned(),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-    };
-    let (_, body) = build_wire_request(provider_id, model, &sys, &[user_msg], &[], None, true)?;
-    let turn = transport.complete_turn(&body)?;
-    let cleaned = turn
-        .text
+    let body = serde_json::json!({
+        "model": chosen_model,
+        "stream": false,
+        "temperature": 0.2,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": payload.to_string() }
+        ]
+    });
+    let body_bytes = serde_json::to_vec(&body)?;
+    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let auth_header = format!("Key {key}");
+    let headers = [
+        ("Authorization", auth_header.as_str()),
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json"),
+    ];
+    let (status, resp_bytes) = openscreen_core::ai_http::post_json(
+        &endpoint,
+        &headers,
+        &body_bytes,
+        Duration::from_secs(60),
+    )?;
+    if !(200..=299).contains(&status) {
+        let preview = String::from_utf8_lossy(&resp_bytes);
+        let snippet: String = preview.trim().chars().take(240).collect();
+        bail!("fal.ai translation returned HTTP {status}: {snippet}");
+    }
+    let resp_val: serde_json::Value = serde_json::from_slice(&resp_bytes)
+        .context("fal.ai translation response was not valid JSON")?;
+    let raw_content = resp_val
+        .pointer("/choices/0/message/content")
+        .and_then(|v| {
+            if let Some(s) = v.as_str() {
+                Some(s.to_owned())
+            } else if let Some(arr) = v.as_array() {
+                let joined: String = arr
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(serde_json::Value::as_str))
+                    .collect();
+                (!joined.is_empty()).then_some(joined)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| anyhow::anyhow!("fal.ai translation response missing choices[0].message.content"))?;
+
+    let cleaned = raw_content
         .trim()
         .trim_start_matches("```json")
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
     let parsed: BTreeMap<String, String> = serde_json::from_str(cleaned)
-        .with_context(|| format!("LLM translation did not return valid JSON map: {cleaned}"))?;
+        .with_context(|| format!("fal.ai translation did not return valid JSON map: {cleaned}"))?;
     Ok(parsed)
 }
 
@@ -2539,5 +2598,79 @@ mod tests {
                 .and_then(|w| w.clip_id.as_deref()),
             Some(doc.timeline.clips[2].id.as_str())
         );
+    }
+
+    #[test]
+    fn translate_segments_via_fal_sends_key_auth_without_tools_and_parses_map() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{Shutdown, TcpListener};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            let mut content_length = 0usize;
+            let mut auth = String::new();
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).unwrap();
+            assert!(req_line.starts_with("POST /v1/chat/completions "), "got {req_line}");
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).unwrap();
+                if n == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    } else if k.trim().eq_ignore_ascii_case("authorization") {
+                        auth = v.trim().to_string();
+                    }
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(auth, "Key fal_test_translate_key");
+            let val: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(val["model"], DEFAULT_FAL_TRANSLATE_MODEL);
+            assert_eq!(val["stream"], false);
+            assert!(val.get("tools").is_none(), "one-shot translation must pass ZERO tools");
+
+            let resp_body = serde_json::json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "```json\n{\"s1\":\"Bonjour le monde\",\"s2\":\"Bienvenue\"}\n```"
+                    }
+                }]
+            })
+            .to_string();
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            sock.write_all(http.as_bytes()).unwrap();
+            sock.flush().unwrap();
+            let _ = sock.shutdown(Shutdown::Write);
+        });
+
+        let segments = vec![
+            ("s1".to_string(), "Hello world".to_string()),
+            ("s2".to_string(), "Welcome".to_string()),
+        ];
+        let translated = translate_segments_via_fal_with_base_url(
+            &format!("http://127.0.0.1:{port}/v1"),
+            SecretString::new("fal_test_translate_key".to_string()),
+            None,
+            "French",
+            &segments,
+        )
+        .unwrap();
+        assert_eq!(translated.get("s1").map(String::as_str), Some("Bonjour le monde"));
+        assert_eq!(translated.get("s2").map(String::as_str), Some("Bienvenue"));
+
+        server.join().unwrap();
     }
 }

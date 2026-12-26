@@ -260,7 +260,26 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.inspector.export_srt_btn;
     let _ = &win.inspector.export_vtt_btn;
     let _ = &win.chat.composer;
-    let _ = &win.chat.reasoning_dropdown;
+    assert_eq!(win.chat.acp_wizard_root.widget_name().as_str(), "chat-acp-wizard");
+    assert_eq!(
+        win.chat.acp_permission_box.widget_name().as_str(),
+        "chat-acp-permission-box"
+    );
+    assert_eq!(
+        win.chat.acp_auth_banner_box.widget_name().as_str(),
+        "chat-acp-auth-banner"
+    );
+    assert_eq!(
+        win.chat.acp_model_mode_row.widget_name().as_str(),
+        "chat-acp-model-mode"
+    );
+    let _ = &win.chat.harness_pill_label;
+    let _ = &win.chat.check_again_btn;
+    let _ = &win.chat.allow_edits_switch;
+    let _ = &win.chat.browse_registry_btn;
+    let _ = &win.chat.model_dropdown;
+    let _ = &win.chat.mode_dropdown;
+    let _ = &win.chat.switch_harness_btn;
     let _ = &win.chat.stop_btn;
     let _ = &win.chat.undo_ai_btn;
     for id in [
@@ -281,6 +300,10 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "cap.style_and_position",
         "cap.translate_and_export",
         "chat.composer_and_controls",
+        "chat.acp_wizard",
+        "chat.acp_permission_card",
+        "chat.acp_auth_remediation",
+        "chat.acp_model_mode",
     ] {
         wired.insert(id.to_string());
     }
@@ -291,7 +314,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "dlg.export.gif_options",
         "dlg.export.post_actions",
         "dlg.settings.mcp",
-        "dlg.settings.chat_ai",
+        "dlg.settings.acp_harness",
         "dlg.settings.stt",
         "dlg.settings.voice",
         "dlg.edit_clip.full",

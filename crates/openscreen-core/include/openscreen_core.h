@@ -125,7 +125,6 @@ struct OsStatus os_store_checkpoint_create_json(
     struct OsOwnedStr *out_json);
 
 struct OsStatus os_stt_model_manifest_json(struct OsOwnedStr *out_json);
-struct OsStatus os_ai_providers_json(struct OsOwnedStr *out_json);
 struct OsStatus os_migrate_safestorage_json(
     const char *user_data_ptr,
     size_t user_data_len,
@@ -164,11 +163,6 @@ struct OsStatus os_redo(
     struct OsDocument *doc,
     struct OsHistory *history,
     struct OsOwnedStr *out_label);
-struct OsStatus os_ai_chat_turn_json(
-    struct OsDocument *doc,
-    const char *req_json_ptr,
-    size_t req_json_len,
-    struct OsOwnedStr *out_result_json);
 struct OsStatus os_stt_transcribe_json(
     const char *req_json_ptr,
     size_t req_json_len,

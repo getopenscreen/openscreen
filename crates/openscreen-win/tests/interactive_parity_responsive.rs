@@ -589,7 +589,6 @@ fn tooltips_and_help_popovers_including_settings_sync_mode_and_modals() {
     // 2. Settings -> Voice & Lip-Sync -> Sync Mode `?` help button & interactive popover
     state.dialog = ActiveDialog::Settings;
     state.settings_tab = SettingsTab::VoiceLipSync;
-    state.settings_provider_detail_open = true;
     state.apply_panel_action(InspectorControlAction::SelectFalVideoModel(
         "sync-lipsync-v2-pro".into(),
     ));

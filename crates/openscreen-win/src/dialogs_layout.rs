@@ -563,9 +563,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 width: pw,
                 height: ph,
             };
-            let track_x = panel.x + 24.0;
-            let track_w = panel.width - 48.0;
-            let tab_y = panel.y + 84.0;
+            let header = settings_dialog_header_layout(state, panel);
+            let track_x = header.track_rect.x;
+            let track_w = header.track_rect.width;
+            let tab_y = header.tab_y;
             let tab_h = 30.0_f32;
             let tab_pad = 4.0_f32;
             let tab_gap = 4.0_f32;
@@ -639,9 +640,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
 
             let body_rect = RectF {
                 x: panel.x + 20.0,
-                y: panel.y + 132.0,
+                y: header.body_top,
                 width: panel.width - 40.0,
-                height: (panel.height - 150.0).max(160.0),
+                height: (panel.y + panel.height - header.body_top - 18.0).max(160.0),
             };
             // Generous 16px internal card padding
             let ix = body_rect.x + 16.0;
@@ -3921,6 +3922,185 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
     }
 }
 
+/// Conservative word-and-path-aware wrapped line count estimator matching DirectWrite's
+/// `DWRITE_WORD_WRAPPING_WRAP` behavior (breaks on whitespace, `/`, `\`, and `-`, and splits
+/// long unbroken tokens across lines).
+pub(crate) fn estimate_wrapped_lines(
+    text: &str,
+    available_width: f32,
+    avg_char_width: f32,
+    max_lines: usize,
+) -> usize {
+    if text.trim().is_empty() || max_lines == 0 {
+        return 0;
+    }
+    let cpl = (available_width / avg_char_width.max(1.0))
+        .floor()
+        .max(12.0) as usize;
+    let mut total_lines = 0usize;
+    for raw_line in text.split('\n') {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            total_lines += 1;
+            continue;
+        }
+        let mut cur_len = 0usize;
+        let mut line_count = 1usize;
+        let mut chunk_len = 0usize;
+        let mut pending_space = false;
+
+        let flush_chunk = |cur_len: &mut usize,
+                           line_count: &mut usize,
+                           len: usize,
+                           has_leading_space: bool| {
+            if len == 0 {
+                return;
+            }
+            let space = usize::from(has_leading_space && *cur_len > 0);
+            if *cur_len > 0 && *cur_len + space + len > cpl {
+                *line_count += 1;
+                *cur_len = 0;
+            } else {
+                *cur_len += space;
+            }
+            if len > cpl {
+                let extra = (len - 1) / cpl;
+                *line_count += extra;
+                *cur_len = len - extra * cpl;
+            } else {
+                *cur_len += len;
+            }
+        };
+
+        for ch in trimmed.chars() {
+            if ch.is_whitespace() {
+                if chunk_len > 0 {
+                    flush_chunk(&mut cur_len, &mut line_count, chunk_len, pending_space);
+                    chunk_len = 0;
+                }
+                pending_space = true;
+            } else {
+                chunk_len += 1;
+                if matches!(ch, '/' | '\\' | '-') {
+                    flush_chunk(&mut cur_len, &mut line_count, chunk_len, pending_space);
+                    chunk_len = 0;
+                    pending_space = false;
+                }
+            }
+        }
+        if chunk_len > 0 {
+            flush_chunk(&mut cur_len, &mut line_count, chunk_len, pending_space);
+        }
+        total_lines += line_count;
+    }
+    total_lines.clamp(1, max_lines)
+}
+
+/// Dynamic height for `ControlVisual::AcpStatusBanner` (11.5px title at `y + 5..21`,
+/// 10.8px wrapped subtitle at `y + 21` inside `(width - 20)` with clip height `(height - 24)`).
+pub(crate) fn acp_status_banner_height(
+    subtitle: &str,
+    banner_width: f32,
+    min_height: f32,
+) -> f32 {
+    let text_w = (banner_width - 20.0).max(40.0);
+    // 10.8px Geist Normal averages ~5.25px/char; 6.0px/char gives ~14% safety margin for wide glyphs.
+    let lines = estimate_wrapped_lines(subtitle, text_w, 6.0, 6);
+    if lines == 0 {
+        return min_height.max(32.0);
+    }
+    // Header (22px) + wrapped subtitle lines (16px/line vs ~14.8px Geist line height) + bottom pad (8px).
+    let needed = 22.0 + (lines as f32) * 16.0 + 8.0;
+    needed.max(min_height)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SettingsDialogHeaderLayout {
+    pub subtitle: String,
+    pub subtitle_rect: RectF,
+    pub subtitle_lines: usize,
+    pub track_rect: RectF,
+    pub tab_y: f32,
+    pub body_top: f32,
+}
+
+pub(crate) fn settings_dialog_subtitle(state: &EditorPilotState) -> String {
+    let fr = state.locale.starts_with("fr");
+    match state.settings_tab {
+        SettingsTab::Llm | SettingsTab::SafeStorageMigration => {
+            if fr {
+                "Connectez OpenCode, Claude Code, Codex ou tout agent ACP via OpenScreen Live MCP."
+            } else {
+                "Connect OpenCode, Claude Code, Codex, or any ACP agent via OpenScreen Live MCP."
+            }
+            .to_string()
+        }
+        SettingsTab::VoiceLipSync => {
+            if let Some(need) = crate::narration_media::setup_needed(state) {
+                crate::narration_media::hint(need, state)
+            } else if fr {
+                "Clé fal.ai pour Voix, Lip-Sync & Traduction des sous-titres. Le lip-sync utilise la caméra du clip ou votre vidéo de référence."
+            } else {
+                "fal.ai key for Voice, Lip-Sync & Caption Translation. Lip-sync uses the clip’s camera first, then your reference video."
+            }
+            .to_string()
+        }
+        SettingsTab::AudioStt => {
+            "Local Whisper speech-to-text models, default language, and custom terms.".to_string()
+        }
+        SettingsTab::Mcp => {
+            "Connect Claude Code, Codex, and local MCP clients over loopback HTTP.".to_string()
+        }
+    }
+}
+
+/// Shared SSOT header geometry for `ActiveDialog::Settings` so `dialogs_layout` and `gpu_dialogs`
+/// agree on wrapped subtitle height, tab track position, and scrollable body top.
+pub(crate) fn settings_dialog_header_layout(
+    state: &EditorPilotState,
+    panel: RectF,
+) -> SettingsDialogHeaderLayout {
+    let subtitle = settings_dialog_subtitle(state);
+    let sub_w = (panel.width - 56.0).max(120.0);
+    // 12.5px Geist Normal measures ~6.08px/char; 6.4px/char ensures clean wrapping before right edge.
+    let subtitle_lines = estimate_wrapped_lines(&subtitle, sub_w, 6.4, 2).max(1);
+    let (sub_y, sub_h, track_y, tab_y, body_top) = if subtitle_lines >= 2 {
+        (
+            panel.y + 50.0,
+            36.0,
+            panel.y + 92.0,
+            panel.y + 96.0,
+            panel.y + 144.0,
+        )
+    } else {
+        (
+            panel.y + 52.0,
+            20.0,
+            panel.y + 80.0,
+            panel.y + 84.0,
+            panel.y + 132.0,
+        )
+    };
+    SettingsDialogHeaderLayout {
+        subtitle,
+        subtitle_rect: RectF {
+            x: panel.x + 28.0,
+            y: sub_y,
+            width: sub_w,
+            height: sub_h,
+        },
+        subtitle_lines,
+        track_rect: RectF {
+            x: panel.x + 24.0,
+            y: track_y,
+            width: (panel.width - 48.0).max(200.0),
+            height: 38.0,
+        },
+        tab_y,
+        body_top,
+    }
+}
+
 /// Shared SSOT layout builder for BOTH the **AI Settings -> ACP Harness** tab (`compact = false`)
 /// and the inline **Chat Panel ACP Setup Wizard** (`compact = true`).
 pub(crate) fn layout_acp_harness_panel(
@@ -3965,9 +4145,14 @@ pub(crate) fn layout_acp_harness_panel(
         });
         y += 26.0;
 
+        let sub_txt = tr(
+            "Pick an ACP agent below to edit this project live.",
+            "Choisissez un agent ACP ci-dessous pour éditer ce projet en direct.",
+        );
+        let sub_h = acp_status_banner_height(sub_txt, iw, 38.0);
         out.push(PanelControl {
             id: format!("{prefix}.subtitle"),
-            rect: RectF { x: ix, y, width: iw, height: 38.0 },
+            rect: RectF { x: ix, y, width: iw, height: sub_h },
             kind: PanelControlKind::SectionHeader,
             label: tr("OpenScreen Live MCP", "OpenScreen Live MCP").into(),
             value_label: String::new(),
@@ -3976,15 +4161,11 @@ pub(crate) fn layout_acp_harness_panel(
             swatch_colors: None,
             visual: ControlVisual::AcpStatusBanner {
                 tone: AcpBannerTone::Info,
-                subtitle: tr(
-                    "Pick an ACP agent below to edit this project live.",
-                    "Choisissez un agent ACP ci-dessous pour éditer ce projet en direct.",
-                )
-                .into(),
+                subtitle: sub_txt.into(),
             },
             action: InspectorControlAction::None,
         });
-        y += 44.0;
+        y += sub_h + 6.0;
     } else {
         let reg_w = 148.0_f32;
         let chk_w = 96.0_f32;
@@ -4170,9 +4351,10 @@ pub(crate) fn layout_acp_harness_panel(
         y += 38.0;
     }
     if let Some(ref err) = state.acp.install_error {
+        let err_h = acp_status_banner_height(err, iw, 44.0);
         out.push(PanelControl {
             id: format!("{prefix}.installErr"),
-            rect: RectF { x: ix, y, width: iw, height: 42.0 },
+            rect: RectF { x: ix, y, width: iw, height: err_h },
             kind: PanelControlKind::SectionHeader,
             label: tr("OpenCode install failed", "Échec installation OpenCode").into(),
             value_label: String::new(),
@@ -4185,11 +4367,12 @@ pub(crate) fn layout_acp_harness_panel(
             },
             action: InspectorControlAction::None,
         });
-        y += 48.0;
+        y += err_h + 6.0;
     } else if let Some(ref st) = state.acp.install_status {
+        let st_h = acp_status_banner_height(st, iw, 40.0);
         out.push(PanelControl {
             id: format!("{prefix}.installStatus"),
-            rect: RectF { x: ix, y, width: iw, height: 38.0 },
+            rect: RectF { x: ix, y, width: iw, height: st_h },
             kind: PanelControlKind::SectionHeader,
             label: "OpenCode".into(),
             value_label: String::new(),
@@ -4206,7 +4389,7 @@ pub(crate) fn layout_acp_harness_panel(
             },
             action: InspectorControlAction::None,
         });
-        y += 44.0;
+        y += st_h + 6.0;
     }
 
     // 3. Remaining Harnesses: Claude Code, Codex, Antigravity, DeepSeek Harness, Custom ACP
@@ -4346,9 +4529,10 @@ pub(crate) fn layout_acp_harness_panel(
         let badge = classify_harness_badge(&sel.status, fr);
         match badge.kind {
             AcpBadgeKind::Ready => {
+                let diag_h = acp_status_banner_height(&badge.detail, iw, 42.0);
                 out.push(PanelControl {
                     id: format!("{prefix}.diag"),
-                    rect: RectF { x: ix, y, width: iw, height: 42.0 },
+                    rect: RectF { x: ix, y, width: iw, height: diag_h },
                     kind: PanelControlKind::SectionHeader,
                     label: format!("{} · {}", sel.label, badge.label),
                     value_label: String::new(),
@@ -4361,15 +4545,19 @@ pub(crate) fn layout_acp_harness_panel(
                     },
                     action: InspectorControlAction::None,
                 });
-                y += 48.0;
+                y += diag_h + 6.0;
             }
             AcpBadgeKind::MissingAdapter => {
-                let diag_h = if compact { 76.0 } else { 64.0 };
                 let detail_line = if badge.install_steps.is_empty() {
                     badge.detail
                 } else {
                     format!("{} {}", badge.detail, badge.install_steps.join(" "))
                 };
+                let diag_h = acp_status_banner_height(
+                    &detail_line,
+                    iw,
+                    if compact { 76.0 } else { 58.0 },
+                );
                 out.push(PanelControl {
                     id: format!("{prefix}.diag"),
                     rect: RectF { x: ix, y, width: iw, height: diag_h },
@@ -4403,12 +4591,16 @@ pub(crate) fn layout_acp_harness_panel(
                 y += 34.0;
             }
             AcpBadgeKind::NotInstalled => {
-                let diag_h = if compact { 72.0 } else { 58.0 };
                 let steps_txt = if badge.install_steps.is_empty() {
                     badge.detail
                 } else {
                     badge.install_steps.join(" · ")
                 };
+                let diag_h = acp_status_banner_height(
+                    &steps_txt,
+                    iw,
+                    if compact { 72.0 } else { 58.0 },
+                );
                 out.push(PanelControl {
                     id: format!("{prefix}.diag"),
                     rect: RectF { x: ix, y, width: iw, height: diag_h },
@@ -4444,7 +4636,11 @@ pub(crate) fn layout_acp_harness_panel(
                 }
             }
             AcpBadgeKind::SandboxBlocked => {
-                let diag_h = if compact { 76.0 } else { 64.0 };
+                let diag_h = acp_status_banner_height(
+                    &badge.detail,
+                    iw,
+                    if compact { 76.0 } else { 64.0 },
+                );
                 out.push(PanelControl {
                     id: format!("{prefix}.diag"),
                     rect: RectF { x: ix, y, width: iw, height: diag_h },
@@ -4529,9 +4725,10 @@ pub(crate) fn layout_acp_harness_panel(
             });
             y += 40.0;
         } else if let Some(ref err) = state.acp.registry_error {
+            let err_h = acp_status_banner_height(err, iw, 44.0);
             out.push(PanelControl {
                 id: format!("{prefix}.regErr"),
-                rect: RectF { x: ix, y, width: iw, height: 44.0 },
+                rect: RectF { x: ix, y, width: iw, height: err_h },
                 kind: PanelControlKind::SectionHeader,
                 label: tr("ACP Registry error", "Erreur Registre ACP").into(),
                 value_label: String::new(),
@@ -4544,7 +4741,7 @@ pub(crate) fn layout_acp_harness_panel(
                 },
                 action: InspectorControlAction::None,
             });
-            y += 50.0;
+            y += err_h + 6.0;
         } else if state.acp.registry_agents.is_empty() {
             out.push(PanelControl {
                 id: format!("{prefix}.regEmpty"),
@@ -4607,9 +4804,10 @@ pub(crate) fn layout_acp_harness_panel(
 
     // 8. Connection error banner (if any) + quick OpenCode + fal.ai shortcut on auth/quota error
     if let Some(ref err) = state.acp.connection_error {
+        let err_h = acp_status_banner_height(err, iw, 50.0);
         out.push(PanelControl {
             id: format!("{prefix}.connErr"),
-            rect: RectF { x: ix, y, width: iw, height: 50.0 },
+            rect: RectF { x: ix, y, width: iw, height: err_h },
             kind: PanelControlKind::SectionHeader,
             label: tr("Connection failed", "Échec de connexion").into(),
             value_label: String::new(),
@@ -4622,7 +4820,7 @@ pub(crate) fn layout_acp_harness_panel(
             },
             action: InspectorControlAction::None,
         });
-        y += 56.0;
+        y += err_h + 6.0;
         if state.acp.auth_banner.is_some() {
             out.push(PanelControl {
                 id: format!("{prefix}.connSwitchFal"),

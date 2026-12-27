@@ -2829,6 +2829,9 @@ impl HudPilotState {
     }
 
     pub fn is_action_locked(&self, act: &HudHitAction) -> bool {
+        if matches!(act, HudHitAction::CloseHud) {
+            return false;
+        }
         if self.saving {
             return true;
         }
@@ -2844,7 +2847,7 @@ impl HudPilotState {
                 | HudHitAction::OpenDeviceSettings
                 | HudHitAction::ToggleCursor
                 | HudHitAction::ToggleLanguageMenu
-                | HudHitAction::CloseHud
+                | HudHitAction::OpenStudio
         )
     }
 

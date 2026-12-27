@@ -1249,10 +1249,31 @@ pub struct ManagedInstallSpec {
     pub harness_id: HarnessId,
     pub release_tag: String,
     pub download_url: String,
+    /// Primary checksum manifest URL (`SHA256SUMS` on anomalyco/opencode v2.6.7+).
     pub checksums_url: String,
+    /// Fallback checksum manifest URLs tried on HTTP 404 (e.g. legacy `checksums.txt`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_checksums_urls: Vec<String>,
     pub archive_format: String,
     pub binary_name: String,
     pub install_subdir: String,
+}
+
+impl ManagedInstallSpec {
+    /// Ordered list of checksum manifest URLs to try (`SHA256SUMS` first, then
+    /// legacy `checksums.txt` fallback).
+    pub fn checksums_candidate_urls(&self) -> Vec<&str> {
+        let mut urls = Vec::with_capacity(1 + self.fallback_checksums_urls.len());
+        if !self.checksums_url.is_empty() {
+            urls.push(self.checksums_url.as_str());
+        }
+        for url in &self.fallback_checksums_urls {
+            if !url.is_empty() && !urls.contains(&url.as_str()) {
+                urls.push(url.as_str());
+            }
+        }
+        urls
+    }
 }
 
 /// Return verified official standalone OpenCode release metadata for `(os, arch)`.
@@ -1287,11 +1308,145 @@ pub fn opencode_managed_install_spec(os: TargetOs, arch: &str) -> Option<Managed
         harness_id: HarnessId::OpenCode,
         release_tag,
         download_url: format!("{base}/{asset_name}"),
-        checksums_url: format!("{base}/checksums.txt"),
+        checksums_url: format!("{base}/SHA256SUMS"),
+        fallback_checksums_urls: vec![format!("{base}/checksums.txt")],
         archive_format: archive_format.to_string(),
         binary_name: binary_name.to_string(),
         install_subdir: "tools/opencode".to_string(),
     })
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn normalize_manifest_filename(raw: &str) -> &str {
+    let trimmed = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim_start_matches('*');
+    let without_dot = trimmed
+        .strip_prefix("./")
+        .or_else(|| trimmed.strip_prefix(".\\"))
+        .unwrap_or(trimmed);
+    without_dot.rsplit(['/', '\\']).next().unwrap_or("")
+}
+
+/// Parse a `SHA256SUMS` or `checksums.txt` manifest (GNU `sha256sum` text/binary
+/// style, `./`-prefixed paths, or BSD `SHA256 (file) = hash` style) to extract
+/// the lowercase 64-character hex SHA-256 digest for `asset_filename`.
+pub fn parse_checksum_manifest_for_asset(raw: &str, asset_filename: &str) -> Option<String> {
+    let target = asset_filename.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        // BSD format: `SHA256 (<filename>) = <64-hex>`
+        if let Some(rest) = trimmed
+            .strip_prefix("SHA256")
+            .or_else(|| trimmed.strip_prefix("sha256"))
+        {
+            let rest = rest.trim_start();
+            if let Some(inner) = rest.strip_prefix('(') {
+                if let Some((file_part, after_paren)) = inner.split_once(')') {
+                    if let Some(hash) = after_paren.trim_start().strip_prefix('=').map(str::trim) {
+                        if is_sha256_hex(hash)
+                            && normalize_manifest_filename(file_part).eq_ignore_ascii_case(target)
+                        {
+                            return Some(hash.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        // GNU format: `<64-hex>  <filename>`, `<64-hex> *<filename>`, `<64-hex>  ./<filename>`
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        if !is_sha256_hex(hash) {
+            continue;
+        }
+        let Some(file_tok) = parts.next() else {
+            continue;
+        };
+        if normalize_manifest_filename(file_tok).eq_ignore_ascii_case(target) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Detect whether an HTTP fetch error indicates HTTP 404 Not Found (Windows
+/// WinHTTP `"HTTP 404"` or Unix `curl -fsSL` `"error: 404"`).
+pub fn is_http_404_error(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}").to_ascii_lowercase();
+    text.contains("http 404")
+        || text.contains("error: 404")
+        || text.contains("404 not found")
+        || text.contains("status 404")
+}
+
+/// Resolve the expected SHA-256 digest for `asset_filename` by trying each
+/// candidate manifest URL in `spec.checksums_candidate_urls()` in order
+/// (`SHA256SUMS` first, falling back to `checksums.txt` on HTTP 404).
+pub fn resolve_checksum_from_spec<F>(
+    spec: &ManagedInstallSpec,
+    asset_filename: &str,
+    mut fetch_bytes: F,
+) -> Result<String>
+where
+    F: FnMut(&str) -> Result<Vec<u8>>,
+{
+    let candidates = spec.checksums_candidate_urls();
+    if candidates.is_empty() {
+        bail!("OpenCode install spec has no checksum manifest URL configured");
+    }
+
+    let mut last_err: Option<anyhow::Error> = None;
+    for (idx, url) in candidates.iter().enumerate() {
+        let is_last = idx + 1 == candidates.len();
+        match fetch_bytes(url) {
+            Ok(bytes) => {
+                let text = String::from_utf8(bytes).with_context(|| {
+                    format!("OpenCode checksum manifest from {url} was not valid UTF-8")
+                })?;
+                if let Some(sha) = parse_checksum_manifest_for_asset(&text, asset_filename) {
+                    return Ok(sha);
+                }
+                let missing = anyhow!(
+                    "OpenCode checksum manifest at {url} did not contain a SHA-256 entry for `{asset_filename}`"
+                );
+                if is_last {
+                    return Err(missing);
+                }
+                last_err = Some(missing);
+            }
+            Err(err) => {
+                if !is_last && is_http_404_error(&err) {
+                    last_err = Some(err.context(format!(
+                        "OpenCode checksum manifest not found at {url}"
+                    )));
+                    continue;
+                }
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to download OpenCode checksums from {url} (check internet connectivity)"
+                    )
+                });
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| {
+        anyhow!("failed to resolve OpenCode SHA-256 checksum for `{asset_filename}`")
+    }))
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 digest (zero external crate dependencies).
@@ -2111,20 +2266,167 @@ mod tests {
 
     #[test]
     fn opencode_managed_install_specs_cover_all_desktop_platforms() {
-        let win = opencode_managed_install_spec(TargetOs::Windows, "x86_64").unwrap();
-        assert_eq!(win.binary_name, "opencode.exe");
-        assert_eq!(win.archive_format, "zip");
-        assert_eq!(win.install_subdir, "tools/opencode");
-
-        let mac = opencode_managed_install_spec(TargetOs::MacOs, "aarch64").unwrap();
-        assert_eq!(mac.binary_name, "opencode");
-        assert!(mac.download_url.contains("darwin-arm64"));
-
-        let linux = opencode_managed_install_spec(TargetOs::Linux, "x86_64").unwrap();
-        assert_eq!(linux.archive_format, "tar.gz");
-        assert!(linux.download_url.contains("linux-x64"));
+        let cases = [
+            (
+                TargetOs::Windows,
+                "x86_64",
+                "opencode-windows-x64.zip",
+                "zip",
+                "opencode.exe",
+            ),
+            (
+                TargetOs::Windows,
+                "aarch64",
+                "opencode-windows-arm64.zip",
+                "zip",
+                "opencode.exe",
+            ),
+            (
+                TargetOs::MacOs,
+                "aarch64",
+                "opencode-darwin-arm64.zip",
+                "zip",
+                "opencode",
+            ),
+            (
+                TargetOs::MacOs,
+                "x86_64",
+                "opencode-darwin-x64.zip",
+                "zip",
+                "opencode",
+            ),
+            (
+                TargetOs::Linux,
+                "x86_64",
+                "opencode-linux-x64.tar.gz",
+                "tar.gz",
+                "opencode",
+            ),
+            (
+                TargetOs::Linux,
+                "aarch64",
+                "opencode-linux-arm64.tar.gz",
+                "tar.gz",
+                "opencode",
+            ),
+        ];
+        for (os, arch, asset, fmt, bin) in cases {
+            let spec = opencode_managed_install_spec(os, arch).unwrap();
+            assert_eq!(spec.binary_name, bin);
+            assert_eq!(spec.archive_format, fmt);
+            assert_eq!(spec.install_subdir, "tools/opencode");
+            assert!(
+                spec.download_url.ends_with(&format!("/{asset}")),
+                "unexpected download_url: {}",
+                spec.download_url
+            );
+            assert!(
+                spec.checksums_url.ends_with("/SHA256SUMS"),
+                "primary checksums_url must target SHA256SUMS, got {}",
+                spec.checksums_url
+            );
+            let candidates = spec.checksums_candidate_urls();
+            assert_eq!(candidates.len(), 2);
+            assert!(candidates[0].ends_with("/SHA256SUMS"));
+            assert!(candidates[1].ends_with("/checksums.txt"));
+        }
 
         assert!(opencode_managed_install_spec(TargetOs::Linux, "mips").is_none());
+    }
+
+    #[test]
+    fn parse_checksum_manifest_handles_gnu_binary_relative_bsd_and_exact_asset_match() {
+        let manifest = "\u{feff}# OpenCode release checksums\r\n\
+3c983d26dba540fd984ba5c49af219ac5dc59067ee45ed3b293e500b6dbd3ea6  opencode-windows-x64-baseline.zip\r\n\
+F0714EB89B2DC8390B75F1A739F7AC6BD1A873B046DB6673672DD9D8D939F1C2  opencode-windows-x64.zip\r\n\
+bef0125416678332c391f9ef3f806b4b83961350572017f8639c6ded2660c385 *opencode-windows-arm64.zip\n\
+528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217  ./opencode-linux-x64.tar.gz\n\
+0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184 *./dist/opencode-linux-arm64.tar.gz\n\
+SHA256 (opencode-darwin-arm64.zip) = d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51\n\
+SHA256 (./opencode-darwin-x64.zip) = b13e35a091aa5660a878ec47f572665c954259de610bdcbbe8377f2a6ee9350c\n";
+
+        // Must match exact filename, never `-baseline` variant.
+        assert_eq!(
+            parse_checksum_manifest_for_asset(manifest, "opencode-windows-x64.zip").as_deref(),
+            Some("f0714eb89b2dc8390b75f1a739f7ac6bd1a873b046db6673672dd9d8d939f1c2")
+        );
+        assert_eq!(
+            parse_checksum_manifest_for_asset(manifest, "opencode-windows-arm64.zip").as_deref(),
+            Some("bef0125416678332c391f9ef3f806b4b83961350572017f8639c6ded2660c385")
+        );
+        assert_eq!(
+            parse_checksum_manifest_for_asset(manifest, "opencode-linux-x64.tar.gz").as_deref(),
+            Some("528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217")
+        );
+        assert_eq!(
+            parse_checksum_manifest_for_asset(manifest, "opencode-linux-arm64.tar.gz").as_deref(),
+            Some("0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184")
+        );
+        assert_eq!(
+            parse_checksum_manifest_for_asset(manifest, "opencode-darwin-arm64.zip").as_deref(),
+            Some("d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51")
+        );
+        assert_eq!(
+            parse_checksum_manifest_for_asset(manifest, "opencode-darwin-x64.zip").as_deref(),
+            Some("b13e35a091aa5660a878ec47f572665c954259de610bdcbbe8377f2a6ee9350c")
+        );
+        assert!(parse_checksum_manifest_for_asset(manifest, "opencode-missing.zip").is_none());
+    }
+
+    #[test]
+    fn resolve_checksum_tries_sha256sums_first_and_falls_back_to_checksums_txt_on_404() {
+        let spec = opencode_managed_install_spec(TargetOs::Windows, "x86_64").unwrap();
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        // 1. Primary SHA256SUMS succeeds -> never requests checksums.txt.
+        let mut visited = Vec::new();
+        let resolved = resolve_checksum_from_spec(&spec, "opencode-windows-x64.zip", |url| {
+            visited.push(url.to_string());
+            Ok(format!("{digest}  opencode-windows-x64.zip\n").into_bytes())
+        })
+        .unwrap();
+        assert_eq!(resolved, digest);
+        assert_eq!(visited.len(), 1);
+        assert!(visited[0].ends_with("/SHA256SUMS"));
+
+        // 2. Primary SHA256SUMS returns HTTP 404 (WinHTTP style) -> falls back to checksums.txt.
+        let mut visited_fallback = Vec::new();
+        let resolved_fb = resolve_checksum_from_spec(&spec, "opencode-windows-x64.zip", |url| {
+            visited_fallback.push(url.to_string());
+            if url.ends_with("/SHA256SUMS") {
+                bail!("Update server returned HTTP 404");
+            }
+            Ok(format!("{digest}  opencode-windows-x64.zip\n").into_bytes())
+        })
+        .unwrap();
+        assert_eq!(resolved_fb, digest);
+        assert_eq!(visited_fallback.len(), 2);
+        assert!(visited_fallback[0].ends_with("/SHA256SUMS"));
+        assert!(visited_fallback[1].ends_with("/checksums.txt"));
+
+        // 3. Primary SHA256SUMS returns curl 404 -> falls back to checksums.txt.
+        let mut visited_curl = Vec::new();
+        let resolved_curl =
+            resolve_checksum_from_spec(&spec, "opencode-windows-x64.zip", |url| {
+                visited_curl.push(url.to_string());
+                if url.ends_with("/SHA256SUMS") {
+                    bail!("Update fetch failed: curl: (22) The requested URL returned error: 404");
+                }
+                Ok(format!("{digest} *./opencode-windows-x64.zip\n").into_bytes())
+            })
+            .unwrap();
+        assert_eq!(resolved_curl, digest);
+        assert_eq!(visited_curl.len(), 2);
+
+        // 4. Non-404 network error stops immediately without hiding connectivity failure.
+        let mut visited_offline = Vec::new();
+        let err = resolve_checksum_from_spec(&spec, "opencode-windows-x64.zip", |url| {
+            visited_offline.push(url.to_string());
+            bail!("curl: (6) Could not resolve host: github.com");
+        })
+        .unwrap_err();
+        assert_eq!(visited_offline.len(), 1);
+        assert!(format!("{err:#}").contains("Could not resolve host"));
     }
 
     #[test]

@@ -1438,6 +1438,179 @@ impl AcpUiState {
     }
 }
 
+/// Vertical metrics for pinned ACP chat chrome (shared SSOT between layout solver and tests).
+pub const ACP_PERM_CARD_HEIGHT: f32 = 98.0;
+pub const ACP_AUTH_CARD_LOGIN_HEIGHT: f32 = 114.0;
+pub const ACP_AUTH_CARD_SIMPLE_HEIGHT: f32 = 90.0;
+pub const ACP_FOOTER_BAR_HEIGHT: f32 = 26.0;
+pub const ACP_DOCK_ITEM_GAP: f32 = 6.0;
+pub const ACP_PLAN_BOTTOM_GAP: f32 = 8.0;
+
+/// Inputs for solving vertical placement of pinned ACP chat chrome inside `[body_top, body_bottom]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AcpChatChromeInput {
+    /// Top Y coordinate of the chat body (below the 48px header).
+    pub body_top: f32,
+    /// Bottom Y coordinate of the chat body (above the bottom composer strip).
+    pub body_bottom: f32,
+    /// Number of entries in `active_plan` (0 when no plan is active).
+    pub plan_entry_count: usize,
+    /// Whether an active blocking permission card (`Allow` / `Deny`) is pending.
+    pub has_permission: bool,
+    /// `Some(has_login_cmd)` when an auth/quota remediation banner is active.
+    pub auth_banner_has_login: Option<bool>,
+    /// Whether the footer bar is currently showing `Confirm revert / Cancel`.
+    pub has_confirm_revert: bool,
+}
+
+/// Solved vertical `(y, height)` slots for pinned ACP chat chrome plus remaining
+/// scrollable message feed region `[feed_top, feed_bottom]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AcpChatChromeLayout {
+    pub plan_slot: Option<(f32, f32)>,
+    pub perm_slot: Option<(f32, f32)>,
+    pub auth_slot: Option<(f32, f32)>,
+    pub footer_slot: Option<(f32, f32)>,
+    pub feed_top: f32,
+    pub feed_bottom: f32,
+}
+
+/// Solve non-overlapping vertical layout for pinned ACP chat chrome in strict priority order:
+///
+/// 1. Blocking permission card (`chat.perm.card`) — ALWAYS reserved first so `Allow` / `Deny`
+///    never silently vanish on compact chat heights (`960×680`, `1024×680`, `1280×720`, `1320×790`).
+/// 2. Auth / quota remediation banner (`chat.auth.card`) — ALWAYS prioritized over footer/plan.
+/// 3. Footer action bar (`Undo AI` / `Confirm revert` + `Switch harness`).
+/// 4. Pinned `Plan` checklist strip (`chat.plan`) — automatically collapses when vertical budget
+///    is tight so blocking cards and readable message feed retain precedence.
+pub fn compute_acp_chat_chrome_layout(input: AcpChatChromeInput) -> AcpChatChromeLayout {
+    let body_top = input.body_top;
+    let body_bottom = input.body_bottom.max(body_top);
+    let avail = (body_bottom - body_top).max(0.0);
+
+    let mut used = 0.0_f32;
+    let mut dock_count = 0usize;
+
+    // Priority 1: Blocking interactive permission request card (`Allow` / `Deny`).
+    let perm_h = if input.has_permission && avail >= 24.0 {
+        let h = ACP_PERM_CARD_HEIGHT.min(avail);
+        used += h;
+        dock_count += 1;
+        Some(h)
+    } else {
+        None
+    };
+
+    // Priority 2: Auth / Quota remediation banner.
+    let auth_h = if let Some(has_login) = input.auth_banner_has_login {
+        let pref_h = if has_login {
+            ACP_AUTH_CARD_LOGIN_HEIGHT
+        } else {
+            ACP_AUTH_CARD_SIMPLE_HEIGHT
+        };
+        let gap = if dock_count > 0 {
+            ACP_DOCK_ITEM_GAP
+        } else {
+            0.0
+        };
+        let rem = (avail - used - gap).max(0.0);
+        if rem >= pref_h {
+            used += gap + pref_h;
+            dock_count += 1;
+            Some(pref_h)
+        } else if dock_count == 0 && rem >= 58.0 {
+            used += rem;
+            dock_count += 1;
+            Some(rem)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // Priority 3: Pinned footer action bar (`Undo AI` / `Confirm revert` + `Switch harness`).
+    let footer_h = {
+        let gap = if dock_count > 0 {
+            ACP_DOCK_ITEM_GAP
+        } else {
+            0.0
+        };
+        let min_feed = if input.has_confirm_revert {
+            0.0
+        } else if dock_count > 0 {
+            38.0
+        } else {
+            36.0
+        };
+        if used + gap + ACP_FOOTER_BAR_HEIGHT + min_feed <= avail {
+            used += gap + ACP_FOOTER_BAR_HEIGHT;
+            dock_count += 1;
+            Some(ACP_FOOTER_BAR_HEIGHT)
+        } else {
+            None
+        }
+    };
+
+    // Priority 4: Informational pinned `Plan` checklist strip at top of chat body.
+    let plan_h = if input.plan_entry_count > 0 {
+        let shown = input.plan_entry_count.min(4);
+        let h = 24.0 + (shown as f32) * 16.0;
+        let feed_gap = if dock_count > 0 {
+            ACP_DOCK_ITEM_GAP
+        } else {
+            0.0
+        };
+        let min_feed = 32.0;
+        if used + feed_gap + h + ACP_PLAN_BOTTOM_GAP + min_feed <= avail {
+            Some(h)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // Place selected items cleanly inside `[body_top, body_bottom]` with zero overlap.
+    let mut cursor_top = body_top;
+    let plan_slot = plan_h.map(|h| {
+        let y = cursor_top;
+        cursor_top = y + h + ACP_PLAN_BOTTOM_GAP;
+        (y, h)
+    });
+
+    let mut cursor_bottom = body_bottom;
+    let mut placed_dock = false;
+    let mut place_bottom = |h_opt: Option<f32>| -> Option<(f32, f32)> {
+        let h = h_opt?;
+        if placed_dock {
+            cursor_bottom -= ACP_DOCK_ITEM_GAP;
+        }
+        cursor_bottom -= h;
+        placed_dock = true;
+        Some((cursor_bottom, h))
+    };
+
+    let footer_slot = place_bottom(footer_h);
+    let perm_slot = place_bottom(perm_h);
+    let auth_slot = place_bottom(auth_h);
+
+    let feed_bottom = if placed_dock {
+        (cursor_bottom - ACP_DOCK_ITEM_GAP).max(cursor_top)
+    } else {
+        cursor_bottom.max(cursor_top)
+    };
+
+    AcpChatChromeLayout {
+        plan_slot,
+        perm_slot,
+        auth_slot,
+        footer_slot,
+        feed_top: cursor_top,
+        feed_bottom,
+    }
+}
+
 /// SSOT per-item vertical layout metrics shared by `ui_model.rs` (scroll + controls)
 /// and `win_gpu.rs` (Direct2D rendering) for the active ACP Chat feed.
 #[derive(Debug, Clone)]
@@ -1912,5 +2085,607 @@ mod tests {
         assert!(pctx.allow_edits);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn rects_overlap(a: crate::ui_model::RectF, b: crate::ui_model::RectF) -> bool {
+        const EPS: f32 = 0.01;
+        a.width > 0.0
+            && a.height > 0.0
+            && b.width > 0.0
+            && b.height > 0.0
+            && a.x + a.width > b.x + EPS
+            && b.x + b.width > a.x + EPS
+            && a.y + a.height > b.y + EPS
+            && b.y + b.height > a.y + EPS
+    }
+
+    fn rect_inside(inner: crate::ui_model::RectF, outer: crate::ui_model::RectF) -> bool {
+        const EPS: f32 = 0.01;
+        inner.width > 0.0
+            && inner.height > 0.0
+            && inner.x >= outer.x - EPS
+            && inner.y >= outer.y - EPS
+            && inner.x + inner.width <= outer.x + outer.width + EPS
+            && inner.y + inner.height <= outer.y + outer.height + EPS
+    }
+
+    fn find_uia_node<'a>(
+        node: &'a crate::ui_model::UiAutomationNode,
+        automation_id: &str,
+    ) -> Option<&'a crate::ui_model::UiAutomationNode> {
+        if node.automation_id == automation_id {
+            return Some(node);
+        }
+        for child in &node.children {
+            if let Some(found) = find_uia_node(child, automation_id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn make_connected_chat_state_with_plan() -> crate::ui_model::EditorPilotState {
+        use crate::ui_model::{create_demo_project_document, EditorPilotState};
+        use openscreen_app::theme::ThemeMode;
+
+        let mut state =
+            EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en-US");
+        state.chat_open = true;
+        state.acp.apply_connect_outcome(
+            "claude-code".into(),
+            AcpConnectOutcome {
+                session_id: "sess_perm_layout".into(),
+                resumed: false,
+                agent_name: "Claude Code".into(),
+                agent_version: Some("1.0.0".into()),
+                supports_system_prompt: true,
+                models: vec![ModelOption {
+                    id: "claude-sonnet".into(),
+                    name: "Claude Sonnet".into(),
+                    description: None,
+                }],
+                modes: vec![ModeOption {
+                    id: "edit".into(),
+                    name: "Edit".into(),
+                    description: None,
+                }],
+                auth_methods: Vec::new(),
+                mcp_url: "http://127.0.0.1:47291/mcp".into(),
+            },
+        );
+        state.acp.begin_user_turn("Add zoom and narration".into(), Some(0));
+        state.apply_acp_event(AcpEvent::PlanUpdate {
+            entries: vec![
+                PlanEntry {
+                    content: "Inspect timeline clips".into(),
+                    priority: Some("high".into()),
+                    status: "completed".into(),
+                },
+                PlanEntry {
+                    content: "Generate voiceover track".into(),
+                    priority: Some("high".into()),
+                    status: "in_progress".into(),
+                },
+            ],
+        });
+        state.apply_acp_event(AcpEvent::TextDelta {
+            text: "Ready to execute the next step.".into(),
+        });
+        state
+    }
+
+    #[test]
+    fn chat_chrome_layout_prioritizes_permission_card_across_compact_panel_rects() {
+        // Test exact failing chat panel heights:
+        // - 392x341 (default 1320x790 window)
+        // - 340x280 (compact 960x680 / tight timeline height)
+        // - 392x375 (reported compact repro height)
+        // - 340x260 (ultra-compact height)
+        // - 392x411 (1440x860 window where Plan + Permission both fit)
+        for &(panel_w, panel_h, expect_plan_with_perm) in &[
+            (392.0_f32, 341.0_f32, false),
+            (340.0_f32, 280.0_f32, false),
+            (392.0_f32, 375.0_f32, false),
+            (340.0_f32, 260.0_f32, false),
+            (392.0_f32, 411.0_f32, true),
+        ] {
+            let panel_y = 57.0_f32;
+            let compact = panel_h < 380.0;
+            let composer_h = if compact { 80.0 } else { 98.0 };
+            let composer_pad = if compact { 10.0 } else { 16.0 };
+            let composer_gap = if compact { 8.0 } else { 12.0 };
+            let composer_y = panel_y + (panel_h - composer_h - composer_pad).max(0.0);
+            let body_top = panel_y + 52.0;
+            let body_bottom = (composer_y - composer_gap).max(body_top);
+
+            let lay = compute_acp_chat_chrome_layout(AcpChatChromeInput {
+                body_top,
+                body_bottom,
+                plan_entry_count: 2,
+                has_permission: true,
+                auth_banner_has_login: None,
+                has_confirm_revert: false,
+            });
+            let (py, ph) = lay
+                .perm_slot
+                .unwrap_or_else(|| panic!("perm_slot missing at {panel_w}x{panel_h}"));
+            assert_eq!(
+                ph, ACP_PERM_CARD_HEIGHT,
+                "full permission card height expected at {panel_w}x{panel_h}"
+            );
+            assert!(
+                py >= body_top && py + ph <= body_bottom,
+                "perm_slot ({py}..{}) must stay inside body ({body_top}..{body_bottom}) at {panel_w}x{panel_h}",
+                py + ph
+            );
+            assert_eq!(
+                lay.plan_slot.is_some(),
+                expect_plan_with_perm,
+                "plan_slot presence mismatch at {panel_w}x{panel_h}"
+            );
+            assert!(
+                lay.feed_top <= lay.feed_bottom,
+                "feed bounds inverted at {panel_w}x{panel_h}"
+            );
+            if let Some((pl_y, pl_h)) = lay.plan_slot {
+                assert!(
+                    pl_y + pl_h + ACP_PLAN_BOTTOM_GAP <= py,
+                    "plan overlaps perm at {panel_w}x{panel_h}"
+                );
+            }
+            if let Some((fy, fh)) = lay.footer_slot {
+                assert!(
+                    py + ph + ACP_DOCK_ITEM_GAP <= fy && fy + fh <= body_bottom,
+                    "perm overlaps footer at {panel_w}x{panel_h}"
+                );
+            }
+
+            // When no permission is pending, the 2-item Plan renders cleanly even at 392x341 & 340x280.
+            if panel_h >= 280.0 {
+                let idle = compute_acp_chat_chrome_layout(AcpChatChromeInput {
+                    body_top,
+                    body_bottom,
+                    plan_entry_count: 2,
+                    has_permission: false,
+                    auth_banner_has_login: None,
+                    has_confirm_revert: false,
+                });
+                assert!(
+                    idle.plan_slot.is_some(),
+                    "2-item Plan must reappear when no permission is pending at {panel_w}x{panel_h}"
+                );
+            }
+
+            // Auth remediation banner with login command never vanishes either.
+            let auth_lay = compute_acp_chat_chrome_layout(AcpChatChromeInput {
+                body_top,
+                body_bottom,
+                plan_entry_count: 2,
+                has_permission: false,
+                auth_banner_has_login: Some(true),
+                has_confirm_revert: false,
+            });
+            let (ay, ah) = auth_lay
+                .auth_slot
+                .unwrap_or_else(|| panic!("auth_slot missing at {panel_w}x{panel_h}"));
+            assert!(
+                ah >= 90.0 && ay >= body_top && ay + ah <= body_bottom,
+                "auth_slot ({ay}..{}) must fit inside body ({body_top}..{body_bottom}) at {panel_w}x{panel_h}",
+                ay + ah
+            );
+        }
+    }
+
+    #[test]
+    fn permission_card_always_rendered_and_clickable_across_all_window_sizes_and_tiers() {
+        use crate::ui_model::{
+            build_uia_tree, compute_editor_layout, hit_test_editor_ui, ControlVisual,
+            InspectorControlAction, RectF, UiControlHit,
+        };
+
+        let tiers = [
+            (
+                "perm_mcp",
+                "mcp__openscreen__addZoom",
+                "Add 2x zoom region",
+                "Timeline mutation at 2.0s",
+                PermissionScope::OpenScreenMcpMutation,
+            ),
+            (
+                "perm_paid",
+                "mcp__openscreen__generateNarration",
+                "Generate paid voiceover",
+                "Estimated cost via fal.ai",
+                PermissionScope::OpenScreenPaidMedia,
+            ),
+            (
+                "perm_ext",
+                "bash",
+                "Run shell command",
+                "ffmpeg -version",
+                PermissionScope::ExternalLocalAction,
+            ),
+        ];
+
+        struct ViewportCase {
+            win_w: f32,
+            win_h: f32,
+            inspector_open: bool,
+            forced_chat_w: Option<f32>,
+            expected_chat_dim: Option<(f32, f32)>,
+        }
+
+        // Cover every supported desktop window size (including exact 392x341 at 1320x790,
+        // 392x411 at 1440x860, compact 960x680 with and without inspector, 1024x680, 1280x720,
+        // and the minimum 760x540 floor):
+        let viewports = [
+            ViewportCase {
+                win_w: 1320.0,
+                win_h: 790.0,
+                inspector_open: true,
+                forced_chat_w: None,
+                expected_chat_dim: Some((392.0, 341.0)),
+            },
+            ViewportCase {
+                win_w: 960.0,
+                win_h: 680.0,
+                inspector_open: true,
+                forced_chat_w: None,
+                expected_chat_dim: None,
+            },
+            ViewportCase {
+                win_w: 960.0,
+                win_h: 680.0,
+                inspector_open: false,
+                forced_chat_w: Some(340.0),
+                expected_chat_dim: Some((340.0, 300.0)),
+            },
+            ViewportCase {
+                win_w: 1024.0,
+                win_h: 680.0,
+                inspector_open: true,
+                forced_chat_w: None,
+                expected_chat_dim: None,
+            },
+            ViewportCase {
+                win_w: 1280.0,
+                win_h: 720.0,
+                inspector_open: true,
+                forced_chat_w: None,
+                expected_chat_dim: None,
+            },
+            ViewportCase {
+                win_w: 1440.0,
+                win_h: 860.0,
+                inspector_open: true,
+                forced_chat_w: None,
+                expected_chat_dim: Some((392.0, 411.0)),
+            },
+            ViewportCase {
+                win_w: 760.0,
+                win_h: 540.0,
+                inspector_open: true,
+                forced_chat_w: None,
+                expected_chat_dim: None,
+            },
+        ];
+
+        for vp in &viewports {
+            let ViewportCase {
+                win_w,
+                win_h,
+                inspector_open,
+                forced_chat_w,
+                expected_chat_dim,
+            } = *vp;
+            for &(req_id, tool_name, title, desc, scope) in &tiers {
+                let mut state = make_connected_chat_state_with_plan();
+                state.inspector_open = inspector_open;
+                state.panel_sizes.chat_width = forced_chat_w;
+                state.chat_scroll_y = 240.0;
+                state.apply_acp_event(AcpEvent::PermissionRequest {
+                    request_id: req_id.into(),
+                    tool_name: tool_name.into(),
+                    title: title.into(),
+                    description: Some(desc.into()),
+                    scope,
+                    options: vec![
+                        PermissionOption {
+                            option_id: "allow_once".into(),
+                            name: "Allow once".into(),
+                            kind: PermissionOptionKind::AllowOnce,
+                        },
+                        PermissionOption {
+                            option_id: "reject_once".into(),
+                            name: "Deny".into(),
+                            kind: PermissionOptionKind::RejectOnce,
+                        },
+                    ],
+                });
+
+                let lay = compute_editor_layout(&state, win_w, win_h);
+                let chat_rect = lay.chat_panel.expect("chat panel visible");
+                if let Some((exp_w, exp_h)) = expected_chat_dim {
+                    assert!(
+                        (chat_rect.width - exp_w).abs() <= 1.0
+                            && (chat_rect.height - exp_h).abs() <= 1.0,
+                        "expected chat panel ~{exp_w}x{exp_h} at {win_w}x{win_h}, got {}x{}",
+                        chat_rect.width,
+                        chat_rect.height
+                    );
+                }
+
+                let header_rect = RectF {
+                    x: chat_rect.x,
+                    y: chat_rect.y,
+                    width: chat_rect.width,
+                    height: 48.0,
+                };
+
+                let perm_card = lay
+                    .chat_controls
+                    .iter()
+                    .find(|c| c.id == "chat.perm.card")
+                    .unwrap_or_else(|| {
+                        panic!("chat.perm.card missing at {win_w}x{win_h} for {req_id}")
+                    });
+                assert!(matches!(
+                    perm_card.visual,
+                    ControlVisual::AcpPermissionCard { scope: s, .. } if s == scope
+                ));
+                let allow_btn = lay
+                    .chat_controls
+                    .iter()
+                    .find(|c| c.id == "chat.perm.allow")
+                    .unwrap_or_else(|| {
+                        panic!("chat.perm.allow missing at {win_w}x{win_h} for {req_id}")
+                    });
+                let deny_btn = lay
+                    .chat_controls
+                    .iter()
+                    .find(|c| c.id == "chat.perm.deny")
+                    .unwrap_or_else(|| {
+                        panic!("chat.perm.deny missing at {win_w}x{win_h} for {req_id}")
+                    });
+
+                // All three controls must have non-zero size, stay inside chat panel, and never
+                // overlap the header or bottom composer.
+                for (name, r) in [
+                    ("card", perm_card.rect),
+                    ("allow", allow_btn.rect),
+                    ("deny", deny_btn.rect),
+                ] {
+                    assert!(
+                        r.width > 0.0 && r.height > 0.0,
+                        "{name} has zero size at {win_w}x{win_h}: {r:?}"
+                    );
+                    assert!(
+                        rect_inside(r, chat_rect),
+                        "{name} {r:?} outside chat_rect {chat_rect:?} at {win_w}x{win_h}"
+                    );
+                    assert!(
+                        !rects_overlap(r, header_rect),
+                        "{name} {r:?} overlaps header {header_rect:?} at {win_w}x{win_h}"
+                    );
+                    assert!(
+                        !rects_overlap(r, lay.chat_input_rect),
+                        "{name} {r:?} overlaps composer {:?} at {win_w}x{win_h}",
+                        lay.chat_input_rect
+                    );
+                }
+                assert!(
+                    rect_inside(allow_btn.rect, perm_card.rect)
+                        && rect_inside(deny_btn.rect, perm_card.rect),
+                    "Allow/Deny buttons must sit inside perm_card at {win_w}x{win_h}"
+                );
+                assert!(
+                    !rects_overlap(allow_btn.rect, deny_btn.rect),
+                    "Allow and Deny buttons must not overlap at {win_w}x{win_h}"
+                );
+                if let Some(plan) = lay.chat_controls.iter().find(|c| c.id == "chat.plan") {
+                    assert!(
+                        !rects_overlap(plan.rect, perm_card.rect),
+                        "Plan must not overlap perm_card at {win_w}x{win_h}"
+                    );
+                }
+                if let Some(sw) = lay.chat_controls.iter().find(|c| c.id == "chat.switchHarness") {
+                    assert!(
+                        !rects_overlap(sw.rect, perm_card.rect),
+                        "Footer bar must not overlap perm_card at {win_w}x{win_h}"
+                    );
+                }
+                if lay.chat_messages_rect.height > 0.0 {
+                    assert!(
+                        !rects_overlap(lay.chat_messages_rect, perm_card.rect),
+                        "Message feed must not overlap perm_card at {win_w}x{win_h}"
+                    );
+                }
+
+                // UIA tree exposes ctrl.chat.perm.card, ctrl.chat.perm.allow, and ctrl.chat.perm.deny
+                let uia = build_uia_tree(&state, &lay);
+                for aid in [
+                    "ctrl.chat.perm.card",
+                    "ctrl.chat.perm.allow",
+                    "ctrl.chat.perm.deny",
+                ] {
+                    let node = find_uia_node(&uia, aid).unwrap_or_else(|| {
+                        panic!("UIA node {aid} missing at {win_w}x{win_h} for {req_id}")
+                    });
+                    assert!(
+                        node.bounds.width > 0.0 && node.bounds.height > 0.0,
+                        "UIA node {aid} has zero bounds at {win_w}x{win_h}"
+                    );
+                }
+
+                // Hit-testing centers of Allow & Deny dispatches exact AcpRespondPermission actions
+                assert_eq!(
+                    hit_test_editor_ui(
+                        &state,
+                        &lay,
+                        allow_btn.rect.x + allow_btn.rect.width * 0.5,
+                        allow_btn.rect.y + allow_btn.rect.height * 0.5,
+                    ),
+                    Some(UiControlHit::PanelControl(
+                        InspectorControlAction::AcpRespondPermission {
+                            request_id: req_id.into(),
+                            allow: true,
+                        }
+                    )),
+                    "Allow button not clickable at {win_w}x{win_h} for {req_id}"
+                );
+                assert_eq!(
+                    hit_test_editor_ui(
+                        &state,
+                        &lay,
+                        deny_btn.rect.x + deny_btn.rect.width * 0.5,
+                        deny_btn.rect.y + deny_btn.rect.height * 0.5,
+                    ),
+                    Some(UiControlHit::PanelControl(
+                        InspectorControlAction::AcpRespondPermission {
+                            request_id: req_id.into(),
+                            allow: false,
+                        }
+                    )),
+                    "Deny button not clickable at {win_w}x{win_h} for {req_id}"
+                );
+            }
+        }
+
+        // Verify that resolving the permission at 1320x790 (392x341) restores the pinned Plan strip
+        let mut state = make_connected_chat_state_with_plan();
+        let idle_lay = compute_editor_layout(&state, 1320.0, 790.0);
+        let idle_uia = build_uia_tree(&state, &idle_lay);
+        assert!(
+            find_uia_node(&idle_uia, "ctrl.chat.plan").is_some(),
+            "ctrl.chat.plan must render at 1320x790 once no permission is pending"
+        );
+        state.acp.pending_permissions.clear();
+    }
+
+    #[test]
+    fn auth_remediation_card_never_vanishes_on_compact_heights() {
+        use crate::ui_model::{
+            build_uia_tree, compute_editor_layout, hit_test_editor_ui, InspectorControlAction,
+            RectF, UiControlHit,
+        };
+
+        for &(win_w, win_h, inspector_open, forced_chat_w) in &[
+            (1320.0_f32, 790.0_f32, true, None),
+            (960.0_f32, 680.0_f32, true, None),
+            (960.0_f32, 680.0_f32, false, Some(340.0_f32)),
+            (1024.0_f32, 680.0_f32, true, None),
+            (1280.0_f32, 720.0_f32, true, None),
+            (1440.0_f32, 860.0_f32, true, None),
+            (760.0_f32, 540.0_f32, true, None),
+        ] {
+            let mut state = make_connected_chat_state_with_plan();
+            state.inspector_open = inspector_open;
+            state.panel_sizes.chat_width = forced_chat_w;
+            state.apply_acp_event(AcpEvent::AuthRequired {
+                harness_id: Some("claude-code".into()),
+                message: "HTTP 401 unauthorized".into(),
+                login_command: Some("claude login".into()),
+                auth_methods: Vec::new(),
+                suggest_fal_fallback: true,
+            });
+
+            let lay = compute_editor_layout(&state, win_w, win_h);
+            let chat_rect = lay.chat_panel.expect("chat panel visible");
+            let header_rect = RectF {
+                x: chat_rect.x,
+                y: chat_rect.y,
+                width: chat_rect.width,
+                height: 48.0,
+            };
+
+            let card = lay
+                .chat_controls
+                .iter()
+                .find(|c| c.id == "chat.auth.card")
+                .unwrap_or_else(|| panic!("chat.auth.card missing at {win_w}x{win_h}"));
+            let copy_btn = lay
+                .chat_controls
+                .iter()
+                .find(|c| c.id == "chat.auth.copyLogin")
+                .unwrap_or_else(|| panic!("chat.auth.copyLogin missing at {win_w}x{win_h}"));
+            let sw_btn = lay
+                .chat_controls
+                .iter()
+                .find(|c| c.id == "chat.auth.switchOpenCodeFal")
+                .unwrap_or_else(|| {
+                    panic!("chat.auth.switchOpenCodeFal missing at {win_w}x{win_h}")
+                });
+            let wiz_btn = lay
+                .chat_controls
+                .iter()
+                .find(|c| c.id == "chat.auth.openWizard")
+                .unwrap_or_else(|| panic!("chat.auth.openWizard missing at {win_w}x{win_h}"));
+            let dismiss_btn = lay
+                .chat_controls
+                .iter()
+                .find(|c| c.id == "chat.auth.dismiss")
+                .unwrap_or_else(|| panic!("chat.auth.dismiss missing at {win_w}x{win_h}"));
+
+            for (name, r) in [
+                ("auth.card", card.rect),
+                ("auth.copyLogin", copy_btn.rect),
+                ("auth.switchOpenCodeFal", sw_btn.rect),
+                ("auth.openWizard", wiz_btn.rect),
+                ("auth.dismiss", dismiss_btn.rect),
+            ] {
+                assert!(
+                    rect_inside(r, chat_rect),
+                    "{name} {r:?} outside chat_rect {chat_rect:?} at {win_w}x{win_h}"
+                );
+                assert!(
+                    !rects_overlap(r, header_rect),
+                    "{name} overlaps header at {win_w}x{win_h}"
+                );
+                assert!(
+                    !rects_overlap(r, lay.chat_input_rect),
+                    "{name} overlaps composer at {win_w}x{win_h}"
+                );
+            }
+            assert!(!rects_overlap(copy_btn.rect, sw_btn.rect));
+            assert!(!rects_overlap(copy_btn.rect, dismiss_btn.rect));
+            assert!(!rects_overlap(sw_btn.rect, wiz_btn.rect));
+
+            let uia = build_uia_tree(&state, &lay);
+            for aid in [
+                "ctrl.chat.auth.card",
+                "ctrl.chat.auth.copyLogin",
+                "ctrl.chat.auth.switchOpenCodeFal",
+                "ctrl.chat.auth.openWizard",
+                "ctrl.chat.auth.dismiss",
+            ] {
+                assert!(
+                    find_uia_node(&uia, aid).is_some(),
+                    "UIA node {aid} missing at {win_w}x{win_h}"
+                );
+            }
+
+            assert_eq!(
+                hit_test_editor_ui(
+                    &state,
+                    &lay,
+                    sw_btn.rect.x + sw_btn.rect.width * 0.5,
+                    sw_btn.rect.y + sw_btn.rect.height * 0.5,
+                ),
+                Some(UiControlHit::PanelControl(
+                    InspectorControlAction::AcpSwitchToOpenCodeFal
+                ))
+            );
+            assert_eq!(
+                hit_test_editor_ui(
+                    &state,
+                    &lay,
+                    copy_btn.rect.x + copy_btn.rect.width * 0.5,
+                    copy_btn.rect.y + copy_btn.rect.height * 0.5,
+                ),
+                Some(UiControlHit::PanelControl(
+                    InspectorControlAction::AcpCopyAuthLoginCommand
+                ))
+            );
+        }
     }
 }

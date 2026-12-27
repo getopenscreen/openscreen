@@ -2058,8 +2058,10 @@ mod tests {
         assert!(hud.record_btn.width >= 80.0, "active record Stop+Timer pill must expand to >= 80px");
         assert!(hud.is_action_locked(&HudHitAction::ToggleSourcePicker));
         assert!(hud.is_action_locked(&HudHitAction::ToggleMic));
+        assert!(hud.is_action_locked(&HudHitAction::OpenStudio));
         assert!(!hud.is_action_locked(&HudHitAction::PauseResume));
         assert!(!hud.is_action_locked(&HudHitAction::ToggleNotes));
+        assert!(!hud.is_action_locked(&HudHitAction::CloseHud));
         let rec_uia = build_hud_uia_tree(&hud);
         assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.pause"));
         assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.restart"));
@@ -7707,5 +7709,259 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn hud_close_action_unlocked_during_recording_and_saving() {
+        use crate::ui_model::{resolve_hud_cursor, HudHitAction, NativeCursorKind};
+
+        let mut hud = HudPilotState::bottom_centered_in_work_area(0.0, 0.0, 1920.0, 1040.0, false);
+        hud.recording = true;
+        hud.recompute_layout();
+
+        // Quit (`X` button / Alt+F4) must NOT be locked during active recording so it invokes
+        // the Save/Discard/Cancel quit-while-recording guard.
+        assert!(!hud.is_action_locked(&HudHitAction::CloseHud));
+        assert!(!hud.is_action_locked(&HudHitAction::PauseResume));
+        assert!(!hud.is_action_locked(&HudHitAction::ToggleNotes));
+        assert!(!hud.is_action_locked(&HudHitAction::HideHud));
+
+        // Unsafe mid-take actions remain strictly locked.
+        assert!(hud.is_action_locked(&HudHitAction::ToggleSourcePicker));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleSysAudio));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleMic));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleCamera));
+        assert!(hud.is_action_locked(&HudHitAction::OpenDeviceSettings));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleCursor));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleLanguageMenu));
+        assert!(hud.is_action_locked(&HudHitAction::OpenStudio));
+
+        // Hit-testing and cursor resolution over the HUD Close button remain interactive.
+        let close_lx = (hud.close_btn.x - hud.bounds.x) + hud.close_btn.width * 0.5;
+        let close_ly = (hud.close_btn.y - hud.bounds.y) + hud.close_btn.height * 0.5;
+        assert_eq!(hud.hit_local(close_lx, close_ly), Some(HudHitAction::CloseHud));
+        assert_eq!(resolve_hud_cursor(&hud, close_lx, close_ly), NativeCursorKind::Hand);
+
+        // Even while saving/finalizing a recording, CloseHud stays unlocked so the saving quit
+        // guard remains reachable, while all capture toggles stay locked.
+        hud.recording = false;
+        hud.saving = true;
+        assert!(!hud.is_action_locked(&HudHitAction::CloseHud));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleSourcePicker));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleRecord));
+        assert!(hud.is_action_locked(&HudHitAction::OpenStudio));
+    }
+
+    #[test]
+    fn acp_settings_subtitle_never_clips_at_standard_or_narrow_widths() {
+        use crate::ui_model::SettingsTab;
+
+        for locale in ["en", "fr"] {
+            let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, locale);
+            state.dialog = ActiveDialog::Settings;
+            state.settings_tab = SettingsTab::Llm;
+
+            for (w, h) in [(1280.0_f32, 720.0_f32), (960.0_f32, 680.0_f32), (520.0_f32, 600.0_f32)]
+            {
+                let lay = compute_editor_layout(&state, w, h);
+                let panel = lay.dialog_panel.expect("settings dialog panel");
+                let body = lay.dialog_body_rect.expect("settings dialog body");
+                let hdr = crate::dialogs_layout::settings_dialog_header_layout(&state, panel);
+
+                // Subtitle rect stays strictly inside the dialog with symmetric 28px padding.
+                assert!(hdr.subtitle_rect.x >= panel.x + 27.5);
+                assert!(hdr.subtitle_rect.x + hdr.subtitle_rect.width <= panel.x + panel.width - 27.5);
+                // Subtitle never touches or overlaps the tab bar track below it.
+                assert!(
+                    hdr.subtitle_rect.y + hdr.subtitle_rect.height < hdr.track_rect.y,
+                    "subtitle overlapped tab track at {w}x{h} ({locale}): {:?} vs {:?}",
+                    hdr.subtitle_rect,
+                    hdr.track_rect
+                );
+                // Tabs sit inside the track and strictly above the scrollable body.
+                let chat_tab = lay
+                    .dialog_controls
+                    .iter()
+                    .find(|c| c.id == "dlg.set.tab.chat")
+                    .expect("ACP Harness tab");
+                assert!(chat_tab.rect.y >= hdr.track_rect.y);
+                assert!(
+                    chat_tab.rect.y + chat_tab.rect.height <= hdr.track_rect.y + hdr.track_rect.height
+                );
+                assert!(hdr.track_rect.y + hdr.track_rect.height < body.y);
+                assert!(body.y + body.height <= panel.y + panel.height);
+
+                if w >= 960.0 {
+                    // Standard (1280x720) and narrow (960x680) fit ACP Harness subtitle on 1 crisp line
+                    // with ample horizontal headroom (no right-edge clipping).
+                    assert_eq!(hdr.subtitle_lines, 1, "expected 1-line ACP subtitle at {w}x{h} ({locale})");
+                    let est_px = (hdr.subtitle.chars().count() as f32) * 6.2;
+                    assert!(
+                        est_px < hdr.subtitle_rect.width - 24.0,
+                        "ACP subtitle too close to right edge at {w}x{h} ({locale}): {est_px:.1}px vs {:.1}px",
+                        hdr.subtitle_rect.width
+                    );
+                } else {
+                    // Ultra-narrow dialog cleanly expands to 2 lines and shifts tabs down.
+                    assert_eq!(hdr.subtitle_lines, 2);
+                    assert!(hdr.subtitle_rect.height >= 34.0);
+                }
+            }
+
+            // VoiceLipSync has a longer 2-line subtitle and must also wrap without clipping or overlap.
+            state.settings_tab = SettingsTab::VoiceLipSync;
+            let voice_lay = compute_editor_layout(&state, 1280.0, 720.0);
+            let voice_panel = voice_lay.dialog_panel.expect("voice settings panel");
+            let voice_hdr = crate::dialogs_layout::settings_dialog_header_layout(&state, voice_panel);
+            assert_eq!(voice_hdr.subtitle_lines, 2);
+            assert!(voice_hdr.subtitle_rect.height >= 34.0);
+            assert!(voice_hdr.subtitle_rect.y + voice_hdr.subtitle_rect.height < voice_hdr.track_rect.y);
+        }
+    }
+
+    #[test]
+    fn acp_install_error_banner_grows_dynamically_without_overlap_or_clip() {
+        use crate::ui_model::SettingsTab;
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = SettingsTab::Llm;
+
+        let short_err = "Network unavailable";
+        let rc12_404_err = "failed to download OpenCode checksums from https://github.com/anomalyco/opencode/releases/latest/download/checksums.txt: HTTP 404 Not Found";
+        let long_err = "failed to download OpenCode checksums from https://github.com/anomalyco/opencode/releases/latest/download/checksums.txt: HTTP 404 Not Found\nRetry from AI Settings or install manually via winget install SST.opencode and click Check again.";
+
+        // 1. Short error vs multi-line RC12 404 error vs 3+ line error in Settings dialog (1280x720 & 960x680)
+        for (w, h) in [(1280.0_f32, 720.0_f32), (960.0_f32, 680.0_f32)] {
+            state.acp.install_error = Some(short_err.into());
+            let short_lay = compute_editor_layout(&state, w, h);
+            let short_banner = short_lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == "dlg.set.acp.installErr")
+                .expect("short installErr banner");
+
+            state.acp.install_error = Some(rc12_404_err.into());
+            let err_lay = compute_editor_layout(&state, w, h);
+            let body = err_lay.dialog_body_rect.expect("settings body rect");
+            let err_banner = err_lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == "dlg.set.acp.installErr")
+                .expect("rc12 installErr banner");
+            let claude_card = err_lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == "dlg.set.acp.card.claude-code")
+                .expect("claude-code card below installErr");
+
+            assert!(
+                err_banner.rect.height > short_banner.rect.height && err_banner.rect.height >= 60.0,
+                "multi-line OpenCode install error banner must grow vertically (short={}, multi={})",
+                short_banner.rect.height,
+                err_banner.rect.height
+            );
+            // DirectWrite subtitle clip region (`height - 24.0`) must comfortably fit all wrapped lines.
+            let wrapped = crate::dialogs_layout::estimate_wrapped_lines(
+                rc12_404_err,
+                (err_banner.rect.width - 20.0).max(40.0),
+                6.0,
+                6,
+            );
+            assert!(wrapped >= 2);
+            assert!(
+                (err_banner.rect.height - 24.0) >= (wrapped as f32) * 15.0,
+                "banner clip height {:.1}px must fit {} wrapped lines (>= {:.1}px)",
+                err_banner.rect.height - 24.0,
+                wrapped,
+                (wrapped as f32) * 15.0
+            );
+            // Banner stays horizontally inside body container and cards below shift down cleanly.
+            assert!(err_banner.rect.x >= body.x);
+            assert!(err_banner.rect.x + err_banner.rect.width <= body.x + body.width);
+            assert!(
+                claude_card.rect.y >= err_banner.rect.y + err_banner.rect.height + 5.0,
+                "following harness card must shift strictly below taller error banner: card.y={}, banner.bottom={}",
+                claude_card.rect.y,
+                err_banner.rect.y + err_banner.rect.height
+            );
+
+            // Pairwise non-overlap across every ACP Settings control when multi-line error is active.
+            let acp_ctrls: Vec<_> = err_lay
+                .dialog_controls
+                .iter()
+                .filter(|c| c.id.starts_with("dlg.set.acp."))
+                .collect();
+            for i in 0..acp_ctrls.len() {
+                for j in (i + 1)..acp_ctrls.len() {
+                    let a = acp_ctrls[i].rect;
+                    let b = acp_ctrls[j].rect;
+                    let ox = a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5;
+                    let oy = a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+                    assert!(
+                        !(ox && oy),
+                        "ACP Settings controls {} and {} overlapped with multi-line install error: {:?} vs {:?}",
+                        acp_ctrls[i].id,
+                        acp_ctrls[j].id,
+                        a,
+                        b
+                    );
+                }
+            }
+
+            state.acp.install_error = Some(long_err.into());
+            let long_lay = compute_editor_layout(&state, w, h);
+            let long_banner = long_lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == "dlg.set.acp.installErr")
+                .expect("long installErr banner");
+            assert!(
+                long_banner.rect.height > err_banner.rect.height,
+                "3+ line error banner ({}) must grow taller than 2-line error banner ({})",
+                long_banner.rect.height,
+                err_banner.rect.height
+            );
+        }
+
+        // 2. Compact inline Chat Setup Wizard sidebar also grows taller and stays unclipped & non-overlapping.
+        state.dialog = ActiveDialog::None;
+        state.chat_open = true;
+        state.acp.install_error = Some(rc12_404_err.into());
+        let wiz_lay = compute_editor_layout(&state, 1280.0, 720.0);
+        let wiz_banner = wiz_lay
+            .chat_controls
+            .iter()
+            .find(|c| c.id == "chat.wiz.installErr")
+            .expect("compact chat wizard installErr banner");
+        assert!(
+            wiz_banner.rect.height >= 76.0,
+            "narrow compact wizard error banner must expand for 3+ wrapped lines, got {}",
+            wiz_banner.rect.height
+        );
+        let chat_panel = wiz_lay.chat_panel.expect("chat panel rect");
+        assert!(wiz_banner.rect.x >= chat_panel.x);
+        assert!(wiz_banner.rect.x + wiz_banner.rect.width <= chat_panel.x + chat_panel.width);
+        let wiz_ctrls: Vec<_> = wiz_lay
+            .chat_controls
+            .iter()
+            .filter(|c| c.id.starts_with("chat.wiz."))
+            .collect();
+        for i in 0..wiz_ctrls.len() {
+            for j in (i + 1)..wiz_ctrls.len() {
+                let a = wiz_ctrls[i].rect;
+                let b = wiz_ctrls[j].rect;
+                let ox = a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5;
+                let oy = a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+                assert!(
+                    !(ox && oy),
+                    "Chat wizard controls {} and {} overlapped with multi-line install error: {:?} vs {:?}",
+                    wiz_ctrls[i].id,
+                    wiz_ctrls[j].id,
+                    a,
+                    b
+                );
+            }
+        }
     }
 }

@@ -11336,6 +11336,43 @@ impl ZeroCopyGpuPipeline {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn draw_text_wrapped_top(
+        &self,
+        text: &str,
+        rect: RectF,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        color: RgbaColor,
+        locale: &str,
+    ) -> Result<()> {
+        if rect.width <= 2.0 || rect.height <= 2.0 {
+            return Ok(());
+        }
+        let layout = self.create_styled_text_layout(
+            text,
+            locale,
+            font_size,
+            weight,
+            FontFamilyKind::Ui,
+            TextAlignKind::Natural,
+            TextWrapMode::WrapTop,
+            rect.width,
+            rect.height,
+        )?;
+        let brush = self.make_brush(color)?;
+        self.d2d_context.DrawTextLayout(
+            D2D_POINT_2F {
+                x: rect.x,
+                y: rect.y,
+            },
+            &layout,
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn get_or_create_text_format(
         &self,
         locale: &str,

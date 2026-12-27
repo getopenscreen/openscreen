@@ -15440,7 +15440,11 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             ctx.needs_render = true;
         },
         HudHitAction::CloseHud => unsafe {
-            if !IsWindowVisible(ctx.editor_hwnd).as_bool() {
+            if ctx.capture.is_some()
+                || ctx.hud.recording
+                || ctx.hud.saving
+                || !IsWindowVisible(ctx.editor_hwnd).as_bool()
+            {
                 request_app_quit(ctx);
             } else {
                 ctx.hud.open_popover = HudPopoverKind::None;

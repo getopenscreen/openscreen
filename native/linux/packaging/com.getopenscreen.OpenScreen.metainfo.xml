@@ -35,6 +35,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.14" date="2026-12-27">
+      <description>
+        <p>Prioritize Windows ACP permission request and authentication remediation cards on compact chat panel heights (&lt;400px, including 1320x790 windows with a pinned Plan) via the compute_acp_chat_chrome_layout vertical priority solver so interactive decision cards remain visible, non-overlapping, and clickable across all window sizes and layout tiers.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.13" date="2026-12-27">
       <description>
         <p>Fix OpenCode managed installation SHA256SUMS lookup with checksums.txt 404 fallback and Windows archive extraction, replace getAudioReport full-file PCM buffering with bounded streaming to eliminate OOMs, and eliminate Linux ACP Chat RefCell borrow panics.</p>

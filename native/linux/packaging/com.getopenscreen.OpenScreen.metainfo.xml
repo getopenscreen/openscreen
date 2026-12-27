@@ -35,6 +35,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release type="development" version="3.0.0-rc.13" date="2026-12-27">
+      <description>
+        <p>Fix OpenCode managed installation SHA256SUMS lookup with checksums.txt 404 fallback and Windows archive extraction, replace getAudioReport full-file PCM buffering with bounded streaming to eliminate OOMs, and eliminate Linux ACP Chat RefCell borrow panics.</p>
+        <p>Unlock the Windows HUD quit confirmation guard while recording, prevent text and status banner clipping in Windows ACP Settings dialogs, clamp the Linux Transcript floating toolbar inside the pane, and fix Linux camera crop preview path resolution and loading states.</p>
+      </description>
+    </release>
     <release type="development" version="3.0.0-rc.12" date="2026-12-26">
       <description>
         <p>Replace the legacy LLM chat loop with a unified ACP Harness Wizard, ACP Chat Panel, and ephemeral Live MCP host across Windows, macOS, and Linux, and fix timeline volume curve right-click menus.</p>

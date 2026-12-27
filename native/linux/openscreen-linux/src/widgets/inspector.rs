@@ -361,7 +361,33 @@ fn apply_zoom_rotation_preset(
     style_math::apply_zoom_rotation_preset(z, rot);
 }
 
-fn doc_has_camera_track(doc: &AxcutDocument) -> bool {
+/// Visual state of the Inspector `Webcam crop` preview box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebcamCropPreviewState {
+    /// A decoded webcam frame is available and rendered directly inside the crop box.
+    LiveFrame,
+    /// The active project/clip has a webcam track, waiting on async thumbnail decode.
+    Loading,
+    /// No active clip carries a webcam track.
+    NoWebcam,
+}
+
+/// Decide what the `Webcam crop` preview box paints so an active webcam project never
+/// erroneously falls back to `"No webcam"` while a live webcam track is present.
+pub fn resolve_webcam_crop_preview_state(
+    has_decoded_frame: bool,
+    has_camera_track: bool,
+) -> WebcamCropPreviewState {
+    if has_decoded_frame {
+        WebcamCropPreviewState::LiveFrame
+    } else if has_camera_track {
+        WebcamCropPreviewState::Loading
+    } else {
+        WebcamCropPreviewState::NoWebcam
+    }
+}
+
+pub fn doc_has_camera_track(doc: &AxcutDocument) -> bool {
     doc.timeline.clips.iter().any(|c| {
         if c.inserted_speech
             .as_ref()
@@ -451,6 +477,7 @@ struct LayoutControls {
     crop_reset_btn: gtk4::Button,
     no_webcam_notice: gtk4::Box,
     no_webcam_text: Rc<RefCell<String>>,
+    loading_webcam_text: Rc<RefCell<String>>,
 }
 
 struct AudioControls {
@@ -962,6 +989,14 @@ impl FloatingInspectorWidget {
             .set_text(&camera_preset_label(catalog, &preset));
         *self.layout_controls.no_webcam_text.borrow_mut() =
             catalog.t_or("settings.layout.noWebcam", "No webcam");
+        *self.layout_controls.loading_webcam_text.borrow_mut() = catalog.t_or(
+            "settings.layout.loadingWebcam",
+            if catalog.locale.starts_with("fr") {
+                "Chargement webcam…"
+            } else {
+                "Loading webcam…"
+            },
+        );
         self.session.with_sync_guard(|| {
             self.sync_effects_controls(&doc);
         });
@@ -7168,10 +7203,19 @@ fn build_layout_page(
     let no_webcam_text = Rc::new(RefCell::new(
         cat.t_or("settings.layout.noWebcam", "No webcam"),
     ));
+    let loading_webcam_text = Rc::new(RefCell::new(cat.t_or(
+        "settings.layout.loadingWebcam",
+        if cat.locale.starts_with("fr") {
+            "Chargement webcam…"
+        } else {
+            "Loading webcam…"
+        },
+    )));
     {
         let cam_ref = Rc::clone(&latest_webcam);
         let doc_ref = Rc::clone(&session.doc);
         let no_webcam_ref = Rc::clone(&no_webcam_text);
+        let loading_webcam_ref = Rc::clone(&loading_webcam_text);
         crop_box.set_draw_func(move |_area, cr, w, h| {
             let wf = w as f64;
             let hf = h as f64;
@@ -7179,44 +7223,67 @@ fn build_layout_page(
             cr.rectangle(0.0, 0.0, wf, hf);
             let _ = cr.fill();
 
-            let (mirrored, crop) = {
+            let (mirrored, crop, has_camera_track) = {
                 let d = doc_ref.borrow();
-                (read_webcam_mirrored(&d), read_webcam_crop(&d))
+                (
+                    read_webcam_mirrored(&d),
+                    read_webcam_crop(&d),
+                    doc_has_camera_track(&d),
+                )
             };
 
             let cam_borrow = cam_ref.borrow();
             let (ox, oy, dw, dh) = webcam_preview_viewport(wf, hf, cam_borrow.as_ref());
 
-            if let Some(cf) = cam_borrow.as_ref() {
-                let fw = cf.width as i32;
-                let fh = cf.height as i32;
-                if let Some(surf) = image_surface_from_shared_bgra(&cf.bgra, fw, fh) {
-                    let s = dw / fw.max(1) as f64;
-                    let _ = cr.save();
-                    if mirrored {
-                        cr.translate(ox + dw, oy);
-                        cr.scale(-s, s);
-                    } else {
-                        cr.translate(ox, oy);
-                        cr.scale(s, s);
+            match resolve_webcam_crop_preview_state(cam_borrow.is_some(), has_camera_track) {
+                WebcamCropPreviewState::LiveFrame => {
+                    if let Some(cf) = cam_borrow.as_ref() {
+                        let fw = cf.width as i32;
+                        let fh = cf.height as i32;
+                        if let Some(surf) = image_surface_from_shared_bgra(&cf.bgra, fw, fh) {
+                            let s = dw / fw.max(1) as f64;
+                            let _ = cr.save();
+                            if mirrored {
+                                cr.translate(ox + dw, oy);
+                                cr.scale(-s, s);
+                            } else {
+                                cr.translate(ox, oy);
+                                cr.scale(s, s);
+                            }
+                            let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+                            let _ = cr.paint();
+                            let _ = cr.restore();
+                        }
                     }
-                    let _ = cr.set_source_surface(&surf, 0.0, 0.0);
-                    let _ = cr.paint();
-                    let _ = cr.restore();
                 }
-            } else {
-                cr.set_source_rgba(0.14, 0.17, 0.23, 1.0);
-                cr.rectangle(ox, oy, dw, dh);
-                let _ = cr.fill();
-                cr.set_source_rgba(0.55, 0.60, 0.68, 0.85);
-                cr.set_font_size(11.5);
-                let txt = no_webcam_ref.borrow();
-                let tx = cr
-                    .text_extents(&txt)
-                    .map(|ext| ox + ((dw - ext.width()) * 0.5).max(8.0))
-                    .unwrap_or(ox + 12.0);
-                cr.move_to(tx, oy + dh * 0.5 + 4.0);
-                let _ = cr.show_text(&txt);
+                WebcamCropPreviewState::Loading => {
+                    cr.set_source_rgba(0.14, 0.17, 0.23, 1.0);
+                    cr.rectangle(ox, oy, dw, dh);
+                    let _ = cr.fill();
+                    cr.set_source_rgba(0.68, 0.74, 0.82, 0.90);
+                    cr.set_font_size(11.5);
+                    let txt = loading_webcam_ref.borrow();
+                    let tx = cr
+                        .text_extents(&txt)
+                        .map(|ext| ox + ((dw - ext.width()) * 0.5).max(8.0))
+                        .unwrap_or(ox + 12.0);
+                    cr.move_to(tx, oy + dh * 0.5 + 4.0);
+                    let _ = cr.show_text(&txt);
+                }
+                WebcamCropPreviewState::NoWebcam => {
+                    cr.set_source_rgba(0.14, 0.17, 0.23, 1.0);
+                    cr.rectangle(ox, oy, dw, dh);
+                    let _ = cr.fill();
+                    cr.set_source_rgba(0.55, 0.60, 0.68, 0.85);
+                    cr.set_font_size(11.5);
+                    let txt = no_webcam_ref.borrow();
+                    let tx = cr
+                        .text_extents(&txt)
+                        .map(|ext| ox + ((dw - ext.width()) * 0.5).max(8.0))
+                        .unwrap_or(ox + 12.0);
+                    cr.move_to(tx, oy + dh * 0.5 + 4.0);
+                    let _ = cr.show_text(&txt);
+                }
             }
 
             // Live crop rectangle overlay (dimmed outer scrim + thirds grid + emerald border + 4 corner handles)
@@ -7545,6 +7612,7 @@ fn build_layout_page(
             crop_reset_btn,
             no_webcam_notice,
             no_webcam_text,
+            loading_webcam_text,
         },
     )
 }
@@ -9490,9 +9558,56 @@ mod tests {
         assert!((free.width - 0.6).abs() < 1e-6);
         assert!((free.height - 0.9).abs() < 1e-6);
 
-        // Verify no-webcam-notice helper reacts to camera_track presence.
-        let empty = create_empty_document("cam_chk", "Cam Check", "2026-01-01T00:00:00Z");
-        assert!(!doc_has_camera_track(&empty));
+        // Verify no-webcam-notice and webcam crop preview state helpers react to camera_track presence.
+        let mut cam_doc = create_empty_document("cam_chk", "Cam Check", "2026-01-01T00:00:00Z");
+        assert!(!doc_has_camera_track(&cam_doc));
+        assert_eq!(
+            resolve_webcam_crop_preview_state(false, doc_has_camera_track(&cam_doc)),
+            WebcamCropPreviewState::NoWebcam
+        );
+        cam_doc.assets.push(openscreen_core::document::AxcutAsset {
+            id: "a_cam".into(),
+            kind: openscreen_core::document::AssetKind::Video,
+            label: "Screen+Cam".into(),
+            original_path: "/tmp/screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(5.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: Some(openscreen_core::document::AxcutCameraTrack {
+                source_path: "/tmp/camera.mp4".into(),
+                offset_ms: 0,
+                visible: true,
+                ..Default::default()
+            }),
+        });
+        cam_doc.timeline.clips.push(openscreen_core::document::AxcutClip {
+            id: "c_cam".into(),
+            asset_id: "a_cam".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(5.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 5.0,
+            word_refs: Vec::new(),
+            origin: openscreen_core::document::RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        assert!(doc_has_camera_track(&cam_doc));
+        assert_eq!(
+            resolve_webcam_crop_preview_state(false, doc_has_camera_track(&cam_doc)),
+            WebcamCropPreviewState::Loading
+        );
+        assert_eq!(
+            resolve_webcam_crop_preview_state(true, doc_has_camera_track(&cam_doc)),
+            WebcamCropPreviewState::LiveFrame
+        );
 
         // Verify webcam roundness defaults match `openscreen_core::scene` (no 100% desync).
         assert_eq!(default_webcam_roundness_for_shape("circle"), 1.0);

@@ -926,6 +926,7 @@ impl OpenScreenAppWindow {
                     // ordering guarantees we never park past the final composited/decoded frame.
                     let mut comp_pending = comp_cb.has_pending_work();
                     let vid_pending = vid_cb.has_pending_work();
+                    let vid_unread = vid_cb.has_unread();
                     let mut frame_updated = false;
 
                     if let Some(cframe) = comp_cb.take_latest_frame() {
@@ -943,7 +944,7 @@ impl OpenScreenAppWindow {
                         }
                     }
 
-                    if !comp_cb.is_available() || vid_pending {
+                    if !comp_cb.is_available() || vid_pending || vid_unread {
                         let (frame, cam, cur) = vid_cb.latest_snapshot();
                         let aux_updated = stg_cb
                             .borrow()
@@ -969,7 +970,7 @@ impl OpenScreenAppWindow {
                     let inputs = PreviewClockInputs {
                         playing,
                         scrubbing_moved,
-                        decode_pending: comp_pending || vid_pending,
+                        decode_pending: comp_pending || vid_pending || vid_cb.has_unread(),
                         export_active: false,
                     };
                     if inputs.should_continue() {
@@ -983,6 +984,8 @@ impl OpenScreenAppWindow {
             })
         };
         compositor_worker
+            .set_on_frame_ready(Some(register_compositor_frame_wake(&ensure_frame_clock)));
+        video_worker
             .set_on_frame_ready(Some(register_compositor_frame_wake(&ensure_frame_clock)));
 
         let on_set_export_active: Rc<dyn Fn(bool)> = {
@@ -1078,6 +1081,14 @@ impl OpenScreenAppWindow {
                         comp_ref.request_frame(
                             &doc_b, sec, vp_w, vp_h, scene_w, scene_h, false, is_scrub,
                         );
+                        if !is_scrub
+                            && inspector.borrow().as_ref().is_some_and(|i| {
+                                *i.active_facet.borrow() == InspectorFacet::Layout
+                            })
+                            && super::inspector::doc_has_camera_track(&doc_b)
+                        {
+                            vid_ref.request_webcam_preview(&doc_b, sec);
+                        }
                     } else {
                         vid_ref.request_timeline_time(&doc_b, sec, is_scrub);
                     }
@@ -1159,6 +1170,11 @@ impl OpenScreenAppWindow {
                         let (vp_w, vp_h, scene_w, scene_h) =
                             stage_preview_render_dims(&stg_slot, &doc_snap);
                         comp_ref.sync_document(&doc_snap, cur_sec, vp_w, vp_h, scene_w, scene_h);
+                        if super::inspector::doc_has_camera_track(&doc_snap) {
+                            vid_ref.request_webcam_preview(&doc_snap, cur_sec);
+                        } else {
+                            vid_ref.clear();
+                        }
                     } else {
                         vid_ref.sync_document(&doc_snap, cur_sec);
                     }
@@ -2403,6 +2419,7 @@ impl OpenScreenAppWindow {
             on_tool: Rc::clone(&on_tool),
             transcript_pane,
             on_facet_selected: {
+                let comp_ref = Rc::clone(&compositor_worker);
                 let vid_ref = Rc::clone(&video_worker);
                 let doc_ref = Rc::clone(&doc);
                 let sec_ref = Rc::clone(&timeline_sec);
@@ -2414,9 +2431,12 @@ impl OpenScreenAppWindow {
                         && !crate::exporter::is_export_active()
                     {
                         let doc_b = doc_ref.borrow();
-                        let has_cam = doc_b.assets.iter().any(|a| a.camera_track.is_some());
-                        if has_cam {
-                            vid_ref.sync_document(&doc_b, *sec_ref.borrow());
+                        if super::inspector::doc_has_camera_track(&doc_b) {
+                            if comp_ref.is_available() {
+                                vid_ref.request_webcam_preview(&doc_b, *sec_ref.borrow());
+                            } else {
+                                vid_ref.sync_document(&doc_b, *sec_ref.borrow());
+                            }
                             start_clk();
                         }
                     }
@@ -2497,6 +2517,12 @@ impl OpenScreenAppWindow {
                                     comp_ref.request_frame(
                                         &doc_b, cur_sec, vp_w, vp_h, scene_w, scene_h, false, false,
                                     );
+                                    if insp_slot.borrow().as_ref().is_some_and(|i| {
+                                        *i.active_facet.borrow() == InspectorFacet::Layout
+                                    }) && super::inspector::doc_has_camera_track(&doc_b)
+                                    {
+                                        vid_ref.request_webcam_preview(&doc_b, cur_sec);
+                                    }
                                 } else {
                                     vid_ref.request_timeline_time(&doc_b, cur_sec, false);
                                 }
@@ -3510,6 +3536,14 @@ impl OpenScreenAppWindow {
                     }
                 }
             });
+        }
+
+        {
+            let doc_b = doc.borrow();
+            if !doc_b.timeline.clips.is_empty() && super::inspector::doc_has_camera_track(&doc_b) {
+                video_worker.request_webcam_preview(&doc_b, 0.0);
+                ensure_frame_clock();
+            }
         }
 
         apply_interactive_cursors(&window);

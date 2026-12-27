@@ -36,12 +36,14 @@ import {
 	shouldStartBackgroundUpdateTimer,
 	type UpdateBadge,
 } from "./background-update";
+import { bringToFront } from "./bringToFront";
 import { parseCliArgs } from "./cli/args";
 import { runCli } from "./cli/cliMain";
 import { disableHttpCacheForDevServer } from "./dev-http-cache";
-import { mainLogBuffer } from "./diagnostics/main-log-buffer";
+import { mainLogFile } from "./diagnostics/main-log-file";
 import { buildEditMenuSubmenu, type EditorUndoRedoChannel, routeEditorUndoRedo } from "./edit-menu";
 import {
+	isGlobalShortcutAvailable,
 	loadAndRegisterGlobalShortcut,
 	registerOpenAppShortcut,
 	unregisterAllGlobalShortcuts,
@@ -76,6 +78,7 @@ import { checkLatestRelease } from "./update-checker";
 import {
 	doNotTrack,
 	loadUsagePingState,
+	recordFirstEditorExport,
 	sendUsagePing,
 	setUsagePingEnabled,
 	USAGE_PING_INTERVAL_MS,
@@ -87,6 +90,7 @@ import {
 	createHudOverlayWindow,
 	createNotesWindow,
 	createSourceSelectorWindow,
+	getCameraPreviewWindow,
 } from "./windows";
 import { isWindowsUpdatePending } from "./windows-update";
 
@@ -96,13 +100,31 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // HUD/tray/menu. Parsed before any GUI side effects; see electron/cli/.
 const cliCommand = parseCliArgs(process.argv, app.isPackaged ? 1 : 2);
 
-// On every app launch, not only under OPENSCREEN_DIAGNOSTIC: these lines are the
-// `mainProcessLogs` of "Save Diagnostics", and a user who saves a bundle from the tray
-// started the app where no such variable can be set. Installed here, before anything
-// below logs, rather than once the app is ready. Never in a CLI run, whose stdout is
-// its own protocol.
-if (!cliCommand) {
-	mainLogBuffer.install();
+// This CLI flag selects a source index, not the X server GTK should connect to.
+if (process.platform === "linux" && cliCommand?.kind === "record") {
+	app.commandLine.removeSwitch("display");
+}
+
+// CLI runs skip the single-instance lock so `openscreen export/record` works
+// while the GUI app is open. They share its userData, but not its Chromium
+// profile: runCli gives each run its own sessionData (see cli/sessionData.ts).
+const hasSingleInstanceLock = cliCommand ? false : app.requestSingleInstanceLock();
+
+// On every app launch, not only under OPENSCREEN_DIAGNOSTIC: a user who saves a
+// bundle from the tray started the app where no such variable can be set. Installed
+// here, before anything below logs. Only the instance holding the lock writes, so a
+// second launch never rotates the file under the running one, and never in a CLI run,
+// whose stdout is its own protocol.
+if (hasSingleInstanceLock) {
+	// The lock is per userData, but macOS's default logs folder is per app name: an
+	// instance on another userData gets its own folder, or two would share one file.
+	const userData = app.getPath("userData");
+	if (userData === path.join(app.getPath("appData"), app.getName())) {
+		app.setAppLogsPath();
+	} else {
+		app.setAppLogsPath(path.join(userData, "logs"));
+	}
+	mainLogFile.install(app.getPath("logs"), `launch ${app.getVersion()} pid ${process.pid}`);
 }
 
 // Use Screen & System Audio Recording permissions instead of the CoreAudio Tap API on macOS.
@@ -185,7 +207,8 @@ const isMac = process.platform === "darwin";
 const trayIconSize = isMac ? 16 : 24;
 
 // Tray Icons
-const defaultTrayIcon = getTrayIcon("openscreen.png", trayIconSize);
+const defaultTrayIcon = getTrayIcon(isMac ? "trayTemplate.png" : "openscreen.png", trayIconSize);
+if (isMac) defaultTrayIcon.setTemplateImage(true);
 const recordingTrayIcon = getTrayIcon("rec-button.png", trayIconSize);
 
 function createWindow() {
@@ -199,21 +222,12 @@ function createWindow() {
 
 function showMainWindow() {
 	if (mainWindow && !mainWindow.isDestroyed()) {
-		if (mainWindow.isMinimized()) {
-			mainWindow.restore();
-		}
-		mainWindow.show();
-		mainWindow.focus();
+		bringToFront(mainWindow);
 		return;
 	}
 
 	createWindow();
 }
-
-// CLI runs skip the single-instance lock so `openscreen export/record` works
-// while the GUI app is open. They share its userData, but not its Chromium
-// profile: runCli gives each run its own sessionData (see cli/sessionData.ts).
-const hasSingleInstanceLock = cliCommand ? false : app.requestSingleInstanceLock();
 
 if (cliCommand) {
 	runCli(cliCommand);
@@ -277,7 +291,7 @@ function setupApplicationMenu() {
 				{ type: "separator" as const },
 				{
 					label: mainT("common", "actions.saveDiagnostics") || "Save Diagnostics",
-					click: runSaveDiagnostics,
+					click: () => runSaveDiagnostics(),
 				},
 				// Permanent and unconditional, unlike the update check below: a link to the repo
 				// is the one thing every channel may show, the Store included. Not in the tray,
@@ -447,7 +461,7 @@ function setupApplicationMenu() {
 				{ type: "separator" as const },
 				{
 					label: mainT("common", "actions.saveDiagnostics") || "Save Diagnostics",
-					click: runSaveDiagnostics,
+					click: () => runSaveDiagnostics(),
 				},
 				{
 					label: mainT("common", "actions.starOnGithub") || "Star on GitHub",
@@ -516,12 +530,15 @@ function channelAllowsUpdateCheck(): boolean {
  *  Mirrors what ipc/handlers.ts already does for its own dialogs. On macOS the HUD is
  *  skipped as an owner (see messageBox.ts). */
 function showMessageBox(options: Electron.MessageBoxOptions) {
+	return showMessageBoxOver(dialogParent(), options);
+}
+
+function dialogParent() {
 	const visible = (win: BrowserWindow | null) =>
 		win && !win.isDestroyed() && win.isVisible() ? win : null;
 	// A modal owned by a hidden window may never be drawn, so an unowned dialog is the safer
 	// fallback when the HUD has been closed to the tray.
-	const parent = visible(BrowserWindow.getFocusedWindow()) ?? visible(mainWindow);
-	return showMessageBoxOver(parent, options);
+	return visible(BrowserWindow.getFocusedWindow()) ?? visible(mainWindow);
 }
 
 function aboutFacts(): AboutFacts {
@@ -634,8 +651,8 @@ function runApplyUpdate() {
  * open project is left out on purpose: a bundle may be attached to a public
  * issue, and a project carries its transcripts.
  */
-function runSaveDiagnostics() {
-	exportDiagnosticFile({ error: "Manual diagnostic export", projectState: null, logs: [] })
+function runSaveDiagnostics(parent: BrowserWindow | null = dialogParent()) {
+	exportDiagnosticFile({ error: "Manual diagnostic export", projectState: null, logs: [] }, parent)
 		.then((result) => {
 			if (result.canceled) return;
 			if (!result.success) {
@@ -725,9 +742,26 @@ function showUsagePingToggle(): boolean {
 	return getInstallChannel() !== "dev" && !doNotTrack(process.env);
 }
 
-function persistUsagePingEnabled(enabled: boolean) {
-	usagePingEnabled = enabled;
-	setUsagePingEnabled(app.getPath("userData"), enabled);
+/** The box shows a choice once it is stored: one the disk refused leaves it as it was. */
+async function persistUsagePingEnabled(enabled: boolean) {
+	const userData = app.getPath("userData");
+	while (!setUsagePingEnabled(userData, enabled)) {
+		const choice = await showMessageBox({
+			type: "warning",
+			title: PRODUCT_NAME,
+			message:
+				mainT("common", "usagePing.notSaved") ||
+				"OpenScreen could not save this choice, so it is unchanged.",
+			buttons: [
+				mainT("common", "actions.tryAgain") || "Try Again",
+				mainT("common", "actions.cancel") || "Cancel",
+			],
+			defaultId: 0,
+			cancelId: 1,
+		});
+		if (choice.response !== 0) break;
+	}
+	usagePingEnabled = loadUsagePingState(userData).enabled;
 	updateTrayMenu(isRecording);
 }
 
@@ -1034,7 +1068,12 @@ function updateTrayMenu(recording: boolean = false) {
 								label: mainT("common", "actions.usagePing") || "Send Anonymous Usage Count",
 								type: "checkbox" as const,
 								checked: usagePingEnabled,
-								click: () => persistUsagePingEnabled(!usagePingEnabled),
+								click: (item: Electron.MenuItem) => {
+									// Electron ticks the box before this runs: it shows the stored choice
+									// until the new one is stored.
+									item.checked = usagePingEnabled;
+									void persistUsagePingEnabled(!usagePingEnabled);
+								},
 							},
 						]
 					: []),
@@ -1058,7 +1097,7 @@ function updateTrayMenu(recording: boolean = false) {
 				// lines this exports are worth the most (getopenscreen/openscreen#460).
 				{
 					label: mainT("common", "actions.saveDiagnostics") || "Save Diagnostics",
-					click: runSaveDiagnostics,
+					click: () => runSaveDiagnostics(),
 				},
 				...(isMac
 					? [
@@ -1214,8 +1253,13 @@ if (!cliCommand) {
 	// this only fires when the user really closed the last one.
 	app.on("browser-window-created", (_, win) => {
 		win.once("closed", () => {
-			if (isOnlyLingeringOverlay(BrowserWindow.getAllWindows(), countdownOverlayWindow)) {
+			const preview = getCameraPreviewWindow();
+			if (
+				isOnlyLingeringOverlay(BrowserWindow.getAllWindows(), [countdownOverlayWindow, preview])
+			) {
 				countdownOverlayWindow?.close();
+				// destroy(), not close(): the preview turns a close into a hide.
+				preview?.destroy();
 			}
 		});
 	});
@@ -1275,6 +1319,7 @@ app.on("before-quit", (event) => {
 
 app.on("will-quit", () => {
 	unregisterAllGlobalShortcuts();
+	mainLogFile.flush();
 });
 
 const appReady = !cliCommand && hasSingleInstanceLock ? app.whenReady() : null;
@@ -1373,6 +1418,8 @@ appReady?.then(async () => {
 		return { success };
 	});
 
+	ipcMain.handle("is-global-shortcut-available", () => isGlobalShortcutAvailable());
+
 	// The HUD's settings panel shows the running version and, where this copy owns its updates,
 	// runs the same check the menu does. Registered here rather than in ipc/handlers.ts because
 	// this is where the check and the install channel already live — but inside `appReady`, like
@@ -1409,6 +1456,7 @@ appReady?.then(async () => {
 	const starPromptSettings = new AppSettingsStore(app.getPath("userData"));
 
 	ipcMain.handle("star-prompt:export-finished", () => {
+		recordFirstEditorExport(app.getPath("userData"), getInstallChannel());
 		const { successfulExports, dismissed } = starPromptSettings.recordSuccessfulExport();
 		return {
 			offer: offersStarPrompt({
@@ -1465,6 +1513,12 @@ appReady?.then(async () => {
 			return;
 		}
 		runAboutDialog();
+	});
+
+	// The editor's wordmark menu: the same Save Diagnostics as the tray and the app menu, which
+	// the editor has no bar for on Windows and Linux. Not awaited, like About above.
+	ipcMain.handle("save-diagnostics", (event) => {
+		runSaveDiagnostics(BrowserWindow.fromWebContents(event.sender));
 	});
 
 	ipcMain.handle("check-for-updates", async () => {

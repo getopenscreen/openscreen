@@ -196,6 +196,7 @@
 		"exportFailedGeneric": "Export selhal.",
 		"writingFile": "Zapisování souboru…",
 		"renderingFrames": "Renderování snímků",
+		"renderingGif": "Exportování GIF",
 		"framesEta": "{{current}} / {{total}} snímků · Zbývá {{eta}}s",
 		"preparingEncoder": "Příprava enkodéru…",
 		"close": "Zavřít",
@@ -322,7 +323,24 @@
 		"stop": "Zastavit",
 		"stopping": "Zastavování…",
 		"stopped": "Zastavili jste tento tah. Již provedené úpravy byly zachovány.",
-		"stopFailed": "Tah agenta se nepodařilo zastavit."
+		"stopFailed": "Tah agenta se nepodařilo zastavit.",
+		"usageComplete": "{{tokens}} tokenů",
+		"usagePartial": "{{tokens}} známých tokenů · neúplné",
+		"usageUnavailable": "Využití tokenů není dostupné",
+		"usageCoverage": "Započítáno {{counted}} z {{calls}} volání modelu",
+		"usageInput": "Vstup: {{tokens}}",
+		"usageOutput": "Výstup: {{tokens}}",
+		"usageCachedInput": "Hlášený vstup z mezipaměti: {{tokens}}",
+		"usageCacheCreation": "Hlášený vstup pro vytvoření mezipaměti: {{tokens}}",
+		"usageReasoning": "Hlášený výstup uvažování: {{tokens}}",
+		"executionSteps": "Kroky provádění",
+		"stepStatus": {
+			"running": "Probíhá",
+			"succeeded": "Úspěch",
+			"failed": "Selhání",
+			"stopped": "Zastaveno"
+		},
+		"stepReasoning": "Uvažování"
 	},
 	"newProjectDialog": {
 		"title": "Nový projekt",
@@ -346,7 +364,39 @@
 		"openHint": "pro otevření",
 		"browseFiles": "Procházet soubory…",
 		"deleteProject": "Smazat projekt",
-		"confirmDelete": "Smazat tento projekt? Vaše nahrávky budou zachovány."
+		"confirmDelete": "Smazat tento projekt? Vaše nahrávky budou zachovány.",
+		"confirmDeleteProject": "Smazat tento projekt?",
+		"alsoTrash": "Přesunout také jeho nahrávky do koše ({{size}})",
+		"alsoRecycle": "Přesunout také jeho nahrávky do koše ({{size}})",
+		"recordingsKeptFor": "Nahrávky používané projektem {{projects}} zůstanou zachovány.",
+		"recordingsKeptUnreadable": "Některé projekty nešlo přečíst, proto nahrávky tohoto projektu zůstanou zachovány.",
+		"trashFailed": "Nahrávky se nepodařilo přesunout do koše. Smazat je trvale?",
+		"recycleFailed": "Nahrávky se nepodařilo přesunout do koše. Smazat je trvale?",
+		"deletePermanently": "Smazat trvale"
+	},
+	"recordingsDialog": {
+		"title": "Spravovat nahrávky",
+		"loading": "Načítání nahrávek…",
+		"loadFailed": "Nahrávky se nepodařilo načíst.",
+		"empty": "Zatím žádné nahrávky.",
+		"total": "Celkem {{size}}",
+		"selected": "Vybráno: {{count}} · {{size}}",
+		"usedBy": "Používá {{projects}}",
+		"unused": "Nepoužívá žádný projekt",
+		"inOpenProject": "Používá ho otevřený projekt, proto ho nelze smazat",
+		"showInFolder": "Zobrazit ve složce",
+		"selectUnused": "Vybrat nepoužívané",
+		"selectAll": "Vybrat vše",
+		"clearSelection": "Zrušit výběr",
+		"deleteSelected": "Smazat",
+		"confirmTrash": "Přesunout vybrané nahrávky ({{size}}) do koše?",
+		"confirmRecycle": "Přesunout vybrané nahrávky ({{size}}) do koše?",
+		"moveToTrash": "Přesunout do koše",
+		"moveToRecycle": "Přesunout do koše",
+		"inUseWarning": "Některé používá {{projects}}, který o tato média přijde.",
+		"unreadable": "Některé projekty nešlo přečíst, takže nahrávka označená jako nepoužívaná může být stále používána.",
+		"deleted": "Nahrávky byly smazány",
+		"deleteFailed": "Nahrávky se nepodařilo smazat"
 	},
 	"editClipDialog": {
 		"title": "Upravit klip",
@@ -357,6 +407,10 @@
 		"duration": "Výsledná délka",
 		"reset": "Obnovit",
 		"apply": "Použít",
+		"rotation": "Otočení",
+		"rotationUpright": "0°",
+		"rotationTurned": "180°",
+		"rotationTip": "Otočit obraz vzhůru nohama, např. u kamery namontované obráceně",
 		"pickClipTitle": "Vyberte klip k úpravě",
 		"clipLabel": "Klip {{index}}"
 	},
@@ -445,6 +499,11 @@
 		"copied": "Zkopírováno do schránky",
 		"copyFailed": "Kopírování se nezdařilo",
 		"updateFailed": "MCP server se nepodařilo aktualizovat"
+	},
+	"transcriptionSettings": {
+		"title": "Přepis",
+		"autoLabel": "Automatický přepis",
+		"auto": "Automaticky přepisovat nová média"
 	},
 	"cpuCompositor": {
 		"notice": "Běží bez kompatibilního GPU, takže renderování probíhá na CPU a přehrávání je pomalejší.",

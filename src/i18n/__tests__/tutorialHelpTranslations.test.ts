@@ -5,10 +5,13 @@ import csDialogs from "@/i18n/locales/cs/dialogs.json";
 import deDialogs from "@/i18n/locales/de/dialogs.json";
 import enDialogs from "@/i18n/locales/en/dialogs.json";
 import esDialogs from "@/i18n/locales/es/dialogs.json";
+import faDialogs from "@/i18n/locales/fa/dialogs.json";
 import frDialogs from "@/i18n/locales/fr/dialogs.json";
 import itDialogs from "@/i18n/locales/it/dialogs.json";
 import jaJPDialogs from "@/i18n/locales/ja-JP/dialogs.json";
 import koKRDialogs from "@/i18n/locales/ko-KR/dialogs.json";
+import nlDialogs from "@/i18n/locales/nl/dialogs.json";
+import plDialogs from "@/i18n/locales/pl/dialogs.json";
 import ptBRDialogs from "@/i18n/locales/pt-BR/dialogs.json";
 import ruDialogs from "@/i18n/locales/ru/dialogs.json";
 import trDialogs from "@/i18n/locales/tr/dialogs.json";
@@ -47,10 +50,13 @@ const dialogsByLocale = {
 	cs: csDialogs,
 	de: deDialogs,
 	es: esDialogs,
+	fa: faDialogs,
 	fr: frDialogs,
 	it: itDialogs,
 	"ja-JP": jaJPDialogs,
 	"ko-KR": koKRDialogs,
+	nl: nlDialogs,
+	pl: plDialogs,
 	ru: ruDialogs,
 	tr: trDialogs,
 	vi: viDialogs,

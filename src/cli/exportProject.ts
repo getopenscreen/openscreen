@@ -60,6 +60,22 @@ export async function loadDocumentProject(raw: unknown, probe: VideoProbe): Prom
 	const { video, durationSec } = primary;
 	const known = video && video.width > 0 && video.height > 0 && (durationSec ?? 0) > 0;
 	const probed = known ? null : await probe(primary.originalPath);
+	const usedAssetIds = new Set(document.timeline.clips.map((clip) => clip.assetId));
+	for (const asset of document.assets) {
+		const camera = asset.cameraTrack;
+		if (!usedAssetIds.has(asset.id) || !camera?.sourcePath || (camera.width && camera.height)) {
+			continue;
+		}
+		try {
+			const { width, height } = await probe(camera.sourcePath);
+			if (Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0) {
+				camera.width = width;
+				camera.height = height;
+			}
+		} catch {
+			// Keep the PiP layout fallback when camera metadata cannot be read.
+		}
+	}
 	return {
 		document,
 		editor: normalizeProjectEditor((document.legacyEditor ?? {}) as Partial<ProjectEditorState>),

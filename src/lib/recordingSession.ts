@@ -24,6 +24,8 @@ export interface RecordingSession extends ProjectMedia {
 	 * pointer out of the pixels). Absent for every other take.
 	 */
 	pointerTelemetry?: boolean;
+	/** Exact length reported by a native screen recorder when available. */
+	screenDurationMs?: number;
 }
 
 export interface RecordedVideoAssetInput {
@@ -105,5 +107,15 @@ export function normalizeRecordingSession(candidate: unknown): RecordingSession 
 				? raw.createdAt
 				: Date.now(),
 		...(raw.pointerTelemetry === true ? { pointerTelemetry: true } : {}),
+		...(typeof raw.screenDurationMs === "number" &&
+		Number.isFinite(raw.screenDurationMs) &&
+		raw.screenDurationMs > 0
+			? { screenDurationMs: raw.screenDurationMs }
+			: {}),
 	};
 }
+
+/** Internal recorder/editor hand-off, never an MCP server notification. */
+export type RecordingOutcome =
+	| { recordingId: number; status: "ready"; projectId: string }
+	| { recordingId: number; status: "failed" | "cancelled"; message: string };

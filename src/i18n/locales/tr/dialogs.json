@@ -78,13 +78,13 @@
 	"fileDialogs": {
 		"saveGif": "Dışa Aktarılan GIF'i Kaydet",
 		"saveVideo": "Dışa Aktarılan Videoyu Kaydet",
-		"selectVideo": "Video Dosyası Seç",
+		"selectVideoOrImage": "Video veya Görsel Seç",
 		"selectAudio": "Ses dosyası seç",
 		"saveProject": "OpenScreen Projesini Kaydet",
 		"openProject": "OpenScreen Projesini Aç",
 		"gifImage": "GIF Görüntüsü",
 		"mp4Video": "MP4 Video",
-		"videoFiles": "Video Dosyaları",
+		"videoAndImageFiles": "Videolar ve Görseller",
 		"audioFiles": "Ses dosyaları",
 		"openscreenProject": "OpenScreen Projesi",
 		"allFiles": "Tüm Dosyalar",
@@ -92,6 +92,9 @@
 	},
 	"recording": {
 		"lowDiskSpace": "Kaydı başlatmak için yeterli disk alanı yok (yalnızca {{availableMb}} MB boş). Alan boşaltın veya farklı bir kayıt klasörü seçip tekrar deneyin.",
-		"folderUnavailable": "{{path}} kayıt klasörüne erişilemiyor. Sürücüsünü yeniden bağlayın veya Kayıt modunda başka bir klasör seçin."
+		"folderUnavailable": "{{path}} kayıt klasörüne erişilemiyor. Sürücüsünü yeniden bağlayın veya Kayıt modunda başka bir klasör seçin.",
+		"captureInterrupted": "Ekran yakalama {{duration}} sonra beklenmedik şekilde durdu. O ana kadar kaydedilen bölüm kaydedildi.",
+		"captureLost": "Ekran yakalama beklenmedik şekilde durdu ve kullanılabilir hiçbir şey kaydedilmedi.",
+		"audioLost": "Sesin bir kısmı kaydedilemedi, bu yüzden kayıt o ses olmadan kaydedildi."
 	}
 }

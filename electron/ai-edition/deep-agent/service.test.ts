@@ -24,6 +24,8 @@ import {
 	createEmptyDocument,
 	documentSchema,
 } from "../../../src/lib/ai-edition/schema";
+import type { StylePreset } from "../../../src/lib/ai-edition/stylePresets";
+import { factoryStylePresetAppearance } from "../../../src/lib/ai-edition/stylePresetsEditor";
 import {
 	ZOOM_DEPTH_LEGEND,
 	ZOOM_DEPTH_SCALES,
@@ -39,6 +41,7 @@ import {
 	buildSystemPrompt,
 	buildTools,
 	type CursorTelemetryReader,
+	modelCallText,
 	type OpenScreenAgentSink,
 	runDocumentTool,
 	SYSTEM_PROMPT,
@@ -52,6 +55,12 @@ import {
 // builds, and the bench reads the same array.
 const OPENSCREEN_TOOLS: readonly string[] = OPENSCREEN_TOOL_NAMES;
 const PHANTOM_TOOLS: readonly string[] = PHANTOM_TOOL_NAMES;
+
+it("describes the visible transcript marks left by a non-destructive word cut", () => {
+	expect(TOOL_DESCRIPTIONS.removeWords).toMatch(/red.*strikethrough/i);
+	expect(TOOL_DESCRIPTIONS.removeWords).toContain("Restore");
+	expect(TOOL_DESCRIPTIONS.removeWords).not.toContain("The transcript is untouched.");
+});
 
 /** Valid arguments for every tool, chosen so the executor's verdict is split
  * across the table: some succeed, some are refused for an unknown id, and
@@ -108,6 +117,8 @@ const ARGS: Record<string, unknown> = {
 	removeClip: { clipId: "clip_1" },
 	setAspectRatio: { aspectRatio: "16:9" },
 	setEditorSettings: { padding: 30 },
+	listStylePresets: {},
+	applyStylePreset: { presetId: "openscreen-factory" },
 	getCaptions: {},
 	setCaptionSettings: { enabled: true, style: "bold" },
 	getCaptionTranslationUnits: { language: "fr" },
@@ -438,6 +449,7 @@ describe("one description of the tools, not two", () => {
 			"getTranscriptWords",
 			"getCursorTrack",
 			"getEffect",
+			"listStylePresets",
 			"getCaptions",
 			"getCaptionTranslationUnits",
 		]);
@@ -816,6 +828,51 @@ describe("addAutoZooms reads the clicks through the runtime's cursor reader", ()
 	});
 });
 
+describe("the style preset tools read the saved presets before the executor runs", () => {
+	const preset = (padding: number): StylePreset => ({
+		id: "Roomy",
+		name: "Roomy",
+		updatedAt: "2026-11-01T00:00:00.000Z",
+		appearance: { ...factoryStylePresetAppearance(), padding },
+	});
+
+	it("hands the executor the list the runtime reads, and only to those two tools", async () => {
+		let reads = 0;
+		const runtime = {
+			stylePresets: async () => {
+				reads += 1;
+				return [preset(40)];
+			},
+		};
+		const listed = await runDocumentTool(fixtureDocument(), "listStylePresets", {}, true, runtime);
+		expect(JSON.parse(listed.resultJson).presets.map((p: { id: string }) => p.id)).toEqual([
+			"openscreen-factory",
+			"Roomy",
+		]);
+		const applied = await runDocumentTool(
+			fixtureDocument(),
+			"applyStylePreset",
+			{ presetId: "Roomy" },
+			true,
+			runtime,
+		);
+		expect(applied.ok).toBe(true);
+		expect(JSON.parse(applied.resultJson).settings.padding).toBe(40);
+		await runDocumentTool(fixtureDocument(), "getCurrentDocument", {}, true, runtime);
+		expect(reads).toBe(2);
+	});
+
+	it("reports a folder that cannot be read rather than failing the call", async () => {
+		const result = await runDocumentTool(fixtureDocument(), "listStylePresets", {}, true, {
+			stylePresets: async () => {
+				throw new Error("EACCES");
+			},
+		});
+		expect(result.ok).toBe(true);
+		expect(JSON.parse(result.resultJson).warning).toContain("could not be read");
+	});
+});
+
 describe("an effect's code is checked off the main thread, before the executor reads it", () => {
 	const LEVEL = { type: "number", name: "level", label: "Level", default: 1, min: 0, max: 2 };
 	const effect = (code: string) => ({
@@ -914,5 +971,19 @@ describe("an effect's code is checked off the main thread, before the executor r
 		);
 		await runDocumentTool(fixtureDocument(), "addTrim", { startSec: 1, endSec: 2 }, true, runtime);
 		expect(asked).toEqual([]);
+	});
+});
+
+describe("a turn's model calls", () => {
+	// v2.3.0-rc.1 e2e: "(1.60 s)All four cuts landed", a bullet run into the sentence before it.
+	it("start each later call's text on a new paragraph", () => {
+		expect(modelCallText("", "Reading the transcript first.", true)).toBe(
+			"Reading the transcript first.",
+		);
+		expect(modelCallText("Reading the transcript first.", "Transcript read", true)).toBe(
+			"\n\nTranscript read",
+		);
+		expect(modelCallText("Transcript read", ": four cuts", false)).toBe(": four cuts");
+		expect(modelCallText("Done.\n\n", "- one", true)).toBe("- one");
 	});
 });

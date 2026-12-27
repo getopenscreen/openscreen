@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ""
+      force_override_reason:
+        description: "Optional audit reason to override a blocked Rusuban Cloud RC gate"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -23,14 +28,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-rc-gate:
+    name: Verify Rusuban Cloud RC gate
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Verify RC qualification gate
+        env:
+          RUSUBAN_CLOUD_URL: ${{ vars.RUSUBAN_CLOUD_URL }}
+          RUSUBAN_PROJECT_ID: openscreen
+          RC_TAG: ${{ inputs.rc_tag }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          RUSUBAN_CI_TOKEN: ${{ secrets.RUSUBAN_CI_TOKEN }}
+          FORCE_OVERRIDE_REASON: ${{ inputs.force_override_reason }}
+        run: node .github/scripts/verify-rc-gate.mjs
+
   promote:
     name: Promote RC to stable
+    needs: [verify-rc-gate]
     runs-on: ubuntu-latest
+    environment: release
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # The persisted GITHUB_TOKEN header overrides the PAT in a push URL, so every
+          # push would run as github-actions[bot], which the release rulesets reject.
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: ./.github/actions/setup
@@ -89,16 +123,16 @@ jobs:
           bash "$RUNNER_TEMP/refresh-nix-npm-hash.sh"
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json nix/package.nix
+          git add package.json package-lock.json nix/package.nix plugin/.claude-plugin/plugin.json plugin/.codex-plugin/plugin.json
           git commit --allow-empty -m "chore(release): bump to ${STABLE_VERSION} [skip ci]" || true
           git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BRANCH"
 
       - name: Push stable tag on the release branch tip
         env:
-          # Use GITHUB_TOKEN for the tag push: a tag is a ref, not a file change, so
-          # the workflows:write permission isn't needed.
-          # Note: GITHUB_TOKEN tag pushes do NOT trigger build.yml in this org's setup,
-          # so we explicitly trigger it via gh workflow run right after.
+          # Push with the PAT: the checkout keeps no credentials, and the release-tags
+          # ruleset only lets its owner delete a tag. The tip commit says [skip ci], so
+          # the push does not fire build.yml; it is dispatched explicitly right after.
+          TOKEN: ${{ secrets.OPENSCREEN_RELEASE_TOKEN }}
           STABLE_TAG: ${{ steps.version.outputs.stable_tag }}
           STABLE_VERSION: ${{ steps.version.outputs.stable_version }}
         run: |
@@ -108,10 +142,11 @@ jobs:
           git checkout "$BRANCH"
           git reset --hard "origin/${BRANCH}"
           # Delete remote tag first (idempotent on rerun) and any local tag.
-          git push origin ":${STABLE_TAG}" 2>/dev/null || true
+          REMOTE="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push "$REMOTE" ":${STABLE_TAG}" 2>/dev/null || true
           git tag -d "$STABLE_TAG" 2>/dev/null || true
           git tag "$STABLE_TAG"
-          git push origin "$STABLE_TAG"
+          git push "$REMOTE" "$STABLE_TAG"
 
       # ORDER MATTERS. Everything that actually publishes the release runs before the
       # main-sync below. The stable tag is already pushed at this point, so the build
@@ -201,7 +236,7 @@ jobs:
           # The lockfile's version is part of Nix's npm hash, and the hash must match
           # main's lockfile, not the release's.
           bash .github/scripts/refresh-nix-npm-hash.sh
-          git add package.json package-lock.json nix/package.nix
+          git add package.json package-lock.json nix/package.nix plugin/.claude-plugin/plugin.json plugin/.codex-plugin/plugin.json
           git commit -m "chore(release): release v${STABLE_VERSION} into main"
           # --force: a rerun commits again on top of a newer main.
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${BRANCH}-sync"

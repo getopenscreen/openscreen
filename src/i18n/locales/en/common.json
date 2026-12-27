@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "Cancel",
+		"tryAgain": "Try Again",
 		"save": "Save",
 		"delete": "Delete",
 		"close": "Close",
@@ -59,6 +60,9 @@
 		"failed": "Could not check for updates.",
 		"downloadFailed": "Could not download the update."
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen could not save this choice, so it is unchanged."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} px/s",
 		"pixels": "{{value}} px"
@@ -72,5 +76,9 @@
 		"screen": "Screen",
 		"virtual": "Virtual display",
 		"unknown": "Screen recording"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "Camera recording may be incomplete",
+		"interruptedDescription": "Presenter Overlay may have interrupted the camera. Turn it off and record again."
 	}
 }

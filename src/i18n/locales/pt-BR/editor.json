@@ -196,6 +196,7 @@
 		"exportFailedGeneric": "Falha na exportação.",
 		"writingFile": "Gravando arquivo…",
 		"renderingFrames": "Renderizando quadros",
+		"renderingGif": "Exportando o GIF",
 		"framesEta": "{{current}} / {{total}} quadros · ETA {{eta}}s",
 		"preparingEncoder": "Preparando codificador…",
 		"close": "Fechar",
@@ -322,7 +323,24 @@
 		"stop": "Parar",
 		"stopping": "Parando…",
 		"stopped": "Você parou este turno. As edições já aplicadas foram mantidas.",
-		"stopFailed": "Não foi possível parar o turno do agente."
+		"stopFailed": "Não foi possível parar o turno do agente.",
+		"usageComplete": "{{tokens}} tokens",
+		"usagePartial": "{{tokens}} tokens conhecidos · incompleto",
+		"usageUnavailable": "Uso de tokens indisponível",
+		"usageCoverage": "{{counted}} de {{calls}} chamadas ao modelo contabilizadas",
+		"usageInput": "Entrada: {{tokens}}",
+		"usageOutput": "Saída: {{tokens}}",
+		"usageCachedInput": "Entrada em cache informada: {{tokens}}",
+		"usageCacheCreation": "Entrada de criação de cache informada: {{tokens}}",
+		"usageReasoning": "Saída de raciocínio informada: {{tokens}}",
+		"executionSteps": "Etapas de execução",
+		"stepStatus": {
+			"running": "Em execução",
+			"succeeded": "Concluído",
+			"failed": "Falhou",
+			"stopped": "Interrompido"
+		},
+		"stepReasoning": "Raciocínio"
 	},
 	"newProjectDialog": {
 		"title": "Novo projeto",
@@ -346,7 +364,39 @@
 		"openHint": "para abrir",
 		"browseFiles": "Procurar arquivos…",
 		"deleteProject": "Excluir projeto",
-		"confirmDelete": "Excluir este projeto? Suas gravações são mantidas."
+		"confirmDelete": "Excluir este projeto? Suas gravações são mantidas.",
+		"confirmDeleteProject": "Excluir este projeto?",
+		"alsoTrash": "Mover também as gravações para a Lixeira ({{size}})",
+		"alsoRecycle": "Mover também as gravações para a Lixeira ({{size}})",
+		"recordingsKeptFor": "As gravações usadas por {{projects}} são mantidas.",
+		"recordingsKeptUnreadable": "Não foi possível ler alguns projetos, então as gravações deste projeto são mantidas.",
+		"trashFailed": "Não foi possível mover as gravações para a Lixeira. Excluí-las permanentemente?",
+		"recycleFailed": "Não foi possível mover as gravações para a Lixeira. Excluí-las permanentemente?",
+		"deletePermanently": "Excluir permanentemente"
+	},
+	"recordingsDialog": {
+		"title": "Gerenciar gravações",
+		"loading": "Carregando gravações…",
+		"loadFailed": "Não foi possível listar as gravações.",
+		"empty": "Nenhuma gravação ainda.",
+		"total": "{{size}} no total",
+		"selected": "{{count}} selecionadas · {{size}}",
+		"usedBy": "Usada por {{projects}}",
+		"unused": "Não usada por nenhum projeto",
+		"inOpenProject": "Usado pelo projeto aberto, por isso não pode ser excluído",
+		"showInFolder": "Mostrar na pasta",
+		"selectUnused": "Selecionar não usadas",
+		"selectAll": "Selecionar tudo",
+		"clearSelection": "Limpar seleção",
+		"deleteSelected": "Excluir",
+		"confirmTrash": "Mover as gravações selecionadas ({{size}}) para a Lixeira?",
+		"confirmRecycle": "Mover as gravações selecionadas ({{size}}) para a Lixeira?",
+		"moveToTrash": "Mover para a Lixeira",
+		"moveToRecycle": "Mover para a Lixeira",
+		"inUseWarning": "Algumas são usadas por {{projects}}, que perderá essa mídia.",
+		"unreadable": "Não foi possível ler alguns projetos, então uma gravação marcada como não usada ainda pode estar em uso.",
+		"deleted": "Gravações excluídas",
+		"deleteFailed": "Não foi possível excluir as gravações"
 	},
 	"editClipDialog": {
 		"title": "Editar clipe",
@@ -357,6 +407,10 @@
 		"duration": "Duração final",
 		"reset": "Redefinir",
 		"apply": "Aplicar",
+		"rotation": "Rotação",
+		"rotationUpright": "0°",
+		"rotationTurned": "180°",
+		"rotationTip": "Virar a imagem de cabeça para baixo, ex.: para uma câmera montada invertida",
 		"pickClipTitle": "Escolha um clipe para editar",
 		"clipLabel": "Clipe {{index}}"
 	},
@@ -445,6 +499,11 @@
 		"copied": "Copiado para a área de transferência",
 		"copyFailed": "Não foi possível copiar",
 		"updateFailed": "Não foi possível atualizar o servidor MCP"
+	},
+	"transcriptionSettings": {
+		"title": "Transcrição",
+		"autoLabel": "Transcrição automática",
+		"auto": "Transcrever novas mídias automaticamente"
 	},
 	"cpuCompositor": {
 		"notice": "Sem GPU compatível — a renderização ocorre na CPU, então a reprodução fica mais lenta.",

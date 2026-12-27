@@ -78,13 +78,13 @@
 	"fileDialogs": {
 		"saveGif": "내보낸 GIF 저장",
 		"saveVideo": "내보낸 비디오 저장",
-		"selectVideo": "비디오 파일 선택",
+		"selectVideoOrImage": "비디오 또는 이미지 선택",
 		"selectAudio": "오디오 파일 선택",
 		"saveProject": "OpenScreen 프로젝트 저장",
 		"openProject": "OpenScreen 프로젝트 열기",
 		"gifImage": "GIF 이미지",
 		"mp4Video": "MP4 비디오",
-		"videoFiles": "비디오 파일",
+		"videoAndImageFiles": "비디오 및 이미지",
 		"audioFiles": "오디오 파일",
 		"openscreenProject": "OpenScreen 프로젝트",
 		"allFiles": "모든 파일",
@@ -92,6 +92,9 @@
 	},
 	"recording": {
 		"lowDiskSpace": "녹화를 시작할 디스크 공간이 부족합니다(사용 가능한 공간 {{availableMb}}MB). 공간을 확보하거나 다른 녹화 폴더를 선택한 후 다시 시도하세요.",
-		"folderUnavailable": "녹화 폴더 {{path}}에 접근할 수 없습니다. 드라이브를 다시 연결하거나 녹화 모드에서 다른 폴더를 선택하세요."
+		"folderUnavailable": "녹화 폴더 {{path}}에 접근할 수 없습니다. 드라이브를 다시 연결하거나 녹화 모드에서 다른 폴더를 선택하세요.",
+		"captureInterrupted": "화면 캡처가 {{duration}} 후에 예기치 않게 중지되었습니다. 그때까지 녹화된 부분은 저장되었습니다.",
+		"captureLost": "화면 캡처가 예기치 않게 중지되어 사용할 수 있는 내용이 녹화되지 않았습니다.",
+		"audioLost": "오디오 일부를 녹음할 수 없어 해당 오디오 없이 녹화를 저장했습니다."
 	}
 }

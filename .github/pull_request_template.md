@@ -29,6 +29,10 @@ Fixes #
 - [ ] Installer / packaging
 - [ ] Not platform-specific
 
+## Quality / Refract impact
+- [ ] Refract/E2E catalog updated (`parity/`)
+- [ ] No user-facing E2E impact (reason: )
+
 ## Screenshots / video
 <!-- Include screenshots or a short video for UI or visual changes. -->
 

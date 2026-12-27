@@ -32,11 +32,15 @@ jobs:
   prerelease:
     name: Cut pre-release
     runs-on: ubuntu-latest
+    environment: release
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # The persisted GITHUB_TOKEN header overrides the PAT in a push URL, so every
+          # push would run as github-actions[bot], which the release rulesets reject.
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: ./.github/actions/setup
@@ -122,7 +126,9 @@ jobs:
           # The lockfile's version is part of Nix's npm hash: refresh it in this same commit.
           bash "$RUNNER_TEMP/refresh-nix-npm-hash.sh"
           git add package.json package-lock.json nix/package.nix
-          git commit -m "chore(release): bump to ${PRERELEASE} [skip ci]" || echo "(version already at ${PRERELEASE})"
+          # --allow-empty: a re-cut must still leave a [skip ci] commit at the tag, or the PAT
+          # tag push fires build.yml on top of the explicit dispatch below.
+          git commit --allow-empty -m "chore(release): bump to ${PRERELEASE} [skip ci]"
           git push "$REMOTE" "$BRANCH"
 
       - name: Push RC tag on the release branch
@@ -189,3 +195,54 @@ jobs:
             echo "- #rc-testing is announced automatically once the build publishes the pre-release."
             echo "- Run \`Promote RC to stable\` when QA is green."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Initialize RC campaign in Rusuban Cloud
+        continue-on-error: true
+        env:
+          RUSUBAN_CLOUD_URL: ${{ vars.RUSUBAN_CLOUD_URL }}
+          RUSUBAN_PROJECT_ID: openscreen
+          RC_TAG: ${{ steps.version.outputs.rc_tag }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          RUSUBAN_CI_TOKEN: ${{ secrets.RUSUBAN_CI_TOKEN }}
+        run: |
+          RC_COMMIT_SHA=$(git rev-parse "${RC_TAG}^{commit}" 2>/dev/null || echo "${GITHUB_SHA}")
+          export RC_COMMIT_SHA
+          node --input-type=module - <<'EOF'
+          const baseUrl = (process.env.RUSUBAN_CLOUD_URL || "").trim().replace(/\/+$/, "");
+          if (!baseUrl) {
+            console.log("::warning::RUSUBAN_CLOUD_URL is not configured; skipping Rusuban Cloud RC campaign initialization.");
+            process.exit(0);
+          }
+          const projectId = (process.env.RUSUBAN_PROJECT_ID || "openscreen").trim() || "openscreen";
+          const rcTag = (process.env.RC_TAG || "").trim();
+          const commitSha = (process.env.RC_COMMIT_SHA || process.env.GITHUB_SHA || "").trim();
+          const url = `${baseUrl}/api/v1/projects/${encodeURIComponent(projectId)}/rc/campaigns`;
+          const headers = {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          };
+          const cfId = (process.env.CF_ACCESS_CLIENT_ID || "").trim();
+          const cfSecret = (process.env.CF_ACCESS_CLIENT_SECRET || "").trim();
+          const token = (process.env.RUSUBAN_CI_TOKEN || "").trim();
+          if (cfId) headers["CF-Access-Client-Id"] = cfId;
+          if (cfSecret) headers["CF-Access-Client-Secret"] = cfSecret;
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const payload = {
+            tag: rcTag,
+            commitSha,
+            expectedSha256: {},
+            changedFiles: [],
+          };
+          const res = await fetch(url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) {
+            const body = await res.text().catch(() => "");
+            console.log(`::warning::Rusuban Cloud RC campaign initialization failed (HTTP ${res.status}): ${body.slice(0, 300)}`);
+            process.exit(1);
+          }
+          console.log(`Initialized Rusuban Cloud RC campaign for ${rcTag} (${commitSha}, HTTP ${res.status}).`);
+          EOF

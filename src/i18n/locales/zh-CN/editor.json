@@ -196,6 +196,7 @@
 		"exportFailedGeneric": "导出失败。",
 		"writingFile": "正在写入文件…",
 		"renderingFrames": "正在渲染帧",
+		"renderingGif": "正在导出 GIF",
 		"framesEta": "{{current}} / {{total}} 帧 · 预计剩余 {{eta}} 秒",
 		"preparingEncoder": "正在准备编码器…",
 		"close": "关闭",
@@ -322,7 +323,24 @@
 		"stop": "停止",
 		"stopping": "正在停止…",
 		"stopped": "你已停止本轮执行。已应用的编辑已保留。",
-		"stopFailed": "无法停止 Agent 本轮执行。"
+		"stopFailed": "无法停止 Agent 本轮执行。",
+		"usageComplete": "{{tokens}} 个 token",
+		"usagePartial": "已知 {{tokens}} 个 token · 不完整",
+		"usageUnavailable": "Token 用量不可用",
+		"usageCoverage": "已统计 {{counted}} / {{calls}} 次模型调用",
+		"usageInput": "输入：{{tokens}}",
+		"usageOutput": "输出：{{tokens}}",
+		"usageCachedInput": "已报告的缓存输入：{{tokens}}",
+		"usageCacheCreation": "已报告的缓存创建输入：{{tokens}}",
+		"usageReasoning": "已报告的推理输出：{{tokens}}",
+		"executionSteps": "执行步骤",
+		"stepStatus": {
+			"running": "运行中",
+			"succeeded": "成功",
+			"failed": "失败",
+			"stopped": "已停止"
+		},
+		"stepReasoning": "推理"
 	},
 	"newProjectDialog": {
 		"title": "新建项目",
@@ -346,7 +364,39 @@
 		"openHint": "打开",
 		"browseFiles": "浏览文件…",
 		"deleteProject": "删除项目",
-		"confirmDelete": "删除此项目？您的录制文件会保留。"
+		"confirmDelete": "删除此项目？您的录制文件会保留。",
+		"confirmDeleteProject": "删除此项目？",
+		"alsoTrash": "同时将其录制文件移到废纸篓（{{size}}）",
+		"alsoRecycle": "同时将其录制文件移到回收站（{{size}}）",
+		"recordingsKeptFor": "{{projects}} 使用的录制文件会保留。",
+		"recordingsKeptUnreadable": "部分项目无法读取，因此会保留此项目的录制文件。",
+		"trashFailed": "无法将录制文件移到废纸篓。要永久删除吗？",
+		"recycleFailed": "无法将录制文件移到回收站。要永久删除吗？",
+		"deletePermanently": "永久删除"
+	},
+	"recordingsDialog": {
+		"title": "管理录制",
+		"loading": "正在加载录制…",
+		"loadFailed": "无法列出录制。",
+		"empty": "还没有录制。",
+		"total": "共 {{size}}",
+		"selected": "已选 {{count}} 个 · {{size}}",
+		"usedBy": "被 {{projects}} 使用",
+		"unused": "未被任何项目使用",
+		"inOpenProject": "正在被打开的项目使用，无法删除",
+		"showInFolder": "在文件夹中显示",
+		"selectUnused": "选择未使用的",
+		"selectAll": "全选",
+		"clearSelection": "清除选择",
+		"deleteSelected": "删除",
+		"confirmTrash": "将所选录制（{{size}}）移到废纸篓？",
+		"confirmRecycle": "将所选录制（{{size}}）移到回收站？",
+		"moveToTrash": "移到废纸篓",
+		"moveToRecycle": "移到回收站",
+		"inUseWarning": "其中一些被 {{projects}} 使用，这些项目将丢失该媒体。",
+		"unreadable": "部分项目无法读取，因此标记为未使用的录制可能仍在使用中。",
+		"deleted": "已删除录制",
+		"deleteFailed": "无法删除录制"
 	},
 	"editClipDialog": {
 		"title": "编辑片段",
@@ -357,6 +407,10 @@
 		"duration": "最终时长",
 		"reset": "重置",
 		"apply": "应用",
+		"rotation": "旋转",
+		"rotationUpright": "0°",
+		"rotationTurned": "180°",
+		"rotationTip": "将画面上下颠倒，例如用于倒装的摄像头",
 		"pickClipTitle": "选择要编辑的片段",
 		"clipLabel": "片段 {{index}}"
 	},
@@ -445,6 +499,11 @@
 		"copied": "已复制到剪贴板",
 		"copyFailed": "无法复制",
 		"updateFailed": "无法更新 MCP 服务器"
+	},
+	"transcriptionSettings": {
+		"title": "转录",
+		"autoLabel": "自动转录",
+		"auto": "自动转录新媒体"
 	},
 	"cpuCompositor": {
 		"notice": "没有兼容的 GPU，正在使用 CPU 渲染，因此播放较慢。",

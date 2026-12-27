@@ -70,7 +70,7 @@ Hitting record triggers a 3‑2‑1 countdown, rendered as a full-desktop overla
 
 - **Layout toggle** — switches the HUD between horizontal and vertical, persisted across sessions.
 - **Device settings** (the gear) — the selected mic and camera, without leaving the HUD.
-- **Notes** (not on Linux) — opens a small rich-text scratchpad window, handy for a script or cue sheet while you record. It's saved locally between sessions.
+- **Notes** — opens a small rich-text scratchpad window, handy for a script or cue sheet while you record. It's saved locally between sessions. The window stays on top on the desktop where supported. On native Wayland, Notes can go behind other windows because the standard protocol for normal windows has no keep-above request. Some desktops offer their own setting, such as KDE's Keep Above Others. On macOS, Notes does not appear over another app's full-screen Space.
 - **Language** — a locale picker (15 languages) that only affects the OpenScreen UI, not your recording.
 - Window controls to hide the HUD or quit the app.
 

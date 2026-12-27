@@ -4,7 +4,7 @@
 // with its own local runner, as stdio-server.ts wires them.
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -111,6 +111,8 @@ let appRunTool: McpToolRunner;
 let channel: AppChannel | null;
 let http: RunningMcpServer | null;
 let localCalls: string[];
+/** The tool calls the app counted for its usage ping. */
+let countedCalls: string[];
 
 function cliRouter() {
 	const local = createToolRunner({
@@ -151,11 +153,13 @@ beforeEach(async () => {
 		projects: appProjects,
 		editsAllowed: () => false,
 		version: "0.0.0",
+		onToolCall: (name) => countedCalls.push(name),
 	};
 	appRunTool = createToolRunner(appDeps);
 	channel = null;
 	http = null;
 	localCalls = [];
+	countedCalls = [];
 });
 
 afterEach(async () => {
@@ -285,6 +289,29 @@ describe("forwarding to the app", () => {
 		expect(() => statSync(`${video}.cursor.json`)).toThrow();
 	});
 
+	it("has the app place the track on the client's own clock, for a video no take recorded", async () => {
+		await startApp();
+		const route = cliRouter();
+		const video = path.join(dir, "take.mp4");
+		await route("createCheckpoint", { projectId: "proj_closed" });
+		const result = await route(
+			"setPointerTrack",
+			{
+				projectId: "proj_closed",
+				events: [{ at: 6_000, x: 0.5, y: 0.5, click: true }],
+				takes: {},
+				recordingStartedAt: 1_000,
+			},
+			{ edit: () => Promise.reject(new Error("ran locally")) },
+		);
+		expect(result.isError).toBeFalsy();
+		const { samples } = JSON.parse(readFileSync(`${video}.cursor.json`, "utf8")) as {
+			samples: Array<{ timeMs: number; interactionType: string }>;
+		};
+		expect(samples.find((s) => s.interactionType === "click")?.timeMs).toBe(5_000);
+		expect(localCalls).toEqual([]);
+	});
+
 	it("runs a tool the app does not serve locally", async () => {
 		await startApp();
 		await cliRouter()("notAnAppTool", {});
@@ -316,10 +343,20 @@ describe("checkpoints", () => {
 			const edited = await appProjects.getProject("proj_closed");
 			expect(edited.timeline.trimRanges).toHaveLength(1);
 
+			// getBeforeAfter's read of it comes here too, and is no tool a client is served.
+			const read = await route("readCheckpoint", { projectId: "proj_closed", checkpointId });
+			expect(read.isError).toBeFalsy();
+			expect(JSON.parse(text(read)).timeline.trimRanges).toHaveLength(0);
+			const served = (await client.listTools()).tools.map((tool) => tool.name);
+			expect(served).not.toContain("readCheckpoint");
+
 			const restored = await route("restoreCheckpoint", { projectId: "proj_closed", checkpointId });
 			expect(restored.isError).toBeFalsy();
 			expect((await appProjects.getProject("proj_closed")).timeline.trimRanges).toHaveLength(0);
 			expect(localCalls).toEqual([]);
+			// The app counts the call its own client made. What `openscreen mcp` forwards was
+			// counted there, where its client made it: never a second time here.
+			expect(countedCalls).toEqual(["createCheckpoint"]);
 		} finally {
 			await client.close();
 		}

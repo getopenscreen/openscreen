@@ -89,6 +89,7 @@ function CameraPreview({
  * the panel and are entirely separate from the recorder's capture streams.
  */
 export const HudDeviceSettings = memo(function HudDeviceSettings({
+	detached = false,
 	showMicrophone,
 	micDevices,
 	cameraDevices,
@@ -108,6 +109,7 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 	onClose,
 	panelRef,
 }: {
+	detached?: boolean;
 	/** False where a take cannot record the microphone (see `canRecordMicrophone`). */
 	showMicrophone: boolean;
 	micDevices: MicrophoneDevice[];
@@ -142,31 +144,8 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 		deviceId: activeCameraId,
 	});
 
-	return (
-		<div
-			ref={panelRef}
-			data-hud-interactive="true"
-			data-testid="hud-device-settings"
-			role="dialog"
-			aria-label={labels.title}
-			className={`${styles.hudModal} ${styles.hudScrollbar} animate-mic-panel-in ${styles.electronNoDrag}`}
-		>
-			<div className={styles.hudModalHeader}>
-				<span className={styles.hudModalTitle}>{labels.title}</span>
-				{/* Beside the X, not above it: the panel is the tallest thing the window reserves
-				    room for, so there may be little left over its header. */}
-				<Tooltip content={labels.close} side="left">
-					<button
-						type="button"
-						aria-label={labels.close}
-						onClick={onClose}
-						className={styles.hudModalClose}
-					>
-						<X size={16} />
-					</button>
-				</Tooltip>
-			</div>
-
+	const controls = (
+		<>
 			{showMicrophone ? (
 				<>
 					<div className={styles.hudMenuSectionLabel}>{labels.microphone}</div>
@@ -282,6 +261,37 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 					</div>
 				</>
 			) : null}
+		</>
+	);
+
+	return (
+		<div
+			ref={panelRef}
+			data-hud-interactive="true"
+			data-testid="hud-device-settings"
+			role="dialog"
+			aria-label={labels.title}
+			className={`${styles.hudModal} ${styles.electronNoDrag} ${detached ? styles.hudModalDetached : `${styles.hudScrollbar} animate-mic-panel-in`}`}
+		>
+			<div className={styles.hudModalHeader}>
+				<span className={styles.hudModalTitle}>{labels.title}</span>
+				{/* Beside the X, not above it: the inline panel may have little space over its header. */}
+				<Tooltip content={labels.close} side="left">
+					<button
+						type="button"
+						aria-label={labels.close}
+						onClick={onClose}
+						className={styles.hudModalClose}
+					>
+						<X size={16} />
+					</button>
+				</Tooltip>
+			</div>
+			{detached ? (
+				<div className={`${styles.hudModalBody} ${styles.hudScrollbar}`}>{controls}</div>
+			) : (
+				controls
+			)}
 		</div>
 	);
 });

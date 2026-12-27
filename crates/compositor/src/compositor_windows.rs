@@ -114,6 +114,24 @@ struct TextLayer {
     srv: ID3D11ShaderResourceView,
 }
 
+/// Cache hors écran d'un rendu de cadre ou d'ombre d'appareil 3D (mode 17).
+struct DeviceModelCache {
+    key: crate::frame_geometry::DeviceModelCacheKey,
+    _tex: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
+    w: u32,
+    h: u32,
+}
+
+/// Cache hors écran d'un curseur 3D non-verre (mode 15).
+struct CursorModelCache {
+    spec: crate::frame_geometry::CursorModelCacheSpec,
+    _tex: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
+}
+
 /// Une cible RGBA qu'on peint puis qu'on lit : la pyramide de profondeur de champ, la copie de
 /// l'enregistrement que lit `footage()`.
 struct RgbaTarget {
@@ -180,6 +198,9 @@ pub struct Compositor {
     /// Le dernier fond fixe composé et sa clé (`BackgroundKey`) : recopié dans le RT tant
     /// que la clé tient, au lieu d'être redessiné.
     bg_cache: RefCell<Option<BgCache>>,
+    device_shadow_cache: RefCell<Option<DeviceModelCache>>,
+    device_frame_cache: RefCell<Option<DeviceModelCache>>,
+    cursor_model_cache: RefCell<Option<CursorModelCache>>,
     /// RefCell (pas un simple champ) pour que `set_cursor` reste `&self`, comme `set_scene` /
     /// `set_live_params` — nécessaire pour le rebrancher par clip dans l'export multiclip, qui
     /// n'a qu'une référence partagée au `Compositor`.
@@ -202,6 +223,13 @@ pub struct Compositor {
     /// the copy's size and format on every hit, so a new texture landing on an old address
     /// is never handed a copy sized for the old one. `clear_srv_cache` frees stale entries.
     srv_cache: RefCell<HashMap<usize, (ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11ShaderResourceView)>>,
+    /// The Y views (`srv_cache`) whose last frame was full range (`AVCOL_RANGE_JPEG`):
+    /// `draw_video` binds `range_cb[1]` for them, so `sample_yuv` expands them to limited
+    /// range first (#1531). Software frames never land here: `CpuFrames` normalises them.
+    full_range_srvs: RefCell<std::collections::HashSet<usize>>,
+    /// The shader's `Source` cbuffer (b1), one immutable buffer per range: `[0]` limited,
+    /// `[1]` full.
+    range_cb: [ID3D11Buffer; 2],
     live_params: RefCell<LiveParams>,
     /// Scène pilotée par l'app (contrat) : quand présente, remplace le layout fixture de
     /// `timeline()`. Voir `scene.rs` / `SceneDescription` (TS).
@@ -303,6 +331,9 @@ pub struct Compositor {
     /// de `SHADER_FX_CACHE`.
     shader_fx: RefCell<HashMap<u64, ShaderFxEntry>>,
     shader_fx_tick: Cell<u64>,
+    /// Les images des effets (`image()`), par chemin : chargées au premier usage. `None` : le
+    /// fichier ne se charge pas, et on ne le redemande pas à chaque frame.
+    fx_images: RefCell<HashMap<String, Option<(ID3D11ShaderResourceView, u32, u32)>>>,
     /// `ctx` (b2) et `params` (b3) de la passe d'effet.
     shader_fx_cb: ID3D11Buffer,
     shader_fx_params_cb: ID3D11Buffer,
@@ -472,6 +503,9 @@ impl Compositor {
             // Caches dimensionnés à l'ancienne taille : recréés à la demande.
             resize_target: RefCell::new(None),
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
             live_readback_staging: RefCell::new(None),
             nv12_readback_staging: RefCell::new(None),
             text_layer: RefCell::new(None),
@@ -715,6 +749,20 @@ impl Compositor {
         };
         let mut shader_fx_params_cb: Option<ID3D11Buffer> = None;
         dev.CreateBuffer(&fx_params_bd, None, Some(&mut shader_fx_params_cb))?;
+        let range_buffer = |full: f32| -> Result<ID3D11Buffer> {
+            let data = [full, 0.0, 0.0, 0.0];
+            let desc = D3D11_BUFFER_DESC {
+                ByteWidth: std::mem::size_of_val(&data) as u32,
+                Usage: D3D11_USAGE_IMMUTABLE,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                ..Default::default()
+            };
+            let init = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), ..Default::default() };
+            let mut buf: Option<ID3D11Buffer> = None;
+            dev.CreateBuffer(&desc, Some(&init), Some(&mut buf))?;
+            Ok(buf.unwrap())
+        };
+        let range_cb = [range_buffer(0.0)?, range_buffer(1.0)?];
 
         // --- blend alpha prémultiplié ---
         let mut bl = D3D11_BLEND_DESC::default();
@@ -817,6 +865,9 @@ impl Compositor {
             trail_rtv,
             trail_srv,
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
             cursor: RefCell::new(None),
             cursor_t_override: RefCell::new(None),
             footage: std::cell::Cell::new(None),
@@ -828,7 +879,7 @@ impl Compositor {
             text_raster: match crate::text::TextRasterizer::new() {
                 Ok(r) => Some(r),
                 Err(e) => {
-                    eprintln!("[texte] init Direct2D/DirectWrite impossible, annotations texte désactivées: {e}");
+                    eprintln!("[text] Direct2D/DirectWrite init failed, text annotations disabled: {e}");
                     None
                 }
             },
@@ -855,7 +906,10 @@ impl Compositor {
             footage_copy: RefCell::new(None),
             shader_fx: RefCell::new(HashMap::new()),
             shader_fx_tick: Cell::new(0),
+            fx_images: RefCell::new(HashMap::new()),
             shader_fx_cb: shader_fx_cb.unwrap(),
+            full_range_srvs: RefCell::new(std::collections::HashSet::new()),
+            range_cb,
             shader_fx_params_cb: shader_fx_params_cb.unwrap(),
             shader_fx_blocking: Cell::new(true),
             text_layer: RefCell::new(None),
@@ -1040,11 +1094,13 @@ impl Compositor {
         footage: Option<&ID3D11ShaderResourceView>,
     ) {
         let Some((vs, ps)) = self.shader_fx_ready(effect) else { return };
+        let image = effect.image.as_deref().and_then(|path| self.fx_image(path));
+        let cb = &image.as_ref().map_or(*cb, |(_, w, h)| cb.with_image(*w, *h));
         let ctx_bytes = std::slice::from_raw_parts(
             cb as *const crate::shader_fx::FxContext as *const u8,
             std::mem::size_of::<crate::shader_fx::FxContext>(),
         );
-        let params = crate::shader_fx::pack_params(effect);
+        let params = crate::shader_fx::pack_params(effect, cb.region[2]);
         let params_bytes = std::slice::from_raw_parts(
             params.as_ptr() as *const u8,
             (params.len() * 4).min(crate::shader_fx::PARAMS_BUFFER_BYTES),
@@ -1070,10 +1126,11 @@ impl Compositor {
         self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         self.ctx.VSSetShader(&vs, None);
         self.ctx.PSSetShader(&ps, None);
-        // Les registres du prélude tels que naga les sort : t0, s1, b2 (ctx), b3 (params), et t4
-        // pour `footage()` (rien quand l'effet ne la lit pas : une lecture y rendrait 0).
+        // Les registres du prélude tels que naga les sort : t0, s1, b2 (ctx), b3 (params), t4
+        // pour `footage()` (rien quand l'effet ne la lit pas : une lecture y rendrait 0) et t5
+        // pour `image()` (rien sans image, ou si elle ne se charge pas : du transparent).
         self.ctx.PSSetShaderResources(0, Some(&[Some(self.ann_copy_srv.clone())]));
-        self.ctx.PSSetShaderResources(4, Some(&[footage.cloned()]));
+        self.ctx.PSSetShaderResources(4, Some(&[footage.cloned(), image.map(|(srv, _, _)| srv)]));
         self.ctx.PSSetSamplers(1, Some(&[Some(self.sampler.clone())]));
         self.ctx.PSSetConstantBuffers(
             2,
@@ -1082,7 +1139,7 @@ impl Compositor {
         self.ctx.OMSetBlendState(&self.blend_none, None, 0xffffffff);
         self.ctx.Draw(3, 0);
         self.ctx.PSSetShaderResources(0, Some(&[None]));
-        self.ctx.PSSetShaderResources(4, Some(&[None]));
+        self.ctx.PSSetShaderResources(4, Some(&[None, None]));
         self.ctx.PSSetConstantBuffers(2, Some(&[None, None]));
         self.bind_compose_state();
     }
@@ -1211,6 +1268,12 @@ impl Compositor {
         };
 
         self.ctx.CopySubresourceRegion(&dst, 0, 0, 0, 0, &src, slice, None);
+        let y_key = y.as_raw() as usize;
+        if (*frame).color_range == crate::ffi::AVColorRange::AVCOL_RANGE_JPEG {
+            self.full_range_srvs.borrow_mut().insert(y_key);
+        } else {
+            self.full_range_srvs.borrow_mut().remove(&y_key);
+        }
         Ok((y, uv))
     }
 
@@ -1263,6 +1326,176 @@ impl Compositor {
         self.ctx.CopyResource(&tex, &self.rt);
         *self.bg_cache.borrow_mut() = Some(BgCache { key, tex });
         Ok(())
+    }
+
+    unsafe fn make_rgba_cache_target(
+        &self,
+        w: u32,
+        h: u32,
+    ) -> Result<(ID3D11Texture2D, ID3D11RenderTargetView, ID3D11ShaderResourceView)> {
+        let td = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut tex: Option<ID3D11Texture2D> = None;
+        self.dev.CreateTexture2D(&td, None, Some(&mut tex))?;
+        let tex = tex.ok_or_else(|| anyhow::anyhow!("CreateTexture2D (cache 3D)"))?;
+        let mut rtv: Option<ID3D11RenderTargetView> = None;
+        self.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
+        let rtv = rtv.ok_or_else(|| anyhow::anyhow!("CreateRenderTargetView (cache 3D)"))?;
+        let mut srv: Option<ID3D11ShaderResourceView> = None;
+        self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+        let srv = srv.ok_or_else(|| anyhow::anyhow!("CreateShaderResourceView (cache 3D)"))?;
+        Ok((tex, rtv, srv))
+    }
+
+    unsafe fn ensure_device_model_cache(
+        &self,
+        slot: &RefCell<Option<DeviceModelCache>>,
+        cb: &LayerCB,
+        restore_rtv: &ID3D11RenderTargetView,
+    ) -> Result<Option<ID3D11ShaderResourceView>> {
+        let Some((key, render_cb, bw, bh)) = crate::frame_geometry::device_model_cache_spec(cb)
+        else {
+            return Ok(None);
+        };
+        if let Some(c) = slot.borrow().as_ref() {
+            if c.key == key && c.w == bw && c.h == bh {
+                return Ok(Some(c.srv.clone()));
+            }
+        }
+        let old = slot.borrow_mut().take();
+        let (tex, rtv, srv) = match old {
+            Some(c) if c.w == bw && c.h == bh => (c._tex, c.rtv, c.srv),
+            _ => self.make_rgba_cache_target(bw, bh)?,
+        };
+        self.ctx.PSSetShaderResources(2, Some(&[None]));
+        self.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+        self.ctx.ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 0.0]);
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: bw as f32,
+            Height: bh as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        self.ctx.RSSetViewports(Some(&[vp]));
+        self.ctx.OMSetBlendState(&self.blend, None, 0xffffffff);
+        self.draw_solid(&render_cb);
+        self.ctx.OMSetRenderTargets(Some(&[Some(restore_rtv.clone())]), None);
+        let full_vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: self.rw(),
+            Height: self.rh(),
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        self.ctx.RSSetViewports(Some(&[full_vp]));
+        *slot.borrow_mut() =
+            Some(DeviceModelCache { key, _tex: tex, rtv, srv: srv.clone(), w: bw, h: bh });
+        Ok(Some(srv))
+    }
+
+    unsafe fn ensure_cursor_model_cache(
+        &self,
+        cb: &LayerCB,
+        sprite_path: &str,
+        sprite_srv: &ID3D11ShaderResourceView,
+        sdf_srv: &ID3D11ShaderResourceView,
+        render_px: [f32; 2],
+        restore_rtv: &ID3D11RenderTargetView,
+    ) -> Result<Option<(ID3D11ShaderResourceView, [f32; 4], crate::frame_geometry::CursorModelCacheSpec)>>
+    {
+        let Some(spec) =
+            crate::frame_geometry::cursor_model_cache_spec(cb, sprite_path, render_px)
+        else {
+            return Ok(None);
+        };
+        if let Some(c) = self.cursor_model_cache.borrow().as_ref() {
+            if let Some(blit_dst) = c.spec.match_blit_dst(&spec, render_px) {
+                return Ok(Some((c.srv.clone(), blit_dst, c.spec.clone())));
+            }
+        }
+        let old = self.cursor_model_cache.borrow_mut().take();
+        let (tex, rtv, srv) = match old {
+            Some(c) if c.spec.bw == spec.bw && c.spec.bh == spec.bh => (c._tex, c.rtv, c.srv),
+            _ => self.make_rgba_cache_target(spec.bw, spec.bh)?,
+        };
+        self.ctx.PSSetShaderResources(2, Some(&[None]));
+        self.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+        self.ctx.ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 0.0]);
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: spec.bw as f32,
+            Height: spec.bh as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        self.ctx.RSSetViewports(Some(&[vp]));
+        self.ctx.OMSetBlendState(&self.blend, None, 0xffffffff);
+        self.ctx.PSSetShaderResources(2, Some(&[Some(sprite_srv.clone())]));
+        self.ctx.PSSetShaderResources(4, Some(&[Some(sdf_srv.clone())]));
+        self.draw_layer(&spec.render_cb);
+        self.ctx.PSSetShaderResources(4, Some(&[None]));
+        self.ctx.PSSetShaderResources(2, Some(&[None]));
+        self.ctx.OMSetRenderTargets(Some(&[Some(restore_rtv.clone())]), None);
+        let full_vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: render_px[0],
+            Height: render_px[1],
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        self.ctx.RSSetViewports(Some(&[full_vp]));
+        *self.cursor_model_cache.borrow_mut() =
+            Some(CursorModelCache { spec: spec.clone(), _tex: tex, rtv, srv: srv.clone() });
+        Ok(Some((srv, cb.dst, spec)))
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    unsafe fn prepare_cached_cursor_model(
+        &self,
+        sprites: &HashMap<String, SceneCursorSprite>,
+        cursor_type: Option<&str>,
+        placement: CursorPlacement,
+        size_px: f32,
+        a: f32,
+        clip: [f32; 4],
+        model: Option<crate::frame_geometry::CursorPose>,
+        render_px: [f32; 2],
+        restore_rtv: &ID3D11RenderTargetView,
+    ) -> Option<(
+        ID3D11ShaderResourceView,
+        [f32; 4],
+        crate::frame_geometry::CursorModelCacheSpec,
+        crate::frame_geometry::CursorPose,
+        crate::frame_geometry::SpriteShape,
+        ID3D11ShaderResourceView,
+        ID3D11ShaderResourceView,
+    )> {
+        let pose = model?;
+        let sprite = cursor_type.and_then(|t| sprites.get(t)).or_else(|| sprites.get("arrow"))?;
+        let path = sprite.path.as_str();
+        let (sprite_srv, _, _) = self.cached_image(path).ok()?;
+        let (sdf_srv, shape) = self.cursor_sdf(path).ok()?;
+        let shape = crate::frame_geometry::model_shape(sprite, shape);
+        let cb = crate::frame_geometry::cursor_model_cb(placement, size_px, pose, shape, a, clip)?;
+        let (cache_srv, blit_dst, cached_spec) = self
+            .ensure_cursor_model_cache(&cb, path, &sprite_srv, &sdf_srv, render_px, restore_rtv)
+            .ok()??;
+        Some((cache_srv, blit_dst, cached_spec, pose, shape, sprite_srv, sdf_srv))
     }
 
     /// Passe plein écran générique (triangle unique) : `srv` -> `rtv` via `ps`, avec `fx`.
@@ -1368,7 +1601,7 @@ impl Compositor {
                 Some(RgbaTarget { rtv: rtv.unwrap(), srv: srv.unwrap(), width: w, height: h });
         }
         let pyr = self.dof_pyramid.borrow();
-        let pyr = pyr.as_ref().expect("pyramide allouée ci-dessus");
+        let pyr = pyr.as_ref().expect("pyramid allocated above");
         self.bind_compose_state();
         // Délie t5 : la pyramide y est peut-être encore liée depuis le mode 8 ou 18 précédent, et
         // une ressource liée en lecture ET en écriture est retirée d'office par le runtime.
@@ -1442,7 +1675,7 @@ impl Compositor {
                 Some(RgbaTarget { rtv: rtv.unwrap(), srv: srv.unwrap(), width: w, height: h });
         }
         let copy = self.footage_copy.borrow();
-        let copy = copy.as_ref().expect("copie allouée ci-dessus");
+        let copy = copy.as_ref().expect("copy allocated above");
         self.bind_compose_state();
         // Délie t4 : la copie y est encore liée depuis l'effet de la frame précédente, et une
         // ressource liée en lecture ET en écriture est retirée d'office par le runtime.
@@ -1506,6 +1739,8 @@ impl Compositor {
     ) {
         self.ctx
             .PSSetShaderResources(0, Some(&[Some(srv_y.clone()), Some(srv_uv.clone())]));
+        let full = self.full_range_srvs.borrow().contains(&(srv_y.as_raw() as usize));
+        self.ctx.PSSetConstantBuffers(1, Some(&[Some(self.range_cb[full as usize].clone())]));
         self.draw_layer(cb);
     }
 
@@ -1672,7 +1907,7 @@ impl Compositor {
                 if let Err(e) =
                     self.draw_image_in(path, dst, quad_px, radius_px, aspect, still, 0.0)
                 {
-                    eprintln!("[compositor] fond webcam \"{}\" : {:#}", path, e);
+                    eprintln!("[compositor] webcam background \"{}\": {:#}", path, e);
                     self.draw_solid(&solid(BLACK));
                 }
             }
@@ -1697,7 +1932,11 @@ impl Compositor {
                 .to_rgba8()
         };
         let (w, h) = (img.width(), img.height());
-        let pixels = img.into_raw();
+        Ok((self.rgba_srv(&img.into_raw(), w, h)?, w, h))
+    }
+
+    /// Des pixels RGBA8 → texture immuable + SRV.
+    unsafe fn rgba_srv(&self, pixels: &[u8], w: u32, h: u32) -> Result<ID3D11ShaderResourceView> {
         let td = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
@@ -1720,7 +1959,28 @@ impl Compositor {
         let tex = tex.unwrap();
         let mut srv: Option<ID3D11ShaderResourceView> = None;
         self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
-        Ok((srv.unwrap(), w, h))
+        Ok(srv.unwrap())
+    }
+
+    /// L'image d'un effet (`image()`), chargée au premier usage et gardée par chemin : l'app
+    /// nomme le fichier d'après son contenu, un chemin ne change donc jamais d'image. `None` si
+    /// elle ne se charge pas : l'effet lit alors du transparent.
+    // ponytail: décodée sur le thread de rendu à la première frame qui la montre ; à déplacer
+    // vers le thread de compilation si une grande image fait sauter la preview.
+    unsafe fn fx_image(&self, path: &str) -> Option<(ID3D11ShaderResourceView, u32, u32)> {
+        if let Some(hit) = self.fx_images.borrow().get(path) {
+            return hit.clone();
+        }
+        let loaded = crate::shader_fx::load_image(path)
+            .map_err(anyhow::Error::msg)
+            .and_then(|img| Ok((self.rgba_srv(&img.rgba, img.width, img.height)?, img.width, img.height)));
+        let loaded = loaded.map_err(|e| eprintln!("[shader-fx] {e:#}")).ok();
+        let mut images = self.fx_images.borrow_mut();
+        if images.len() >= crate::shader_fx::IMAGE_CACHE {
+            images.clear();
+        }
+        images.insert(path.to_string(), loaded.clone());
+        loaded
     }
 
     /// Champ de distance du sprite `path` (t4 du mode 15) et sa forme, calculés au premier appel.
@@ -1823,7 +2083,7 @@ impl Compositor {
         }
 
         let cap = self.seg_capture.borrow();
-        let cap = cap.as_ref().expect("créé juste au-dessus");
+        let cap = cap.as_ref().expect("created just above");
 
         self.bind_compose_state();
         self.ctx.OMSetBlendState(&self.blend_none, None, 0xffffffff);
@@ -1906,7 +2166,7 @@ impl Compositor {
             *slot = Some(WebcamMask { tex, srv: srv.unwrap(), width, height });
         }
 
-        let mask = slot.as_ref().expect("alloué juste au-dessus");
+        let mask = slot.as_ref().expect("allocated just above");
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(&mask.tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
@@ -1957,7 +2217,7 @@ impl Compositor {
         if self.seg_worker.borrow().is_none() && self.seg_sync.borrow().is_none() {
             let Some(path) = model_path else { return Ok(()) };
             if let Err(e) = self.enable_segmentation(std::path::Path::new(&path)) {
-                eprintln!("[segmentation] désactivée : {e}");
+                eprintln!("[segmentation] disabled: {e}");
                 // Une scène qui reste identique retenterait à chaque frame ; on pose un
                 // worker vide plutôt que de journaliser 60 fois par seconde.
                 *self.seg_failed.borrow_mut() = true;
@@ -2016,7 +2276,7 @@ impl Compositor {
                             crate::segmentation::MODEL_HEIGHT,
                         )?;
                     }
-                    Err(e) => eprintln!("[segmentation] frame ignorée : {e}"),
+                    Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
@@ -2180,7 +2440,7 @@ impl Compositor {
                     self.ctx.PSSetShaderResources(4, Some(&[None]));
                     return Ok(Some(cb.dst));
                 }
-                Err(e) => eprintln!("[curseur] champ de \"{path}\" : {e:#}"),
+                Err(e) => eprintln!("[cursor] distance field of \"{path}\": {e:#}"),
             }
         }
         // Le verre à plat de Glass Lens (mode 19) : la copie qu'il réfracte est déjà en t5
@@ -2383,7 +2643,8 @@ impl Compositor {
         let mb_amount = g.mb_amount;
         let source_t = g.source_t;
         let _padding_scale = g.padding_scale;
-        let cut = g.cut;
+        // The screen texture's source rect: a turned clip samples it with reversed bounds.
+        let cut = g.screen_src(g.cut);
         let s_dst = g.s_dst;
         let s_dst_prev = g.s_dst_prev;
         let s_ann = g.s_ann;
@@ -2485,7 +2746,7 @@ impl Compositor {
                 self.draw_video(
                     &LayerCB {
                         dst: [-over, -over, 1.0 + 2.0 * over, 1.0 + 2.0 * over],
-                        src: [0.0, 0.0, u_max, v_max],
+                        src: g.screen_src([0.0, 0.0, u_max, v_max]),
                         quad_px: [self.rw(), self.rh()],
                         mode: 0.0,
                         color: [1.0, 1.0, 1.0, 1.0],
@@ -2524,141 +2785,168 @@ impl Compositor {
             }
         }
 
-        // --- screen : crop du clip actif, puis zoom appliqué dans ce rect source (§8) ---
-        // `for_clip_window` conserve l'index pour distinguer plusieurs clips du même asset.
-        // `active_crop` déjà résolu plus haut (utilisé pour dimensionner `s_dst`) — une seule
-        // source de vérité pour ce lookup.
-        let s_px = [s_dst[2] * self.rw(), s_dst[3] * self.rh()];
-        // Coupes calculées plus haut (elles dimensionnent `s_dst`) : le zoom vit désormais
-        // dans la boîte, la coupe ne porte que le crop. `dst_prev` porte la vélocité du
-        // motion blur — la coupe, elle, est la même aux deux frames.
-        let [su0, sv0, su1, sv1] = cut;
-        let (hu, hv) = ((su1 - su0) * 0.5, (sv1 - sv0) * 0.5);
-        let [su0_p, sv0_p, su1_p, sv1_p] = cut;
-        let (hu_p, hv_p) = ((su1_p - su0_p) * 0.5, (sv1_p - sv0_p) * 0.5);
-        // Géométrie du tilt, calculée UNE fois : l'ombre et l'écran doivent porter exactement le
-        // même quadrilatère. Deux calculs séparés, c'est une ombre qui se décolle dès qu'un des
-        // deux change.
-        let tilt = g.screen_tilt(s_px);
-        let quad_center_px =
-            [(s_dst[0] + s_dst[2] * 0.5) * self.rw(), (s_dst[1] + s_dst[3] * 0.5) * self.rh()];
-        // L'ombre suit la silhouette réellement affichée : le rect arrondi quand l'écran est
-        // droit, le quadrilatère projeté quand il est incliné. Un rect droit derrière un écran
-        // penché ne se lisait pas comme son ombre mais comme une seconde surface. Elle suit
-        // aussi la croissance de la boîte pendant un zoom (issue #179) : quand la boîte sort
-        // du cadre, l'ombre en sort avec elle, sans jamais se lire comme une bande noire.
-        // Avec un cadre de fenêtre, c'est le CADRE qui porte l'ombre (`shadow_caster`), sinon
-        // elle tomberait sous l'écran seul et la barre de titre flotterait au-dessus.
-        let render_px = [self.rw(), self.rh()];
-        // Flou de mouvement de l'écran CADRÉ (`FrameGeometry::screen_trail`) : ombre, cadre,
-        // métrage et appareil se dessinent dans un rendu isolé et transparent, que le mode 18
-        // recompose ensuite sur le fond le long de la trajectoire de la boîte, ou du plan incliné.
-        let trail = g.screen_trail(render_px);
-        if trail {
-            self.ctx.OMSetRenderTargets(Some(&[Some(self.trail_rtv.clone())]), None);
-            self.ctx.ClearRenderTargetView(&self.trail_rtv, &[0.0, 0.0, 0.0, 0.0]);
-        }
-        if cfg.shadow {
-            let spread = SCREEN_SHADOW_SPREAD_FRAC * g.screen_unit_px;
-            let offset = g.screen_shadow_offset();
-            let opacity = 0.45 * lp.shadow_scale;
-            // Un appareil porte l'ombre de sa silhouette 3D (mode 17), pas celle d'un quad.
-            if let Some(cb) = g.device_shadow_cb(render_px, spread, offset, opacity) {
-                self.draw_solid(&cb);
-            } else {
-                match g.shadow_caster(render_px) {
-                    ShadowCaster::Upright { dst, size_px, radius } => {
-                        self.draw_shadow(dst, size_px, radius, spread, offset, opacity)
+        if g.show_screen {
+            // --- screen : crop du clip actif, puis zoom appliqué dans ce rect source (§8) ---
+            // `for_clip_window` conserve l'index pour distinguer plusieurs clips du même asset.
+            // `active_crop` déjà résolu plus haut (utilisé pour dimensionner `s_dst`) — une seule
+            // source de vérité pour ce lookup.
+            let s_px = [s_dst[2] * self.rw(), s_dst[3] * self.rh()];
+            // Coupes calculées plus haut (elles dimensionnent `s_dst`) : le zoom vit désormais
+            // dans la boîte, la coupe ne porte que le crop. `dst_prev` porte la vélocité du
+            // motion blur — la coupe, elle, est la même aux deux frames.
+            let [su0, sv0, su1, sv1] = cut;
+            let (hu, hv) = ((su1 - su0) * 0.5, (sv1 - sv0) * 0.5);
+            let [su0_p, sv0_p, su1_p, sv1_p] = cut;
+            let (hu_p, hv_p) = ((su1_p - su0_p) * 0.5, (sv1_p - sv0_p) * 0.5);
+            // Géométrie du tilt, calculée UNE fois : l'ombre et l'écran doivent porter exactement le
+            // même quadrilatère. Deux calculs séparés, c'est une ombre qui se décolle dès qu'un des
+            // deux change.
+            let tilt = g.screen_tilt(s_px);
+            let quad_center_px =
+                [(s_dst[0] + s_dst[2] * 0.5) * self.rw(), (s_dst[1] + s_dst[3] * 0.5) * self.rh()];
+            // L'ombre suit la silhouette réellement affichée : le rect arrondi quand l'écran est
+            // droit, le quadrilatère projeté quand il est incliné. Un rect droit derrière un écran
+            // penché ne se lisait pas comme son ombre mais comme une seconde surface. Elle suit
+            // aussi la croissance de la boîte pendant un zoom (issue #179) : quand la boîte sort
+            // du cadre, l'ombre en sort avec elle, sans jamais se lire comme une bande noire.
+            // Avec un cadre de fenêtre, c'est le CADRE qui porte l'ombre (`shadow_caster`), sinon
+            // elle tomberait sous l'écran seul et la barre de titre flotterait au-dessus.
+            let render_px = [self.rw(), self.rh()];
+            // Flou de mouvement de l'écran CADRÉ (`FrameGeometry::screen_trail`) : ombre, cadre,
+            // métrage et appareil se dessinent dans un rendu isolé et transparent, que le mode 18
+            // recompose ensuite sur le fond le long de la trajectoire de la boîte, ou du plan incliné.
+            let trail = g.screen_trail(render_px);
+            let active_rtv = if trail { &self.trail_rtv } else { &self.rtv };
+            if trail {
+                self.ctx.OMSetRenderTargets(Some(&[Some(self.trail_rtv.clone())]), None);
+                self.ctx.ClearRenderTargetView(&self.trail_rtv, &[0.0, 0.0, 0.0, 0.0]);
+            }
+            if cfg.shadow {
+                let spread = SCREEN_SHADOW_SPREAD_FRAC * g.screen_unit_px;
+                let offset = g.screen_shadow_offset();
+                let opacity = 0.45 * lp.shadow_scale;
+                // Un appareil porte l'ombre de sa silhouette 3D (mode 17), pas celle d'un quad.
+                if let Some(cb) = g.device_shadow_cb(render_px, spread, offset, opacity) {
+                    if let Ok(Some(srv)) =
+                        self.ensure_device_model_cache(&self.device_shadow_cache, &cb, active_rtv)
+                    {
+                        self.ctx.PSSetShaderResources(2, Some(&[Some(srv)]));
+                        self.draw_solid(&crate::frame_geometry::LayerCB::cached_premul_blit(
+                            cb.dst,
+                            [0.0, 0.0, 1.0, 1.0],
+                            cb.color[3],
+                        ));
+                        self.ctx.PSSetShaderResources(2, Some(&[None]));
+                    } else {
+                        self.draw_solid(&cb);
                     }
-                    // Même rayon que le plan incliné lui-même (cf. le dessin du mode 8).
-                    ShadowCaster::Tilted { corners, center_px, radius, mask } => self
-                        .draw_quad_shadow(&corners, center_px, radius, mask, spread, offset, opacity),
+                } else {
+                    match g.shadow_caster(render_px) {
+                        ShadowCaster::Upright { dst, size_px, radius } => {
+                            self.draw_shadow(dst, size_px, radius, spread, offset, opacity)
+                        }
+                        // Même rayon que le plan incliné lui-même (cf. le dessin du mode 8).
+                        ShadowCaster::Tilted { corners, center_px, radius, mask } => self
+                            .draw_quad_shadow(&corners, center_px, radius, mask, spread, offset, opacity),
+                    }
                 }
             }
-        }
-        // Le cadre (mode 14) passe SOUS l'écran : l'écran le recouvre, ne laissant voir que la
-        // barre de titre, le filet et les coins bas entre les deux arrondis.
-        if let Some(cb) = g.window_frame_cb(render_px) {
-            self.draw_solid(&cb);
-        }
-        let square_top = g.screen_square_top();
-        // Sous le chrome de fenetre, la remontee de son contour interieur au-dessus de l'ecran :
-        // l'arrondi du haut se fait par le cadre (`screen_top_lift_px`). 0 sans fenetre.
-        let top_lift = g.screen_top_lift_px(render_px);
-        if let Some(quad) = tilt {
-            // Écran incliné (angle fixe) ou vu par la caméra réelle : warp inverse du mode 8 dans
-            // la bbox du quad projeté (`tilted_screen_cb`, partagé). Les coins arrondis y sont
-            // rendus dans le repère DU PLAN : sans eux le plan a des arêtes de couteau qui
-            // tranchent le contenu en pleine phrase, et l'œil lit une découpe là où il devrait
-            // lire une inclinaison.
-            // La pyramide de profondeur de champ en t5, que `draw_video` ne lie pas. `None` quand
-            // l'effet est coupé : `k = 0`, le shader n'y lit rien.
-            self.ctx.PSSetShaderResources(5, Some(&[dof_srv.clone()]));
-            self.draw_video(
-                &crate::frame_geometry::tilted_screen_cb(
-                    &quad,
-                    s_px,
-                    quad_center_px,
+            // Le cadre (mode 14) passe SOUS l'écran : l'écran le recouvre, ne laissant voir que la
+            // barre de titre, le filet et les coins bas entre les deux arrondis.
+            if let Some(cb) = g.window_frame_cb(render_px) {
+                self.draw_solid(&cb);
+            }
+            let square_top = g.screen_square_top();
+            // Sous le chrome de fenetre, la remontee de son contour interieur au-dessus de l'ecran :
+            // l'arrondi du haut se fait par le cadre (`screen_top_lift_px`). 0 sans fenetre.
+            let top_lift = g.screen_top_lift_px(render_px);
+            if let Some(quad) = tilt {
+                // Écran incliné (angle fixe) ou vu par la caméra réelle : warp inverse du mode 8 dans
+                // la bbox du quad projeté (`tilted_screen_cb`, partagé). Les coins arrondis y sont
+                // rendus dans le repère DU PLAN : sans eux le plan a des arêtes de couteau qui
+                // tranchent le contenu en pleine phrase, et l'œil lit une découpe là où il devrait
+                // lire une inclinaison.
+                // La pyramide de profondeur de champ en t5, que `draw_video` ne lie pas. `None` quand
+                // l'effet est coupé : `k = 0`, le shader n'y lit rien.
+                self.ctx.PSSetShaderResources(5, Some(&[dof_srv.clone()]));
+                self.draw_video(
+                    &crate::frame_geometry::tilted_screen_cb(
+                        &quad,
+                        s_px,
+                        quad_center_px,
+                        [su0, sv0, su0 + 2.0 * hu, sv0 + 2.0 * hv],
+                        g.focus_plane,
+                        s_radius,
+                        top_lift,
+                        dof,
+                        render_px,
+                        g.screen_mask,
+                        g.tilt_pixel_trail(render_px),
+                    ),
+                    &sy,
+                    &suv,
+                );
+                self.ctx.PSSetShaderResources(5, Some(&[None]));
+            } else {
+                // Sous le masque d'un layout en bloc, rogné au slot (`FrameGeometry::mask_flat_screen`).
+                let (dst, src, quad_px, radius_px) = g.mask_flat_screen(
+                    s_dst,
                     [su0, sv0, su0 + 2.0 * hu, sv0 + 2.0 * hv],
-                    g.focus_plane,
+                    s_px,
                     s_radius,
-                    top_lift,
-                    dof,
                     render_px,
-                    g.screen_mask,
-                    g.tilt_pixel_trail(render_px),
-                ),
-                &sy,
-                &suv,
-            );
-            self.ctx.PSSetShaderResources(5, Some(&[None]));
-        } else {
-            // Sous le masque d'un layout en bloc, rogné au slot (`FrameGeometry::mask_flat_screen`).
-            let (dst, src, quad_px, radius_px) = g.mask_flat_screen(
-                s_dst,
-                [su0, sv0, su0 + 2.0 * hu, sv0 + 2.0 * hv],
-                s_px,
-                s_radius,
-                render_px,
-            );
-            self.draw_video(
-                &LayerCB {
-                    dst,
-                    src,
-                    quad_px,
-                    radius_px,
-                    mode: 0.0,
-                    color: [0.0, 0.0, 0.0, 1.0],
-                    src_prev: [su0_p, sv0_p, su0_p + 2.0 * hu_p, sv0_p + 2.0 * hv_p],
-                    dst_prev: s_dst_prev,
-                    mb: [g.screen_pixel_taps(render_px), mb_amount, top_lift, square_top],
-                    ..Default::default()
-                },
-                &sy,
-                &suv,
-            );
-        }
-        // L'appareil modelé (mode 17) passe APRÈS l'écran, et non sous lui comme le chrome plat :
-        // son socle vient DEVANT le plan du métrage et sa lunette mord dessus. Le shader s'arrête
-        // au plan du métrage dans l'ouverture, donc il ne recouvre jamais l'image.
-        if let Some(cb) = g.device_frame_cb(render_px) {
-            self.draw_solid(&cb);
-        }
-        if trail {
-            self.ctx.OMSetRenderTargets(Some(&[Some(self.rtv.clone())]), None);
-            // t2 = l'écran cadré isolé ; t5 = la pyramide, avec laquelle le repli relit le
-            // métrage hors de la sortie comme le mode 8 l'a dessiné.
-            self.ctx.PSSetShaderResources(2, Some(&[Some(self.trail_srv.clone())]));
-            self.ctx.PSSetShaderResources(5, Some(&[dof_srv.clone()]));
-            self.draw_video(&g.screen_trail_cb(render_px, dof), &sy, &suv);
-            self.ctx.PSSetShaderResources(2, Some(&[None]));
-            self.ctx.PSSetShaderResources(5, Some(&[None]));
-        }
+                );
+                self.draw_video(
+                    &LayerCB {
+                        dst,
+                        src,
+                        quad_px,
+                        radius_px,
+                        mode: 0.0,
+                        color: [0.0, 0.0, 0.0, 1.0],
+                        src_prev: [su0_p, sv0_p, su0_p + 2.0 * hu_p, sv0_p + 2.0 * hv_p],
+                        dst_prev: s_dst_prev,
+                        mb: [g.screen_pixel_taps(render_px), mb_amount, top_lift, square_top],
+                        ..Default::default()
+                    },
+                    &sy,
+                    &suv,
+                );
+            }
+            // L'appareil modelé (mode 17) passe APRÈS l'écran, et non sous lui comme le chrome plat :
+            // son socle vient DEVANT le plan du métrage et sa lunette mord dessus. Le shader s'arrête
+            // au plan du métrage dans l'ouverture, donc il ne recouvre jamais l'image.
+            if let Some(cb) = g.device_frame_cb(render_px) {
+                if let Ok(Some(srv)) =
+                    self.ensure_device_model_cache(&self.device_frame_cache, &cb, active_rtv)
+                {
+                    self.ctx.PSSetShaderResources(2, Some(&[Some(srv)]));
+                    self.draw_solid(&crate::frame_geometry::LayerCB::cached_premul_blit(
+                        cb.dst,
+                        [0.0, 0.0, 1.0, 1.0],
+                        cb.color[3],
+                    ));
+                    self.ctx.PSSetShaderResources(2, Some(&[None]));
+                } else {
+                    self.draw_solid(&cb);
+                }
+            }
+            if trail {
+                self.ctx.OMSetRenderTargets(Some(&[Some(self.rtv.clone())]), None);
+                // t2 = l'écran cadré isolé ; t5 = la pyramide, avec laquelle le repli relit le
+                // métrage hors de la sortie comme le mode 8 l'a dessiné.
+                self.ctx.PSSetShaderResources(2, Some(&[Some(self.trail_srv.clone())]));
+                self.ctx.PSSetShaderResources(5, Some(&[dof_srv.clone()]));
+                self.draw_video(&g.screen_trail_cb(render_px, dof), &sy, &suv);
+                self.ctx.PSSetShaderResources(2, Some(&[None]));
+                self.ctx.PSSetShaderResources(5, Some(&[None]));
+            }
 
-        // --- flous de confidentialité : sur le métrage, AVANT le curseur. Le curseur reste net
-        // par-dessus, et le cristal de Prism Glow, qui réfracte l'image composée, n'y voit que des
-        // pixels déjà floutés. Les autres annotations restent le calque le plus haut (plus bas).
-        self.draw_annotations(scene_ref.as_ref(), source_t, s_ann, &g, true);
+            // --- flous de confidentialité : sur le métrage, AVANT le curseur. Le curseur reste net
+            // par-dessus, et le cristal de Prism Glow, qui réfracte l'image composée, n'y voit que des
+            // pixels déjà floutés. Les autres annotations restent le calque le plus haut (plus bas).
+            self.draw_annotations(scene_ref.as_ref(), source_t, s_ann, &g, true);
+        }
 
         // La pointe et les clics récents, tels que les effets shader les lisent : ceux de
         // l'enregistrement, que le curseur soit dessiné ou non (`effect_pointer`).
@@ -2694,12 +2982,8 @@ impl Compositor {
                     self.ctx.CopySubresourceRegion(&self.ann_copy, 0, 0, 0, 0, &self.rt, 0, None);
                     self.ctx.PSSetShaderResources(5, Some(&[Some(self.ann_copy_srv.clone())]));
                 }
-                // L'impact des clics (mode 16, sans texture), posé sur l'écran SOUS le curseur.
-                for cb in &plan.impacts {
-                    self.draw_solid(cb);
-                }
-                if plan.taps <= 1 {
-                    self.draw_cur_themed(
+                let cached_cursor = if !plan.glass {
+                    self.prepare_cached_cursor_model(
                         &cursor_sprites,
                         cursor_type,
                         plan.placement,
@@ -2707,28 +2991,110 @@ impl Compositor {
                         plan.alpha,
                         plan.clip,
                         plan.model,
-                    );
+                        [self.rw(), self.rh()],
+                        &self.rtv,
+                    )
                 } else {
-                    // Flou RÉEL, pas des copies discrètes : accumule les N échantillons dans un
-                    // buffer ISOLÉ (transparent), pas directement sur la scène déjà composée.
-                    self.ctx.ClearRenderTargetView(&self.accum_rtv, &[0.0, 0.0, 0.0, 0.0]);
-                    self.ctx.OMSetRenderTargets(Some(&[Some(self.accum_rtv.clone())]), None);
-                    // L'union des quads peints dans `accum` (x0, y0, x1, y1 en fractions de la
-                    // sortie) : la seule région que la recopie doit relire.
-                    let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-                    for k in 0..plan.taps {
-                        let f = k as f32 / (plan.taps - 1) as f32;
-                        let w = crate::frame_geometry::cursor_tap_weight(k, plan.taps);
-                        self.ctx.OMSetBlendState(&self.blend_add, Some(&[w, w, w, w]), 0xffffffff);
-                        let drawn = self.draw_cur_themed(
+                    None
+                };
+                // L'impact des clics (mode 16, sans texture), posé sur l'écran SOUS le curseur.
+                for cb in &plan.impacts {
+                    self.draw_solid(cb);
+                }
+                if plan.taps <= 1 {
+                    if let Some((ref cache_srv, blit_dst, _, _, _, _, _)) = cached_cursor {
+                        self.ctx.PSSetShaderResources(2, Some(&[Some(cache_srv.clone())]));
+                        self.draw_solid(&crate::frame_geometry::LayerCB::cached_premul_blit(
+                            blit_dst,
+                            plan.clip,
+                            plan.alpha,
+                        ));
+                        self.ctx.PSSetShaderResources(2, Some(&[None]));
+                    } else {
+                        self.draw_cur_themed(
                             &cursor_sprites,
                             cursor_type,
-                            plan.prev_placement.lerp(plan.placement, f),
+                            plan.placement,
                             plan.size_px,
                             plan.alpha,
                             plan.clip,
                             plan.model,
                         );
+                    }
+                } else {
+                    // Flou RÉEL, pas des copies discrètes : accumule les N échantillons dans un
+                    // buffer ISOLÉ (transparent), pas directement sur la scène déjà composée.
+                    self.ctx.ClearRenderTargetView(&self.accum_rtv, &[0.0, 0.0, 0.0, 0.0]);
+                    self.ctx.OMSetRenderTargets(Some(&[Some(self.accum_rtv.clone())]), None);
+                    if let Some((ref cache_srv, _, _, _, _, _, _)) = cached_cursor {
+                        self.ctx.PSSetShaderResources(2, Some(&[Some(cache_srv.clone())]));
+                    }
+                    // L'union des quads peints dans `accum` (x0, y0, x1, y1 en fractions de la
+                    // sortie) : la seule région que la recopie doit relire.
+                    let render_px = [self.rw(), self.rh()];
+                    let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+                    for k in 0..plan.taps {
+                        let f = k as f32 / (plan.taps - 1) as f32;
+                        let w = crate::frame_geometry::cursor_tap_weight(k, plan.taps);
+                        self.ctx.OMSetBlendState(&self.blend_add, Some(&[w, w, w, w]), 0xffffffff);
+                        let tap_placement = plan.prev_placement.lerp(plan.placement, f);
+                        let drawn = if let Some((
+                            ref cache_srv,
+                            _,
+                            ref cached_spec,
+                            pose,
+                            shape,
+                            ref sprite_srv,
+                            ref sdf_srv,
+                        )) = cached_cursor
+                        {
+                            if let Some(tap_cb) = crate::frame_geometry::cursor_model_cb(
+                                tap_placement,
+                                plan.size_px,
+                                pose,
+                                shape,
+                                plan.alpha,
+                                plan.clip,
+                            ) {
+                                if let Some(tap_dst) = cached_spec.tap_blit_dst(&tap_cb, render_px)
+                                {
+                                    self.draw_solid(
+                                        &crate::frame_geometry::LayerCB::cached_premul_blit(
+                                            tap_dst,
+                                            plan.clip,
+                                            plan.alpha,
+                                        ),
+                                    );
+                                    Some(tap_dst)
+                                } else {
+                                    self.ctx.PSSetShaderResources(
+                                        2,
+                                        Some(&[Some(sprite_srv.clone())]),
+                                    );
+                                    self.ctx
+                                        .PSSetShaderResources(4, Some(&[Some(sdf_srv.clone())]));
+                                    self.draw_layer(&tap_cb);
+                                    self.ctx.PSSetShaderResources(4, Some(&[None]));
+                                    self.ctx.PSSetShaderResources(
+                                        2,
+                                        Some(&[Some(cache_srv.clone())]),
+                                    );
+                                    Some(tap_cb.dst)
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            self.draw_cur_themed(
+                                &cursor_sprites,
+                                cursor_type,
+                                tap_placement,
+                                plan.size_px,
+                                plan.alpha,
+                                plan.clip,
+                                plan.model,
+                            )
+                        };
                         if let Some(d) = drawn {
                             bounds = [
                                 bounds[0].min(d[0]),
@@ -2738,6 +3104,7 @@ impl Compositor {
                             ];
                         }
                     }
+                    self.ctx.PSSetShaderResources(2, Some(&[None]));
                     // composite le buffer accumulé sur la scène (blend "over" normal, prémultiplié).
                     self.ctx.OMSetRenderTargets(Some(&[Some(self.rtv.clone())]), None);
                     self.ctx.PSSetShaderResources(0, Some(&[Some(self.accum_srv.clone())]));
@@ -2808,8 +3175,8 @@ impl Compositor {
         if lp.has_webcam {
             // L'ombre portée appartient à la bulle flottante PiP : elle se retire avec elle
             // (`shape_fade`), pour qu'au plein écran plus rien n'encadre la caméra. C'est une
-            // ombre légère NON paramétrable — indépendante du slider Shadow, qui ne pilote plus
-            // que l'écran (`WEBCAM_SHADOW_OPACITY`, pas `shadow_scale`) — et propre au PiP : les
+            // ombre indépendante du slider Shadow de l'écran, réglable via `g.webcam_shadow`,
+            // et propre au PiP : les
             // blocs side-by-side / top-bottom soudent la caméra à l'écran et n'en portent aucune
             // (parité `preset.shadow` web, `null` hors PiP dans `compositeLayout.ts`).
             // L'ombre appartient à la bulle PiP. En détourage il n'y a plus de bulle — une
@@ -2907,7 +3274,7 @@ impl Compositor {
         };
         // L'enregistrement à sa résolution, peint une fois pour la frame si un effet le lit.
         let footage = if effects.iter().any(|e| crate::shader_fx::reads_footage(e)) {
-            Some(self.fill_footage_copy(&sy, &suv, g.content_cut, stw, sth)?)
+            Some(self.fill_footage_copy(&sy, &suv, g.screen_src(g.content_cut), stw, sth)?)
         } else {
             None
         };
@@ -3189,7 +3556,7 @@ impl Compositor {
                             Some(srv)
                         }
                         Err(e) => {
-                            eprintln!("[annotation texte] {}: {e}", annotation.id);
+                            eprintln!("[text annotation] {}: {e}", annotation.id);
                             None
                         }
                     }) else {
@@ -3230,11 +3597,14 @@ impl Compositor {
                     if reveal <= 0.0 {
                         continue;
                     }
+                    let is_rtl = crate::text_anim::is_rtl_text(&text.content);
+                    let (reveal_dst, reveal_src) =
+                        crate::text_anim::reveal_quad(ax, ay, aw, ah, reveal, is_rtl);
                     self.ctx.PSSetShaderResources(2, Some(&[Some(srv)]));
                     self.draw_solid(&LayerCB {
-                        dst: [ax, ay, aw * reveal, ah],
-                        src: [0.0, 0.0, reveal, 1.0],
-                        quad_px: [aw * reveal * self.rw(), ah * self.rh()],
+                        dst: reveal_dst,
+                        src: reveal_src,
+                        quad_px: [reveal_dst[2] * self.rw(), ah * self.rh()],
                         // mode 11 : sprite en alpha DÉJÀ prémultiplié (ce que produit D2D).
                         mode: 11.0,
                         color: [1.0, 1.0, 1.0, anim.opacity],
@@ -3788,6 +4158,7 @@ impl Compositor {
     /// (p.ex. après un export) pour ne pas retenir indéfiniment des textures de pool.
     pub fn clear_srv_cache(&self) {
         self.srv_cache.borrow_mut().clear();
+        self.full_range_srvs.borrow_mut().clear();
     }
 }
 
@@ -3902,6 +4273,24 @@ mod tests {
             frame.height = h as i32;
             (frame, tex)
         }
+    }
+
+    /// #1531 : une surface pleine plage (D3D11VA, `yuvj420p`) marque sa vue Y pour que
+    /// `draw_video` lie `range_cb[1]` ; la même texture redevenue limitée la démarque.
+    #[test]
+    fn full_range_frames_mark_their_y_view() {
+        let Ok(gpu) = crate::d3d::Gpu::create_auto(false) else {
+            eprintln!("pas de device D3D11 — test sauté");
+            return;
+        };
+        let comp = Compositor::new_sized(&gpu, 320, 180).expect("compositeur");
+        let (mut frame, _tex) = nv12_frame(&gpu, 64, 64);
+        frame.color_range = crate::ffi::AVColorRange::AVCOL_RANGE_JPEG;
+        let (y, _) = unsafe { comp.nv12_srvs(&*frame) }.expect("source pleine");
+        assert!(comp.full_range_srvs.borrow().contains(&(y.as_raw() as usize)));
+        frame.color_range = crate::ffi::AVColorRange::AVCOL_RANGE_MPEG;
+        let (y, _) = unsafe { comp.nv12_srvs(&*frame) }.expect("source limitée");
+        assert!(!comp.full_range_srvs.borrow().contains(&(y.as_raw() as usize)));
     }
 
     /// Un décodeur remplacé sans `clear_srv_cache` (changement de résolution en cours de flux,
@@ -4122,6 +4511,33 @@ mod tests {
         assert!(left[0].abs_diff(right[0]) < 128, "l'image composée sépare les colonnes : {left:?} {right:?}");
     }
 
+    /// Sur un clip retourné, `footage()` lit l'enregistrement tel qu'on le voit, retourné : la
+    /// colonne 10 affichée est la colonne 501 de la texture, noire.
+    #[test]
+    fn footage_reads_a_turned_clip_turned() {
+        let Ok(gpu) = crate::d3d::Gpu::create_auto(false) else {
+            eprintln!("pas de device D3D11 — test sauté");
+            return;
+        };
+        let pixel = |turned: bool| {
+            let comp = Compositor::new_sized(&gpu, 320, 180).expect("compositeur");
+            let code = "fn effect(uv: vec2<f32>) -> vec4<f32> { return footage(vec2<f32>(10.5 / 512.0, 0.5)); }";
+            let mut json = shader_fx_json(serde_json::json!([fx(code, "image")]));
+            if turned {
+                json["rotationByClip"] = serde_json::json!([180]);
+            }
+            comp.set_scene(Some(Scene::from_json(&json.to_string()).expect("scène")));
+            let (screen, _tex) = nv12_columns(&gpu, 512, 512);
+            comp.set_timeline_time(Some(2.0));
+            comp.set_programme_time(Some(2.0));
+            unsafe { comp.compose_frame(&*screen, &*screen, 0.0, &fx_cfg()) }.expect("compose");
+            let (_, _, rgba) = unsafe { comp.readback_direct() }.expect("readback");
+            rgba[0]
+        };
+        assert!(pixel(false) >= 253, "droit : colonne 10 blanche");
+        assert!(pixel(true) <= 2, "retourné : colonne 501 noire");
+    }
+
     /// La copie de l'enregistrement coûte une passe : un effet qui ne lit pas `footage()` ne la
     /// fait jamais faire.
     #[test]
@@ -4155,6 +4571,44 @@ mod tests {
     fn a_color_parameter_reaches_the_shader() {
         let Some(corner) = corner_under(serde_json::json!([fx(TINT, "image")])) else { return };
         assert_eq!(corner, [0, 255, 0]);
+    }
+
+    /// Une piste d'images clés remplace la valeur fixe : `tint` est vert dans `values`, sa piste le
+    /// tient bleu jusqu'à 1,5 s. À 2 s de programme, soit 1 s dans la région, le shader lit bleu.
+    #[test]
+    fn an_animated_parameter_reaches_the_shader_at_its_keyframe_value() {
+        let mut effect = fx(TINT, "image");
+        effect["animate"] = serde_json::json!({"tint": [
+            {"atSec": 0.0, "value": [0.0, 0.0, 1.0, 1.0], "hold": true},
+            {"atSec": 1.5, "value": [0.0, 1.0, 0.0, 1.0]},
+        ]});
+        let Some(corner) = corner_under(serde_json::json!([effect])) else { return };
+        assert_eq!(corner, [0, 0, 255]);
+    }
+
+    /// L'image d'un effet arrive au shader : `image()` la rend en alpha droit, `ctx.image` dit sa
+    /// taille. Un fichier illisible ne casse rien : l'effet lit du transparent, et `ctx.image.w`
+    /// reste à 0.
+    #[test]
+    fn an_effect_reads_its_image() {
+        let dir = std::env::temp_dir().join(format!("fx-image-gpu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("half-red.png");
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 128])).save(&file).unwrap();
+        let corner = |code: &str, image: &std::path::Path| {
+            let mut effect = fx(code, "image");
+            effect["image"] = serde_json::json!(image.to_str().unwrap());
+            corner_under(serde_json::json!([effect]))
+        };
+        const COLOUR: &str =
+            "fn effect(uv: vec2<f32>) -> vec4<f32> { let i = image(uv); return vec4<f32>(i.rgb, 1.0); }";
+        const FACTS: &str = "fn effect(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(image(uv).a, ctx.image.z / 8.0, ctx.image.w, 1.0); }";
+        // Rouge à moitié transparent : du rouge plein, un alpha de moitié, 4 sur 2 de côté.
+        let Some(colour) = corner(COLOUR, &file) else { return };
+        assert_eq!(colour, [255, 0, 0]);
+        assert_eq!(corner(FACTS, &file), Some([128, 64, 255]));
+        assert_eq!(corner(FACTS, &dir.join("absent.png")), Some([0, 0, 0]));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// `fx_to_footage` retrouve le point du métrage que le compositeur a dessiné sous un pixel,
@@ -4286,7 +4740,7 @@ mod tests {
             let base = (0..5).map(|_| per_frame(w, h, serde_json::json!([]))).fold(f64::MAX, f64::min);
             for reads in [1u32, 8, 32, 128, 512] {
                 let code = reads_effect(reads);
-                let report = crate::shader_fx::analyze(&code, &[]).expect("analyse").report;
+                let report = crate::shader_fx::analyze(&code, &[], false).expect("analyse").report;
                 let with = (0..5)
                     .map(|_| per_frame(w, h, serde_json::json!([fx(&code, "image")])))
                     .fold(f64::MAX, f64::min);

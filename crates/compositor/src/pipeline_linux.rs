@@ -28,7 +28,7 @@ use std::path::Path;
 use std::ptr;
 
 use crate::audio::{
-    assemble_concatenated_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
+    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
     mix_external_tracks,
     AacEncoder, PlanarPcm,
 };
@@ -126,14 +126,25 @@ impl Decoder {
 
     /// Decode la frame a `seconds` (seek), la presente en carrier, la retourne.
     pub unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        let idx = (seconds.max(0.0) * self.fps).round() as u32;
-        self.decode_present(idx)
+        let seconds = seconds.max(0.0);
+        let idx = (seconds * self.fps).round() as u32;
+        let raw = self.sw.decode_at(idx)?;
+        let carrier = self.frames.present(raw);
+        SwDecoder::free_frame(raw);
+        self.cur = carrier?;
+        self.next_idx = idx.saturating_add(1);
+        Ok(self.cur)
     }
 
-    /// Contrat de `pipeline_windows::Decoder::seek_to_or_last`, que `seek_to` remplit déjà ici :
-    /// au-delà de la fin, `pump_to_target` tient la dernière image décodée.
+    /// Beyond EOF the software decoder already holds the last frame. An indexed
+    /// seek can also land on a resumed keyframe whose DTS precedes the target.
     pub unsafe fn seek_to_or_last(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        self.seek_to(seconds)
+        let frame = self.seek_to(seconds)?;
+        if !frame.is_null() && self.cur_time_sec() - seconds > 0.5 / self.fps + 1e-6 {
+            crate::timeline_walk::seek_before_gap(self, seconds, f64::INFINITY)?;
+            return Ok(self.cur_frame());
+        }
+        Ok(frame)
     }
 
     /// Decode la frame SEQUENTIELLE suivante — pompage `next_frame`, PAS de seek.
@@ -148,15 +159,6 @@ impl Decoder {
         let carrier = self.frames.present(raw)?;
         self.cur = carrier;
         self.next_idx = self.next_idx.saturating_add(1);
-        Ok(carrier)
-    }
-
-    unsafe fn decode_present(&mut self, idx: u32) -> Result<*mut AVFrame> {
-        let raw = self.sw.decode_at(idx)?;
-        let carrier = self.frames.present(raw)?;
-        SwDecoder::free_frame(raw);
-        self.cur = carrier;
-        self.next_idx = idx + 1;
         Ok(carrier)
     }
 
@@ -247,7 +249,7 @@ impl VideoEncoder {
             }
             match unsafe { Self::try_open(name, w, h, fps, bit_rate) } {
                 Ok(enc) => {
-                    eprintln!("[pipeline] encodeur video : {name} (software YUV420P)");
+                    eprintln!("[pipeline] video encoder: {name} (software YUV420P)");
                     return Ok(enc);
                 }
                 Err(e) => refused.push(format!("{name}: {e}")),
@@ -555,6 +557,11 @@ impl Muxer {
                 return Ok(());
             }
             averr(r, "receive_packet")?;
+            // A packet without a duration ends the MP4 edit list on its pts, which drops the
+            // last frame (see `pipeline_macos::drain_encoder`). Time base 1/fps: one tick, one frame.
+            if (*self.opkt).duration <= 0 {
+                (*self.opkt).duration = 1;
+            }
             av_packet_rescale_ts(self.opkt, (*ectx).time_base, (*self.ostream).time_base);
             averr(
                 av_interleaved_write_frame(self.octx, self.opkt),
@@ -694,7 +701,7 @@ impl EncodeWorker {
     /// Garde une frame empruntee sans avoir ete remplie, pour le tour suivant.
     fn give_back(&self, frame: *mut AVFrame) {
         let prev = self.spare.replace(frame);
-        debug_assert!(prev.is_null(), "give_back deux fois sans take_free");
+        debug_assert!(prev.is_null(), "give_back twice without take_free");
     }
 
     /// Emprunte une frame libre au pool. C'est ICI que la marche attend quand
@@ -706,7 +713,7 @@ impl EncodeWorker {
         }
         match self.empty_rx.recv() {
             Ok(FreeFrame(f)) => Ok(f),
-            Err(_) => Err(self.fatal_error("le thread d'encodage s'est arrete")),
+            Err(_) => Err(self.fatal_error("the encoding thread stopped")),
         }
     }
 
@@ -740,7 +747,7 @@ impl EncodeWorker {
             Ok(r) => r,
             // Un panic du worker ne passe pas par `fatal` : le relayer en erreur
             // plutot que de le repropager sur le thread de marche.
-            Err(_) => Err(self.fatal_error("le thread d'encodage a panique")),
+            Err(_) => Err(self.fatal_error("the encoding thread panicked")),
         }
     }
 }
@@ -843,7 +850,7 @@ impl Sink {
     fn worker(&mut self) -> &mut EncodeWorker {
         match self {
             Sink::Software(w) => w,
-            Sink::Hardware { .. } => unreachable!("worker() sur le chemin materiel"),
+            Sink::Hardware { .. } => unreachable!("worker() on the hardware path"),
         }
     }
 }
@@ -911,6 +918,7 @@ fn run_multi_inner(
     let bit_rate = params.bit_rate.unwrap_or_else(|| {
         ((out_w as i64 * out_h as i64 * 8_000_000) / (1920 * 1080)).max(2_000_000)
     });
+    crate::export_probe::reset();
     let t0 = std::time::Instant::now();
 
     // L'ENCODEUR SE CHOISIT AVANT LE MUXER, parce que c'est lui qui decrit le
@@ -980,8 +988,8 @@ fn run_multi_inner(
         (None, None) => bail!("aucun encodeur video disponible"),
     };
     eprintln!(
-        "[pipeline] encodeur video : {}",
-        if hw.is_some() { "h264_vaapi (materiel, dmabuf)" } else { "software" }
+        "[pipeline] video encoder: {}",
+        if hw.is_some() { "h264_vaapi (hardware, dmabuf)" } else { "software" }
     );
 
     let mut screen_decs: HashMap<String, Decoder> = HashMap::new();
@@ -1049,7 +1057,8 @@ fn run_multi_inner(
 
     // Un PCM par clip, assemble apres la marche video (elle seule dit combien de
     // frames chaque clip a produit, donc combien d'audio lui revient).
-    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> = ClipAudioJobs::new(clips.len());
+    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> =
+        ClipAudioJobs::with_control(clips.len(), control.clone());
     let mut clip_frame_counts: Vec<u64> = vec![0; clips.len()];
 
     let scene = comp.scene_snapshot();
@@ -1084,6 +1093,30 @@ fn run_multi_inner(
             &scene,
             &mut screen_decs,
             &mut webcam_decs,
+            &mut |clip_index, source_end_sec, speed_segments| {
+                control.check()?;
+                let clip = &clips[clip_index];
+                if clip.has_audio && !speed_segments.is_empty() {
+                    // Décodage et étirement audio lancés dès le début du clip pour recouvrir
+                    // tout son rendu vidéo, y compris sur un export mono-clip.
+                    let path = clip.screen.clone();
+                    let source_start_sec = clip.source_start_sec;
+                    let segments = speed_segments.to_vec();
+                    let audio_control = control.clone();
+                    audio_jobs.spawn(clip_index, move || {
+                        decode_and_stretch_clip_audio(
+                            clip_index,
+                            &path,
+                            source_start_sec,
+                            source_end_sec,
+                            &segments,
+                            out_fps as f64,
+                            &audio_control,
+                        )
+                    });
+                }
+                Ok(())
+            },
             &mut |n| {
                 control.check()?;
                 // Soumet la copie de la frame n SANS l'attendre et recolte la
@@ -1168,69 +1201,52 @@ fn run_multi_inner(
                 progress(n + 1);
                 Ok(())
             },
-            &mut |clip_index, source_end_sec, frames_in_clip, speed_segments| {
+            &mut |clip_index, _source_end_sec, frames_in_clip, _speed_segments| {
                 clip_frame_counts[clip_index] = frames_in_clip;
-                let clip = &clips[clip_index];
-                if clip.has_audio && frames_in_clip > 0 {
-                    // L'audio d'un clip ne dépend que de ce clip : le décoder et l'étirer ici,
-                    // sur le thread de rendu, immobilisait la barre d'export pour toute sa
-                    // durée — rien n'appelle `progress()` entre deux clips. Le travail part
-                    // sur un thread et se recouvre avec la composition du clip suivant ; les
-                    // résultats sont récupérés après le parcours, rangés par index de clip.
-                    let path = clip.screen.clone();
-                    let source_start_sec = clip.source_start_sec;
-                    let segments = speed_segments.to_vec();
-                    audio_jobs.spawn(clip_index, move || {
-                        decode_and_stretch_clip_audio(
-                            clip_index,
-                            &path,
-                            source_start_sec,
-                            source_end_sec,
-                            &segments,
-                            out_fps as f64,
-                        )
-                    });
-                }
                 Ok(())
             },
         )?
     };
 
     // Le chemin materiel n'a ni ring ni file : il ne reste qu'a vider l'encodeur.
-    if let Sink::Hardware { enc, mux, staging, pending, in_flight, .. } = &mut sink {
-        unsafe {
-            // La derniere frame composee est encore en vol : sans ca la video
-            // sortirait amputee d'une frame, exactement comme le drain de la
-            // ring cote software.
-            if let Some((prev, prev_idx, pts)) = pending.take() {
-                comp.wait_submission(prev_idx);
-                let (bpr_y, bpr_uv, off_uv, _) = comp.nv12_geometry();
-                let f = enc.send_dmabuf(staging[prev].fd, bpr_y, bpr_uv, off_uv, pts)?;
-                mux.drain(enc.ctx())?;
-                if let Some((_, old)) = in_flight.take() {
-                    let mut o = old;
-                    crate::ffi::av_frame_free(&mut o);
+    {
+        let _p = crate::export_probe::scope(crate::export_probe::Stage::Finalize);
+        if let Sink::Hardware { enc, mux, staging, pending, in_flight, .. } = &mut sink {
+            unsafe {
+                // La derniere frame composee est encore en vol : sans ca la video
+                // sortirait amputee d'une frame, exactement comme le drain de la
+                // ring cote software.
+                if let Some((prev, prev_idx, pts)) = pending.take() {
+                    comp.wait_submission(prev_idx);
+                    let (bpr_y, bpr_uv, off_uv, _) = comp.nv12_geometry();
+                    let f = enc.send_dmabuf(staging[prev].fd, bpr_y, bpr_uv, off_uv, pts)?;
+                    mux.drain(enc.ctx())?;
+                    if let Some((_, old)) = in_flight.take() {
+                        let mut o = old;
+                        crate::ffi::av_frame_free(&mut o);
+                    }
+                    *in_flight = Some((prev, f));
                 }
-                *in_flight = Some((prev, f));
+                crate::ffi::avcodec_send_frame(enc.ctx(), ptr::null_mut());
+                mux.drain(enc.ctx())?;
+                // Le flush a fait sortir tout ce qui restait : plus rien ne reference
+                // les surfaces, on peut liberer la derniere.
+                if let Some((_, f)) = in_flight.take() {
+                    let mut f = f;
+                    crate::ffi::av_frame_free(&mut f);
+                }
+                // Le compositeur survit a l'export : lui rendre sa profondeur par
+                // defaut vaut pour LES DEUX chemins. Le chemin materiel n'utilise pas
+                // la ring, mais `ensure_yuv_fmt` a pu la vider et la redimensionner,
+                // et la preview qui suit n'a pas a heriter de cet etat.
+                comp.set_readback_yuv_depth(1)?;
             }
-            crate::ffi::avcodec_send_frame(enc.ctx(), ptr::null_mut());
-            mux.drain(enc.ctx())?;
-            // Le flush a fait sortir tout ce qui restait : plus rien ne reference
-            // les surfaces, on peut liberer la derniere.
-            if let Some((_, f)) = in_flight.take() {
-                let mut f = f;
-                crate::ffi::av_frame_free(&mut f);
-            }
-            // Le compositeur survit a l'export : lui rendre sa profondeur par
-            // defaut vaut pour LES DEUX chemins. Le chemin materiel n'utilise pas
-            // la ring, mais `ensure_yuv_fmt` a pu la vider et la redimensionner,
-            // et la preview qui suit n'a pas a heriter de cet etat.
-            comp.set_readback_yuv_depth(1)?;
         }
     }
     let mut mux = match sink {
         Sink::Hardware { mux, .. } => mux,
         Sink::Software(worker) => {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::Finalize);
             let mut worker = worker;
             hw_none_tail(comp, &mut worker, out_w, out_h, &mut encoded_pts)?;
             worker.finish()?
@@ -1244,29 +1260,39 @@ fn run_multi_inner(
         // avant d'en collecter un, donc il en reste au plus quatre à attendre ici — bornés
         // par le plus lent, pas par leur somme ; les autres se sont recouverts avec
         // l'encodage vidéo.
-        let clip_pcm: Vec<Option<PlanarPcm>> = audio_jobs
-            .into_results()
-            .into_iter()
-            .map(|slot| slot.flatten())
-            .collect();
+        let clip_pcm: Vec<Option<PlanarPcm>> = {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioWait);
+            audio_jobs
+                .into_results()
+                .into_iter()
+                .map(|slot| slot.flatten())
+                .collect()
+        };
 
         let declared_audio: Vec<bool> = clips.iter().map(|c| c.has_audio).collect();
         let plan = build_audio_concat_plan(&clip_frame_counts, &declared_audio, out_fps as f64);
         let octx = mux.octx;
-        mux.aac.encode(
-            &finish_audio(
-                mix_click_hits(
-                    mix_external_tracks(assemble_concatenated_pcm(&clip_pcm, &plan), &audio_tracks),
-                    &click_sound,
+        {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
+            mux.aac.encode(
+                &finish_audio(
+                    mix_click_hits(
+                        mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan), &audio_tracks),
+                        &click_sound,
+                    ),
+                    audio_settings,
                 ),
-                audio_settings,
-            ),
-            octx,
-        )?;
-        mux.finish()?;
+                octx,
+            )?;
+        }
+        {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::MuxTrailer);
+            mux.finish()?;
+        }
     }
 
     let wall_s = t0.elapsed().as_secs_f64();
+    crate::export_probe::report(wall_s, frames);
     Ok(Stats {
         frames,
         wall_s,
@@ -1601,7 +1627,7 @@ impl VaapiEncoder {
             av_frame_free(&mut s);
             av_frame_free(&mut d);
             averr(mapped, "av_hwframe_map(DRM -> VAAPI)")?;
-            unreachable!("averr rend une erreur pour mapped < 0");
+            unreachable!("averr returns an error for mapped < 0");
         }
         // `src` a fini son role : `av_hwframe_map` a copie ce qu'il fallait dans
         // `dst`, et le descripteur DRM meurt avec lui.
@@ -1649,7 +1675,7 @@ impl VaapiEncoder {
                 av_frame_free(&mut f);
             }
             averr(got, "scale_vaapi")?;
-            unreachable!("averr rend une erreur pour got < 0");
+            unreachable!("averr returns an error for got < 0");
         }
         // LA SORTIE GARDE LE MAPPING EN VIE. Le VPP lit le dmabuf du slot de
         // facon asynchrone ; liberer `dst` maintenant demonterait la surface

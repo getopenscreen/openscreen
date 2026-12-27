@@ -49,6 +49,12 @@ VSOut vs_main(uint vid : SV_VertexID)
     return o;
 }
 
+// Plage de la source NV12 liée en t0/t1 : 1 = pleine, 0 = limitée (`Compositor::draw_video`).
+cbuffer Source : register(b1)
+{
+    float full_range;
+};
+
 Texture2D<float>  texY  : register(t0);
 Texture2D<float2> texUV : register(t1);
 Texture2D<float4> texImg : register(t2); // wallpaper image RGBA (fond, mode 6) ; mode 18 : l'écran cadré isolé
@@ -85,6 +91,14 @@ float3 sample_yuv(float2 uv)
 {
     float y = texY.Sample(samp, uv);
     float2 cbcr = texUV.Sample(samp, uv);
+    // Plage pleine (vidéo importée, #1531) : ramenée en limitée avant la matrice. Branche
+    // uniforme : une source limitée garde exactement son calcul d'avant.
+    [branch] if (full_range > 0.5)
+    {
+        y = y * (219.0 / 255.0) + 16.0 / 255.0;
+        // Autour du neutre 128 : un gris plein reste gris (sans ça, 128 → 128,44).
+        cbcr = (cbcr - 128.0 / 255.0) * (224.0 / 255.0) + 128.0 / 255.0;
+    }
     return yuv709_limited(y, cbcr);
 }
 
@@ -3710,6 +3724,18 @@ float4 device_frame(float2 local)
 
 float4 ps_main(VSOut i) : SV_Target
 {
+    // mode 20 : recopie d'un rendu 3D déjà prémultiplié en cache hors écran (curseur 3D ou
+    // appareil), modulée par color.a et bornée par le rect de clip dans `dst_prev`.
+    if (mode > 19.5)
+    {
+        if (i.pout.x < dst_prev.x || i.pout.x > dst_prev.x + dst_prev.z ||
+            i.pout.y < dst_prev.y || i.pout.y > dst_prev.y + dst_prev.w)
+        {
+            return float4(0.0, 0.0, 0.0, 0.0);
+        }
+        return texImg.Sample(samp, i.uv) * color.a;
+    }
+
     // mode 19 : VERRE À PLAT de Glass Lens (cf. `cursor_glass`). Testé avant le mode 18, dont la
     // branche n'a pas de borne haute. C'est un modèle, compilé avec les modes 15 à 17.
     if (mode > 18.5)

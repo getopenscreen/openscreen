@@ -124,13 +124,15 @@ const DECLARED: WritePath[] = [
 
 	// The persist that follows an undo. Recording it would undo the undo.
 	w("src/components/ai-edition/NewEditorShell.tsx", "NewEditorShell", "save", "automatic"),
-	// "Save" on the unsaved-changes prompt.
+	// "Save" on the shared unsaved-changes prompt, including native/menu Open and New.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleConfirmUnsaved", "save", "gesture"),
 	// The probed duration folded into the document when the <video> loads. Twice:
 	// the first clip seed, and the backfill for clips still on a placeholder length.
 	// It sits in `runLoadedMetadataWrite` rather than the handler because the handler
 	// only puts it on the write queue — the write itself, and its deadline, are there.
 	w("src/components/ai-edition/NewEditorShell.tsx", "runLoadedMetadataWrite", "save", "automatic"),
+	// The recording hand-off builds the first clip before a user edit is possible.
+	w("src/components/ai-edition/recordingImport.ts", "importPendingRecording", "save", "automatic"),
 	// Auto-zoom regions suggested for a freshly imported recording. `history: true`
 	// on purpose: unlike the probed duration above, this is a suggestion the user is
 	// meant to be able to undo.
@@ -159,9 +161,6 @@ const DECLARED: WritePath[] = [
 	// A word rewritten in the transcript pane. A correction, not a cut: it writes
 	// `transcript.words[].text` and leaves the timeline alone.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleSetWordText", "save", "gesture"),
-	// "Save" chosen on the way out of Ctrl+N and Ctrl+O.
-	w("src/components/ai-edition/NewEditorShell.tsx", "onKey", "save", "gesture"),
-	w("src/components/ai-edition/NewEditorShell.tsx", "onKey", "save", "gesture"),
 	// Ctrl+V of a copied region: an audio track, zoom, annotation, or a legacy span.
 	w("src/components/ai-edition/NewEditorShell.tsx", "pasteRegion", "save", "gesture"),
 	w("src/components/ai-edition/NewEditorShell.tsx", "pasteRegion", "save", "gesture"),
@@ -205,6 +204,8 @@ const DECLARED: WritePath[] = [
 
 	// Linking the camera track found next to a newly added asset. Part of the
 	// import, not an edit of its own.
+	w("src/lib/ai-edition/store/projectStore.ts", "addAsset", "save", "automatic"),
+	// Folding a newly added video's probed duration onto its asset (#1663). Same reason.
 	w("src/lib/ai-edition/store/projectStore.ts", "addAsset", "save", "automatic"),
 	// Folding an imported audio file's probed duration onto its asset (issue #350).
 	// Part of the import, like the camera link above — not an edit of its own.
@@ -298,8 +299,8 @@ const DECLARED: WritePath[] = [
 	w("src/lib/ai-edition/store/useTimeline.ts", "setAudioTrackLoop", "save", "gesture"),
 	w("src/lib/ai-edition/store/useTimeline.ts", "updateAudioTrack", "save", "gesture"),
 	w("src/lib/ai-edition/store/useTimeline.ts", "moveLayoutBoundary", "save", "gesture"),
-	// The round-2 defect: a background duration probe every freshly imported asset
-	// fires, because `addAsset` never populates `durationSec`.
+	// The round-2 defect: a background duration probe placing a clip fires when its asset
+	// has no `durationSec` (the import's own probe failed, or an older project).
 	w("src/lib/ai-edition/store/useTimeline.ts", "probeAndCorrectClip", "save", "automatic"),
 	w("src/lib/ai-edition/store/useTimeline.ts", "removeClip", "save", "gesture"),
 	w("src/lib/ai-edition/store/useTimeline.ts", "removeRegion", "save", "gesture"),

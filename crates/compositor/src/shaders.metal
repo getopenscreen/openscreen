@@ -43,6 +43,14 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#ifdef CURSOR_MODEL_SPECIALIZED
+// 0 = sprite classique extrude, 1 = sculpt generale (`s_rimmed`), 2 = Prism Glow, 3 = Pixel Candy, 4 = Glass Lens.
+constant int FC_SCULPT_GROUP [[function_constant(0)]];
+#define SCULPT_GROUP_ACTIVE(g) (FC_SCULPT_GROUP == (g))
+#else
+#define SCULPT_GROUP_ACTIVE(g) true
+#endif
+
 // =================================================================================
 // Constant buffer — symétrique de `cbuffer Layer : register(b0)` côté HLSL.
 // =================================================================================
@@ -157,24 +165,40 @@ inline float3 yuv709_full(float y, float2 cbcr)
 // deux fonctions à constantes littérales, pour rendre ses frames à l'octet près comme avant.
 // `ten_bit` : un échantillon P010 lu en `R16Unorm` vaut code10 * 64 / 65535, pas code8 / 255 ;
 // on revient au code 10 bits pour appliquer ses bornes (64..940, chroma 512, pleine 0..1023).
-inline float3 yuv_matrix(float y, float2 cbcr, float4 m, bool full, bool ten_bit)
+static float3 yuv_matrix(float y, float2 cbcr, float4 m, bool full, bool ten_bit)
 {
+    const float INV_219 = 1.0 / 219.0;
+    const float INV_224 = 1.0 / 224.0;
+    const float INV_876 = 1.0 / 876.0;
+    const float INV_896 = 1.0 / 896.0;
+    const float INV_1023 = 1.0 / 1023.0;
+    const float CODE10 = 65535.0 / 64.0;
+    const float HALF_8 = 128.0 / 255.0;
     float Yf, Cb, Cr;
     if (ten_bit) {
-        float code = 65535.0 / 64.0;
-        Yf = full ? y * code / 1023.0 : (y * code - 64.0) / 876.0;
-        Cb = full ? (cbcr.x * code - 512.0) / 1023.0 : (cbcr.x * code - 512.0) / 896.0;
-        Cr = full ? (cbcr.y * code - 512.0) / 1023.0 : (cbcr.y * code - 512.0) / 896.0;
+        float y10 = y * CODE10;
+        float cb10 = cbcr.x * CODE10;
+        float cr10 = cbcr.y * CODE10;
+        Yf = full ? y10 * INV_1023 : (y10 - 64.0) * INV_876;
+        Cb = full ? (cb10 - 512.0) * INV_1023 : (cb10 - 512.0) * INV_896;
+        Cr = full ? (cr10 - 512.0) * INV_1023 : (cr10 - 512.0) * INV_896;
     } else {
-        Yf = full ? y : (y * 255.0 - 16.0) / 219.0;
-        Cb = full ? cbcr.x - 128.0 / 255.0 : (cbcr.x * 255.0 - 128.0) / 224.0;
-        Cr = full ? cbcr.y - 128.0 / 255.0 : (cbcr.y * 255.0 - 128.0) / 224.0;
+        Yf = full ? y : (y * 255.0 - 16.0) * INV_219;
+        Cb = full ? cbcr.x - HALF_8 : (cbcr.x * 255.0 - 128.0) * INV_224;
+        Cr = full ? cbcr.y - HALF_8 : (cbcr.y * 255.0 - 128.0) * INV_224;
     }
     float3 rgb;
     rgb.r = Yf + m.x * Cr;
     rgb.g = Yf - m.y * Cb - m.z * Cr;
     rgb.b = Yf + m.w * Cb;
     return clamp(rgb, 0.0, 1.0);
+}
+
+inline float3 sample_yuv_709_limited(float2 uv,
+                                     texture2d<float, access::sample> texY,
+                                     texture2d<float, access::sample> texUV)
+{
+    return yuv709_limited(texY.sample(samp, uv).r, texUV.sample(samp, uv).rg);
 }
 
 // `texture2d<float>::sample` rend TOUJOURS un `float4` en MSL, là où le HLSL
@@ -479,15 +503,36 @@ inline float3 blur_webcam_bg(float2 uv, float intensity, float2 qpx, float2 loca
     float angle = noise * 6.2831853;
     float s = sin(angle);
     float c = cos(angle);
-    float3 sum = float3(0.0);
-    float total = 0.0;
-    for (int k = 0; k < 21; k++)
+    float2 p0 = VOGEL_TAPS[0].xy;
+    float w0 = VOGEL_TAPS[0].z;
+    float2 rot0 = float2(p0.x * c - p0.y * s, p0.x * s + p0.y * c);
+    float2 uv0 = saturate(uv + rot0 * step);
+    float4 y0 = texY.sample(samp, uv0);
+    float4 c0 = texUV.sample(samp, uv0);
+    bool fast709 = (y0.g <= 0.5 && y0.b <= 0.5 && c0.b <= 0.5);
+    float3 sum = (fast709 ? yuv709_limited(y0.r, c0.rg) : sample_yuv(uv0, texY, texUV)) * w0;
+    float total = w0;
+    if (fast709)
     {
-        float2 p = VOGEL_TAPS[k].xy;
-        float w = VOGEL_TAPS[k].z;
-        float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
-        sum += sample_yuv(saturate(uv + rot_p * step), texY, texUV) * w;
-        total += w;
+        for (int k = 1; k < 21; k++)
+        {
+            float2 p = VOGEL_TAPS[k].xy;
+            float w = VOGEL_TAPS[k].z;
+            float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+            sum += sample_yuv_709_limited(saturate(uv + rot_p * step), texY, texUV) * w;
+            total += w;
+        }
+    }
+    else
+    {
+        for (int k = 1; k < 21; k++)
+        {
+            float2 p = VOGEL_TAPS[k].xy;
+            float w = VOGEL_TAPS[k].z;
+            float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+            sum += sample_yuv(saturate(uv + rot_p * step), texY, texUV) * w;
+            total += w;
+        }
     }
     return sum / max(total, 1e-4);
 }
@@ -2006,6 +2051,21 @@ static float prism_trace(float3 ro, float3 rd, int shape, thread int &hit)
 
 static float2 sculpt_proto(float3 p, int theme, int shape)
 {
+#ifdef CURSOR_MODEL_SPECIALIZED
+    if (FC_SCULPT_GROUP == 3)
+    {
+        return s_voxels(p, shape);
+    }
+    if (FC_SCULPT_GROUP == 4)
+    {
+        return s_glass(p, shape);
+    }
+    if (FC_SCULPT_GROUP == 2)
+    {
+        return float2(1e9, 0.0);
+    }
+    return s_rimmed(p, theme, shape);
+#else
     if (theme == 3)
     {
         return s_voxels(p, shape);
@@ -2015,6 +2075,7 @@ static float2 sculpt_proto(float3 p, int theme, int shape)
         return s_glass(p, shape);
     }
     return s_rimmed(p, theme, shape);
+#endif
 }
 
 inline float3 sculpt_point(float3 q, constant Layer &layer)
@@ -2032,6 +2093,25 @@ static float2 sculpt_eval(float3 q, bool occ, constant Layer &layer)
 {
     int id = sculpt_id(layer) - 1;
     int theme = id / 2, shape = id % 2;
+#ifdef CURSOR_MODEL_SPECIALIZED
+    if (FC_SCULPT_GROUP == 2)
+    {
+        return float2(prism_rim(q, shape, layer), 8.0);
+    }
+    float3 p = sculpt_point(q, layer);
+    float2 r;
+    if (occ && FC_SCULPT_GROUP == 3)
+    {
+        float d2 = s_pixel_outline(p.xy, shape);
+        float dz = abs(p.z - (SCULPT_HOVER + 0.07)) - 0.07;
+        r = float2(length(max(float2(d2, dz), 0.0)) + min(max(d2, dz), 0.0), 7.0);
+    }
+    else
+    {
+        r = sculpt_proto(p, theme, shape);
+    }
+    return float2(r.x * sculpt_units(layer), r.y);
+#else
     if (theme == 1)
     {
         return float2(prism_rim(q, shape, layer), 8.0);
@@ -2049,6 +2129,7 @@ static float2 sculpt_eval(float3 q, bool occ, constant Layer &layer)
         r = sculpt_proto(p, theme, shape);
     }
     return float2(r.x * sculpt_units(layer), r.y);
+#endif
 }
 
 static float sd_sprite2(float2 p, constant Layer &layer, texture2d<float, access::sample> texSdf)
@@ -2064,10 +2145,17 @@ static float sd_sprite2(float2 p, constant Layer &layer, texture2d<float, access
 
 static float2 model_eval(float3 p, bool occ, constant Layer &layer, texture2d<float, access::sample> texSdf)
 {
+#ifdef CURSOR_MODEL_SPECIALIZED
+    if (FC_SCULPT_GROUP > 0)
+    {
+        return sculpt_eval(p, occ, layer);
+    }
+#else
     if (sculpt_id(layer) > 0)
     {
         return sculpt_eval(p, occ, layer);
     }
+#endif
     float half_t = model_thick(layer) * 0.5;
     float2 w = float2(sd_sprite2(p.xy, layer, texSdf) + MODEL_BEVEL,
                       abs(p.z + half_t) - (half_t - MODEL_BEVEL));
@@ -2266,6 +2354,12 @@ inline float prism_fresnel(float c, float ior)
 static float prism_primary(float3 ro, float3 rd, thread int &hc, constant Layer &layer)
 {
     hc = -1;
+#ifdef CURSOR_MODEL_SPECIALIZED
+    if (FC_SCULPT_GROUP != 2)
+    {
+        return 1e9;
+    }
+#endif
     int shape = prism_shape(layer);
     if (shape < 0)
     {
@@ -2511,14 +2605,18 @@ static float4 cursor_model(float2 local, constant Layer &layer,
     float3 fill = plane_to_model(world_to_plane(MODEL_FILL, f), f);
     float3 nz = plane_to_model(float3(0.0, 0.0, 1.0), f);
     float hz = -tip.z / unit;
+#ifdef CURSOR_MODEL_SPECIALIZED
+    float stride = FC_SCULPT_GROUP > 0 ? 0.85 : 1.0;
+#else
     float stride = sculpt_id(layer) > 0 ? 0.85 : 1.0;
+#endif
     float3 lamp = float3(layer.color.rg + sprite_size(layer) * 0.5, 0.0) + l * SCULPT_LAMP_DIST;
 
     float3 ray = rd;
     float2 tb = ray_box(ro, ray, lo - 0.02, hi + 0.02);
     int stage = tb.x < tb.y && tb.y > 0.0 ? STAGE_MARCH : STAGE_DONE;
     bool plane_next = stage == STAGE_DONE;
-    bool need_tc = stage == STAGE_MARCH;
+    bool need_tc = (stage == STAGE_MARCH) && SCULPT_GROUP_ACTIVE(2);
     float tc = 1e9;
     int hc = -1;
     int k = 0;
@@ -2575,11 +2673,11 @@ static float4 cursor_model(float2 local, constant Layer &layer,
                 float3 c;
                 float3 tl = lamp - q;
                 float fall = SCULPT_LAMP_DIST * SCULPT_LAMP_DIST / dot(tl, tl);
-                if (abs(mat - PRISM_MAT) < 0.5)
+                if (SCULPT_GROUP_ACTIVE(2) && abs(mat - PRISM_MAT) < 0.5)
                 {
                     c = prism_shade(q, n, ray, hc, t_best / dlen, l, fill, nz, hz, tip, unit, f, layer, texFrame);
                 }
-                else if (mat > GLASS_MAT - 0.5)
+                else if (SCULPT_GROUP_ACTIVE(4) && mat > GLASS_MAT - 0.5)
                 {
                     c = glass_shade(q, n, ray, normalize(tl), fall, l, fill, nz, hz, tip, unit, f, layer, texFrame);
                 }
@@ -2658,7 +2756,7 @@ static float4 cursor_model(float2 local, constant Layer &layer,
             }
             t += d * stride;
             k++;
-            if (!hit && t >= tc)
+            if (SCULPT_GROUP_ACTIVE(2) && !hit && t >= tc)
             {
                 hit = true;
                 best = 0.0;
@@ -2694,7 +2792,7 @@ static float4 cursor_model(float2 local, constant Layer &layer,
                         plane_next = true;
                     }
                 }
-                if (stage == STAGE_NORMAL && abs(mat - PRISM_MAT) < 0.5)
+                if (SCULPT_GROUP_ACTIVE(2) && stage == STAGE_NORMAL && abs(mat - PRISM_MAT) < 0.5)
                 {
                     n = prism_normal(hc, ray);
                     k = 0;
@@ -2731,7 +2829,7 @@ static float4 cursor_model(float2 local, constant Layer &layer,
             {
                 sub = 3;
             }
-            if (k == 0 && mat > 7.5 && mat < PRISM_MAT + 0.5)
+            if (SCULPT_GROUP_ACTIVE(2) && k == 0 && mat > 7.5 && mat < PRISM_MAT + 0.5)
             {
                 int ps = prism_shape(layer);
                 if (ps >= 0)
@@ -3483,6 +3581,18 @@ fragment float4 ps_main(VSOut i [[stage_in]],
                         // par le repli du mode 18, qui garde texture(2) pour son rendu isolé.
                         texture2d<float, access::sample> texDof [[texture(5)]])
 {
+    // mode 20 : recopie d'un rendu 3D déjà prémultiplié en cache hors écran (curseur 3D ou
+    // appareil), modulée par color.a et bornée par le rect de clip dans `dst_prev`.
+    if (layer.mode > 19.5)
+    {
+        if (i.pout.x < layer.dst_prev.x || i.pout.x > layer.dst_prev.x + layer.dst_prev.z ||
+            i.pout.y < layer.dst_prev.y || i.pout.y > layer.dst_prev.y + layer.dst_prev.w)
+        {
+            return float4(0.0, 0.0, 0.0, 0.0);
+        }
+        return texImg.sample(samp, i.uv) * layer.color.a;
+    }
+
     // mode 19 : VERRE À PLAT de Glass Lens (`cursor_glass`). Testé avant le mode 18, dont la
     // branche n'a pas de borne haute. C'est un modèle, compilé avec les modes 15 à 17.
     if (layer.mode > 18.5)
@@ -3999,12 +4109,28 @@ fragment float4 ps_main(VSOut i [[stage_in]],
         }
         else
         {
-            float3 acc = float3(0.0);
-            for (int k = 0; k < 16; k++)
+            float2 uv0 = uv_now - duv_blur;
+            float4 y0 = texY.sample(samp, uv0);
+            float4 c0 = texUV.sample(samp, uv0);
+            bool fast709 = (y0.g <= 0.5 && y0.b <= 0.5 && c0.b <= 0.5);
+            float3 acc = fast709 ? yuv709_limited(y0.r, c0.rg) : sample_yuv(uv0, texY, texUV);
+            if (fast709)
             {
-                if (k >= taps) break;
-                float t = float(k) / float(taps - 1);
-                acc += sample_yuv(uv_now - duv_blur * (1.0 - t), texY, texUV);
+                for (int k = 1; k < 16; k++)
+                {
+                    if (k >= taps) break;
+                    float t = float(k) / float(taps - 1);
+                    acc += sample_yuv_709_limited(uv_now - duv_blur * (1.0 - t), texY, texUV);
+                }
+            }
+            else
+            {
+                for (int k = 1; k < 16; k++)
+                {
+                    if (k >= taps) break;
+                    float t = float(k) / float(taps - 1);
+                    acc += sample_yuv(uv_now - duv_blur * (1.0 - t), texY, texUV);
+                }
             }
             rgb = acc / float(taps);
         }
@@ -4054,6 +4180,30 @@ fragment float4 ps_main(VSOut i [[stage_in]],
     }
     return float4(rgb * alpha, alpha);
 }
+
+#ifdef DEVICE_FRAME_ONLY
+fragment float4 ps_device_frame(VSOut i [[stage_in]],
+                                constant Layer &layer [[buffer(0)]])
+{
+    return device_frame(i.local, layer);
+}
+#endif
+
+#ifdef CURSOR_MODEL_SPECIALIZED
+fragment float4 ps_cursor_model(VSOut i [[stage_in]],
+                                constant Layer &layer [[buffer(0)]],
+                                texture2d<float, access::sample> texImg [[texture(2)]],
+                                texture2d<float, access::sample> texSdf [[texture(4)]],
+                                texture2d<float, access::sample> texDof [[texture(5)]])
+{
+    if (i.pout.x < layer.dst_prev.x || i.pout.x > layer.dst_prev.x + layer.dst_prev.z ||
+        i.pout.y < layer.dst_prev.y || i.pout.y > layer.dst_prev.y + layer.dst_prev.w)
+    {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    return cursor_model(i.local, layer, texSdf, texImg, texDof);
+}
+#endif
 
 // =================================================================================
 // Fullscreen pass : RGB -> NV12. Mêmes shaders que la passe équivalente HLSL.

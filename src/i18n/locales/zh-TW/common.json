@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "取消",
+		"tryAgain": "重試",
 		"save": "儲存",
 		"delete": "刪除",
 		"close": "關閉",
@@ -59,6 +60,9 @@
 		"failed": "無法檢查更新。",
 		"downloadFailed": "無法下載更新。"
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen 無法儲存此選擇，因此維持不變。"
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} 像素/秒",
 		"pixels": "{{value}} 像素"
@@ -72,5 +76,9 @@
 		"screen": "螢幕",
 		"virtual": "虛擬顯示器",
 		"unknown": "螢幕錄製"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "攝影機錄影可能不完整",
+		"interruptedDescription": "簡報者疊層可能中斷了攝影機錄影。請關閉它並重新錄製。"
 	}
 }

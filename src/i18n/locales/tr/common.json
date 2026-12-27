@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "İptal",
+		"tryAgain": "Tekrar dene",
 		"save": "Kaydet",
 		"delete": "Sil",
 		"close": "Kapat",
@@ -59,6 +60,9 @@
 		"failed": "Güncellemeler denetlenemedi.",
 		"downloadFailed": "Güncelleme indirilemedi."
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen bu seçimi kaydedemedi, bu yüzden değişmedi."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} piks/sn",
 		"pixels": "{{value}} piks"
@@ -72,5 +76,9 @@
 		"screen": "Ekran",
 		"virtual": "Sanal ekran",
 		"unknown": "Ekran kaydı"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "Kamera kaydı eksik olabilir",
+		"interruptedDescription": "Sunucu Katmanı kamera kaydını kesmiş olabilir. Kapatıp yeniden kaydedin."
 	}
 }

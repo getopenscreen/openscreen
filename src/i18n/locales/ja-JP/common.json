@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "キャンセル",
+		"tryAgain": "再試行",
 		"save": "保存",
 		"delete": "削除",
 		"close": "閉じる",
@@ -59,6 +60,9 @@
 		"failed": "アップデートを確認できませんでした。",
 		"downloadFailed": "アップデートをダウンロードできませんでした。"
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen はこの選択を保存できなかったため、変更されていません。"
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} px/秒",
 		"pixels": "{{value}} px"
@@ -72,5 +76,9 @@
 		"screen": "画面",
 		"virtual": "仮想ディスプレイ",
 		"unknown": "画面録画"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "カメラ録画が不完全な可能性があります",
+		"interruptedDescription": "プレゼンターオーバーレイがカメラ録画を中断した可能性があります。オフにして録画し直してください。"
 	}
 }

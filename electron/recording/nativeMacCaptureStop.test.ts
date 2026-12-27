@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	finishExitedNativeMacCaptureBeforeStart,
 	type NativeMacCaptureExit,
 	nativeMacDiscardTargets,
 	readNativeMacHelperEvents,
@@ -141,6 +142,33 @@ describe("readNativeMacStopOutcome", () => {
 			ok: true,
 			screenVideoPath: TARGET,
 			warning: `Recording ended early (${CAPTURE_STOPPED_MESSAGE}). The part recorded until then was saved.`,
+		});
+	});
+
+	/** Issue #1496: macOS stops every stream with -3821 while the disk is nearly full. */
+	describe("a stream macOS stopped with -3821", () => {
+		const systemStopped = line({
+			event: "error",
+			code: "capture-stopped-with-error",
+			message:
+				'Error Domain=com.apple.ScreenCaptureKit.SCStreamErrorDomain Code=-3821 "Stream was stopped by the system" UserInfo={NSLocalizedDescription=Stream was stopped by the system}',
+		});
+		const outcomeWithFree = (freeBytes: number | null) =>
+			readNativeMacStopOutcome(started + systemStopped + stopped, null, TARGET, () => freeBytes);
+
+		it("blames the disk, with its free space, when the volume is nearly full", () => {
+			expect(outcomeWithFree(8_500_000_000)).toEqual({
+				ok: true,
+				screenVideoPath: TARGET,
+				warning:
+					"macOS stopped the recording because the disk is almost full (8.5 GB free). Free up space and record again. The part recorded until then was saved.",
+			});
+		});
+
+		it("does not blame the disk when it has room or cannot be measured", () => {
+			const plain = "macOS stopped the recording. The part recorded until then was saved.";
+			expect(outcomeWithFree(200_000_000_000)).toMatchObject({ warning: plain });
+			expect(outcomeWithFree(null)).toMatchObject({ warning: plain });
 		});
 	});
 
@@ -356,5 +384,46 @@ describe("nativeMacDiscardTargets", () => {
 				null,
 			),
 		).toEqual([]);
+	});
+});
+
+describe("finishExitedNativeMacCaptureBeforeStart", () => {
+	const exit: NativeMacCaptureExit = { code: 1, signal: null };
+
+	it.each([
+		{ exit: null, stopInFlight: false },
+		{ exit, stopInFlight: true },
+	])("keeps the existing take when the helper may still be saving", async (state) => {
+		const finish = vi.fn(async () => ({ success: true }));
+		await expect(
+			finishExitedNativeMacCaptureBeforeStart(state.exit, state.stopInFlight, finish),
+		).resolves.toEqual({ success: false, error: "Native macOS capture is already running." });
+		expect(finish).not.toHaveBeenCalled();
+	});
+
+	it("finishes preserving the closed take before admitting another", async () => {
+		let preserved = false;
+		const finish = vi.fn(async () => {
+			await Promise.resolve();
+			preserved = true;
+			return { success: true };
+		});
+
+		const admission = finishExitedNativeMacCaptureBeforeStart(exit, false, finish);
+		expect(preserved).toBe(false);
+		await expect(admission).resolves.toEqual({ success: true });
+		expect(preserved).toBe(true);
+		expect(finish).toHaveBeenCalledOnce();
+	});
+
+	it("reports when the previous take could not be preserved", async () => {
+		const finish = vi.fn(async () => ({
+			success: false,
+			error: "The previous recording could not be salvaged.",
+		}));
+		await expect(finishExitedNativeMacCaptureBeforeStart(exit, false, finish)).resolves.toEqual({
+			success: false,
+			error: "The previous recording could not be salvaged.",
+		});
 	});
 });

@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "Cancelar",
+		"tryAgain": "Tentar novamente",
 		"save": "Salvar",
 		"delete": "Deletar",
 		"close": "Fechar",
@@ -59,6 +60,9 @@
 		"failed": "Não foi possível verificar atualizações.",
 		"downloadFailed": "Não foi possível baixar a atualização."
 	},
+	"usagePing": {
+		"notSaved": "O OpenScreen não conseguiu salvar esta escolha, então ela não mudou."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} pixels/s",
 		"pixels": "{{value}} pixels"
@@ -72,5 +76,9 @@
 		"screen": "Tela",
 		"virtual": "Tela virtual",
 		"unknown": "Gravação de tela"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "A gravação da câmera pode estar incompleta",
+		"interruptedDescription": "A Sobreposição do Apresentador pode ter interrompido a câmera. Desative-a e grave novamente."
 	}
 }

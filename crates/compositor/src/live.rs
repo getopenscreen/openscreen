@@ -24,7 +24,7 @@
 
 use crate::compositor::{Compositor, LiveParams};
 use crate::regions::{speed_at, ProgrammeClock};
-use crate::scene::Scene;
+use crate::scene::{CursorBreaks, Scene};
 use crate::config::{self, Cfg};
 use crate::cursor::CursorTrack;
 use crate::d3d::{Backend, Gpu};
@@ -86,7 +86,55 @@ struct PrefetchedClip {
     /// enregistrement long) même après que le préchargement des décodeurs a supprimé le gros
     /// de la pause perceptible — un second petit accroc au même endroit, pour la même raison
     /// (une E/S synchrone pile à la frontière) qu'on venait de corriger pour les décodeurs.
-    cursor_track: Option<CursorTrack>,
+    cursor_track: Option<PrefetchedCursor>,
+}
+
+#[derive(Clone)]
+struct PrefetchedCursor {
+    stamp: (std::time::SystemTime, u64),
+    track: CursorTrack,
+}
+
+impl PrefetchedCursor {
+    fn stamp(path: &str) -> Option<(std::time::SystemTime, u64)> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    }
+
+    fn load(path: &str) -> Option<Self> {
+        // Take the stamp before reading so a rewrite during the read also invalidates it.
+        let stamp = Self::stamp(path)?;
+        let track = CursorTrack::load(path, 0.0, 24.0 * 3600.0).ok()?;
+        Some(Self { stamp, track })
+    }
+
+    fn for_advance(
+        prefetched: Option<Self>,
+        path: &str,
+        turned: bool,
+        previous: Option<&CursorTrack>,
+    ) -> Option<CursorTrack> {
+        if let Some(prefetched) = &prefetched {
+            if Self::stamp(path) == Some(prefetched.stamp) {
+                return Some(oriented_cursor(prefetched.track.clone(), turned));
+            }
+        }
+        match CursorTrack::load(path, 0.0, 24.0 * 3600.0) {
+            Ok(track) => Some(oriented_cursor(track, turned)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                None
+            }
+            // A rewrite can leave the file temporarily unreadable. Keep valid telemetry
+            // from this source, and check the file again on the next advance.
+            Err(_) => previous
+                .cloned()
+                .or_else(|| prefetched.map(|cursor| oriented_cursor(cursor.track, turned))),
+        }
+    }
 }
 
 /// Ouvre + positionne la paire de décodeurs d'un clip (même travail que
@@ -135,7 +183,7 @@ unsafe fn open_webcam_or_stand_in(
         Ok(d) => Ok((d, true)),
         Err(e) => {
             eprintln!(
-                "WARNING: caméra déclarée mais illisible ({webcam_path}) : {e}. La vignette caméra ne sera pas dessinée ; le média est à relier."
+                "WARNING: camera declared but unreadable ({webcam_path}): {e}. The camera overlay will not be drawn; the media needs relinking."
             );
             Ok((Decoder::open(screen_path, gpu)?, false))
         }
@@ -176,7 +224,7 @@ unsafe fn open_and_seek_clip(
         anyhow::bail!("clip préchargé vide au temps source {source_time_sec:.3}s (screen=\"{screen_path}\")");
     }
     let idx = (source_time_sec * sdec.fps()).round().max(0.0) as u32;
-    let cursor_track = CursorTrack::load(&format!("{screen_path}.cursor.json"), 0.0, 24.0 * 3600.0).ok();
+    let cursor_track = PrefetchedCursor::load(&format!("{screen_path}.cursor.json"));
     Ok(PrefetchedClip { sdec, wdec, webcam_decoder_is_real, webcam_offset_sec, idx, cursor_track })
 }
 
@@ -880,6 +928,350 @@ fn resolve_scene_clip_index(
     }
 }
 
+/// The cache key of a clip's cursor track. A turned clip uses the same telemetry file
+/// mirrored (`CursorTrack::turned`), so the two must never share a cache entry.
+pub(crate) fn cursor_key(screen_path: &str, turned: bool) -> String {
+    let path = format!("{screen_path}.cursor.json");
+    if turned { format!("{path}#turned") } else { path }
+}
+
+/// A clip's cursor track as the compositor reads it: mirrored for a turned clip, whose frame is
+/// planned in what the viewer sees.
+fn oriented_cursor(track: CursorTrack, turned: bool) -> CursorTrack {
+    if turned { track.turned() } else { track }
+}
+
+/// What a smoothed track was built from: the telemetry (`cursor_key`), the smoothing, and where
+/// the spring restarts (`Scene::cursor_breaks`).
+#[derive(Clone, PartialEq)]
+struct SmoothedCursorKey {
+    track: String,
+    smoothing: f32,
+    breaks: Vec<f32>,
+}
+
+/// Whether a track smoothed with `breaks` shows the chain playing `window` exactly as the track
+/// made for it: the spring restarts at the chain's start and nowhere inside it, so nothing
+/// before or after the window reaches it. The camera reads the same unbroken track on both.
+fn serves(breaks: &[f32], (start, end): (f32, f32)) -> bool {
+    breaks.iter().any(|&b| (b - start).abs() < 1e-6)
+        && !breaks.iter().any(|&b| b > start + 1e-6 && b < end - 1e-6)
+}
+
+/// The thread that smooths the tracks the scene will need (`SmoothedCursors::prebuild`), so the
+/// render thread does not. One job per variant; a job whose telemetry was replaced is skipped, and
+/// what it built anyway is not taken: it may come from telemetry read before the file was read
+/// again. It also frees the tracks the render thread lets go: each is a whole recording, and
+/// freeing one there cost 1.6 ms an hour of recording at every edit.
+struct SmoothingWorker {
+    requests: std::sync::mpsc::SyncSender<SmoothingJob>,
+    built: std::sync::mpsc::Receiver<(u64, SmoothedCursorKey, Option<CursorTrack>)>,
+    generation: Arc<AtomicU64>,
+}
+
+enum SmoothingJob {
+    /// Smooth the raw track for `key`, unless a newer scene superseded the generation.
+    Build(u64, SmoothedCursorKey, CursorTrack),
+    Free(Vec<CursorTrack>),
+}
+
+impl SmoothingWorker {
+    fn spawn() -> Option<SmoothingWorker> {
+        let (requests, jobs) = std::sync::mpsc::sync_channel::<SmoothingJob>(2);
+        let (done, built) = std::sync::mpsc::channel();
+        let generation = Arc::new(AtomicU64::new(0));
+        let latest = generation.clone();
+        std::thread::Builder::new()
+            .name("cursor-smoothing".into())
+            .spawn(move || {
+                for job in jobs {
+                    let SmoothingJob::Build(generation, key, raw) = job else { continue };
+                    let track = (generation == latest.load(Ordering::Relaxed))
+                        .then(|| raw.smoothed_with_breaks(key.smoothing, &key.breaks))
+                        .filter(|_| generation == latest.load(Ordering::Relaxed));
+                    if done.send((generation, key, track)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| eprintln!("[live] cursor smoothing thread: {e}"))
+            .ok()?;
+        Some(SmoothingWorker { requests, built, generation })
+    }
+}
+
+/// The smoothed cursor tracks of the playing file, one per break set its clips need
+/// (`Scene::cursor_breaks`). With cuts that do not overlap that is one track for the whole file,
+/// so crossing a cut, played or scrubbed, installs nothing. A track is shared, not copied: each
+/// spans the whole recording at 240 Hz, about 20 MB an hour.
+///
+/// The active and next variants can be built ahead of time on `SmoothingWorker`. The render thread
+/// builds one itself only when nothing it holds can show the active clip: a new file or a new
+/// smoothing. After an edit, a track built for the old scene that still `serves` the active
+/// chain stays on screen until the new one is ready.
+#[derive(Default)]
+struct SmoothedCursors {
+    entries: Vec<(SmoothedCursorKey, CursorTrack)>,
+    /// The telemetry, smoothing and break sets the scene needs now (`prebuild`).
+    wanted: Option<(String, f32, Vec<Vec<f32>>)>,
+    /// The track handed out last, and the one it stands in for until the worker builds it.
+    installed: Option<SmoothedCursorKey>,
+    awaited: Option<SmoothedCursorKey>,
+    worker: Option<SmoothingWorker>,
+    pending: Vec<(u64, SmoothedCursorKey)>,
+    deferred: Option<SmoothedCursorKey>,
+}
+
+impl SmoothedCursors {
+    fn is_wanted(&self, key: &SmoothedCursorKey) -> bool {
+        matches!(&self.wanted, Some((track, smoothing, sets))
+            if *track == key.track && *smoothing == key.smoothing && sets.contains(&key.breaks))
+    }
+
+    fn find(&self, key: &SmoothedCursorKey) -> Option<CursorTrack> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, track)| track.clone())
+    }
+
+    fn set_installed(&mut self, key: SmoothedCursorKey) {
+        let replaced_obsolete = self.installed.as_ref().is_some_and(|previous| {
+            previous != &key && !self.is_wanted(previous)
+        });
+        self.installed = Some(key);
+        if replaced_obsolete {
+            self.prune();
+        }
+    }
+
+    /// Keeps what the scene needs and the track on screen, nothing else.
+    fn prune(&mut self) {
+        let entries = std::mem::take(&mut self.entries);
+        let (kept, gone): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|(k, _)| self.is_wanted(k) || self.installed.as_ref() == Some(k));
+        self.entries = kept;
+        self.free(gone.into_iter().map(|(_, track)| track).collect());
+    }
+
+    /// Lets `tracks` go on the worker, where freeing a whole recording costs the render thread
+    /// nothing.
+    fn free(&self, tracks: Vec<CursorTrack>) {
+        if let (false, Some(worker)) = (tracks.is_empty(), &self.worker) {
+            let _ = worker.requests.try_send(SmoothingJob::Free(tracks));
+        }
+    }
+
+    /// Takes in what the worker built.
+    fn drain(&mut self) {
+        let Some(worker) = &self.worker else { return };
+        let current = worker.generation.load(Ordering::Relaxed);
+        let built: Vec<_> = worker.built.try_iter().collect();
+        let mut unused = Vec::new();
+        for (generation, key, track) in built {
+            self.pending.retain(|(g, k)| *g != generation || *k != key);
+            let Some(track) = track else { continue };
+            if generation == current && self.is_wanted(&key) && self.find(&key).is_none() {
+                self.entries.push((key, track));
+            } else {
+                unused.push(track);
+            }
+        }
+        self.free(unused);
+    }
+
+    fn invalidate(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.generation.fetch_add(1, Ordering::Relaxed);
+        }
+        self.wanted = None;
+        self.deferred = None;
+        self.installed = None;
+        self.awaited = None;
+        self.prune();
+    }
+
+    fn is_pending(&self, key: &SmoothedCursorKey) -> bool {
+        self.worker.as_ref().is_some_and(|worker| {
+            let generation = worker.generation.load(Ordering::Relaxed);
+            self.pending.iter().any(|(g, k)| *g == generation && k == key)
+        })
+    }
+
+    /// Keep the active variant and, when its grid fits the budget, the next distinct variant.
+    /// The installed stand-in can survive until its replacement arrives.
+    fn prebuild(&mut self, raw: &CursorTrack, track: &str, smoothing: f32, sets: &[Vec<f32>]) {
+        const GRID_BUDGET: usize = 64 * 1024 * 1024;
+        let mut sets = &sets[..sets.len().min(2)];
+        if sets.len() == 2
+            && sets.iter().map(|b| raw.smoothing_grid_bytes(smoothing, b.len())).sum::<usize>()
+                > GRID_BUDGET
+        {
+            sets = &sets[..1];
+        }
+        if !matches!(&self.wanted, Some((t, s, w)) if t == track && *s == smoothing && w == sets) {
+            self.wanted = Some((track.to_string(), smoothing, sets.to_vec()));
+            self.prune();
+        }
+        self.drain();
+        self.deferred = None;
+        if self.worker.is_none() {
+            self.worker = SmoothingWorker::spawn();
+        }
+        let Some(worker) = &self.worker else { return };
+        let generation = worker.generation.load(Ordering::Relaxed);
+        for (priority, breaks) in sets.iter().enumerate() {
+            let matches = |key: &SmoothedCursorKey| {
+                key.track == track && key.smoothing == smoothing && key.breaks == *breaks
+            };
+            if self.entries.iter().any(|(key, _)| matches(key))
+                || self.pending.iter().any(|(g, key)| *g == generation && matches(key))
+            {
+                continue;
+            }
+            let key = SmoothedCursorKey { track: track.to_string(), smoothing, breaks: breaks.clone() };
+            use std::sync::mpsc::TrySendError;
+            let sent = if self.pending.len() < 2 {
+                worker.requests.try_send(SmoothingJob::Build(generation, key.clone(), raw.clone()))
+            } else {
+                if priority == 0 {
+                    self.deferred = Some(key);
+                }
+                break;
+            };
+            match sent {
+                Ok(()) => self.pending.push((generation, key)),
+                Err(TrySendError::Full(_)) if priority == 0 => self.deferred = Some(key),
+                Err(TrySendError::Disconnected(_)) => {
+                    self.worker = None;
+                    self.pending.clear();
+                    break;
+                }
+                Err(TrySendError::Full(_)) => break,
+            }
+        }
+    }
+
+    /// `raw`, the telemetry `track` names, smoothed with `breaks` for the chain playing `window`.
+    fn smoothed(
+        &mut self,
+        raw: &CursorTrack,
+        track: &str,
+        smoothing: f32,
+        breaks: &[f32],
+        window: (f32, f32),
+        allow_edit_stand_in: bool,
+    ) -> CursorTrack {
+        self.drain();
+        let key = SmoothedCursorKey { track: track.to_string(), smoothing, breaks: breaks.to_vec() };
+        self.awaited = None;
+        if let Some(found) = self.find(&key) {
+            self.set_installed(key);
+            return found;
+        }
+        if self.is_pending(&key) || self.deferred.as_ref() == Some(&key) {
+            // The worker is building it. Until then, a track that serves the chain shows it
+            // identically; failing that, the track on screen stands in (an edit moved the
+            // chain's start): its spring restarts elsewhere for the few frames the worker takes,
+            // where building here stalled the render thread for a whole spring pass, about
+            // 100 ms an hour of recording.
+            let same = |k: &SmoothedCursorKey| k.track == key.track && k.smoothing == key.smoothing;
+            let stand_in = self
+                .entries
+                .iter()
+                .find(|(k, _)| same(k) && serves(&k.breaks, window))
+                .or_else(|| {
+                    self.entries.iter().find(|(k, _)| allow_edit_stand_in && same(k) && self.installed.as_ref() == Some(k))
+                });
+            if let Some((k, found)) = stand_in {
+                let installed = k.clone();
+                let found = found.clone();
+                self.set_installed(installed);
+                self.awaited = Some(key);
+                return found;
+            }
+        }
+        let built = raw.smoothed_with_breaks(smoothing, breaks);
+        self.entries.push((key.clone(), built.clone()));
+        self.installed = Some(key);
+        self.prune();
+        built
+    }
+
+    /// The track a stand-in was shown for, once the worker built it.
+    fn upgrade(&mut self) -> Option<CursorTrack> {
+        self.awaited.as_ref()?;
+        self.drain();
+        let found = self.find(self.awaited.as_ref()?)?;
+        self.installed = self.awaited.take();
+        self.prune();
+        Some(found)
+    }
+}
+
+/// Rereads the active clip's cursor telemetry when its key changed (another file, or the same
+/// file turned the other way) and hands it to the compositor already smoothed, so a paused
+/// preview never shows one unsmoothed frame. Returns whether it reread.
+#[allow(clippy::too_many_arguments)]
+fn reload_cursor_if_changed(
+    comp: &Compositor,
+    raw_cursor: &mut Option<CursorTrack>,
+    loaded_cursor_path: &mut String,
+    smoothed_cursors: &mut SmoothedCursors,
+    screen_path: &str,
+    turned: bool,
+    smoothing: f32,
+    breaks: &(Vec<f32>, (f32, f32)),
+) -> bool {
+    let key = cursor_key(screen_path, turned);
+    if key == *loaded_cursor_path {
+        return false;
+    }
+    let cursor_path = format!("{screen_path}.cursor.json");
+    smoothed_cursors.invalidate();
+    *raw_cursor = CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0)
+        .ok()
+        .map(|t| oriented_cursor(t, turned));
+    // Journalisé ICI seulement : sinon la ligne annonce « loaded=ok » à
+    // chaque changement de segment alors que rien n'a été relu, et le log
+    // laisse croire à un travail qui n'a plus lieu.
+    match raw_cursor {
+        Some(track) => eprintln!(
+            "[live] cursor: path={} turned={} loaded=ok samples={}",
+            cursor_path,
+            turned,
+            track.sample_count(),
+        ),
+        None => eprintln!("[live] cursor: path={} loaded=FAIL — clear_cursor()", cursor_path),
+    }
+    *loaded_cursor_path = key;
+    // Sans relecture, rien à reposer : un changement de taille garde le
+    // curseur (`Compositor::resized`), et le relisser parcourt tout
+    // l'enregistrement à chaque bascule d'un scrub.
+    match raw_cursor {
+        Some(track) => comp.set_cursor(smoothed_cursors.smoothed(
+            track,
+            loaded_cursor_path,
+            smoothing,
+            &breaks.0,
+            breaks.1,
+            false,
+        )),
+        None => comp.clear_cursor(),
+    }
+    true
+}
+
+/// Where the cursor spring restarts while clip `clip_index` plays (`Scene::cursor_breaks`).
+fn cursor_breaks(scene: Option<&Scene>, clip_index: usize) -> Option<CursorBreaks> {
+    scene.and_then(|s| s.cursor_breaks(clip_index))
+}
+
+/// The breaks the active clip's track is smoothed with, and its chain's source window.
+fn active_breaks(breaks: &Option<CursorBreaks>) -> (Vec<f32>, (f32, f32)) {
+    breaks
+        .as_ref()
+        .map_or((Vec::new(), (f32::NAN, f32::NAN)), |b| (b.active_set().to_vec(), b.window))
+}
+
 fn scene_for_clip(scene: &Scene, clip_index: usize) -> Scene {
     match scene.clips.get(clip_index) {
         Some(clip) => scene.for_clip_window(
@@ -1204,7 +1596,7 @@ impl LiveView {
                     self.shared.scene_dirty.store(true, Ordering::Relaxed);
                 }
             }
-            Err(e) => eprintln!("[live] set_scene: JSON invalide: {e:#}"),
+            Err(e) => eprintln!("[live] set_scene: invalid JSON: {e:#}"),
         }
     }
 
@@ -1463,7 +1855,10 @@ unsafe fn advance_to_next_scene_clip(
     active_clip_index: &mut usize,
     raw_cursor: &mut Option<CursorTrack>,
     loaded_cursor_path: &mut String,
+    smoothed_cursors: &mut SmoothedCursors,
+    smoothing: f32,
     last_smoothing: &mut f32,
+    last_breaks: &mut Vec<f32>,
 ) -> Option<f64> {
     let Some(next_index) = next_clip_index(scene, *active_clip_index) else {
         return None;
@@ -1480,8 +1875,8 @@ unsafe fn advance_to_next_scene_clip(
     // Le curseur préchargé (voir `PrefetchedClip::cursor_track`) doit être extrait AVANT de
     // passer `prefetched` (par valeur) à `apply_prefetched`, qui ne s'occupe que des
     // décodeurs — sinon ce champ serait silencieusement perdu avec le reste de la struct.
-    let prefetched_cursor: Option<Option<CursorTrack>> = match &ready {
-        Some(Ok(p)) => Some(p.cursor_track.clone()),
+    let prefetched_cursor = match &ready {
+        Some(Ok(p)) => p.cursor_track.clone(),
         _ => None,
     };
 
@@ -1491,7 +1886,7 @@ unsafe fn advance_to_next_scene_clip(
             Ok(())
         }
         Some(Err(e)) => {
-            eprintln!("[live] préchargement du clip suivant: {e:#} — repli sur ouverture synchrone");
+            eprintln!("[live] preloading the next clip: {e:#} — falling back to a synchronous open");
             player.set_active_clip(
                 &next_clip.screen_path,
                 &next_clip.webcam_path,
@@ -1519,25 +1914,49 @@ unsafe fn advance_to_next_scene_clip(
             *active_webcam_path = next_clip.webcam_path.clone();
             *active_webcam_offset_sec = next_clip.webcam_offset_sec;
             *active_clip_index = next_index;
-            comp.set_scene(Some(scene_for_clip(scene, *active_clip_index)));
+            let clip_scene = scene_for_clip(scene, *active_clip_index);
+            let turned = clip_scene.screen_turned();
+            comp.set_scene(Some(clip_scene));
             player.set_programme_clock(Some(scene), *active_clip_index);
             // Réutilise le curseur préchargé s'il est disponible (voir plus haut) — sinon
             // (préchargement pas encore prêt / raté) on retombe sur la lecture synchrone
-            // habituelle, comme avant cette optimisation.
+            // habituelle, comme avant cette optimisation. The prefetched track is the raw
+            // file: it is turned here, where the clip it belongs to is known.
             let cursor_path = format!("{}.cursor.json", active_screen_path);
-            *raw_cursor = match prefetched_cursor {
-                Some(track) => track,
-                None => CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0).ok(),
+            let key = cursor_key(active_screen_path, turned);
+            let previous = (*loaded_cursor_path == key)
+                .then(|| raw_cursor.as_ref())
+                .flatten();
+            let reread =
+                PrefetchedCursor::for_advance(prefetched_cursor, &cursor_path, turned, previous);
+            let unchanged = match (&*raw_cursor, &reread) {
+                (Some(previous), Some(next)) => previous.same_telemetry(next),
+                (None, None) => true,
+                _ => false,
             };
-            // Le fichier est noté avec la piste. Sinon une requête de clip qui revient sur le
-            // fichier d'avant le croit encore chargé, ne relit rien, et dessine sur ce clip la
-            // télémétrie de celui qu'on vient de quitter.
-            *loaded_cursor_path = cursor_path;
+            if *loaded_cursor_path != key || !unchanged {
+                smoothed_cursors.invalidate();
+                *raw_cursor = reread;
+            } else {
+                smoothed_cursors.free(reread.into_iter().collect());
+            }
+            *loaded_cursor_path = key;
+            // Smoothed for the clip it lands on before its first frame is composed: installing
+            // the raw track and correcting it on the next loop turn showed one frame elsewhere.
+            let (breaks, window) = active_breaks(&cursor_breaks(Some(scene), next_index));
             match raw_cursor {
-                Some(track) => comp.set_cursor(track.smoothed(0.0)),
+                Some(track) => comp.set_cursor(smoothed_cursors.smoothed(
+                    track,
+                    loaded_cursor_path,
+                    smoothing,
+                    &breaks,
+                    window,
+                    false,
+                )),
                 None => comp.clear_cursor(),
             }
-            *last_smoothing = -1.0;
+            *last_smoothing = smoothing;
+            *last_breaks = breaks;
             Some(next_clip.source_start_sec)
         }
         Err(e) => {
@@ -1595,7 +2014,8 @@ unsafe fn render_thread(
     // fichier à chaque changement du slider "smoothing" (voir la boucle plus bas).
     let mut raw_cursor = CursorTrack::load(cursor_json, 0.0, 24.0 * 3600.0).ok();
     /// Chemin de la télémétrie curseur actuellement chargée dans `raw_cursor` — évite de
-    /// relire le même fichier à chaque changement de segment (voir plus bas).
+    /// relire le même fichier à chaque changement de segment (voir plus bas). Compared with
+    /// `cursor_key`: no scene has arrived yet, so this first track is upright.
     let mut loaded_cursor_path = cursor_json.to_string();
     if let Some(track) = &raw_cursor {
         comp.set_cursor(track.smoothed(0.0));
@@ -1624,7 +2044,7 @@ unsafe fn render_thread(
     let mut decoder_pool: Vec<PooledClip> = Vec::new();
 
     // config de base = C8 (tous effets) ; le fond flouté est piloté par le param live.
-    let mut cfg = config::all().pop().expect("au moins une config");
+    let mut cfg = config::all().pop().expect("at least one config");
     // Migration D3D : le layout et le zoom viennent de l'app (contrat de scène), pas du planning
     // fixture. On désactive l'animation de layout A↔B et le zoom codés en dur de `timeline()` —
     // sinon la preview d'un vrai enregistrement joue la « scène fixture » (le bug d'animation vu).
@@ -1639,6 +2059,12 @@ unsafe fn render_thread(
     let mut last_preview_size: (u32, u32) = (0, 0);
     let mut last_ip: Option<InspectorParams> = None;
     let mut last_smoothing: f32 = -1.0; // force la 1re application (0.0 est une valeur valide)
+    // The breaks the current track was smoothed with (`cursor_breaks`).
+    let mut last_breaks: Vec<f32> = Vec::new();
+    let mut cursor_clip = None;
+    let mut cursor_window = (0.0, 0.0);
+    let mut cursor_priority: Vec<Vec<f32>> = Vec::new();
+    let mut smoothed_cursors = SmoothedCursors::default();
     // Fenêtre de stabilisation après un changement EN PAUSE. Un seul recompose ne suffit pas
     // quand l'effet demandé est asynchrone : la segmentation webcam (détourage / flou / fond
     // personnalisé) démarre son worker au 1er compose, ne SOUMET la frame qu'au 2e et ne
@@ -1660,6 +2086,9 @@ unsafe fn render_thread(
     let mut publish_pending = false;
 
     while !shared.stop.load(Ordering::SeqCst) {
+        // This thread lives as long as the view: drain what each frame autoreleases (#1693).
+        // SAFETY: a local guard dropped at the end of this scope, so pools pop in LIFO order.
+        let _pool = unsafe { crate::autorelease::FramePool::new() };
         // Le transport vient de changer : le consommateur doit recevoir la frame courante
         // sans attendre qu'une autre soit composée (en pause, il n'y en aurait pas).
         if shared.republish.swap(false, Ordering::Relaxed) {
@@ -1725,6 +2154,7 @@ unsafe fn render_thread(
                     active_webcam_offset_sec = request.webcam_offset_sec;
                     let scene = shared.scene.lock().unwrap().clone();
                     full_scene = scene.clone();
+                    let mut turned = false;
                     if let Some(base_scene) = scene {
                         if let Some(index) = resolve_scene_clip_index(
                             &base_scene,
@@ -1736,11 +2166,13 @@ unsafe fn render_thread(
                             active_clip_index = index;
                         } else {
                             eprintln!(
-                                "[live] set_active_clip: sources absentes de la scène (screen=\"{}\", webcam=\"{}\")",
+                                "[live] set_active_clip: sources missing from the scene (screen=\"{}\", webcam=\"{}\")",
                                 active_screen_path, active_webcam_path
                             );
                         }
-                        comp.set_scene(Some(scene_for_clip(&base_scene, active_clip_index)));
+                        let clip_scene = scene_for_clip(&base_scene, active_clip_index);
+                        turned = clip_scene.screen_turned();
+                        comp.set_scene(Some(clip_scene));
                         scene_applied = true;
                     }
                     // Relire la télémétrie curseur seulement si le FICHIER change. Elle était
@@ -1748,32 +2180,20 @@ unsafe fn render_thread(
                     // compris quand seul le segment changeait, où le chemin est par
                     // construction identique. Mesuré : 66 bascules sur un scrub de deux clips,
                     // donc 66 relectures du même fichier.
-                    let cursor_path = format!("{}.cursor.json", active_screen_path);
-                    if cursor_path != loaded_cursor_path {
-                        loaded_cursor_path = cursor_path.clone();
-                        raw_cursor = CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0).ok();
-                        // Journalisé ICI seulement : sinon la ligne annonce « loaded=ok » à
-                        // chaque changement de segment alors que rien n'a été relu, et le log
-                        // laisse croire à un travail qui n'a plus lieu.
-                        match &raw_cursor {
-                            Some(track) => eprintln!(
-                                "[live] cursor: path={} loaded=ok samples={}",
-                                cursor_path,
-                                track.sample_count(),
-                            ),
-                            None => eprintln!(
-                                "[live] cursor: path={} loaded=FAIL — clear_cursor()",
-                                cursor_path,
-                            ),
-                        }
-                        // Sans relecture, rien à reposer : un changement de taille garde le
-                        // curseur (`Compositor::resized`), et le relisser parcourt tout
-                        // l'enregistrement à chaque bascule d'un scrub.
-                        match &raw_cursor {
-                            Some(track) => comp.set_cursor(track.smoothed(0.0)),
-                            None => comp.clear_cursor(),
-                        }
-                        last_smoothing = -1.0;
+                    // The key also carries the clip's turn: the same file turned is another track.
+                    let breaks = active_breaks(&cursor_breaks(full_scene.as_ref(), active_clip_index));
+                    if reload_cursor_if_changed(
+                        &comp,
+                        &mut raw_cursor,
+                        &mut loaded_cursor_path,
+                        &mut smoothed_cursors,
+                        &active_screen_path,
+                        turned,
+                        ip.cursor_smoothing,
+                        &breaks,
+                    ) {
+                        last_smoothing = ip.cursor_smoothing;
+                        last_breaks = breaks.0;
                     }
                     clip_changed = true;
                 }
@@ -1809,14 +2229,6 @@ unsafe fn render_thread(
             cursor_auto_hide: ip.cursor_auto_hide,
             has_webcam: has_real_webcam,
         });
-        // Lissage ressort-amortisseur : re-génère la piste (240 Hz) uniquement quand la valeur
-        // change (pas à chaque frame — le resample+ressort parcourt tout l'enregistrement).
-        if let Some(raw) = &raw_cursor {
-            if ip.cursor_smoothing != last_smoothing {
-                comp.set_cursor(raw.smoothed(ip.cursor_smoothing));
-                last_smoothing = ip.cursor_smoothing;
-            }
-        }
         // un changement de param doit se voir même en pause (édition live des sliders) :
         // on recompose la frame courante dans la branche pause ci-dessous.
         let ip_changed = last_ip != Some(ip);
@@ -1843,7 +2255,76 @@ unsafe fn render_thread(
                 }
                 scene_for_clip(&base_scene, active_clip_index)
             });
+            // Turning the active clip changes no file, only the scene: its track is reread
+            // here, mirrored the new way.
+            let turned = scene.as_ref().is_some_and(Scene::screen_turned);
             comp.set_scene(scene);
+            let breaks = active_breaks(&cursor_breaks(full_scene.as_ref(), active_clip_index));
+            if reload_cursor_if_changed(
+                &comp,
+                &mut raw_cursor,
+                &mut loaded_cursor_path,
+                &mut smoothed_cursors,
+                &active_screen_path,
+                turned,
+                ip.cursor_smoothing,
+                &breaks,
+            ) {
+                last_smoothing = ip.cursor_smoothing;
+                last_breaks = breaks.0;
+            }
+        }
+        // Lissage ressort-amortisseur : re-génère la piste (240 Hz) uniquement quand la valeur
+        // change (pas à chaque frame — le resample+ressort parcourt tout l'enregistrement).
+        // The clip breaks reshape it the same way, when the scene changes them: read here, after
+        // the scene update above, so the frame composed below already uses the new ones.
+        // Prebuild the active variant and look ahead one clip on the same oriented source.
+        let mut cursor_landed = false;
+        if scene_changed {
+            cursor_clip = None;
+        }
+        if let Some(raw) = &raw_cursor {
+            if cursor_clip != Some(active_clip_index) {
+                cursor_clip = Some(active_clip_index);
+                let all = cursor_breaks(full_scene.as_ref(), active_clip_index);
+                let (breaks, window) = active_breaks(&all);
+                cursor_window = window;
+                cursor_priority.clear();
+                cursor_priority.push(breaks);
+                let next_index = active_clip_index + 1;
+                if let Some(scene) = &full_scene {
+                    let rotation = |i| scene.rotation_by_clip.get(i) == Some(&180);
+                    if scene.clips.get(next_index).is_some_and(|next| {
+                        next.screen_path == active_screen_path
+                            && rotation(next_index) == rotation(active_clip_index)
+                    }) {
+                        if let Some(next) = scene.cursor_breaks(next_index) {
+                            if next.active_set() != cursor_priority[0] {
+                                cursor_priority.push(next.active_set().to_vec());
+                            }
+                        }
+                    }
+                }
+            }
+            smoothed_cursors.prebuild(raw, &loaded_cursor_path, ip.cursor_smoothing, &cursor_priority);
+            let breaks = &cursor_priority[0];
+            if ip.cursor_smoothing != last_smoothing || *breaks != last_breaks {
+                comp.set_cursor(smoothed_cursors.smoothed(
+                    raw,
+                    &loaded_cursor_path,
+                    ip.cursor_smoothing,
+                    breaks,
+                    cursor_window,
+                    !clip_changed,
+                ));
+                last_smoothing = ip.cursor_smoothing;
+                last_breaks.clone_from(breaks);
+            } else if let Some(track) = smoothed_cursors.upgrade() {
+                // The stand-in may have restarted its spring elsewhere: a paused frame is
+                // composed again with the track it stood in for.
+                comp.set_cursor(track);
+                cursor_landed = true;
+            }
         }
         // Le temps programme dépend du clip actif ET de la scène entière (durées des clips
         // précédents) : à recalculer dès que l'un des deux change.
@@ -1981,7 +2462,10 @@ unsafe fn render_thread(
                                 &mut active_clip_index,
                                 &mut raw_cursor,
                                 &mut loaded_cursor_path,
+                                &mut smoothed_cursors,
+                                ip.cursor_smoothing,
                                 &mut last_smoothing,
+                                &mut last_breaks,
                             ) {
                                 acc = anchor_acc(start, player.screen_time_sec());
                             }
@@ -2012,7 +2496,10 @@ unsafe fn render_thread(
                             &mut active_clip_index,
                             &mut raw_cursor,
                             &mut loaded_cursor_path,
+                            &mut smoothed_cursors,
+                            ip.cursor_smoothing,
                             &mut last_smoothing,
+                            &mut last_breaks,
                         )
                         .map(|start| anchor_acc(start, player.screen_time_sec()));
                     }
@@ -2054,7 +2541,14 @@ unsafe fn render_thread(
             if stepped {
                 last_play_compose = now;
             }
-        } else if first || ip_changed || scene_changed || clip_changed || resized || fx_landed {
+        } else if first
+            || ip_changed
+            || scene_changed
+            || clip_changed
+            || resized
+            || fx_landed
+            || cursor_landed
+        {
             // pause : recompose la frame courante (param / scène / clip / résolution changés).
             (settle_until, last_settle) = open_settle_window(now);
             let _ = player.recompose(&comp, &cfg);
@@ -2158,13 +2652,13 @@ unsafe fn publish_shared(
         return SharedPublish::Off;
     }
     let turn_off = |why: String| {
-        eprintln!("[live] textures partagées coupées ({why}) — retour au readback");
+        eprintln!("[live] shared textures turned off ({why}) — back to readback");
         shared.shared_frames.store(false, Ordering::Relaxed);
         SharedPublish::Off
     };
     // WARP ne partage rien avec le device de Chromium.
     if gpu.backend != Backend::Hardware {
-        return turn_off("backend logiciel".into());
+        return turn_off("software backend".into());
     }
     if ring.is_none() {
         match SharedRing::new(gpu) {
@@ -2184,7 +2678,7 @@ unsafe fn publish_shared(
         // reviendra plus : la réécrire déchirerait peut-être une image qu'il lit encore, et
         // l'attendre figerait la preview.
         if lost {
-            return turn_off("une case jamais relâchée par Chromium".into());
+            return turn_off("a slot Chromium never released".into());
         }
         return SharedPublish::NoFreeSlot;
     };
@@ -2296,17 +2790,17 @@ pub fn run_standalone(screen: &str, webcam: &str, cursor_json: &str) -> Result<(
         last = (w, h);
         let view = LiveView::create(w, h, screen, webcam, cursor_json)?;
         let _ = ShowWindow(host, SW_SHOW);
-        println!("live embed: vue offscreen créée, thread de rendu démarré");
-        println!("  touches : [B] flou de fond (param → D3D)   [Espace] pause/lecture");
+        println!("live embed: offscreen view created, render thread started");
+        println!("  keys: [B] background blur (param → D3D)   [Space] pause/play");
 
         // état des paramètres pilotés au clavier (le MÊME set_param que l'addon napi appelle)
         let mut blur = false;
         let mut playing = true;
         let set_title = |b: bool, p: bool| unsafe {
             let t = wide(&format!(
-                "poc-d3d — live embed  ·  flou: {}  ·  {}   (B / Espace)",
+                "poc-d3d — live embed  ·  blur: {}  ·  {}   (B / Space)",
                 if b { "ON" } else { "off" },
-                if p { "lecture" } else { "PAUSE" }
+                if p { "PLAY" } else { "PAUSE" }
             ));
             let _ = SetWindowTextW(host, PCWSTR(t.as_ptr()));
         };
@@ -2394,8 +2888,257 @@ pub fn run_standalone(_screen: &str, _webcam: &str, _cursor_json: &str) -> anyho
 
 #[cfg(test)]
 mod tests {
-    use super::{open_settle_window, should_settle, SETTLE_STEP, SETTLE_WINDOW};
+    use super::{
+        cursor_key, open_settle_window, serves, should_settle, SmoothedCursorKey,
+        SmoothedCursors, SETTLE_STEP, SETTLE_WINDOW,
+    };
+    use crate::cursor::CursorTrack;
     use std::time::Instant;
+
+    #[test]
+    fn cursor_key_tells_a_turned_clip_from_an_upright_one() {
+        assert_eq!(cursor_key("a.mp4", false), "a.mp4.cursor.json");
+        assert_ne!(cursor_key("a.mp4", false), cursor_key("a.mp4", true));
+    }
+
+    /// A pointer crossing the frame in four seconds, sampled at 30 Hz.
+    fn moving_cursor() -> CursorTrack {
+        let samples = (0..=120).map(|i| (i as f32 / 30.0, i as f32 / 120.0, 0.5)).collect();
+        CursorTrack::new(samples, Vec::new(), Vec::new())
+    }
+
+    fn key(breaks: &[f32]) -> SmoothedCursorKey {
+        SmoothedCursorKey { track: "a".to_string(), smoothing: 0.5, breaks: breaks.to_vec() }
+    }
+
+    /// Waits for the worker to deliver `breaks`.
+    fn wait_built(cache: &mut SmoothedCursors, breaks: &[f32]) -> CursorTrack {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cache.drain();
+            if let Some(track) = cache.find(&key(breaks)) {
+                return track;
+            }
+            assert!(Instant::now() < deadline, "the worker never built {breaks:?}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_track_serves_a_chain_whose_window_holds_no_other_break() {
+        assert!(serves(&[0.0, 3.0, 7.0], (3.0, 5.0)));
+        assert!(!serves(&[0.0, 7.0], (3.0, 5.0)), "no restart at the chain's start");
+        assert!(!serves(&[0.0, 3.0, 4.0], (3.0, 5.0)), "a restart inside the chain");
+        assert!(serves(&[3.0, 5.0], (3.0, 5.0)), "a restart where it ends is the next chain's");
+    }
+
+    /// The cost this removes: every crossing of a cut paid a spring pass over the whole
+    /// recording, then a copy of it. The tracks are built ahead off the render thread, and
+    /// handed out shared.
+    #[test]
+    fn only_the_two_highest_priority_tracks_are_built_ahead_and_shared() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        let sets: Vec<Vec<f32>> = (0..6).map(|i| vec![i as f32 * 0.5]).collect();
+        cache.prebuild(&raw, "a", 0.5, &sets);
+        let built: Vec<CursorTrack> = sets[..2].iter().map(|b| wait_built(&mut cache, b)).collect();
+        assert_eq!(cache.entries.len(), 2);
+        for _ in 0..3 {
+            for (breaks, ahead) in sets.iter().zip(&built) {
+                let got = cache.smoothed(&raw, "a", 0.5, breaks, (breaks[0], breaks[0] + 0.5), true);
+                assert!(got.shares_samples_with(ahead), "{breaks:?} rebuilt or copied");
+            }
+        }
+        let expected = raw.smoothed_with_breaks(0.5, &[0.5]);
+        for t in [0.5f32, 1.0, 1.1, 3.5] {
+            assert_eq!(built[1].at(t), expected.at(t), "the worker's track at {t}");
+        }
+    }
+
+    /// After an edit, the track of the old scene still shows the active chain, identically,
+    /// while the worker builds the new one; nothing is built on the render thread.
+    #[test]
+    fn an_edit_keeps_a_track_that_still_serves_until_the_new_one_is_ready() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        cache.prebuild(&raw, "a", 0.5, &[vec![0.0, 2.0]]);
+        let before = wait_built(&mut cache, &[0.0, 2.0]);
+        assert!(cache.smoothed(&raw, "a", 0.5, &[0.0, 2.0], (0.0, 1.5), true).shares_samples_with(&before));
+        // Another cut moved from 2 to 3: the chain [0, 1.5] reads the same positions either way.
+        cache.prebuild(&raw, "a", 0.5, &[vec![0.0, 3.0]]);
+        let shown = cache.smoothed(&raw, "a", 0.5, &[0.0, 3.0], (0.0, 1.5), true);
+        let after = wait_built(&mut cache, &[0.0, 3.0]);
+        if !shown.shares_samples_with(&after) {
+            assert!(shown.shares_samples_with(&before), "a stand-in, not a build");
+            assert!(cache.upgrade().unwrap().shares_samples_with(&after));
+        }
+        for t in [0.0f32, 0.5, 1.0, 1.4] {
+            assert_eq!(shown.at(t), after.at(t), "the stand-in at {t}");
+        }
+        assert_eq!(cache.entries.len(), 1, "the old track is let go once replaced");
+    }
+
+    #[test]
+    fn an_edit_discards_the_old_track_when_its_replacement_is_already_built() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        let before = [0.0, 2.0];
+        let after = [0.0, 3.0];
+        let window = (0.0, 1.5);
+        cache.smoothed(&raw, "a", 0.5, &before, window, true);
+        cache.prebuild(&raw, "a", 0.5, &[after.to_vec()]);
+        // Force a cache hit on the replacement instead of waiting for an upgrade.
+        let built = wait_built(&mut cache, &after);
+        assert!(cache.find(&key(&before)).is_some());
+
+        let shown = cache.smoothed(&raw, "a", 0.5, &after, window, true);
+        assert!(shown.shares_samples_with(&built));
+        assert!(cache.upgrade().is_none());
+        assert_eq!(cache.entries.len(), 1, "the old track is let go once replaced");
+    }
+
+    /// An edit that moves the playing chain's start: no built track serves the new chain, so the
+    /// track on screen stands in while the worker builds the new one. Building it here cost the
+    /// render thread a spring pass over the whole recording, 90 to 126 ms on a 1-hour take.
+    #[test]
+    fn an_edit_moving_the_chains_start_builds_nothing_on_the_render_thread() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        cache.prebuild(&raw, "a", 0.5, &[vec![1.0]]);
+        let before = wait_built(&mut cache, &[1.0]);
+        assert!(cache.smoothed(&raw, "a", 0.5, &[1.0], (1.0, 3.0), true).shares_samples_with(&before));
+        cache.prebuild(&raw, "a", 0.5, &[vec![1.5]]);
+        let shown = cache.smoothed(&raw, "a", 0.5, &[1.5], (1.5, 3.0), true);
+        let after = wait_built(&mut cache, &[1.5]);
+        assert!(
+            shown.shares_samples_with(&before) || shown.shares_samples_with(&after),
+            "built on the render thread"
+        );
+        if shown.shares_samples_with(&before) {
+            assert!(cache.upgrade().unwrap().shares_samples_with(&after));
+        }
+        assert!(cache.upgrade().is_none());
+        assert_eq!(cache.entries.len(), 1, "the old track is let go once replaced");
+    }
+
+    #[test]
+    fn a_failed_dispatch_does_not_leave_a_stand_in() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        cache.smoothed(&raw, "a", 0.5, &[1.0], (1.0, 3.0), true);
+        let (requests, jobs) = std::sync::mpsc::sync_channel(2);
+        drop(jobs);
+        let (_done, built) = std::sync::mpsc::channel();
+        cache.worker = Some(SmoothingWorker {
+            requests,
+            built,
+            generation: Arc::new(AtomicU64::new(0)),
+        });
+        cache.prebuild(&raw, "a", 0.5, &[vec![1.5]]);
+        let shown = cache.smoothed(&raw, "a", 0.5, &[1.5], (1.5, 3.0), true);
+        assert_eq!(shown.at(1.5), raw.at(1.5));
+        assert!(cache.awaited.is_none());
+    }
+
+    #[test]
+    fn a_full_queue_defers_an_edit_but_a_clip_advance_uses_the_right_restart() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        let before = cache.smoothed(&raw, "a", 0.5, &[0.0], (0.0, 1.0), false);
+        let (requests, jobs) = std::sync::mpsc::sync_channel(2);
+        let (done, built) = std::sync::mpsc::channel();
+        cache.worker = Some(SmoothingWorker {
+            requests,
+            built,
+            generation: Arc::new(AtomicU64::new(0)),
+        });
+        cache.prebuild(&raw, "a", 0.5, &[vec![1.0], vec![2.0]]);
+        let cuts = [vec![3.0]];
+        cache.prebuild(&raw, "a", 0.5, &cuts);
+        let shown = cache.smoothed(&raw, "a", 0.5, &cuts[0], (3.0, 4.0), true);
+        assert!(shown.shares_samples_with(&before));
+
+        let SmoothingJob::Build(generation, obsolete, _) = jobs.try_recv().unwrap() else {
+            panic!("expected an obsolete smoothing build");
+        };
+        done.send((generation, obsolete, None)).ok().unwrap();
+        cache.prebuild(&raw, "a", 0.5, &cuts);
+        assert!(cache.is_pending(&key(&cuts[0])));
+
+        let shown = cache.smoothed(&raw, "a", 0.5, &cuts[0], (3.0, 4.0), false);
+        assert_eq!(shown.at(3.0), raw.at(3.0));
+        assert!(cache.awaited.is_none());
+    }
+
+    #[test]
+    fn clip_advance_reads_a_sidecar_rewritten_after_prefetch() {
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-cursor-prefetch-{}.json",
+            std::process::id()
+        ));
+        let path = path.to_str().unwrap();
+        std::fs::write(path, r#"{"samples":[{"timeMs":0,"cx":0.1,"cy":0.2}]}"#).unwrap();
+        let prefetched = super::PrefetchedCursor::load(path).unwrap();
+        let unchanged =
+            super::PrefetchedCursor::for_advance(Some(prefetched.clone()), path, false, None)
+                .unwrap();
+        assert_eq!(unchanged.at(0.0), Some((0.1, 0.2)));
+
+        std::fs::write(path, "{").unwrap();
+        let fallback =
+            super::PrefetchedCursor::for_advance(Some(prefetched.clone()), path, false, None)
+                .unwrap();
+        assert_eq!(fallback.at(0.0), Some((0.1, 0.2)));
+        let fallback =
+            super::PrefetchedCursor::for_advance(None, path, false, Some(&unchanged)).unwrap();
+        assert_eq!(fallback.at(0.0), Some((0.1, 0.2)));
+
+        std::fs::write(path, r#"{"samples":[{"timeMs":0,"cx":0.875,"cy":0.2}]}"#).unwrap();
+        let advanced =
+            super::PrefetchedCursor::for_advance(Some(prefetched), path, false, None).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(advanced.at(0.0), Some((0.875, 0.2)));
+        assert!(super::PrefetchedCursor::for_advance(None, path, false, Some(&advanced)).is_none());
+    }
+
+    #[test]
+    fn a_late_result_from_replaced_telemetry_is_discarded() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        let (requests, jobs) = std::sync::mpsc::sync_channel(2);
+        let (done, built) = std::sync::mpsc::channel();
+        cache.worker = Some(SmoothingWorker {
+            requests,
+            built,
+            generation: Arc::new(AtomicU64::new(0)),
+        });
+        let cuts = [vec![1.0]];
+        cache.prebuild(&raw, "a", 0.5, &cuts);
+        let SmoothingJob::Build(generation, key, _) = jobs.try_recv().unwrap() else {
+            panic!("expected a smoothing build");
+        };
+        cache.invalidate();
+        let reread = raw.turned();
+        assert!(!raw.same_telemetry(&reread));
+        cache.prebuild(&reread, "a", 0.5, &cuts);
+        done.send((generation, key.clone(), Some(raw.smoothed_with_breaks(0.5, &cuts[0]))))
+            .ok()
+            .unwrap();
+        cache.drain();
+        assert!(cache.find(&key).is_none());
+        let shown = cache.smoothed(&reread, "a", 0.5, &cuts[0], (1.0, 3.0), true);
+        assert_eq!(shown.at(1.0), reread.at(1.0));
+    }
+
+    /// A track no built track can stand in for (a new smoothing) is built on the spot.
+    #[test]
+    fn a_track_nothing_can_stand_in_for_is_built_on_the_spot() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        let got = cache.smoothed(&raw, "a", 0.8, &[2.0], (2.0, 4.0), true);
+        assert_eq!(got.at(2.5), raw.smoothed_with_breaks(0.8, &[2.0]).at(2.5));
+        assert!(cache.upgrade().is_none());
+    }
 
     /// Le bug d'origine : en pause, un seul recompose par changement, donc le masque de
     /// segmentation (asynchrone, 3 composes de latence) n'arrivait jamais avant un scrub.

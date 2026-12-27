@@ -196,6 +196,7 @@
 		"exportFailedGeneric": "Échec de l'export.",
 		"writingFile": "Écriture du fichier…",
 		"renderingFrames": "Rendu des images",
+		"renderingGif": "Export du GIF",
 		"framesEta": "{{current}} / {{total}} images · ETA {{eta}}s",
 		"preparingEncoder": "Préparation de l'encodeur…",
 		"close": "Fermer",
@@ -322,7 +323,24 @@
 		"stop": "Arrêter",
 		"stopping": "Arrêt en cours…",
 		"stopped": "Vous avez arrêté ce tour. Les modifications déjà appliquées sont conservées.",
-		"stopFailed": "Impossible d’arrêter le tour de l’agent."
+		"stopFailed": "Impossible d’arrêter le tour de l’agent.",
+		"usageComplete": "{{tokens}} tokens",
+		"usagePartial": "{{tokens}} tokens connus · incomplet",
+		"usageUnavailable": "Utilisation des tokens indisponible",
+		"usageCoverage": "{{counted}} appels au modèle comptés sur {{calls}}",
+		"usageInput": "Entrée : {{tokens}}",
+		"usageOutput": "Sortie : {{tokens}}",
+		"usageCachedInput": "Entrée en cache déclarée : {{tokens}}",
+		"usageCacheCreation": "Entrée de création du cache déclarée : {{tokens}}",
+		"usageReasoning": "Sortie de raisonnement déclarée : {{tokens}}",
+		"executionSteps": "Étapes d’exécution",
+		"stepStatus": {
+			"running": "En cours",
+			"succeeded": "Réussi",
+			"failed": "Échec",
+			"stopped": "Arrêté"
+		},
+		"stepReasoning": "Raisonnement"
 	},
 	"newProjectDialog": {
 		"title": "Nouveau projet",
@@ -346,7 +364,39 @@
 		"openHint": "pour ouvrir",
 		"browseFiles": "Parcourir les fichiers…",
 		"deleteProject": "Supprimer le projet",
-		"confirmDelete": "Supprimer ce projet ? Vos enregistrements sont conservés."
+		"confirmDelete": "Supprimer ce projet ? Vos enregistrements sont conservés.",
+		"confirmDeleteProject": "Supprimer ce projet ?",
+		"alsoTrash": "Placer aussi ses enregistrements dans la Corbeille ({{size}})",
+		"alsoRecycle": "Placer aussi ses enregistrements dans la Corbeille ({{size}})",
+		"recordingsKeptFor": "Les enregistrements utilisés par {{projects}} sont conservés.",
+		"recordingsKeptUnreadable": "Certains projets n'ont pas pu être lus : les enregistrements de ce projet sont donc conservés.",
+		"trashFailed": "Impossible de placer les enregistrements dans la Corbeille. Les supprimer définitivement ?",
+		"recycleFailed": "Impossible de placer les enregistrements dans la Corbeille. Les supprimer définitivement ?",
+		"deletePermanently": "Supprimer définitivement"
+	},
+	"recordingsDialog": {
+		"title": "Gérer les enregistrements",
+		"loading": "Chargement des enregistrements…",
+		"loadFailed": "Impossible de lister les enregistrements.",
+		"empty": "Aucun enregistrement pour l'instant.",
+		"total": "{{size}} au total",
+		"selected": "{{count}} sélectionné(s) · {{size}}",
+		"usedBy": "Utilisé par {{projects}}",
+		"unused": "Utilisé par aucun projet",
+		"inOpenProject": "Utilisé par le projet ouvert, il ne peut donc pas être supprimé",
+		"showInFolder": "Afficher dans le dossier",
+		"selectUnused": "Sélectionner les inutilisés",
+		"selectAll": "Tout sélectionner",
+		"clearSelection": "Effacer la sélection",
+		"deleteSelected": "Supprimer",
+		"confirmTrash": "Placer les enregistrements sélectionnés ({{size}}) dans la Corbeille ?",
+		"confirmRecycle": "Placer les enregistrements sélectionnés ({{size}}) dans la Corbeille ?",
+		"moveToTrash": "Placer dans la Corbeille",
+		"moveToRecycle": "Placer dans la Corbeille",
+		"inUseWarning": "Certains sont utilisés par {{projects}}, qui perdra ces médias.",
+		"unreadable": "Certains projets n'ont pas pu être lus : un enregistrement marqué inutilisé peut encore être utilisé.",
+		"deleted": "Enregistrements supprimés",
+		"deleteFailed": "Impossible de supprimer les enregistrements"
 	},
 	"editClipDialog": {
 		"title": "Modifier le clip",
@@ -357,6 +407,10 @@
 		"duration": "Durée finale",
 		"reset": "Réinitialiser",
 		"apply": "Appliquer",
+		"rotation": "Rotation",
+		"rotationUpright": "0°",
+		"rotationTurned": "180°",
+		"rotationTip": "Retourner l'image, par ex. pour une caméra montée à l'envers",
 		"pickClipTitle": "Choisissez un clip à modifier",
 		"clipLabel": "Clip {{index}}"
 	},
@@ -445,6 +499,11 @@
 		"copied": "Copié dans le presse-papiers",
 		"copyFailed": "Impossible de copier",
 		"updateFailed": "Impossible de mettre à jour le serveur MCP"
+	},
+	"transcriptionSettings": {
+		"title": "Transcription",
+		"autoLabel": "Transcription automatique",
+		"auto": "Transcrire automatiquement les nouveaux médias"
 	},
 	"cpuCompositor": {
 		"notice": "Aucun GPU compatible — rendu sur CPU, la lecture est donc plus lente.",

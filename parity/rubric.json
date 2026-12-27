@@ -1,0 +1,58 @@
+{
+	"adaptations": [
+		{
+			"id": "os_adapt_source_picker_by_os",
+			"description": "Source selection uses OpenScreen's in-app selector on Windows and legacy macOS, Apple's system picker on macOS 15.2+, and the xdg-desktop-portal screencast picker on Linux."
+		},
+		{
+			"id": "os_adapt_hud_click_through_mechanism",
+			"description": "Windows and macOS lift HUD input transparency via the main-process cursor poll (hud-overlay-cursor), whereas Linux compositors keep the compact HUD bar directly clickable."
+		},
+		{
+			"id": "os_adapt_content_protection_os_floor",
+			"description": "Windows before 11 22H2 (build 22621) leaves the click-through HUD unprotected to preserve pointer delivery, and macOS 26+ relies on SCContentFilter(excludingWindows:) instead of NSWindow.sharingType."
+		},
+		{
+			"id": "os_adapt_macos13_14_no_mic",
+			"description": "macOS 13 and 14 omit the microphone toggle in the HUD and Record mode because ScreenCaptureKit microphone capture requires macOS 15+."
+		},
+		{
+			"id": "os_adapt_linux_desktop_icons_and_notes",
+			"description": "Linux omits the Hide desktop icons toggle and relies on window manager rules for Notes keep-above behavior."
+		},
+		{
+			"id": "os_adapt_native_dialog_chrome",
+			"description": "Tray menus, save/open file pickers, and OS permission prompts follow native Windows, macOS, and Linux desktop conventions."
+		}
+	],
+	"redLines": [
+		{
+			"id": "os_red_startup_crash_or_duplicate",
+			"description": "App must launch a single HUD instance cleanly and never crash or spawn duplicate HUD windows."
+		},
+		{
+			"id": "os_red_unclickable_or_clipped_hud",
+			"description": "HUD controls and tooltips must remain reachable by real OS pointer input without clipping or layout drift."
+		},
+		{
+			"id": "os_red_silent_recording_or_data_loss",
+			"description": "Recording start, pause, resume, restart, cancel, or stop must never silently lose a take, leave 0-byte orphan files, or hang."
+		},
+		{
+			"id": "os_red_frozen_or_desynced_playback",
+			"description": "Preview playback, scrubbing, cross-clip seeking, webcam PiP, Full Camera, and cursor effects must never freeze or wrap unexpectedly."
+		},
+		{
+			"id": "os_red_preview_export_divergence",
+			"description": "Exported MP4, GIF, and audio tracks must match preview frame counts, colors, trims, speed, and region timing."
+		},
+		{
+			"id": "os_red_unrequested_update_install",
+			"description": "Updates must never auto-install on quit or interrupt an active recording."
+		},
+		{
+			"id": "os_red_black_or_wrong_dimension_capture",
+			"description": "Native screen and single-window captures must never produce all-black frames, unscaled Retina corners, or monitor-sized crops."
+		}
+	]
+}

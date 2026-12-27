@@ -78,13 +78,13 @@
 	"fileDialogs": {
 		"saveGif": "Enregistrer le GIF exporté",
 		"saveVideo": "Enregistrer la vidéo exportée",
-		"selectVideo": "Sélectionner un fichier vidéo",
+		"selectVideoOrImage": "Sélectionner une vidéo ou une image",
 		"selectAudio": "Sélectionner un fichier audio",
 		"saveProject": "Enregistrer le projet OpenScreen",
 		"openProject": "Ouvrir un projet OpenScreen",
 		"gifImage": "Image GIF",
 		"mp4Video": "Vidéo MP4",
-		"videoFiles": "Fichiers vidéo",
+		"videoAndImageFiles": "Vidéos et images",
 		"audioFiles": "Fichiers audio",
 		"openscreenProject": "Projet OpenScreen",
 		"allFiles": "Tous les fichiers",
@@ -92,6 +92,9 @@
 	},
 	"recording": {
 		"lowDiskSpace": "Espace disque insuffisant pour démarrer l'enregistrement (seulement {{availableMb}} Mo disponibles). Libérez de l'espace ou choisissez un autre dossier d'enregistrements, puis réessayez.",
-		"folderUnavailable": "Le dossier des enregistrements {{path}} est inaccessible. Rebranchez son disque, ou choisissez un autre dossier dans le mode Enregistrement."
+		"folderUnavailable": "Le dossier des enregistrements {{path}} est inaccessible. Rebranchez son disque, ou choisissez un autre dossier dans le mode Enregistrement.",
+		"captureInterrupted": "La capture d'écran s'est arrêtée de façon inattendue après {{duration}}. La partie enregistrée jusque-là a été conservée.",
+		"captureLost": "La capture d'écran s'est arrêtée de façon inattendue et rien d'exploitable n'a été enregistré.",
+		"audioLost": "Une partie du son n'a pas pu être enregistrée : l'enregistrement a été sauvegardé sans elle."
 	}
 }

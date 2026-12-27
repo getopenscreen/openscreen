@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "취소",
+		"tryAgain": "다시 시도",
 		"save": "저장",
 		"delete": "삭제",
 		"close": "닫기",
@@ -59,6 +60,9 @@
 		"failed": "업데이트를 확인할 수 없습니다.",
 		"downloadFailed": "업데이트를 다운로드하지 못했습니다."
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen이 이 선택을 저장하지 못해 변경되지 않았습니다."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} px/초",
 		"pixels": "{{value}} px"
@@ -72,5 +76,9 @@
 		"screen": "화면",
 		"virtual": "가상 디스플레이",
 		"unknown": "화면 녹화"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "카메라 녹화가 불완전할 수 있습니다",
+		"interruptedDescription": "발표자 오버레이가 카메라 녹화를 중단했을 수 있습니다. 끄고 다시 녹화하세요."
 	}
 }

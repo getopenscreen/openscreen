@@ -1,0 +1,553 @@
+{
+	"contracts": [
+		{
+			"id": "os_contract_single_instance",
+			"commandId": "single_instance_lock",
+			"states": ["os_p0_hud_launch_single_instance"],
+			"platforms": {
+				"windows": {
+					"pattern": "requestSingleInstanceLock\\(",
+					"files": ["electron/main.ts"],
+					"min": 1
+				},
+				"macos": {
+					"pattern": "requestSingleInstanceLock\\(",
+					"files": ["electron/main.ts"],
+					"min": 1
+				},
+				"linux": {
+					"pattern": "requestSingleInstanceLock\\(",
+					"files": ["electron/main.ts"],
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_drag_handle",
+			"catalogId": "hud_drag_handle",
+			"states": ["os_p0_hud_layout_and_drag"],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"hud-drag-handle\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"hud-drag-handle\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"hud-drag-handle\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_layout_toggle",
+			"catalogId": "hud_layout_toggle",
+			"states": ["os_p0_hud_layout_and_drag"],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"launch-tray-layout-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"launch-tray-layout-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"launch-tray-layout-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_webcam_toggle",
+			"catalogId": "hud_webcam_toggle",
+			"states": ["os_p0_hud_device_toggles_and_settings"],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"launch-webcam-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"launch-webcam-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"launch-webcam-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_microphone_toggle",
+			"catalogId": "hud_microphone_toggle",
+			"states": ["os_p0_hud_device_toggles_and_settings", "os_p0_recording_audio_mic_and_system"],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"launch-microphone-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"launch-microphone-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"launch-microphone-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_device_settings",
+			"catalogId": "hud_device_settings",
+			"states": ["os_p0_hud_device_toggles_and_settings"],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"launch-device-settings-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"launch-device-settings-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"launch-device-settings-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_cursor_poll",
+			"commandId": "hud_cursor_poll",
+			"states": ["os_p0_hud_tooltips_click_through"],
+			"platforms": {
+				"windows": {
+					"pattern": "\"hud-overlay-cursor\"",
+					"files": ["electron/windows.ts"],
+					"min": 1
+				},
+				"macos": {
+					"pattern": "\"hud-overlay-cursor\"",
+					"files": ["electron/windows.ts"],
+					"min": 1
+				},
+				"linux": {
+					"pattern": "\"hud-overlay-cursor\"",
+					"files": ["electron/windows.ts"],
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_tray_show_main_window",
+			"commandId": "tray_show_main_window",
+			"states": ["os_p0_hud_hide_tray_quit"],
+			"platforms": {
+				"windows": {
+					"pattern": "function showMainWindow\\(",
+					"files": ["electron/main.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "function showMainWindow\\(",
+					"files": ["electron/main.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "function showMainWindow\\(",
+					"files": ["electron/main.ts"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_source_selector",
+			"catalogId": "hud_source_selector",
+			"states": ["os_p0_source_selection_and_start"],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"launch-source-selector-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"launch-source-selector-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"launch-source-selector-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_record_button",
+			"catalogId": "hud_record_button",
+			"states": ["os_p0_source_selection_and_start", "os_p0_record_mode_auto_zoom_and_icons"],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"launch-record-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"launch-record-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"launch-record-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_hud_system_audio_toggle",
+			"catalogId": "hud_system_audio_toggle",
+			"states": [
+				"os_p0_recording_pause_resume_restart_cancel",
+				"os_p0_recording_audio_mic_and_system"
+			],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"launch-system-audio-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"launch-system-audio-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"launch-system-audio-button\"",
+					"files": ["src/components/launch/HudControls.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_cursor_sidecar_reader",
+			"commandId": "cursor_sidecar_reader",
+			"states": ["os_p0_recording_stop_opens_editor"],
+			"platforms": {
+				"windows": {
+					"pattern": "export async function readCursorSidecar\\(",
+					"files": ["electron/media/cursorSidecar.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "export async function readCursorSidecar\\(",
+					"files": ["electron/media/cursorSidecar.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "export async function readCursorSidecar\\(",
+					"files": ["electron/media/cursorSidecar.ts"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_low_disk_preflight",
+			"commandId": "low_disk_preflight",
+			"states": ["os_p0_recording_low_disk_and_folder"],
+			"platforms": {
+				"windows": {
+					"pattern": "LOW_DISK_SPACE_THRESHOLD_BYTES",
+					"files": ["electron/recording/diskSpaceCheck.ts"],
+					"min": 1
+				},
+				"macos": {
+					"pattern": "LOW_DISK_SPACE_THRESHOLD_BYTES",
+					"files": ["electron/recording/diskSpaceCheck.ts"],
+					"min": 1
+				},
+				"linux": {
+					"pattern": "LOW_DISK_SPACE_THRESHOLD_BYTES",
+					"files": ["electron/recording/diskSpaceCheck.ts"],
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_editor_preview_surface",
+			"catalogId": "editor_preview_surface",
+			"states": [
+				"os_p0_editor_project_load_and_tabs",
+				"os_p0_playback_cross_clip_boundary",
+				"os_p0_timeline_scrub_zoom_pan_ruler"
+			],
+			"platforms": {
+				"windows": {
+					"pattern": "data-testid=\"preview\"",
+					"files": ["src/components/ai-edition/Preview.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-testid=\"preview\"",
+					"files": ["src/components/ai-edition/Preview.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-testid=\"preview\"",
+					"files": ["src/components/ai-edition/Preview.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_editor_preview_playing",
+			"catalogId": "editor_preview_playing_attr",
+			"states": ["os_p0_transport_play_pause_seek_step"],
+			"platforms": {
+				"windows": {
+					"pattern": "data-is-playing=",
+					"files": ["src/components/ai-edition/Preview.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "data-is-playing=",
+					"files": ["src/components/ai-edition/Preview.tsx"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "data-is-playing=",
+					"files": ["src/components/ai-edition/Preview.tsx"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_project_region_persistence",
+			"commandId": "project_region_persistence",
+			"states": ["os_p0_preview_effects_full_camera_cursor", "os_p0_project_persistence_roundtrip"],
+			"platforms": {
+				"windows": {
+					"pattern": "cameraFullscreenRegions:\\s*normalizedCameraFullscreenRegions",
+					"files": ["src/components/video-editor/projectPersistence.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "cameraFullscreenRegions:\\s*normalizedCameraFullscreenRegions",
+					"files": ["src/components/video-editor/projectPersistence.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "cameraFullscreenRegions:\\s*normalizedCameraFullscreenRegions",
+					"files": ["src/components/video-editor/projectPersistence.ts"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_native_export_mp4",
+			"commandId": "native_export_mp4",
+			"states": ["os_p0_export_mp4_preview_parity", "os_p0_export_cancel_and_trimmed_timing"],
+			"platforms": {
+				"windows": {
+					"pattern": "export function exportMultiNative\\(",
+					"files": ["src/native/compositorViewClient.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "export function exportMultiNative\\(",
+					"files": ["src/native/compositorViewClient.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "export function exportMultiNative\\(",
+					"files": ["src/native/compositorViewClient.ts"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_native_export_gif",
+			"commandId": "native_export_gif",
+			"states": ["os_p0_export_gif_and_audio"],
+			"platforms": {
+				"windows": {
+					"pattern": "export function exportGifNative\\(",
+					"files": ["src/native/compositorViewClient.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "export function exportGifNative\\(",
+					"files": ["src/native/compositorViewClient.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "export function exportGifNative\\(",
+					"files": ["src/native/compositorViewClient.ts"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_updater_no_auto_install",
+			"commandId": "updater_no_auto_install",
+			"states": ["os_p0_updater_explicit_install_only"],
+			"platforms": {
+				"windows": {
+					"pattern": "autoUpdater\\.autoInstallOnAppQuit\\s*=\\s*false",
+					"files": ["electron/auto-updater.ts"],
+					"min": 1
+				},
+				"macos": {
+					"pattern": "autoUpdater\\.autoInstallOnAppQuit\\s*=\\s*false",
+					"files": ["electron/auto-updater.ts"],
+					"min": 1
+				},
+				"linux": {
+					"pattern": "autoUpdater\\.autoInstallOnAppQuit\\s*=\\s*false",
+					"files": ["electron/auto-updater.ts"],
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_updater_readiness_guard",
+			"commandId": "updater_install_readiness_guard",
+			"states": ["os_p0_updater_in_place_blocked_while_recording"],
+			"platforms": {
+				"windows": {
+					"pattern": "export function blockedFromInstalling\\(",
+					"files": ["electron/auto-updater.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"pattern": "export function blockedFromInstalling\\(",
+					"files": ["electron/auto-updater.ts"],
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"pattern": "export function blockedFromInstalling\\(",
+					"files": ["electron/auto-updater.ts"],
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "os_contract_native_capture_engine",
+			"commandId": "native_capture_engine",
+			"states": [
+				"os_p0_platform_windows_wgc_parity",
+				"os_p0_platform_macos_sck_parity",
+				"os_p0_platform_linux_pipewire_parity"
+			],
+			"platforms": {
+				"windows": {
+					"pattern": "encoder-selection",
+					"files": ["electron/native/wgc-capture/src/main.cpp"],
+					"min": 1
+				},
+				"macos": {
+					"pattern": "SCContentFilter\\(",
+					"files": [
+						"electron/native/screencapturekit/Sources/OpenScreenScreenCaptureKitHelper/ScreenCaptureRecorder.swift"
+					],
+					"min": 1
+				},
+				"linux": {
+					"pattern": "PortalCursorMode",
+					"files": ["electron/native/pipewire-capture/src/portal.rs"],
+					"min": 1
+				}
+			}
+		}
+	],
+	"interactions": [
+		{
+			"id": "os_interaction_no_auto_install_on_quit",
+			"platform": "windows",
+			"files": ["electron/auto-updater.ts"],
+			"kind": "forbid",
+			"pattern": "autoUpdater\\.autoInstallOnAppQuit\\s*=\\s*true",
+			"message": "autoInstallOnAppQuit must stay false so closing the HUD never installs an update unrequested."
+		},
+		{
+			"id": "os_interaction_no_auto_download",
+			"platform": "macos",
+			"files": ["electron/auto-updater.ts"],
+			"kind": "forbid",
+			"pattern": "autoUpdater\\.autoDownload\\s*=\\s*true",
+			"message": "autoDownload must stay false until the user approves the transfer."
+		},
+		{
+			"id": "os_interaction_linux_portal_cursor",
+			"platform": "linux",
+			"files": ["electron/native/pipewire-capture/src/portal.rs"],
+			"kind": "forbid",
+			"pattern": "todo!\\(",
+			"message": "Linux PipeWire portal capture path must not contain unfinished todo!() panics."
+		}
+	]
+}

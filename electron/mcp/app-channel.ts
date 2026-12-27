@@ -45,6 +45,8 @@ import {
 	LIST_PROJECTS_TOOL,
 	type McpToolDeps,
 	type McpToolRunner,
+	READ_CHECKPOINT_SCHEMA,
+	READ_CHECKPOINT_TOOL,
 	TRANSCRIBE_TOOL,
 } from "./openscreen-mcp-server";
 import { PROJECT_EDIT_TOOLS } from "./project-tools";
@@ -104,7 +106,8 @@ export async function serveAppChannel(options: {
 }): Promise<AppChannel> {
 	const token = randomBytes(32).toString("hex");
 	const endpoint = newEndpoint(options.userDataDir);
-	const deps: McpToolDeps = { ...options.deps, editsAllowed: () => true };
+	// No tool-call count here: `openscreen mcp` counted each call where its client made it.
+	const deps: McpToolDeps = { ...options.deps, editsAllowed: () => true, onToolCall: undefined };
 	const runTool = (name: string, args: unknown) =>
 		options.runTool(name, args, { editsAllowed: true });
 	const sockets = new Set<net.Socket>();
@@ -135,17 +138,24 @@ export async function serveAppChannel(options: {
 			socket.pipe(input);
 			const session = createOpenScreenMcpServer(deps, runTool);
 			// Not the media tools' own setPointerTrack: `openscreen mcp` records its takes itself,
-			// so the call carries their start times. The edit is computed in this process from
-			// them, then run like any edit.
+			// so the call carries their start times, and the client's own for a video it captured.
+			// The edit is computed in this process from them, then run like any edit.
 			session.registerTool(
 				POINTER_TRACK_TOOL,
 				{ inputSchema: FORWARDED_POINTER_TRACK_SCHEMA },
-				({ projectId, events, takes }) =>
+				({ projectId, events, takes, recordingStartedAt }) =>
 					options.runTool(
 						POINTER_TRACK_TOOL,
 						{ projectId },
-						{ editsAllowed: true, edit: (document) => pointerTrackEdit(document, events, takes) },
+						{
+							editsAllowed: true,
+							edit: (document) => pointerTrackEdit(document, events, takes, recordingStartedAt),
+						},
 					),
+			);
+			// The checkpoints are this process's: `openscreen mcp` reads one here for getBeforeAfter.
+			session.registerTool(READ_CHECKPOINT_TOOL, { inputSchema: READ_CHECKPOINT_SCHEMA }, (args) =>
+				options.runTool(READ_CHECKPOINT_TOOL, args, { editsAllowed: true }),
 			);
 			socket.once("close", () => void session.close());
 			// A JSON-RPC-lines transport over any stream pair, despite its name.

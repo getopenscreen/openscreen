@@ -78,13 +78,13 @@
 	"fileDialogs": {
 		"saveGif": "Save exported GIF",
 		"saveVideo": "Save exported video",
-		"selectVideo": "Choose a video file",
+		"selectVideoOrImage": "Choose a video or an image",
 		"selectAudio": "Choose an audio file",
 		"saveProject": "Save OpenScreen project",
 		"openProject": "Open OpenScreen project",
 		"gifImage": "GIF image",
 		"mp4Video": "MP4 video",
-		"videoFiles": "Video files",
+		"videoAndImageFiles": "Videos and images",
 		"audioFiles": "Audio files",
 		"openscreenProject": "OpenScreen project",
 		"allFiles": "All files",
@@ -92,6 +92,9 @@
 	},
 	"recording": {
 		"lowDiskSpace": "Not enough disk space to start recording (only {{availableMb}} MB free). Free up space or choose a different recordings folder, then try again.",
-		"folderUnavailable": "Can't reach the recordings folder {{path}}. Reconnect its drive, or choose another folder in Record mode."
+		"folderUnavailable": "Can't reach the recordings folder {{path}}. Reconnect its drive, or choose another folder in Record mode.",
+		"captureInterrupted": "The screen capture stopped unexpectedly after {{duration}}. The part recorded until then was saved.",
+		"captureLost": "The screen capture stopped unexpectedly, and nothing usable was recorded.",
+		"audioLost": "Some of the audio could not be recorded, so the recording was saved without it."
 	}
 }

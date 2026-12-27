@@ -1,0 +1,57 @@
+# Example Holdout critical-user scenario template for Rusuban Cloud D1.
+# Real holdout payloads live server-side in Rusuban Cloud D1 (never committed to
+# dev-writable repo tests) so qualification verifies unseen end-to-end journeys
+# against shipped RC artifacts.
+schemaVersion: 1
+project: openscreen
+storage: rusuban-cloud-d1
+visibility: holdout-only
+holdouts:
+  - id: holdout_rc_full_camera_zoom_export_sync
+    title: Full Camera + Zoom + Speed + Trim Golden Timecode Parity
+    priority: P0
+    gate: release-blocker
+    platforms:
+      - windows
+      - macos
+      - linux
+    preconditions:
+      fixtureGenerator: scripts/qa/generate-golden-timecode.mjs
+      durationSec: 15
+      fps: 60
+      clicksMs: [2000, 6000, 10000]
+    steps:
+      - openProject: project.openscreen
+      - scrubAcross:
+          - 2.0
+          - 4.5
+          - 8.0
+          - 10.0
+      - exportMp4:
+          quality: source
+          output: out.mp4
+      - probeOutput:
+          expectAudioCodec: aac
+          expectSampleRateHz: 48000
+          maxPreviewExportDelta: 0.03
+          verifyTrimmedSpanExcludedMs: [12500, 13500]
+          verifyFullCameraActiveMs: [3500, 5500]
+
+  - id: holdout_rc_updater_quit_does_not_install
+    title: Pending Update Does Not Install on Quit or Active Recording
+    priority: P0
+    gate: release-blocker
+    platforms:
+      - windows
+      - macos
+      - linux
+    preconditions:
+      packagedBuild: true
+      localUpdateFeed: true
+    steps:
+      - confirmUpdateButtonVisible: true
+      - startRecording: { durationSec: 3 }
+      - confirmUpdateButtonHiddenDuringTake: true
+      - stopRecording: true
+      - quitAppWithoutClickingUpdate: true
+      - relaunchAndVerifyVersionUnchanged: true

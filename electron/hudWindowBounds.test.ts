@@ -5,6 +5,8 @@ import {
 	hudBarAnchor,
 	hudDragDestination,
 	hudResizeBounds,
+	NOTES_WINDOW_HEIGHT,
+	notesWindowHeight,
 	parseHudContentRect,
 } from "./hudWindowBounds";
 
@@ -300,5 +302,15 @@ describe("hud content rect parsing", () => {
 		expect(parseHudContentRect({ x: 0, y: 0, width: Number.NaN, height: 64 })).toBeNull();
 		expect(parseHudContentRect({ x: 0, y: 0, width: 0, height: 64 })).toBeNull();
 		expect(parseHudContentRect({ x: 0, y: 0, width: 560 })).toBeNull();
+	});
+});
+
+describe("Notes opening height", () => {
+	it("keeps its height where the app places its own windows", () => {
+		expect(notesWindowHeight(false)).toBe(NOTES_WINDOW_HEIGHT);
+	});
+
+	it("uses the existing Wayland default instead of shrinking with the toolbar", () => {
+		expect(notesWindowHeight(true)).toBe(416);
 	});
 });

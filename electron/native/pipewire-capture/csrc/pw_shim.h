@@ -243,6 +243,9 @@ int osc_pw_dmabuf_mapped_len(size_t allocation_len, uint32_t mapoffset, size_t *
 int osc_pw_dmabuf_map_lifecycle_valid(void);
 int osc_pw_dmabuf_add_buffer_route(int fd, int prefer_dmabuf);
 
+/* The modifiers of `out` that `mods` also holds, kept in place; returns their count. */
+int osc_pw_keep_common_modifiers(uint64_t *out, int n, const uint64_t *mods, int m);
+
 struct osc_pw_session;
 
 /*
@@ -273,10 +276,14 @@ const char *osc_pw_library_version(void);
  * on the GPU rather than copied through throttled shm (issue #507); set it only
  * when the VAAPI import pipeline is available. shm remains the fallback.
  *
+ * `shm_only` offers the shm EnumFormat alone, without the DMA-BUF object: the
+ * retry after a failed buffer allocation (issue #1445). It overrides
+ * `prefer_dmabuf`.
+ *
  * Returns NULL on failure, with a message in `err`.
  */
 struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
-                                    int prefer_dmabuf,
+                                    int prefer_dmabuf, int shm_only, int want_alpha,
                                     const struct osc_pw_callbacks *callbacks, char *err,
                                     size_t err_len);
 

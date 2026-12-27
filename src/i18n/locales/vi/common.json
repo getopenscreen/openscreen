@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "Hủy",
+		"tryAgain": "Thử lại",
 		"save": "Lưu",
 		"delete": "Xóa",
 		"close": "Đóng",
@@ -59,6 +60,9 @@
 		"failed": "Không thể kiểm tra bản cập nhật.",
 		"downloadFailed": "Không thể tải xuống bản cập nhật."
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen không thể lưu lựa chọn này nên nó vẫn giữ nguyên."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} px/giây",
 		"pixels": "{{value}} px"
@@ -72,5 +76,9 @@
 		"screen": "Màn hình",
 		"virtual": "Màn hình ảo",
 		"unknown": "Ghi màn hình"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "Bản ghi camera có thể không đầy đủ",
+		"interruptedDescription": "Lớp phủ người thuyết trình có thể đã làm gián đoạn camera. Hãy tắt và ghi lại."
 	}
 }

@@ -3,7 +3,7 @@
 // in electron/mcp/; this only drives it through the native bridge.
 
 import { AlertCircle, Check, Copy, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
 import { nativeBridgeClient } from "@/native/client";
@@ -50,6 +50,7 @@ const rowStyle: React.CSSProperties = {
 
 export function McpServerSettings({ open }: { open: boolean }) {
 	const te = useScopedT("editor");
+	const portInputId = useId();
 	const [status, setStatus] = useState<AiEditionMcpStatus | null>(null);
 	const [portDraft, setPortDraft] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -148,9 +149,10 @@ export function McpServerSettings({ open }: { open: boolean }) {
 				/>
 
 				<div className={styles.field}>
-					<label>{te("mcpServer.portLabel")}</label>
+					<label htmlFor={portInputId}>{te("mcpServer.portLabel")}</label>
 					<div style={rowStyle}>
 						<input
+							id={portInputId}
 							type="number"
 							min={1024}
 							max={65535}
@@ -239,7 +241,7 @@ export function McpServerSettings({ open }: { open: boolean }) {
 }
 
 /** The panes' switch, not a system checkbox, inside its label so the text toggles it too. */
-function ToggleField({
+export function ToggleField({
 	label,
 	text,
 	hint,

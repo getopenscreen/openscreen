@@ -8,17 +8,19 @@ import readline from "node:readline";
 import { app, BrowserWindow, ipcMain, Menu, net, session, systemPreferences } from "electron";
 import type { CliProgressEvent, CliSourcesResult } from "../../src/lib/cliContracts";
 import { renameWithRetry } from "../atomic-rename";
-import { isDiagnosticModeEnabled } from "../diagnostics/main-log-buffer";
+import { isDiagnosticModeEnabled } from "../diagnostics/main-log-file";
 import { getInstallChannel, ownsItsUpdates } from "../install-channel";
 import { getSelectedDesktopSource, registerIpcHandlers } from "../ipc/handlers";
+import { frameImages } from "../mcp/frame-images";
 import { openVideoInHiddenWindow } from "../mcp/hidden-video";
+import { watchForMacMcpShutdown } from "../mcp/mac-update-shutdown";
 import { serveMcpOverStdio } from "../mcp/stdio-server";
 import { readReleaseLookup, refreshReleaseLookup, updateNotice } from "../mcp/update-notice";
 import { registerSttIpc, shutdownStt } from "../stt";
 import { sendUsagePing, USAGE_PING_INTERVAL_MS } from "../usage-ping";
 import { createRunnerWindow } from "../windows";
 import { CLI_USAGE, type CliCommand } from "./args";
-import { openGuiFromCli } from "./openGui";
+import { onCliActivate } from "./openGui";
 import { runInfoCommand, runPackCommand } from "./projectCommands";
 import { createRunnerHost } from "./runnerHost";
 import { isolateCliSessionData } from "./sessionData";
@@ -282,7 +284,7 @@ export function runCli(command: CliCommand): void {
 	// to this process on to the GUI (see openGui.ts).
 	if (process.platform === "darwin") {
 		app.dock?.hide();
-		app.on("activate", () => openGuiFromCli(process.execPath, Date.now(), () => app.dock?.hide()));
+		app.on("activate", () => onCliActivate(app.dock));
 		// No application menu either. That menu shows whenever this hidden process comes to the
 		// front, as it does while it hands a launch on to the GUI, and its Quit (Cmd+Q) would end
 		// the agent's MCP server rather than anything the user knowingly started. On macOS
@@ -406,17 +408,42 @@ export function runCli(command: CliCommand): void {
 				// Only where the app updates itself: elsewhere a package manager already does, and
 				// opening the app would not change that.
 				const tellsAboutUpdates = app.isPackaged && ownsItsUpdates(getInstallChannel());
-				await serveMcpOverStdio({
+				let closing = false;
+				let stopWatchingUpdate: (() => void) | undefined;
+				const closeMcp = () => {
+					if (closing) return;
+					closing = true;
+					stopWatchingUpdate?.();
+					// The Whisper helper must not outlive the server.
+					void shutdownStt().finally(() => app.exit(0));
+				};
+				const mcp = await serveMcpOverStdio({
 					...agentServices,
 					userDataDir,
 					runners,
 					openVideo: openVideoInHiddenWindow,
+					images: frameImages,
 					updateNotice: tellsAboutUpdates
 						? (updateNotice(app.getVersion(), readReleaseLookup(userDataDir)) ?? undefined)
 						: undefined,
-					// The Whisper helper is a process of its own: it must not outlive this one.
-					onClose: () => void shutdownStt().finally(() => app.exit(0)),
+					onClose: closeMcp,
 				});
+				if (process.platform === "darwin" && tellsAboutUpdates) {
+					stopWatchingUpdate = watchForMacMcpShutdown(
+						{ executablePath: process.execPath, version: app.getVersion() },
+						() => {
+							// Keep recording, project-save and export runners alive until the client
+							// finishes them. Squirrel can wait; an unfinished take cannot be recovered.
+							if (mcp.isBusy()) return false;
+							safeWrite(
+								process.stderr,
+								"OpenScreen is updating. Restart the MCP server after the app returns.\n",
+							);
+							closeMcp();
+							return true;
+						},
+					);
+				}
 				milestone("mcp server listening on stdio");
 				if (tellsAboutUpdates) {
 					refreshReleaseLookup({

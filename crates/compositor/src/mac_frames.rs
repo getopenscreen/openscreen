@@ -279,7 +279,7 @@ impl CpuFrames {
         let pixel_buffer = self
             .pixel_buffer
             .as_ref()
-            .expect("CVPixelBuffer créé juste au-dessus");
+            .expect("CVPixelBuffer created just above");
 
         // La SOURCE de swscale est la frame décodée. La première version passait
         // `self.nv12` des deux côtés : elle convertissait donc la destination en

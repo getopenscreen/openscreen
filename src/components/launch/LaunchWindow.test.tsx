@@ -10,10 +10,12 @@ import type { NativePlatform } from "@/native/contracts";
 import { TooltipProvider } from "../ui/tooltip";
 import {
 	HUD_BAR_BOTTOM,
+	HUD_EDGE_SLACK,
 	HUD_POPOVER_GAP,
 	HUD_POPOVER_MAX_HEIGHT,
 	HUD_STACK_GAP,
 	HUD_TOAST_WIDTH,
+	HUD_TOOLTIP_STACK_HEIGHT,
 	HUD_UNREPORTED_PANELS_ALLOWANCE,
 } from "./hudGeometry";
 import type { HudPanelAction, HudPanelState } from "./hudPanel";
@@ -75,6 +77,7 @@ const recorderState = vi.hoisted(() => ({
 		setSystemAudioEnabled: vi.fn(),
 		cursorCaptureMode: "editable-overlay",
 		setCursorCaptureMode: vi.fn(),
+		presenterOverlay: null as { active: boolean; cameraInterrupted: boolean } | null,
 		softwareEncoderFallbackNoticeVisible: false,
 		dismissSoftwareEncoderFallbackNotice: vi.fn(),
 		recordingPrefsLoaded: true,
@@ -240,10 +243,10 @@ vi.mock("@/contexts/I18nContext", () => ({
 	},
 }));
 
-function renderLaunchWindow() {
+function renderLaunchWindow(isCompactHud = false) {
 	return render(
 		<TooltipProvider>
-			<LaunchWindow />
+			<LaunchWindow isCompactHud={isCompactHud} />
 		</TooltipProvider>,
 	);
 }
@@ -362,6 +365,7 @@ function resetLaunchMocks() {
 	recorderState.value.setCursorCaptureMode.mockClear();
 	recorderState.value.softwareEncoderFallbackNoticeVisible = false;
 	recorderState.value.dismissSoftwareEncoderFallbackNotice.mockClear();
+	recorderState.value.presenterOverlay = null;
 	recorderState.value.recording = false;
 	recorderState.value.canPauseRecording = false;
 	recorderState.value.microphoneEnabled = false;
@@ -764,6 +768,17 @@ describe("LaunchWindow record button", () => {
 		renderLaunchWindow();
 
 		expect(await screen.findByTestId("launch-cursor-mode-button")).toBeInTheDocument();
+	});
+
+	it("offers Notes on Linux, which opens the Notes window", async () => {
+		platformState.value = "linux";
+		renderLaunchWindow();
+		// The cursor toggle waits for the platform answer, so Notes is checked after it.
+		await screen.findByTestId("launch-cursor-mode-button");
+
+		const notes = screen.getByRole("button", { name: "Open Notes: text to read while you record" });
+		fireEvent.click(notes);
+		expect(window.electronAPI.openNotes).toHaveBeenCalled();
 	});
 
 	it("waits for the native helper's answer before offering the cursor toggle", async () => {
@@ -1287,6 +1302,109 @@ describe("LaunchWindow overlay sizing", () => {
 		);
 	});
 
+	it("grants the bar no growth reserve on Linux", async () => {
+		platformState.value = "linux";
+		renderLaunchWindow();
+
+		const bar = (await screen.findByTestId("hud-drag-handle")).closest(
+			"[data-tray-layout]",
+		) as HTMLElement;
+		stubBox(bar, 400, 56);
+		await flushResizeObservers();
+
+		await waitFor(() => {
+			expect(window.electronAPI.setHudOverlaySize).toHaveBeenCalled();
+		});
+
+		const [width, height] = lastRequestedHudSize();
+		// The bar plus the edge slack, and nothing more: on Linux the HUD is not
+		// click-through, so extra width is a transparent dead zone around the bar.
+		expect(width).toBe(400 + HUD_EDGE_SLACK * 2);
+		// The height keeps room for the tallest tooltip (portalled, so never measured)
+		// and nothing for the panels that are not open.
+		expect(height).toBe(HUD_BAR_BOTTOM + 56 + HUD_TOOLTIP_STACK_HEIGHT + HUD_EDGE_SLACK);
+	});
+
+	it("shrinks back to the bar on Linux once a wider bar narrows", async () => {
+		platformState.value = "linux";
+		renderLaunchWindow();
+
+		const bar = (await screen.findByTestId("hud-drag-handle")).closest(
+			"[data-tray-layout]",
+		) as HTMLElement;
+		stubBox(bar, 520, 56);
+		await flushResizeObservers();
+		await waitFor(() => {
+			expect(lastRequestedHudSize()[0]).toBe(520 + HUD_EDGE_SLACK * 2);
+		});
+
+		stubBox(bar, 400, 56);
+		await flushResizeObservers();
+		// No shrink threshold without a reserve: the window follows the bar down
+		// instead of keeping a click-blocking margin.
+		expect(lastRequestedHudSize()[0]).toBe(400 + HUD_EDGE_SLACK * 2);
+	});
+
+	it("grows for an open panel on Linux and shrinks back once it closes", async () => {
+		platformState.value = "linux";
+		renderLaunchWindow();
+
+		const bar = (await screen.findByTestId("hud-drag-handle")).closest(
+			"[data-tray-layout]",
+		) as HTMLElement;
+		const anchor = bar.parentElement as HTMLElement;
+		const collapsed = HUD_BAR_BOTTOM + 56 + HUD_TOOLTIP_STACK_HEIGHT + HUD_EDGE_SLACK;
+		stubBox(bar, 400, 56);
+		await flushResizeObservers();
+		expect(lastRequestedHudSize()[1]).toBe(collapsed);
+
+		// A 300px panel open above the bar: the window follows its measured height,
+		// so the space is there while the panel is and gone when it is not.
+		const stack = 56 + HUD_POPOVER_GAP + 300;
+		stubBox(anchor, 400, stack);
+		await flushResizeObservers();
+		expect(lastRequestedHudSize()[1]).toBe(HUD_BAR_BOTTOM + stack + HUD_EDGE_SLACK);
+
+		stubBox(anchor, 400, 56);
+		await flushResizeObservers();
+		expect(lastRequestedHudSize()[1]).toBe(collapsed);
+	});
+
+	it("counts a toast in the Linux window height and gives the room back", async () => {
+		platformState.value = "linux";
+		renderLaunchWindow();
+
+		const bar = (await screen.findByTestId("hud-drag-handle")).closest(
+			"[data-tray-layout]",
+		) as HTMLElement;
+		stubBox(bar, 400, 56);
+		await flushResizeObservers();
+		const collapsed = HUD_BAR_BOTTOM + 56 + HUD_TOOLTIP_STACK_HEIGHT + HUD_EDGE_SLACK;
+		expect(lastRequestedHudSize()[1]).toBe(collapsed);
+
+		act(() => {
+			toast.error("Not enough disk space to start recording (only 298 MB free).");
+		});
+		const text = await screen.findByText(/Not enough disk space/);
+		const list = text.closest("[data-sonner-toaster]") as HTMLElement;
+		// Sonner writes the front toast's height on its list once it has measured it;
+		// jsdom has no layout, so the measurement is written here.
+		act(() => {
+			list.style.setProperty("--front-toast-height", "64px");
+		});
+		await waitFor(() => {
+			expect(lastRequestedHudSize()[1]).toBe(collapsed + HUD_STACK_GAP + 64);
+		});
+
+		act(() => {
+			toast.dismiss();
+		});
+		await waitFor(() => {
+			expect(lastRequestedHudSize()[1]).toBe(collapsed);
+		});
+		await waitFor(() => expect(text).not.toBeInTheDocument());
+	});
+
 	it("reclaims the overlay once the content drops well below what was granted", async () => {
 		renderLaunchWindow();
 
@@ -1358,6 +1476,115 @@ describe("LaunchWindow overlay sizing", () => {
 		await flushResizeObservers();
 
 		expect(window.electronAPI.setHudOverlaySize).not.toHaveBeenCalled();
+	});
+
+	it("opens device settings without enlarging the compact Wayland toolbar", async () => {
+		platformState.value = "linux";
+		const popup = document.body.appendChild(document.createElement("iframe"));
+		const open = vi.spyOn(window, "open").mockReturnValue(popup.contentWindow);
+		const hud = renderLaunchWindow(true);
+		try {
+			const bar = (await screen.findByTestId("hud-drag-handle")).closest(
+				"[data-tray-layout]",
+			) as HTMLElement;
+			stubBox(bar, 400, 56);
+			await flushResizeObservers();
+			const idleSize = lastRequestedHudSize();
+
+			fireEvent.click(screen.getByTestId("launch-device-settings-button"));
+			await within(popup.contentDocument?.body as HTMLElement).findByTestId("hud-device-settings");
+			await flushResizeObservers();
+
+			expect(lastRequestedHudSize()).toEqual(idleSize);
+			expect(screen.queryByTestId("hud-device-settings")).not.toBeInTheDocument();
+		} finally {
+			hud.unmount();
+			open.mockRestore();
+			popup.remove();
+		}
+	});
+
+	it("shows the next compact Wayland alert after the notification window closes", async () => {
+		platformState.value = "linux";
+		const first = document.body.appendChild(document.createElement("iframe"));
+		const replacement = document.body.appendChild(document.createElement("iframe"));
+		let windowClosed: (() => void) | undefined;
+		window.electronAPI.setHudNotificationHeight = vi.fn();
+		window.electronAPI.onHudNotificationsClosed = (callback) => {
+			windowClosed = callback;
+			return () => {
+				windowClosed = undefined;
+			};
+		};
+		const open = vi
+			.spyOn(window, "open")
+			.mockReturnValueOnce(first.contentWindow)
+			.mockReturnValueOnce(replacement.contentWindow);
+		const hud = renderLaunchWindow(true);
+		try {
+			act(() => {
+				toast.error("First alert", { id: "hud-close-check" });
+			});
+			await within(first.contentDocument?.body as HTMLElement).findByText("First alert");
+			act(() => windowClosed?.());
+			act(() => {
+				toast.error("Next alert", { id: "hud-close-check" });
+			});
+			await within(replacement.contentDocument?.body as HTMLElement).findByText("Next alert");
+		} finally {
+			act(() => {
+				toast.dismiss("hud-close-check");
+			});
+			hud.unmount();
+			open.mockRestore();
+			delete window.electronAPI.setHudNotificationHeight;
+			delete window.electronAPI.onHudNotificationsClosed;
+			first.remove();
+			replacement.remove();
+		}
+	});
+
+	it("updates the language of the open Wayland notification window", async () => {
+		platformState.value = "linux";
+		const previousLocale = i18nState.value.locale;
+		const previousLanguage = document.documentElement.lang;
+		i18nState.value.locale = "en";
+		document.documentElement.lang = "en";
+		const popup = document.body.appendChild(document.createElement("iframe"));
+		const open = vi.spyOn(window, "open").mockReturnValue(popup.contentWindow);
+		window.electronAPI.setHudNotificationHeight = vi.fn();
+		const hud = renderLaunchWindow(true);
+		try {
+			act(() => {
+				toast.error("Current alert", { id: "hud-locale-check" });
+			});
+			const doc = popup.contentDocument;
+			if (!doc) throw new Error("Missing notification window document");
+			const alert = await within(doc.body).findByText("Current alert");
+			expect(alert.closest("[lang]")).toHaveAttribute("lang", "en");
+
+			i18nState.value.locale = "fr";
+			document.documentElement.lang = "fr";
+			hud.rerender(
+				<TooltipProvider>
+					<LaunchWindow isCompactHud />
+				</TooltipProvider>,
+			);
+
+			expect(alert.closest("[lang]")).toHaveAttribute("lang", "fr");
+			expect(alert).toBeInTheDocument();
+			expect(open).toHaveBeenCalledOnce();
+		} finally {
+			act(() => {
+				toast.dismiss("hud-locale-check");
+			});
+			hud.unmount();
+			open.mockRestore();
+			delete window.electronAPI.setHudNotificationHeight;
+			popup.remove();
+			i18nState.value.locale = previousLocale;
+			document.documentElement.lang = previousLanguage;
+		}
 	});
 
 	it("reports an opened popover as part of the rect kept on screen", async () => {
@@ -2275,6 +2502,27 @@ describe("LaunchWindow system language prompt", () => {
 		expect(i18nState.value.dismissSystemLocaleSuggestion).not.toHaveBeenCalled();
 	});
 
+	it("accepts a detached suggestion only from its own window", async () => {
+		platformState.value = "linux";
+		const popup = document.body.appendChild(document.createElement("iframe"));
+		const body = popup.contentDocument?.body as HTMLElement;
+		const open = vi.spyOn(window, "open").mockReturnValue(popup.contentWindow);
+		window.electronAPI.setHudNotificationHeight = vi.fn();
+		const hud = renderLaunchWindow(true);
+		try {
+			await within(body).findByRole("button", { name: "Switch to English" });
+			fireEvent.keyDown(document.body, { key: "Enter" });
+			expect(i18nState.value.acceptSystemLocaleSuggestion).not.toHaveBeenCalled();
+			fireEvent.keyDown(body, { key: "Enter" });
+			expect(i18nState.value.acceptSystemLocaleSuggestion).toHaveBeenCalledOnce();
+		} finally {
+			hud.unmount();
+			open.mockRestore();
+			delete window.electronAPI.setHudNotificationHeight;
+			popup.remove();
+		}
+	});
+
 	it("leaves Enter to a control that has focus", async () => {
 		renderLaunchWindow();
 		const keep = await screen.findByRole("button", { name: "Keep current language" });
@@ -2324,12 +2572,19 @@ describe("LaunchWindow toasts", () => {
 		vi.stubGlobal("ResizeObserver", CapturingResizeObserver);
 	});
 
-	afterEach(() => {
-		act(() => {
-			toast.dismiss();
-		});
-		cleanup();
-		vi.unstubAllGlobals();
+	afterEach(async () => {
+		try {
+			const text = screen.queryByText(DISK_SPACE);
+			if (text) {
+				act(() => {
+					toast.dismiss();
+				});
+				await waitFor(() => expect(text).not.toBeInTheDocument());
+			}
+		} finally {
+			cleanup();
+			vi.unstubAllGlobals();
+		}
 	});
 
 	async function showToast() {
@@ -2413,7 +2668,7 @@ describe("LaunchWindow toasts", () => {
 		// A vertical bar, narrower than a toast.
 		await stubBar(48, 480);
 		await flushResizeObservers();
-		const { list } = await showToast();
+		const { item, list } = await showToast();
 		// Sonner writes the front toast's height on its list once it has measured it; jsdom
 		// has no layout, so the measurement is written here.
 		list.style.setProperty("--front-toast-height", "64px");
@@ -2442,6 +2697,102 @@ describe("LaunchWindow toasts", () => {
 				height: 480,
 			});
 		});
+		// Sonner reclaims the height before its exit timer removes the toast.
+		await waitFor(() => expect(item).not.toBeInTheDocument());
+	});
+	it("does not show an informational notice when only the system overlay is active", () => {
+		recorderState.value.recording = true;
+		recorderState.value.presenterOverlay = { active: true, cameraInterrupted: false };
+		renderLaunchWindow();
+		expect(screen.queryByTestId("presenter-overlay-notice")).not.toBeInTheDocument();
+	});
+
+	it("keeps the camera warning visible after the system overlay stops", async () => {
+		recorderState.value.recording = true;
+		recorderState.value.presenterOverlay = { active: false, cameraInterrupted: true };
+		renderLaunchWindow();
+		await waitFor(() =>
+			expect(screen.getByTestId("presenter-overlay-notice")).toHaveTextContent(
+				"presenterOverlay.interruptedDescription",
+			),
+		);
+		expect(recorderState.value.toggleRecording).not.toHaveBeenCalled();
+		expect(recorderState.value.cancelRecording).not.toHaveBeenCalled();
+	});
+
+	it("does not keep the in-take warning after recording ends", () => {
+		recorderState.value.presenterOverlay = { active: false, cameraInterrupted: true };
+		renderLaunchWindow();
+		expect(screen.queryByTestId("presenter-overlay-notice")).not.toBeInTheDocument();
+	});
+});
+
+describe("floating camera preview control", () => {
+	beforeEach(() => {
+		platformState.value = "darwin";
+		resetLaunchMocks();
+	});
+
+	it("keeps hide/show available during recording without changing camera capture", () => {
+		recorderState.value.webcamEnabled = true;
+		recorderState.value.recording = true;
+		renderLaunchWindow();
+		const button = screen.getByTestId("launch-camera-preview-button");
+		expect(button).toHaveAttribute("aria-pressed", "true");
+		fireEvent.click(button);
+		expect(button).toHaveAttribute("aria-pressed", "false");
+		fireEvent.click(button);
+		expect(button).toHaveAttribute("aria-pressed", "true");
+		expect(recorderState.value.setWebcamEnabled).not.toHaveBeenCalled();
+	});
+
+	it("hides the preview control when the camera is off", () => {
+		const view = renderLaunchWindow();
+		expect(screen.queryByTestId("launch-camera-preview-button")).not.toBeInTheDocument();
+		recorderState.value.webcamEnabled = true;
+		view.rerender(
+			<TooltipProvider>
+				<LaunchWindow />
+			</TooltipProvider>,
+		);
+		expect(screen.getByTestId("launch-camera-preview-button")).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+		recorderState.value.webcamEnabled = false;
+		view.rerender(
+			<TooltipProvider>
+				<LaunchWindow />
+			</TooltipProvider>,
+		);
+		expect(screen.queryByTestId("launch-camera-preview-button")).not.toBeInTheDocument();
+	});
+
+	it("hides the preview control while a take cannot exclude the preview", async () => {
+		platformState.value = "linux";
+		recorderState.value.webcamEnabled = true;
+		const original = window.electronAPI.onCameraPreviewAvailability;
+		window.electronAPI.onCameraPreviewAvailability = (callback) => {
+			callback(false);
+			return () => undefined;
+		};
+		try {
+			renderLaunchWindow();
+			await waitFor(() =>
+				expect(screen.queryByTestId("launch-camera-preview-button")).not.toBeInTheDocument(),
+			);
+		} finally {
+			window.electronAPI.onCameraPreviewAvailability = original;
+		}
+	});
+
+	it.each(["win32", "linux"] as const)("offers the preview on %s", async (platform) => {
+		platformState.value = platform;
+		recorderState.value.webcamEnabled = true;
+		renderLaunchWindow();
+		await waitFor(() =>
+			expect(screen.getByTestId("launch-camera-preview-button")).toBeInTheDocument(),
+		);
 	});
 });
 

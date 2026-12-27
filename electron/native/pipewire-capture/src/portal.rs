@@ -69,34 +69,15 @@ impl CursorMode {
     /// Some portals offer no EMBEDDED at all (niri's, #1357). Refusing to record
     /// there leaves the user nothing, so EMBEDDED falls back to METADATA: the
     /// pointer stays out of the pixels and the editor draws it from the samples
-    /// instead.
+    /// instead. Any other miss is returned unchanged, for the negotiation to
+    /// refuse with its own error.
     ///
-    /// Others offer no METADATA (xdg-desktop-portal-hyprland offers only HIDDEN
-    /// and EMBEDDED). The same reasoning runs the other way for a session that
-    /// writes video: METADATA falls back to EMBEDDED, and the recording gets the
-    /// system cursor painted in rather than no recording at all. A cursor-only
-    /// session (`records_video` false) has no frames to paint into, so it keeps
-    /// METADATA and is refused. Any other miss is returned unchanged, for the
-    /// negotiation to refuse with its own error.
-    ///
-    /// Before that last fallback, METADATA goes to HIDDEN when the compositor reports
-    /// the pointer itself (`host_reports_pointer`, Hyprland's IPC): the pointer stays
-    /// out of the pixels and the samples come from there, so the editor still draws
-    /// it, the editable cursor the user asked for. Only for a recording, which has
-    /// pixels to keep it out of.
-    pub fn resolve(
-        self,
-        offered: &[CursorMode],
-        records_video: bool,
-        host_reports_pointer: bool,
-    ) -> CursorMode {
-        if self == Self::Metadata
-            && records_video
-            && host_reports_pointer
-            && !offered.contains(&Self::Metadata)
-            && offered.contains(&Self::Hidden)
-        {
-            return Self::Hidden;
+    /// A portal that offers no mode at all is a version 1 ScreenCast (#1537): it
+    /// predates cursor modes and draws the pointer however it does. That is not
+    /// METADATA, so the take records as EMBEDDED rather than failing.
+    pub fn resolve(self, offered: &[CursorMode]) -> CursorMode {
+        if offered.is_empty() {
+            return Self::Embedded;
         }
         if self == Self::Embedded
             && !offered.contains(&Self::Embedded)
@@ -104,14 +85,37 @@ impl CursorMode {
         {
             return Self::Metadata;
         }
+        self
+    }
+
+    /// A video take can keep recording with the system cursor if the portal
+    /// cannot supply an editable one, or use HIDDEN when the compositor reports
+    /// the pointer itself (`host_reports_pointer`, Hyprland's IPC): the pointer
+    /// stays out of the pixels and the samples come from there, so the editor
+    /// still draws the editable cursor the user asked for. Cursor-only clients
+    /// and probes still require the metadata they asked for.
+    pub fn resolve_for_recording(
+        self,
+        offered: &[CursorMode],
+        host_reports_pointer: bool,
+    ) -> Result<CursorMode, PortalError> {
         if self == Self::Metadata
-            && records_video
+            && host_reports_pointer
+            && !offered.contains(&Self::Metadata)
+            && offered.contains(&Self::Hidden)
+        {
+            return Ok(Self::Hidden);
+        }
+        if offered == [Self::Hidden] && self != Self::Hidden {
+            return Err(PortalError::RecordingCursorUnsupported);
+        }
+        if self == Self::Metadata
             && !offered.contains(&Self::Metadata)
             && offered.contains(&Self::Embedded)
         {
-            return Self::Embedded;
+            return Ok(Self::Embedded);
         }
-        self
+        Ok(self.resolve(offered))
     }
 }
 
@@ -165,13 +169,15 @@ pub struct PortalStream {
 
 #[derive(Debug)]
 pub enum PortalError {
-    /// The compositor's portal does not offer METADATA cursor mode, and the
-    /// session cannot fall back to EMBEDDED: it records no video to paint the
-    /// pointer into, or the portal offers no EMBEDDED either (see
-    /// `CursorMode::resolve`).
+    /// The compositor's portal does not offer METADATA cursor mode and the
+    /// request cannot use an EMBEDDED or host-reported HIDDEN cursor instead.
     CursorMetadataUnsupported,
+    /// The portal has neither cursor mode used for normal video recording.
+    RecordingCursorUnsupported,
     /// The user dismissed the picker, or the portal refused.
     Cancelled,
+    /// Nothing answers on the ScreenCast interface: no portal on this session.
+    Unavailable(String),
     Failed(String),
 }
 
@@ -179,8 +185,9 @@ impl PortalError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::CursorMetadataUnsupported => "cursor-metadata-unsupported",
+            Self::RecordingCursorUnsupported => "recording-cursor-mode-unsupported",
             Self::Cancelled => "portal-cancelled",
-            Self::Failed(_) => "portal-failed",
+            Self::Unavailable(_) | Self::Failed(_) => "portal-failed",
         }
     }
 
@@ -191,8 +198,12 @@ impl PortalError {
                  positions cannot be obtained on this session."
                     .to_owned()
             }
+            Self::RecordingCursorUnsupported => {
+                "The ScreenCast portal offers neither an editable cursor nor a system cursor."
+                    .to_owned()
+            }
             Self::Cancelled => "The screen capture request was cancelled.".to_owned(),
-            Self::Failed(message) => message.clone(),
+            Self::Unavailable(message) | Self::Failed(message) => message.clone(),
         }
     }
 }
@@ -201,11 +212,27 @@ fn failed(context: &str, error: impl std::fmt::Display) -> PortalError {
     PortalError::Failed(format!("{context}: {error}"))
 }
 
-/// `Screencast::new()` fails when nothing answers on the ScreenCast D-Bus
-/// interface. That is almost never a fault in the session: it is a machine with
-/// no portal BACKEND installed — invisible on any desktop that ships one, which
-/// every distro's desktop metapackage does, and the norm on a minimal install or
-/// a hand-assembled compositor.
+/// Only a portal that is not there is `Unavailable`, which the helper may answer
+/// with direct X11 capture: no frontend implementing ScreenCast, or no portal
+/// service at all (ashpd then succeeds in `Screencast::new()` and the first call
+/// fails). Anything else, a session bus that cannot be reached for one, keeps its
+/// own error.
+fn screencast_error(context: &str, error: ashpd::Error) -> PortalError {
+    match &error {
+        ashpd::Error::PortalNotFound(_) => portal_unavailable(error),
+        ashpd::Error::Zbus(ashpd::zbus::Error::MethodError(name, ..))
+            if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" =>
+        {
+            portal_unavailable(error)
+        }
+        _ => failed(context, error),
+    }
+}
+
+/// Nothing answering on the ScreenCast D-Bus interface is almost never a fault
+/// in the session: it is a machine with no portal BACKEND installed — invisible
+/// on any desktop that ships one, which every distro's desktop metapackage does,
+/// and the norm on a minimal install or a hand-assembled compositor.
 ///
 /// This message is not a log line. `message()` is what the helper emits on
 /// `portal-failed`, what `handlers.ts` turns into the IPC error, and what the
@@ -218,7 +245,7 @@ fn failed(context: &str, error: impl std::fmt::Display) -> PortalError {
 /// which backend implements ScreenCast depends on the desktop, so naming the
 /// frontend alone would send someone to install the package they already have.
 fn portal_unavailable(error: impl std::fmt::Display) -> PortalError {
-    PortalError::Failed(format!(
+    PortalError::Unavailable(format!(
         "no ScreenCast portal is available on this session ({error}). Screen capture on Linux \
          goes through xdg-desktop-portal, which needs the backend matching your desktop: \
          xdg-desktop-portal-gnome (GNOME), xdg-desktop-portal-kde (KDE Plasma), \
@@ -228,20 +255,133 @@ fn portal_unavailable(error: impl std::fmt::Display) -> PortalError {
     ))
 }
 
+/// `AvailableCursorModes` and the `cursor_mode` option both came with version 2
+/// of the ScreenCast portal.
+const CURSOR_MODES_VERSION: u32 = 2;
+
+/// Whether this portal has cursor modes. ashpd keeps its own copy of the
+/// version private, so the property is read again (zbus serves it from cache).
+async fn has_cursor_modes(proxy: &Screencast<'_>) -> Result<bool, PortalError> {
+    let version: u32 = proxy
+        .get_property("version")
+        .await
+        .map_err(|error| failed("ScreenCast version", error))?;
+    Ok(version >= CURSOR_MODES_VERSION)
+}
+
+/// `SelectSources` for a version 1 portal, which ashpd cannot send: it always
+/// sets `cursor_mode`, and xdg-desktop-portal rejects any cursor mode its v1
+/// backend did not advertise ("Unavailable cursor mode"), which is all of them.
+/// The same request, minus that option, answered on its Request object.
+async fn select_sources_without_cursor_mode<S>(
+    proxy: &Screencast<'_>,
+    session: &S,
+    types: BitFlags<SourceType>,
+) -> Result<(), PortalError>
+where
+    S: serde::Serialize + ashpd::zvariant::Type,
+{
+    use ashpd::zbus::export::futures_util::StreamExt;
+    use ashpd::zvariant::{OwnedValue, Value};
+    use std::collections::HashMap;
+
+    let token = format!("openscreen{}", std::process::id());
+    let sender = proxy
+        .connection()
+        .unique_name()
+        .ok_or_else(|| PortalError::Failed("SelectSources: no D-Bus unique name".to_owned()))?;
+    let request = ashpd::zbus::Proxy::new(
+        proxy.connection(),
+        "org.freedesktop.portal.Desktop",
+        request_path(sender.as_str(), &token),
+        "org.freedesktop.portal.Request",
+    )
+    .await
+    .map_err(|error| failed("SelectSources", error))?;
+    // Subscribed before the call, or the response can land before the match rule.
+    let mut responses = request
+        .receive_signal("Response")
+        .await
+        .map_err(|error| failed("SelectSources", error))?;
+
+    let options: HashMap<&str, Value> = HashMap::from([
+        ("handle_token", Value::from(token.as_str())),
+        ("types", Value::from(types.bits())),
+        ("multiple", Value::from(false)),
+    ]);
+    proxy
+        .call_method("SelectSources", &(session, options))
+        .await
+        .map_err(|error| failed("SelectSources", error))?;
+
+    let message = responses
+        .next()
+        .await
+        .ok_or_else(|| PortalError::Failed("SelectSources: no response".to_owned()))?;
+    let (code, _): (u32, HashMap<String, OwnedValue>) = message
+        .body()
+        .deserialize()
+        .map_err(|error| failed("SelectSources response", error))?;
+    match code {
+        0 => Ok(()),
+        1 => Err(PortalError::Cancelled),
+        _ => Err(PortalError::Failed(
+            "SelectSources response: Portal request didn't succeed: Other".to_owned(),
+        )),
+    }
+}
+
+/// Where the portal publishes the Request for a call made with `token`.
+fn request_path(unique_name: &str, token: &str) -> String {
+    let sender = unique_name.trim_start_matches(':').replace('.', "_");
+    format!("/org/freedesktop/portal/desktop/request/{sender}/{token}")
+}
+
 /// Cheap, non-interactive probe: which cursor modes does this portal offer?
 ///
 /// Split out from [`negotiate`] so the helper can answer that question — and
 /// emit `ready` — before anything raises a dialog.
+///
+/// A version 1 portal has no `AvailableCursorModes` (it came with version 2), so
+/// it offers none: reading the property there failed every take (#1537).
 pub async fn offered_cursor_modes() -> Result<Vec<CursorMode>, PortalError> {
-    let proxy = Screencast::new().await.map_err(portal_unavailable)?;
+    let proxy = Screencast::new()
+        .await
+        .map_err(|error| screencast_error("ScreenCast", error))?;
+    if !has_cursor_modes(&proxy).await? {
+        return Ok(Vec::new());
+    }
     let cursor_modes = proxy
         .available_cursor_modes()
         .await
-        .map_err(|error| failed("AvailableCursorModes", error))?;
+        .map_err(|error| screencast_error("AvailableCursorModes", error))?;
     Ok([CursorMode::Metadata, CursorMode::Embedded, CursorMode::Hidden]
         .into_iter()
         .filter(|mode| cursor_modes.contains(mode.to_portal()))
         .collect())
+}
+
+/// Whether the portal answers but refuses a session outright, as KDE's does on
+/// X11: its ScreenCast offers cursor modes there, then every take died on
+/// "CreateSession: Portal request didn't succeed: Other" (#1491). Only asking
+/// tells, and asking raises no dialog: `Start()` is what raises the picker.
+pub async fn refuses_sessions() -> bool {
+    let Ok(proxy) = Screencast::new().await else {
+        return false;
+    };
+    match proxy.create_session().await {
+        Ok(session) => {
+            let _ = session.close().await;
+            false
+        }
+        Err(error) => is_refusal(&error),
+    }
+}
+
+/// A response is the portal saying no. Anything else, a bus that cannot be
+/// reached for one, is not an answer, and the take keeps that error.
+fn is_refusal(error: &ashpd::Error) -> bool {
+    matches!(error, ashpd::Error::Response(_))
 }
 
 /// Runs the negotiation to completion. Blocks on the user for as long as the
@@ -257,17 +397,27 @@ pub async fn negotiate(
     restore_token: Option<&str>,
     persist_grant: bool,
 ) -> Result<PortalStream, PortalError> {
-    let proxy = Screencast::new().await.map_err(portal_unavailable)?;
-
-    let cursor_modes = proxy
-        .available_cursor_modes()
+    let proxy = Screencast::new()
         .await
-        .map_err(|error| failed("AvailableCursorModes", error))?;
+        .map_err(|error| screencast_error("ScreenCast", error))?;
+
+    let cursor_modes = if has_cursor_modes(&proxy).await? {
+        proxy
+            .available_cursor_modes()
+            .await
+            .map_err(|error| screencast_error("AvailableCursorModes", error))?
+    } else {
+        BitFlags::empty()
+    };
+    // An empty mask is a version 1 backend, whatever version the frontend
+    // reports: xdg-desktop-portal advertises its own version (5 since 1.18)
+    // and forwards the backend's modes, which a v1 backend does not have.
+    let has_cursor_modes = !cursor_modes.is_empty();
     // Only METADATA is treated as mandatory, and only when it was asked for.
     // EMBEDDED is in the portal spec's baseline and every compositor implements
     // it; refusing to start because a mode we are not using is missing would be
     // the Stage 1 check applied where it no longer belongs.
-    if !cursor_modes.contains(cursor_mode.to_portal()) {
+    if has_cursor_modes && !cursor_modes.contains(cursor_mode.to_portal()) {
         return Err(match cursor_mode {
             CursorMode::Metadata => PortalError::CursorMetadataUnsupported,
             other => PortalError::Failed(format!(
@@ -291,48 +441,52 @@ pub async fn negotiate(
     } else {
         SourceType::Monitor | SourceType::Window
     };
-    proxy
-        .select_sources(
-            &session,
-            cursor_mode.to_portal(),
-            types,
-            false,
-            // A TOKEN ONLY EVER REPLAYS THE SOURCE IT WAS MINTED FOR, which is
-            // why a fresh recording never gets one: a token replayed on every
-            // run used to turn "record this window" into a recording of the
-            // whole screen, because the picker — the only source chooser
-            // Wayland has — never came back. Restart is the one caller that
-            // wants exactly that: the same source again, and no second picker.
-            // That picker is not just a nuisance there. On Hyprland it opens
-            // while the portal is still closing the discarded take's session,
-            // that close stalls for its full 25 s timeout, and the picker waits
-            // behind it — so the take is deleted and nothing appears.
-            //
-            // Persistent because a transient grant belongs to the process that
-            // asked for it, and every take is a new helper. The caller keeps
-            // the token in memory and hands it back once, for one Restart —
-            // and asks for it only where that stall was seen (Hyprland). Every
-            // other desktop keeps the non-persisted grant it always had: no
-            // token, no permission-store entry, and Restart raises the picker.
-            //
-            // THE GRANT ITSELF OUTLIVES THE TAKE, which is the cost. The portal
-            // keeps a persisted grant until the user revokes it, and nothing
-            // here revokes one: stop, discard and Restart all leave it, so each
-            // Hyprland take can leave a screen-share grant behind. The app never
-            // replays it on its own — only the token kept in memory for one
-            // Restart does — but it stays in the portal's store until cleared
-            // there. ScreenCast has no call that revokes a grant.
-            restore_token,
-            if persist_grant {
-                PersistMode::ExplicitlyRevoked
-            } else {
-                PersistMode::DoNot
-            },
-        )
-        .await
-        .map_err(|error| failed("SelectSources", error))?
-        .response()
-        .map_err(|error| failed("SelectSources response", error))?;
+    if !has_cursor_modes {
+        select_sources_without_cursor_mode(&proxy, &session, types).await?;
+    } else {
+        proxy
+            .select_sources(
+                &session,
+                cursor_mode.to_portal(),
+                types,
+                false,
+                // A TOKEN ONLY EVER REPLAYS THE SOURCE IT WAS MINTED FOR, which is
+                // why a fresh recording never gets one: a token replayed on every
+                // run used to turn "record this window" into a recording of the
+                // whole screen, because the picker — the only source chooser
+                // Wayland has — never came back. Restart is the one caller that
+                // wants exactly that: the same source again, and no second picker.
+                // That picker is not just a nuisance there. On Hyprland it opens
+                // while the portal is still closing the discarded take's session,
+                // that close stalls for its full 25 s timeout, and the picker waits
+                // behind it — so the take is deleted and nothing appears.
+                //
+                // Persistent because a transient grant belongs to the process that
+                // asked for it, and every take is a new helper. The caller keeps
+                // the token in memory and hands it back once, for one Restart —
+                // and asks for it only where that stall was seen (Hyprland). Every
+                // other desktop keeps the non-persisted grant it always had: no
+                // token, no permission-store entry, and Restart raises the picker.
+                //
+                // THE GRANT ITSELF OUTLIVES THE TAKE, which is the cost. The portal
+                // keeps a persisted grant until the user revokes it, and nothing
+                // here revokes one: stop, discard and Restart all leave it, so each
+                // Hyprland take can leave a screen-share grant behind. The app never
+                // replays it on its own — only the token kept in memory for one
+                // Restart does — but it stays in the portal's store until cleared
+                // there. ScreenCast has no call that revokes a grant.
+                restore_token,
+                if persist_grant {
+                    PersistMode::ExplicitlyRevoked
+                } else {
+                    PersistMode::DoNot
+                },
+            )
+            .await
+            .map_err(|error| failed("SelectSources", error))?
+            .response()
+            .map_err(|error| failed("SelectSources response", error))?;
+    }
 
     let streams = proxy
         .start(&session, &WindowIdentifier::default())
@@ -378,43 +532,128 @@ mod tests {
 
     #[test]
     fn embedded_falls_back_to_metadata_when_the_portal_lacks_it() {
-        assert_eq!(Embedded.resolve(&[Metadata, Hidden], true, false), Metadata);
-        assert_eq!(Embedded.resolve(&[Metadata, Hidden], false, false), Metadata);
+        assert_eq!(Embedded.resolve(&[Metadata, Hidden]), Metadata);
+        assert_eq!(
+            Embedded
+                .resolve_for_recording(&[Metadata, Hidden], false)
+                .unwrap(),
+            Metadata
+        );
     }
 
     #[test]
     fn metadata_falls_back_to_embedded_when_recording_video() {
-        // xdg-desktop-portal-hyprland's offer.
-        assert_eq!(Metadata.resolve(&[Embedded, Hidden], true, false), Embedded);
+        // xdg-desktop-portal-hyprland's offer without host pointer IPC.
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Embedded, Hidden], false)
+                .unwrap(),
+            Embedded
+        );
     }
 
     #[test]
     fn a_cursor_only_session_keeps_metadata_for_negotiation_to_refuse() {
-        assert_eq!(Metadata.resolve(&[Embedded, Hidden], false, false), Metadata);
+        assert_eq!(Metadata.resolve(&[Embedded, Hidden]), Metadata);
+    }
+
+    #[test]
+    fn only_a_portal_response_is_a_refusal() {
+        use ashpd::desktop::ResponseError;
+        assert!(super::is_refusal(&ashpd::Error::Response(
+            ResponseError::Other
+        )));
+        assert!(!super::is_refusal(&ashpd::Error::NoResponse));
     }
 
     #[test]
     fn an_offered_mode_is_kept() {
-        assert_eq!(Embedded.resolve(&[Metadata, Embedded], true, false), Embedded);
-        assert_eq!(Metadata.resolve(&[Metadata, Embedded], true, false), Metadata);
-        assert_eq!(Metadata.resolve(&[Metadata], false, false), Metadata);
+        assert_eq!(Embedded.resolve(&[Metadata, Embedded]), Embedded);
+        assert_eq!(Metadata.resolve(&[Metadata, Embedded]), Metadata);
+        assert_eq!(Metadata.resolve(&[Metadata]), Metadata);
     }
 
     #[test]
     fn metadata_goes_hidden_when_the_compositor_reports_the_pointer() {
-        assert_eq!(Metadata.resolve(&[Embedded, Hidden], true, true), Hidden);
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Embedded, Hidden], true)
+                .unwrap(),
+            Hidden
+        );
         // Nothing to keep the pointer out of without video, and no HIDDEN to ask for.
-        assert_eq!(Metadata.resolve(&[Embedded, Hidden], false, true), Metadata);
-        assert_eq!(Metadata.resolve(&[Embedded], true, true), Embedded);
+        assert_eq!(Metadata.resolve(&[Embedded, Hidden]), Metadata);
+        assert_eq!(
+            Metadata.resolve_for_recording(&[Embedded], true).unwrap(),
+            Embedded
+        );
         // A portal with METADATA reports the pointer itself.
-        assert_eq!(Metadata.resolve(&[Metadata, Hidden], true, true), Metadata);
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Metadata, Hidden], true)
+                .unwrap(),
+            Metadata
+        );
         // The system cursor stays painted in.
-        assert_eq!(Embedded.resolve(&[Embedded, Hidden], true, true), Embedded);
+        assert_eq!(
+            Embedded
+                .resolve_for_recording(&[Embedded, Hidden], true)
+                .unwrap(),
+            Embedded
+        );
+    }
+
+    #[test]
+    fn video_falls_back_to_embedded_only_if_the_portal_offers_it() {
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Hidden, Embedded], false)
+                .unwrap(),
+            Embedded
+        );
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Embedded, Metadata], false)
+                .unwrap(),
+            Metadata
+        );
+        assert_eq!(
+            Embedded
+                .resolve_for_recording(&[Metadata], false)
+                .unwrap(),
+            Metadata
+        );
+    }
+
+    #[test]
+    fn a_hidden_only_portal_rejects_both_recording_modes() {
+        for mode in [Metadata, Embedded] {
+            let error = mode.resolve_for_recording(&[Hidden], false).unwrap_err();
+            assert_eq!(error.code(), "recording-cursor-mode-unsupported");
+        }
+        assert_eq!(
+            Hidden.resolve_for_recording(&[Hidden], false).unwrap(),
+            Hidden
+        );
+    }
+
+    #[test]
+    fn a_v1_portal_offering_no_mode_records_embedded() {
+        assert_eq!(Metadata.resolve(&[]), Embedded);
+        assert_eq!(Embedded.resolve(&[]), Embedded);
+    }
+
+    #[test]
+    fn the_request_path_follows_the_sender_name() {
+        assert_eq!(
+            super::request_path(":1.42", "openscreen7"),
+            "/org/freedesktop/portal/desktop/request/1_42/openscreen7"
+        );
     }
 
     #[test]
     fn a_miss_without_a_fallback_is_left_for_negotiation_to_refuse() {
-        assert_eq!(Embedded.resolve(&[Hidden], true, false), Embedded);
-        assert_eq!(Metadata.resolve(&[Hidden], true, false), Metadata);
+        assert_eq!(Embedded.resolve(&[Hidden]), Embedded);
+        assert_eq!(Metadata.resolve(&[Hidden]), Metadata);
     }
 }

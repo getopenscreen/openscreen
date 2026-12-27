@@ -60,6 +60,12 @@ const SAMPLE_RATE = 16_000;
 const CHUNK_ATTEMPTS = 3;
 
 /**
+ * Whisper's language probability a chunk needs before the run pins its language.
+ * faster-whisper's default `language_detection_threshold`, for the same job.
+ */
+const LANGUAGE_PIN_MIN_PROBABILITY = 0.5;
+
+/**
  * Model and aligner downloads go through Chromium's network stack rather than Node's
  * global `fetch`, which ignores the system proxy: where huggingface.co is only reachable
  * through one (mainland China, many corporate networks), the download failed with a bare
@@ -352,9 +358,14 @@ export class SttManager {
 	}
 
 	async transcribe(req: SttTranscribeRequest): Promise<SttTranscribeResponse> {
-		await this.init();
-
+		// Read before `init()`: on first run that awaits the model download, and a cancel
+		// landing during it would otherwise be folded into the epoch this run compares
+		// against, leaving it to extract and transcribe a file nobody wants any more. The
+		// download itself is not cancelled — it finishes and stays cached.
 		const epoch = this.cancelEpoch;
+		await this.init();
+		if (this.cancelEpoch !== epoch) throw cancelledError();
+
 		this.alignersFailed.clear();
 		// Extraction is part of the run, and on a long file it is the part the user used
 		// to watch the editor freeze through. Doing it here means the renderer hands over
@@ -378,8 +389,8 @@ export class SttManager {
 		let untimedChunks = 0;
 		// The CPU verdict is worth saying once per run, not once per chunk.
 		let warnedCpu = false;
-		// Only the first chunk auto-detects; every later chunk is forced onto the
-		// language it resolved, so whisper cannot flip mid-recording on a chunk
+		// Only the first chunk that detects with confidence auto-detects; every
+		// later chunk is forced onto the language it resolved, so whisper cannot flip mid-recording on a chunk
 		// that opens with a proper noun or a silence and "transcribe" the rest as
 		// another language.
 		//
@@ -444,9 +455,22 @@ export class SttManager {
 					confidence: word.confidence,
 				});
 			}
-			if (!detectedLanguage && result.detectedLanguage && result.detectedLanguage !== "auto") {
-				detectedLanguage = result.detectedLanguage;
-				if (!language) language = detectedLanguage;
+			const resolved =
+				result.detectedLanguage && result.detectedLanguage !== "auto"
+					? result.detectedLanguage
+					: null;
+			if (resolved && !language) {
+				// Pin only on a confident detection (issue #1664): a chunk of room
+				// noise the VAD let through resolves to an arbitrary language, and
+				// pinning on it wrote the whole take in Korean. Until a chunk is sure,
+				// each one detects on its own. No probability means the helper could not
+				// measure it (its own detection failed and whisper_full detected
+				// alone): not confident.
+				const confident = (result.languageProbability ?? 0) >= LANGUAGE_PIN_MIN_PROBABILITY;
+				if (confident || !detectedLanguage) detectedLanguage = resolved;
+				if (confident) language = resolved;
+			} else if (resolved && !detectedLanguage) {
+				detectedLanguage = resolved;
 			}
 			backend = result.backend ?? backend;
 			if (result.timing) {
@@ -457,8 +481,8 @@ export class SttManager {
 				untimedChunks++;
 			}
 			const runRtf = audioSec > 0 ? elapsedSec / audioSec : undefined;
-			// Through `console.*` on purpose: that is what the main-process ring
-			// buffer wraps (electron/diagnostics/main-log-buffer.ts), so these lines
+			// Through `console.*` on purpose: that is what the main-process log file
+			// wraps (electron/diagnostics/main-log-file.ts), so these lines
 			// reach "Save Diagnostics". The helper's own stderr is forwarded with
 			// `process.stderr.write` in whisperServer.ts and never lands there.
 			console.info(

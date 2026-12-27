@@ -47,6 +47,7 @@
 
 #include "pw_shim.h"
 #include "dmabuf_modifiers.h"
+#include "egl_import.h"
 
 /* Defined next to osc_map_dmabuf; used earlier, at format negotiation. */
 static int osc_debug_enabled(void);
@@ -232,8 +233,17 @@ struct osc_pw_session {
      * AMD/mutter). Frames then travel as raw dmabuf descriptors for a GPU import
      * (issue #507) instead of the shared-memory path. */
     int import_dmabuf;
+    /* Set when the VAAPI import is unavailable but EGL can import dmabufs (the
+     * proprietary NVIDIA driver, issue #1503). The dmabuf offer then carries the
+     * modifiers EGL imports, and osc_read_frame reads each tiled frame back
+     * through GL into `egl_pixels`, so it travels up as an ordinary CPU frame. */
+    int egl_readback;
+    uint8_t *egl_pixels;
+    size_t egl_pixels_len;
     struct osc_dmabuf_map dmabuf_maps[OSC_MAX_DMABUF_MAPS];
     int frame_drop_reports;
+    /* Own budget, so other drops cannot starve the corrupted-frame retry. */
+    int corrupted_frame_reports;
     int capture_issue_reports;
     /* fd whose DMA_BUF_SYNC_START has not been closed by its END yet, or -1.
      * The bracket has to span the on_frame callback, not just osc_read_frame,
@@ -409,24 +419,52 @@ void osc_pw_constants(struct osc_pw_constants *out)
  * formats that Stage 2 may well want. What matters here is that the stream
  * negotiates at all, because SPA_META_Cursor rides on the video buffers.
  */
-static const struct spa_pod *osc_build_enum_format(struct spa_pod_builder *builder)
+/*
+ * The pixel formats we accept, in preference order. A window stream asks for
+ * alpha first (issue #1665): mutter sizes a window stream to the whole surface,
+ * client-side shadow included, and only an alpha format tells that shadow apart
+ * from the window (see opaque_inset in capture.rs). Everything else keeps BGRx
+ * first.
+ */
+static void osc_add_video_formats(struct spa_pod_builder *builder, int want_alpha)
 {
-    return spa_pod_builder_add_object(
-        builder, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat, SPA_FORMAT_mediaType,
-        SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype,
-        SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format,
-        /* SPA_POD_CHOICE_ENUM counts the DEFAULT plus the alternatives, and the
-         * default is repeated as the first alternative. BGRx appearing twice is
-         * the idiom, not a typo: 5 values = default BGRx + {BGRx,RGBx,BGRA,RGBA}. */
-        SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
-                               SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRA,
-                               SPA_VIDEO_FORMAT_RGBA),
+    /* SPA_POD_CHOICE_ENUM counts the DEFAULT plus the alternatives, and the
+     * default is repeated as the first alternative. The first format appearing
+     * twice is the idiom, not a typo: 5 values = default + four formats. */
+    if (want_alpha) {
+        spa_pod_builder_add(builder, SPA_FORMAT_VIDEO_format,
+                            SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_BGRA,
+                                                   SPA_VIDEO_FORMAT_RGBA, SPA_VIDEO_FORMAT_BGRx,
+                                                   SPA_VIDEO_FORMAT_RGBx),
+                            0);
+    } else {
+        spa_pod_builder_add(builder, SPA_FORMAT_VIDEO_format,
+                            SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
+                                                   SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRA,
+                                                   SPA_VIDEO_FORMAT_RGBA),
+                            0);
+    }
+}
+
+static const struct spa_pod *osc_build_enum_format(struct spa_pod_builder *builder, int want_alpha)
+{
+    struct spa_pod_frame object_frame;
+
+    spa_pod_builder_push_object(builder, &object_frame, SPA_TYPE_OBJECT_Format,
+                                SPA_PARAM_EnumFormat);
+    spa_pod_builder_add(builder, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+                        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), 0);
+    osc_add_video_formats(builder, want_alpha);
+    spa_pod_builder_add(
+        builder,
         SPA_FORMAT_VIDEO_size,
         SPA_POD_CHOICE_RANGE_Rectangle(&SPA_RECTANGLE(1920, 1080), &SPA_RECTANGLE(1, 1),
                                        &SPA_RECTANGLE(16384, 16384)),
         SPA_FORMAT_VIDEO_framerate,
         SPA_POD_CHOICE_RANGE_Fraction(&SPA_FRACTION(30, 1), &SPA_FRACTION(0, 1),
-                                      &SPA_FRACTION(240, 1)));
+                                      &SPA_FRACTION(240, 1)),
+        0);
+    return spa_pod_builder_pop(builder, &object_frame);
 }
 
 /*
@@ -460,8 +498,40 @@ static const struct spa_pod *osc_build_enum_format(struct spa_pod_builder *build
  * which needs a GPU query, so letting the producer fixate is both simpler and
  * one fewer round trip that can go wrong.
  */
+/* Keeps, in place, the first `n` entries of `out` that `mods` also holds. */
+int osc_pw_keep_common_modifiers(uint64_t *out, int n, const uint64_t *mods, int m)
+{
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < m; j++) {
+            if (mods[j] == out[i]) {
+                out[kept++] = out[i];
+                break;
+            }
+        }
+    }
+    return kept;
+}
+
+/* EGL reports modifiers per format, and the offer lets the producer pair any of
+ * them with any of our four formats: only the ones every format imports are safe,
+ * or the readback fails on every frame of a mismatched pair. */
+static int osc_egl_common_modifiers(uint64_t *out, int max_out)
+{
+    static const uint32_t others[] = {OSC_DRM_FORMAT_ARGB8888, OSC_DRM_FORMAT_XBGR8888,
+                                      OSC_DRM_FORMAT_ABGR8888};
+    int n = osc_egl_query_modifiers(OSC_DRM_FORMAT_XRGB8888, out, max_out);
+    for (size_t f = 0; f < sizeof(others) / sizeof(others[0]) && n > 0; f++) {
+        uint64_t mods[128];
+        int m = osc_egl_query_modifiers(others[f], mods, 128);
+        n = osc_pw_keep_common_modifiers(out, n, mods, m);
+    }
+    return n;
+}
+
 static const struct spa_pod *osc_build_enum_format_dmabuf(struct spa_pod_builder *builder,
-                                                          int prefer_dmabuf)
+                                                          int prefer_dmabuf, int egl_readback,
+                                                          int want_alpha)
 {
     struct spa_pod_frame object_frame;
     struct spa_pod_frame choice_frame;
@@ -469,12 +539,8 @@ static const struct spa_pod *osc_build_enum_format_dmabuf(struct spa_pod_builder
     spa_pod_builder_push_object(builder, &object_frame, SPA_TYPE_OBJECT_Format,
                                 SPA_PARAM_EnumFormat);
     spa_pod_builder_add(builder, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
-                        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-                        SPA_FORMAT_VIDEO_format,
-                        SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
-                                               SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRA,
-                                               SPA_VIDEO_FORMAT_RGBA),
-                        0);
+                        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), 0);
+    osc_add_video_formats(builder, want_alpha);
 
     /* Built with the explicit prop/choice calls rather than the varargs macro
      * because the macro has no way to set a property flag, and MANDATORY here is
@@ -494,11 +560,17 @@ static const struct spa_pod *osc_build_enum_format_dmabuf(struct spa_pod_builder
      * read, where before it would have fallen to a CPU-mappable LINEAR/INVALID
      * dmabuf. Offering just those two keeps that path intact.
      *
+     * Or when the EGL readback is armed instead (issue #1503): then the list is
+     * what that EGL display imports, which is the one that will read the frames,
+     * for all four formats (osc_egl_common_modifiers).
+     *
      * Default first, then every alternative — the default is repeated, same
      * idiom as SPA_POD_CHOICE_ENUM_Id above. */
     uint64_t egl_mods[128];
     int egl_mod_count =
-        prefer_dmabuf ? osc_query_dmabuf_modifiers(OSC_DRM_FORMAT_XRGB8888, egl_mods, 128) : 0;
+        prefer_dmabuf  ? osc_query_dmabuf_modifiers(OSC_DRM_FORMAT_XRGB8888, egl_mods, 128)
+        : egl_readback ? osc_egl_common_modifiers(egl_mods, 128)
+                       : 0;
     int64_t default_mod =
         egl_mod_count > 0 ? (int64_t)egl_mods[0] : (int64_t)OSC_DRM_FORMAT_MOD_LINEAR;
     spa_pod_builder_long(builder, default_mod);
@@ -614,8 +686,8 @@ int osc_pw_enum_format_accepts_dmabuf_producer(int with_modifier, int64_t produc
     const struct spa_pod *producer;
 
     /* The unit test exercises the full tiled offer, so enumerate unconditionally. */
-    consumer =
-        with_modifier ? osc_build_enum_format_dmabuf(&ours, 1) : osc_build_enum_format(&ours);
+    consumer = with_modifier ? osc_build_enum_format_dmabuf(&ours, 1, 0, 0)
+                             : osc_build_enum_format(&ours, 0);
     if (consumer == NULL) {
         return -1;
     }
@@ -741,6 +813,7 @@ static void osc_on_param_changed(void *userdata, uint32_t id, const struct spa_p
      * set actually in use rather than a set that no longer exists. */
     session->buffer_info_reports = 0;
     session->frame_drop_reports = 0;
+    session->corrupted_frame_reports = 0;
     session->capture_issue_reports = 0;
 
     api.stream_update_params(session->stream, params, SPA_N_ELEMENTS(params));
@@ -1034,11 +1107,13 @@ static void osc_report_frame_drop(struct osc_pw_session *session, const struct s
                                   enum osc_frame_bounds_error error)
 {
     const char *reason = osc_frame_bounds_error_name(error);
+    int *reports = error == OSC_FRAME_BOUNDS_CORRUPTED ? &session->corrupted_frame_reports
+                                                       : &session->frame_drop_reports;
 
-    if (session->frame_drop_reports >= OSC_FRAME_DROP_REPORTS) {
+    if (*reports >= OSC_FRAME_DROP_REPORTS) {
         return;
     }
-    session->frame_drop_reports++;
+    (*reports)++;
 
     /*
      * On the event stream, not only in a debug log. Every reason this reports is
@@ -1179,8 +1254,14 @@ static void osc_on_add_buffer(void *userdata, struct pw_buffer *pw_buf)
      * 10 ms of main-thread work per 4K frame (xdg-desktop-portal-hyprland hands
      * out nothing else). The import reads the same buffer where it already is.
      * Nothing is mapped, exactly as for a tiled buffer.
+     *
+     * On the EGL readback path (VAAPI unavailable), a tiled buffer is never read
+     * through a CPU mapping even where the driver would allow the mmap: its bytes
+     * are not in raster order.
      */
-    if (session->prefer_dmabuf) {
+    if (session->prefer_dmabuf ||
+        (session->egl_readback && session->format.modifier != OSC_DRM_FORMAT_MOD_LINEAR &&
+         session->format.modifier != OSC_DRM_FORMAT_MOD_INVALID)) {
         session->import_dmabuf = 1;
         return;
     }
@@ -1439,6 +1520,48 @@ static int osc_read_cursor(const struct spa_buffer *buffer, struct osc_pw_cursor
  * dmabuf_maps[] records what was actually mapped, because SPA's maxsize is
  * advisory there and some producers leave a placeholder in it.
  */
+/*
+ * Turns a dmabuf descriptor `out` into a CPU frame by reading it back through
+ * EGL (issue #1503): the pixels land in the session's own buffer, which outlives
+ * the on_frame callback that copies them, and the PipeWire buffer re-queues as
+ * for any shm frame. Returns 0 (frame dropped) when the import fails.
+ */
+static int osc_read_frame_through_egl(struct osc_pw_session *session, struct osc_pw_frame *out)
+{
+    char why[256];
+    size_t row = (size_t)out->width * 4;
+    size_t need = row * (size_t)out->height;
+
+    if (out->width <= 0 || out->height <= 0) {
+        return 0;
+    }
+    if (session->egl_pixels_len < need) {
+        uint8_t *grown = realloc(session->egl_pixels, need);
+        if (grown == NULL) {
+            return 0;
+        }
+        session->egl_pixels = grown;
+        session->egl_pixels_len = need;
+    }
+    if (!osc_egl_readback(out->width, out->height, out->drm_fourcc, out->modifier, out->n_planes,
+                          out->plane_fd, out->plane_offset, out->plane_stride,
+                          session->egl_pixels, why, sizeof(why))) {
+        osc_report_capture_issue(session, "egl-dmabuf-import-failed", why);
+        return 0;
+    }
+    out->is_dmabuf = 0;
+    out->data = session->egl_pixels;
+    out->size = need;
+    out->stride = (int32_t)row;
+    /* GL_RGBA bytes whatever the source layout. The alpha is real only when the
+     * source has one, which a window's shadow crop reads (issue #1665). */
+    out->video_format = (out->drm_fourcc == OSC_DRM_FORMAT_ARGB8888 ||
+                         out->drm_fourcc == OSC_DRM_FORMAT_ABGR8888)
+                            ? SPA_VIDEO_FORMAT_RGBA
+                            : SPA_VIDEO_FORMAT_RGBx;
+    return 1;
+}
+
 static int osc_read_frame(struct osc_pw_session *session, const struct spa_buffer *buffer,
                           struct osc_pw_frame *out)
 {
@@ -1519,10 +1642,16 @@ static int osc_read_frame(struct osc_pw_session *session, const struct spa_buffe
     stride = data->chunk->stride;
 
     if (is_dmabuf_import) {
+        /* Reported like the CPU path does, so a stream that only ever delivers
+         * corrupted frames can be renegotiated on shared memory (issue #1503). */
+        if (SPA_FLAG_IS_SET(chunk_flags, SPA_CHUNK_FLAG_CORRUPTED)) {
+            osc_report_frame_drop(session, data, mapped_len, available, chunk_offset,
+                                  chunk_size, chunk_flags, stride, OSC_FRAME_BOUNDS_CORRUPTED);
+            return 0;
+        }
         /* A zero-sized chunk is how a compositor ships a cursor update with no new
          * frame attached. Not an error, just not a frame. */
-        if (chunk_size == 0 || height <= 0 ||
-            SPA_FLAG_IS_SET(chunk_flags, SPA_CHUNK_FLAG_CORRUPTED)) {
+        if (chunk_size == 0 || height <= 0) {
             return 0;
         }
         /*
@@ -1556,6 +1685,9 @@ static int osc_read_frame(struct osc_pw_session *session, const struct spa_buffe
             out->plane_offset[p] = pd->chunk != NULL ? (int32_t)pd->chunk->offset : 0;
             out->plane_stride[p] =
                 (pd->chunk != NULL && pd->chunk->stride > 0) ? pd->chunk->stride : import_stride;
+        }
+        if (session->egl_readback && !osc_read_frame_through_egl(session, out)) {
+            return 0;
         }
     } else {
         bounds_error = osc_resolve_frame_bounds(data->type, data->maxsize, mapped_len,
@@ -1810,7 +1942,7 @@ static const struct pw_stream_events osc_stream_events = {
 };
 
 struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
-                                    int prefer_dmabuf,
+                                    int prefer_dmabuf, int shm_only, int want_alpha,
                                     const struct osc_pw_callbacks *callbacks, char *err,
                                     size_t err_len)
 {
@@ -1820,6 +1952,7 @@ struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
     uint8_t buffer[2048];
     struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
     const struct spa_pod *params[2];
+    uint32_t n_params = 2;
     int result;
 
     if (api_handle == NULL) {
@@ -1837,6 +1970,11 @@ struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
     session->callbacks = *callbacks;
     session->want_video = want_video;
     session->prefer_dmabuf = prefer_dmabuf;
+    /* The EGL readback is the fallback for a GPU whose VAAPI cannot import
+     * (issue #1503). With shm first in the offer (no prefer_dmabuf), it only
+     * matters against a producer with nothing but DMA-BUF, such as niri. */
+    session->egl_readback =
+        want_video && !prefer_dmabuf && !shm_only && osc_egl_import_available();
     /* calloc zeroes these, and 0 is a legitimate fd — so the "nothing pending"
      * sentinel has to be set explicitly. dmabuf_maps is keyed on ptr != NULL,
      * which calloc does get right. */
@@ -1891,8 +2029,9 @@ struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
      * niri and the other Smithay/wlroots compositors of issue #287, which
      * previously failed the whole negotiation with "no more input formats".
      */
-    params[0] = osc_build_enum_format(&builder);
-    params[1] = osc_build_enum_format_dmabuf(&builder, session->prefer_dmabuf);
+    params[0] = osc_build_enum_format(&builder, want_alpha);
+    params[1] = osc_build_enum_format_dmabuf(&builder, session->prefer_dmabuf,
+                                             session->egl_readback, want_alpha);
 
     /*
      * When the GPU import path is available (prefer_dmabuf), offer dmabuf FIRST
@@ -1905,13 +2044,22 @@ struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
      * Without either, the ordering is unchanged — shm first — so nothing moves on
      * a build or driver without the VAAPI import.
      */
-    if (session->prefer_dmabuf || getenv("OPENSCREEN_PIPEWIRE_FORCE_DMABUF") != NULL) {
+    if (shm_only) {
+        /*
+         * The shared-memory retry after "error alloc buffers" (issue #1445).
+         * xdg-desktop-portal-cosmic accepts the modifier-carrying object even in
+         * second place, yet only offers MemFd for it: a DmaBuf-only Buffers param
+         * then intersects to nothing, and MemFd on a modifier format arrives
+         * black. Dropping the object is the only way to get the plain shm format.
+         */
+        n_params = 1;
+    } else if (session->prefer_dmabuf || getenv("OPENSCREEN_PIPEWIRE_FORCE_DMABUF") != NULL) {
         const struct spa_pod *shm = params[0];
         params[0] = params[1];
         params[1] = shm;
     }
 
-    if (params[0] == NULL || params[1] == NULL) {
+    if (params[0] == NULL || (n_params == 2 && params[1] == NULL)) {
         osc_set_error(err, err_len, "the EnumFormat PODs did not fit their builder");
         goto fail;
     }
@@ -1953,7 +2101,7 @@ struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
                                 want_video ? (PW_STREAM_FLAG_AUTOCONNECT |
                                               PW_STREAM_FLAG_MAP_BUFFERS)
                                            : PW_STREAM_FLAG_AUTOCONNECT,
-                                params, SPA_N_ELEMENTS(params));
+                                params, n_params);
     if (result < 0) {
         osc_set_error(err, err_len, "pw_stream_connect failed: %s", spa_strerror(result));
         goto fail;
@@ -2009,5 +2157,6 @@ void osc_pw_stop(struct osc_pw_session *session)
         api.context_destroy(session->context);
     }
     api.thread_loop_destroy(session->loop);
+    free(session->egl_pixels);
     free(session);
 }

@@ -70,7 +70,7 @@ Ein Klick auf Aufnahme startet einen 3‑2‑1-Countdown, der als Overlay über 
 
 - **Use vertical tray** / **Use horizontal tray**: stellt das HUD zwischen waagerecht und senkrecht um und merkt sich die Wahl über Sitzungen hinweg.
 - **Device settings** (das Zahnrad): das gewählte Mikrofon und die Kamera, ohne das HUD zu verlassen.
-- **Open Notes** (nicht unter Linux): öffnet ein kleines Notizfenster mit Textformatierung, praktisch für ein Skript oder einen Ablaufzettel während der Aufnahme. Der Inhalt wird zwischen Sitzungen lokal gespeichert.
+- **Notizen öffnen**: öffnet ein kleines Notizfenster mit Textformatierung, praktisch für ein Skript oder einen Ablaufzettel während der Aufnahme. Der Inhalt wird zwischen Sitzungen lokal gespeichert. Das Fenster bleibt im Vordergrund, soweit der Desktop dies unterstützt. Unter nativem Wayland können die Notizen hinter anderen Fenstern liegen, weil das Standardprotokoll normalen Fenstern keine Möglichkeit bietet, dauerhaft im Vordergrund zu bleiben. Manche Desktop-Umgebungen bieten eine eigene Einstellung, etwa „Immer im Vordergrund“ in KDE. Unter macOS erscheinen die Notizen nicht über dem Vollbild-Space einer anderen App.
 - **Language**: eine Sprachauswahl (15 Sprachen), die nur die Oberfläche von OpenScreen betrifft, nicht deine Aufnahme.
 - Fenster-Bedienelemente, um das HUD auszublenden oder die App zu beenden.
 

@@ -2,6 +2,7 @@
 //! normalise tout en f32 planaire 48 kHz stéréo, WSOLA applique les speed regions, puis un
 //! unique encodeur AAC alimente le même muxer que la vidéo.
 
+use crate::export_control::{ExportCancelled, ExportControl};
 use crate::ffi::*;
 
 use crate::regions::SpeedSegment;
@@ -13,8 +14,8 @@ use std::collections::{HashMap, VecDeque};
 use std::f32::consts::PI;
 use std::ffi::CString;
 use std::ptr;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::time::{Duration, SystemTime};
 
 pub const AUDIO_OUTPUT_SAMPLE_RATE: i32 = 48_000;
 pub const AUDIO_OUTPUT_CHANNELS: usize = 2;
@@ -117,6 +118,10 @@ const LIMITER_MAKEUP_TOLERANCE_LU: f64 = 0.1;
 const TRUE_PEAK_OVERSAMPLING: usize = 4;
 /// Samples on each side of an interpolated point that its windowed sinc reads.
 const TRUE_PEAK_HALF_TAPS: usize = 6;
+/// Bound the interpolation scratch space for recordings of any length.
+const TRUE_PEAK_BLOCK_SAMPLES: usize = 16_384;
+/// Sub-block size for skipping envelope interpolation on quiet passages.
+const TRUE_PEAK_SUBBLOCK_SAMPLES: usize = 256;
 
 /// One windowed-sinc kernel per point between two samples, at 1/4, 2/4 and 3/4 of the way.
 /// Tap `j` weighs sample `n − (TRUE_PEAK_HALF_TAPS − 1) + j` for a point after sample `n`.
@@ -141,29 +146,115 @@ fn true_peak_kernels() -> [[f32; 2 * TRUE_PEAK_HALF_TAPS]; TRUE_PEAK_OVERSAMPLIN
     kernels
 }
 
+#[inline]
+fn true_peak_after_point(
+    kernels: &[[f32; 2 * TRUE_PEAK_HALF_TAPS]; TRUE_PEAK_OVERSAMPLING - 1],
+    window: &[f32; 2 * TRUE_PEAK_HALF_TAPS],
+) -> f32 {
+    let mut p0 = 0.0f32;
+    let mut p1 = 0.0f32;
+    let mut p2 = 0.0f32;
+    let k0 = &kernels[0];
+    let k1 = &kernels[1];
+    let k2 = &kernels[2];
+    for t in 0..(2 * TRUE_PEAK_HALF_TAPS) {
+        let x = window[t];
+        p0 += k0[t] * x;
+        p1 += k1[t] * x;
+        p2 += k2[t] * x;
+    }
+    p0.abs().max(p1.abs()).max(p2.abs())
+}
+
 /// The highest point the waveform reaches around each sample, across every channel: the
 /// sample itself and the interpolated points on both sides of it. The waveform between two
 /// samples is what a decoder and a DAC reproduce, so it is the peak the export must cap.
 fn true_peak_envelope(pcm: &[Vec<f32>]) -> Vec<f32> {
+    true_peak_envelope_with_skip(pcm, 0.0).0
+}
+
+/// Like `true_peak_envelope`, skipping windowed-sinc interpolation on sub-blocks where every
+/// sample in the stencil window has `abs() <= skip_below`. When the caller guarantees any
+/// point bounded by `skip_below * kernel_bound <= LIMITER_CEILING / max_makeup`, skipping the
+/// sinc pass leaves `limiter_gains` identical while avoiding work on quiet passages.
+/// Returns `(envelope, skipped_subblocks)`.
+fn true_peak_envelope_with_skip(pcm: &[Vec<f32>], skip_below: f32) -> (Vec<f32>, usize) {
     let len = pcm.first().map(Vec::len).unwrap_or(0);
     let kernels = true_peak_kernels();
     let mut envelope = vec![0.0f32; len];
-    // Silence on both sides, so the edges read zeros instead of a shorter kernel.
-    let mut padded = vec![0.0f32; len + 2 * TRUE_PEAK_HALF_TAPS];
+    let half = TRUE_PEAK_HALF_TAPS;
+    let width = 2 * half;
+    let mut padded = vec![0.0f32; len.min(TRUE_PEAK_BLOCK_SAMPLES) + width];
+    let mut skipped = 0usize;
     for channel in pcm {
-        padded[TRUE_PEAK_HALF_TAPS..TRUE_PEAK_HALF_TAPS + len].copy_from_slice(&channel[..len]);
         let mut before = 0.0f32;
-        for (index, peak) in envelope.iter_mut().enumerate() {
-            let window = &padded[index + 1..index + 1 + 2 * TRUE_PEAK_HALF_TAPS];
-            let after = kernels.iter().fold(0.0f32, |highest, kernel| {
-                let point: f32 = kernel.iter().zip(window).map(|(k, x)| k * x).sum();
-                highest.max(point.abs())
-            });
-            *peak = peak.max(channel[index].abs()).max(before).max(after);
-            before = after;
+        for (block, peaks) in envelope.chunks_mut(TRUE_PEAK_BLOCK_SAMPLES).enumerate() {
+            let start = block * TRUE_PEAK_BLOCK_SAMPLES;
+            let end = start + peaks.len();
+            // Read neighbouring samples at block boundaries. Only the ends of the recording
+            // are padded with silence, as with a single interpolation window for the file.
+            let source = &channel[start.saturating_sub(half)..(end + half).min(len)];
+            let left = half.saturating_sub(start);
+            let right = left + source.len();
+            padded[..left].fill(0.0);
+            padded[left..right].copy_from_slice(source);
+            padded[right..peaks.len() + width].fill(0.0);
+
+            for sub_start in (0..peaks.len()).step_by(TRUE_PEAK_SUBBLOCK_SAMPLES) {
+                let sub_end = (sub_start + TRUE_PEAK_SUBBLOCK_SAMPLES).min(peaks.len());
+                if skip_below > 0.0
+                    && padded[sub_start..sub_end + width]
+                        .iter()
+                        .all(|sample| sample.abs() <= skip_below)
+                {
+                    for index in sub_start..sub_end {
+                        let sample_abs = channel[start + index].abs();
+                        if sample_abs > peaks[index] {
+                            peaks[index] = sample_abs;
+                        }
+                    }
+                    // Keep `before` bit-exact at the entry of a non-skipped successor sub-block.
+                    let last = sub_end - 1;
+                    let tail: &[f32; 2 * TRUE_PEAK_HALF_TAPS] =
+                        padded[last + 1..last + 1 + width].try_into().unwrap();
+                    before = true_peak_after_point(&kernels, tail);
+                    skipped += 1;
+                    continue;
+                }
+
+                for index in sub_start..sub_end {
+                    let window: &[f32; 2 * TRUE_PEAK_HALF_TAPS] =
+                        padded[index + 1..index + 1 + width].try_into().unwrap();
+                    let after = true_peak_after_point(&kernels, window);
+                    peaks[index] = peaks[index]
+                        .max(channel[start + index].abs())
+                        .max(before)
+                        .max(after);
+                    before = after;
+                }
+            }
         }
     }
-    envelope
+    (envelope, skipped)
+}
+
+/// Largest absolute sample value guaranteed to stay at or below `LIMITER_CEILING` after
+/// 4x windowed-sinc interpolation, even under worst-case alternating sample signs.
+fn true_peak_sample_bound() -> f64 {
+    let kernel_bound = true_peak_kernels()
+        .iter()
+        .map(|kernel| kernel.iter().map(|tap| f64::from(tap.abs())).sum::<f64>())
+        .fold(1.0, f64::max);
+    // Include the rounding of the f32 products and their sum in the bound.
+    let rounding_margin = 1.0 + f64::from(f32::EPSILON) * (4 * TRUE_PEAK_HALF_TAPS) as f64;
+    f64::from(LIMITER_CEILING) / (kernel_bound * rounding_margin)
+}
+
+/// Bound the interpolated points by the largest absolute sample times the kernel's L1 norm.
+/// If even that bound clears the ceiling, the limiter can skip building the full envelope.
+fn true_peak_is_bounded_below_ceiling(pcm: &[Vec<f32>]) -> bool {
+    let sample_bound = true_peak_sample_bound();
+    pcm.iter().flatten().all(|sample| f64::from(sample.abs()) <= sample_bound)
 }
 
 /// Gain that brings a true peak of `peak` under the ceiling, 1 when it already is.
@@ -227,9 +318,16 @@ fn limiter_gains(envelope: &[f32], makeup: f32, mut apply: impl FnMut(usize, f32
 }
 
 /// Integrated loudness of `pcm` once `limiter_gains(envelope, makeup)` has run on it, without
-/// writing the result anywhere: it is fed to the meter a block at a time.
+/// writing the result anywhere: it is fed directly to the K-weighted meter sample by sample.
 fn limited_loudness(pcm: &[Vec<f32>], envelope: &[f32], makeup: f32) -> Option<f64> {
     let mut meter = LoudnessMeter::new();
+    if pcm.len() == AUDIO_OUTPUT_CHANNELS {
+        let (left, right) = (&pcm[0], &pcm[1]);
+        limiter_gains(envelope, makeup, |sample, gain| {
+            meter.push_stereo_sample(left[sample] * gain, right[sample] * gain);
+        });
+        return meter.integrated();
+    }
     let mut block = vec![Vec::with_capacity(LOUDNESS_STEP); pcm.len()];
     limiter_gains(envelope, makeup, |sample, gain| {
         for (plane, channel) in block.iter_mut().zip(pcm) {
@@ -290,17 +388,26 @@ fn loudness_makeup(pcm: &[Vec<f32>], envelope: &[f32]) -> f32 {
 /// preview does not run, so it should move the level the preview plays at as little as it
 /// can. How far that goes is `LIMITER_MAX_MAKEUP_DB`'s story.
 fn limit_peaks(pcm: &mut PlanarPcm) {
-    let envelope = true_peak_envelope(pcm);
+    if true_peak_is_bounded_below_ceiling(pcm) {
+        return;
+    }
+    let sample_bound = true_peak_sample_bound();
+    // Pass 1 may apply up to LIMITER_MAX_MAKEUP_DB of makeup gain, so any skipped sub-block
+    // must stay below LIMITER_CEILING even at maximum makeup.
+    let max_makeup = 10.0f64.powf(LIMITER_MAX_MAKEUP_DB / 20.0);
+    let pass1_skip = (sample_bound / max_makeup) as f32;
+    let (envelope, _) = true_peak_envelope_with_skip(pcm, pass1_skip);
     if envelope.iter().all(|&peak| peak <= LIMITER_CEILING) {
         return;
     }
     let makeup = loudness_makeup(pcm, &envelope);
     apply_limiter(pcm, &envelope, makeup);
+    drop(envelope);
     // The envelope was read before the gain, and the gain moves across the dozen samples an
     // interpolated point is made of, so a sharp transient can come out a few thousandths of a
     // decibel over. One more pass on what was written catches it; its own gain is all but
     // flat, so what it leaves is smaller again by orders of magnitude.
-    let residual = true_peak_envelope(pcm);
+    let (residual, _) = true_peak_envelope_with_skip(pcm, sample_bound as f32);
     if residual.iter().any(|&peak| peak > LIMITER_CEILING) {
         apply_limiter(pcm, &residual, 1.0);
     }
@@ -360,6 +467,31 @@ impl LoudnessMeter {
         }
     }
 
+    #[inline]
+    fn push_stereo_sample(&mut self, left: f32, right: f32) {
+        let mut energy = 0.0f64;
+        for (sample, state) in [f64::from(left), f64::from(right)]
+            .into_iter()
+            .zip(self.state.iter_mut())
+        {
+            let mut x = sample;
+            for (c, z) in K_WEIGHTING.iter().zip(state.iter_mut()) {
+                let y = c[0] * x + z[0];
+                z[0] = c[1] * x - c[3] * y + z[1];
+                z[1] = c[2] * x - c[4] * y;
+                x = y;
+            }
+            energy += x * x;
+        }
+        self.partial += energy;
+        self.partial_len += 1;
+        if self.partial_len == LOUDNESS_STEP {
+            self.steps.push(self.partial / LOUDNESS_STEP as f64);
+            self.partial = 0.0;
+            self.partial_len = 0;
+        }
+    }
+
     fn push(&mut self, pcm: &[Vec<f32>]) {
         let len = pcm.first().map(Vec::len).unwrap_or(0);
         for index in 0..len {
@@ -416,10 +548,21 @@ const LOUDNESS_MAX_WINDOWS: usize = 24 * 60;
 /// Integrated loudness of every audio track in `path`, mixed exactly as the export mixes
 /// them (`decode_clip_audio`), over the whole file. `Ok(None)`: no audio, or only silence.
 pub fn measure_file_loudness(path: &str) -> Result<Option<f64>> {
+    measure_file_loudness_inner(path, None)
+}
+
+fn measure_file_loudness_inner(
+    path: &str,
+    control: Option<&ExportControl>,
+) -> Result<Option<f64>> {
     let mut meter = LoudnessMeter::new();
     for window in 0..LOUDNESS_MAX_WINDOWS {
+        if let Some(ctrl) = control {
+            ctrl.check()?;
+        }
         let start = window as f64 * LOUDNESS_WINDOW_SEC;
-        let Some((pcm, more)) = decode_audio_window(path, start, start + LOUDNESS_WINDOW_SEC)?
+        let Some((pcm, more)) =
+            decode_audio_window(path, start, start + LOUDNESS_WINDOW_SEC, control)?
         else {
             return Ok(None);
         };
@@ -453,10 +596,23 @@ fn loudness_gain_for(loudness: Option<f64>) -> f32 {
 /// every export job of every clip cut from the same file share one measurement. A file that
 /// cannot be read measures as 0 dB, the same degradation a clip without audio gets.
 pub fn loudness_gain_db(path: &str) -> f32 {
+    loudness_gain_db_inner(path, None).unwrap_or(0.0)
+}
+
+/// Cancellable variant of [`loudness_gain_db`]: aborts promptly when `control` is cancelled
+/// without caching a partial or aborted measurement.
+pub fn loudness_gain_db_cancellable(path: &str, control: &ExportControl) -> Result<f32> {
+    loudness_gain_db_inner(path, Some(control))
+}
+
+fn loudness_gain_db_inner(path: &str, control: Option<&ExportControl>) -> Result<f32> {
+    if let Some(ctrl) = control {
+        ctrl.check()?;
+    }
     type Key = (String, u64, Option<SystemTime>);
-    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<OnceLock<f32>>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Mutex<Option<f32>>>>>> = OnceLock::new();
     let Ok(metadata) = std::fs::metadata(path) else {
-        return 0.0;
+        return Ok(0.0);
     };
     let key = (path.to_owned(), metadata.len(), metadata.modified().ok());
     let cell = CACHE
@@ -468,13 +624,45 @@ pub fn loudness_gain_db(path: &str) -> f32 {
         .clone();
     // Measured outside the map's lock: another file never waits on this one, and a second
     // request for the same file waits for the first measurement instead of repeating it.
-    *cell.get_or_init(|| match measure_file_loudness(path) {
-        Ok(loudness) => loudness_gain_for(loudness),
+    let mut slot = acquire_loudness_slot(&cell, control)?;
+    if let Some(ctrl) = control {
+        ctrl.check()?;
+    }
+    if let Some(cached) = *slot {
+        return Ok(cached);
+    }
+    match measure_file_loudness_inner(path, control) {
+        Ok(loudness) => {
+            let gain = loudness_gain_for(loudness);
+            *slot = Some(gain);
+            Ok(gain)
+        }
+        Err(error) if error.downcast_ref::<ExportCancelled>().is_some() => Err(error),
         Err(error) => {
             eprintln!("[audio] loudness of {path} not measured ({error:#}); left as recorded");
-            0.0
+            *slot = Some(0.0);
+            Ok(0.0)
         }
-    })
+    }
+}
+
+fn acquire_loudness_slot<'a>(
+    cell: &'a Mutex<Option<f32>>,
+    control: Option<&ExportControl>,
+) -> Result<MutexGuard<'a, Option<f32>>> {
+    let Some(ctrl) = control else {
+        return Ok(cell
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()));
+    };
+    loop {
+        ctrl.check()?;
+        match cell.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 /// Multiply every sample by the gain `gain_db` stands for. A no-op at 0 dB.
@@ -655,7 +843,17 @@ impl Drop for AudioTrackDecoder {
 /// défaut dans l'exporteur navigateur ; l'app n'emprunte plus ce chemin, d'où la même correction
 /// ici, dans le chemin natif.
 pub fn decode_clip_audio(path: &str, source_start_sec: f64, source_end_sec: f64) -> Result<Option<PlanarPcm>> {
-    Ok(decode_audio_window(path, source_start_sec, source_end_sec)?.map(|(pcm, _)| pcm))
+    Ok(decode_audio_window(path, source_start_sec, source_end_sec, None)?.map(|(pcm, _)| pcm))
+}
+
+/// Cancellable variant of [`decode_clip_audio`] that aborts demuxing/decoding when `control` is cancelled.
+pub fn decode_clip_audio_cancellable(
+    path: &str,
+    source_start_sec: f64,
+    source_end_sec: f64,
+    control: &ExportControl,
+) -> Result<Option<PlanarPcm>> {
+    Ok(decode_audio_window(path, source_start_sec, source_end_sec, Some(control))?.map(|(pcm, _)| pcm))
 }
 
 /// `decode_clip_audio`, plus whether the file still has audio past `source_end_sec`: what a
@@ -664,15 +862,20 @@ fn decode_audio_window(
     path: &str,
     source_start_sec: f64,
     source_end_sec: f64,
+    control: Option<&ExportControl>,
 ) -> Result<Option<(PlanarPcm, bool)>> {
-    unsafe { decode_clip_audio_inner(path, source_start_sec, source_end_sec) }
+    unsafe { decode_clip_audio_inner(path, source_start_sec, source_end_sec, control) }
 }
 
 unsafe fn decode_clip_audio_inner(
     path: &str,
     source_start_sec: f64,
     source_end_sec: f64,
+    control: Option<&ExportControl>,
 ) -> Result<Option<(PlanarPcm, bool)>> {
+    if let Some(ctrl) = control {
+        ctrl.check()?;
+    }
     let mut fmt: *mut AVFormatContext = ptr::null_mut();
     let cpath = CString::new(path)?;
     averr(
@@ -751,11 +954,18 @@ unsafe fn decode_clip_audio_inner(
     let mut packet = av_packet_alloc();
     let mut frame = av_frame_alloc();
     let mut input_eof = false;
+    let mut cancelled = false;
 
     // Une seule passe de démux alimente tous les décodeurs : chaque paquet est routé vers la
     // piste dont il porte l'index. On continue tant qu'AU MOINS une piste a encore quelque
     // chose à produire.
     while tracks.iter().any(|t| !t.reached_end && !t.decoder_eof) {
+        if let Some(ctrl) = control {
+            if ctrl.check().is_err() {
+                cancelled = true;
+                break;
+            }
+        }
         if !input_eof {
             let read = av_read_frame(fmt, packet);
             if read == AVERROR_EOF {
@@ -821,9 +1031,11 @@ unsafe fn decode_clip_audio_inner(
         }
     }
 
-    for track in tracks.iter_mut() {
-        if let Some(r) = track.resampler.as_mut() {
-            r.flush(&mut track.decoded)?;
+    if !cancelled {
+        for track in tracks.iter_mut() {
+            if let Some(r) = track.resampler.as_mut() {
+                r.flush(&mut track.decoded)?;
+            }
         }
     }
 
@@ -831,11 +1043,22 @@ unsafe fn decode_clip_audio_inner(
     av_packet_free(&mut packet);
     avformat_close_input(&mut fmt);
 
+    if cancelled {
+        return Err(ExportCancelled.into());
+    }
+
     let target_samples = (((source_end_sec - source_start_sec).max(0.0)
         * AUDIO_OUTPUT_SAMPLE_RATE as f64)
         .round()) as usize;
     // A track stops either on a frame at or past the window's end, or at the end of the file.
     let more = tracks.iter().any(|track| track.reached_end);
+    if let [track] = tracks.as_mut_slice() {
+        let origin = track.origin_sec.unwrap_or(source_start_sec);
+        let start = ((source_start_sec - origin) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round();
+        if start >= 0.0 && trim_decoded_window(&mut track.decoded, start as usize, target_samples) {
+            return Ok(Some((std::mem::take(&mut track.decoded), more)));
+        }
+    }
     let aligned: Vec<(f64, &PlanarPcm)> = tracks
         .iter()
         .map(|track| (track.origin_sec.unwrap_or(source_start_sec), &track.decoded))
@@ -844,6 +1067,21 @@ unsafe fn decode_clip_audio_inner(
         mix_aligned_tracks(&aligned, source_start_sec, target_samples),
         more,
     )))
+}
+
+// A complete single-track window can reuse the decoder's allocation.
+fn trim_decoded_window(pcm: &mut PlanarPcm, start: usize, len: usize) -> bool {
+    let end = start.saturating_add(len);
+    if pcm.iter().any(|plane| plane.len() < end) {
+        return false;
+    }
+    for plane in pcm {
+        if start != 0 {
+            plane.copy_within(start..end, 0);
+        }
+        plane.truncate(len);
+    }
+    true
 }
 
 /// Recadre chaque piste sur la MÊME fenêtre (`target_samples` échantillons à partir de
@@ -1377,7 +1615,7 @@ unsafe fn atempo_drain(
         }
         if ret < 0 {
             eprintln!(
-                "[openscreen-compositor] atempo: av_buffersink_get_frame a échoué (ret={ret}), repli WSOLA"
+                "[openscreen-compositor] atempo: av_buffersink_get_frame failed (ret={ret}), falling back to WSOLA"
             );
             return None;
         }
@@ -1390,7 +1628,7 @@ unsafe fn atempo_drain(
             || channels != AUDIO_OUTPUT_CHANNELS
         {
             eprintln!(
-                "[openscreen-compositor] atempo: trame de sortie inattendue (format={} canaux={channels}), repli WSOLA",
+                "[openscreen-compositor] atempo: unexpected output frame (format={} channels={channels}), falling back to WSOLA",
                 (*frame).format
             );
             av_frame_unref(frame);
@@ -1460,7 +1698,7 @@ unsafe fn atempo_pass(
         };
         let ctx = avfilter_graph_alloc_filter(graph, filter, cname.as_ptr());
         if ctx.is_null() {
-            eprintln!("[openscreen-compositor] atempo: alloc_filter({name}) a rendu null");
+            eprintln!("[openscreen-compositor] atempo: alloc_filter({name}) returned null");
             return None;
         }
         // Les options typées se posent entre l'alloc et l'init — `avfilter_init_str` fige la
@@ -1478,7 +1716,7 @@ unsafe fn atempo_pass(
             );
             if ret < 0 {
                 eprintln!(
-                    "[openscreen-compositor] atempo: av_opt_set({name}.{key}={value}) a échoué (ret={ret}), négociation laissée libre"
+                    "[openscreen-compositor] atempo: av_opt_set({name}.{key}={value}) failed (ret={ret}), negotiation left open"
                 );
             }
         }
@@ -1491,7 +1729,7 @@ unsafe fn atempo_pass(
         let ret = avfilter_init_str(ctx, args_ptr);
         if ret < 0 {
             eprintln!(
-                "[openscreen-compositor] atempo: init_str({name}, {:?}) a échoué (ret={ret})",
+                "[openscreen-compositor] atempo: init_str({name}, {:?}) failed (ret={ret})",
                 args.unwrap_or("")
             );
             return None;
@@ -1521,17 +1759,17 @@ unsafe fn atempo_pass(
             &[],
         )?;
         if avfilter_link(previous, 0, stage, 0) < 0 {
-            eprintln!("[openscreen-compositor] atempo: avfilter_link a échoué au maillon {index}");
+            eprintln!("[openscreen-compositor] atempo: avfilter_link failed at stage {index}");
             return None;
         }
         previous = stage;
     }
     if avfilter_link(previous, 0, sink_ctx, 0) < 0 {
-        eprintln!("[openscreen-compositor] atempo: avfilter_link vers le sink a échoué");
+        eprintln!("[openscreen-compositor] atempo: avfilter_link to the sink failed");
         return None;
     }
     if avfilter_graph_config(graph, ptr::null_mut()) < 0 {
-        eprintln!("[openscreen-compositor] atempo: avfilter_graph_config a échoué");
+        eprintln!("[openscreen-compositor] atempo: avfilter_graph_config failed");
         return None;
     }
 
@@ -1556,7 +1794,7 @@ unsafe fn atempo_pass(
         let count = ATEMPO_FEED_CHUNK.min(total_input - offset);
         let mut frame = av_frame_alloc();
         if frame.is_null() {
-            eprintln!("[openscreen-compositor] atempo: av_frame_alloc (feed) a échoué");
+            eprintln!("[openscreen-compositor] atempo: av_frame_alloc (feed) failed");
             return None;
         }
         (*frame).format = AVSampleFormat::AV_SAMPLE_FMT_FLT as i32;
@@ -1564,7 +1802,7 @@ unsafe fn atempo_pass(
         (*frame).nb_samples = count as i32;
         av_channel_layout_default(&mut (*frame).ch_layout, AUDIO_OUTPUT_CHANNELS as i32);
         if av_frame_get_buffer(frame, 0) < 0 {
-            eprintln!("[openscreen-compositor] atempo: av_frame_get_buffer (feed) a échoué");
+            eprintln!("[openscreen-compositor] atempo: av_frame_get_buffer (feed) failed");
             av_frame_free(&mut frame);
             return None;
         }
@@ -1585,7 +1823,7 @@ unsafe fn atempo_pass(
         let ret = av_buffersrc_add_frame(src_ctx, frame);
         av_frame_free(&mut frame);
         if ret < 0 {
-            eprintln!("[openscreen-compositor] atempo: av_buffersrc_add_frame (offset={offset}) a échoué (ret={ret})");
+            eprintln!("[openscreen-compositor] atempo: av_buffersrc_add_frame (offset={offset}) failed (ret={ret})");
             return None;
         }
         offset += count;
@@ -1598,7 +1836,7 @@ unsafe fn atempo_pass(
     // EOF : le graphe vide alors ses derniers grains.
     if !drained_to_eof {
         if av_buffersrc_add_frame(src_ctx, ptr::null_mut()) < 0 {
-            eprintln!("[openscreen-compositor] atempo: flush du buffersrc a échoué, repli WSOLA");
+            eprintln!("[openscreen-compositor] atempo: buffersrc flush failed, falling back to WSOLA");
             return None;
         }
         atempo_drain(sink_ctx, sink_frame.0, stretched, keep, &mut produced)?;
@@ -1677,13 +1915,35 @@ unsafe fn avfilter_atempo_stretch(
     // `stretch_pcm_to_length` est un repli WSOLA sur échec.
     if stretched[0].len() < target_samples {
         eprintln!(
-            "[openscreen-compositor] atempo: sortie de {} échantillons pour une cible de {target_samples} (vitesse {speed}, {} étages), repli WSOLA",
+            "[openscreen-compositor] atempo: output of {} samples for a target of {target_samples} (speed {speed}, {} stages), falling back to WSOLA",
             stretched[0].len(),
             factors.len()
         );
         return None;
     }
     Some(stretched)
+}
+
+/// Keep the decoded allocation when the source span and its output grid already agree.
+pub(crate) fn conform_owned_clip_pcm(
+    mut pcm: PlanarPcm,
+    speed_segments: &[SpeedSegment],
+    output_fps: f64,
+) -> PlanarPcm {
+    if let [segment] = speed_segments {
+        let rate = AUDIO_OUTPUT_SAMPLE_RATE as f64;
+        let input = ((segment.end_sec - segment.start_sec) * rate).round() as usize;
+        let output = (segment.frame_count as f64 / output_fps * rate).round() as usize;
+        let kept = input.min(pcm[0].len());
+        if kept.abs_diff(output) <= 1 {
+            for plane in &mut pcm {
+                plane.truncate(kept);
+                plane.resize(output, 0.0);
+            }
+            return pcm;
+        }
+    }
+    stretch_clip_pcm_by_speed(&pcm, speed_segments, output_fps)
 }
 
 /// Découpe le PCM gardé avec les mêmes spans et la même quantification frame que la vidéo.
@@ -1763,6 +2023,30 @@ pub fn build_audio_concat_plan(
         cursor += sample_count;
     }
     AudioConcatPlan { total_samples: cursor, segments }
+}
+
+/// Reuse the clip allocation when one segment covers the whole programme.
+pub(crate) fn assemble_owned_pcm(
+    mut clips: Vec<Option<PlanarPcm>>,
+    plan: &AudioConcatPlan,
+) -> PlanarPcm {
+    if let [segment] = plan.segments.as_slice() {
+        if !segment.silence
+            && segment.start_sample == 0
+            && segment.sample_count == plan.total_samples
+            && clips.len() == 1
+        {
+            if let Some(mut pcm) = clips[0].take() {
+                pcm.resize_with(AUDIO_OUTPUT_CHANNELS, Vec::new);
+                for channel in &mut pcm {
+                    channel.resize(plan.total_samples, 0.0);
+                }
+                return pcm;
+            }
+        }
+    }
+
+    assemble_concatenated_pcm(&clips, plan)
 }
 
 pub fn assemble_concatenated_pcm(
@@ -2246,6 +2530,68 @@ impl Drop for AacEncoder {
 #[cfg(test)]
 mod hold_tests {
     use super::*;
+
+    #[test]
+    fn owned_assembly_matches_the_existing_path() {
+        let take = Some(vec![vec![0.25; 12_000], vec![-0.5; 12_000]]);
+        for (counts, flags, clips) in [
+            (vec![1], vec![true], vec![take.clone()]),
+            (vec![20], vec![true], vec![take.clone()]),
+            (vec![1], vec![false], vec![take.clone()]),
+            (vec![6, 8], vec![true, true], vec![take.clone(), take.clone()]),
+        ] {
+            let plan = build_audio_concat_plan(&counts, &flags, 30.0);
+            let expected = assemble_concatenated_pcm(&clips, &plan);
+            assert_eq!(assemble_owned_pcm(clips, &plan), expected);
+        }
+    }
+
+    #[test]
+    fn single_clip_fast_path_respects_leading_and_trailing_silence() {
+        let plan = AudioConcatPlan {
+            total_samples: 8,
+            segments: vec![AudioConcatSegmentPlan {
+                start_sample: 2,
+                sample_count: 3,
+                silence: false,
+            }],
+        };
+        let pcm = vec![Some(vec![vec![1.0, 2.0, 3.0, 4.0]; AUDIO_OUTPUT_CHANNELS])];
+        let out = assemble_owned_pcm(pcm, &plan);
+        assert_eq!(
+            out,
+            vec![vec![0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0]; AUDIO_OUTPUT_CHANNELS]
+        );
+    }
+
+    #[test]
+    fn complete_decoded_window_reuses_its_planes() {
+        let mut pcm = vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]];
+        let allocation = pcm[0].as_ptr();
+        assert!(!trim_decoded_window(&mut pcm, 1, 3));
+        assert!(trim_decoded_window(&mut pcm, 1, 2));
+        assert_eq!(pcm, vec![vec![2.0, 3.0], vec![5.0, 6.0]]);
+        assert_eq!(pcm[0].as_ptr(), allocation);
+    }
+
+    #[test]
+    fn owned_conformance_pads_to_the_same_frame_boundary() {
+        let segment = SpeedSegment {
+            start_sec: 1.0,
+            end_sec: 1.0 + 1_599.0 / AUDIO_OUTPUT_SAMPLE_RATE as f64,
+            speed: 1.0,
+            output_start_sec: 0.0,
+            first_frame: 0,
+            frame_count: 1,
+        };
+        let pcm = vec![vec![0.25; 1_601]; AUDIO_OUTPUT_CHANNELS];
+        let allocation = pcm[0].as_ptr();
+        let expected = stretch_clip_pcm_by_speed(&pcm, &[segment], 30.0);
+        let actual = conform_owned_clip_pcm(pcm, &[segment], 30.0);
+        assert_eq!(actual, expected);
+        assert_eq!(actual[0][1_599], 0.0);
+        assert_eq!(actual[0].as_ptr(), allocation);
+    }
 
     /// Les images tenues allongent le CRÉNEAU audio du clip sans allonger son PCM, et
     /// `assemble_concatenated_pcm` laisse des zéros dans ce qui dépasse. Le silence d'une
@@ -2906,9 +3252,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("openscreen-loudness-{}.wav", std::process::id()));
         write_wav(&path, &tone_segments(&[(-23.0, 5.0), (-29.0, 115.0), (-23.0, 5.0)]));
         let file = path.to_str().unwrap();
-        let (_, more) = decode_audio_window(file, 60.0, 120.0).unwrap().unwrap();
+        let (_, more) = decode_audio_window(file, 60.0, 120.0, None).unwrap().unwrap();
         assert!(more, "audio continues past 120 s");
-        let (_, more) = decode_audio_window(file, 120.0, 180.0).unwrap().unwrap();
+        let (_, more) = decode_audio_window(file, 120.0, 180.0, None).unwrap().unwrap();
         assert!(!more, "the file ends at 125 s");
         let measured = measure_file_loudness(file).unwrap();
         let expected = loudness_of(&tone_segments(&[(-23.0, 5.0), (-29.0, 115.0), (-23.0, 5.0)]));
@@ -2916,6 +3262,29 @@ mod tests {
         assert!(
             (measured.unwrap() - expected.unwrap()).abs() < 0.05,
             "file walk {measured:?} vs whole signal {expected:?}"
+        );
+    }
+
+    #[test]
+    fn cancelling_loudness_measurement_does_not_poison_cache() {
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-loudness-cancel-{}.wav",
+            std::process::id()
+        ));
+        write_wav(&path, &tone_segments(&[(-24.0, 1.5)]));
+        let file = path.to_str().unwrap();
+
+        let control = ExportControl::default();
+        control.cancel();
+        let err = loudness_gain_db_cancellable(file, &control)
+            .expect_err("cancelled control should abort loudness measurement");
+        assert!(err.downcast_ref::<ExportCancelled>().is_some());
+
+        let uncancelled_gain = loudness_gain_db(file);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            uncancelled_gain > 1.0,
+            "cache must remain unpoisoned after cancellation (got {uncancelled_gain} dB)"
         );
     }
 
@@ -2929,6 +3298,37 @@ mod tests {
         let pcm = sine(1.0);
         let result = finish_audio(pcm.clone(), SceneAudio { gain_db: 0.0 });
         assert_eq!(result, pcm, "the limiter must be transparent below its ceiling");
+    }
+
+    #[test]
+    fn true_peak_windows_keep_the_same_samples_across_block_boundaries() {
+        let len = 2 * TRUE_PEAK_BLOCK_SAMPLES + 24;
+        let pcm: PlanarPcm = [7, 11]
+            .into_iter()
+            .map(|step| (0..len).map(|i| ((i * step) % 31) as f32 / 15.0 - 1.0).collect())
+            .collect();
+        let envelope = true_peak_envelope(&pcm);
+        let margin = 2 * TRUE_PEAK_HALF_TAPS;
+        for boundary in [TRUE_PEAK_BLOCK_SAMPLES, 2 * TRUE_PEAK_BLOCK_SAMPLES] {
+            let start = boundary - margin;
+            let end = boundary + margin;
+            let excerpt: PlanarPcm = pcm.iter().map(|channel| channel[start..end].to_vec()).collect();
+            let reference = true_peak_envelope(&excerpt);
+            assert_eq!(
+                &envelope[boundary - 2..boundary + 2],
+                &reference[margin - 2..margin + 2],
+            );
+        }
+    }
+
+    #[test]
+    fn the_sample_bound_never_skips_an_intersample_peak() {
+        let quiet = vec![vec![0.1; 64], vec![-0.1; 64]];
+        assert!(true_peak_is_bounded_below_ceiling(&quiet));
+
+        let near_ceiling = vec![vec![LIMITER_CEILING * 0.99; 64]];
+        assert!(!true_peak_is_bounded_below_ceiling(&near_ceiling));
+        assert!(true_peak_envelope(&near_ceiling).iter().any(|&peak| peak > LIMITER_CEILING));
     }
 
     #[test]
@@ -3118,7 +3518,10 @@ mod tests {
         // crests back over full scale), raised by the loudness gain: the export read +0.5 dBTP.
         let mut recording = through_aac(&voice(8.0, 1.0, 2.0), "clipped-recording");
         let gain = loudness_gain_for(loudness_of(&recording));
-        assert!(gain > 1.0, "the fixture needs raising, like #1157's +1.6 dB: {gain}");
+        // Any raise will do: how much depends on the AAC encoder's version (ffmpeg 9.0 asks
+        // +1.24 dB of this fixture, 9.1 +0.95, #1157 asked +1.6). The crests over full scale,
+        // checked just below, are what the test needs.
+        assert!(gain > 0.0, "the fixture needs raising, like #1157's +1.6 dB: {gain}");
         apply_gain_db(&mut recording, gain);
         assert_lufs(loudness_of(&recording), -16.0);
         let hot = true_peak_dbtp(&recording);
@@ -3281,5 +3684,68 @@ mod tests {
         assert!((ducked[0][24_000] - 0.5).abs() < 1e-6, "in the clear");
         let under = 0.5 * 10.0f32.powf(DUCK_DEPTH_DB / 20.0);
         assert!((ducked[0][72_000] - under).abs() < 1e-4, "under the voice: {}", ducked[0][72_000]);
+    }
+
+    #[test]
+    fn subblock_true_peak_skip_matches_full_limiter_and_skips_quiet_stretches() {
+        fn unskipped_limit_peaks(pcm: &mut PlanarPcm) {
+            if true_peak_is_bounded_below_ceiling(pcm) {
+                return;
+            }
+            let envelope = true_peak_envelope(pcm);
+            if envelope.iter().all(|&peak| peak <= LIMITER_CEILING) {
+                return;
+            }
+            let makeup = loudness_makeup(pcm, &envelope);
+            apply_limiter(pcm, &envelope, makeup);
+            let residual = true_peak_envelope(&*pcm);
+            if residual.iter().any(|&peak| peak > LIMITER_CEILING) {
+                apply_limiter(pcm, &residual, 1.0);
+            }
+        }
+
+        let len = 48_000usize;
+        let quiet: Vec<f32> = (0..len).map(|i| 0.25 * (i as f32 * 0.03).sin()).collect();
+
+        // Bursty speech + peaks sitting directly on 256-sample and 16_384-sample boundaries.
+        let mut bursty = quiet.clone();
+        for pos in [255usize, 256, 257, 16_383, 16_384, 16_385, 32_000] {
+            bursty[pos] = 0.99;
+            bursty[pos + 1] = -0.95;
+        }
+
+        // Clipped signal (+3 dBFS equivalent alternating waveform).
+        let clipped: Vec<f32> = (0..len)
+            .map(|i| if (i / 18) % 2 == 0 { 1.4 } else { -1.4 })
+            .collect();
+
+        for (label, signal) in [
+            ("quiet", quiet),
+            ("bursty_boundaries", bursty),
+            ("clipped", clipped),
+        ] {
+            let pcm_orig = vec![signal.clone(), signal.iter().map(|s| s * 0.92).collect()];
+            let mut actual = pcm_orig.clone();
+            let mut reference = pcm_orig;
+            limit_peaks(&mut actual);
+            unskipped_limit_peaks(&mut reference);
+            for (ch, (a, r)) in actual.iter().zip(&reference).enumerate() {
+                assert_eq!(a, r, "{label} channel {ch} diverged from unskipped reference");
+            }
+            let peak = true_peak_envelope(&actual).into_iter().fold(0.0f32, f32::max);
+            assert!(
+                peak <= LIMITER_CEILING * 1.000_01,
+                "{label} exceeded ceiling: {peak} > {LIMITER_CEILING}"
+            );
+        }
+
+        // Verify quiet sub-blocks are genuinely skipped while boundary spikes stay accurate.
+        let mut sparse = vec![vec![0.01f32; 32_768]; 2];
+        sparse[0][16_384] = 0.98;
+        let max_makeup = 10.0f64.powf(LIMITER_MAX_MAKEUP_DB / 20.0);
+        let pass1_skip = (true_peak_sample_bound() / max_makeup) as f32;
+        let (env, skipped) = true_peak_envelope_with_skip(&sparse, pass1_skip);
+        assert!(skipped > 200, "expected quiet sub-blocks skipped, got {skipped}");
+        assert!((env[16_384] - true_peak_envelope(&sparse)[16_384]).abs() < 1e-6);
     }
 }

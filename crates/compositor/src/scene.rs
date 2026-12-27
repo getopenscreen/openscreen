@@ -282,6 +282,8 @@ pub struct SceneEffects {
     pub blur: f32,
     /// 0..1 force de l'ombre.
     pub shadow: f32,
+    #[serde(default)]
+    pub webcam_shadow: Option<f32>,
     /// Slider Roundness, en FRACTION du petit côté du cadre de sortie.
     ///
     /// Toute longueur qui traverse ce contrat est une fraction, jamais un nombre de pixels, et
@@ -664,6 +666,34 @@ pub struct SceneShaderEffect {
     /// Les valeurs, déjà normalisées par l'app : un nombre, ou 2 ou 4 floats.
     #[serde(default)]
     pub values: std::collections::HashMap<String, ShaderParamValue>,
+    /// Les paramètres animés : nom → images clés triées par `at_sec`. Une piste remplace la valeur
+    /// de `values` ; absente (le cas courant), le paramètre garde sa valeur fixe.
+    #[serde(default)]
+    pub animate: std::collections::HashMap<String, Vec<ShaderKeyframe>>,
+    /// Le fichier de l'image que lit `image()` (PNG ou JPEG). Absent, le cas courant : l'effet
+    /// n'a ni `image()` ni son binding, et compile comme avant que les images existent.
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+/// Une image clé d'un paramètre animé. `at_sec` est compté depuis le début de la pilule, sur
+/// l'horloge de `ctx.region.z`. La courbe va de cette image clé à la suivante : linéaire par
+/// défaut, `bezier` (x1, y1, x2, y2), `spring` (le rebond, 0 à 0,9) ou `hold` (palier).
+///
+/// Des champs optionnels plutôt qu'une enum, pour la même raison que `SceneAnnotation::space` :
+/// une forme de courbe inconnue d'un binaire plus ancien retombe sur le linéaire au lieu de faire
+/// échouer toute la scène.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShaderKeyframe {
+    pub at_sec: f32,
+    pub value: ShaderParamValue,
+    #[serde(default)]
+    pub bezier: Option<[f32; 4]>,
+    #[serde(default)]
+    pub spring: Option<f32>,
+    #[serde(default)]
+    pub hold: bool,
 }
 
 fn default_contract() -> u32 {
@@ -953,6 +983,11 @@ pub struct Scene {
     /// Crop écran par clip, dans le même ordre que `clips` (`cropByClip` côté TS).
     #[serde(default)]
     pub crop_by_clip: Vec<Option<SceneCrop>>,
+    /// Half turn of each clip's main picture, same order as `clips` (`rotationByClip` on
+    /// the TS side). Values are 0 or 180; any other u16 is treated as upright. Absent in every
+    /// scene written before it.
+    #[serde(default)]
+    pub rotation_by_clip: Vec<u16>,
     /// Effet d'arrière-plan de la webcam. Absent = aucun effet.
     #[serde(default)]
     pub webcam_effect: Option<SceneWebcamEffect>,
@@ -965,7 +1000,127 @@ pub struct Scene {
     pub output: SceneOutput,
 }
 
+/// What `Scene::cursor_breaks` returns: the break sets a cursor track needs, one smoothed
+/// track each, which of them the clip reads, and the source window of the clip's chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorBreaks {
+    pub sets: Vec<Vec<f32>>,
+    pub active: usize,
+    pub window: (f32, f32),
+}
+
+impl CursorBreaks {
+    /// The breaks the clip's track is smoothed with.
+    pub fn active_set(&self) -> &[f32] {
+        &self.sets[self.active]
+    }
+}
+
 impl Scene {
+    /// Whether clip `index` goes on exactly where the clip before it stopped, on the same file:
+    /// a split with nothing removed between the two.
+    fn continues_previous_clip(&self, index: usize) -> bool {
+        let (Some(previous), Some(clip)) =
+            (index.checked_sub(1).and_then(|i| self.clips.get(i)), self.clips.get(index))
+        else {
+            return false;
+        };
+        previous.screen_path == clip.screen_path
+            && (previous.source_end_sec - clip.source_start_sec).abs() < 1e-3
+    }
+
+    /// The first clip of the chain clip `clip_index` belongs to: the run of clips that play one
+    /// unbroken stretch of one file. A cut (footage removed, or another file) starts a new chain;
+    /// a plain split does not.
+    pub fn cursor_chain_start(&self, clip_index: usize) -> Option<usize> {
+        self.clips.get(clip_index)?;
+        let mut start = clip_index;
+        while self.continues_previous_clip(start) {
+            start -= 1;
+        }
+        Some(start)
+    }
+
+    /// Where the cursor spring restarts while clip `clip_index` plays
+    /// (`CursorTrack::smoothed_with_breaks`): the source start of its chain
+    /// (`cursor_chain_start`), and nothing else. Every clip of a chain gets the same restart, so
+    /// a plain split neither resets the cursor nor forgets the cut the chain started at; another
+    /// clip's start on the same file is no cut in this one and never resets it mid-window. The
+    /// clips are addressed by index, as everywhere else in the scene, so no path comparison
+    /// picks the clip.
+    pub fn cursor_break_for_clip(&self, clip_index: usize) -> Option<f32> {
+        let start = self.cursor_chain_start(clip_index)?;
+        Some(self.clips[start].source_start_sec as f32)
+    }
+
+    /// Every chain of the timeline (`cursor_chain_start`) as its first clip and the source window
+    /// it plays, in timeline order.
+    fn cursor_chains(&self) -> Vec<(usize, f64, f64)> {
+        let mut chains: Vec<(usize, f64, f64)> = Vec::new();
+        for (index, clip) in self.clips.iter().enumerate() {
+            match chains.last_mut() {
+                Some(chain) if self.continues_previous_clip(index) => chain.2 = clip.source_end_sec,
+                _ => chains.push((index, clip.source_start_sec, clip.source_end_sec)),
+            }
+        }
+        chains
+    }
+
+    /// Whether clips `a` and `b` read one cursor track: the same file, turned the same way.
+    fn same_cursor_track(&self, a: usize, b: usize) -> bool {
+        let turned = |i: usize| self.rotation_by_clip.get(i) == Some(&180);
+        self.clips[a].screen_path == self.clips[b].screen_path
+            && turned(a) == turned(b)
+    }
+
+    /// The smoothed cursor tracks the chains on clip `clip_index`'s track need, and the one it
+    /// reads. A track restarts its spring at every break it is given, so one track serves every
+    /// chain whose window holds no other chain's start: in a timeline of plain trims and cuts,
+    /// one track for the whole file, and crossing a cut changes no track. Only chains that
+    /// overlap, the same footage played twice, need a track of their own. Preview and export
+    /// both read this, so they smooth with the same breaks.
+    pub fn cursor_breaks(&self, clip_index: usize) -> Option<CursorBreaks> {
+        // The smoother's own tolerance (`serves` in live.rs): a chain that ends even half a
+        // millisecond after another chain's start must not share its restart.
+        const EPS: f64 = 1e-6;
+        self.clips.get(clip_index)?;
+        let chains = self.cursor_chains();
+        let mine = chains.iter().rposition(|chain| chain.0 <= clip_index)?;
+        let inside = |t: f64, (start, end): (f64, f64)| t > start + EPS && t < end - EPS;
+        let mut groups: Vec<Vec<(f64, f64)>> = Vec::new();
+        let mut active = 0;
+        for (k, &(first, start, end)) in chains.iter().enumerate() {
+            if !self.same_cursor_track(first, chains[mine].0) {
+                continue;
+            }
+            let fits = |group: &Vec<(f64, f64)>| {
+                group.iter().all(|&other| !inside(other.0, (start, end)) && !inside(start, other))
+            };
+            let group = match groups.iter().position(fits) {
+                Some(group) => group,
+                None => {
+                    groups.push(Vec::new());
+                    groups.len() - 1
+                }
+            };
+            groups[group].push((start, end));
+            if k == mine {
+                active = group;
+            }
+        }
+        let sets = groups
+            .iter()
+            .map(|group| {
+                let mut breaks: Vec<f32> = group.iter().map(|&(start, _)| start as f32).collect();
+                breaks.sort_by(f32::total_cmp);
+                breaks.dedup();
+                breaks
+            })
+            .collect();
+        let (_, start, end) = chains[mine];
+        Some(CursorBreaks { sets, active, window: (start as f32, end as f32) })
+    }
+
     pub fn layout_at(&self, t: f32) -> Option<SampledLayout<'_>> {
         self.layout_regions.iter().find(|r| r.clip_index == self.active_clip_index
             && t >= r.start_sec && t < r.end_sec).map(|r| r.sample(t))
@@ -973,6 +1128,11 @@ impl Scene {
     /// Parse le JSON produit par `buildSceneDescription` (TS).
     pub fn from_json(json: &str) -> anyhow::Result<Scene> {
         Ok(serde_json::from_str(json)?)
+    }
+
+    /// Whether the clip being composed is turned by 180°.
+    pub fn screen_turned(&self) -> bool {
+        self.rotation_by_clip.get(self.active_clip_index) == Some(&180)
     }
 
     /// Copie de scène limitée aux régions du clip actif. `clipIndex` est l'identité fiable
@@ -1382,6 +1542,25 @@ mod annotation_tests {
     }
 
     #[test]
+    fn rotation_by_clip_defaults_empty_and_reads_the_active_clip() {
+        let scene = Scene::from_json(&scene_json("[]")).expect("parse");
+        assert!(scene.rotation_by_clip.is_empty());
+        assert!(!scene.screen_turned());
+        let mut turned = scene.clone();
+        turned.rotation_by_clip = vec![0, 180];
+        assert!(!turned.for_clip_window(0, 0.0, 1.0).screen_turned());
+        assert!(turned.for_clip_window(1, 0.0, 1.0).screen_turned());
+        // Only a half turn counts; anything else stays upright.
+        turned.rotation_by_clip = vec![90];
+        assert!(!turned.for_clip_window(0, 0.0, 1.0).screen_turned());
+        // The field arrives from the app as `rotationByClip`.
+        let json = scene_json("[]").replace(r#""cropByClip":[]"#, r#""cropByClip":[],"rotationByClip":[180]"#);
+        let parsed = Scene::from_json(&json).expect("parse rotationByClip");
+        assert_eq!(parsed.rotation_by_clip, vec![180]);
+        assert!(parsed.screen_turned());
+    }
+
+    #[test]
     fn for_clip_window_still_falls_back_to_window_overlap_without_a_clip_index() {
         // Vieux payload : rien ne dit à quel clip la région appartient, le chevauchement de
         // fenêtre reste la seule réponse disponible. C'est le REPLI, pas une seconde condition.
@@ -1395,5 +1574,107 @@ mod annotation_tests {
             filtered.annotations.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
             vec!["in-window"]
         );
+    }
+}
+
+#[cfg(test)]
+mod cursor_break_tests {
+    use super::*;
+
+    fn scene_with_clips(clips: &[(&str, f64, f64)]) -> Scene {
+        let clips: Vec<String> = clips
+            .iter()
+            .map(|(path, start, end)| {
+                format!(
+                    r#"{{"screenPath":"{path}","webcamPath":"","sourceStartSec":{start},"sourceEndSec":{end},"webcamOffsetSec":0}}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r##"{{"clips":[{}],"layout":{{"preset":"no-webcam","webcamSize":1,"webcamShape":"rectangle","webcamMirror":false,"webcamPosition":null,"webcamReactiveZoom":false}},"effects":{{"padding":0,"blur":false,"shadow":0,"roundnessFrac":0,"motionBlur":0}},"background":{{"kind":"color","color":"#000000"}},"zoomRegions":[],"cursor":{{"show":false,"size":1,"smoothing":0,"motionBlur":0,"clickBounce":0,"clipToBounds":false,"theme":"default"}},"cropByClip":[],"output":{{"width":1920,"height":1080,"fps":30}}}}"##,
+            clips.join(",")
+        );
+        Scene::from_json(&json).expect("scene")
+    }
+
+    #[test]
+    fn each_clip_restarts_at_its_own_start_only() {
+        // A = [0, 6] and B = [2, 4] on one file: B's start is no cut inside A.
+        let scene = scene_with_clips(&[("a.mp4", 0.0, 6.0), ("a.mp4", 2.0, 4.0)]);
+        assert_eq!(scene.cursor_break_for_clip(0), Some(0.0));
+        assert_eq!(scene.cursor_break_for_clip(1), Some(2.0));
+        assert_eq!(scene.cursor_break_for_clip(2), None, "no such clip");
+    }
+
+    #[test]
+    fn a_clip_that_continues_the_one_before_it_does_not_restart() {
+        // A trim removed 4..6: the segment after the cut restarts, a plain split at 2 does not.
+        let scene = scene_with_clips(&[
+            ("C:/Capture.mp4", 0.0, 2.0),
+            ("C:/Capture.mp4", 2.0, 4.0),
+            ("C:/Capture.mp4", 6.0, 9.0),
+            ("other.mp4", 9.0, 12.0),
+        ]);
+        assert_eq!(scene.cursor_break_for_clip(1), Some(0.0), "same file, source runs on");
+        assert_eq!(scene.cursor_break_for_clip(2), Some(6.0), "footage was removed before it");
+        assert_eq!(scene.cursor_break_for_clip(3), Some(9.0), "another file");
+    }
+
+    #[test]
+    fn case_distinct_sidecar_paths_have_distinct_restarts() {
+        let scene = scene_with_clips(&[("Take.mp4", 0.0, 2.0), ("take.mp4", 2.0, 4.0)]);
+        assert_eq!(scene.cursor_break_for_clip(1), Some(2.0));
+        assert_eq!(scene.cursor_breaks(0).unwrap().active_set(), &[0.0]);
+        assert_eq!(scene.cursor_breaks(1).unwrap().active_set(), &[2.0]);
+    }
+
+    #[test]
+    fn a_split_after_a_cut_keeps_the_restart_of_the_cut() {
+        // [0, 1], then a cut to 2, then a plain split at 2.05: the third clip must keep the
+        // restart at 2, or it falls back on a spring that crossed the removed footage.
+        let scene = scene_with_clips(&[("a.mp4", 0.0, 1.0), ("a.mp4", 2.0, 2.05), ("a.mp4", 2.05, 4.0)]);
+        assert_eq!(scene.cursor_chain_start(1), Some(1));
+        assert_eq!(scene.cursor_chain_start(2), Some(1));
+        assert_eq!(scene.cursor_break_for_clip(1), Some(2.0));
+        assert_eq!(scene.cursor_break_for_clip(2), Some(2.0), "the chain's restart, not none");
+    }
+
+    #[test]
+    fn cuts_that_do_not_overlap_share_one_track() {
+        // Two trims on one file and another file between: one track per file, so crossing a
+        // cut never asks for another one.
+        let scene = scene_with_clips(&[
+            ("a.mp4", 0.0, 2.0),
+            ("a.mp4", 3.0, 5.0),
+            ("b.mp4", 0.0, 1.0),
+            ("a.mp4", 7.0, 9.0),
+        ]);
+        let first = scene.cursor_breaks(0).unwrap();
+        assert_eq!(first.sets, vec![vec![0.0, 3.0, 7.0]]);
+        assert_eq!(first.window, (0.0, 2.0));
+        assert_eq!(scene.cursor_breaks(3).unwrap().active_set(), first.active_set());
+        assert_eq!(scene.cursor_breaks(2).unwrap().sets, vec![vec![0.0]], "b's own track");
+    }
+
+    #[test]
+    fn a_chain_that_ends_just_after_another_starts_does_not_share_its_restart() {
+        // [0, 2.0005) still plays at 2, where the chain [2, 4) restarts.
+        let scene = scene_with_clips(&[("a.mp4", 0.0, 2.0005), ("b.mp4", 0.0, 1.0), ("a.mp4", 2.0, 4.0)]);
+        assert_eq!(scene.cursor_breaks(0).unwrap().active_set(), &[0.0][..]);
+        assert_eq!(scene.cursor_breaks(2).unwrap().active_set(), &[2.0][..]);
+        let touching = scene_with_clips(&[("a.mp4", 0.0, 2.0), ("b.mp4", 0.0, 1.0), ("a.mp4", 2.0, 4.0)]);
+        assert_eq!(touching.cursor_breaks(0).unwrap().sets, vec![vec![0.0, 2.0]], "disjoint windows share");
+    }
+
+    #[test]
+    fn footage_played_twice_gets_a_track_of_its_own() {
+        // B = [2, 4] plays inside A = [0, 6]: its restart at 2 must not reach A.
+        let scene = scene_with_clips(&[("a.mp4", 0.0, 6.0), ("a.mp4", 2.0, 4.0), ("a.mp4", 8.0, 9.0)]);
+        let a = scene.cursor_breaks(0).unwrap();
+        let b = scene.cursor_breaks(1).unwrap();
+        assert_eq!(a.sets, vec![vec![0.0, 8.0], vec![2.0]]);
+        assert_eq!((a.active_set(), b.active_set()), (&[0.0, 8.0][..], &[2.0][..]));
+        assert_eq!(scene.cursor_breaks(2).unwrap().active_set(), &[0.0, 8.0][..]);
+        assert_eq!(scene.cursor_breaks(3), None, "no such clip");
     }
 }

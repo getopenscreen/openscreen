@@ -36,15 +36,15 @@ OpenScreen 是一款免费的录屏与视频剪辑软件，采用 MIT 许可证�
 - **github.com，每种语言一次**。在带 GPU 的电脑上，第一次进行英语或法语转录时，还会下载为每个词重新计时的模型：英语约 110 MB，法语约 350 MB。
 - **github.com 和 api.github.com**。能够自动更新的版本在启动一分钟后检查一次新版本，之后每六小时检查一次，你手动检查时也会连接。它们会在后台下载新版本并显示更新按钮；在你点击之前不会安装任何内容。
 - **fonts.googleapis.com，仅限 1.x 中添加的字体**。在早期版本中添加的自定义标注字体仍会在启动时加载，尽管 2.x 已不再绘制它。
-- **PostHog，每天一次**。活跃安装数的匿名计数，发送到 PostHog 位于欧盟的服务器。它包含应用版本、操作系统、处理器架构、应用的安装方式、应用是被直接使用还是由 AI 智能体通过其 MCP 服务器使用，以及这是否为当周和当月的首次计数。仅此而已：没有安装标识符（每次计数都使用新的随机 ID），不保留 IP 地址，不涉及你的录制内容。要关闭它，请在托盘菜单中取消勾选**发送匿名使用计数**，或设置 `DO_NOT_TRACK=1`。
+- **PostHog，每天一次**。活跃安装数的匿名计数，发送到 PostHog 位于欧盟的服务器。它包含应用版本、操作系统、处理器架构、应用的安装方式、应用是被直接使用还是由 AI 智能体通过其 MCP 服务器使用，这是否为当周和当月的首次计数、应用的安装周，以及自上次计数以来 AI 智能体调用 MCP 服务器每个工具的次数：只有工具名称和一个数字，绝不包含传给工具的内容。仅此而已：没有安装标识符（每次计数都使用新的随机 ID），不保留 IP 地址，不涉及你的录制内容。要关闭它，请在托盘菜单中取消勾选**发送匿名使用计数**，或设置 `DO_NOT_TRACK=1`。
 - **你的 AI 提供方，仅在你连接之后**。聊天编辑会发送你的消息以及它读取的项目数据，例如时间轴和转录文本。字幕翻译会发送字幕文本。在你连接提供方之前，这两项功能都处于关闭状态。请参阅 [AI 编辑](./ai-editing.md)。
 
 ## OpenScreen 会收集分析数据或崩溃报告吗？ {#does-openscreen-collect-analytics-or-crash-reports}
 
-**每天一次匿名计数，仅此而已**。应用中不包含任何分析或崩溃报告 SDK，也没有任何东西会记录你在应用中的操作。
+**每天一次匿名计数，仅此而已**。应用中不包含任何分析或崩溃报告 SDK，也没有任何东西会记录你在应用中的操作。关于使用情况，计数只包含 AI 智能体调用 MCP 服务器每个工具的次数。
 
 - 应用每天报告一次有一个安装处于活跃状态。[OpenScreen 可以离线使用吗？](#does-openscreen-work-offline)准确列出了该计数包含的内容以及关闭方法。
-- 该计数不带安装标识符：每次计数都使用新的随机 ID，其中也没有其他专属于你电脑的信息。
+- 该计数不带安装标识符：每次计数都使用新的随机 ID，其中也没有其他专属于你电脑的信息。其中的安装周（例如 `2026-W44`）就是安装的那一周，同一周安装的所有人都相同，并非标识符。
 - AI 提供方的密钥通过 Electron 的 `safeStorage` 加密存储。如果无法加密，密钥就不会被保存。
 
 ## 安装 OpenScreen 安全吗？ {#is-openscreen-safe-to-install}
@@ -79,7 +79,7 @@ OpenScreen 是一款免费的录屏与视频剪辑软件，采用 MIT 许可证�
 ## 可以通过 winget、Homebrew 或 Flathub 安装 OpenScreen 吗？ {#can-i-install-openscreen-with-winget-homebrew-or-flathub}
 
 - **winget**：可以，通过 Store 源安装：`winget install --source msstore OpenScreen`。
-- **Homebrew**：可以，通过官方 tap 安装：`brew install --cask getopenscreen/openscreen/openscreen`。每次发布稳定版都会更新这个 cask。
+- **Homebrew**：可以。从 Homebrew 主 cask 列表安装：`brew install --cask openscreen`，或通过官方 tap 安装：`brew install --cask getopenscreen/openscreen/openscreen`。两者都会随每个稳定版更新。旧的 `siddharthvaddem/openscreen` tap 停留在 v1.5.0。
 - **Flathub**：没有上架。
 
 ## 这是原版 OpenScreen 项目吗？ {#is-this-the-original-openscreen-project}
@@ -88,7 +88,7 @@ OpenScreen 是一款免费的录屏与视频剪辑软件，采用 MIT 许可证�
 
 - Siddharth Vaddem 创建了 OpenScreen，并在 v1.5.0 之后归档了[原始仓库](https://github.com/siddharthvaddem/openscreen)。
 - 经他同意，开发迁移到了 [getopenscreen/openscreen](https://github.com/getopenscreen/openscreen)，沿用相同的名称和相同的 MIT 许可证。
-- 已归档的 README 称本项目是由一位核心贡献者主导、社区驱动的衍生项目。这位贡献者就是 Etienne Lescot，由他负责维护。README 中的链接 github.com/EtienneLescot/openscreen 会重定向到当前仓库。
+- 已归档的 README 现在指向本仓库。本项目由原项目的核心贡献者之一 Etienne Lescot 维护。
 - 已归档的仓库不再更新。交接经过见 [Picking up OpenScreen（英文）](/blog/2026/06/15/picking-up-openscreen/)。
 
 ## OpenScreen 与 openscreen.io 或 openscreen.net 有关系吗？ {#is-openscreen-related-to-openscreenio-or-openscreennet}
@@ -144,7 +144,7 @@ reg delete HKCU\Environment /v OPENSCREEN_DISABLE_CONTENT_PROTECTION /f
 
 - **在线托管分享**。没有分享链接、云存储、团队空间或评论功能。你的文件保留在你的磁盘上。请参阅 [OpenScreen 作为 Loom 替代方案](/alternatives/loom/)。
 - **直播**。请参阅 [OpenScreen 与 OBS Studio 对比](/compare/openscreen-vs-obs/)。
-- **字幕文件**。字幕会烧录进视频，不支持导出 SRT 或 VTT。请参阅[字幕](./captions.md)。
+- **来自编辑器或 CLI 的字幕文件**。两者都会把字幕烧录进视频，不会写出 SRT 或 VTT 文件；AI 代理可以用 `exportCaptions` 写出。请参阅[字幕](./captions.md)。
 - **移动端**。没有移动应用，也不能录制 iOS 或 Android。
 
 ## 如何开始使用？ {#how-do-i-get-started}

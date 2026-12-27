@@ -3,6 +3,7 @@
 // DocumentService on a temp directory for the projects that are not open.
 
 import { spawnSync } from "node:child_process";
+import { getEventListeners } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -27,7 +28,7 @@ import { buildSceneDescription } from "../../src/native/sceneDescription";
 import { OPENSCREEN_TOOL_NAMES } from "../ai-edition/agent-tools";
 import { TOOL_DESCRIPTIONS } from "../ai-edition/deep-agent/service";
 import { DocumentService } from "../ai-edition/document-service";
-import { createMediaTools } from "./media-tools";
+import { createMediaTools, type MediaToolDeps } from "./media-tools";
 import {
 	LIST_PROJECTS_TOOL,
 	MCP_ENDPOINT_PATH,
@@ -38,6 +39,7 @@ import {
 	type RunningMcpServer,
 	startMcpHttpServer,
 } from "./openscreen-mcp-server";
+import { RecordingCompletion } from "./recording-completion";
 
 const TOKEN = "test-token-0123456789";
 
@@ -154,7 +156,8 @@ async function connect(
 	options: {
 		editsAllowed?: boolean;
 		headers?: Record<string, string>;
-		media?: Pick<McpToolDeps, "openVideo" | "approveMedia">;
+		media?: Pick<McpToolDeps, "openVideo" | "approveMedia" | "makeStill">;
+		waitForRecording?: MediaToolDeps["waitForRecording"];
 	} = {},
 ) {
 	const editsAllowed = () => options.editsAllowed ?? true;
@@ -175,6 +178,7 @@ async function connect(
 		deps,
 		// As the app serves them; media-tools.test.ts calls them.
 		media: createMediaTools({
+			waitForRecording: options.waitForRecording,
 			transport: "http",
 			editsAllowed,
 			recorder: { start: unused },
@@ -323,10 +327,15 @@ describe("the MCP tool surface", () => {
 			"listSources",
 			"startRecording",
 			"stopRecording",
+			"waitForRecording",
 			"setPointerTrack",
 			"exportVideo",
 			"exportAudio",
+			"exportCaptions",
+			"getAudioReport",
 			"getFrames",
+			"getContactSheet",
+			"getBeforeAfter",
 			"createProject",
 		]);
 		for (const tool of tools.slice(1, 1 + OPENSCREEN_TOOL_NAMES.length)) {
@@ -377,7 +386,7 @@ describe("the MCP tool surface", () => {
 		);
 		expect(instructions).toContain("startRecording hands over to OpenScreen's recording bar");
 		expect(instructions).toContain(
-			"startRecording, exportVideo, exportAudio and createProject are refused too",
+			"startRecording, exportVideo, exportAudio, exportCaptions and createProject are refused too",
 		);
 		expect(instructions).toContain("all of them are lost when OpenScreen quits.");
 		expect(instructions).toContain("turn on 'MCP edits' under MCP server in AI settings");
@@ -678,6 +687,91 @@ describe("the project's name and media", () => {
 			expect(resultText(result)).toContain(says);
 		}
 		expect(openVideo).not.toHaveBeenCalled();
+		expect(editor.applied).toHaveLength(0);
+	});
+
+	/** Stands in for stillClip.ts: writes the file the import stats, at the size it reports. */
+	function stillMaker() {
+		return vi.fn(async (imagePath: string, holdSec: number) => {
+			const still = path.join(dir, `${path.parse(imagePath).name}_${holdSec * 1000}.still.mp4`);
+			writeFileSync(still, "still");
+			return { path: still, width: 802, height: 602 };
+		});
+	}
+
+	it("imports an image as a silent video of its hold, 5 seconds by default", async () => {
+		const editor = new FakeEditor();
+		const openVideo = probe();
+		const approveMedia = vi.fn();
+		const makeStill = stillMaker();
+		const mcp = await connect(editor, { media: { openVideo, approveMedia, makeStill } });
+		const image = mediaFile("logo.png");
+		const result = await mcp.callTool({ name: "importMedia", arguments: { path: image } });
+		expect(result.isError).toBeFalsy();
+		const payload = JSON.parse(resultText(result));
+		expect(payload).toMatchObject({
+			kind: "video",
+			still: true,
+			label: "logo.png",
+			durationSec: 5,
+			width: 802,
+			height: 602,
+		});
+		expect(makeStill).toHaveBeenCalledWith(image, 5);
+		const asset = editor.document?.assets.find((a) => a.id === payload.assetId);
+		expect(asset).toMatchObject({ kind: "video", durationSec: 5 });
+		expect(asset?.originalPath).toMatch(/\.still\.mp4$/);
+		expect(asset?.video).toMatchObject({ width: 802, height: 602, fps: 30 });
+		// The editor plays the generated video, never the image.
+		expect(approveMedia).toHaveBeenCalledWith(asset?.originalPath);
+		expect(openVideo).not.toHaveBeenCalled();
+	});
+
+	it("takes a hold from 0.5 to 60 seconds, for an image only", async () => {
+		const editor = new FakeEditor();
+		const makeStill = stillMaker();
+		const mcp = await connect(editor, { media: { makeStill } });
+		const image = mediaFile("card.jpg");
+		for (const holdSec of [0.5, 60]) {
+			const result = await mcp.callTool({
+				name: "importMedia",
+				arguments: { path: image, holdSec },
+			});
+			expect(JSON.parse(resultText(result)).durationSec).toBe(holdSec);
+		}
+		for (const holdSec of [0.4, 61]) {
+			const result = await mcp.callTool({
+				name: "importMedia",
+				arguments: { path: image, holdSec },
+			});
+			expect(result.isError).toBe(true);
+		}
+		const onVideo = await mcp.callTool({
+			name: "importMedia",
+			arguments: { path: mediaFile("take.mp4"), holdSec: 3 },
+		});
+		expect(onVideo.isError).toBe(true);
+		expect(resultText(onVideo)).toContain("holdSec is for an image only");
+		expect(makeStill).toHaveBeenCalledTimes(2);
+	});
+
+	it("names the image extensions when it refuses one, and reports a still it could not make", async () => {
+		const editor = new FakeEditor();
+		const makeStill = vi.fn(async () => {
+			throw new Error("OpenScreen found no ffmpeg to turn the image into a clip with.");
+		});
+		const mcp = await connect(editor, { media: { makeStill } });
+		const gif = await mcp.callTool({
+			name: "importMedia",
+			arguments: { path: mediaFile("a.gif") },
+		});
+		expect(resultText(gif)).toContain("Image: .png, .jpg, .jpeg, .webp");
+		const failed = await mcp.callTool({
+			name: "importMedia",
+			arguments: { path: mediaFile("b.webp") },
+		});
+		expect(failed.isError).toBe(true);
+		expect(resultText(failed)).toContain("found no ffmpeg");
 		expect(editor.applied).toHaveLength(0);
 	});
 
@@ -1104,5 +1198,63 @@ describe("the HTTP guard", () => {
 
 	it("rejects any path but the endpoint", async () => {
 		expect((await post({ Authorization: `Bearer ${TOKEN}` }, "/other")).status).toBe(404);
+	});
+});
+
+describe("HTTP recording waits", () => {
+	it("drops the wait's listener when its HTTP request disconnects, leaving the take alive", async () => {
+		const completion = new RecordingCompletion();
+		completion.started(7);
+		let requestSignal: AbortSignal | undefined;
+		let subscribed: () => void = () => undefined;
+		const subscription = new Promise<void>((resolve) => {
+			subscribed = resolve;
+		});
+		await connect(new FakeEditor(), {
+			waitForRecording: (timeout, signal) => {
+				requestSignal = signal;
+				const waiting = completion.wait(timeout, signal);
+				subscribed();
+				return waiting;
+			},
+		});
+		const controller = new AbortController();
+		const request = fetch(`http://127.0.0.1:${running?.port}${MCP_ENDPOINT_PATH}`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${TOKEN}`,
+				"Content-Type": "application/json",
+				Accept: "application/json, text/event-stream",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 77,
+				method: "tools/call",
+				params: { name: "waitForRecording", arguments: { timeoutSec: 3600 } },
+			}),
+			signal: controller.signal,
+		});
+		const rejected = expect(request).rejects.toThrow();
+		await subscription;
+		expect(getEventListeners(requestSignal as AbortSignal, "abort")).toHaveLength(1);
+		controller.abort();
+		await rejected;
+		await vi.waitFor(() => expect(requestSignal?.aborted).toBe(true));
+		expect(getEventListeners(requestSignal as AbortSignal, "abort")).toHaveLength(0);
+		expect(completion.isActive()).toBe(true);
+		completion.failed(7, "test cleanup");
+	});
+
+	it("returns a tool timeout over HTTP without ending the recording", async () => {
+		const completion = new RecordingCompletion();
+		completion.started(7);
+		const mcp = await connect(new FakeEditor(), {
+			waitForRecording: (timeout, signal) => completion.wait(timeout, signal),
+		});
+		const result = await mcp.callTool({ name: "waitForRecording", arguments: { timeoutSec: 1 } });
+		expect(result.isError).toBe(true);
+		expect(resultText(result)).toContain("Timed out");
+		expect(completion.isActive()).toBe(true);
+		completion.failed(7, "test cleanup");
 	});
 });

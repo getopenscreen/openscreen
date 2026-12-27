@@ -36,15 +36,15 @@ O OpenScreen é um gravador de tela e editor de vídeo gratuito, com licença MI
 - **github.com, uma vez por idioma.** Em uma máquina com GPU, a primeira transcrição em inglês ou em francês também baixa o modelo que reajusta o tempo de cada palavra: cerca de 110 MB para o inglês, 350 MB para o francês.
 - **github.com e api.github.com.** Os builds que se atualizam sozinhos procuram uma nova versão um minuto depois de abrir, depois a cada seis horas, e quando você pede. Eles a baixam em segundo plano e mostram um botão de atualização; nada é instalado até você clicar nele.
 - **fonts.googleapis.com, só para uma fonte adicionada na 1.x.** Uma fonte personalizada de anotação adicionada numa versão anterior ainda é baixada na inicialização, embora a 2.x não a desenhe mais.
-- **PostHog, uma vez por dia.** Uma contagem anônima de instalações ativas, enviada aos servidores do PostHog na UE. Ela contém a versão do app, o sistema operacional, a arquitetura do processador, como o app foi instalado, se foi usado diretamente ou pelo seu servidor MCP por um agente de IA, e se é a primeira contagem da semana e do mês. Só isso: nenhum identificador de instalação (cada contagem recebe um ID aleatório novo), nenhum endereço IP guardado, nada sobre suas gravações. Desmarque **Enviar contagem de uso anônima** no menu da bandeja para desativá-la, ou defina `DO_NOT_TRACK=1`.
+- **PostHog, uma vez por dia.** Uma contagem anônima de instalações ativas, enviada aos servidores do PostHog na UE. Ela contém a versão do app, o sistema operacional, a arquitetura do processador, como o app foi instalado, se foi usado diretamente ou pelo seu servidor MCP por um agente de IA, se é a primeira contagem da semana e do mês, a semana em que o app foi instalado, e quantas vezes um agente de IA chamou cada ferramenta do servidor MCP desde a contagem anterior: o nome da ferramenta e um número, nunca o que foi passado a ela. Só isso: nenhum identificador de instalação (cada contagem recebe um ID aleatório novo), nenhum endereço IP guardado, nada sobre suas gravações. Desmarque **Enviar contagem de uso anônima** no menu da bandeja para desativá-la, ou defina `DO_NOT_TRACK=1`.
 - **Seu provedor de IA, somente se você conectar um.** A edição por chat envia suas mensagens e os dados do projeto que ela lê, como a linha do tempo e a transcrição. A tradução de legendas envia o texto das legendas. As duas ficam desativadas até você conectar um provedor. Veja [Edição com IA](./ai-editing.md).
 
 ## O OpenScreen coleta dados de uso ou relatórios de falha? {#does-openscreen-collect-analytics-or-crash-reports}
 
-**Uma contagem diária anônima, nada mais.** O app não contém nenhum SDK de analytics nem de relatório de falhas, e nada registra o que você faz nele.
+**Uma contagem diária anônima, nada mais.** O app não contém nenhum SDK de analytics nem de relatório de falhas, e nada registra o que você faz nele. A única medida de uso da contagem é quantas vezes um agente de IA chamou cada ferramenta do servidor MCP.
 
 - Uma vez por dia, o app informa que uma instalação esteve ativa. [O OpenScreen funciona offline?](#does-openscreen-work-offline) lista exatamente o que essa contagem contém e como desativá-la.
-- A contagem não leva nenhum identificador de instalação: cada uma recebe um ID aleatório novo, e nada mais nela é próprio do seu computador.
+- A contagem não leva nenhum identificador de instalação: cada uma recebe um ID aleatório novo, e nada mais nela é próprio do seu computador. A semana de instalação que ela leva, como `2026-W44`, é a semana em que o app foi instalado, a mesma para todos que o instalaram naquela semana, e não um identificador.
 - As chaves de provedores de IA são armazenadas criptografadas com o `safeStorage` do Electron. Se a criptografia não estiver disponível, a chave não é salva.
 
 ## É seguro instalar o OpenScreen? {#is-openscreen-safe-to-install}
@@ -79,7 +79,7 @@ A [Instalação](./installation.md) traz os passos para cada plataforma.
 ## Posso instalar o OpenScreen com winget, Homebrew ou Flathub? {#can-i-install-openscreen-with-winget-homebrew-or-flathub}
 
 - **winget:** sim, pela fonte da Store: `winget install --source msstore OpenScreen`.
-- **Homebrew:** sim, pelo tap oficial: `brew install --cask getopenscreen/openscreen/openscreen`. Cada versão estável atualiza o cask.
+- **Homebrew:** sim: `brew install --cask openscreen`, pela lista principal do Homebrew, ou pelo tap oficial: `brew install --cask getopenscreen/openscreen/openscreen`. Os dois acompanham cada versão estável. O tap antigo `siddharthvaddem/openscreen` parou na v1.5.0.
 - **Flathub:** o OpenScreen não está listado.
 
 ## Este é o projeto OpenScreen original? {#is-this-the-original-openscreen-project}
@@ -88,7 +88,7 @@ A [Instalação](./installation.md) traz os passos para cada plataforma.
 
 - Siddharth Vaddem criou o OpenScreen e arquivou o [repositório original](https://github.com/siddharthvaddem/openscreen) após a v1.5.0.
 - O desenvolvimento passou para [getopenscreen/openscreen](https://github.com/getopenscreen/openscreen) com a aprovação dele, com o mesmo nome e a mesma licença MIT.
-- O README arquivado chama este projeto de spin-off conduzido pela comunidade e liderado por um dos principais colaboradores. Esse colaborador é Etienne Lescot, que mantém o projeto. O link do README, github.com/EtienneLescot/openscreen, redireciona para o repositório atual.
+- O README arquivado agora aponta para este repositório. Quem o mantém é Etienne Lescot, um dos principais colaboradores do projeto original.
 - O repositório arquivado não recebe atualizações. [Picking up OpenScreen (em inglês)](/blog/2026/06/15/picking-up-openscreen/) explica a transição.
 
 ## O OpenScreen tem relação com openscreen.io ou openscreen.net? {#is-openscreen-related-to-openscreenio-or-openscreennet}
@@ -144,7 +144,7 @@ Se você precisa de algum destes itens, o OpenScreen não é a ferramenta certa:
 
 - **Compartilhamento hospedado.** Sem links de compartilhamento, armazenamento em nuvem, espaços de equipe ou comentários. Seus arquivos ficam no seu disco. Veja [OpenScreen como alternativa ao Loom](/alternatives/loom/).
 - **Transmissão ao vivo.** Veja [OpenScreen vs OBS Studio](/compare/openscreen-vs-obs/).
-- **Arquivos de legenda.** As legendas são embutidas no vídeo. Não há exportação em SRT ou VTT. Veja [Legendas](./captions.md).
+- **Arquivos de legenda gerados pelo editor ou pela CLI.** Os dois embutem as legendas no vídeo e não gravam nenhum arquivo SRT ou VTT; um agente pode gravar um com `exportCaptions`. Veja [Legendas](./captions.md).
 - **Celular.** Não há app para celular nem captura no iOS ou no Android.
 
 ## Como começar? {#how-do-i-get-started}

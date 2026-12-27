@@ -302,6 +302,20 @@ struct DofPyramid {
     height: u32,
 }
 
+struct DeviceModelCache {
+    key: crate::frame_geometry::DeviceModelCacheKey,
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    w: u32,
+    h: u32,
+}
+
+struct CursorModelCache {
+    spec: crate::frame_geometry::CursorModelCacheSpec,
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
 pub struct Compositor {
     gpu: Gpu,
     render_w: u32,
@@ -400,6 +414,9 @@ pub struct Compositor {
     /// Le dernier fond fixe compose. Un fond qui ne bouge pas est le meme a chaque frame : on le
     /// recopie au lieu de le redessiner (passe 1 de `compose_frame`).
     bg_cache: RefCell<Option<BgCache>>,
+    device_shadow_cache: RefCell<Option<DeviceModelCache>>,
+    device_frame_cache: RefCell<Option<DeviceModelCache>>,
+    cursor_model_cache: RefCell<Option<CursorModelCache>>,
     /// Champs de distance des sprites de curseur (mode 15), R16F, par chemin, avec leur forme.
     /// Pas d'eviction : seuls les sprites du theme en cours y passent (~2,6 Mo pour les seize).
     sdf_cache: RefCell<std::collections::HashMap<String, (wgpu::Texture, SpriteShape)>>,
@@ -464,6 +481,9 @@ pub struct Compositor {
     /// Effets shader de la scène, compilés une fois par source, les moins récents évincés au-delà
     /// de `SHADER_FX_CACHE`.
     shader_fx: RefCell<std::collections::HashMap<u64, ShaderFxEntry>>,
+    /// Les images des effets (`image()`), par chemin : chargées au premier usage. `None` : le
+    /// fichier ne se charge pas, et on ne le redemande pas à chaque frame.
+    fx_images: RefCell<std::collections::HashMap<String, Option<(wgpu::TextureView, u32, u32)>>>,
     shader_fx_tick: std::cell::Cell<u64>,
     /// Vrai par défaut : une frame dont l'effet compile encore attend son pipeline, parce qu'un
     /// export ne doit jamais rendre de frame sans l'effet. La preview le passe à faux et saute
@@ -770,6 +790,16 @@ impl Compositor {
                         multisampled: false,
                     },
                 ),
+                // `image()` : déclaré par les seuls effets qui portent une image. Un layout peut
+                // porter un binding que le module n'a pas.
+                fx_entry(
+                    5,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
             ],
         });
         let shader_fx_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -836,6 +866,9 @@ impl Compositor {
             img_tick: std::cell::Cell::new(0),
             img_frame_start: std::cell::Cell::new(0),
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
             ann_copy,
             ann_copy_view,
             ann_copy_mips,
@@ -854,6 +887,7 @@ impl Compositor {
             shader_fx_bgl,
             shader_fx_layout,
             shader_fx: RefCell::new(std::collections::HashMap::new()),
+            fx_images: RefCell::new(std::collections::HashMap::new()),
             shader_fx_tick: std::cell::Cell::new(0),
             shader_fx_blocking: std::cell::Cell::new(true),
             text_layer: RefCell::new(None),
@@ -904,6 +938,9 @@ impl Compositor {
             ann_copy_view,
             ann_copy_mips,
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
             text_layer: RefCell::new(None),
             ..self
         })
@@ -1326,15 +1363,15 @@ impl Compositor {
     ) -> std::sync::mpsc::Receiver<Result<wgpu::RenderPipeline, String>> {
         let (tx, rx) = std::sync::mpsc::channel();
         let (device, layout) = (self.gpu.device.clone(), self.shader_fx_layout.clone());
-        let (code, params) = (effect.code.clone(), effect.params.clone());
+        let (code, params, image) = (effect.code.clone(), effect.params.clone(), effect.image.is_some());
         std::thread::Builder::new()
             .name("shader-fx".into())
             .spawn(move || {
-                let built = crate::shader_fx::analyze(&code, &params).map(|_| {
+                let built = crate::shader_fx::analyze(&code, &params, image).map(|_| {
                     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                         label: Some("shader-fx"),
                         source: wgpu::ShaderSource::Wgsl(
-                            crate::shader_fx::module_source(&code, &params).into(),
+                            crate::shader_fx::module_source(&code, &params, image).into(),
                         ),
                     });
                     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1415,6 +1452,8 @@ impl Compositor {
         footage: Option<&wgpu::TextureView>,
     ) {
         let Some(pipeline) = self.shader_fx_ready(effect) else { return };
+        let image = effect.image.as_deref().and_then(|path| self.fx_image(path));
+        let ctx = &image.as_ref().map_or(*ctx, |(_, w, h)| ctx.with_image(*w, *h));
         let ctx_bytes = unsafe {
             std::slice::from_raw_parts(
                 ctx as *const crate::shader_fx::FxContext as *const u8,
@@ -1422,7 +1461,7 @@ impl Compositor {
             )
         };
         let params: Vec<u8> =
-            crate::shader_fx::pack_params(effect).iter().flat_map(|v| v.to_ne_bytes()).collect();
+            crate::shader_fx::pack_params(effect, ctx.region[2]).iter().flat_map(|v| v.to_ne_bytes()).collect();
         let uniform = |label: &str, contents: &[u8]| {
             self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -1431,10 +1470,15 @@ impl Compositor {
             })
         };
         let (ctx_buf, params_buf) = (uniform("shader-fx-ctx", ctx_bytes), uniform("shader-fx-params", &params));
-        // Les bindings du prélude : la frame (0), le sampler (1), `ctx` (2), `params` (3) et
-        // `footage()` (4), une texture vide pour un effet qui ne la lit pas.
-        let dummy = footage.is_none().then(|| self.dummy_view());
-        let footage = footage.or(dummy.as_ref()).expect("une vue ou l'autre");
+        // Les bindings du prélude : la frame (0), le sampler (1), `ctx` (2), `params` (3),
+        // `footage()` (4) et `image()` (5). Une texture vide pour ce que l'effet n'a pas.
+        let dummy = self.dummy_view();
+        let footage = footage.unwrap_or(&dummy);
+        // Une image attendue mais illisible se lit transparente. Sans image, le module n'a pas ce
+        // binding : la texture vide suffit.
+        let blank = (image.is_none() && effect.image.is_some())
+            .then(|| self.rgba_texture(&[0; 4], 1, 1).create_view(&wgpu::TextureViewDescriptor::default()));
+        let image = image.as_ref().map(|(view, _, _)| view).or(blank.as_ref()).unwrap_or(&dummy);
         let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shader-fx"),
             layout: &self.shader_fx_bgl,
@@ -1450,6 +1494,7 @@ impl Compositor {
                 wgpu::BindGroupEntry { binding: 2, resource: ctx_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: params_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(footage) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(image) },
             ],
         });
         encoder.copy_texture_to_texture(
@@ -1816,6 +1861,55 @@ impl Compositor {
         }
     }
 
+    fn make_cache_tex(&self, w: u32, h: u32, label: &str) -> (wgpu::Texture, wgpu::TextureView) {
+        let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        (tex, view)
+    }
+
+    fn ensure_device_model_bind(
+        &self,
+        slot: &RefCell<Option<DeviceModelCache>>,
+        cb: &LayerCB,
+        dummy: &wgpu::TextureView,
+        prerenders: &mut Vec<(wgpu::TextureView, LayerBind)>,
+    ) -> LayerBind {
+        let Some((key, render_cb, bw, bh)) = crate::frame_geometry::device_model_cache_spec(cb)
+        else {
+            return self.make_bind(cb, None, dummy);
+        };
+        if let Some(c) = slot.borrow().as_ref() {
+            if c.key == key && c.w == bw && c.h == bh {
+                return self.make_bind(
+                    &LayerCB::cached_premul_blit(cb.dst, [0.0, 0.0, 1.0, 1.0], cb.color[3]),
+                    Some((&c.view, dummy, dummy)),
+                    dummy,
+                );
+            }
+        }
+        let old = slot.borrow_mut().take();
+        let (tex, view) = match old {
+            Some(c) if c.w == bw && c.h == bh => (c.tex, c.view),
+            _ => self.make_cache_tex(bw, bh, "device-model-cache"),
+        };
+        prerenders.push((view.clone(), self.make_bind(&render_cb, None, dummy)));
+        *slot.borrow_mut() = Some(DeviceModelCache { key, tex, view: view.clone(), w: bw, h: bh });
+        self.make_bind(
+            &LayerCB::cached_premul_blit(cb.dst, [0.0, 0.0, 1.0, 1.0], cb.color[3]),
+            Some((&view, dummy, dummy)),
+            dummy,
+        )
+    }
+
     /// Charge un PNG/JPEG (chemin fichier ou data URI) en texture RGBA8. Port
     /// wgpu du `load_image_texture` macOS, memes chemins (`decode_data_uri`
     /// partage, crate `image`). Sert aux sprites de curseur (mode 7).
@@ -1830,7 +1924,34 @@ impl Compositor {
                 .to_rgba8()
         };
         let (w, h) = (img.width(), img.height());
-        let pixels = img.into_raw();
+        Ok((self.rgba_texture(&img.into_raw(), w, h), w, h))
+    }
+
+    /// L'image d'un effet (`image()`), chargée au premier usage et gardée par chemin : l'app
+    /// nomme le fichier d'après son contenu, un chemin ne change donc jamais d'image. `None` si
+    /// elle ne se charge pas : l'effet lit alors du transparent.
+    // ponytail: décodée sur le thread de rendu à la première frame qui la montre ; à déplacer
+    // vers le thread de compilation si une grande image fait sauter la preview.
+    fn fx_image(&self, path: &str) -> Option<(wgpu::TextureView, u32, u32)> {
+        if let Some(hit) = self.fx_images.borrow().get(path) {
+            return hit.clone();
+        }
+        let loaded = crate::shader_fx::load_image(path).map_err(|e| eprintln!("[shader-fx] {e}")).ok().map(|img| {
+            let view = self
+                .rgba_texture(&img.rgba, img.width, img.height)
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            (view, img.width, img.height)
+        });
+        let mut images = self.fx_images.borrow_mut();
+        if images.len() >= crate::shader_fx::IMAGE_CACHE {
+            images.clear();
+        }
+        images.insert(path.to_string(), loaded.clone());
+        loaded
+    }
+
+    /// Des pixels RGBA8 → texture.
+    fn rgba_texture(&self, pixels: &[u8], w: u32, h: u32) -> wgpu::Texture {
         let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sprite"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1848,7 +1969,7 @@ impl Compositor {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &pixels,
+            pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(w * 4),
@@ -1856,7 +1977,7 @@ impl Compositor {
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        Ok((tex, w, h))
+        tex
     }
 
     /// Champ de distance du sprite `path` (binding 2 du mode 15) et sa forme, calcules au
@@ -2056,7 +2177,7 @@ impl Compositor {
                         // Meme contrat que le fond d'ecran : un chemin casse est
                         // logge puis remplace par du noir. Un repli silencieux
                         // redonnerait le bug qu'on corrige.
-                        eprintln!("[fond webcam] \"{path}\" : {e:#}");
+                        eprintln!("[webcam background] \"{path}\": {e:#}");
                         flat(solid(BLACK))
                     }
                 }
@@ -2147,7 +2268,7 @@ impl Compositor {
             }
         }
         let slot = self.seg_capture.borrow();
-        let cap = slot.as_ref().expect("cree juste au-dessus");
+        let cap = slot.as_ref().expect("created just above");
 
         // Plein cadre de la cible, sans coins ni motion blur : le modele veut
         // l'image, pas la mise en forme. `fx` reste a zero — la branche de masque
@@ -2286,7 +2407,7 @@ impl Compositor {
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             *slot = Some(WebcamMask { tex, view, width, height });
         }
-        let mask = slot.as_ref().expect("alloue juste au-dessus");
+        let mask = slot.as_ref().expect("allocated just above");
         self.gpu.context.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &mask.tex,
@@ -2346,7 +2467,7 @@ impl Compositor {
         if self.seg_worker.borrow().is_none() && self.seg_sync.borrow().is_none() {
             let Some(path) = model_path else { return Ok(()) };
             if let Err(e) = self.enable_segmentation(std::path::Path::new(&path)) {
-                eprintln!("[segmentation] desactivee : {e}");
+                eprintln!("[segmentation] disabled: {e}");
                 // Une scene qui reste identique retenterait a chaque frame ; on
                 // leve le verrou plutot que de journaliser 60 fois par seconde.
                 *self.seg_failed.borrow_mut() = true;
@@ -2412,7 +2533,7 @@ impl Compositor {
                             crate::segmentation::MODEL_HEIGHT,
                         )?;
                     }
-                    Err(e) => eprintln!("[segmentation] frame ignoree : {e}"),
+                    Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
@@ -2630,12 +2751,13 @@ impl Compositor {
         // Calque ecran : mode 0 (rect droit, NV12 -> RGB) quand la rotation est
         // neutre, mode 8 (warp bilineaire inverse dans la bbox du quad projete)
         // sinon. Place par plan_frame (cover-fit + coins arrondis) ;
-        // `src = g.cut` (crop utilisateur + zoom en UV texture) dans les deux cas.
+        // `src = g.screen_src(g.cut)` (crop utilisateur + zoom en UV texture, bornes
+        // inversees pour un clip tourne) dans les deux cas.
         //
         // FLOU DE VELOCITE. Au mode 0, `src_prev`/`dst_prev` decrivent le MEME
         // calque a la frame precedente ; le shader remappe chaque pixel de sortie
         // par ce couple pour retrouver l'UV qu'il occupait alors, et floute le long
-        // du segment. `src_prev = g.cut` et non un `cut` d'avant : la coupe est
+        // du segment. `src_prev = g.screen_src(g.cut)` et non un `cut` d'avant : la coupe est
         // identique aux deux frames (`plan_frame` ne fait varier que le rect de
         // DESTINATION entre `s_dst` et `s_dst_prev`), ce que Windows documente
         // aussi. Le mouvement vient donc entierement de `dst_prev`.
@@ -2652,11 +2774,13 @@ impl Compositor {
         // Et la remontee du contour interieur du chrome au-dessus de l'ecran (`mb.z` au mode 0,
         // `color.z` au mode 8) : l'arrondi du haut se fait par le cadre. 0 sans fenetre.
         let top_lift = g.screen_top_lift_px([rw, rh]);
+        // The screen texture's source rect: a turned clip samples it with reversed bounds.
+        let src_uv = g.screen_src(g.cut);
         let screen_layer = match tilt.as_ref() {
             None => {
                 // Sous le masque d'un layout en bloc, rogne au slot (`mask_flat_screen`).
                 let (dst, src, quad_px, radius_px) =
-                    g.mask_flat_screen(g.s_dst, g.cut, s_px, g.s_radius, [rw, rh]);
+                    g.mask_flat_screen(g.s_dst, src_uv, s_px, g.s_radius, [rw, rh]);
                 LayerCB {
                     dst,
                     src,
@@ -2664,7 +2788,7 @@ impl Compositor {
                     radius_px,
                     mode: 0.0,
                     color: [1.0, 1.0, 1.0, 1.0],
-                    src_prev: g.cut,
+                    src_prev: src_uv,
                     dst_prev: g.s_dst_prev,
                     mb: [g.screen_pixel_taps([rw, rh]), g.mb_amount, top_lift, square_top],
                     ..Default::default()
@@ -2675,7 +2799,7 @@ impl Compositor {
                 quad,
                 s_px,
                 quad_center_px,
-                g.cut,
+                src_uv,
                 g.focus_plane,
                 g.s_radius,
                 top_lift,
@@ -2728,22 +2852,29 @@ impl Compositor {
         // quand l'ecran est droit, quadrilatere projete (mode 12) quand il penche. Avec un
         // cadre de fenetre, c'est le CADRE qui la porte (`shadow_caster`), sinon la barre de
         // titre flotterait au-dessus de l'ombre.
+        let mut cache_prerenders: Vec<(wgpu::TextureView, LayerBind)> = Vec::new();
         let screen_shadow = cfg.shadow.then(|| {
             let spread = crate::frame_geometry::SCREEN_SHADOW_SPREAD_FRAC * g.screen_unit_px;
             let offset = g.screen_shadow_offset();
             let opacity = 0.45 * lp.shadow_scale;
             // Un appareil porte l'ombre de sa silhouette 3D (mode 17), pas celle d'un quad.
-            let cb = match g.device_shadow_cb([rw, rh], spread, offset, opacity) {
-                Some(cb) => cb,
-                None => match g.shadow_caster([rw, rh]) {
+            if let Some(cb) = g.device_shadow_cb([rw, rh], spread, offset, opacity) {
+                self.ensure_device_model_bind(
+                    &self.device_shadow_cache,
+                    &cb,
+                    &dummy,
+                    &mut cache_prerenders,
+                )
+            } else {
+                let cb = match g.shadow_caster([rw, rh]) {
                     ShadowCaster::Upright { dst, size_px, radius } => {
                         self.shadow_cb(dst, size_px, radius, spread, offset, opacity)
                     }
                     ShadowCaster::Tilted { corners, center_px, radius, mask } => self
                         .quad_shadow_cb(&corners, center_px, radius, mask, spread, offset, opacity),
-                },
-            };
-            self.make_bind(&cb, None, &dummy)
+                };
+                self.make_bind(&cb, None, &dummy)
+            }
         });
         // Le cadre (mode 14), dessine entre l'ombre et l'ecran : l'ecran le recouvre et ne
         // laisse voir que la barre de titre et le filet.
@@ -2751,7 +2882,14 @@ impl Compositor {
         // L'appareil modele (mode 17), lui, passe APRES l'ecran : son socle vient DEVANT le plan
         // du metrage et sa lunette mord dessus. Le shader s'arrete au plan du metrage dans
         // l'ouverture, donc il ne recouvre jamais l'image.
-        let device_frame = g.device_frame_cb([rw, rh]).map(|cb| self.make_bind(&cb, None, &dummy));
+        let device_frame = g.device_frame_cb([rw, rh]).map(|cb| {
+            self.ensure_device_model_bind(
+                &self.device_frame_cache,
+                &cb,
+                &dummy,
+                &mut cache_prerenders,
+            )
+        });
         // Flou de mouvement de l'ecran CADRE (`FrameGeometry::screen_trail`) : l'ombre, le cadre,
         // le metrage et l'appareil ci-dessus passent dans un rendu isole (`trail_view`), que le
         // mode 18 recompose sur le fond, droit ou incline ; binding 4 = ce rendu, les plans = le
@@ -2789,7 +2927,7 @@ impl Compositor {
                 match self.image_bg_draw(&path, full, [0.0, 0.0], 0.0, rw / rh, motion, t, &dummy) {
                     Ok(d) => Some(d),
                     Err(e) => {
-                        eprintln!("[fond image] \"{path}\" : {e:#}");
+                        eprintln!("[background image] \"{path}\": {e:#}");
                         None
                     }
                 }
@@ -3163,7 +3301,7 @@ impl Compositor {
                         let glyphs = match raster.rasterize(&self.gpu, &spec) {
                             Ok(gl) => gl,
                             Err(e) => {
-                                eprintln!("[annotation texte] {}: {e:#}", a.id);
+                                eprintln!("[text annotation] {}: {e:#}", a.id);
                                 continue;
                             }
                         };
@@ -3199,7 +3337,9 @@ impl Compositor {
                         if reveal <= 0.0 {
                             continue;
                         }
-                        let anim_dst = [ax, ay, aw * reveal, ah];
+                        let is_rtl = crate::text_anim::is_rtl_text(&text.content);
+                        let (anim_dst, anim_src) =
+                            crate::text_anim::reveal_quad(ax, ay, aw, ah, reveal, is_rtl);
 
                         // PLAQUE DE FOND, dessinee AVANT les glyphes.
                         //
@@ -3226,15 +3366,17 @@ impl Compositor {
                             // `anim.scale` a pu agrandir).
                             let (box_w, box_h) =
                                 (spec.box_px[0].max(1) as f32, spec.box_px[1].max(1) as f32);
-                            let px = ax + (glyphs.plate[0] / box_w) * aw;
+                            let plate_x0 = ax + (glyphs.plate[0] / box_w) * aw;
+                            let plate_x1 = plate_x0 + (glyphs.plate[2] / box_w) * aw;
                             let py = ay + (glyphs.plate[1] / box_h) * ah;
                             let ph = (glyphs.plate[3] / box_h) * ah;
                             // Machine a ecrire : la plaque se decouvre avec le
-                            // texte, comme sur les backends qui la bakent dans la
-                            // texture — sinon l'aplat entier precede les glyphes.
-                            let pw = (((glyphs.plate[2] / box_w) * aw) + px)
-                                .min(ax + aw * reveal)
-                                - px;
+                            // texte (de gauche a droite en LTR, de droite a gauche
+                            // en RTL via `anim_dst`), comme sur les backends qui la
+                            // bakent dans la texture — sinon l'aplat entier precede
+                            // les glyphes.
+                            let px = plate_x0.max(anim_dst[0]);
+                            let pw = plate_x1.min(anim_dst[0] + anim_dst[2]) - px;
                             if pw > 0.0 && ph > 0.0 {
                                 let (pw_px, ph_px) = (pw * rw, ph * rh);
                                 let plate = LayerCB {
@@ -3266,7 +3408,7 @@ impl Compositor {
 
                         let cb = LayerCB {
                             dst: anim_dst,
-                            src: [0.0, 0.0, reveal, 1.0],
+                            src: anim_src,
                             quad_px: [anim_dst[2] * rw, anim_dst[3] * rh],
                             mode: 11.0,
                             color: [color[0], color[1], color[2], color[3] * anim.opacity],
@@ -3375,7 +3517,7 @@ impl Compositor {
             let (tex, iw, ih) = match self.cached_image(&sprite.path) {
                 Ok(v) => v,
                 Err(e) => {
-                    eprintln!("[curseur] sprite \"{}\" : {e:#}", sprite.path);
+                    eprintln!("[cursor] sprite \"{}\": {e:#}", sprite.path);
                     return None;
                 }
             };
@@ -3398,25 +3540,123 @@ impl Compositor {
                     Ok((sdf, shape)) => {
                         let shape = crate::frame_geometry::model_shape(sprite, shape);
                         let sdf_view = sdf.create_view(&wgpu::TextureViewDescriptor::default());
-                        for placement in placements {
-                            let Some(cb) = cursor_model_cb(
-                                placement,
-                                plan.size_px,
-                                pose,
-                                shape,
-                                plan.alpha,
-                                plan.clip,
-                            ) else {
-                                continue;
-                            };
-                            binds.push(self.make_bind_b4(
-                                &cb,
-                                Some((&self.ann_copy_view, &dummy, &dummy)),
-                                &dummy,
-                                Some(&sdf_view),
-                                Some(&view),
-                            ));
-                            grow(cb.dst);
+                        let cached = if !plan.glass {
+                            cursor_model_cb(plan.placement, plan.size_px, pose, shape, plan.alpha, plan.clip)
+                                .and_then(|cb0| {
+                                    let spec = crate::frame_geometry::cursor_model_cache_spec(
+                                        &cb0,
+                                        &sprite.path,
+                                        [rw, rh],
+                                    )?;
+                                    let hit = self
+                                        .cursor_model_cache
+                                        .borrow()
+                                        .as_ref()
+                                        .and_then(|c| {
+                                            c.spec
+                                                .match_blit_dst(&spec, [rw, rh])
+                                                .map(|dst| (c.view.clone(), dst, c.spec.clone()))
+                                        });
+                                    if let Some(hit) = hit {
+                                        Some(hit)
+                                    } else {
+                                        let old = self.cursor_model_cache.borrow_mut().take();
+                                        let (cache_tex, cache_view) = match old {
+                                            Some(c) if c.spec.bw == spec.bw && c.spec.bh == spec.bh => {
+                                                (c.tex, c.view)
+                                            }
+                                            _ => self.make_cache_tex(
+                                                spec.bw,
+                                                spec.bh,
+                                                "cursor-model-cache",
+                                            ),
+                                        };
+                                        cache_prerenders.push((
+                                            cache_view.clone(),
+                                            self.make_bind_b4(
+                                                &spec.render_cb,
+                                                Some((&dummy, &dummy, &dummy)),
+                                                &dummy,
+                                                Some(&sdf_view),
+                                                Some(&view),
+                                            ),
+                                        ));
+                                        *self.cursor_model_cache.borrow_mut() = Some(
+                                            CursorModelCache {
+                                                spec: spec.clone(),
+                                                tex: cache_tex,
+                                                view: cache_view.clone(),
+                                            },
+                                        );
+                                        Some((cache_view, cb0.dst, spec))
+                                    }
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some((ref cache_view, blit_dst, ref cached_spec)) = cached {
+                            if placements.len() <= 1 {
+                                binds.push(self.make_bind(
+                                    &LayerCB::cached_premul_blit(blit_dst, plan.clip, plan.alpha),
+                                    Some((cache_view, &dummy, &dummy)),
+                                    &dummy,
+                                ));
+                                grow(blit_dst);
+                            } else {
+                                for placement in placements {
+                                    let Some(tap_cb) = cursor_model_cb(
+                                        placement,
+                                        plan.size_px,
+                                        pose,
+                                        shape,
+                                        plan.alpha,
+                                        plan.clip,
+                                    ) else {
+                                        continue;
+                                    };
+                                    if let Some(tap_dst) = cached_spec.tap_blit_dst(&tap_cb, [rw, rh])
+                                    {
+                                        binds.push(self.make_bind(
+                                            &LayerCB::cached_premul_blit(
+                                                tap_dst, plan.clip, plan.alpha,
+                                            ),
+                                            Some((cache_view, &dummy, &dummy)),
+                                            &dummy,
+                                        ));
+                                        grow(tap_dst);
+                                    } else {
+                                        binds.push(self.make_bind_b4(
+                                            &tap_cb,
+                                            Some((&self.ann_copy_view, &dummy, &dummy)),
+                                            &dummy,
+                                            Some(&sdf_view),
+                                            Some(&view),
+                                        ));
+                                        grow(tap_cb.dst);
+                                    }
+                                }
+                            }
+                        } else {
+                            for placement in placements {
+                                let Some(cb) = cursor_model_cb(
+                                    placement,
+                                    plan.size_px,
+                                    pose,
+                                    shape,
+                                    plan.alpha,
+                                    plan.clip,
+                                ) else {
+                                    continue;
+                                };
+                                binds.push(self.make_bind_b4(
+                                    &cb,
+                                    Some((&self.ann_copy_view, &dummy, &dummy)),
+                                    &dummy,
+                                    Some(&sdf_view),
+                                    Some(&view),
+                                ));
+                                grow(cb.dst);
+                            }
                         }
                         return (!binds.is_empty()).then_some(CursorDraw {
                             _tex: vec![(tex, view), (sdf, sdf_view)],
@@ -3426,7 +3666,7 @@ impl Compositor {
                             glass: plan.glass,
                         });
                     }
-                    Err(e) => eprintln!("[curseur] champ de \"{}\" : {e:#}", sprite.path),
+                    Err(e) => eprintln!("[cursor] distance field of \"{}\": {e:#}", sprite.path),
                 }
             }
 
@@ -3513,6 +3753,24 @@ impl Compositor {
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("compose"),
         });
+        for (view, bind) in &cache_prerenders {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("model-cache-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(&self.pipeline);
+            self.draw_layer(&mut rpass, bind, false);
+        }
         // Passe 0 : pyramide de profondeur de champ, niveau 0 vide d'abord (le « over »
         // rend alors la source telle quelle), puis ses mips.
         if let (Some(p), Some(fill)) = (dof_pyramid, &dof_fill) {
@@ -3537,7 +3795,7 @@ impl Compositor {
             self.generate_mips(&mut encoder, &p.mips);
         }
         // Passe 0 bis : l'ecran cadre, isole sur transparent, quand il est floute en bloc.
-        if trail.is_some() {
+        if g.show_screen && trail.is_some() {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("screen-trail-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3623,7 +3881,7 @@ impl Compositor {
         // Passe 2 : l'ecran, compose par-dessus le fond (eventuellement floute) avec
         // `LoadOp::Load`. Puis les flous de confidentialite, le curseur, la camera et les autres
         // annotations, dans cet ordre : celui de Windows et macOS.
-        {
+        if g.show_screen {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("fg-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3665,7 +3923,7 @@ impl Compositor {
         // Passe 2 bis : les flous de confidentialite, sur le metrage, AVANT le curseur (parite
         // Windows et macOS). Le curseur reste net par-dessus, et le cristal de Prism Glow, qui
         // refracte l'image composee, n'y voit que des pixels deja floutes.
-        if !privacy_draws.is_empty() {
+        if g.show_screen && !privacy_draws.is_empty() {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("privacy-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3844,7 +4102,7 @@ impl Compositor {
         let footage = effects
             .iter()
             .any(|e| crate::shader_fx::reads_footage(e))
-            .then(|| self.encode_footage_copy(&mut encoder, (&sy, &su, &sv), g.content_cut, stw, sth));
+            .then(|| self.encode_footage_copy(&mut encoder, (&sy, &su, &sv), g.screen_src(g.content_cut), stw, sth));
         for e in with_target(ShaderEffectTarget::Image) {
             self.encode_shader_effect(&mut encoder, e, (&self.rt, &self.rt_view), &fx_context(e), footage.as_ref());
         }
@@ -4558,6 +4816,71 @@ mod tests {
         gpu
     }
 
+    /// Vrai si le device a active les deux extensions dont depend l'export dmabuf —
+    /// la meme condition que la garde de `create_exportable_staging`.
+    fn has_external_memory(device: &wgpu::Device) -> bool {
+        unsafe {
+            device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+                hal.is_some_and(|hal| {
+                    let enabled = hal.enabled_device_extensions();
+                    enabled.contains(&ash::khr::external_memory_fd::NAME)
+                        && enabled.contains(&ash::ext::external_memory_dma_buf::NAME)
+                })
+            })
+        }
+    }
+
+    /// Vrai si le device sait exporter en dmabuf un buffer `TRANSFER_DST` de `size`
+    /// octets dans une memoire HOST_VISIBLE | HOST_COHERENT, ce qu'exige
+    /// `create_exportable_staging` apres sa garde d'extensions. Les extensions seules
+    /// ne le promettent pas : Vulkan rend ces capacites par parametres de buffer.
+    fn supports_exportable_staging(device: &wgpu::Device, size: u64) -> bool {
+        use ash::vk;
+        if !has_external_memory(device) {
+            return false;
+        }
+        unsafe {
+            device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+                let Some(hal) = hal else { return false };
+                let dev = hal.raw_device();
+                let phys = hal.raw_physical_device();
+                let instance = hal.shared_instance().raw_instance();
+                let usage = vk::BufferUsageFlags::TRANSFER_DST;
+                let handle = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+
+                let info = vk::PhysicalDeviceExternalBufferInfo::default()
+                    .usage(usage)
+                    .handle_type(handle);
+                let mut props = vk::ExternalBufferProperties::default();
+                instance.get_physical_device_external_buffer_properties(phys, &info, &mut props);
+                if !props
+                    .external_memory_properties
+                    .external_memory_features
+                    .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
+                {
+                    return false;
+                }
+
+                let mut ext_info = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle);
+                let bci = vk::BufferCreateInfo::default()
+                    .push_next(&mut ext_info)
+                    .size(size)
+                    .usage(usage)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE);
+                let Ok(raw) = dev.create_buffer(&bci, None) else { return false };
+                let req = dev.get_buffer_memory_requirements(raw);
+                dev.destroy_buffer(raw, None);
+                let mem = instance.get_physical_device_memory_properties(phys);
+                let want =
+                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+                (0..mem.memory_type_count).any(|i| {
+                    req.memory_type_bits & (1 << i) != 0
+                        && mem.memory_types[i as usize].property_flags.contains(want)
+                })
+            })
+        }
+    }
+
     /// Deux `TextureView` NV12-split, comme `linux_frames::nv12_planes` en rend.
     ///
     /// Les textures ne sont pas retournees : en wgpu une `TextureView` garde la
@@ -4652,10 +4975,16 @@ mod tests {
         let Some(gpu) = gpu() else { return };
         let comp = Compositor::new_sized(&gpu, 320, 180).expect("Compositor::new_sized");
         const N: u64 = 4096;
-        let Some(st) = comp.create_exportable_staging(N) else {
-            eprintln!("pas d'extensions de memoire externe — test saute");
+        // On ne saute QUE si le device ne sait pas faire ce buffer. Sauter sur tout
+        // `None` laisserait passer en silence une garde de `create_exportable_staging`
+        // qui refuserait a tort un device capable.
+        if !supports_exportable_staging(&gpu.device, N) {
+            eprintln!("pas de buffer dmabuf exportable et coherent sur ce device — test saute");
             return;
-        };
+        }
+        let st = comp
+            .create_exportable_staging(N)
+            .expect("staging exportable attendu sur un device qui le supporte");
         assert!(st.fd >= 0, "descripteur dmabuf invalide");
         assert_eq!(st.size, N);
 
@@ -4669,6 +4998,47 @@ mod tests {
         let got = st.read_back().expect("read_back");
         assert_eq!(got.len(), N as usize);
         assert_eq!(got, pattern, "la memoire exportee ne porte pas ce que wgpu y a ecrit");
+    }
+
+    /// Un device ouvert SANS les extensions de memoire externe doit rendre `None`, pas
+    /// avorter le processus. C'est le cas d'un portable hybride AMD + NVIDIA : wgpu y
+    /// prend la NVIDIA sans export dmabuf, `VaapiEncoder::open` reussit sur l'AMD, et
+    /// l'appel suivant paniquait dans ash (« Unable to load get_memory_fd_khr ») au
+    /// clic sur Exporter (#1622).
+    ///
+    /// Le device est ouvert par `request_device`, le chemin standard de wgpu, qui
+    /// n'active pas ces extensions — exactement ce que `create_async` garde quand
+    /// `open_device_with_dmabuf_export` echoue.
+    #[test]
+    fn exportable_staging_without_external_memory_is_none_not_an_abort() {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..Default::default()
+        });
+        let Some(adapter) = pollster::block_on(
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+        ) else {
+            eprintln!("pas d'adaptateur Vulkan — test saute");
+            return;
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+                .expect("request_device");
+        if has_external_memory(&device) {
+            eprintln!("wgpu active deja la memoire externe sur ce pilote — test saute");
+            return;
+        }
+        let gpu = Gpu {
+            device,
+            context: queue,
+            backend: crate::d3d::Backend::Hardware,
+            feature_level: 0,
+        };
+        let comp = Compositor::new_sized(&gpu, 320, 180).expect("Compositor::new_sized");
+        assert!(
+            comp.create_exportable_staging(4096).is_none(),
+            "sans extensions de memoire externe, le staging exportable doit etre refuse",
+        );
     }
 
     /// Un cran de padding en format Auto change la taille de rendu de la preview. `resized`
@@ -5282,6 +5652,29 @@ mod tests {
     const NO_EFFECT: &str = "null";
     const CUTOUT: &str =
         r#"{"mode":"transparent","blurIntensity":0,"background":null,"modelPath":null}"#;
+
+    #[test]
+    fn camera_only_cutout_reveals_wallpaper_instead_of_screen() {
+        let Some(gpu) = gpu() else { return };
+        let comp = Compositor::new_sized(&gpu, 320, 180).expect("compositor");
+        for legacy in [false, true] {
+            let mut scene = Scene::from_json(&pip_scene_json(CUTOUT)).expect("scene");
+            scene.layout.preset = if legacy { "picture-in-picture" } else { "camera-only" }.to_owned();
+            if legacy {
+                scene.camera_fullscreen_regions = serde_json::from_str(r#"[{"startSec":-10,"endSec":10}]"#).expect("legacy camera span");
+            }
+            scene.layout.webcam_rect = Some(crate::scene::SceneRect {
+                x: 0.0, y: 0.0, width: 1.0, height: 1.0,
+            });
+            comp.set_webcam_mask(&half_mask(8, 8), 8, 8).expect("mask");
+            let rgba = compose_pip_scene(&comp, &gpu, scene, true);
+            assert!(camera_pixels(&rgba) > 10_000, "the foreground camera must remain visible");
+            let blue = rgba.chunks_exact(4).filter(|px| px[0] < 10 && (px[1] as i16 - 128).abs() < 10 && px[2] > 245).count();
+            assert!(blue > 20_000, "cutout must reveal the blue wallpaper, not the gray screen: {blue}");
+            let gray = rgba.chunks_exact(4).filter(|px| (110..150).contains(&px[0]) && (110..150).contains(&px[1]) && (110..150).contains(&px[2])).count();
+            assert_eq!(gray, 0, "camera-only leaked hidden screen pixels");
+        }
+    }
 
     /// Le piege que le brief nomme : un mode SANS masque ne doit rien changer.
     ///
@@ -7167,6 +7560,44 @@ mod tests {
         assert_eq!(corner, [0, 255, 0]);
     }
 
+    /// Une piste d'images clés remplace la valeur fixe : `tint` est vert dans `values`, sa piste le
+    /// tient bleu jusqu'à 1,5 s. À 2 s de programme, soit 1 s dans la région, le shader lit bleu.
+    #[test]
+    fn an_animated_parameter_reaches_the_shader_at_its_keyframe_value() {
+        let mut effect = fx(TINT, "image");
+        effect["animate"] = serde_json::json!({"tint": [
+            {"atSec": 0.0, "value": [0.0, 0.0, 1.0, 1.0], "hold": true},
+            {"atSec": 1.5, "value": [0.0, 1.0, 0.0, 1.0]},
+        ]});
+        let Some(corner) = corner_under(serde_json::json!([effect])) else { return };
+        assert_eq!(corner, [0, 0, 255]);
+    }
+
+    /// L'image d'un effet arrive au shader : `image()` la rend en alpha droit, `ctx.image` dit sa
+    /// taille. Un fichier illisible ne casse rien : l'effet lit du transparent, et `ctx.image.w`
+    /// reste à 0.
+    #[test]
+    fn an_effect_reads_its_image() {
+        let dir = std::env::temp_dir().join(format!("fx-image-gpu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("half-red.png");
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 128])).save(&file).unwrap();
+        let corner = |code: &str, image: &std::path::Path| {
+            let mut effect = fx(code, "image");
+            effect["image"] = serde_json::json!(image.to_str().unwrap());
+            corner_under(serde_json::json!([effect]))
+        };
+        const COLOUR: &str =
+            "fn effect(uv: vec2<f32>) -> vec4<f32> { let i = image(uv); return vec4<f32>(i.rgb, 1.0); }";
+        const FACTS: &str = "fn effect(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(image(uv).a, ctx.image.z / 8.0, ctx.image.w, 1.0); }";
+        // Rouge à moitié transparent : du rouge plein, un alpha de moitié, 4 sur 2 de côté.
+        let Some(colour) = corner(COLOUR, &file) else { return };
+        assert_eq!(colour, [255, 0, 0]);
+        assert_eq!(corner(FACTS, &file), Some([128, 64, 255]));
+        assert_eq!(corner(FACTS, &dir.join("absent.png")), Some([0, 0, 0]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// La scène de ces tests masque le curseur (`cursor.show` faux) : rien n'est dessiné, mais un
     /// effet voit toujours la pointe et le clic de l'enregistrement (`effect_pointer`). Il peint
     /// `ctx.cursor.z` en rouge et `ctx.clicks[0].w` en vert : jaune, il a vu les deux.
@@ -7198,6 +7629,116 @@ mod tests {
         assert_eq!(text_opaque, [0, 255, 0], "le calque des textes, opaque, posé sur l'image");
         let both = corner_under(serde_json::json!([fx(INVERT, "both")])).unwrap();
         assert_eq!(both, [0, 255, 255], "`both` repeint l'image finale");
+    }
+
+    #[test]
+    fn rtl_typewriter_reveals_from_the_right_edge_for_arabic_and_mixed_captions() {
+        let Some(gpu) = gpu() else { return };
+        let (w, h) = (640u32, 180u32);
+        let comp = Compositor::new_sized(&gpu, w, h).expect("compositeur");
+        let screen = FakeFrame::new(&gpu, 64, 64, |_, _| 32);
+        let cfg = fx_cfg();
+        let render = |annotations: serde_json::Value, t: f32| -> Vec<u8> {
+            let json = serde_json::json!({
+                "clips": [],
+                "layout": {"preset":"no-webcam","webcamSize":1,"webcamShape":"rectangle","webcamMirror":false,"webcamPosition":null,"webcamReactiveZoom":false},
+                "effects": {"padding":0.5,"blur":false,"shadow":0,"roundnessFrac":0,"motionBlur":0},
+                "background": {"kind":"color","color":"#000000"},
+                "zoomRegions": [],
+                "annotations": annotations,
+                "cursor": {"show":false,"size":1,"smoothing":0,"motionBlur":0,"clickBounce":0,"clipToBounds":false,"theme":"default"},
+                "cropByClip": [],
+                "output": {"width": w, "height": h, "fps": null},
+            });
+            let scene = Scene::from_json(&json.to_string()).expect("scène");
+            comp.set_live_params(live_params_from_scene(&scene));
+            comp.set_scene(Some(scene));
+            comp.set_timeline_time(Some(t));
+            comp.set_programme_time(Some(t));
+            unsafe { comp.compose_frame(screen.as_ptr(), std::ptr::null(), 0.0, &cfg) }
+                .expect("compose");
+            unsafe { comp.readback_direct() }.expect("readback").2
+        };
+        let caption_json = |content: &str, align: &str| {
+            serde_json::json!([{
+                "id": "tw", "startSec": 0.0, "endSec": 10.0, "kind": "text", "space": "frame",
+                "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8, "zIndex": 0,
+                "text": {
+                    "content": content, "color": "#ffffff", "backgroundColor": "transparent",
+                    "fontSizeRel": 0.22, "fontFamily": "", "fontWeight": "bold",
+                    "fontStyle": "normal", "textDecoration": "none", "textAlign": align,
+                    "animation": "typewriter",
+                },
+            }])
+        };
+        let ink_x_bounds = |rgba: &[u8], bare: &[u8]| -> Option<(u32, u32)> {
+            let mut bounds: Option<(u32, u32)> = None;
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    if (0..3).any(|c| rgba[i + c].abs_diff(bare[i + c]) > 16) {
+                        bounds = Some(match bounds {
+                            Some((lo, hi)) => (lo.min(x), hi.max(x)),
+                            None => (x, x),
+                        });
+                    }
+                }
+            }
+            bounds
+        };
+
+        let bare = render(serde_json::json!([]), 2.0);
+        let mid = w / 2;
+
+        for caption in ["مرحبا بالعالم", "تسجيل الشاشة!", "مرحبا OpenScreen!"] {
+            let full = render(caption_json(caption, "center"), 2.0);
+            let half = render(caption_json(caption, "center"), 0.35);
+            let (x0_full, x1_full) = ink_x_bounds(&full, &bare).expect("encre à t=2s");
+            let (x0_half, x1_half) = ink_x_bounds(&half, &bare).expect("encre à reveal=0.5");
+            assert!(
+                x0_full + 15 < mid && x1_full > mid + 15,
+                "{caption} : le bloc centré devrait enjamber le milieu ({x0_full}..{x1_full})"
+            );
+            assert!(
+                x0_half >= mid - 1,
+                "{caption} : à reveal=0.5 de l'encre apparaît à gauche du milieu ({x0_half}..{x1_half})"
+            );
+            assert!(
+                x1_half.abs_diff(x1_full) <= 1,
+                "{caption} : bord droit déplacé entre reveal=0.5 ({x1_half}) et reveal=1 ({x1_full})"
+            );
+        }
+
+        for (first_word, full_caption) in [
+            ("مرحبا", "مرحبا OpenScreen!"),
+            ("تسجيل", "تسجيل الشاشة!"),
+        ] {
+            let ar_full = render(caption_json(first_word, "left"), 2.0);
+            let mix_full = render(caption_json(full_caption, "left"), 2.0);
+            let (ar_x0, ar_x1) = ink_x_bounds(&ar_full, &bare).expect(first_word);
+            let (_, mix_x1) = ink_x_bounds(&mix_full, &bare).expect(full_caption);
+            let ar_w = ar_x1 - ar_x0;
+            assert!(
+                mix_x1 > ar_x1 + 25,
+                "{full_caption} : « {first_word} » devrait être poussé à droite ({ar_x1} -> {mix_x1})"
+            );
+            let (box_x1, box_w) = (0.9 * w as f32, 0.8 * w as f32);
+            let cut_x = (mix_x1 - ar_w / 2) as f32;
+            let r = ((box_x1 - cut_x) / box_w).clamp(0.05, 0.95);
+            let mix_early = render(caption_json(full_caption, "left"), r * 0.7);
+            let (early_x0, early_x1) =
+                ink_x_bounds(&mix_early, &bare).expect("début du balayage RTL");
+            assert!(
+                early_x1.abs_diff(mix_x1) <= 1 && early_x0 + 8 >= mix_x1 - ar_w,
+                "{full_caption} : « {first_word} » devrait se dévoiler à droite avant la fin : ({early_x0}..{early_x1}) vs fin {mix_x1}"
+            );
+        }
+
+        let ltr_full = render(caption_json("Hello OpenScreen!", "center"), 2.0);
+        let ltr_half = render(caption_json("Hello OpenScreen!", "center"), 0.35);
+        let (lx0_full, _) = ink_x_bounds(&ltr_full, &bare).expect("LTR plein");
+        let (lx0_half, lx1_half) = ink_x_bounds(&ltr_half, &bare).expect("LTR reveal=0.5");
+        assert!(lx1_half <= mid + 1 && lx0_half.abs_diff(lx0_full) <= 1);
     }
 
     /// Calibre les paliers de coût : le surcoût par frame d'un effet qui lit `frame()` N fois,
@@ -7242,7 +7783,7 @@ mod tests {
             eprintln!("{w}x{h} : sans effet {base:.3} ms/frame");
             for reads in [1u32, 8, 32, 128, 512] {
                 let code = reads_effect(reads);
-                let report = crate::shader_fx::analyze(&code, &[]).expect("analyse").report;
+                let report = crate::shader_fx::analyze(&code, &[], false).expect("analyse").report;
                 let with = (0..3)
                     .map(|_| per_frame(w, h, serde_json::json!([fx(&code, "image")])))
                     .fold(f64::MAX, f64::min);
@@ -7359,6 +7900,20 @@ impl Compositor {
         unsafe {
             self.gpu.device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
                 let hal = hal?;
+                // LE `None` PROMIS PLUS HAUT DOIT ETRE TENU ICI, AVANT TOUT APPEL. Sans
+                // les deux extensions, `vkGetMemoryFdKHR` n'est pas charge : ash panique
+                // (« Unable to load get_memory_fd_khr ») dans un contexte qui ne deroule
+                // pas, et c'est tout le processus qui avorte au clic sur Exporter.
+                // Arrive sur un portable hybride AMD + NVIDIA : wgpu prend la NVIDIA,
+                // ouverte sans export dmabuf, tandis que `VaapiEncoder::open` reussit
+                // sur `renderD128`, l'AMD. Rendre `None` fait retomber l'export sur
+                // l'encodeur software, comme le prevoit `run_multi_inner`.
+                let enabled = hal.enabled_device_extensions();
+                if !enabled.contains(&ash::khr::external_memory_fd::NAME)
+                    || !enabled.contains(&ash::ext::external_memory_dma_buf::NAME)
+                {
+                    return None;
+                }
                 let dev = hal.raw_device().clone();
                 let phys = hal.raw_physical_device();
                 let instance = hal.shared_instance().raw_instance();

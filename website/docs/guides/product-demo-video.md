@@ -23,12 +23,12 @@ To make a product demo video, write a short script, record the product at a stea
 
 ## 1. Write the script in the Notes window
 
-On Windows and macOS, click **Open Notes** in the HUD. It opens a rich-text window that is saved locally between sessions. Write the script there, one action per line. The Linux HUD has no Notes button.
+Click **Open Notes** in the HUD. It opens a rich-text window that is saved locally between sessions. Write the script there, one action per line.
 
 The Notes window doubles as a teleprompter. **Start auto-scroll** scrolls the text at a speed from 10 to 100. The font size goes from 14 to 48 px, and **Mirror horizontally** flips the text.
 
 :::caution
-On Windows 11 22H2 and later, OpenScreen keeps the HUD and the Notes window out of the capture; on older Windows, only the Notes window. On macOS it cannot guarantee that, so keep the Notes window on a display you are not recording. On macOS and Linux, use **Hide recording bar** if the HUD sits on the recorded screen.
+On Windows 11 22H2 and later, OpenScreen keeps the HUD and the Notes window out of the capture; on older Windows, only the Notes window. On macOS it cannot guarantee that, and on Linux nothing keeps a window out of the capture, so keep the Notes window on a display you are not recording. On macOS and Linux, use **Hide recording bar** if the HUD sits on the recorded screen.
 :::
 
 ## 2. Record the screen or a window
@@ -98,7 +98,7 @@ In the **Transcript** facet, click **Captions** and turn on **Show captions**. T
 
 Whisper detects the spoken language, or you can force one of 100 languages with **Regenerate as** in the Media stage. To publish in another language, **Translate** into one of 15 targets and select that language under **Display** before exporting. Translation goes through your own LLM provider, so it needs a key.
 
-Captions are burned into the video. OpenScreen does not write an `.srt` or `.vtt` file, so a player cannot turn them off. Details: [Captions & transcript](../captions.md), and [how the captions feature works](/features/captions/).
+Captions are burned into the video. The editor and the CLI write no `.srt` or `.vtt` file, so a player cannot turn them off. An agent can write one with `exportCaptions`. Details: [Captions & transcript](../captions.md), and [how the captions feature works](/features/captions/).
 
 ## 8. Export
 
@@ -121,7 +121,7 @@ OpenScreen does not host your video, create share links or count views. Upload t
 
 - **You want a hosted link with viewer analytics or comments.** A hosted recorder fits better. Loom, for example, shares each recording as a link on loom.com, and its pricing page lists viewer insights and video comments on every plan (as of September 2026). See [OpenScreen as a Loom alternative](/alternatives/loom/) for the narrower case where OpenScreen does fit.
 - **You want an interactive demo** that the viewer clicks through. OpenScreen exports video and GIF only.
-- **Your video player needs a separate caption file.** OpenScreen only burns captions in.
+- **Your video player needs a separate caption file from the editor or the CLI.** Both only burn captions in; an agent can write one with `exportCaptions`.
 - **You record on a phone or tablet.** OpenScreen is a desktop app for Windows, macOS 13 or later, and Linux.
 
 ## Sources

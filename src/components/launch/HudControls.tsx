@@ -1,4 +1,12 @@
-import { Check, CircleArrowDown, Languages, NotepadText, Settings } from "lucide-react";
+import {
+	Check,
+	CircleArrowDown,
+	Eye,
+	EyeOff,
+	Languages,
+	NotepadText,
+	Settings,
+} from "lucide-react";
 import {
 	cloneElement,
 	createContext,
@@ -48,14 +56,8 @@ const hudLockedClasses =
 // over the controls above the one under the pointer, the ones the user reaches for next, so the
 // tooltips go beside it: the bar is centred in a window about 650px wide or more (hudGeometry.ts),
 // so the 260px maximum fits on either side.
-const HudVerticalContext = createContext(false);
-export const HudLayoutProvider = HudVerticalContext.Provider;
-
-// On Linux the HUD window is just the bar (hudPanel.ts), so a tooltip drawn in the page has
-// nowhere to go. The native `title` tooltip is its own surface, drawn by Chromium outside
-// the window (a popup on Wayland, measured on Hyprland), so the bar uses that there.
-const HudNativeTooltipsContext = createContext(false);
-export const HudNativeTooltipsProvider = HudNativeTooltipsContext.Provider;
+const HudLayoutContext = createContext({ vertical: false, nativeTooltips: false });
+export const HudLayoutProvider = HudLayoutContext.Provider;
 
 // Keeps a tooltip off the window's own edge, where its shadow would be cut.
 const HUD_TOOLTIP_EDGE_PADDING = 8;
@@ -66,8 +68,34 @@ const HUD_TOOLTIP_EDGE_PADDING = 8;
 // edge is measured when the tooltip opens (hence the controlled `open`: the offset has to be
 // right in the render that shows it, not one effect later) and added to the primitive's gap.
 function HudTooltip({ content, children }: { content: string; children: ReactElement }) {
-	const vertical = useContext(HudVerticalContext);
-	const native = useContext(HudNativeTooltipsContext);
+	const { nativeTooltips, vertical } = useContext(HudLayoutContext);
+	if (nativeTooltips) {
+		const control = children as ReactElement<{
+			title?: string;
+			"aria-label"?: string;
+			"aria-description"?: string;
+		}>;
+		return cloneElement(control, {
+			title: content,
+			"aria-description": control.props["aria-label"] === content ? undefined : content,
+		});
+	}
+	return (
+		<HudFloatingTooltip content={content} vertical={vertical}>
+			{children}
+		</HudFloatingTooltip>
+	);
+}
+
+function HudFloatingTooltip({
+	content,
+	vertical,
+	children,
+}: {
+	content: string;
+	vertical: boolean;
+	children: ReactElement;
+}) {
 	const side = vertical ? "right" : "top";
 	const triggerRef = useRef<HTMLButtonElement | null>(null);
 	const [open, setOpen] = useState(false);
@@ -87,8 +115,6 @@ function HudTooltip({ content, children }: { content: string; children: ReactEle
 		}
 		setOpen(next);
 	};
-
-	if (native) return cloneElement(children, { title: content });
 
 	return (
 		<Tooltip
@@ -310,6 +336,38 @@ export const HudMicButton = memo(function HudMicButton({
 		</HudTooltip>
 	);
 });
+
+export function HudCameraPreviewButton({
+	visible,
+	disabled,
+	label,
+	onClick,
+}: {
+	visible: boolean;
+	disabled: boolean;
+	label: string;
+	onClick: () => void;
+}) {
+	return (
+		<HudTooltip content={label}>
+			<button
+				type="button"
+				data-testid="launch-camera-preview-button"
+				className={`${hudIconBtnClasses} ${hudLockedClasses}`}
+				aria-label={label}
+				aria-pressed={visible}
+				aria-disabled={disabled || undefined}
+				onClick={disabled ? undefined : onClick}
+			>
+				{visible ? (
+					<Eye className="text-[#10b981]" size={ICON_SIZE} />
+				) : (
+					<EyeOff size={ICON_SIZE} />
+				)}
+			</button>
+		</HudTooltip>
+	);
+}
 
 export const HudCameraButton = memo(function HudCameraButton({
 	enabled,
@@ -767,19 +825,23 @@ export const HudNotice = memo(function HudNotice({
 	/** Enter confirms while no control has focus; a focused control keeps its own Enter. */
 	confirmOnEnter?: boolean;
 }) {
+	const noticeRef = useRef<HTMLDivElement>(null);
 	useEffect(() => {
-		if (!confirmOnEnter) return;
+		const doc = noticeRef.current?.ownerDocument;
+		const view = doc?.defaultView;
+		if (!confirmOnEnter || !view) return;
 		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== "Enter" || event.repeat || event.target !== document.body) return;
+			if (event.key !== "Enter" || event.repeat || event.target !== doc.body) return;
 			if (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
 			onConfirm();
 		};
-		window.addEventListener("keydown", handleKeyDown);
-		return () => window.removeEventListener("keydown", handleKeyDown);
+		view.addEventListener("keydown", handleKeyDown);
+		return () => view.removeEventListener("keydown", handleKeyDown);
 	}, [confirmOnEnter, onConfirm]);
 
 	return (
 		<div
+			ref={noticeRef}
 			data-hud-interactive="true"
 			className={`${styles.hudNotice} w-full p-3 text-white animate-in fade-in-0 zoom-in-95 duration-200 ${styles.electronNoDrag}`}
 		>

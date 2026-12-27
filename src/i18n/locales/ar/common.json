@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "الغاء",
+		"tryAgain": "إعادة المحاولة",
 		"save": "حفظ",
 		"delete": "حذف",
 		"close": "اغلاق",
@@ -59,6 +60,9 @@
 		"failed": "تعذّر التحقق من وجود تحديثات.",
 		"downloadFailed": "تعذّر تنزيل التحديث."
 	},
+	"usagePing": {
+		"notSaved": "تعذّر على OpenScreen حفظ هذا الاختيار، لذا لم يتغيّر."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} بكسل/ثانية",
 		"pixels": "{{value}} بكسل"
@@ -72,5 +76,9 @@
 		"screen": "شاشة",
 		"virtual": "شاشة افتراضية",
 		"unknown": "تسجيل الشاشة"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "قد يكون تسجيل الكاميرا غير مكتمل",
+		"interruptedDescription": "ربما قاطع تراكب مقدم العرض تسجيل الكاميرا. عطّله وسجّل من جديد."
 	}
 }

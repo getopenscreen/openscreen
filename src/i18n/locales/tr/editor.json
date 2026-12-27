@@ -196,6 +196,7 @@
 		"exportFailedGeneric": "Dışa aktarma başarısız oldu.",
 		"writingFile": "Dosya yazılıyor…",
 		"renderingFrames": "Kareler işleniyor",
+		"renderingGif": "GIF dışa aktarılıyor",
 		"framesEta": "{{current}} / {{total}} kare · Kalan süre {{eta}}sn",
 		"preparingEncoder": "Kodlayıcı hazırlanıyor…",
 		"close": "Kapat",
@@ -322,7 +323,24 @@
 		"stop": "Durdur",
 		"stopping": "Durduruluyor…",
 		"stopped": "Bu turu durdurdunuz. Uygulanmış düzenlemeler korundu.",
-		"stopFailed": "Ajan turu durdurulamadı."
+		"stopFailed": "Ajan turu durdurulamadı.",
+		"usageComplete": "{{tokens}} token",
+		"usagePartial": "Bilinen {{tokens}} token · eksik",
+		"usageUnavailable": "Token kullanımı mevcut değil",
+		"usageCoverage": "{{calls}} model çağrısından {{counted}} tanesi sayıldı",
+		"usageInput": "Girdi: {{tokens}}",
+		"usageOutput": "Çıktı: {{tokens}}",
+		"usageCachedInput": "Bildirilen önbellek girdisi: {{tokens}}",
+		"usageCacheCreation": "Bildirilen önbellek oluşturma girdisi: {{tokens}}",
+		"usageReasoning": "Bildirilen akıl yürütme çıktısı: {{tokens}}",
+		"executionSteps": "Yürütme adımları",
+		"stepStatus": {
+			"running": "Çalışıyor",
+			"succeeded": "Başarılı",
+			"failed": "Başarısız",
+			"stopped": "Durduruldu"
+		},
+		"stepReasoning": "Akıl yürütme"
 	},
 	"newProjectDialog": {
 		"title": "Yeni proje",
@@ -346,7 +364,39 @@
 		"openHint": "açmak için",
 		"browseFiles": "Dosyalara göz at…",
 		"deleteProject": "Projeyi sil",
-		"confirmDelete": "Bu proje silinsin mi? Kayıtlarınız korunur."
+		"confirmDelete": "Bu proje silinsin mi? Kayıtlarınız korunur.",
+		"confirmDeleteProject": "Bu proje silinsin mi?",
+		"alsoTrash": "Kayıtlarını da Çöp Sepeti'ne taşı ({{size}})",
+		"alsoRecycle": "Kayıtlarını da Geri Dönüşüm Kutusu'na taşı ({{size}})",
+		"recordingsKeptFor": "{{projects}} tarafından kullanılan kayıtlar korunur.",
+		"recordingsKeptUnreadable": "Bazı projeler okunamadı, bu yüzden bu projenin kayıtları saklanıyor.",
+		"trashFailed": "Kayıtlar Çöp Sepeti'ne taşınamadı. Kalıcı olarak silinsin mi?",
+		"recycleFailed": "Kayıtlar Geri Dönüşüm Kutusu'na taşınamadı. Kalıcı olarak silinsin mi?",
+		"deletePermanently": "Kalıcı olarak sil"
+	},
+	"recordingsDialog": {
+		"title": "Kayıtları yönet",
+		"loading": "Kayıtlar yükleniyor…",
+		"loadFailed": "Kayıtlar listelenemedi.",
+		"empty": "Henüz kayıt yok.",
+		"total": "Toplam {{size}}",
+		"selected": "{{count}} seçili · {{size}}",
+		"usedBy": "{{projects}} tarafından kullanılıyor",
+		"unused": "Hiçbir projede kullanılmıyor",
+		"inOpenProject": "Açık proje tarafından kullanıldığı için silinemez",
+		"showInFolder": "Klasörde göster",
+		"selectUnused": "Kullanılmayanları seç",
+		"selectAll": "Tümünü seç",
+		"clearSelection": "Seçimi temizle",
+		"deleteSelected": "Sil",
+		"confirmTrash": "Seçili kayıtlar ({{size}}) Çöp Sepeti'ne taşınsın mı?",
+		"confirmRecycle": "Seçili kayıtlar ({{size}}) Geri Dönüşüm Kutusu'na taşınsın mı?",
+		"moveToTrash": "Çöp Sepeti'ne taşı",
+		"moveToRecycle": "Geri Dönüşüm Kutusu'na taşı",
+		"inUseWarning": "Bazıları {{projects}} tarafından kullanılıyor; bu projeler o medyayı kaybedecek.",
+		"unreadable": "Bazı projeler okunamadı, bu yüzden kullanılmıyor olarak işaretlenen bir kayıt hâlâ kullanımda olabilir.",
+		"deleted": "Kayıtlar silindi",
+		"deleteFailed": "Kayıtlar silinemedi"
 	},
 	"editClipDialog": {
 		"title": "Klibi düzenle",
@@ -357,6 +407,10 @@
 		"duration": "Son süre",
 		"reset": "Sıfırla",
 		"apply": "Uygula",
+		"rotation": "Döndürme",
+		"rotationUpright": "0°",
+		"rotationTurned": "180°",
+		"rotationTip": "Görüntüyü baş aşağı çevir, ör. ters monte edilmiş bir kamera için",
 		"pickClipTitle": "Düzenlenecek klibi seçin",
 		"clipLabel": "Klip {{index}}"
 	},
@@ -445,6 +499,11 @@
 		"copied": "Panoya kopyalandı",
 		"copyFailed": "Kopyalanamadı",
 		"updateFailed": "MCP sunucusu güncellenemedi"
+	},
+	"transcriptionSettings": {
+		"title": "Döküm",
+		"autoLabel": "Otomatik döküm",
+		"auto": "Yeni medyanın dökümünü otomatik çıkar"
 	},
 	"cpuCompositor": {
 		"notice": "Uyumlu GPU yok — işleme CPU üzerinde yapılıyor, bu yüzden oynatma daha yavaş.",

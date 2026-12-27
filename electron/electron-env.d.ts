@@ -46,6 +46,10 @@ interface Window {
 				meta: import("../src/native/contracts").CompositorSharedFrameMeta,
 			) => void,
 		) => () => void;
+		reportRecordingOutcome?: (
+			outcome: import("../src/lib/recordingSession").RecordingOutcome,
+		) => Promise<{ success: boolean }>;
+
 		getSources: (opts: Electron.SourcesOptions) => Promise<ProcessedDesktopSource[]>;
 		switchToEditor: () => Promise<void>;
 		switchToHud: () => Promise<void>;
@@ -58,6 +62,15 @@ interface Window {
 		usesSystemSourcePicker?: () => Promise<boolean>;
 		/** Name of the last source picked in Apple's picker, for display only: it is not selected. */
 		getLastPickedSource?: () => Promise<string | null>;
+		prepareCameraPreviewCapture?: () => Promise<number | undefined>;
+		restoreCameraPreviewCapture?: (token: number) => Promise<void>;
+		onCameraPreviewAvailability?: (callback: (available: boolean) => void) => () => void;
+		configureCameraPreview?: (enabled: boolean, visible: boolean) => Promise<void>;
+		sendCameraPreviewFrame?: (jpeg: string, aspectRatio: number) => Promise<void>;
+		resizeCameraPreview?: (width: number) => Promise<void>;
+		hideCameraPreview?: () => Promise<void>;
+		onCameraPreviewFrame?: (callback: (jpeg: string) => void) => () => void;
+		onCameraPreviewHidden?: (callback: () => void) => () => void;
 		openNotes: () => Promise<{
 			opened: boolean;
 			reason?: string;
@@ -192,6 +205,11 @@ interface Window {
 		startNativeMacRecording: (
 			request: import("../src/lib/nativeMacRecording").NativeMacRecordingRequest,
 		) => Promise<import("../src/lib/nativeMacRecording").NativeMacRecordingStartResult>;
+		onNativeMacPresenterOverlayChanged: (
+			callback: (
+				event: import("../src/lib/nativeMacRecording").NativeMacPresenterOverlayEvent,
+			) => void,
+		) => () => void;
 		onNativeMacSystemAudioUnavailable: (callback: () => void) => () => void;
 		pauseNativeMacRecording: () => Promise<{
 			success: boolean;
@@ -230,6 +248,7 @@ interface Window {
 		isNativeLinuxCaptureAvailable: () => Promise<{
 			success: boolean;
 			available: boolean;
+			backend?: "x11" | "pipewire";
 			helperPath?: string;
 			reason?: "unsupported-platform" | "missing-helper" | string;
 			error?: string;
@@ -321,9 +340,11 @@ interface Window {
 			success: boolean;
 			path?: string;
 			// Browser-mode shim only: a blob: URL has no meaningful basename, so
-			// the shim carries the picked File's real name here for the label.
+			// the shim carries the picked File's real name here for the label. A
+			// picked image carries its own name too: `path` is the still made from it.
 			name?: string;
 			canceled?: boolean;
+			message?: string;
 		}>;
 		// Import an external audio file from the timeline toolbar (issue #350).
 		openAudioFilePicker: () => Promise<{
@@ -471,6 +492,7 @@ interface Window {
 		getAppInfo: () => Promise<{ version: string; canCheckForUpdates: boolean }>;
 		checkForUpdates: () => Promise<void>;
 		showAbout: () => Promise<void>;
+		saveDiagnostics: () => Promise<void>;
 		canCheckForUpdatesNow: () => Promise<boolean>;
 		getUpdateBadge: () => Promise<import("./background-update").UpdateBadge | null>;
 		onUpdateBadgeChanged: (
@@ -499,6 +521,8 @@ interface Window {
 			shift?: boolean;
 			alt?: boolean;
 		}) => Promise<{ success: boolean }>;
+		/** False where the session grants no global shortcut (GNOME Wayland). */
+		isGlobalShortcutAvailable: () => Promise<boolean>;
 		hudOverlayHide: () => void;
 		hudOverlayClose: () => void;
 		setHudOverlayIgnoreMouseEvents: (ignore: boolean) => void;
@@ -510,8 +534,10 @@ interface Window {
 		/** Total pointer travel since `beginHudOverlayDrag`, not a per-frame delta. */
 		dragHudOverlayTo: (deltaX: number, deltaY: number) => void;
 		endHudOverlayDrag: () => void;
-		/** Resizes the overlay and reports the visible stack's rect inside the requested
-		 *  size (window-relative); positioning decisions are made on that rect. */
+		setHudNotificationHeight?: (height: number) => void;
+		onHudNotificationsClosed?: (callback: () => void) => () => void;
+		showHudLanguageMenu?: (activeLocale: string, x: number, y: number) => Promise<string | null>;
+		/** Resizes the overlay and reports the visible stack's window-relative rect. */
 		setHudOverlaySize: (
 			width: number,
 			height: number,
@@ -544,7 +570,7 @@ interface Window {
 		) => void;
 		/** The panel window reports the size of what it shows; the window is sized to it. */
 		setHudPanelSize: (width: number, height: number) => void;
-		showCountdownOverlay: (value: number, runId: number) => Promise<void>;
+		showCountdownOverlay: (value: number, runId: number) => Promise<boolean>;
 		setCountdownOverlayValue: (value: number, runId: number) => Promise<void>;
 		hideCountdownOverlay: (runId: number) => Promise<void>;
 		onCountdownOverlayValue: (
@@ -571,6 +597,16 @@ interface Window {
 		cliProgress: (progress: import("../src/lib/cliContracts").CliProgressEvent) => void;
 		cliLog: (level: "info" | "error", message: string) => void;
 		cliDone: (result: import("../src/lib/cliContracts").CliDoneResult) => Promise<void>;
+		cliExportFileSize: (file: import("../src/lib/cliContracts").CliExportFile) => Promise<number>;
+		/** At most 64 MiB a call; shorter than asked at the end of the file. */
+		cliExportFileRead: (
+			file: import("../src/lib/cliContracts").CliExportFile,
+			offset: number,
+			length: number,
+		) => Promise<ArrayBuffer>;
+		/** Writes into the export's output, which only exists once committed. */
+		cliExportFileWrite: (data: Uint8Array, position: number) => Promise<void>;
+		cliExportFileCommit: () => Promise<void>;
 		onCliStopRecording: (callback: () => void) => () => void;
 		setLocale: (locale: string) => Promise<void>;
 		saveDiagnostic: (payload: {

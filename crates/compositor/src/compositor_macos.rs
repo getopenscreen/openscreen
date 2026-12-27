@@ -382,6 +382,19 @@ pub struct Compositor {
     /// Le dernier fond fixe composé et sa clé (`BackgroundKey`) : recopié dans le RT tant
     /// que la clé tient, au lieu d'être redessiné.
     bg_cache: RefCell<Option<BgCache>>,
+    /// Cache hors écran de l'ombre 3D et du cadre d'appareil (mode 17) quand la caméra et
+    /// les proportions ne bougent pas d'une frame à l'autre.
+    device_shadow_cache: RefCell<Option<DeviceModelCache>>,
+    device_frame_cache: RefCell<Option<DeviceModelCache>>,
+    /// Cache hors écran du curseur 3D non-verre (mode 15, pose réutilisable entre frames et
+    /// entre taps de motion blur).
+    cursor_model_cache: RefCell<Option<CursorModelCache>>,
+    /// Pipelines spécialisés compilés à la demande : pas de branches mortes ni de registres
+    /// des autres familles de modèles 3D.
+    pipeline_device_frame: RefCell<Option<metal::RenderPipelineState>>,
+    cursor_model_lib: RefCell<Option<metal::Library>>,
+    pipelines_cursor_model:
+        RefCell<[Option<(metal::RenderPipelineState, metal::RenderPipelineState)>; 5]>,
     /// Buffer d'accumulation ISOLÉ (transparent) pour la traînée. Accumuler directement sur
     /// le RT reviendrait à AJOUTER du blanc à ce qui est déjà dessous : sur un fond clair,
     /// le curseur disparaît. Même raisonnement que côté D3D11.
@@ -421,6 +434,9 @@ pub struct Compositor {
     // --- Effets shader de l'agent (`shader_fx`, `docs/shader-effects.md`) ---
     /// Compilés une fois par source, les moins récents évincés au-delà de `SHADER_FX_CACHE`.
     shader_fx: RefCell<std::collections::HashMap<u64, ShaderFxEntry>>,
+    /// Les images des effets (`image()`), par chemin : chargées au premier usage. `None` : le
+    /// fichier ne se charge pas, et on ne le redemande pas à chaque frame.
+    fx_images: RefCell<std::collections::HashMap<String, Option<(metal::Texture, u32, u32)>>>,
     shader_fx_tick: std::cell::Cell<u64>,
     /// Le calque transparent des textes, pour les effets qui ne visent qu'eux. Alloué à la
     /// première frame qui porte un effet `text`, à la taille de rendu.
@@ -675,6 +691,32 @@ fn msl_source_with_models() -> String {
     format!("#define LAYER_MODELS 1\n{}", include_str!("shaders.metal"))
 }
 
+fn msl_source_device_only() -> String {
+    format!("#define LAYER_MODELS 1\n#define DEVICE_FRAME_ONLY 1\n{}", include_str!("shaders.metal"))
+}
+
+fn msl_source_cursor_specialized() -> String {
+    format!(
+        "#define LAYER_MODELS 1\n#define CURSOR_MODEL_SPECIALIZED 1\n{}",
+        include_str!("shaders.metal")
+    )
+}
+
+/// Cache hors écran d'un rendu de cadre ou d'ombre d'appareil 3D (mode 17).
+struct DeviceModelCache {
+    key: crate::frame_geometry::DeviceModelCacheKey,
+    tex: metal::Texture,
+    w: u32,
+    h: u32,
+}
+
+/// Cache hors écran d'un curseur 3D non-verre (mode 15) : texture prémultipliée réutilisée
+/// d'une frame à l'autre et d'un tap de motion blur à l'autre.
+struct CursorModelCache {
+    spec: crate::frame_geometry::CursorModelCacheSpec,
+    tex: metal::Texture,
+}
+
 /// Le fond tel que la passe de fond (et son flou) l'a laissé dans le RT, et la clé qui le décrit.
 struct BgCache {
     key: crate::frame_geometry::BackgroundKey,
@@ -710,11 +752,23 @@ pub(crate) fn make_pipeline(
     format: metal::MTLPixelFormat,
     blend: Blend,
 ) -> Result<metal::RenderPipelineState> {
+    make_pipeline_with_constants(device, library, vs, fs, None, format, blend)
+}
+
+fn make_pipeline_with_constants(
+    device: &metal::Device,
+    library: &metal::Library,
+    vs: &str,
+    fs: &str,
+    constants: Option<&metal::FunctionConstantValues>,
+    format: metal::MTLPixelFormat,
+    blend: Blend,
+) -> Result<metal::RenderPipelineState> {
     let vs_fn = library
         .get_function(vs, None)
         .map_err(|e| anyhow!("MTLLibrary::get_function('{vs}') : {e}"))?;
     let fs_fn = library
-        .get_function(fs, None)
+        .get_function(fs, constants.cloned())
         .map_err(|e| anyhow!("MTLLibrary::get_function('{fs}') : {e}"))?;
 
     let desc = metal::RenderPipelineDescriptor::new();
@@ -891,6 +945,12 @@ impl Compositor {
             pipeline_add_models,
             layer_add: std::cell::Cell::new(false),
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
+            pipeline_device_frame: RefCell::new(None),
+            cursor_model_lib: RefCell::new(None),
+            pipelines_cursor_model: RefCell::new(std::array::from_fn(|_| None)),
             accum,
             trail,
             blur_half,
@@ -905,6 +965,7 @@ impl Compositor {
             text_cache: RefCell::new(std::collections::HashMap::new()),
             text_raster: crate::text::TextRasterizer::new().ok(),
             shader_fx: RefCell::new(std::collections::HashMap::new()),
+            fx_images: RefCell::new(std::collections::HashMap::new()),
             shader_fx_tick: std::cell::Cell::new(0),
             text_layer: RefCell::new(None),
             shader_fx_blocking: std::cell::Cell::new(true),
@@ -955,6 +1016,9 @@ impl Compositor {
             blur_eighth,
             ann_copy,
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
             text_layer: RefCell::new(None),
             ..self
         })
@@ -1092,15 +1156,27 @@ impl Compositor {
         footage: Option<&metal::Texture>,
     ) -> Result<()> {
         let Some(pipeline) = self.shader_fx_ready(effect) else { return Ok(()) };
+        // `image()`, liée pour un effet qui porte une image : les autres ne la déclarent pas.
+        // Illisible, une texture transparente en tient lieu, et `ctx.image` reste à zéro.
+        let image = effect.image.as_deref().map(|path| {
+            self.fx_image(path).map_or_else(
+                || (self.rgba_texture(&[0; 4], 1, 1), *ctx),
+                |(tex, w, h)| (tex, ctx.with_image(w, h)),
+            )
+        });
+        let ctx = image.as_ref().map_or(ctx, |(_, with_image)| with_image);
         // On ne lit pas la cible sur laquelle on dessine : copie dans `ann_copy` (les flous
         // d'annotation et le cristal de Prism Glow l'ont déjà lue).
         self.snapshot(cmd, dst, false);
-        let params = crate::shader_fx::pack_params(effect);
+        let params = crate::shader_fx::pack_params(effect, ctx.region[2]);
         let e = self.begin_pass(cmd, dst, None, &pipeline)?;
         e.set_fragment_texture(0, Some(&self.ann_copy));
         // `footage()`, liée seulement pour un effet qui la lit : les autres ne la déclarent pas.
         if let Some(footage) = footage {
             e.set_fragment_texture(crate::shader_fx::MSL_FOOTAGE_TEXTURE, Some(footage));
+        }
+        if let Some((tex, _)) = &image {
+            e.set_fragment_texture(crate::shader_fx::MSL_IMAGE_TEXTURE, Some(tex));
         }
         e.set_fragment_bytes(
             crate::shader_fx::MSL_CTX_BUFFER,
@@ -1261,6 +1337,232 @@ impl Compositor {
     ///
     /// `ps_main` lit `LayerCB` au fragment ET `vs_main` le lit au vertex (il en tire le
     /// quad), donc les deux étages sont liés à chaque draw.
+    fn device_frame_pipeline(&self) -> Result<metal::RenderPipelineState> {
+        if let Some(p) = self.pipeline_device_frame.borrow().as_ref() {
+            return Ok(p.clone());
+        }
+        let lib = self
+            .gpu
+            .device
+            .new_library_with_source(&msl_source_device_only(), &metal::CompileOptions::new())
+            .map_err(|e| anyhow!("MTLDevice::new_library_with_source (device_frame) : {e}"))?;
+        let p = make_pipeline(
+            &self.gpu.device,
+            &lib,
+            "vs_main",
+            "ps_device_frame",
+            metal::MTLPixelFormat::RGBA8Unorm,
+            Blend::Over,
+        )?;
+        *self.pipeline_device_frame.borrow_mut() = Some(p.clone());
+        Ok(p)
+    }
+
+    fn cursor_model_pipeline(&self, group: usize, blend: Blend) -> Result<metal::RenderPipelineState> {
+        let idx = group.min(4);
+        {
+            let slots = self.pipelines_cursor_model.borrow();
+            if let Some((over, add)) = slots[idx].as_ref() {
+                return Ok(match blend {
+                    Blend::Add => add.clone(),
+                    Blend::Over | Blend::Replace => over.clone(),
+                });
+            }
+        }
+        let lib = {
+            let mut slot = self.cursor_model_lib.borrow_mut();
+            if let Some(l) = slot.as_ref() {
+                l.clone()
+            } else {
+                let l = self
+                    .gpu
+                    .device
+                    .new_library_with_source(
+                        &msl_source_cursor_specialized(),
+                        &metal::CompileOptions::new(),
+                    )
+                    .map_err(|e| anyhow!("MTLDevice::new_library_with_source (cursor_model) : {e}"))?;
+                *slot = Some(l.clone());
+                l
+            }
+        };
+        let fc = metal::FunctionConstantValues::new();
+        let val = idx as i32;
+        fc.set_constant_value_at_index(
+            &val as *const i32 as *const std::ffi::c_void,
+            metal::MTLDataType::Int,
+            0,
+        );
+        let over = make_pipeline_with_constants(
+            &self.gpu.device,
+            &lib,
+            "vs_main",
+            "ps_cursor_model",
+            Some(&fc),
+            metal::MTLPixelFormat::RGBA8Unorm,
+            Blend::Over,
+        )?;
+        let add = make_pipeline_with_constants(
+            &self.gpu.device,
+            &lib,
+            "vs_main",
+            "ps_cursor_model",
+            Some(&fc),
+            metal::MTLPixelFormat::RGBA8Unorm,
+            Blend::Add,
+        )?;
+        let out = match blend {
+            Blend::Add => add.clone(),
+            Blend::Over | Blend::Replace => over.clone(),
+        };
+        self.pipelines_cursor_model.borrow_mut()[idx] = Some((over, add));
+        Ok(out)
+    }
+
+    unsafe fn ensure_device_model_cache(
+        &self,
+        cmd_buf: &metal::CommandBufferRef,
+        slot: &RefCell<Option<DeviceModelCache>>,
+        cb: &LayerCB,
+        dirty: &mut bool,
+    ) -> Result<Option<metal::Texture>> {
+        let Some((key, render_cb, bw, bh)) = crate::frame_geometry::device_model_cache_spec(cb)
+        else {
+            return Ok(None);
+        };
+        if let Some(c) = slot.borrow().as_ref() {
+            if c.key == key && c.w == bw && c.h == bh {
+                return Ok(Some(c.tex.clone()));
+            }
+        }
+        let old = slot.borrow_mut().take();
+        let tex = match old {
+            Some(c) if c.w == bw && c.h == bh => c.tex,
+            _ => make_texture(
+                &self.gpu.device,
+                metal::MTLPixelFormat::RGBA8Unorm,
+                bw,
+                bh,
+                metal::MTLStorageMode::Private,
+                metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead,
+            ),
+        };
+        let pipeline = self.device_frame_pipeline()?;
+        let enc = self.begin_pass(
+            cmd_buf,
+            &tex,
+            Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 0.0)),
+            &pipeline,
+        )?;
+        let bytes = std::mem::size_of::<LayerCB>() as u64;
+        let ptr = &render_cb as *const LayerCB as *const std::ffi::c_void;
+        enc.set_vertex_bytes(0, bytes, ptr);
+        enc.set_fragment_bytes(0, bytes, ptr);
+        enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
+        enc.end_encoding();
+        *slot.borrow_mut() = Some(DeviceModelCache { key, tex: tex.clone(), w: bw, h: bh });
+        *dirty = true;
+        Ok(Some(tex))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn ensure_cursor_model_cache(
+        &self,
+        cmd_buf: &metal::CommandBufferRef,
+        cb: &LayerCB,
+        sprite_path: &str,
+        sprite_tex: &metal::Texture,
+        sdf_tex: &metal::Texture,
+        render_px: [f32; 2],
+        dirty: &mut bool,
+    ) -> Result<Option<(metal::Texture, [f32; 4], crate::frame_geometry::CursorModelCacheSpec)>>
+    {
+        let Some(spec) =
+            crate::frame_geometry::cursor_model_cache_spec(cb, sprite_path, render_px)
+        else {
+            return Ok(None);
+        };
+        if let Some(c) = self.cursor_model_cache.borrow().as_ref() {
+            if let Some(blit_dst) = c.spec.match_blit_dst(&spec, render_px) {
+                return Ok(Some((c.tex.clone(), blit_dst, c.spec.clone())));
+            }
+        }
+        let old = self.cursor_model_cache.borrow_mut().take();
+        let tex = match old {
+            Some(c) if c.spec.bw == spec.bw && c.spec.bh == spec.bh => c.tex,
+            _ => make_texture(
+                &self.gpu.device,
+                metal::MTLPixelFormat::RGBA8Unorm,
+                spec.bw,
+                spec.bh,
+                metal::MTLStorageMode::Private,
+                metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead,
+            ),
+        };
+        let group = crate::frame_geometry::cursor_sculpt_group(spec.render_cb.trail_a[0]);
+        let pipeline = self.cursor_model_pipeline(group, Blend::Over)?;
+        let enc = self.begin_pass(
+            cmd_buf,
+            &tex,
+            Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 0.0)),
+            &pipeline,
+        )?;
+        enc.set_fragment_texture(2, Some(sprite_tex));
+        enc.set_fragment_texture(4, Some(sdf_tex));
+        let bytes = std::mem::size_of::<LayerCB>() as u64;
+        let ptr = &spec.render_cb as *const LayerCB as *const std::ffi::c_void;
+        enc.set_vertex_bytes(0, bytes, ptr);
+        enc.set_fragment_bytes(0, bytes, ptr);
+        enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
+        enc.end_encoding();
+        *self.cursor_model_cache.borrow_mut() =
+            Some(CursorModelCache { spec: spec.clone(), tex: tex.clone() });
+        *dirty = true;
+        Ok(Some((tex, cb.dst, spec)))
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    unsafe fn prepare_cached_cursor_model(
+        &self,
+        cmd_buf: &metal::CommandBufferRef,
+        sprites: &std::collections::HashMap<String, crate::scene::SceneCursorSprite>,
+        cursor_type: Option<&str>,
+        placement: crate::frame_geometry::CursorPlacement,
+        size_px: f32,
+        a: f32,
+        clip: [f32; 4],
+        model: Option<crate::frame_geometry::CursorPose>,
+        render_px: [f32; 2],
+        dirty: &mut bool,
+    ) -> Option<(
+        metal::Texture,
+        [f32; 4],
+        crate::frame_geometry::CursorModelCacheSpec,
+        crate::frame_geometry::CursorPose,
+        crate::frame_geometry::SpriteShape,
+        metal::Texture,
+        metal::Texture,
+    )> {
+        let pose = model?;
+        let sprite = cursor_type.and_then(|t| sprites.get(t)).or_else(|| sprites.get("arrow"))?;
+        let (tex, _, _) = self.cached_image(sprite.path.as_str()).ok()?;
+        let (sdf, shape) = self.cursor_sdf(sprite.path.as_str()).ok()?;
+        let shape = crate::frame_geometry::model_shape(sprite, shape);
+        let cb = crate::frame_geometry::cursor_model_cb(placement, size_px, pose, shape, a, clip)?;
+        let (cache_tex, blit_dst, cached_spec) = self
+            .ensure_cursor_model_cache(
+                cmd_buf,
+                &cb,
+                sprite.path.as_str(),
+                &tex,
+                &sdf,
+                render_px,
+                dirty,
+            )
+            .ok()??;
+        Some((cache_tex, blit_dst, cached_spec, pose, shape, tex, sdf))
+    }
+
     unsafe fn draw_layer(
         &self,
         enc: &metal::RenderCommandEncoderRef,
@@ -1275,14 +1577,28 @@ impl Compositor {
             enc.set_fragment_texture(0, Some(y));
             enc.set_fragment_texture(1, Some(uv));
         }
-        // Un modèle 3D passe, le temps de son draw, par la variante « modèles » du pipeline de la
-        // passe, la seule à le compiler ; le pipeline plat reprend ensuite la main.
+        // Un modèle 3D passe, le temps de son draw, par la variante spécialisée (ou « modèles »)
+        // du pipeline de la passe, la seule à le compiler ; le pipeline plat reprend la main.
         if cb.needs_models() {
-            let (models, flat) = if self.layer_add.get() {
-                (&self.pipeline_add_models, &self.pipeline_add)
+            let flat = if self.layer_add.get() {
+                &self.pipeline_add
             } else {
-                (&self.pipeline_main_models, &self.pipeline_main)
+                &self.pipeline_main
             };
+            let blend = if self.layer_add.get() { Blend::Add } else { Blend::Over };
+            let specialized = if cb.mode > 14.5 && cb.mode < 15.5 {
+                let group = crate::frame_geometry::cursor_sculpt_group(cb.trail_a[0]);
+                self.cursor_model_pipeline(group, blend).ok()
+            } else if cb.mode > 16.5 && cb.mode < 17.5 && blend == Blend::Over {
+                self.device_frame_pipeline().ok()
+            } else {
+                None
+            };
+            let models = specialized.as_ref().unwrap_or(if self.layer_add.get() {
+                &self.pipeline_add_models
+            } else {
+                &self.pipeline_main_models
+            });
             enc.set_render_pipeline_state(models);
             enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
             enc.set_render_pipeline_state(flat);
@@ -1353,7 +1669,11 @@ impl Compositor {
                 .to_rgba8()
         };
         let (w, h) = (img.width(), img.height());
-        let pixels = img.into_raw();
+        Ok((self.rgba_texture(&img.into_raw(), w, h), w, h))
+    }
+
+    /// Des pixels RGBA8 → `MTLTexture`.
+    fn rgba_texture(&self, pixels: &[u8], w: u32, h: u32) -> metal::Texture {
         let tex = make_texture(
             &self.gpu.device,
             metal::MTLPixelFormat::RGBA8Unorm,
@@ -1371,7 +1691,28 @@ impl Compositor {
             pixels.as_ptr() as *const std::ffi::c_void,
             (w * 4) as u64,
         );
-        Ok((tex, w, h))
+        tex
+    }
+
+    /// L'image d'un effet (`image()`), chargée au premier usage et gardée par chemin : l'app
+    /// nomme le fichier d'après son contenu, un chemin ne change donc jamais d'image. `None` si
+    /// elle ne se charge pas : l'effet lit alors du transparent.
+    // ponytail: décodée sur le thread de rendu à la première frame qui la montre ; à déplacer
+    // vers le thread de compilation si une grande image fait sauter la preview.
+    fn fx_image(&self, path: &str) -> Option<(metal::Texture, u32, u32)> {
+        if let Some(hit) = self.fx_images.borrow().get(path) {
+            return hit.clone();
+        }
+        let loaded = crate::shader_fx::load_image(path)
+            .map_err(|e| eprintln!("[shader-fx] {e}"))
+            .ok()
+            .map(|img| (self.rgba_texture(&img.rgba, img.width, img.height), img.width, img.height));
+        let mut images = self.fx_images.borrow_mut();
+        if images.len() >= crate::shader_fx::IMAGE_CACHE {
+            images.clear();
+        }
+        images.insert(path.to_string(), loaded.clone());
+        loaded
     }
 
     /// Champ de distance du sprite `path` (texture(4) du mode 15) et sa forme, calculés au
@@ -1569,7 +1910,7 @@ impl Compositor {
                 if let Err(e) =
                     self.draw_image_in(enc, path, dst, quad_px, radius_px, aspect, still, 0.0)
                 {
-                    eprintln!("[compositor] fond webcam \"{path}\" : {e:#}");
+                    eprintln!("[compositor] webcam background \"{path}\": {e:#}");
                     self.draw_solid(enc, &solid(BLACK));
                 }
             }
@@ -1665,7 +2006,7 @@ impl Compositor {
             d.set_mipmap_level_count(crate::frame_geometry::dof_pyramid_levels(w, h) as u64);
             *self.dof_pyramid.borrow_mut() = Some(self.gpu.device.new_texture(&d));
         }
-        let pyr = self.dof_pyramid.borrow().clone().expect("pyramide allouée ci-dessus");
+        let pyr = self.dof_pyramid.borrow().clone().expect("pyramid allocated above");
         let enc = self.begin_pass(
             cmd,
             &pyr,
@@ -1724,7 +2065,7 @@ impl Compositor {
                 metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead,
             ));
         }
-        let copy = self.footage_copy.borrow().clone().expect("copie allouée ci-dessus");
+        let copy = self.footage_copy.borrow().clone().expect("copy allocated above");
         let enc = self.begin_pass(
             cmd,
             &copy,
@@ -2082,7 +2423,7 @@ impl Compositor {
                             Some(tex)
                         }
                         Err(e) => {
-                            eprintln!("[annotation texte] {}: {e:#}", a.id);
+                            eprintln!("[text annotation] {}: {e:#}", a.id);
                             None
                         }
                     }) else {
@@ -2111,11 +2452,14 @@ impl Compositor {
                     if reveal <= 0.0 {
                         continue;
                     }
+                    let is_rtl = crate::text_anim::is_rtl_text(&text.content);
+                    let (reveal_dst, reveal_src) =
+                        crate::text_anim::reveal_quad(ax, ay, aw, ah, reveal, is_rtl);
                     enc.set_fragment_texture(2, Some(&tex));
                     self.draw_solid(enc, &LayerCB {
-                        dst: [ax, ay, aw * reveal, ah],
-                        src: [0.0, 0.0, reveal, 1.0],
-                        quad_px: [aw * reveal * rw, ah * rh],
+                        dst: reveal_dst,
+                        src: reveal_src,
+                        quad_px: [reveal_dst[2] * rw, ah * rh],
                         mode: 11.0,
                         color: [1.0, 1.0, 1.0, anim.opacity],
                         ..Default::default()
@@ -2192,7 +2536,7 @@ impl Compositor {
             }
         }
         let slot = self.seg_capture.borrow();
-        let cap = slot.as_ref().expect("créé juste au-dessus");
+        let cap = slot.as_ref().expect("created just above");
 
         // Command buffer PROPRE, et surtout PAS `submit`/`sync` : `sync` attend `last_cmd`,
         // et `read_nv12_scaled` compte sur `last_cmd` pour être le buffer de `render_nv12`.
@@ -2293,7 +2637,7 @@ impl Compositor {
                 height,
             });
         }
-        let mask = slot.as_ref().expect("alloué juste au-dessus");
+        let mask = slot.as_ref().expect("allocated just above");
         mask.tex.replace_region(
             metal::MTLRegion {
                 origin: metal::MTLOrigin { x: 0, y: 0, z: 0 },
@@ -2343,7 +2687,7 @@ impl Compositor {
         if self.seg_worker.borrow().is_none() && self.seg_sync.borrow().is_none() {
             let Some(path) = model_path else { return Ok(()) };
             if let Err(e) = self.enable_segmentation(std::path::Path::new(&path)) {
-                eprintln!("[segmentation] désactivée : {e}");
+                eprintln!("[segmentation] disabled: {e}");
                 // Une scène qui reste identique retenterait à chaque frame ; on lève le
                 // verrou plutôt que de journaliser 60 fois par seconde.
                 *self.seg_failed.borrow_mut() = true;
@@ -2402,7 +2746,7 @@ impl Compositor {
                             crate::segmentation::MODEL_HEIGHT,
                         )?;
                     }
-                    Err(e) => eprintln!("[segmentation] frame ignorée : {e}"),
+                    Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
@@ -2488,6 +2832,11 @@ impl Compositor {
     fn sync(&self) {
         if let Some(cmd) = self.last_cmd.borrow().as_ref() {
             cmd.wait_until_completed();
+            if cmd.status() == metal::MTLCommandBufferStatus::Error {
+                *self.device_shadow_cache.borrow_mut() = None;
+                *self.device_frame_cache.borrow_mut() = None;
+                *self.cursor_model_cache.borrow_mut() = None;
+            }
         }
     }
 
@@ -2558,7 +2907,7 @@ impl Compositor {
                     self.draw_solid(enc, &cb);
                     return Ok(Some(cb.dst));
                 }
-                Err(e) => eprintln!("[curseur] champ de \"{}\" : {e:#}", sprite.path),
+                Err(e) => eprintln!("[cursor] distance field of \"{}\": {e:#}", sprite.path),
             }
         }
         let (rw, rh) = (self.render_w as f32, self.render_h as f32);
@@ -2611,7 +2960,7 @@ impl Compositor {
     ) -> Option<[f32; 4]> {
         let sprite = cursor_type.and_then(|t| sprites.get(t)).or_else(|| sprites.get("arrow"))?;
         self.draw_cursor_sprite(enc, placement, size_px, a, sprite, clip, model).unwrap_or_else(|e| {
-            eprintln!("[compositor] sprite curseur \"{}\" : {e:#}", sprite.path);
+            eprintln!("[compositor] cursor sprite \"{}\": {e:#}", sprite.path);
             None
         })
     }
@@ -2693,6 +3042,35 @@ impl Compositor {
         self.footage.set(Some(g.footage_quad([rw, rh])));
 
         let cmd_buf = self.gpu.context.new_command_buffer();
+        struct PendingCacheGuard<'a> {
+            comp: &'a Compositor,
+            clear_dev_shadow: bool,
+            clear_dev_frame: bool,
+            clear_cursor: bool,
+            committed: bool,
+        }
+        impl Drop for PendingCacheGuard<'_> {
+            fn drop(&mut self) {
+                if !self.committed {
+                    if self.clear_dev_shadow {
+                        *self.comp.device_shadow_cache.borrow_mut() = None;
+                    }
+                    if self.clear_dev_frame {
+                        *self.comp.device_frame_cache.borrow_mut() = None;
+                    }
+                    if self.clear_cursor {
+                        *self.comp.cursor_model_cache.borrow_mut() = None;
+                    }
+                }
+            }
+        }
+        let mut cache_guard = PendingCacheGuard {
+            comp: self,
+            clear_dev_shadow: false,
+            clear_dev_frame: false,
+            clear_cursor: false,
+            committed: false,
+        };
         // Profondeur de champ : pyramide remplie seulement sur une frame inclinée qui la lit,
         // dans ses propres passes, avant celles de la composition.
         let dof_pyramid = if g.depth_of_field_on(self.gpu.backend == crate::d3d::Backend::Cpu) {
@@ -2809,119 +3187,180 @@ impl Compositor {
                 *self.bg_cache.borrow_mut() = Some(BgCache { key, tex });
             }
         }
-        // --- écran : ombre puis vidéo ---
-        let s_px = [g.s_dst[2] * rw, g.s_dst[3] * rh];
-        // Géométrie du tilt calculée UNE fois : l'ombre et l'écran doivent porter exactement
-        // le même quadrilatère, sinon l'ombre se décolle dès que l'un des deux change.
-        let tilt = g.screen_tilt(s_px);
-        // Flou de mouvement de l'écran CADRÉ (`FrameGeometry::screen_trail`) : ombre, cadre,
-        // métrage et appareil se dessinent dans un rendu isolé et transparent, que le mode 18
-        // recompose ensuite sur le fond le long de la trajectoire de la boîte, ou du plan incliné.
-        let trail = g.screen_trail([rw, rh]);
-        let mut enc = if trail {
-            self.begin_pass(
-                cmd_buf,
-                &self.trail,
-                Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 0.0)),
-                &self.pipeline_main,
-            )?
-        } else {
-            self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?
-        };
-        enc.set_fragment_texture(0, Some(&sy));
-        enc.set_fragment_texture(1, Some(&suv));
-        let quad_center_px = [
-            (g.s_dst[0] + g.s_dst[2] * 0.5) * rw,
-            (g.s_dst[1] + g.s_dst[3] * 0.5) * rh,
-        ];
-        if cfg.shadow {
-            let spread = SCREEN_SHADOW_SPREAD_FRAC * g.screen_unit_px;
-            let offset = g.screen_shadow_offset();
-            let opacity = 0.45 * lp.shadow_scale;
-            // L'ombre suit la silhouette réellement affichée : rect arrondi quand l'écran est
-            // droit, quadrilatère projeté quand il est penché. Un rect droit derrière un écran
-            // incliné se lit comme une seconde surface, pas comme son ombre. Avec un cadre de
-            // fenêtre, c'est le CADRE qui la porte (`shadow_caster`) ; un appareil porte celle de
-            // sa silhouette 3D (mode 17), pas celle d'un quad.
-            if let Some(cb) = g.device_shadow_cb([rw, rh], spread, offset, opacity) {
-                self.draw_solid(enc, &cb);
+        if g.show_screen {
+            // --- écran : ombre puis vidéo ---
+            let s_px = [g.s_dst[2] * rw, g.s_dst[3] * rh];
+            // Géométrie du tilt calculée UNE fois : l'ombre et l'écran doivent porter exactement
+            // le même quadrilatère, sinon l'ombre se décolle dès que l'un des deux change.
+            let tilt = g.screen_tilt(s_px);
+            // Flou de mouvement de l'écran CADRÉ (`FrameGeometry::screen_trail`) : ombre, cadre,
+            // métrage et appareil se dessinent dans un rendu isolé et transparent, que le mode 18
+            // recompose ensuite sur le fond le long de la trajectoire de la boîte, ou du plan incliné.
+            let trail = g.screen_trail([rw, rh]);
+            let dev_shadow_cb = cfg
+                .shadow
+                .then(|| {
+                    let spread = SCREEN_SHADOW_SPREAD_FRAC * g.screen_unit_px;
+                    let offset = g.screen_shadow_offset();
+                    let opacity = 0.45 * lp.shadow_scale;
+                    g.device_shadow_cb([rw, rh], spread, offset, opacity)
+                })
+                .flatten();
+            let dev_shadow_tex = match dev_shadow_cb.as_ref() {
+                Some(cb) => self
+                    .ensure_device_model_cache(
+                        cmd_buf,
+                        &self.device_shadow_cache,
+                        cb,
+                        &mut cache_guard.clear_dev_shadow,
+                    )
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let dev_frame_cb = g.device_frame_cb([rw, rh]);
+            let dev_frame_tex = match dev_frame_cb.as_ref() {
+                Some(cb) => self
+                    .ensure_device_model_cache(
+                        cmd_buf,
+                        &self.device_frame_cache,
+                        cb,
+                        &mut cache_guard.clear_dev_frame,
+                    )
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let mut enc = if trail {
+                self.begin_pass(
+                    cmd_buf,
+                    &self.trail,
+                    Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 0.0)),
+                    &self.pipeline_main,
+                )?
             } else {
-                match g.shadow_caster([rw, rh]) {
-                    ShadowCaster::Upright { dst, size_px, radius } => {
-                        self.draw_shadow(enc, dst, size_px, radius, spread, offset, opacity)
+                self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?
+            };
+            enc.set_fragment_texture(0, Some(&sy));
+            enc.set_fragment_texture(1, Some(&suv));
+            let quad_center_px = [
+                (g.s_dst[0] + g.s_dst[2] * 0.5) * rw,
+                (g.s_dst[1] + g.s_dst[3] * 0.5) * rh,
+            ];
+            if cfg.shadow {
+                let spread = SCREEN_SHADOW_SPREAD_FRAC * g.screen_unit_px;
+                let offset = g.screen_shadow_offset();
+                let opacity = 0.45 * lp.shadow_scale;
+                // L'ombre suit la silhouette réellement affichée : rect arrondi quand l'écran est
+                // droit, quadrilatère projeté quand il est penché. Un rect droit derrière un écran
+                // incliné se lit comme une seconde surface, pas comme son ombre. Avec un cadre de
+                // fenêtre, c'est le CADRE qui la porte (`shadow_caster`) ; un appareil porte celle de
+                // sa silhouette 3D (mode 17), pas celle d'un quad.
+                if let Some(cb) = dev_shadow_cb.as_ref() {
+                    if let Some(tex) = dev_shadow_tex.as_ref() {
+                        enc.set_fragment_texture(2, Some(tex));
+                        self.draw_solid(
+                            enc,
+                            &crate::frame_geometry::LayerCB::cached_premul_blit(
+                                cb.dst,
+                                [0.0, 0.0, 1.0, 1.0],
+                                cb.color[3],
+                            ),
+                        );
+                    } else {
+                        self.draw_solid(enc, cb);
                     }
-                    ShadowCaster::Tilted { corners, center_px, radius, mask } => self.draw_quad_shadow(
-                        enc, &corners, center_px, radius, mask, spread, offset, opacity,
-                    ),
+                } else {
+                    match g.shadow_caster([rw, rh]) {
+                        ShadowCaster::Upright { dst, size_px, radius } => {
+                            self.draw_shadow(enc, dst, size_px, radius, spread, offset, opacity)
+                        }
+                        ShadowCaster::Tilted { corners, center_px, radius, mask } => self.draw_quad_shadow(
+                            enc, &corners, center_px, radius, mask, spread, offset, opacity,
+                        ),
+                    }
                 }
             }
-        }
-        // Le cadre (mode 14) passe SOUS l'écran, qui ne laisse voir que la barre et le filet.
-        if let Some(cb) = g.window_frame_cb([rw, rh]) {
-            self.draw_solid(enc, &cb);
-        }
-        let square_top = g.screen_square_top();
-        let top_lift = g.screen_top_lift_px([rw, rh]);
-        let [su0, sv0, su1, sv1] = g.cut;
-        // Sous le masque d'un layout en bloc, rogné au slot (`FrameGeometry::mask_flat_screen`).
-        let (dst, src, quad_px, radius_px) =
-            g.mask_flat_screen(g.s_dst, [su0, sv0, su1, sv1], s_px, g.s_radius, [rw, rh]);
-        match tilt.as_ref() {
-            None => self.draw_video(
-                enc,
-                &LayerCB {
-                    dst,
-                    src,
-                    quad_px,
-                    radius_px,
-                    mode: 0.0,
-                    color: [0.0, 0.0, 0.0, 1.0],
-                    src_prev: [su0, sv0, su1, sv1],
-                    dst_prev: g.s_dst_prev,
-                    mb: [g.screen_pixel_taps([rw, rh]), g.mb_amount, top_lift, square_top],
-                    ..Default::default()
-                },
-                &sy,
-                &suv,
-            ),
-            Some(quad) => self.draw_tilted_screen(
-                enc,
-                quad,
-                s_px,
-                quad_center_px,
-                g.cut,
-                g.focus_plane,
-                g.s_radius,
-                top_lift,
-                g.screen_mask,
-                g.tilt_pixel_trail([rw, rh]),
-                &sy,
-                &suv,
-                dof_pyramid.as_ref(),
-            ),
-        }
-        // L'appareil modelé (mode 17) passe APRÈS l'écran, et non sous lui comme le chrome plat :
-        // son socle vient DEVANT le plan du métrage et sa lunette mord dessus. Le shader s'arrête
-        // au plan du métrage dans l'ouverture, donc il ne recouvre jamais l'image.
-        if let Some(cb) = g.device_frame_cb([rw, rh]) {
-            self.draw_solid(enc, &cb);
-        }
-        if trail {
+            // Le cadre (mode 14) passe SOUS l'écran, qui ne laisse voir que la barre et le filet.
+            if let Some(cb) = g.window_frame_cb([rw, rh]) {
+                self.draw_solid(enc, &cb);
+            }
+            let square_top = g.screen_square_top();
+            let top_lift = g.screen_top_lift_px([rw, rh]);
+            // The screen texture's source rect: a turned clip samples it with reversed bounds.
+            let [su0, sv0, su1, sv1] = g.screen_src(g.cut);
+            // Sous le masque d'un layout en bloc, rogné au slot (`FrameGeometry::mask_flat_screen`).
+            let (dst, src, quad_px, radius_px) =
+                g.mask_flat_screen(g.s_dst, [su0, sv0, su1, sv1], s_px, g.s_radius, [rw, rh]);
+            match tilt.as_ref() {
+                None => self.draw_video(
+                    enc,
+                    &LayerCB {
+                        dst,
+                        src,
+                        quad_px,
+                        radius_px,
+                        mode: 0.0,
+                        color: [0.0, 0.0, 0.0, 1.0],
+                        src_prev: [su0, sv0, su1, sv1],
+                        dst_prev: g.s_dst_prev,
+                        mb: [g.screen_pixel_taps([rw, rh]), g.mb_amount, top_lift, square_top],
+                        ..Default::default()
+                    },
+                    &sy,
+                    &suv,
+                ),
+                Some(quad) => self.draw_tilted_screen(
+                    enc,
+                    quad,
+                    s_px,
+                    quad_center_px,
+                    g.screen_src(g.cut),
+                    g.focus_plane,
+                    g.s_radius,
+                    top_lift,
+                    g.screen_mask,
+                    g.tilt_pixel_trail([rw, rh]),
+                    &sy,
+                    &suv,
+                    dof_pyramid.as_ref(),
+                ),
+            }
+            // L'appareil modelé (mode 17) passe APRÈS l'écran, et non sous lui comme le chrome plat :
+            // son socle vient DEVANT le plan du métrage et sa lunette mord dessus. Le shader s'arrête
+            // au plan du métrage dans l'ouverture, donc il ne recouvre jamais l'image.
+            if let Some(cb) = dev_frame_cb.as_ref() {
+                if let Some(tex) = dev_frame_tex.as_ref() {
+                    enc.set_fragment_texture(2, Some(tex));
+                    self.draw_solid(
+                        enc,
+                        &crate::frame_geometry::LayerCB::cached_premul_blit(
+                            cb.dst,
+                            [0.0, 0.0, 1.0, 1.0],
+                            cb.color[3],
+                        ),
+                    );
+                } else {
+                    self.draw_solid(enc, cb);
+                }
+            }
+            if trail {
+                enc.end_encoding();
+                enc = self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?;
+                // texture(2) = l'écran cadré isolé ; texture(5) = la pyramide, avec laquelle le repli
+                // relit le métrage hors de la sortie comme le mode 8 l'a dessiné.
+                enc.set_fragment_texture(2, Some(&self.trail));
+                enc.set_fragment_texture(5, dof_pyramid.as_ref().map(|t| &**t));
+                self.draw_video(enc, &g.screen_trail_cb([rw, rh], dof_pyramid.is_some()), &sy, &suv);
+            }
+
             enc.end_encoding();
-            enc = self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?;
-            // texture(2) = l'écran cadré isolé ; texture(5) = la pyramide, avec laquelle le repli
-            // relit le métrage hors de la sortie comme le mode 8 l'a dessiné.
-            enc.set_fragment_texture(2, Some(&self.trail));
-            enc.set_fragment_texture(5, dof_pyramid.as_ref().map(|t| &**t));
-            self.draw_video(enc, &g.screen_trail_cb([rw, rh], dof_pyramid.is_some()), &sy, &suv);
+
+            // --- flous de confidentialité : sur le métrage, AVANT le curseur (parité Windows). Le
+            // curseur reste net par-dessus, et le cristal de Prism Glow, qui réfracte l'image
+            // composée, n'y voit que des pixels déjà floutés.
+            self.draw_annotations(cmd_buf, &self.rt, scene_ref.as_ref(), g.source_t, g.s_ann, &g, true)?;
         }
-
-        enc.end_encoding();
-
-        // --- flous de confidentialité : sur le métrage, AVANT le curseur (parité Windows). Le
-        // curseur reste net par-dessus, et le cristal de Prism Glow, qui réfracte l'image
-        // composée, n'y voit que des pixels déjà floutés.
-        self.draw_annotations(cmd_buf, &self.rt, scene_ref.as_ref(), g.source_t, g.s_ann, &g, true)?;
 
         // La pointe et les clics récents, tels que les effets shader les lisent : ceux de
         // l'enregistrement, que le curseur soit dessiné ou non (`effect_pointer`).
@@ -2956,6 +3395,22 @@ impl Compositor {
                 if plan.glass {
                     self.snapshot_rt(cmd_buf, false);
                 }
+                let cached_cursor = if !plan.glass {
+                    self.prepare_cached_cursor_model(
+                        cmd_buf,
+                        &sprites,
+                        kind,
+                        plan.placement,
+                        plan.size_px,
+                        plan.alpha,
+                        plan.clip,
+                        plan.model,
+                        [rw, rh],
+                        &mut cache_guard.clear_cursor,
+                    )
+                } else {
+                    None
+                };
                 // L'impact des clics (mode 16, sans texture), posé sur l'écran SOUS le curseur.
                 if !plan.impacts.is_empty() {
                     let e = self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?;
@@ -2966,19 +3421,31 @@ impl Compositor {
                 }
                 if plan.taps <= 1 {
                     let e = self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?;
-                    if plan.glass {
-                        e.set_fragment_texture(5, Some(&self.ann_copy));
+                    if let Some((ref cache_tex, blit_dst, _, _, _, _, _)) = cached_cursor {
+                        e.set_fragment_texture(2, Some(cache_tex));
+                        self.draw_solid(
+                            e,
+                            &crate::frame_geometry::LayerCB::cached_premul_blit(
+                                blit_dst,
+                                plan.clip,
+                                plan.alpha,
+                            ),
+                        );
+                    } else {
+                        if plan.glass {
+                            e.set_fragment_texture(5, Some(&self.ann_copy));
+                        }
+                        self.draw_cur_themed(
+                            e,
+                            &sprites,
+                            kind,
+                            plan.placement,
+                            plan.size_px,
+                            plan.alpha,
+                            plan.clip,
+                            plan.model,
+                        );
                     }
-                    self.draw_cur_themed(
-                        e,
-                        &sprites,
-                        kind,
-                        plan.placement,
-                        plan.size_px,
-                        plan.alpha,
-                        plan.clip,
-                        plan.model,
-                    );
                     e.end_encoding();
                 } else {
                     // Flou RÉEL, pas des copies discrètes : les N échantillons s'accumulent dans
@@ -2994,6 +3461,9 @@ impl Compositor {
                     if plan.glass {
                         e.set_fragment_texture(5, Some(&self.ann_copy));
                     }
+                    if let Some((ref cache_tex, _, _, _, _, _, _)) = cached_cursor {
+                        e.set_fragment_texture(2, Some(cache_tex));
+                    }
                     // L'union des quads peints dans `accum` (x0, y0, x1, y1 en fractions de la
                     // sortie) : la seule région que la recopie doit relire.
                     let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -3001,16 +3471,58 @@ impl Compositor {
                         let f = k as f32 / (plan.taps - 1) as f32;
                         let w = crate::frame_geometry::cursor_tap_weight(k, plan.taps);
                         e.set_blend_color(w, w, w, w);
-                        let drawn = self.draw_cur_themed(
-                            e,
-                            &sprites,
-                            kind,
-                            plan.prev_placement.lerp(plan.placement, f),
-                            plan.size_px,
-                            plan.alpha,
-                            plan.clip,
-                            plan.model,
-                        );
+                        let tap_placement = plan.prev_placement.lerp(plan.placement, f);
+                        let drawn = if let Some((
+                            ref cache_tex,
+                            _,
+                            ref cached_spec,
+                            pose,
+                            shape,
+                            ref sprite_tex,
+                            ref sdf_tex,
+                        )) = cached_cursor
+                        {
+                            if let Some(tap_cb) = crate::frame_geometry::cursor_model_cb(
+                                tap_placement,
+                                plan.size_px,
+                                pose,
+                                shape,
+                                plan.alpha,
+                                plan.clip,
+                            ) {
+                                if let Some(tap_dst) = cached_spec.tap_blit_dst(&tap_cb, [rw, rh])
+                                {
+                                    self.draw_solid(
+                                        e,
+                                        &crate::frame_geometry::LayerCB::cached_premul_blit(
+                                            tap_dst,
+                                            plan.clip,
+                                            plan.alpha,
+                                        ),
+                                    );
+                                    Some(tap_dst)
+                                } else {
+                                    e.set_fragment_texture(2, Some(sprite_tex));
+                                    e.set_fragment_texture(4, Some(sdf_tex));
+                                    self.draw_solid(e, &tap_cb);
+                                    e.set_fragment_texture(2, Some(cache_tex));
+                                    Some(tap_cb.dst)
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            self.draw_cur_themed(
+                                e,
+                                &sprites,
+                                kind,
+                                tap_placement,
+                                plan.size_px,
+                                plan.alpha,
+                                plan.clip,
+                                plan.model,
+                            )
+                        };
                         if let Some(d) = drawn {
                             bounds = [
                                 bounds[0].min(d[0]),
@@ -3160,7 +3672,7 @@ impl Compositor {
         };
         // L'enregistrement à sa résolution, peint une fois pour la frame si un effet le lit.
         let footage = if effects.iter().any(|e| crate::shader_fx::reads_footage(e)) {
-            Some(self.fill_footage_copy(cmd_buf, &sy, &suv, g.content_cut, stw, sth)?)
+            Some(self.fill_footage_copy(cmd_buf, &sy, &suv, g.screen_src(g.content_cut), stw, sth)?)
         } else {
             None
         };
@@ -3203,6 +3715,7 @@ impl Compositor {
             self.apply_shader_effect(cmd_buf, e, &self.rt, &fx_context(e), footage.as_ref())?;
         }
 
+        cache_guard.committed = true;
         // Ni miroir RGBA ni attente ici : le miroir ne sert qu'à `readback_direct` (la
         // preview), et l'export ne lit jamais le RGBA — le blit pleine résolution était payé
         // à chaque frame pour rien.
@@ -3972,6 +4485,10 @@ mod tests {
     /// d'ombre passerait alors pour une suppression réussie.
     fn compose_pip(comp: &super::Compositor, effect: &str, shadow: bool) -> Vec<u8> {
         let scene = crate::scene::Scene::from_json(&pip_scene_json(effect)).expect("scene json");
+        compose_pip_scene(comp, scene, shadow)
+    }
+
+    fn compose_pip_scene(comp: &super::Compositor, scene: crate::scene::Scene, shadow: bool) -> Vec<u8> {
         comp.set_live_params(live_params_from_scene(&scene));
         comp.set_has_webcam(true);
         comp.set_scene(Some(scene));
@@ -4002,6 +4519,32 @@ mod tests {
 
     const NO_EFFECT: &str = "null";
     const CUTOUT: &str = r#"{"mode":"transparent","blurIntensity":0,"background":null,"modelPath":null}"#;
+
+    #[test]
+    fn camera_only_cutout_reveals_wallpaper_instead_of_screen() {
+        let Ok(gpu) = crate::d3d::Gpu::create(false) else {
+            eprintln!("no Metal device — test skipped");
+            return;
+        };
+        let comp = Compositor::new_sized(&gpu, 320, 180).expect("compositor");
+        for legacy in [false, true] {
+            let mut scene = crate::scene::Scene::from_json(&pip_scene_json(CUTOUT)).expect("scene");
+            scene.layout.preset = if legacy { "picture-in-picture" } else { "camera-only" }.to_owned();
+            if legacy {
+                scene.camera_fullscreen_regions = serde_json::from_str(r#"[{"startSec":-10,"endSec":10}]"#).expect("legacy camera span");
+            }
+            scene.layout.webcam_rect = Some(crate::scene::SceneRect {
+                x: 0.0, y: 0.0, width: 1.0, height: 1.0,
+            });
+            comp.set_webcam_mask(&half_mask(8, 8), 8, 8).expect("mask");
+            let rgba = compose_pip_scene(&comp, scene, true);
+            assert!(camera_pixels(&rgba) > 10_000, "the foreground camera must remain visible");
+            let blue = rgba.chunks_exact(4).filter(|px| px[0] < 10 && (px[1] as i16 - 128).abs() < 10 && px[2] > 245).count();
+            assert!(blue > 20_000, "cutout must reveal the blue wallpaper, not the gray screen: {blue}");
+            let gray = rgba.chunks_exact(4).filter(|px| (110..150).contains(&px[0]) && (110..150).contains(&px[1]) && (110..150).contains(&px[2])).count();
+            assert_eq!(gray, 0, "camera-only leaked hidden screen pixels");
+        }
+    }
 
     /// Le piège que le brief nomme : un mode SANS masque ne doit rien changer.
     ///
@@ -4997,6 +5540,29 @@ mod tests {
             .expect("shaders.metal doit compiler avec LAYER_MODELS")
             .get_function("ps_main", None)
             .expect("ps_main absent de la variante LAYER_MODELS");
+        // Variantes spécialisées : appareil seul et curseur 3D spécialisé par groupe.
+        device
+            .new_library_with_source(&super::msl_source_device_only(), &metal::CompileOptions::new())
+            .expect("shaders.metal doit compiler avec DEVICE_FRAME_ONLY")
+            .get_function("ps_device_frame", None)
+            .expect("ps_device_frame absent de la variante DEVICE_FRAME_ONLY");
+        let cursor_lib = device
+            .new_library_with_source(
+                &super::msl_source_cursor_specialized(),
+                &metal::CompileOptions::new(),
+            )
+            .expect("shaders.metal doit compiler avec CURSOR_MODEL_SPECIALIZED");
+        for group in 0..=4i32 {
+            let fc = metal::FunctionConstantValues::new();
+            fc.set_constant_value_at_index(
+                &group as *const i32 as *const std::ffi::c_void,
+                metal::MTLDataType::Int,
+                0,
+            );
+            cursor_lib
+                .get_function("ps_cursor_model", Some(fc))
+                .unwrap_or_else(|e| panic!("ps_cursor_model (groupe {group}) : {e}"));
+        }
         for name in [
             "vs_main",
             "vs_fs",
@@ -5233,6 +5799,44 @@ mod tests {
         assert_eq!(corner, [0, 255, 0]);
     }
 
+    /// Une piste d'images clés remplace la valeur fixe : `tint` est vert dans `values`, sa piste le
+    /// tient bleu jusqu'à 1,5 s. À 2 s de programme, soit 1 s dans la région, le shader lit bleu.
+    #[test]
+    fn an_animated_parameter_reaches_the_shader_at_its_keyframe_value() {
+        let mut effect = fx(TINT, "image");
+        effect["animate"] = serde_json::json!({"tint": [
+            {"atSec": 0.0, "value": [0.0, 0.0, 1.0, 1.0], "hold": true},
+            {"atSec": 1.5, "value": [0.0, 1.0, 0.0, 1.0]},
+        ]});
+        let Some(corner) = corner_under(serde_json::json!([effect])) else { return };
+        assert_eq!(corner, [0, 0, 255]);
+    }
+
+    /// L'image d'un effet arrive au shader : `image()` la rend en alpha droit, `ctx.image` dit sa
+    /// taille. Un fichier illisible ne casse rien : l'effet lit du transparent, et `ctx.image.w`
+    /// reste à 0.
+    #[test]
+    fn an_effect_reads_its_image() {
+        let dir = std::env::temp_dir().join(format!("fx-image-gpu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("half-red.png");
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 128])).save(&file).unwrap();
+        let corner = |code: &str, image: &std::path::Path| {
+            let mut effect = fx(code, "image");
+            effect["image"] = serde_json::json!(image.to_str().unwrap());
+            corner_under(serde_json::json!([effect]))
+        };
+        const COLOUR: &str =
+            "fn effect(uv: vec2<f32>) -> vec4<f32> { let i = image(uv); return vec4<f32>(i.rgb, 1.0); }";
+        const FACTS: &str = "fn effect(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(image(uv).a, ctx.image.z / 8.0, ctx.image.w, 1.0); }";
+        // Rouge à moitié transparent : du rouge plein, un alpha de moitié, 4 sur 2 de côté.
+        let Some(colour) = corner(COLOUR, &file) else { return };
+        assert_eq!(colour, [255, 0, 0]);
+        assert_eq!(corner(FACTS, &file), Some([128, 64, 255]));
+        assert_eq!(corner(FACTS, &dir.join("absent.png")), Some([0, 0, 0]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// `fx_to_footage` retrouve le point du métrage que le compositeur a dessiné sous un pixel,
     /// à plat, sous un angle fixe (warp bilinéaire) et sous la caméra réelle (homographie), et
     /// `fx_from_footage` le ramène sur ce pixel. En 1080p, l'arrondi 8 bits et le demi-pixel
@@ -5402,7 +6006,7 @@ mod tests {
             eprintln!("{w}x{h} : sans effet {base:.3} ms/frame");
             for reads in [1u32, 8, 32, 128, 512] {
                 let code = reads_effect(reads);
-                let report = crate::shader_fx::analyze(&code, &[]).expect("analyse").report;
+                let report = crate::shader_fx::analyze(&code, &[], false).expect("analyse").report;
                 let with = (0..5)
                     .map(|_| per_frame(w, h, serde_json::json!([fx(&code, "image")])))
                     .fold(f64::MAX, f64::min);
@@ -5436,7 +6040,7 @@ mod tests {
             .map(|i| {
                 let code = format!("{ripple}\nfn fx_nonce_{nonce}_{i}() -> f32 {{ return {i}.0; }}\n");
                 let t0 = std::time::Instant::now();
-                crate::shader_fx::compile_metal(&gpu.device, &code, &params).expect("compile");
+                crate::shader_fx::compile_metal(&gpu.device, &code, &params, false).expect("compile");
                 t0.elapsed().as_secs_f64() * 1000.0
             })
             .collect();
@@ -5451,7 +6055,7 @@ mod tests {
         // Et la même source une seconde fois : ce que coûte un effet que Metal a déjà vu.
         let code = format!("{ripple}\nfn fx_nonce_{nonce}_0() -> f32 {{ return 0.0; }}\n");
         let t0 = std::time::Instant::now();
-        crate::shader_fx::compile_metal(&gpu.device, &code, &params).expect("compile");
+        crate::shader_fx::compile_metal(&gpu.device, &code, &params, false).expect("compile");
         eprintln!("recompilation d'une source déjà vue : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
     }
 
@@ -5468,5 +6072,117 @@ mod tests {
         );
         assert_eq!(matrix_swizzle(AVCOL_SPC_BT709, false), None);
         assert_eq!(matrix_swizzle(AVCOL_SPC_BT2020_CL, true), None);
+    }
+
+    #[test]
+    fn rtl_typewriter_reveals_from_the_right_edge_for_arabic_and_mixed_captions() {
+        let Ok(gpu) = crate::d3d::Gpu::create(false) else {
+            eprintln!("pas de device Metal — test sauté");
+            return;
+        };
+        let (w, h) = (640u32, 180u32);
+        let comp = super::Compositor::new_sized(&gpu, w, h).expect("compositeur");
+        let screen = FakeFrame::new(64, 64, |_, _| 32);
+        let cfg = fx_cfg();
+        let render = |annotations: serde_json::Value, t: f32| -> Vec<u8> {
+            let mut json = shader_fx_json(serde_json::json!([]), annotations);
+            json["background"] = serde_json::json!({"kind": "color", "color": "#000000"});
+            json["output"] = serde_json::json!({"width": w, "height": h, "fps": null});
+            let scene = Scene::from_json(&json.to_string()).expect("scène");
+            comp.set_live_params(live_params_from_scene(&scene));
+            comp.set_scene(Some(scene));
+            comp.set_timeline_time(Some(t));
+            comp.set_programme_time(Some(t));
+            unsafe { comp.compose_frame(screen.as_ptr(), screen.as_ptr(), 0.0, &cfg) }
+                .expect("compose");
+            unsafe { comp.readback_direct() }.expect("readback").2
+        };
+        let caption_json = |content: &str, align: &str| {
+            serde_json::json!([{
+                "id": "tw", "startSec": 0.0, "endSec": 10.0, "kind": "text", "space": "frame",
+                "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8, "zIndex": 0,
+                "text": {
+                    "content": content, "color": "#ffffff", "backgroundColor": "transparent",
+                    "fontSizeRel": 0.22, "fontFamily": "Inter", "fontWeight": "bold",
+                    "fontStyle": "normal", "textDecoration": "none", "textAlign": align,
+                    "animation": "typewriter",
+                },
+            }])
+        };
+        let ink_x_bounds = |rgba: &[u8], bare: &[u8]| -> Option<(u32, u32)> {
+            let mut bounds: Option<(u32, u32)> = None;
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    if (0..3).any(|c| rgba[i + c].abs_diff(bare[i + c]) > 16) {
+                        bounds = Some(match bounds {
+                            Some((lo, hi)) => (lo.min(x), hi.max(x)),
+                            None => (x, x),
+                        });
+                    }
+                }
+            }
+            bounds
+        };
+
+        let bare = render(serde_json::json!([]), 2.0);
+        let mid = w / 2;
+
+        // Légendes RTL centrées (arabe pur, ponctué et mêlé de latin) : à reveal = 0.5
+        // (350 ms sur 700 ms), toute l'encre est dans la moitié droite et partage son bord droit
+        // avec l'état entièrement révélé.
+        for caption in ["مرحبا بالعالم", "تسجيل الشاشة!", "مرحبا OpenScreen!"] {
+            let full = render(caption_json(caption, "center"), 2.0);
+            let half = render(caption_json(caption, "center"), 0.35);
+            let (x0_full, x1_full) = ink_x_bounds(&full, &bare).expect("encre à t=2s");
+            let (x0_half, x1_half) = ink_x_bounds(&half, &bare).expect("encre à reveal=0.5");
+            assert!(
+                x0_full + 15 < mid && x1_full > mid + 15,
+                "{caption} : le bloc centré devrait enjamber le milieu ({x0_full}..{x1_full})"
+            );
+            assert!(
+                x0_half >= mid - 1,
+                "{caption} : à reveal=0.5 de l'encre apparaît à gauche du milieu ({x0_half}..{x1_half})"
+            );
+            assert!(
+                x1_half.abs_diff(x1_full) <= 1,
+                "{caption} : bord droit déplacé entre reveal=0.5 ({x1_half}) et reveal=1 ({x1_full})"
+            );
+        }
+
+        // Légendes RTL alignées à gauche (lignes 1 et 2 de la table de revue) : le premier mot
+        // arabe est posé à droite de la suite (« OpenScreen! » ou « الشاشة! ») et se dévoile en
+        // premier quand le balayage atteint le texte, jamais `!` d'abord.
+        for (first_word, full_caption) in [
+            ("مرحبا", "مرحبا OpenScreen!"),
+            ("تسجيل", "تسجيل الشاشة!"),
+        ] {
+            let ar_full = render(caption_json(first_word, "left"), 2.0);
+            let mix_full = render(caption_json(full_caption, "left"), 2.0);
+            let (ar_x0, ar_x1) = ink_x_bounds(&ar_full, &bare).expect(first_word);
+            let (_, mix_x1) = ink_x_bounds(&mix_full, &bare).expect(full_caption);
+            let ar_w = ar_x1 - ar_x0;
+            assert!(
+                mix_x1 > ar_x1 + 25,
+                "{full_caption} : « {first_word} » devrait être poussé à droite ({ar_x1} -> {mix_x1})"
+            );
+            let (box_x1, box_w) = (0.9 * w as f32, 0.8 * w as f32);
+            let cut_x = (mix_x1 - ar_w / 2) as f32;
+            let r = ((box_x1 - cut_x) / box_w).clamp(0.05, 0.95);
+            let mix_early = render(caption_json(full_caption, "left"), r * 0.7);
+            let (early_x0, early_x1) =
+                ink_x_bounds(&mix_early, &bare).expect("début du balayage RTL");
+            assert!(
+                early_x1.abs_diff(mix_x1) <= 1 && early_x0 + 8 >= mix_x1 - ar_w,
+                "{full_caption} : « {first_word} » devrait se dévoiler à droite avant la fin : ({early_x0}..{early_x1}) vs fin {mix_x1}"
+            );
+        }
+
+        // Témoin LTR : à reveal = 0.5, l'encre reste dans la moitié gauche, bord gauche inchangé.
+        let ltr_full = render(caption_json("Hello OpenScreen!", "center"), 2.0);
+        let ltr_half = render(caption_json("Hello OpenScreen!", "center"), 0.35);
+        let (lx0_full, _) = ink_x_bounds(&ltr_full, &bare).expect("LTR plein");
+        let (lx0_half, lx1_half) = ink_x_bounds(&ltr_half, &bare).expect("LTR reveal=0.5");
+        assert!(lx1_half <= mid + 1 && lx0_half.abs_diff(lx0_full) <= 1);
     }
 }

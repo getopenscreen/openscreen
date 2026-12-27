@@ -2849,6 +2849,15 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         }
         // Mode 17 -- cadre d'appareil modelise (`device_frame`).
         return device_frame(i.local);
+    } else if layer.mode > 19.5 {
+        // Mode 20 -- recopie d'un rendu 3D deja premultiplie en cache hors ecran (curseur 3D ou
+        // appareil), modulee par color.a et bornee par le rect de clip dans `dst_prev`.
+        let s = textureSample(texY, samp, i.uv);
+        if i.pout.x < layer.dst_prev.x || i.pout.x > layer.dst_prev.x + layer.dst_prev.z
+            || i.pout.y < layer.dst_prev.y || i.pout.y > layer.dst_prev.y + layer.dst_prev.w {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        return s * layer.color.a;
     } else if layer.mode > 18.5 {
         // Mode 19 -- verre a plat de Glass Lens (`cursor_glass`) : un modele, que seul le
         // pipeline `LAYER_MODELS` compile, comme les modes 15 a 17.

@@ -196,6 +196,7 @@
 		"exportFailedGeneric": "Export failed.",
 		"writingFile": "Writing file…",
 		"renderingFrames": "Exporting your video",
+		"renderingGif": "Exporting your GIF",
 		"framesEta": "Frame {{current}} of {{total}} · about {{eta}}s left",
 		"preparingEncoder": "Getting ready…",
 		"close": "Close",
@@ -322,7 +323,24 @@
 		"stop": "Stop",
 		"stopping": "Stopping…",
 		"stopped": "Stopped by you. Edits already applied have been kept.",
-		"stopFailed": "Could not stop the agent turn."
+		"stopFailed": "Could not stop the agent turn.",
+		"usageComplete": "{{tokens}} tokens",
+		"usagePartial": "{{tokens}} known tokens · incomplete",
+		"usageUnavailable": "Token usage unavailable",
+		"usageCoverage": "{{counted}} of {{calls}} model calls counted",
+		"usageInput": "Input: {{tokens}}",
+		"usageOutput": "Output: {{tokens}}",
+		"usageCachedInput": "Reported cached input: {{tokens}}",
+		"usageCacheCreation": "Reported cache creation input: {{tokens}}",
+		"usageReasoning": "Reported reasoning output: {{tokens}}",
+		"executionSteps": "Execution steps",
+		"stepStatus": {
+			"running": "Running",
+			"succeeded": "Succeeded",
+			"failed": "Failed",
+			"stopped": "Stopped"
+		},
+		"stepReasoning": "Reasoning"
 	},
 	"newProjectDialog": {
 		"title": "New project",
@@ -346,7 +364,39 @@
 		"openHint": "to open",
 		"browseFiles": "Browse files…",
 		"deleteProject": "Delete project",
-		"confirmDelete": "Delete this project? Your recordings are kept."
+		"confirmDelete": "Delete this project? Your recordings are kept.",
+		"confirmDeleteProject": "Delete this project?",
+		"alsoTrash": "Also move its recordings to the Trash ({{size}})",
+		"alsoRecycle": "Also move its recordings to the Recycle Bin ({{size}})",
+		"recordingsKeptFor": "Recordings used by {{projects}} are kept.",
+		"recordingsKeptUnreadable": "Some projects couldn't be read, so this project's recordings are kept.",
+		"trashFailed": "Couldn't move the recordings to the Trash. Delete them permanently?",
+		"recycleFailed": "Couldn't move the recordings to the Recycle Bin. Delete them permanently?",
+		"deletePermanently": "Delete permanently"
+	},
+	"recordingsDialog": {
+		"title": "Manage recordings",
+		"loading": "Loading recordings…",
+		"loadFailed": "Couldn't list the recordings.",
+		"empty": "No recordings yet.",
+		"total": "{{size}} in total",
+		"selected": "{{count}} selected · {{size}}",
+		"usedBy": "Used by {{projects}}",
+		"unused": "Not used by any project",
+		"inOpenProject": "Used by the open project, so it can't be deleted",
+		"showInFolder": "Show in folder",
+		"selectUnused": "Select unused",
+		"selectAll": "Select all",
+		"clearSelection": "Clear selection",
+		"deleteSelected": "Delete",
+		"confirmTrash": "Move the selected recordings ({{size}}) to the Trash?",
+		"confirmRecycle": "Move the selected recordings ({{size}}) to the Recycle Bin?",
+		"moveToTrash": "Move to Trash",
+		"moveToRecycle": "Move to Recycle Bin",
+		"inUseWarning": "Some are used by {{projects}}, which will lose that media.",
+		"unreadable": "Some projects couldn't be read, so a recording marked unused may still be in use.",
+		"deleted": "Recordings deleted",
+		"deleteFailed": "Couldn't delete the recordings"
 	},
 	"editClipDialog": {
 		"title": "Edit clip",
@@ -357,6 +407,10 @@
 		"duration": "Final duration",
 		"reset": "Reset",
 		"apply": "Apply",
+		"rotation": "Rotation",
+		"rotationUpright": "0°",
+		"rotationTurned": "180°",
+		"rotationTip": "Turn the picture upside down, e.g. for a camera mounted overhead",
 		"pickClipTitle": "Choose a clip to edit",
 		"clipLabel": "Clip {{index}}"
 	},
@@ -445,6 +499,11 @@
 		"copied": "Copied to clipboard",
 		"copyFailed": "Could not copy",
 		"updateFailed": "Could not update the MCP server"
+	},
+	"transcriptionSettings": {
+		"title": "Transcription",
+		"autoLabel": "Automatic transcription",
+		"auto": "Transcribe new media automatically"
 	},
 	"cpuCompositor": {
 		"notice": "Running without a compatible GPU — rendering on CPU, so playback is slower.",

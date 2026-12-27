@@ -17,7 +17,7 @@
 	"actions": {
 		"openApp": "開啟應用程式",
 		"addZoom": "新增縮放",
-		"addTrim": "新增剪輯",
+		"addTrim": "新增刪減區間",
 		"addSpeed": "新增速度",
 		"addAnnotation": "新增標註",
 		"addAudio": "新增音訊",

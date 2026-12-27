@@ -4,6 +4,7 @@
 // or a new document with updated clips.
 
 import { clampToBound } from "../../projectDefaults";
+import { type ClipRotation, clipRotation } from "../clipRotation";
 import type {
 	AxcutClip,
 	AxcutClipCropRegion,
@@ -34,6 +35,7 @@ import { dropTrimPillsByIds, trimAppliesToClip } from "../timeline/trim-mapping"
 import {
 	cutTakeHead,
 	dropUnusedGeneratedMedia,
+	preserveMusicTailsAfterClipEdit,
 	reanchorAudioTracks,
 	removeAudioTrack,
 	separateAudioLanes,
@@ -341,6 +343,44 @@ export function projectRawTimelineSecToPlayback(
 	return landed ?? outCursor + Math.max(0, rawSec - lastRawEnd);
 }
 
+/**
+ * Inverse of {@link projectRawTimelineSecToPlayback}: the raw ruler second that plays at output
+ * second `outSec`. A moment on a cut's edge lands on the kept side that follows it.
+ */
+export function projectPlaybackSecToRawTimeline(
+	clips: AxcutClip[],
+	trimRanges: AxcutTrimRange[],
+	outSec: number,
+	speedRegions: PlaybackSpeedRegion[] = [],
+): number {
+	const ordered = [...clips].sort((a, b) => a.timelineStartSec - b.timelineStartSec);
+	let outCursor = 0;
+	let lastRawEnd = 0;
+	for (const seg of keptRawSpans(ordered, trimRanges)) {
+		const segOut = outputDurationOfRawSpan(seg.startSec, seg.endSec, speedRegions);
+		if (outSec < outCursor + segOut) {
+			// Walk the constant-speed pieces the forward projection sums.
+			const edges = new Set<number>([seg.startSec, seg.endSec]);
+			for (const region of speedRegions) {
+				for (const edge of [region.startMs / 1000, region.endMs / 1000]) {
+					if (edge > seg.startSec && edge < seg.endSec) edges.add(edge);
+				}
+			}
+			const sorted = [...edges].sort((a, b) => a - b);
+			let left = Math.max(0, outSec - outCursor);
+			for (let i = 0; i < sorted.length - 1; i++) {
+				const pieceOut = outputDurationOfRawSpan(sorted[i], sorted[i + 1], speedRegions);
+				if (left < pieceOut) return sorted[i] + (left / pieceOut) * (sorted[i + 1] - sorted[i]);
+				left -= pieceOut;
+			}
+			return seg.endSec;
+		}
+		outCursor += segOut;
+		lastRawEnd = seg.endSec;
+	}
+	return lastRawEnd + Math.max(0, outSec - outCursor);
+}
+
 export function invertIntervals(intervals: Interval[], durationSec: number): Interval[] {
 	const cuts: Interval[] = [];
 	let cursor = 0;
@@ -420,10 +460,14 @@ export function mapAllRegionCollections(
 		// pills unloadable.
 		audioTracks: separateAudioLanes(
 			reanchorAudioTracks(
-				fn(
-					document.audioTracks as unknown as StoredRegion[],
-					"audio",
-				) as unknown as AxcutDocument["audioTracks"],
+				preserveMusicTailsAfterClipEdit(
+					document.audioTracks,
+					fn(
+						document.audioTracks as unknown as StoredRegion[],
+						"audio",
+					) as unknown as AxcutDocument["audioTracks"],
+					document.timeline.clips,
+				),
 				document.timeline.clips,
 				() => createId("audio"),
 			),
@@ -1143,17 +1187,78 @@ export function setClipCrop(
 }
 
 /**
+ * The single mutator for a clip's rotation, shared by the Edit clip dialog and the agent's
+ * `setClipRange`: `0` removes the field, `180` sets it. Turning the clip moves its content to
+ * the mirrored point, so the clip's own zoom focus and footage-space privacy blurs (freehand
+ * outline included) follow it; frame-space annotations, text and arrows do not turn. Clamped
+ * at 0 like `turnCropRegion`: a box flush against the far edge would turn to -5e-15.
+ *
+ * It does not relay or fold the clips: the caller follows it with `setClipSourceRange` or
+ * `setClipCrop`, which do, so a clip turned in the same edit that makes its media meet an
+ * upright neighbour is not swallowed by it. An unknown `clipId` is a no-op. Pure.
+ */
+export function setClipRotation(
+	document: AxcutDocument,
+	clipId: string,
+	rotation: ClipRotation,
+): AxcutDocument {
+	const current = document.timeline.clips.find((c) => c.id === clipId);
+	const turning = !!current && clipRotation(current) !== rotation;
+	return {
+		...document,
+		timeline: {
+			...document.timeline,
+			clips: document.timeline.clips.map((c) => {
+				if (c.id !== clipId) return c;
+				const { rotation: _old, ...rest } = c;
+				return rotation === 180 ? { ...rest, rotation: 180 as const } : rest;
+			}),
+		},
+		zoomRanges: turning
+			? document.zoomRanges.map((z) =>
+					z.clipId === clipId
+						? { ...z, focus: { ...z.focus, cx: 1 - z.focus.cx, cy: 1 - z.focus.cy } }
+						: z,
+				)
+			: document.zoomRanges,
+		annotations: turning
+			? document.annotations.map((a) =>
+					a.clipId === clipId && a.type === "blur" && a.space !== "frame"
+						? {
+								...a,
+								position: {
+									x: Math.max(0, 100 - a.position.x - a.size.width),
+									y: Math.max(0, 100 - a.position.y - a.size.height),
+								},
+								...(a.blurData?.freehandPoints
+									? {
+											blurData: {
+												...a.blurData,
+												freehandPoints: a.blurData.freehandPoints.map((p) => ({
+													x: Math.max(0, 100 - p.x),
+													y: Math.max(0, 100 - p.y),
+												})),
+											},
+										}
+									: {}),
+							}
+						: a,
+				)
+			: document.annotations,
+	};
+}
+
+/**
  * The single mutator for "narrow/extend a clip's own source in/out" — the edit the
  * clip's Edit modal, the renderer op dispatcher, and the LLM's `setClipRange` tool all
  * perform. Extracted here (like `moveClip` / `duplicateClip`) so the recipe lives in one
  * place instead of being re-derived per façade, which is what let the three drift apart
  * (stale width, un-clamped pills). Pure — a plain document→document transform.
  *
- * Recipe: clamp + order the range, zero the clip's timeline extent so `resequenceClips`
- * recomputes its RAW length from the new source window (a raw clip's timeline length equals
- * its source length), lay everything back-to-back, then `rederiveRegionMs` clamps every
- * anchored pill to the clip's kept window (dropping what the trim removed) and refreshes the
- * derived ms of the clips that reflowed. An unknown `clipId` is a no-op.
+ * Recipe: clamp + order the range, refresh the clip's raw timeline length from its new source
+ * window before `withClipsChanged` can join it to a neighbour, lay everything back-to-back,
+ * then `rederiveRegionMs` clamps anchored pills to the kept window (dropping removed content)
+ * and refreshes the derived ms of the clips that reflowed. An unknown `clipId` is a no-op.
  *
  * `cropRegion` is the Edit modal's crop, set in the same pass: `undefined` leaves it, `null`
  * clears it. One pass, because the fold decides on range AND crop together: a range applied
@@ -1176,7 +1281,7 @@ export function setClipSourceRange(
 					sourceStartSec: lo,
 					sourceEndSec: hi,
 					timelineStartSec: 0,
-					timelineEndSec: 0,
+					timelineEndSec: hi - lo,
 					...(cropRegion === undefined ? {} : { cropRegion: cropRegion ?? undefined }),
 				}
 			: c,
@@ -1351,8 +1456,8 @@ export function withClipsChanged(document: AxcutDocument, clips: AxcutClip[]): A
 	return laid.length === 0 ? next : rederiveRegionMs(next, laid);
 }
 
-/** Fold every run of same-media, same-crop, media-contiguous clips into one, reporting the
- *  ids that went away and the clip that now carries their content. */
+/** Fold every run of same-media, same-crop-and-rotation, media-contiguous clips into one,
+ *  reporting the ids that went away and the clip that now carries their content. */
 function joinContiguous(clips: AxcutClip[]): {
 	clips: AxcutClip[];
 	absorbed: Map<string, string>;
@@ -1379,15 +1484,16 @@ function joinContiguous(clips: AxcutClip[]): {
 	return { clips: out, absorbed };
 }
 
-/** Same media, media timecodes that meet, same framing. Crop is the only property a clip
- *  carries that two otherwise-identical neighbours could legitimately disagree on, so it is
- *  the whole of the guard. */
+/** Same media, media timecodes that meet, same framing. Crop and rotation are the only
+ *  properties a clip carries that two otherwise-identical neighbours could legitimately
+ *  disagree on, so they are the whole of the guard. */
 function joinable(left: AxcutClip, right: AxcutClip): boolean {
 	return (
 		left.assetId === right.assetId &&
 		left.sourceEndSec !== undefined &&
 		Math.abs(left.sourceEndSec - right.sourceStartSec) < 1e-6 &&
-		JSON.stringify(left.cropRegion ?? null) === JSON.stringify(right.cropRegion ?? null)
+		JSON.stringify(left.cropRegion ?? null) === JSON.stringify(right.cropRegion ?? null) &&
+		(left.rotation ?? 0) === (right.rotation ?? 0)
 	);
 }
 

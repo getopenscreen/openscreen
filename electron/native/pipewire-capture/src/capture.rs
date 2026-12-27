@@ -43,6 +43,7 @@ use crate::ffmpeg as ff;
 use crate::shim::{self, AudioRing};
 
 /// An audio capture to mux alongside the video.
+#[derive(Clone)]
 pub struct AudioSource {
     /// "system" or "microphone" — the label a warning names.
     pub label: &'static str,
@@ -486,8 +487,6 @@ impl Capture {
             // reallocating a plane vector on every frame.
             let nv12 = match importer.import(
                 &crate::dmabuf_import::DmabufFrame {
-                    width: desc.width,
-                    height: desc.height,
                     drm_fourcc: desc.drm_fourcc,
                     modifier: desc.modifier,
                     planes: &desc.planes,
@@ -677,6 +676,7 @@ impl Capture {
         self.audio.as_ref().map(AudioMix::dropped).unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn is_paused(&self) -> bool {
         self.paused_at.is_some()
     }
@@ -793,6 +793,135 @@ impl Capture {
 /// `osc_build_enum_format` advertises can appear here; anything else means the
 /// two lists drifted apart, which is worth an error rather than a guess at the
 /// channel order.
+/// The margin a window stream carries around the window itself: on GNOME, the
+/// client-side shadow (issue #1665). mutter's crop rectangle covers the whole
+/// surface, shadow included, and no PipeWire metadata gives the window's own
+/// rectangle, so it is measured from the alpha of the first frame and taken
+/// off every crop from then on. Relative to the crop, so it follows a moved
+/// or resized window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inset {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Inset {
+    /// Narrows `crop` by the inset, unless that would leave nothing.
+    pub fn apply(self, crop: &mut shim::CropRect) {
+        let width = crop.width - self.left - self.right;
+        let height = crop.height - self.top - self.bottom;
+        if width > 0 && height > 0 {
+            *crop = shim::CropRect { x: crop.x + self.left, y: crop.y + self.top, width, height };
+        }
+    }
+}
+
+/// The alpha from which a pixel belongs to the window. Not 1: a GTK4 shadow is
+/// itself partly opaque, up to about a third, so "alpha > 0" keeps it whole.
+/// Measured on mutter 46 with libadwaita, a 700x520 window has 780x600 pixels
+/// above 0 and exactly 700x520 from 128 up.
+/// ponytail: a window translucent below half (a very see-through terminal)
+/// measures nothing and keeps its crop as before; a per-app threshold would
+/// be the upgrade if that ever matters.
+const OPAQUE_ALPHA: u8 = 128;
+
+/// A shadow is black: no colour byte of one of its pixels goes above this.
+const SHADOW_COLOR_MAX: u8 = 16;
+/// How much opposite sides of a shadow may differ: GTK drops its shadow a few
+/// pixels down, and scales that offset with the display.
+const SHADOW_ASYMMETRY_MAX: i32 = 16;
+/// Alpha noise tolerated in a shadow's outward fade.
+const SHADOW_ALPHA_NOISE: u8 = 2;
+
+/// The inset from `crop` to the bounding box of its opaque pixels, in 32-bit
+/// pixels whose alpha is the fourth byte (BGRA, RGBA), when what lies between
+/// is a shadow. `None` when nothing in the crop is opaque, the crop does not fit
+/// in `pixels`, or the margin is not verified as shadow.
+///
+/// A translucent part of the window itself (a body under an opaque title bar,
+/// a see-through terminal) is also below [`OPAQUE_ALPHA`], so the bounding box
+/// alone would crop it off. The margin only counts as shadow when it looks like
+/// one: black, fading outward on every line, and about as deep on opposite
+/// sides. Anything else keeps the crop as it is.
+/// ponytail: a black, symmetric, outward-fading translucent border would still
+/// pass for shadow; a client's real geometry (xdg_surface window geometry) is
+/// the upgrade, and PipeWire does not carry it today.
+pub fn opaque_inset(pixels: &[u8], stride: usize, crop: shim::CropRect) -> Option<Inset> {
+    if crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0 {
+        return None;
+    }
+    let (mut left, mut top, mut right, mut bottom) = (i32::MAX, i32::MAX, -1, -1);
+    for y in 0..crop.height {
+        let start = (crop.y + y) as usize * stride + crop.x as usize * BYTES_PER_SOURCE_PIXEL;
+        let row = pixels.get(start..start + crop.width as usize * BYTES_PER_SOURCE_PIXEL)?;
+        let opaque = |px: &[u8]| px[3] >= OPAQUE_ALPHA;
+        let Some(first) = row.chunks_exact(BYTES_PER_SOURCE_PIXEL).position(opaque) else {
+            continue;
+        };
+        let last = row.chunks_exact(BYTES_PER_SOURCE_PIXEL).rposition(opaque).unwrap_or(first);
+        left = left.min(first as i32);
+        right = right.max(last as i32);
+        top = top.min(y);
+        bottom = y;
+    }
+    if bottom < 0 {
+        return None;
+    }
+    let inset = Inset { left, top, right: crop.width - 1 - right, bottom: crop.height - 1 - bottom };
+    let symmetric = (inset.left - inset.right).abs() <= SHADOW_ASYMMETRY_MAX
+        && (inset.top - inset.bottom).abs() <= SHADOW_ASYMMETRY_MAX;
+    // Every line across the margin, walked outward from the window:
+    // (start x, start y, step x, step y, length), in crop coordinates.
+    let mut lines = (left..=right)
+        .flat_map(|x| [(x, top - 1, 0, -1, inset.top), (x, bottom + 1, 0, 1, inset.bottom)])
+        .chain((top..=bottom).flat_map(|y| {
+            [(left - 1, y, -1, 0, inset.left), (right + 1, y, 1, 0, inset.right)]
+        }));
+    let pixel = |x: i32, y: i32| {
+        let start = (crop.y + y) as usize * stride + (crop.x + x) as usize * BYTES_PER_SOURCE_PIXEL;
+        &pixels[start..start + BYTES_PER_SOURCE_PIXEL]
+    };
+    let faded = symmetric
+        && lines.all(|(x, y, dx, dy, length)| {
+            let mut lowest = u8::MAX;
+            (0..length).all(|i| {
+                let px = pixel(x + dx * i, y + dy * i);
+                let black = px[3] == 0 || px[..3].iter().all(|&c| c <= SHADOW_COLOR_MAX);
+                let fading = px[3] <= lowest.saturating_add(SHADOW_ALPHA_NOISE);
+                lowest = lowest.min(px[3]);
+                black && fading
+            })
+        });
+    faded.then_some(inset)
+}
+
+/// Measures a window frame's shadow, once, from its alpha. A shared-memory
+/// frame is read in place; a DMA-BUF frame is read back through EGL, the only
+/// readback of the recording. `None` (no crop) for a format without alpha, or
+/// a buffer EGL cannot import.
+pub fn window_shadow(frame: &shim::Frame) -> Option<Inset> {
+    const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241;
+    const DRM_FORMAT_ABGR8888: u32 = 0x3432_4241;
+    let constants = shim::constants();
+    match &frame.dmabuf {
+        Some(desc) => {
+            if desc.drm_fourcc != DRM_FORMAT_ARGB8888 && desc.drm_fourcc != DRM_FORMAT_ABGR8888 {
+                return None;
+            }
+            let pixels = desc.read_back()?;
+            opaque_inset(&pixels, desc.width as usize * BYTES_PER_SOURCE_PIXEL, frame.crop)
+        }
+        None if frame.video_format == constants.video_format_bgra
+            || frame.video_format == constants.video_format_rgba =>
+        {
+            opaque_inset(&frame.pixels, frame.stride, frame.crop)
+        }
+        None => None,
+    }
+}
+
 /// Bytes per pixel in every format [`pixel_format`] accepts.
 ///
 /// All four that `osc_build_enum_format` advertises are 32-bit, so this is a
@@ -836,12 +965,110 @@ mod tests {
             width,
             height,
             video_format: format,
-            pts_ns: -1,
             arrived: std::time::Instant::now(),
             crop: shim::CropRect { x: 0, y: 0, width, height },
             has_crop: false,
             dmabuf: None,
         }
+    }
+
+    /// Issue #1665: a GNOME window arrives with its shadow around it, a soft
+    /// alpha ramp that never reaches half. Only the opaque window is kept.
+    #[test]
+    fn the_opaque_inset_leaves_out_a_soft_shadow() {
+        let (width, height) = (40usize, 30usize);
+        let stride = width * 4;
+        let mut pixels = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                // Window at x 8..=29, y 5..=21; a shadow up to alpha 100 around it.
+                let inside = (8..=29).contains(&x) && (5..=21).contains(&y);
+                let near = (4..=33).contains(&x) && (2..=25).contains(&y);
+                pixels[y * stride + x * 4 + 3] = if inside { 255 } else if near { 100 } else { 0 };
+            }
+        }
+        // A rounded corner: transparent, but its row and column stay in the box.
+        pixels[5 * stride + 8 * 4 + 3] = 0;
+        let crop = shim::CropRect { x: 2, y: 1, width: 36, height: 28 };
+        let inset = opaque_inset(&pixels, stride, crop).expect("the window is opaque");
+        assert_eq!(inset, Inset { left: 6, top: 4, right: 8, bottom: 7 });
+        let mut cropped = crop;
+        inset.apply(&mut cropped);
+        assert_eq!(cropped, shim::CropRect { x: 8, y: 5, width: 22, height: 17 });
+    }
+
+    #[test]
+    fn nothing_opaque_measures_no_inset() {
+        let pixels = vec![0x40u8; 16 * 4 * 8];
+        let crop = shim::CropRect { x: 0, y: 0, width: 16, height: 8 };
+        assert_eq!(opaque_inset(&pixels, 16 * 4, crop), None);
+        // A crop that does not fit the buffer is refused, not read past.
+        let past = shim::CropRect { x: 4, y: 4, width: 16, height: 8 };
+        assert_eq!(opaque_inset(&vec![255u8; 16 * 4 * 8], 16 * 4, past), None);
+    }
+
+    /// A mutter-like window surface: a `body` alpha and colour under an opaque
+    /// title bar `bar` rows tall, inside a black shadow fading out over `margin`
+    /// pixels. Returns the pixels and their stride.
+    fn shadowed_window(margin: usize, bar: usize, body: [u8; 4]) -> (Vec<u8>, usize) {
+        let (window_w, window_h) = (40usize, 30usize);
+        let (width, height) = (window_w + 2 * margin, window_h + 2 * margin);
+        let stride = width * 4;
+        let mut pixels = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let (wx, wy) = (x as i32 - margin as i32, y as i32 - margin as i32);
+                let px = &mut pixels[y * stride + x * 4..y * stride + x * 4 + 4];
+                if (0..window_w as i32).contains(&wx) && (0..window_h as i32).contains(&wy) {
+                    px.copy_from_slice(if (wy as usize) < bar { &[200, 200, 200, 255] } else { &body });
+                } else {
+                    // Distance out of the window, fading from alpha 90 to 0.
+                    let dx = (-wx).max(wx - window_w as i32 + 1).max(0);
+                    let dy = (-wy).max(wy - window_h as i32 + 1).max(0);
+                    let out = dx.max(dy) as usize;
+                    px[3] = (90 * (margin + 1 - out.min(margin + 1)) / (margin + 1)) as u8;
+                }
+            }
+        }
+        (pixels, stride)
+    }
+
+    #[test]
+    fn a_faded_black_shadow_around_an_opaque_window_is_cropped() {
+        let (pixels, stride) = shadowed_window(8, 30, [0; 4]);
+        let crop = shim::CropRect { x: 0, y: 0, width: 56, height: 46 };
+        assert_eq!(
+            opaque_inset(&pixels, stride, crop),
+            Some(Inset { left: 8, top: 8, right: 8, bottom: 8 })
+        );
+    }
+
+    /// CodeRabbit on #1710: an opaque title bar over a translucent body must
+    /// keep the whole window, not shrink to the title bar.
+    #[test]
+    fn a_translucent_body_under_an_opaque_title_bar_is_not_shadow() {
+        let crop = shim::CropRect { x: 0, y: 0, width: 56, height: 46 };
+        // A coloured body at alpha 100: not black.
+        let (pixels, stride) = shadowed_window(8, 4, [60, 40, 20, 100]);
+        assert_eq!(opaque_inset(&pixels, stride, crop), None);
+        // A black body at alpha 100, a dark terminal: the margin under the
+        // title bar is far deeper than the one above it.
+        let (pixels, stride) = shadowed_window(8, 4, [0, 0, 0, 100]);
+        assert_eq!(opaque_inset(&pixels, stride, crop), None);
+    }
+
+    #[test]
+    fn a_wholly_translucent_window_measures_nothing() {
+        let (pixels, stride) = shadowed_window(8, 0, [60, 40, 20, 100]);
+        let crop = shim::CropRect { x: 0, y: 0, width: 56, height: 46 };
+        assert_eq!(opaque_inset(&pixels, stride, crop), None);
+    }
+
+    #[test]
+    fn an_inset_that_would_empty_the_crop_is_not_applied() {
+        let mut crop = shim::CropRect { x: 10, y: 10, width: 20, height: 20 };
+        Inset { left: 15, top: 0, right: 5, bottom: 0 }.apply(&mut crop);
+        assert_eq!(crop, shim::CropRect { x: 10, y: 10, width: 20, height: 20 });
     }
 
     /// A window's frame: a monitor-sized buffer whose content is the rectangle
@@ -937,7 +1164,7 @@ mod tests {
                 .expect("start");
         let format = shim::constants().video_format_bgrx;
         let first = Instant::now();
-        let mut frame_at = |arrived: Instant| {
+        let frame_at = |arrived: Instant| {
             let mut f = frame(320, 240, format);
             f.arrived = arrived;
             f
@@ -976,7 +1203,7 @@ mod tests {
             Capture::start(&output, 320, 240, 30, Some(1_000_000), Some(Backend::Software), Vec::new(), None)
                 .expect("start");
         let format = shim::constants().video_format_bgrx;
-        let mut frame_at = |arrived: Instant| {
+        let frame_at = |arrived: Instant| {
             let mut f = frame(320, 240, format);
             f.arrived = arrived;
             f
@@ -1023,7 +1250,7 @@ mod tests {
             Capture::start(&output, 320, 240, 30, Some(1_000_000), Some(Backend::Software), Vec::new(), None)
                 .expect("start");
         let format = shim::constants().video_format_bgrx;
-        let mut frame_at = |arrived: Instant| {
+        let frame_at = |arrived: Instant| {
             let mut f = frame(320, 240, format);
             f.arrived = arrived;
             f
@@ -1205,7 +1432,7 @@ mod tests {
     fn a_stable_odd_sized_window_is_not_reported_as_resized() {
         let output = std::env::temp_dir().join("openscreen-capture-odd.mp4");
         // 321x241 rounds to the 320x240 the encoder is opened at.
-        let (mut capture, _) =
+        let (capture, _) =
             Capture::start(&output, 320, 240, 30, Some(1_000_000), Some(Backend::Software), Vec::new(), None)
                 .expect("start");
 
@@ -1224,7 +1451,7 @@ mod tests {
     #[test]
     fn an_uncropped_frame_reports_no_divergence() {
         let output = std::env::temp_dir().join("openscreen-capture-nocrop.mp4");
-        let (mut capture, _) =
+        let (capture, _) =
             Capture::start(&output, 320, 240, 30, Some(1_000_000), Some(Backend::Software), Vec::new(), None)
                 .expect("start");
 
@@ -1337,6 +1564,35 @@ mod tests {
             vec![("system", dropped)],
             "the pause must not spend the tally of a drop that happened before it"
         );
+        let _ = std::fs::remove_file(&output);
+    }
+
+    #[test]
+    fn a_paused_capture_resumed_before_it_is_dropped_leaves_its_rings_open() {
+        // The shared-memory retry drops an unstarted capture but keeps its
+        // rings for the replacement. If that capture was paused, it must be
+        // resumed first, or the rings keep refusing samples for the next one.
+        let ring = Arc::new(AudioRing::new(1, AUDIO_SAMPLE_RATE as usize, AUDIO_CHANNELS));
+        let output = std::env::temp_dir().join("openscreen-capture-retire-paused.mp4");
+        let (mut capture, _) = Capture::start(
+            &output,
+            320,
+            240,
+            30,
+            Some(1_000_000),
+            Some(Backend::Software),
+            vec![AudioSource { label: "system", ring: ring.clone(), gain: 1.0, bitrate: 128_000 }],
+            None,
+        )
+        .expect("start");
+        capture.pause();
+        capture.resume();
+        drop(capture);
+
+        ring.push_for_test(&[0.5, -0.5]);
+        let mut drained = Vec::new();
+        ring.drain_into(&mut drained);
+        assert!(!drained.is_empty(), "the ring must take samples after the capture is retired");
         let _ = std::fs::remove_file(&output);
     }
 

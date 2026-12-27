@@ -78,13 +78,13 @@
 	"fileDialogs": {
 		"saveGif": "保存导出的 GIF",
 		"saveVideo": "保存导出的视频",
-		"selectVideo": "选择视频文件",
+		"selectVideoOrImage": "选择视频或图片",
 		"selectAudio": "选择音频文件",
 		"saveProject": "保存 OpenScreen 项目",
 		"openProject": "打开 OpenScreen 项目",
 		"gifImage": "GIF 图片",
 		"mp4Video": "MP4 视频",
-		"videoFiles": "视频文件",
+		"videoAndImageFiles": "视频和图片",
 		"audioFiles": "音频文件",
 		"openscreenProject": "OpenScreen 项目",
 		"allFiles": "所有文件",
@@ -92,6 +92,9 @@
 	},
 	"recording": {
 		"lowDiskSpace": "磁盘空间不足，无法开始录制（仅剩 {{availableMb}} MB 可用空间）。请释放空间或选择其他录制文件夹，然后重试。",
-		"folderUnavailable": "无法访问录制文件夹 {{path}}。请重新连接其所在的驱动器，或在“录制”模式中选择其他文件夹。"
+		"folderUnavailable": "无法访问录制文件夹 {{path}}。请重新连接其所在的驱动器，或在“录制”模式中选择其他文件夹。",
+		"captureInterrupted": "屏幕捕获在 {{duration}} 后意外停止。此前录制的部分已保存。",
+		"captureLost": "屏幕捕获意外停止，未录制到可用的内容。",
+		"audioLost": "部分音频无法录制，因此录制内容已在不含该音频的情况下保存。"
 	}
 }

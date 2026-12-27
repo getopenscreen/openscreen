@@ -196,6 +196,7 @@
 		"exportFailedGeneric": "내보내기에 실패했습니다.",
 		"writingFile": "파일 쓰는 중…",
 		"renderingFrames": "프레임 렌더링 중",
+		"renderingGif": "GIF 내보내는 중",
 		"framesEta": "{{current}} / {{total}} 프레임 · 예상 남은 시간 {{eta}}초",
 		"preparingEncoder": "인코더 준비 중…",
 		"close": "닫기",
@@ -322,7 +323,24 @@
 		"stop": "중지",
 		"stopping": "중지하는 중…",
 		"stopped": "이 턴을 중지했습니다. 이미 적용된 편집은 유지됩니다.",
-		"stopFailed": "에이전트 턴을 중지할 수 없습니다."
+		"stopFailed": "에이전트 턴을 중지할 수 없습니다.",
+		"usageComplete": "{{tokens}} 토큰",
+		"usagePartial": "확인된 {{tokens}} 토큰 · 불완전",
+		"usageUnavailable": "토큰 사용량을 확인할 수 없음",
+		"usageCoverage": "모델 호출 {{calls}}회 중 {{counted}}회 집계",
+		"usageInput": "입력: {{tokens}}",
+		"usageOutput": "출력: {{tokens}}",
+		"usageCachedInput": "보고된 캐시 입력: {{tokens}}",
+		"usageCacheCreation": "보고된 캐시 생성 입력: {{tokens}}",
+		"usageReasoning": "보고된 추론 출력: {{tokens}}",
+		"executionSteps": "실행 단계",
+		"stepStatus": {
+			"running": "실행 중",
+			"succeeded": "성공",
+			"failed": "실패",
+			"stopped": "중지됨"
+		},
+		"stepReasoning": "추론"
 	},
 	"newProjectDialog": {
 		"title": "새 프로젝트",
@@ -346,7 +364,39 @@
 		"openHint": "열기",
 		"browseFiles": "파일 찾아보기…",
 		"deleteProject": "프로젝트 삭제",
-		"confirmDelete": "이 프로젝트를 삭제할까요? 녹화 파일은 유지됩니다."
+		"confirmDelete": "이 프로젝트를 삭제할까요? 녹화 파일은 유지됩니다.",
+		"confirmDeleteProject": "이 프로젝트를 삭제할까요?",
+		"alsoTrash": "녹화 파일도 휴지통으로 이동 ({{size}})",
+		"alsoRecycle": "녹화 파일도 휴지통으로 이동 ({{size}})",
+		"recordingsKeptFor": "{{projects}}에서 사용 중인 녹화 파일은 유지됩니다.",
+		"recordingsKeptUnreadable": "일부 프로젝트를 읽을 수 없어 이 프로젝트의 녹화 파일은 유지됩니다.",
+		"trashFailed": "녹화 파일을 휴지통으로 이동하지 못했습니다. 영구적으로 삭제할까요?",
+		"recycleFailed": "녹화 파일을 휴지통으로 이동하지 못했습니다. 영구적으로 삭제할까요?",
+		"deletePermanently": "영구 삭제"
+	},
+	"recordingsDialog": {
+		"title": "녹화 관리",
+		"loading": "녹화를 불러오는 중…",
+		"loadFailed": "녹화 목록을 불러올 수 없습니다.",
+		"empty": "아직 녹화가 없습니다.",
+		"total": "총 {{size}}",
+		"selected": "{{count}}개 선택됨 · {{size}}",
+		"usedBy": "{{projects}}에서 사용 중",
+		"unused": "사용하는 프로젝트 없음",
+		"inOpenProject": "열려 있는 프로젝트에서 사용 중이므로 삭제할 수 없습니다",
+		"showInFolder": "폴더에서 보기",
+		"selectUnused": "사용하지 않는 항목 선택",
+		"selectAll": "모두 선택",
+		"clearSelection": "선택 해제",
+		"deleteSelected": "삭제",
+		"confirmTrash": "선택한 녹화({{size}})를 휴지통으로 이동할까요?",
+		"confirmRecycle": "선택한 녹화({{size}})를 휴지통으로 이동할까요?",
+		"moveToTrash": "휴지통으로 이동",
+		"moveToRecycle": "휴지통으로 이동",
+		"inUseWarning": "일부는 {{projects}}에서 사용 중이며, 해당 미디어가 사라집니다.",
+		"unreadable": "일부 프로젝트를 읽을 수 없어, 사용하지 않음으로 표시된 녹화가 사용 중일 수 있습니다.",
+		"deleted": "녹화를 삭제했습니다",
+		"deleteFailed": "녹화를 삭제할 수 없습니다"
 	},
 	"editClipDialog": {
 		"title": "클립 편집",
@@ -357,6 +407,10 @@
 		"duration": "최종 길이",
 		"reset": "재설정",
 		"apply": "적용",
+		"rotation": "회전",
+		"rotationUpright": "0°",
+		"rotationTurned": "180°",
+		"rotationTip": "화면을 거꾸로 뒤집습니다(예: 거꾸로 장착한 카메라)",
 		"pickClipTitle": "편집할 클립 선택",
 		"clipLabel": "클립 {{index}}"
 	},
@@ -445,6 +499,11 @@
 		"copied": "클립보드에 복사됨",
 		"copyFailed": "복사할 수 없습니다",
 		"updateFailed": "MCP 서버를 업데이트할 수 없습니다"
+	},
+	"transcriptionSettings": {
+		"title": "전사",
+		"autoLabel": "자동 전사",
+		"auto": "새 미디어를 자동으로 전사"
 	},
 	"cpuCompositor": {
 		"notice": "호환되는 GPU가 없어 CPU로 렌더링합니다. 재생이 느려집니다.",

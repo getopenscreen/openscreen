@@ -30,7 +30,7 @@
 //! décodeurs, symétrique.
 
 use crate::audio::{
-    assemble_concatenated_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
+    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
     mix_external_tracks,
     AacEncoder, PlanarPcm,
 };
@@ -319,9 +319,9 @@ impl Decoder {
             // pris VideoToolbox » ne se distinguent pas dans un rapport de bug, et un
             // changement d'arbitrage ne se vérifie qu'au chronomètre.
             eprintln!(
-                "[pipeline] décodage {} : {} (codec={} profil={} format={} intention={:?})",
+                "[pipeline] decoding {}: {} (codec={} profile={} format={} intent={:?})",
                 path.rsplit('/').next().unwrap_or(path),
-                if r == 0 { "videotoolbox" } else { "logiciel" },
+                if r == 0 { "videotoolbox" } else { "software" },
                 (*codecpar).codec_id,
                 profile,
                 (*codecpar).format,
@@ -399,9 +399,6 @@ impl Decoder {
     /// rapide compris : mêmes seuils, même critère d'arrêt (`decode_forward_to`), pour
     /// que les deux moteurs rendent la même frame au même coût relatif.
     pub unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut crate::ffi::AVFrame> {
-        // Tout seek invalide un éventuel peek en attente : il portait sur "la frame après
-        // l'ancienne position courante", qui n'a plus de sens une fois qu'on a sauté ailleurs.
-        self.has_peek = false;
         let tb_sec = self.tb_sec();
 
         if tb_sec > 0.0 {
@@ -411,13 +408,13 @@ impl Decoder {
                 // 1) La frame courante EST celle demandée : rien à décoder du tout.
                 //    `cur_frame()`, pas `self.frame` : en backend CPU la frame exploitable
                 //    est la texture NV12 déjà présentée, pas la frame système du décodeur.
-                if (cur - seconds).abs() < frame_dur * 0.5 {
+                if cur <= seconds && seconds - cur < frame_dur * 0.5 {
                     return Ok(self.cur_frame());
                 }
                 // 2) La cible est DEVANT et à portée : dérouler depuis ici plutôt que de
                 //    repartir d'une image clé (cf. `pipeline_windows::SEEK_FORWARD_MAX_SEC`).
                 if cur < seconds && seconds - cur <= SEEK_FORWARD_MAX_SEC {
-                    let f = self.decode_forward_to(seconds, tb_sec)?;
+                    let f = crate::timeline_walk::decode_seek_forward(self, seconds, tb_sec)?;
                     if !f.is_null() {
                         return Ok(f);
                     }
@@ -428,6 +425,10 @@ impl Decoder {
             }
         }
 
+        crate::timeline_walk::seek_indexed(self, seconds, tb_sec)
+    }
+
+    pub(crate) unsafe fn seek_keyframe(&mut self, seconds: f64, tb_sec: f64) -> Result<*mut crate::ffi::AVFrame> {
         let target = if tb_sec > 0.0 { (seconds / tb_sec) as i64 } else { 0 };
         crate::ffi::averr(
             crate::ffi::av_seek_frame(self.fmt, self.vidx, target, crate::ffi::AVSEEK_FLAG_BACKWARD),
@@ -435,21 +436,10 @@ impl Decoder {
         )?;
         crate::ffi::avcodec_flush_buffers(self.dctx);
         // L'état vient d'être jeté : plus aucune frame courante exploitable.
+        self.has_peek = false;
         self.cur_pts = None;
         self.sent_eof = false;
-        loop {
-            let f = self.next()?;
-            if f.is_null() {
-                return Ok(ptr::null_mut());
-            }
-            let pts = (*f).best_effort_timestamp;
-            if pts == i64::MIN || tb_sec <= 0.0 {
-                return Ok(f);
-            }
-            if (pts as f64) * tb_sec >= seconds - tb_sec * 0.5 {
-                return Ok(f);
-            }
-        }
+        self.next()
     }
 
     /// `seek_to`, mais une cible au-delà de la dernière image se pose sur cette dernière image au
@@ -468,24 +458,6 @@ impl Decoder {
         match self.cur_pts.take() {
             Some(last) => self.seek_to(last as f64 * self.tb_sec()),
             None => Ok(frame),
-        }
-    }
-
-    /// Déroule le décodeur en avant jusqu'à la première frame à `seconds` ou après, SANS
-    /// jeter son état. Symétrique de `pipeline_windows::Decoder::decode_forward_to`.
-    unsafe fn decode_forward_to(&mut self, seconds: f64, tb_sec: f64) -> Result<*mut crate::ffi::AVFrame> {
-        loop {
-            let f = self.next()?;
-            if f.is_null() {
-                return Ok(ptr::null_mut());
-            }
-            let pts = (*f).best_effort_timestamp;
-            if pts == i64::MIN {
-                return Ok(f);
-            }
-            if (pts as f64) * tb_sec >= seconds - tb_sec * 0.5 {
-                return Ok(f);
-            }
         }
     }
 
@@ -897,17 +869,17 @@ impl VideoEncoder {
             match unsafe { Self::try_open(candidate, w, h, fps, bit_rate) } {
                 Ok(encoder) => {
                     eprintln!(
-                        "[pipeline] encodeur vidéo : {} ({}{})",
+                        "[pipeline] video encoder: {} ({}{})",
                         candidate.name,
                         if encoder.sw.is_null() {
                             "zero-copy VT"
                         } else {
-                            "frames système"
+                            "system frames"
                         },
                         if refused.is_empty() {
                             String::new()
                         } else {
-                            format!(" — écartés : {}", refused.join(" ; "))
+                            format!(" — skipped: {}", refused.join(" ; "))
                         },
                     );
                     return Ok(encoder);
@@ -1338,7 +1310,8 @@ fn run_multi_inner(
     }
     // Un PCM par clip, assemblé après la marche vidéo : c'est elle qui dit combien de
     // frames chaque clip a réellement produit, donc combien d'audio lui revient.
-    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> = ClipAudioJobs::new(clips.len());
+    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> =
+        ClipAudioJobs::with_control(clips.len(), control.clone());
     let mut clip_frame_counts: Vec<u64> = vec![0; clips.len()];
 
     let opkt = unsafe { crate::ffi::av_packet_alloc() };
@@ -1372,6 +1345,30 @@ fn run_multi_inner(
             &scene,
             &mut screen_decs,
             &mut webcam_decs,
+            &mut |clip_index, source_end_sec, speed_segments| {
+                control.check()?;
+                let clip = &clips[clip_index];
+                if clip.has_audio && !speed_segments.is_empty() {
+                    // Décodage et étirement audio lancés dès le début du clip pour recouvrir
+                    // tout son rendu vidéo, y compris sur un export mono-clip.
+                    let path = clip.screen.clone();
+                    let source_start_sec = clip.source_start_sec;
+                    let segments = speed_segments.to_vec();
+                    let audio_control = control.clone();
+                    audio_jobs.spawn(clip_index, move || {
+                        decode_and_stretch_clip_audio(
+                            clip_index,
+                            &path,
+                            source_start_sec,
+                            source_end_sec,
+                            &segments,
+                            out_fps as f64,
+                            &audio_control,
+                        )
+                    });
+                }
+                Ok(())
+            },
             &mut |n| {
                 control.check()?;
                 enc.send_composited(comp, out_w, out_h, n as i64)?;
@@ -1385,42 +1382,23 @@ fn run_multi_inner(
                 }
                 Ok(())
             },
-            &mut |clip_index, source_end_sec, frames_in_clip, speed_segments| {
+            &mut |clip_index, _source_end_sec, frames_in_clip, _speed_segments| {
                 clip_frame_counts[clip_index] = frames_in_clip;
-                let clip = &clips[clip_index];
-                if clip.has_audio && frames_in_clip > 0 {
-                    // L'audio d'un clip ne dépend que de ce clip : le décoder et l'étirer ici,
-                    // sur le thread de rendu, immobilisait la barre d'export pour toute sa
-                    // durée — rien n'appelle `progress()` entre deux clips. Le travail part
-                    // sur un thread et se recouvre avec la composition du clip suivant ; les
-                    // résultats sont récupérés après le parcours, rangés par index de clip.
-                    let path = clip.screen.clone();
-                    let source_start_sec = clip.source_start_sec;
-                    let segments = speed_segments.to_vec();
-                    audio_jobs.spawn(clip_index, move || {
-                        decode_and_stretch_clip_audio(
-                            clip_index,
-                            &path,
-                            source_start_sec,
-                            source_end_sec,
-                            &segments,
-                            out_fps as f64,
-                        )
-                    });
-                }
                 Ok(())
             },
         )?
     };
 
     // Flush : un null frame à l'encodeur finalise son bitstream.
-    let _finalize = crate::export_probe::scope(crate::export_probe::Stage::Finalize);
     unsafe {
-        crate::ffi::averr(
-            crate::ffi::avcodec_send_frame(ectx, ptr::null_mut()),
-            "send_frame_flush",
-        )?;
-        drain_encoder(ectx, octx, ostream, opkt)?;
+        {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::Finalize);
+            crate::ffi::averr(
+                crate::ffi::avcodec_send_frame(ectx, ptr::null_mut()),
+                "send_frame_flush",
+            )?;
+            drain_encoder(ectx, octx, ostream, opkt)?;
+        }
 
         // Le plan part des frames RÉELLEMENT produites par clip, pas des durées demandées :
         // un clip raccourci (source plus courte que sa borne) doit voir son audio raccourci
@@ -1429,35 +1407,43 @@ fn run_multi_inner(
         // avant d'en collecter un, donc il en reste au plus quatre à attendre ici — bornés
         // par le plus lent, pas par leur somme ; les autres se sont recouverts avec
         // l'encodage vidéo.
-        let clip_pcm: Vec<Option<PlanarPcm>> = audio_jobs
-            .into_results()
-            .into_iter()
-            .map(|slot| slot.flatten())
-            .collect();
+        let clip_pcm: Vec<Option<PlanarPcm>> = {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioWait);
+            audio_jobs
+                .into_results()
+                .into_iter()
+                .map(|slot| slot.flatten())
+                .collect()
+        };
 
         let declared_audio: Vec<bool> = clips.iter().map(|clip| clip.has_audio).collect();
         let plan = build_audio_concat_plan(&clip_frame_counts, &declared_audio, out_fps as f64);
-        audio_encoder.encode(
-            &finish_audio(
-                mix_click_hits(
-                    mix_external_tracks(assemble_concatenated_pcm(&clip_pcm, &plan), &audio_tracks),
-                    &click_sound,
+        {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
+            audio_encoder.encode(
+                &finish_audio(
+                    mix_click_hits(
+                        mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan), &audio_tracks),
+                        &click_sound,
+                    ),
+                    audio_settings,
                 ),
-                audio_settings,
-            ),
-            octx,
-        )?;
+                octx,
+            )?;
+        }
 
-        crate::ffi::averr(
-            crate::ffi::av_write_trailer(octx),
-            "write_trailer",
-        )?;
+        {
+            let _p = crate::export_probe::scope(crate::export_probe::Stage::MuxTrailer);
+            crate::ffi::averr(
+                crate::ffi::av_write_trailer(octx),
+                "write_trailer",
+            )?;
+        }
         // Fichier fermé et contexte libéré par `_output` en fin de portée, avant que
         // `with_validated_mp4_output` ne renomme le MP4.
     }
 
     let wall_s = t0.elapsed().as_secs_f64();
-    drop(_finalize);
     crate::export_probe::report(wall_s, frames);
     Ok(Stats {
         frames,
@@ -1485,6 +1471,13 @@ unsafe fn drain_encoder(
             return Ok(());
         }
         averr(r, "receive_packet")?;
+        // VideoToolbox hands its packets back without a duration. The MP4 muxer then gives the
+        // last sample none and ends the edit list on its pts, and a player drops that frame
+        // whenever its pts falls on a whole millisecond (every third frame index): a 30 fps
+        // export of 277 frames played 276. The time base is 1/fps, so one tick is one frame.
+        if (*opkt).duration <= 0 {
+            (*opkt).duration = 1;
+        }
         av_packet_rescale_ts(opkt, (*ectx).time_base, (*ostream).time_base);
         averr(
             av_interleaved_write_frame(octx, opkt),

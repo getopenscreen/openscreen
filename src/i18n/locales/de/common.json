@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "Abbrechen",
+		"tryAgain": "Erneut versuchen",
 		"save": "Speichern",
 		"delete": "Löschen",
 		"close": "Schließen",
@@ -59,6 +60,9 @@
 		"failed": "Nach Updates konnte nicht gesucht werden.",
 		"downloadFailed": "Das Update konnte nicht heruntergeladen werden."
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen konnte diese Auswahl nicht speichern, sie bleibt unverändert."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} px/s",
 		"pixels": "{{value}} px"
@@ -72,5 +76,9 @@
 		"screen": "Bildschirm",
 		"virtual": "Virtueller Bildschirm",
 		"unknown": "Bildschirmaufnahme"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "Die Kameraaufnahme ist möglicherweise unvollständig",
+		"interruptedDescription": "Die Moderatorenmaske hat die Kamera möglicherweise unterbrochen. Deaktiviere sie und nimm erneut auf."
 	}
 }

@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "Annuler",
+		"tryAgain": "Réessayer",
 		"save": "Enregistrer",
 		"delete": "Supprimer",
 		"close": "Fermer",
@@ -59,6 +60,9 @@
 		"failed": "Impossible de rechercher les mises à jour.",
 		"downloadFailed": "Impossible de télécharger la mise à jour."
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen n'a pas pu enregistrer ce choix : il reste inchangé."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} pixels/s",
 		"pixels": "{{value}} pixels"
@@ -72,5 +76,9 @@
 		"screen": "Écran",
 		"virtual": "Écran virtuel",
 		"unknown": "Enregistrement d'écran"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "L’enregistrement caméra peut être incomplet",
+		"interruptedDescription": "L’incrustation du présentateur a pu interrompre la caméra. Désactivez-la et recommencez."
 	}
 }

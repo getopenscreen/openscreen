@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "Annulla",
+		"tryAgain": "Riprova",
 		"save": "Salva",
 		"delete": "Elimina",
 		"close": "Chiudi",
@@ -59,6 +60,9 @@
 		"failed": "Impossibile controllare gli aggiornamenti.",
 		"downloadFailed": "Impossibile scaricare l'aggiornamento."
 	},
+	"usagePing": {
+		"notSaved": "OpenScreen non è riuscito a salvare questa scelta, che resta invariata."
+	},
 	"units": {
 		"pixelsPerSecond": "{{value}} pixel/s",
 		"pixels": "{{value}} pixel"
@@ -72,5 +76,9 @@
 		"screen": "Schermo",
 		"virtual": "Schermo virtuale",
 		"unknown": "Registrazione schermo"
+	},
+	"presenterOverlay": {
+		"interruptedTitle": "La registrazione della videocamera potrebbe essere incompleta",
+		"interruptedDescription": "La sovrapposizione del presentatore potrebbe aver interrotto la videocamera. Disattivala e registra di nuovo."
 	}
 }

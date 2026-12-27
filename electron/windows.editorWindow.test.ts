@@ -54,7 +54,13 @@ const electron = vi.hoisted(() => {
 			this.emit("maximize");
 			this.emit("resize");
 		});
-		webContents = { on: vi.fn(), send: vi.fn(), insertCSS: vi.fn(async () => undefined) };
+		webContents = {
+			on: vi.fn(),
+			once: vi.fn<(event: string, handler: () => void) => void>(),
+			send: vi.fn(),
+			insertCSS: vi.fn(async () => undefined),
+		};
+		show = vi.fn();
 		setAutoHideMenuBar = vi.fn();
 		loadURL = vi.fn();
 		loadFile = vi.fn();
@@ -194,6 +200,19 @@ describe("editor window under Wayland (GNOME 46, Electron 41)", () => {
 		vi.stubEnv("XDG_SESSION_TYPE", "wayland");
 		electron.state.restoredInsets = { top: 10, left: 16, bottom: 32, right: 16 };
 		electron.state.maximizedInsets = { top: 0, left: 1, bottom: 1, right: 1 };
+	});
+
+	it("shows Studio after page load without waiting for a compositor frame", async () => {
+		vi.stubEnv("HEADLESS", undefined);
+		const { createEditorWindow } = await load("linux");
+		const win = openEditor(createEditorWindow);
+		const loadHandler = win.webContents.once.mock.calls.find(
+			([event]) => event === "did-finish-load",
+		)?.[1];
+		win.emit("ready-to-show");
+		expect(win.show).not.toHaveBeenCalled();
+		loadHandler?.();
+		expect(win.show).toHaveBeenCalledOnce();
 	});
 
 	it("models Electron 41 as measured: read back while maximized, the normal rect grows", () => {

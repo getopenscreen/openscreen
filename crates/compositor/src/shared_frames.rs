@@ -193,7 +193,7 @@ mod ring {
             if !matches!(entry, Some(texture) if texture.width == width && texture.height == height) {
                 *entry = Some(create_slot(&self.device, width, height)?);
             }
-            let target = entry.as_ref().expect("case créée juste au-dessus");
+            let target = entry.as_ref().expect("slot created just above");
             self.context.CopyResource(&target.tex, src);
             self.context.End(&self.copied);
             self.context.Flush();

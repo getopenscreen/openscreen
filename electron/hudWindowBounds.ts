@@ -19,10 +19,31 @@
 // rules can be tested without an Electron runtime.
 
 import {
+	HUD_EDGE_SLACK,
+	HUD_MODAL_MAX_HEIGHT,
+	HUD_POPOVER_GAP,
+	HUD_TOOLTIP_STACK_HEIGHT,
+} from "../src/components/launch/hudGeometry";
+import {
 	clampRectToWorkArea,
 	type DisplayWorkArea,
 	type EditorWindowRect,
 } from "./editorWindowState";
+
+/** The Notes window's opening height, and the least it can be resized to. */
+export const NOTES_WINDOW_HEIGHT = 540;
+export const NOTES_WINDOW_MIN_HEIGHT = 400;
+
+/**
+ * Notes' estimate before the first Wayland HUD measurement. It comes from the old
+ * HUD's panel reserve plus edge slack (~503 px on GNOME), not a screen position.
+ */
+const WAYLAND_HUD_BAR_TOP = HUD_EDGE_SLACK + HUD_POPOVER_GAP + HUD_MODAL_MAX_HEIGHT;
+
+/** Wayland doesn't report the gap above the HUD; keep the previous default with tooltip room. */
+export function notesWindowHeight(wayland: boolean): number {
+	return wayland ? WAYLAND_HUD_BAR_TOP - HUD_TOOLTIP_STACK_HEIGHT : NOTES_WINDOW_HEIGHT;
+}
 
 /**
  * The HUD's own floor, matching `minWidth`/`minHeight` at construction. Below the bar's

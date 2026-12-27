@@ -66,7 +66,7 @@ fn model_box(theme: usize, arrow: bool) -> [f32; 3] {
         ("star-sprout", false) => BOX_SPROUT_HAND,
         ("glass-lens", true) => BOX_GLASS_ARROW,
         ("glass-lens", false) => BOX_GLASS_HAND,
-        (other, _) => unreachable!("thème sculpté inconnu : {other}"),
+        (other, _) => unreachable!("unknown sculpted theme: {other}"),
     }
 }
 

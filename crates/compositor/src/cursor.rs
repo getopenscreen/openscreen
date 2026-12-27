@@ -30,27 +30,35 @@ fn smoothstep01(x: f32) -> f32 {
 
 #[derive(Clone)]
 pub struct CursorTrack {
-    /// (t_secondes, cx, cy) normalisés dans le cadre screen, triés.
-    samples: Vec<(f32, f32, f32)>,
+    /// (t_secondes, cx, cy) normalisés dans le cadre screen, triés. Shared between clones, like
+    /// every list here: a smoothed track is the whole recording at 240 Hz, about 10 MB a list an
+    /// hour, and the preview hands the same one out at every cut it crosses, and to its worker at
+    /// every edit (`SmoothedCursors`). A clone copies nothing.
+    samples: std::sync::Arc<Vec<(f32, f32, f32)>>,
     /// Même piste après lissage exponentiel adaptatif — ce que le suivi auto du zoom doit
     /// consommer. `samples` reste la piste BRUTE : le rendu du curseur lui-même et le click
     /// bounce doivent coller à la position réelle, seule la caméra est amortie.
-    follow_samples: Vec<(f32, f32, f32)>,
+    follow_samples: std::sync::Arc<Vec<(f32, f32, f32)>>,
+    /// The track the auto-focus camera reads (`follow_samples` and `follow_in_view`): `samples`
+    /// itself, except on a track smoothed with breaks (`smoothed_with_breaks`), where it is the
+    /// track smoothed without them. Only the drawn cursor restarts at a cut; the camera frames
+    /// exactly as it does without the restarts.
+    camera_samples: std::sync::Arc<Vec<(f32, f32, f32)>>,
     /// instants de clic (secondes) dans la fenêtre.
-    clicks: Vec<f32>,
+    clicks: std::sync::Arc<Vec<f32>>,
     /// Position BRUTE de chaque clic (même ordre que `clicks`) : le pixel où l'utilisateur a
     /// réellement cliqué. `smoothed()` la garde telle quelle, alors que la piste lissée passe
     /// ailleurs à cet instant (cf. `pinned_at`).
-    click_points: Vec<(f32, f32)>,
+    click_points: std::sync::Arc<Vec<(f32, f32)>>,
     /// CHANGEMENTS de visibilité : `(instant, visible)`, triés. Comme `types`, c'est une
     /// fonction en escalier. Une piste ancienne sans champ `visible` reste visible.
-    visibility: Vec<(f32, bool)>,
+    visibility: std::sync::Arc<Vec<(f32, bool)>>,
     /// CHANGEMENTS d'état du curseur : (instant, `"arrow"` / `"text"` / `"pointer"` / …), triés.
     /// Une fonction en escalier, pas une valeur par échantillon : l'état tient sur des secondes
     /// entières alors que la position est échantillonnée toutes les 33 ms (~30 Hz, cf.
     /// `CURSOR_SAMPLE_INTERVAL_MS` côté Electron), donc n'enregistrer que les
     /// transitions garde cette liste minuscule et rend `type_at` trivial.
-    types: Vec<(f32, String)>,
+    types: std::sync::Arc<Vec<(f32, String)>>,
     /// Les vues du suivi à zone morte déjà rejouées, par `(t0, fin, échelle)` : une par région auto
     /// (`follow_in_view`). Partagé entre clones, qui ont les mêmes échantillons.
     view_cache:
@@ -61,7 +69,9 @@ pub struct CursorTrack {
     painted_in: bool,
 }
 
-type ViewKey = (u32, u32, u32);
+type ViewKey = (u32, u32, u32, [u32; 4]);
+/// L'image entière comme recadrage `[x0, y0, x1, y1]` : le repère de la piste elle-même.
+pub const WHOLE_FRAME: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 /// Assez pour toutes les régions auto d'un clip ; au-delà, la plus ancienne est rejouée.
 const VIEW_CACHE_LEN: usize = 32;
 
@@ -123,6 +133,14 @@ fn smooth_follow_samples(samples: &[(f32, f32, f32)]) -> Vec<(f32, f32, f32)> {
     smoothed
 }
 
+/// Un point de la piste dans le recadrage `[x0, y0, x1, y1]`, en 0..1 de celui-ci. Sans borne :
+/// un pointeur hors du recadrage tire la vue vers ce bord, comme hors de l'écran. L'image
+/// entière rend le point tel quel, au bit près.
+fn in_crop(crop: [f32; 4], (x, y): (f32, f32)) -> (f32, f32) {
+    let [x0, y0, x1, y1] = crop;
+    ((x - x0) / (x1 - x0).max(1e-6), (y - y0) / (y1 - y0).max(1e-6))
+}
+
 /// Un pas du lissage de suivi : `from` avance vers `to` d'un facteur qui croît avec la distance
 /// (loin = rattrape vite, près = décélère), corrigé en temps sur `dt_ms`.
 fn follow_step(from: (f32, f32), to: (f32, f32), dt_ms: f32) -> (f32, f32) {
@@ -152,20 +170,50 @@ impl CursorTrack {
         types: Vec<(f32, String)>,
         visibility: Vec<(f32, bool)>,
     ) -> CursorTrack {
-        let follow_samples = smooth_follow_samples(&samples);
+        let follow_samples = std::sync::Arc::new(smooth_follow_samples(&samples));
         let click_points = clicks
             .iter()
             .map(|&tc| sample_at(&samples, tc).unwrap_or((0.0, 0.0)))
             .collect();
+        let samples = std::sync::Arc::new(samples);
         CursorTrack {
+            camera_samples: samples.clone(),
             samples,
             follow_samples,
-            clicks,
-            click_points,
-            visibility,
-            types,
+            clicks: std::sync::Arc::new(clicks),
+            click_points: std::sync::Arc::new(click_points),
+            visibility: std::sync::Arc::new(visibility),
+            types: std::sync::Arc::new(types),
             view_cache: Default::default(),
             painted_in: false,
+        }
+    }
+
+    /// The same track seen on a picture turned by 180°: every position mirrored, times,
+    /// clicks, visibility and cursor types unchanged. A turned clip is planned entirely in
+    /// what the viewer sees, so its telemetry is turned once here rather than at every reader.
+    pub fn turned(&self) -> CursorTrack {
+        let flip = |v: &[(f32, f32, f32)]| -> std::sync::Arc<Vec<(f32, f32, f32)>> {
+            std::sync::Arc::new(v.iter().map(|&(t, x, y)| (t, 1.0 - x, 1.0 - y)).collect())
+        };
+        let samples = flip(&self.samples);
+        let camera_samples = if std::sync::Arc::ptr_eq(&self.samples, &self.camera_samples) {
+            samples.clone()
+        } else {
+            flip(&self.camera_samples)
+        };
+        CursorTrack {
+            samples,
+            camera_samples,
+            follow_samples: flip(&self.follow_samples),
+            clicks: self.clicks.clone(),
+            click_points: std::sync::Arc::new(
+                self.click_points.iter().map(|&(x, y)| (1.0 - x, 1.0 - y)).collect(),
+            ),
+            visibility: self.visibility.clone(),
+            types: self.types.clone(),
+            view_cache: Default::default(),
+            painted_in: self.painted_in,
         }
     }
 
@@ -300,20 +348,33 @@ impl CursorTrack {
     /// rattrape avec le même lissage, juste assez pour le ramener au bord de la zone. Bornée à ce
     /// qu'une vue de `1/scale` peut atteindre, pour que la zone se mesure contre la vue affichée.
     ///
+    /// Tout se joue dans le recadrage `crop` du clip (`[x0, y0, x1, y1]` dans le repère de la
+    /// piste) : la vue zoomée en est une part, et le focus rendu s'y exprime en 0..1, comme le
+    /// focus manuel. Lu dans l'image entière, le pointeur sortait de la vue dès qu'un recadrage
+    /// la décentrait.
+    ///
     /// Rejouée depuis `t0` sur les échantillons BRUTS, puis mise en cache jusqu'à `t_end` : une
     /// fonction pure de `(t0, t, t_end)`, donc la même en preview et à l'export, après un seek
     /// comme en lecture. Le cache ne garde rien après la fenêtre de la région.
-    pub fn follow_in_view(&self, t0: f32, t: f32, t_end: f32, scale: f32) -> Option<(f32, f32)> {
+    pub fn follow_in_view(
+        &self,
+        t0: f32,
+        t: f32,
+        t_end: f32,
+        scale: f32,
+        crop: [f32; 4],
+    ) -> Option<(f32, f32)> {
         let t_end = t_end.max(t0);
         let t = t.clamp(t0, t_end);
-        let states = self.view_states(t0, t_end, scale)?;
+        let states = self.view_states(t0, t_end, scale, crop)?;
         let half = 0.5 / scale.max(1.0);
         let reach = |v: f32| v.clamp(half, 1.0 - half);
         // Après le dernier échantillon, la vue continue de rattraper le pointeur resté immobile
         // jusqu'au bord de la zone, au lieu de se figer à mi-course.
         let &(at, vx, vy) = states.last()?;
         if t > at {
-            let (_, x, y) = *self.samples.last()?;
+            let (_, x, y) = *self.camera_samples.last()?;
+            let (x, y) = in_crop(crop, (x, y));
             let dead = half * FOLLOW_DEAD_ZONE;
             let pull = |cursor: f32, view: f32| cursor - (cursor - view).clamp(-dead, dead);
             let (nx, ny) = follow_step((vx, vy), (pull(x, vx), pull(y, vy)), (t - at) * 1000.0);
@@ -340,9 +401,10 @@ impl CursorTrack {
         t0: f32,
         t_end: f32,
         scale: f32,
+        crop: [f32; 4],
     ) -> Option<std::sync::Arc<Vec<(f32, f32, f32)>>> {
         let t_end = t_end.max(t0);
-        let key = (t0.to_bits(), t_end.to_bits(), scale.to_bits());
+        let key = (t0.to_bits(), t_end.to_bits(), scale.to_bits(), crop.map(f32::to_bits));
         if let Some((_, v)) = self.view_cache.lock().ok()?.iter().find(|(k, _)| *k == key) {
             return Some(v.clone());
         }
@@ -351,12 +413,13 @@ impl CursorTrack {
         let reach = |v: f32| v.clamp(half, 1.0 - half);
         // La cible : le point qui ramène le pointeur au bord de la zone, la vue elle-même dedans.
         let pull = |cursor: f32, view: f32| cursor - (cursor - view).clamp(-dead, dead);
-        let (x0, y0) = self.follow_at(t0)?;
+        let (x0, y0) = in_crop(crop, self.follow_at(t0)?);
         let mut view = (reach(x0), reach(y0));
         let mut states = vec![(t0, view.0, view.1)];
-        let first = self.samples.partition_point(|s| s.0 <= t0);
-        let end = self.samples.partition_point(|s| s.0 <= t_end);
-        for &(ts, x, y) in &self.samples[first..end] {
+        let first = self.camera_samples.partition_point(|s| s.0 <= t0);
+        let end = self.camera_samples.partition_point(|s| s.0 <= t_end);
+        for &(ts, x, y) in &self.camera_samples[first..end] {
+            let (x, y) = in_crop(crop, (x, y));
             let at = states.last().map_or(t0, |s| s.0);
             let (nx, ny) =
                 follow_step(view, (pull(x, view.0), pull(y, view.1)), (ts - at) * 1000.0);
@@ -365,7 +428,8 @@ impl CursorTrack {
         }
         let at = states.last().map_or(t0, |s| s.0);
         if at < t_end {
-            if let Some(&(ts, x, y)) = self.samples.get(end) {
+            if let Some(&(ts, x, y)) = self.camera_samples.get(end) {
+                let (x, y) = in_crop(crop, (x, y));
                 let (nx, ny) =
                     follow_step(view, (pull(x, view.0), pull(y, view.1)), (ts - at) * 1000.0);
                 let f = ((t_end - at) / (ts - at)).clamp(0.0, 1.0);
@@ -502,17 +566,7 @@ impl CursorTrack {
     /// bruts (le bounce est temporel, pas positionnel — ne doit pas suivre le lissage).
     pub fn smoothed(&self, factor: f32) -> CursorTrack {
         if self.samples.len() < 2 || factor <= 0.0 {
-            // Le marqueur suit ici aussi : lissage coupé, une prise peinte dessinait sinon un
-            // second curseur par-dessus le sien.
-            return CursorTrack {
-                painted_in: self.painted_in,
-                ..CursorTrack::new_with_visibility(
-                    self.samples.clone(),
-                    self.clicks.clone(),
-                    self.types.clone(),
-                    self.visibility.clone(),
-                )
-            };
+            return self.clone();
         }
         const STEP_S: f32 = 1.0 / 240.0;
         let start = self.samples[0].0;
@@ -571,14 +625,154 @@ impl CursorTrack {
         // déplace la trajectoire, pas la chronologie de ce que faisait l'utilisateur. Les points
         // cliqués restent ceux de la piste brute.
         CursorTrack {
+            clicks: self.clicks.clone(),
             click_points: self.click_points.clone(),
+            visibility: self.visibility.clone(),
+            types: self.types.clone(),
             painted_in: self.painted_in,
-            ..CursorTrack::new_with_visibility(
-                samples,
-                self.clicks.clone(),
-                self.types.clone(),
-                self.visibility.clone(),
-            )
+            ..CursorTrack::new_with_visibility(samples, Vec::new(), Vec::new(), Vec::new())
+        }
+    }
+
+    /// `smoothed(factor)`, with the drawn cursor's spring also restarted at each of `breaks`
+    /// (source seconds), as it already restarts when the cursor reappears. The callers pass the
+    /// starts of the clip chains this track serves (`Scene::cursor_breaks`): without them the
+    /// spring ran across the footage a trim or a clip boundary removed, and the drawn cursor
+    /// teleported at the cut to wherever that hidden path had dragged it.
+    ///
+    /// Only the drawn cursor restarts. The camera (`follow_at`, `follow_in_view`) reads the track
+    /// smoothed without the breaks, the one a timeline without cuts gets: restarting what it
+    /// follows moved the auto-focus framing after a cut up to 68 px from where it was. Both
+    /// springs follow the same pointer, so the restarted one rejoins the other within a second or
+    /// two; from there the drawn track is a copy of it, and a track with cuts costs about one
+    /// spring pass, like one without.
+    pub fn smoothed_with_breaks(&self, factor: f32, breaks: &[f32]) -> CursorTrack {
+        let camera = self.smoothed(factor);
+        if self.samples.len() < 2 || factor <= 0.0 {
+            return camera;
+        }
+        const STEP_S: f32 = 1.0 / 240.0;
+        let start = self.samples[0].0;
+        let end = self.samples[self.samples.len() - 1].0;
+        let mut breaks: Vec<f32> =
+            breaks.iter().copied().filter(|&b| b.is_finite() && b > start + 1e-6).collect();
+        breaks.sort_by(f32::total_cmp);
+        breaks.dedup_by(|later, earlier| *later - *earlier < 1e-6);
+        if breaks.is_empty() {
+            return camera;
+        }
+        let (stiffness, damping, mass) = cursor_spring_config(factor);
+        let unbroken = &camera.samples;
+        let mut drawn = Vec::with_capacity(unbroken.len() + 2 * breaks.len());
+        let mut i = 0;
+        let mut outgoing = None;
+        for (k, &at) in breaks.iter().enumerate() {
+            if at >= end - 1e-6 {
+                break;
+            }
+            let first = unbroken.partition_point(|s| s.0 < at && at - s.0 >= 1e-6).max(i);
+            drawn.extend_from_slice(&unbroken[i..first]);
+            i = first;
+            // The break is a sample of its own, the first of its run: a clip rarely starts on the
+            // 240 Hz grid, and restarting at the next grid sample instead left the clip's first
+            // frame interpolating from the run before, still trailing. The one step this shortens
+            // is integrated as a whole one; the run starts on its target, so nothing visible
+            // changes. The spring leaves it already moving with the pointer: the footage goes on
+            // moving at a cut, and a spring started at rest trailed a fast pointer for a second
+            // or more.
+            let (mut x, mut y) = self.at(at).unwrap_or((0.0, 0.0));
+            let (mut vx, mut vy) = self.velocity_after(at, end);
+            let (left_x, left_y) =
+                outgoing.take().unwrap_or_else(|| sample_at(unbroken, at).unwrap_or((x, y)));
+            drawn.push((at, left_x, left_y));
+            drawn.push((at, x, y));
+            if unbroken.get(i).is_some_and(|s| (s.0 - at).abs() < 1e-6) {
+                i += 1;
+            }
+            let next = breaks.get(k + 1).copied().unwrap_or(f32::INFINITY);
+            let visible = self.visible_at(at);
+            while i < unbroken.len() {
+                let (t, ux, uy) = unbroken[i];
+                // A phase that hides the cursor restarts both springs there, at rest on the
+                // pointer: they are one from that sample on.
+                if self.visible_at(t) != visible {
+                    if t >= next {
+                        outgoing = sample_at(&[*drawn.last().unwrap(), (t, ux, uy)], next);
+                    }
+                    break;
+                }
+                let (tx, ty) = self.at(t).unwrap_or((0.0, 0.0));
+                (x, vx) = spring_step(x, vx, tx, stiffness, damping, mass, STEP_S);
+                (y, vy) = spring_step(y, vy, ty, stiffness, damping, mass, STEP_S);
+                if t >= next {
+                    // Evaluate the outgoing spring at the cut using its enclosing grid step.
+                    let previous = *drawn.last().unwrap();
+                    outgoing = sample_at(&[previous, (t, x, y)], next);
+                    break;
+                }
+                drawn.push((t, x, y));
+                i += 1;
+                // The unbroken spring's velocity is its last step over the step's length.
+                let (_, px, py) = unbroken[i - 2];
+                let rejoined = (x - ux).abs() < 1e-6
+                    && (y - uy).abs() < 1e-6
+                    && (vx - (ux - px) / STEP_S).abs() < 1e-4
+                    && (vy - (uy - py) / STEP_S).abs() < 1e-4;
+                if rejoined {
+                    break;
+                }
+            }
+        }
+        drawn.extend_from_slice(&unbroken[i..]);
+        // A cut at or after the last sample keeps the pointer where telemetry left it: from the
+        // cut on, the raw pointer, not a spring still on its way there. Up to the cut, the spring
+        // as it was, so an earlier clip that plays past the telemetry end keeps its own path
+        // whatever later cut the timeline holds: the step happens at the cut, not before it.
+        if let Some(&b) = breaks.iter().find(|&&b| b >= end - 1e-6) {
+            if let (Some((sx, sy)), Some(&(_, x, y))) =
+                (outgoing.or_else(|| sample_at(&drawn, b)), self.samples.last())
+            {
+                drawn.truncate(drawn.partition_point(|s| s.0 < b));
+                drawn.push((b, sx, sy));
+                drawn.push((b, x, y));
+            }
+        }
+        CursorTrack { samples: std::sync::Arc::new(drawn), ..camera }
+    }
+
+    /// Compare the inputs to smoothing, excluding the derived view cache.
+    pub(crate) fn same_telemetry(&self, other: &Self) -> bool {
+        self.samples == other.samples
+            && self.clicks == other.clicks
+            && self.click_points == other.click_points
+            && self.visibility == other.visibility
+            && self.types == other.types
+            && self.painted_in == other.painted_in
+    }
+
+    /// Approximate allocation for the drawn, camera and follow grids of a variant.
+    pub(crate) fn smoothing_grid_bytes(&self, factor: f32, breaks: usize) -> usize {
+        if self.samples.len() < 2 || factor <= 0.0 {
+            return 0;
+        }
+        let duration = self.samples.last().unwrap().0 - self.samples[0].0;
+        let points = (duration * 240.0).ceil() as usize + 2;
+        (3 * points + 2 * breaks) * std::mem::size_of::<(f32, f32, f32)>()
+    }
+
+    /// Whether the two tracks share their samples rather than each holding a copy.
+    #[cfg(test)]
+    pub(crate) fn shares_samples_with(&self, other: &CursorTrack) -> bool {
+        std::sync::Arc::ptr_eq(&self.samples, &other.samples)
+    }
+
+    /// The pointer's velocity (per second) just after `t`, over one telemetry interval (~30 Hz)
+    /// or what is left before `end`: only footage after `t`, the part a cut at `t` keeps.
+    fn velocity_after(&self, t: f32, end: f32) -> (f32, f32) {
+        let h = (1.0 / 30.0f32).min(end - t);
+        match (self.at(t), self.at(t + h)) {
+            (Some(a), Some(b)) if h > 0.0 => ((b.0 - a.0) / h, (b.1 - a.1) / h),
+            _ => (0.0, 0.0),
         }
     }
 
@@ -589,7 +783,9 @@ impl CursorTrack {
     /// - Entre 1.5s et 1.8s d'inactivité, il s'estompe linéairement de 1.0 à 0.0 (fade-out 300ms).
     /// - Au-delà de 1.8s, opacité 0.0.
     pub fn opacity_at(&self, t: f32, auto_hide: bool) -> f32 {
-        if !auto_hide || self.samples.is_empty() {
+        // The unbroken spring tracks movement without synthetic cut restarts.
+        let samples = &self.camera_samples;
+        if !auto_hide || samples.is_empty() {
             return 1.0;
         }
 
@@ -602,16 +798,16 @@ impl CursorTrack {
             i => Some(self.clicks[i - 1]),
         };
 
-        let (cx, cy) = match self.at(t) {
+        let (cx, cy) = match sample_at(samples, t) {
             Some(p) => p,
             None => return 1.0,
         };
 
-        let idx = self.samples.partition_point(|s| s.0 <= t);
-        let start_t = self.samples[0].0;
+        let idx = samples.partition_point(|s| s.0 <= t);
+        let start_t = samples[0].0;
 
         let mut arrival_t = if idx > 0 {
-            self.samples[idx - 1].0
+            samples[idx - 1].0
         } else {
             start_t
         };
@@ -619,11 +815,11 @@ impl CursorTrack {
         if idx > 0 {
             let mut i = idx - 1;
             while i > 0 {
-                let prev = self.samples[i - 1];
+                let prev = samples[i - 1];
                 let dx = cx - prev.1;
                 let dy = cy - prev.2;
                 if dx * dx + dy * dy > MOVE_THRESH_SQ {
-                    arrival_t = self.samples[i].0;
+                    arrival_t = samples[i].0;
                     break;
                 }
                 if t - prev.0 > IDLE_TIMEOUT_S + FADE_DURATION_S {
@@ -638,8 +834,8 @@ impl CursorTrack {
         }
 
         if idx > 1 {
-            let s1 = self.samples[idx - 1];
-            let s0 = self.samples[idx - 2];
+            let s1 = samples[idx - 1];
+            let s0 = samples[idx - 2];
             let d_step = (s1.1 - s0.1) * (s1.1 - s0.1) + (s1.2 - s0.2) * (s1.2 - s0.2);
             if d_step > 0.005 * 0.005 && (t - s1.0).abs() < 0.1 {
                 arrival_t = t;
@@ -681,12 +877,25 @@ fn spring_smooth(
     let mut v = 0.0f32;
     out[0] = x;
     for i in 1..targets.len() {
-        let accel = (-stiffness * (x - targets[i]) - damping * v) / mass;
-        v += accel * step_s;
-        x += v * step_s;
+        (x, v) = spring_step(x, v, targets[i], stiffness, damping, mass, step_s);
         out[i] = x;
     }
     out
+}
+
+/// One step of `spring_smooth` towards `target`: the position and velocity after it.
+fn spring_step(
+    x: f32,
+    v: f32,
+    target: f32,
+    stiffness: f32,
+    damping: f32,
+    mass: f32,
+    step_s: f32,
+) -> (f32, f32) {
+    let accel = (-stiffness * (x - target) - damping * v) / mass;
+    let v = v + accel * step_s;
+    (x + v * step_s, v)
 }
 
 /// Port direct de `getCursorSpringConfig` (TS) → (stiffness, damping, mass). N'accepte que
@@ -709,6 +918,64 @@ fn cursor_spring_config(smoothing_factor: f32) -> (f32, f32, f32) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cut_before_visibility_reset_keeps_the_outgoing_spring() {
+        let raw = CursorTrack::new_with_visibility(
+            vec![
+                (0.0, 0.1, 0.0),
+                (0.45, 0.1, 0.0),
+                (0.49, 0.9, 0.0),
+                (0.502, 0.9, 0.0),
+                (1.0, 0.9, 0.0),
+            ],
+            vec![],
+            vec![],
+            vec![(0.502, false)],
+        );
+        let one = raw.smoothed_with_breaks(0.5, &[0.49]);
+        let two = raw.smoothed_with_breaks(0.5, &[0.49, 0.5018]);
+        let (before, _) = one.at(0.5017).unwrap();
+        let (after, _) = two.at(0.5017).unwrap();
+        assert!((before - after).abs() < 1e-6);
+        assert_eq!(two.at(0.5018), raw.at(0.5018));
+    }
+
+    #[test]
+    fn terminal_restart_does_not_wake_an_idle_cursor() {
+        let samples = vec![(0.0, 0.1, 0.0), (0.1, 0.9, 0.0)];
+        let raw = CursorTrack::new(samples.clone(), vec![], vec![]);
+        let cut = raw.smoothed_with_breaks(0.5, &[3.0]);
+        assert_ne!(cut.at(2.99), cut.at(3.0));
+        assert_eq!(cut.opacity_at(3.0, true), 0.0);
+        let clicked = CursorTrack::new(samples, vec![2.9], vec![]);
+        assert_eq!(
+            clicked
+                .smoothed_with_breaks(0.5, &[3.0])
+                .opacity_at(3.0, true),
+            1.0
+        );
+    }
+
+    #[test]
+    fn turned_track_mirrors_positions_and_keeps_times() {
+        let t = CursorTrack::new(
+            vec![(0.0, 0.2, 0.3), (1.0, 0.6, 0.9)],
+            vec![0.5],
+            vec![(0.0, "arrow".to_string())],
+        );
+        let r = t.turned();
+        let (x, y) = r.at(0.0).unwrap();
+        assert!((x - 0.8).abs() < 1e-6 && (y - 0.7).abs() < 1e-6, "({x}, {y})");
+        assert_eq!(r.clicks_between(0.0, 1.0), t.clicks_between(0.0, 1.0));
+        assert_eq!(r.type_at(0.0), t.type_at(0.0));
+        let (fx, fy) = r.follow_at(1.0).unwrap();
+        let (gx, gy) = t.follow_at(1.0).unwrap();
+        assert!((fx - (1.0 - gx)).abs() < 1e-5 && (fy - (1.0 - gy)).abs() < 1e-5);
+        // The click point turns with the picture: the click at 0.5 s was at (0.4, 0.6).
+        let (px, py) = r.click_points[0];
+        assert!((px - 0.6).abs() < 1e-6 && (py - 0.4).abs() < 1e-6, "({px}, {py})");
+    }
+
     /// Zone morte du suivi auto : un pointeur qui tremble au centre de la vue ne la bouge pas ;
     /// un pointeur qui part loin est rattrapé, jusqu'au bord de la zone et pas au-delà.
     /// Les vues d'une région sont rejouées une fois puis relues : même réponse dans n'importe quel
@@ -729,19 +996,19 @@ mod tests {
         };
         let (cached, times) = (make(), [4.9f32, 0.2, 3.3, 0.0, 2.71, 4.0]);
         for t in times {
-            let _ = cached.follow_in_view(0.4, t, 5.0, 2.0);
+            let _ = cached.follow_in_view(0.4, t, 5.0, 2.0, WHOLE_FRAME);
         }
         for t in times {
             assert_eq!(
-                cached.follow_in_view(0.4, t, 5.0, 2.0),
-                make().follow_in_view(0.4, t, 5.0, 2.0),
+                cached.follow_in_view(0.4, t, 5.0, 2.0, WHOLE_FRAME),
+                make().follow_in_view(0.4, t, 5.0, 2.0, WHOLE_FRAME),
                 "t {t}"
             );
         }
         // Une autre région (autre départ, autre échelle) a ses propres vues.
         assert_ne!(
-            cached.follow_in_view(1.0, 3.0, 5.0, 3.0),
-            cached.follow_in_view(0.4, 3.0, 5.0, 2.0)
+            cached.follow_in_view(1.0, 3.0, 5.0, 3.0, WHOLE_FRAME),
+            cached.follow_in_view(0.4, 3.0, 5.0, 2.0, WHOLE_FRAME)
         );
     }
 
@@ -758,8 +1025,8 @@ mod tests {
             vec![],
         );
 
-        let at_end = track.follow_in_view(0.0, 2.0, 2.0, 2.0).unwrap();
-        assert_eq!(track.follow_in_view(0.0, 8.0, 2.0, 2.0), Some(at_end));
+        let at_end = track.follow_in_view(0.0, 2.0, 2.0, 2.0, WHOLE_FRAME).unwrap();
+        assert_eq!(track.follow_in_view(0.0, 8.0, 2.0, 2.0, WHOLE_FRAME), Some(at_end));
 
         let cache = track.view_cache.lock().unwrap();
         let states = &cache[0].1;
@@ -779,7 +1046,7 @@ mod tests {
             vec![],
             vec![],
         );
-        let at = |t: f32| track.follow_in_view(0.0, t, 9.0, 2.0).unwrap().0;
+        let at = |t: f32| track.follow_in_view(0.0, t, 9.0, 2.0, WHOLE_FRAME).unwrap().0;
         assert!(
             at(2.0) < at(2.5) && at(2.5) < at(4.0),
             "{} {} {}",
@@ -808,7 +1075,7 @@ mod tests {
         let jitter = track(|t| 0.5 + 0.08 * (t * 7.0).sin());
         for i in 0..=90 {
             let (x, y) = jitter
-                .follow_in_view(0.0, i as f32 / 10.0, 9.0, 2.0)
+                .follow_in_view(0.0, i as f32 / 10.0, 9.0, 2.0, WHOLE_FRAME)
                 .unwrap();
             assert!(
                 (x - 0.5).abs() < 1e-6 && (y - 0.5).abs() < 1e-6,
@@ -824,15 +1091,15 @@ mod tests {
 
         // Un saut à 0,8 à 2 s : la vue rattrape jusqu'à laisser le pointeur au bord de la zone.
         let jump = track(|t| if t < 2.0 { 0.5 } else { 0.8 });
-        let settled = jump.follow_in_view(0.0, 9.0, 9.0, 2.0).unwrap().0;
+        let settled = jump.follow_in_view(0.0, 9.0, 9.0, 2.0, WHOLE_FRAME).unwrap().0;
         assert!((settled - (0.8 - 0.125)).abs() < 1e-3, "{settled}");
-        let early = jump.follow_in_view(0.0, 2.1, 9.0, 2.0).unwrap().0;
+        let early = jump.follow_in_view(0.0, 2.1, 9.0, 2.0, WHOLE_FRAME).unwrap().0;
         assert!(
             early > 0.5 && early < settled,
             "rattrapage progressif : {early}"
         );
         // Une pure fonction de (t0, t, t_end) : l'ordre des appels ne change rien.
-        assert_eq!(jump.follow_in_view(0.0, 2.1, 9.0, 2.0).unwrap().0, early);
+        assert_eq!(jump.follow_in_view(0.0, 2.1, 9.0, 2.0, WHOLE_FRAME).unwrap().0, early);
     }
 
     /// L'état du curseur est une fonction en escalier : il tient jusqu'à la transition
@@ -913,7 +1180,7 @@ mod tests {
         assert!(!track.visible_at(0.59));
         assert!(track.visible_at(0.6));
         assert_eq!(
-            track.clicks,
+            *track.clicks,
             vec![0.6],
             "le clic masqué ne doit pas animer le curseur"
         );
@@ -1221,3 +1488,185 @@ mod tests {
         assert!(CursorTrack::load(&cursor_json, 0.0, 2.0).is_err());
     }
 }
+
+#[cfg(test)]
+mod break_tests {
+    use super::*;
+
+    #[test]
+    fn smoothed_without_breaks_is_unchanged() {
+        let samples: Vec<_> = (0..=60).map(|i| (i as f32 / 30.0, 0.1 + 0.01 * i as f32, 0.5)).collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        for t in [0.0, 0.7, 1.3, 2.0] {
+            assert_eq!(raw.smoothed_with_breaks(0.4, &[]).at(t), raw.smoothed(0.4).at(t));
+        }
+    }
+
+    #[test]
+    fn a_break_restarts_the_spring_so_a_cut_does_not_teleport_late() {
+        // Still at x = 0.1 until 2 s, then at x = 0.9: what a cut to later footage looks like.
+        let samples: Vec<_> = (0..=120)
+            .map(|i| {
+                let t = i as f32 / 30.0;
+                (t, if t < 2.0 { 0.1 } else { 0.9 }, 0.5)
+            })
+            .collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        let lagging = raw.smoothed(0.5).at(2.05).unwrap().0;
+        let restarted = raw.smoothed_with_breaks(0.5, &[2.0]).at(2.05).unwrap().0;
+        assert!(lagging < 0.8, "without a break the spring still trails: {lagging}");
+        assert!((restarted - 0.9).abs() < 1e-3, "after a break it starts on the pointer: {restarted}");
+    }
+
+    #[test]
+    fn a_break_between_grid_samples_restarts_exactly_on_it() {
+        // The clip starts at 2.001 s, off the 240 Hz grid: its first frame must already be on the
+        // pointer, not interpolated from the run before the break.
+        let samples: Vec<_> = (0..=120)
+            .map(|i| {
+                let t = i as f32 / 30.0;
+                (t, if t < 2.0 { 0.1 } else { 0.9 }, 0.5)
+            })
+            .collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        let at_break = 2.001;
+        let target = raw.at(at_break).unwrap().0;
+        let restarted = raw.smoothed_with_breaks(0.5, &[at_break]).at(at_break).unwrap().0;
+        assert!((restarted - target).abs() < 1e-4, "{restarted} vs the pointer at {target}");
+    }
+
+    #[test]
+    fn a_cut_just_outside_grid_tolerance_keeps_samples_sorted() {
+        let raw = CursorTrack::new(vec![(0.0, 0.1, 0.5), (1.0, 0.9, 0.5)], vec![], vec![]);
+        let cut = f32::from_bits(0.5_f32.to_bits() + 17);
+        let track = raw.smoothed_with_breaks(0.5, &[cut]);
+        assert!(track.samples.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert_eq!(track.at(cut), raw.at(cut));
+    }
+
+    #[test]
+    fn the_clips_of_a_chain_draw_one_path_across_their_split() {
+        // A pointer that keeps moving after a cut at 2 s. Both clips of the chain [2, 2.05] and
+        // [2.05, 4] are smoothed with the restart at 2, so the path has no step at the split,
+        // where a track without that restart is still far behind.
+        let samples: Vec<_> = (0..=120)
+            .map(|i| {
+                let t = i as f32 / 30.0;
+                (t, if t < 2.0 { 0.1 } else { 0.5 + 0.2 * (t - 2.0) }, 0.5)
+            })
+            .collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        let chain = raw.smoothed_with_breaks(0.5, &[2.0]);
+        let before = chain.at(2.05 - 1.0 / 60.0).unwrap().0;
+        let after = chain.at(2.05).unwrap().0;
+        assert!((after - before).abs() < 0.01, "a step of {} at the split", after - before);
+        let without_restart = raw.smoothed(0.5).at(2.05).unwrap().0;
+        assert!((after - without_restart).abs() > 0.05, "the restart is what keeps it on the pointer");
+    }
+
+    /// A pointer still moving at the cut: the spring leaves the break moving with it, so the
+    /// cursor trails it no more than the spring's own lag, never as far as a spring started at
+    /// rest did.
+    #[test]
+    fn after_a_break_the_spring_moves_with_the_pointer() {
+        let x = |t: f32| if t < 2.0 { 0.9 - 0.2 * t } else { 0.1 + 0.2 * (t - 2.0) };
+        let samples: Vec<_> = (0..=120).map(|i| (i as f32 / 30.0, x(i as f32 / 30.0), 0.5)).collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        let track = raw.smoothed_with_breaks(0.5, &[2.0]);
+        // A spring started at rest on the pointer, which is what the restart did before.
+        let (stiffness, damping, mass) = cursor_spring_config(0.5);
+        let targets: Vec<f32> = (0..=240).map(|i| x(2.0 + i as f32 / 240.0)).collect();
+        let at_rest = spring_smooth(&targets, stiffness, damping, mass, 1.0 / 240.0);
+        // The lag of a spring long in motion behind a pointer at 0.2 per second.
+        let steady_lag = damping / stiffness * 0.2;
+        for i in [12usize, 48, 120, 240] {
+            let t = 2.0 + i as f32 / 240.0;
+            let off = (track.at(t).unwrap().0 - x(t)).abs();
+            assert!(off < (at_rest[i] - x(t)).abs(), "no closer than at rest at {t}: {off}");
+            assert!(off <= steady_lag + 1e-4, "trails more than the spring's own lag at {t}: {off}");
+        }
+    }
+
+    /// The auto-focus camera frames after a cut exactly as without the restart. Restarting what
+    /// it follows put a zoom that eases in just after a cut up to 68 px further from where it
+    /// framed (#1651's proof on 274d451): the restart is for the drawn cursor only.
+    #[test]
+    fn a_break_leaves_the_auto_focus_camera_as_it_was() {
+        // The pointer sweeps one way before the cut and flicks back after it.
+        let x = |t: f32| if t < 2.0 { 0.2 + 0.3 * t } else { 0.9 - 0.6 * (t - 2.0).min(1.0) };
+        let samples: Vec<_> = (0..=150).map(|i| (i as f32 / 30.0, x(i as f32 / 30.0), 0.5)).collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        let unbroken = raw.smoothed(0.5);
+        let track = raw.smoothed_with_breaks(0.5, &[2.0]);
+        assert_ne!(track.at(2.1), unbroken.at(2.1), "the drawn cursor restarts");
+        for i in 0..=60 {
+            let t = 2.0 + i as f32 / 30.0;
+            assert_eq!(track.follow_at(t), unbroken.follow_at(t), "camera target at {t}");
+            // A 1.6x zoom whose ease-in starts just after the cut, and one across it.
+            for t0 in [2.14, 1.5] {
+                assert_eq!(
+                    track.follow_in_view(t0, t, 4.5, 1.6, WHOLE_FRAME),
+                    unbroken.follow_in_view(t0, t, 4.5, 1.6, WHOLE_FRAME),
+                    "auto-focus view at {t} from {t0}"
+                );
+            }
+        }
+    }
+
+    /// A clip that starts after the last telemetry sample shows the pointer where telemetry left
+    /// it, not a spring still on its way there.
+    #[test]
+    fn a_break_after_the_last_sample_ends_on_the_pointer() {
+        let samples: Vec<_> = (0..=60)
+            .map(|i| {
+                let t = i as f32 / 30.0;
+                (t, if t < 1.9 { 0.1 } else { 0.9 }, 0.5)
+            })
+            .collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        assert!(raw.smoothed(0.5).at(2.5).unwrap().0 < 0.85, "the spring has not arrived");
+        for at in [2.0, 2.5] {
+            let x = raw.smoothed_with_breaks(0.5, &[at]).at(at).unwrap().0;
+            assert!((x - 0.9).abs() < 1e-6, "{x} after a cut at {at}");
+        }
+    }
+
+    #[test]
+    fn a_cut_preserves_the_outgoing_spring_up_to_its_timestamp() {
+        let raw = CursorTrack::new(
+            vec![(0.0, 0.1, 0.5), (1.0, 0.9, 0.5)],
+            vec![],
+            vec![],
+        );
+        let before = raw.smoothed_with_breaks(0.5, &[0.6]);
+        for cut in [0.601, 0.617, 1.0] {
+            let track = raw.smoothed_with_breaks(0.5, &[0.6, cut]);
+            let (x, _) = track.at(cut - 0.0001).unwrap();
+            let (expected, _) = before.at(cut - 0.0001).unwrap();
+            assert!((x - expected).abs() < 1e-6, "outgoing spring before {cut}");
+            assert_eq!(track.at(cut), raw.at(cut));
+        }
+    }
+
+    /// A cut after the telemetry end leaves the earlier clip's spring as it was: a clip that plays
+    /// past the last sample holds the smoothed endpoint until the later cut.
+    #[test]
+    fn a_break_after_the_last_sample_keeps_the_smoothed_endpoint_before_it() {
+        let samples: Vec<_> = (0..=60)
+            .map(|i| {
+                let t = i as f32 / 30.0;
+                (t, if t < 1.9 { 0.1 } else { 0.9 }, 0.5)
+            })
+            .collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        let unbroken = raw.smoothed(0.5);
+        let track = raw.smoothed_with_breaks(0.5, &[2.5]);
+        for t in [1.0, 2.0, 2.25, 2.49] {
+            assert_eq!(track.at(t), unbroken.at(t), "before the cut at {t}");
+        }
+        for t in [2.5, 3.0] {
+            assert!((track.at(t).unwrap().0 - 0.9).abs() < 1e-6, "after the cut at {t}");
+        }
+    }
+}
+

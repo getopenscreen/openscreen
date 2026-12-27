@@ -70,7 +70,7 @@ Al presionar grabar se inicia una cuenta regresiva 3‑2‑1, que se muestra sup
 
 - **Interruptor de orientación**: cambia el HUD entre horizontal y vertical, y la elección se conserva entre sesiones.
 - **Ajustes de dispositivos** (el engranaje): el micrófono y la cámara seleccionados, sin salir del HUD.
-- **Abrir notas** (no disponible en Linux): abre una pequeña ventana de notas con texto enriquecido, práctica para tener un guion o una lista de indicaciones mientras grabas. Se guarda localmente entre sesiones.
+- **Abrir notas**: abre una pequeña ventana de notas con texto enriquecido, práctica para tener un guion o una lista de indicaciones mientras grabas. Se guarda localmente entre sesiones. La ventana permanece encima cuando el escritorio lo permite. En Wayland nativo, las notas pueden quedar detrás de otras ventanas porque el protocolo estándar no permite a las ventanas normales solicitar que se mantengan encima. Algunos escritorios ofrecen un ajuste propio, como «Mantener sobre las demás» en KDE. En macOS, las notas no aparecen encima del espacio de pantalla completa de otra aplicación.
 - **Idioma**: un selector de idioma (15 idiomas) que solo afecta a la interfaz de OpenScreen, no a tu grabación.
 - Controles de ventana para ocultar el HUD o salir de la app.
 

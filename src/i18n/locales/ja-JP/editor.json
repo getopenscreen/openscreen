@@ -196,6 +196,7 @@
 		"exportFailedGeneric": "エクスポートに失敗しました。",
 		"writingFile": "ファイルを書き込み中…",
 		"renderingFrames": "フレームをレンダリング中",
+		"renderingGif": "GIFをエクスポート中",
 		"framesEta": "{{current}} / {{total}} フレーム · 残り時間 {{eta}}秒",
 		"preparingEncoder": "エンコーダーを準備中…",
 		"close": "閉じる",
@@ -322,7 +323,24 @@
 		"stop": "停止",
 		"stopping": "停止中…",
 		"stopped": "このターンを停止しました。適用済みの編集は保持されています。",
-		"stopFailed": "エージェントのターンを停止できませんでした。"
+		"stopFailed": "エージェントのターンを停止できませんでした。",
+		"usageComplete": "{{tokens}} トークン",
+		"usagePartial": "既知の {{tokens}} トークン · 不完全",
+		"usageUnavailable": "トークン使用量を取得できません",
+		"usageCoverage": "モデル呼び出し {{calls}} 回中 {{counted}} 回を集計",
+		"usageInput": "入力：{{tokens}}",
+		"usageOutput": "出力：{{tokens}}",
+		"usageCachedInput": "報告されたキャッシュ入力：{{tokens}}",
+		"usageCacheCreation": "報告されたキャッシュ作成入力：{{tokens}}",
+		"usageReasoning": "報告された推論出力：{{tokens}}",
+		"executionSteps": "実行ステップ",
+		"stepStatus": {
+			"running": "実行中",
+			"succeeded": "成功",
+			"failed": "失敗",
+			"stopped": "停止済み"
+		},
+		"stepReasoning": "推論"
 	},
 	"newProjectDialog": {
 		"title": "新規プロジェクト",
@@ -346,7 +364,39 @@
 		"openHint": "で開く",
 		"browseFiles": "ファイルを参照…",
 		"deleteProject": "プロジェクトを削除",
-		"confirmDelete": "このプロジェクトを削除しますか？録画ファイルは保持されます。"
+		"confirmDelete": "このプロジェクトを削除しますか？録画ファイルは保持されます。",
+		"confirmDeleteProject": "このプロジェクトを削除しますか？",
+		"alsoTrash": "録画もゴミ箱に移動する（{{size}}）",
+		"alsoRecycle": "録画もごみ箱に移動する（{{size}}）",
+		"recordingsKeptFor": "{{projects}} で使われている録画は残ります。",
+		"recordingsKeptUnreadable": "読み込めないプロジェクトがあるため、このプロジェクトの録画は保持されます。",
+		"trashFailed": "録画をゴミ箱に移動できませんでした。完全に削除しますか？",
+		"recycleFailed": "録画をごみ箱に移動できませんでした。完全に削除しますか？",
+		"deletePermanently": "完全に削除"
+	},
+	"recordingsDialog": {
+		"title": "録画を管理",
+		"loading": "録画を読み込み中…",
+		"loadFailed": "録画を一覧表示できませんでした。",
+		"empty": "録画はまだありません。",
+		"total": "合計 {{size}}",
+		"selected": "{{count}} 件選択 · {{size}}",
+		"usedBy": "{{projects}} で使用中",
+		"unused": "どのプロジェクトでも未使用",
+		"inOpenProject": "開いているプロジェクトで使用中のため削除できません",
+		"showInFolder": "フォルダーに表示",
+		"selectUnused": "未使用を選択",
+		"selectAll": "すべて選択",
+		"clearSelection": "選択を解除",
+		"deleteSelected": "削除",
+		"confirmTrash": "選択した録画（{{size}}）をゴミ箱に移動しますか？",
+		"confirmRecycle": "選択した録画（{{size}}）をごみ箱に移動しますか？",
+		"moveToTrash": "ゴミ箱に移動",
+		"moveToRecycle": "ごみ箱に移動",
+		"inUseWarning": "一部は {{projects}} で使用されており、そのメディアが失われます。",
+		"unreadable": "読み込めないプロジェクトがあるため、未使用と表示された録画が使用中の可能性があります。",
+		"deleted": "録画を削除しました",
+		"deleteFailed": "録画を削除できませんでした"
 	},
 	"editClipDialog": {
 		"title": "クリップを編集",
@@ -357,6 +407,10 @@
 		"duration": "最終の長さ",
 		"reset": "リセット",
 		"apply": "適用",
+		"rotation": "回転",
+		"rotationUpright": "0°",
+		"rotationTurned": "180°",
+		"rotationTip": "映像を上下逆さまにします（逆さに取り付けたカメラなど）",
 		"pickClipTitle": "編集するクリップを選択",
 		"clipLabel": "クリップ {{index}}"
 	},
@@ -445,6 +499,11 @@
 		"copied": "クリップボードにコピーしました",
 		"copyFailed": "コピーできませんでした",
 		"updateFailed": "MCP サーバーを更新できませんでした"
+	},
+	"transcriptionSettings": {
+		"title": "文字起こし",
+		"autoLabel": "自動文字起こし",
+		"auto": "新しいメディアを自動で文字起こしする"
 	},
 	"cpuCompositor": {
 		"notice": "対応 GPU がないため CPU で描画しています。再生が遅くなります。",

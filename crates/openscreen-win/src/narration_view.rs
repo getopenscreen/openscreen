@@ -128,6 +128,23 @@ pub fn controls(state: &EditorPilotState, body: RectF) -> (Vec<PanelControl>, f3
         ));
         y += 38.;
     }
+    let silence_count = openscreen_core::transcript_ops::count_transcript_silences(&state.doc);
+    if !n.generating() && silence_count > 0 {
+        list.push(control(
+            "tr.removeAllSilences",
+            rect(x, y, width, 30.),
+            state
+                .tr(
+                    "settings.transcript.removeAllSilences",
+                    "Remove all silences ({{n}})",
+                )
+                .replace("{{n}}", &silence_count.to_string()),
+            D::Tool,
+            false,
+            Hit::RemoveAllTranscriptSilences,
+        ));
+        y += 38.;
+    }
 
     let y = writing::flow(state, s, x, width, y, &mut list);
     let available = state.narration_tools_available();

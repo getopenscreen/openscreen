@@ -290,13 +290,14 @@ impl ZeroCopyGpuPipeline {
                 tokens.bg,
             );
 
-            // Split `<current> / <total>` in 13px Inter tabular-nums matching v2.5.0 `.timeReadout` (`x=660..789`)
-            // The ruler and the Transcript retain their raw anchors so cuts
-            // can be restored. Transport follows the actual playback clock.
-            let (elapsed, total_dur) =
-                openscreen_core::audio_live::transport_times(&state.doc, state.timeline_sec);
-            let cur_str = format_timecode(elapsed);
-            let tot_str = format_timecode(total_dur);
+            // Clickable `<current> / <total>` readout toggling raw timeline time vs exported output time (`#1806`)
+            let readout = openscreen_core::audio_live::transport_clock_readout(
+                &state.doc,
+                state.timeline_sec,
+                state.transport_clock,
+            );
+            let cur_str = format_timecode(readout.shown_current_sec);
+            let tot_str = format_timecode(readout.shown_total_sec);
             let cur_w = self.measure_text_width(
                 &cur_str,
                 13.0,
@@ -311,11 +312,22 @@ impl ZeroCopyGpuPipeline {
                 FontFamilyKind::UiTabular,
                 &state.locale,
             );
+            let tot_w = self.measure_text_width(
+                &tot_str,
+                13.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::UiTabular,
+                &state.locale,
+            );
             let tc_r = layout.transport_timecode_rect;
+            if is_hov(tc_r) {
+                self.fill_round(tc_r, 6.0, &s2_b);
+            }
+            let text_x = tc_r.x + 6.0;
             self.draw_text(
                 &cur_str,
                 RectF {
-                    x: tc_r.x,
+                    x: text_x,
                     y: tc_r.y,
                     width: cur_w + 4.0,
                     height: tc_r.height,
@@ -330,7 +342,7 @@ impl ZeroCopyGpuPipeline {
             self.draw_text(
                 " / ",
                 RectF {
-                    x: tc_r.x + cur_w,
+                    x: text_x + cur_w,
                     y: tc_r.y,
                     width: slash_w + 4.0,
                     height: tc_r.height,
@@ -345,9 +357,9 @@ impl ZeroCopyGpuPipeline {
             self.draw_text(
                 &tot_str,
                 RectF {
-                    x: tc_r.x + cur_w + slash_w,
+                    x: text_x + cur_w + slash_w,
                     y: tc_r.y,
-                    width: (tc_r.width - cur_w - slash_w).max(40.0),
+                    width: tot_w + 4.0,
                     height: tc_r.height,
                 },
                 13.0,
@@ -357,6 +369,38 @@ impl ZeroCopyGpuPipeline {
                 tokens.muted,
                 &state.locale,
             )?;
+            if state.transport_clock.is_output() {
+                let badge = state.tr("editor.transport.output", "Output");
+                let badge_w = (self.measure_text_width(
+                    badge,
+                    10.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    &state.locale,
+                ) + 12.0)
+                    .clamp(38.0, 72.0);
+                let bx = text_x + cur_w + slash_w + tot_w + 6.0;
+                if bx + badge_w <= tc_r.x + tc_r.width + 24.0 {
+                    let br = RectF {
+                        x: bx,
+                        y: tc_r.y + 5.0,
+                        width: badge_w,
+                        height: 18.0,
+                    };
+                    let pill_bg = self.make_brush(tokens.brand.with_alpha(0.18))?;
+                    self.fill_round(br, 9.0, &pill_bg);
+                    self.draw_text(
+                        badge,
+                        br,
+                        10.0,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Center,
+                        tokens.brand,
+                        &state.locale,
+                    )?;
+                }
+            }
 
             // Right-side Timeline Zoom controls (`-` | `1.0×` | `+`)
             if layout.timeline_zoom_out_btn.width > 0.0 {

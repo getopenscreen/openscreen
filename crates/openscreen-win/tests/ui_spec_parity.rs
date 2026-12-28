@@ -337,9 +337,17 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
                     id: "seg_0".into(),
                     kind: TranscriptSegmentKind::Speech,
                     start_sec: 0.0,
-                    end_sec: 2.0,
+                    end_sec: 1.2,
                     text: "OpenScreen cross-platform parity verification transcript preview.".into(),
                     word_ids: vec!["w1".into()],
+                },
+                AxcutTranscriptSegment {
+                    id: "seg_sil".into(),
+                    kind: TranscriptSegmentKind::Silence,
+                    start_sec: 1.2,
+                    end_sec: 2.0,
+                    text: String::new(),
+                    word_ids: Vec::new(),
                 },
                 AxcutTranscriptSegment {
                     id: "seg_1".into(),
@@ -364,7 +372,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
             }],
         });
     }
-    state.media_selected_asset_id = Some(first_asset_id);
+    state.media_selected_asset_id = Some(first_asset_id.clone());
     let media_layout = compute_editor_layout(&state, w, h);
     if rect_visible_in(media_layout.media_search_rect, w, h) {
         wired.insert("media.search_input".into());
@@ -514,6 +522,83 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     }
     wired.insert("tl.zoom_and_navigator".into());
 
+    // `#1806` Clickable transport timecode toggle (Timeline <-> Output duration)
+    assert!(
+        rect_visible_in(tl_layout.transport_timecode_rect, w, h),
+        "[{locale}] transport_timecode_rect missing or out of bounds"
+    );
+    let tc_cx = tl_layout.transport_timecode_rect.x + tl_layout.transport_timecode_rect.width * 0.5;
+    let tc_cy = tl_layout.transport_timecode_rect.y + tl_layout.transport_timecode_rect.height * 0.5;
+    assert_eq!(
+        hit_test_editor_ui(&state, &tl_layout, tc_cx, tc_cy),
+        Some(UiControlHit::TransportClockToggle),
+        "[{locale}] clicking transport_timecode_rect must hit TransportClockToggle"
+    );
+    assert_eq!(
+        resolve_editor_cursor(&state, &tl_layout, tc_cx, tc_cy),
+        NativeCursorKind::Hand,
+        "[{locale}] hovering transport_timecode_rect must show hand cursor"
+    );
+    wired.insert("tl.transport_clock_toggle".into());
+
+    // `#1721` Auto-enhance -> Cut silences (from audio)
+    state.auto_enhance_popover_open = true;
+    let ae_layout = compute_editor_layout(&state, w, h);
+    let cut_sil_ctrl = ae_layout
+        .auto_enhance_popover_controls
+        .iter()
+        .find(|c| c.id == "autoEnhance.cutSilences")
+        .expect("missing autoEnhance.cutSilences");
+    assert!(
+        rect_visible_in(cut_sil_ctrl.rect, w, h),
+        "[{locale}] autoEnhance.cutSilences out of bounds"
+    );
+    assert_eq!(
+        cut_sil_ctrl.action,
+        InspectorControlAction::AutoEnhanceCutAudioSilences
+    );
+    state.auto_enhance_popover_open = false;
+    wired.insert("tl.auto_enhance.cut_audio_silences".into());
+
+    // `#1817` Right-click context menus on Media cards + Timeline clip grip strip (never regressing J5 volume curve!)
+    state.open_media_card_context_menu(first_asset_id.clone(), 120.0, 120.0);
+    if let Some(dd) = state.open_dropdown.as_ref() {
+        assert!(dd.items.iter().any(|i| i.id == "ctx.media.reveal"));
+        assert!(dd.items.iter().any(|i| i.id == "ctx.media.copyPath"));
+        assert!(dd.items.iter().any(|i| i.id == "ctx.media.rawCopy"));
+        wired.insert("media.card_context_menu".into());
+    }
+    state.open_dropdown = None;
+    if let Some(clip_pill) = tl_layout
+        .pills
+        .iter()
+        .find(|p| p.kind == openscreen_win::ui_model::TimelinePillKind::Clip)
+    {
+        // J5 check: volume curve zone opens Volume menu, NOT clip file menu
+        let vol_x = clip_pill.rect.x + clip_pill.rect.width * 0.5;
+        let vol_y = clip_pill.rect.y + clip_pill.rect.height * 0.65;
+        let opened_vol = state.open_level_context_menu(&tl_layout, vol_x, vol_y);
+        assert!(
+            opened_vol,
+            "[{locale}] J5 regression: right-clicking volume curve zone must open Volume menu"
+        );
+        state.open_dropdown = None;
+        // Clip grip strip falls through to clip file menu (Reveal, Copy path, Save raw copy)
+        state.open_timeline_context_menu(
+            clip_pill.id.clone(),
+            clip_pill.kind,
+            vol_x,
+            clip_pill.rect.y + 4.0,
+        );
+        let dd = state.open_dropdown.as_ref().expect("clip context menu");
+        assert!(dd.items.iter().any(|i| i.id == "ctx.clip.reveal"));
+        assert!(dd.items.iter().any(|i| i.id == "ctx.clip.copyPath"));
+        assert!(dd.items.iter().any(|i| i.id == "ctx.clip.rawCopy"));
+        state.open_dropdown = None;
+        state.selected_id = None;
+        wired.insert("tl.clip_context_menu".into());
+    }
+
     // ── 6. Inspector Facets, Captions & AI Chat ──
     assert_eq!(tl_layout.inspector_facet_btns.len(), 5);
     assert!(rect_visible_in(tl_layout.rail_edit_clip_btn, w, h));
@@ -543,6 +628,51 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         "[{locale}] Cursor facet must expose `cur.keystrokes.show`"
     );
     wired.insert("cur.keystrokes".into());
+
+    // `#1321` AI | Green screen keying toggle inside Camera Background (Cutout / Blur / Custom)
+    let prev_preset = state.cam_layout_preset;
+    state.facet = InspectorFacet::Layout;
+    state.cam_layout_preset = openscreen_win::ui_model::CamLayoutPreset::PictureInPicture;
+    state.cam_bg_mode = openscreen_win::ui_model::CamBackgroundMode::Transparent;
+    state.cam_keying_method = "chromakey".into();
+    let lay_chroma = compute_editor_layout(&state, w, h);
+    assert!(
+        lay_chroma.inspector_controls.iter().any(|c| c.id == "lay.bg.keying.ai" && rect_positive(c.rect))
+            && lay_chroma.inspector_controls.iter().any(|c| c.id == "lay.bg.keying.chromakey" && rect_positive(c.rect))
+            && lay_chroma.inspector_controls.iter().any(|c| c.id == "lay.bg.chroma.color.0" && rect_positive(c.rect))
+            && lay_chroma.inspector_controls.iter().any(|c| c.id == "lay.bg.chroma.sensitivity" && rect_positive(c.rect)),
+        "[{locale}] Camera Background AI/Green screen keying controls missing"
+    );
+    state.cam_layout_preset = prev_preset;
+    wired.insert("lay.bg_keying_method".into());
+
+    // `#1417` Touch cursor style + Drag trail toggle replacing 3D cursor
+    state.facet = InspectorFacet::Cursor;
+    state.cursor_theme = "touch".into();
+    let cur_touch = compute_editor_layout(&state, w, h);
+    assert!(
+        cur_touch.inspector_controls.iter().any(|c| c.id == "cur.theme.touch" && rect_positive(c.rect))
+            && cur_touch.inspector_controls.iter().any(|c| c.id == "cur.touchTrail" && rect_positive(c.rect))
+            && !cur_touch.inspector_controls.iter().any(|c| c.id == "cur.3d")
+            && !cur_touch.inspector_controls.iter().any(|c| c.id == "cur.bounce")
+            && !cur_touch.inspector_controls.iter().any(|c| c.id == "cur.blur"),
+        "[{locale}] Touch cursor style controls mismatch"
+    );
+    state.cursor_theme = "default".into();
+    wired.insert("cur.touch_trail".into());
+
+    // `#1807` 1-click Remove all silences button in Transcript when uncut silences exist
+    state.facet = InspectorFacet::Transcript;
+    state.transcript_subtab = TranscriptSubtab::Transcript;
+    let tr_sil = compute_editor_layout(&state, w, h);
+    assert!(
+        tr_sil
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "tr.removeAllSilences" && rect_positive(c.rect)),
+        "[{locale}] Transcript Remove all silences button missing when silences exist"
+    );
+    wired.insert("tr.remove_all_silences".into());
 
     state.facet = InspectorFacet::Transcript;
     state.transcript_subtab = TranscriptSubtab::Captions;
@@ -1024,6 +1154,33 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     if gif_fps_ok {
         wired.insert("dlg.export.gif_options".into());
     }
+    // `#1702` Optional Made with OpenScreen credit toggle (OFF by default) + Share on X on Done card
+    assert!(!state.export_credit, "Made with OpenScreen credit must be OFF by default");
+    assert!(
+        gif_layout
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.exportCredit" && rect_visible_in(c.rect, w, h)),
+        "[{locale}] Export dialog Made with OpenScreen credit toggle missing"
+    );
+    wired.insert("dlg.export.made_with_credit".into());
+    state.export_phase = openscreen_win::ui_model::ExportPhase::Done;
+    state.export_saved_with_credit = true;
+    let done_layout = compute_editor_layout(&state, w, h);
+    assert!(
+        done_layout
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.exportShareX" && rect_positive(c.rect))
+            && done_layout
+                .dialog_controls
+                .iter()
+                .any(|c| c.id == "dlg.exportCopyPath" && rect_positive(c.rect)),
+        "[{locale}] Export Done card missing Share on X or Copy file path button"
+    );
+    state.export_phase = openscreen_win::ui_model::ExportPhase::Idle;
+    state.export_saved_with_credit = false;
+    wired.insert("dlg.export.share_on_x".into());
 
     // Edit Clip full modal including multi-clip switcher when project has >1 clip
     if state.doc.timeline.clips.len() < 2 {
@@ -1096,6 +1253,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     for id in [
         "tray.stop_recording",
         "tray.open",
+        "tray.recordings_folder",
         "tray.update_now",
         "tray.check_updates",
         "tray.about",

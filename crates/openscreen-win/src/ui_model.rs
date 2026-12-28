@@ -882,6 +882,9 @@ pub enum DropdownOptionAction {
     Title,
     ContextLevel(Box<openscreen_core::level_lane::LevelLane>, openscreen_core::level_lane::LevelEdit),
     ContextRevealInExplorer(String),
+    ContextRevealWebcamInExplorer(String),
+    ContextCopyFilePath(String),
+    ContextSaveRawCopy(String),
     ContextAddMediaToTimeline(String),
     SelectTranscriptInsertProvider(String),
     SelectTranscriptInsertVoice(String),
@@ -1177,6 +1180,9 @@ pub enum InspectorControlAction {
     SetCamRoundness(f32),
     SetCamAnchor(CamAnchorKind),
     SetCamBgMode(CamBackgroundMode),
+    SetCamKeyingMethod(&'static str),
+    SetCamChromaColor(String),
+    SetCamChromaSensitivity(f32),
     SetCamBlurIntensity(f32),
     SetCamCustomBg(String),
     SetCamBgTab(BgTabKind),
@@ -1200,6 +1206,7 @@ pub enum InspectorControlAction {
     ToggleClickBounce,
     ToggleClickImpact,
     ToggleCursor3d,
+    ToggleCursorTouchTrail,
     SetCursorMotionBlur(f32),
     ResetCursorMotionBlur,
     SetTranscriptSubtab(TranscriptSubtab),
@@ -1492,7 +1499,12 @@ pub enum InspectorControlAction {
     AddTimelineMarkerAtPlayhead,
     RemoveTimelineMarker(String),
     AutoEnhanceZooms,
+    AutoEnhanceCutAudioSilences,
     AutoEnhanceSmartCuts,
+    RemoveAllTranscriptSilences,
+    ToggleExportCredit,
+    ShareExportOnX,
+    CopyExportFilePath,
     TimelineImportAudioFile,
     AddLayoutChange(CamLayoutPreset),
     SetLayoutSegmentPreset {
@@ -4209,6 +4221,9 @@ pub struct EditorPilotState {
     pub cam_roundness_pct: f32,
     pub cam_anchor: CamAnchorKind,
     pub cam_bg_mode: CamBackgroundMode,
+    pub cam_keying_method: String,
+    pub cam_chroma_color: String,
+    pub cam_chroma_sensitivity_pct: f32,
     pub cam_blur_intensity_pct: f32,
     pub cam_custom_bg: String,
     pub cam_bg_tab: BgTabKind,
@@ -4232,6 +4247,7 @@ pub struct EditorPilotState {
     pub cursor_click_bounce: bool,
     pub click_impact: bool,
     pub cursor_3d: bool,
+    pub cursor_touch_trail: bool,
     pub cursor_motion_blur_pct: f32,
     pub transcript_subtab: TranscriptSubtab,
     pub captions_enabled: bool,
@@ -4382,6 +4398,10 @@ pub struct EditorPilotState {
     pub successful_exports: u32,
     pub star_prompt_dismissed: bool,
     pub export_star_prompt_visible: bool,
+    pub transport_clock: openscreen_core::audio_live::TransportClockMode,
+    pub export_credit: bool,
+    pub export_saved_with_credit: bool,
+    pub audio_silence_scanning: bool,
     // Wave 2 — Data-Safety Guards, Autosave, Open/New Project, EditClip, Shortcuts Draft, ManageRecordings
     pub pending_unsaved_action: Option<PendingUnsavedAction>,
     pub last_edit_instant: Option<std::time::Instant>,
@@ -4697,6 +4717,16 @@ impl EditorPilotState {
             .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let cursor_touch_trail = legacy
+            .and_then(|m| m.get("cursorTouchTrail"))
+            .or_else(|| {
+                legacy
+                    .and_then(|m| m.get("cursor"))
+                    .and_then(|v| v.as_object())
+                    .and_then(|c| c.get("touchTrail"))
+            })
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let click_impact = legacy
             .and_then(|m| m.get("cursorClickImpact"))
             .and_then(|v| v.as_bool())
@@ -4785,11 +4815,34 @@ impl EditorPilotState {
             .and_then(|v| v.as_f64())
             .map(ShadowLevelKind::from_intensity)
             .unwrap_or(ShadowLevelKind::Medium);
-        let cam_bg_mode = legacy
+        let raw_bg_mode = legacy
             .and_then(|m| m.get("webcamBackgroundMode"))
+            .and_then(|v| v.as_str());
+        let cam_bg_mode = match raw_bg_mode {
+            Some("chromakey") => CamBackgroundMode::Transparent,
+            Some(k) => CamBackgroundMode::from_key(k),
+            None => CamBackgroundMode::None,
+        };
+        let cam_keying_method = match legacy
+            .and_then(|m| m.get("webcamKeyingMethod"))
             .and_then(|v| v.as_str())
-            .map(CamBackgroundMode::from_key)
-            .unwrap_or(CamBackgroundMode::None);
+        {
+            Some("chromakey") => "chromakey".to_string(),
+            Some("ai") => "ai".to_string(),
+            _ if raw_bg_mode == Some("chromakey") => "chromakey".to_string(),
+            _ => "ai".to_string(),
+        };
+        let cam_chroma_color = legacy
+            .and_then(|m| m.get("webcamChromaKeyColor"))
+            .and_then(|v| v.as_str())
+            .filter(|s| s.len() == 7 && s.starts_with('#'))
+            .unwrap_or("#00FF00")
+            .to_string();
+        let cam_chroma_sensitivity_pct = legacy
+            .and_then(|m| m.get("webcamChromaKeySimilarity"))
+            .and_then(|v| v.as_f64())
+            .map(|s| (s * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(40.0);
         let cam_blur_intensity_pct = legacy
             .and_then(|m| m.get("webcamBlurIntensity"))
             .and_then(|v| v.as_f64())
@@ -4919,6 +4972,9 @@ impl EditorPilotState {
             cam_roundness_pct,
             cam_anchor,
             cam_bg_mode,
+            cam_keying_method,
+            cam_chroma_color,
+            cam_chroma_sensitivity_pct,
             cam_blur_intensity_pct,
             cam_custom_bg,
             cam_bg_tab,
@@ -4942,6 +4998,7 @@ impl EditorPilotState {
             cursor_click_bounce,
             click_impact,
             cursor_3d,
+            cursor_touch_trail,
             cursor_motion_blur_pct,
             transcript_subtab: TranscriptSubtab::Transcript,
             captions_enabled: caption_settings.enabled,
@@ -5081,6 +5138,10 @@ impl EditorPilotState {
             successful_exports: 0,
             star_prompt_dismissed: false,
             export_star_prompt_visible: false,
+            transport_clock: openscreen_core::audio_live::TransportClockMode::Timeline,
+            export_credit: false,
+            export_saved_with_credit: false,
+            audio_silence_scanning: false,
             pending_unsaved_action: None,
             last_edit_instant: None,
             recent_project_paths: Vec::new(),
@@ -7056,6 +7117,8 @@ impl EditorPilotState {
             .map(ToOwned::to_owned);
         self.successful_exports = loaded.successful_exports;
         self.star_prompt_dismissed = loaded.star_prompt_dismissed;
+        self.transport_clock = loaded.transport_clock;
+        self.export_credit = loaded.export_credit;
         if let Some(loc) = loaded
             .recording_prefs
             .ui_locale
@@ -7246,6 +7309,8 @@ impl EditorPilotState {
             },
             successful_exports: self.successful_exports,
             star_prompt_dismissed: self.star_prompt_dismissed,
+            transport_clock: self.transport_clock,
+            export_credit: self.export_credit,
         }
     }
 
@@ -8253,6 +8318,31 @@ impl EditorPilotState {
         );
         set_legacy_editor_field(
             &mut self.doc,
+            "webcamKeyingMethod",
+            serde_json::json!(self.cam_keying_method),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamChromaKeyColor",
+            serde_json::json!(self.cam_chroma_color),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamChromaKeySimilarity",
+            serde_json::json!((self.cam_chroma_sensitivity_pct / 100.0) as f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamChromaKeySmoothness",
+            serde_json::json!(0.15_f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamChromaKeySpill",
+            serde_json::json!(0.50_f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
             "webcamBlurIntensity",
             serde_json::json!((self.cam_blur_intensity_pct / 100.0) as f64),
         );
@@ -8428,6 +8518,9 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::SetCamRoundness(_)
         | InspectorControlAction::SetCamAnchor(_)
         | InspectorControlAction::SetCamBgMode(_)
+        | InspectorControlAction::SetCamKeyingMethod(_)
+        | InspectorControlAction::SetCamChromaColor(_)
+        | InspectorControlAction::SetCamChromaSensitivity(_)
         | InspectorControlAction::SetCamBlurIntensity(_)
         | InspectorControlAction::SetCamCustomBg(_)
         | InspectorControlAction::SelectCamWallpaperNum(_)
@@ -8448,6 +8541,7 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::ToggleClickBounce
         | InspectorControlAction::ToggleClickImpact
         | InspectorControlAction::ToggleCursor3d
+        | InspectorControlAction::ToggleCursorTouchTrail
         | InspectorControlAction::SetCursorMotionBlur(_)
         | InspectorControlAction::ResetCursorMotionBlur
         | InspectorControlAction::ToggleCursorClickSound
@@ -8791,6 +8885,23 @@ impl EditorPilotState {
             InspectorControlAction::SetCamBgMode(mode) => {
                 self.cam_bg_mode = mode;
                 self.onnx_ready = crate::settings_store::onnx_segmentation_ready();
+                if mode != CamBackgroundMode::None && !self.onnx_ready {
+                    self.cam_keying_method = "chromakey".to_string();
+                }
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamKeyingMethod(method) => {
+                self.cam_keying_method = method.to_string();
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamChromaColor(hex) => {
+                self.cam_chroma_color = hex;
+                self.cam_keying_method = "chromakey".to_string();
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamChromaSensitivity(v) => {
+                self.cam_chroma_sensitivity_pct = v.clamp(0.0, 100.0);
+                self.cam_keying_method = "chromakey".to_string();
                 self.sync_camera_to_doc();
             }
             InspectorControlAction::SetCamBlurIntensity(v) => {
@@ -8985,6 +9096,16 @@ impl EditorPilotState {
                     &mut self.doc,
                     "cursorModel3d",
                     serde_json::json!(self.cursor_3d),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleCursorTouchTrail => {
+                self.cursor_touch_trail = !self.cursor_touch_trail;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorTouchTrail",
+                    serde_json::json!(self.cursor_touch_trail),
                 );
                 self.dirty = true;
                 self.scene_dirty = true;
@@ -11178,9 +11299,34 @@ impl EditorPilotState {
             | InspectorControlAction::DeleteSileroVad
             | InspectorControlAction::AboutCopyInfo
             | InspectorControlAction::AboutSaveDiagnostics
-            | InspectorControlAction::AboutOpenUrl(_)
-            | InspectorControlAction::AutoEnhanceZooms
+            | InspectorControlAction::AboutOpenUrl(_) => {}
+            InspectorControlAction::RemoveAllTranscriptSilences => {
+                let count = openscreen_core::transcript_ops::count_transcript_silences(&self.doc);
+                if count > 0 {
+                    if let Err(err) =
+                        self.apply_command(DocumentCommand::RemoveAllTranscriptSilences)
+                    {
+                        self.status_banner = Some(format!("{err}"));
+                    } else {
+                        self.status_banner = Some(
+                            self.tr(
+                                "settings.transcript.removeAllSilences",
+                                "Remove all silences ({{n}})",
+                            )
+                            .replace("{{n}}", &count.to_string()),
+                        );
+                    }
+                }
+            }
+            InspectorControlAction::ToggleExportCredit => {
+                self.export_credit = !self.export_credit;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::AutoEnhanceZooms
+            | InspectorControlAction::AutoEnhanceCutAudioSilences
             | InspectorControlAction::AutoEnhanceSmartCuts
+            | InspectorControlAction::ShareExportOnX
+            | InspectorControlAction::CopyExportFilePath
             | InspectorControlAction::TimelineImportAudioFile => {}
         }
         if let Some((lbl, prev_doc)) = undo_snapshot {
@@ -12062,6 +12208,17 @@ impl EditorPilotState {
     pub fn open_timeline_context_menu(&mut self, id: String, kind: TimelinePillKind, px: f32, py: f32) {
         self.selected_id = Some(id.clone());
         let mut items = Vec::new();
+        let clip_asset = if kind == TimelinePillKind::Clip {
+            self.doc
+                .timeline
+                .clips
+                .iter()
+                .find(|c| c.id == id)
+                .and_then(|c| self.doc.assets.iter().find(|a| a.id == c.asset_id))
+                .cloned()
+        } else {
+            None
+        };
         if kind == TimelinePillKind::Clip {
             items.push(DropdownOption {
                 id: "ctx.editClip".into(),
@@ -12080,6 +12237,50 @@ impl EditorPilotState {
                 checked: false,
                 danger: false,
                 action: DropdownOptionAction::ContextSplitClipAtPlayhead(id.clone()),
+            });
+        }
+        if let Some(asset) = clip_asset {
+            items.push(DropdownOption {
+                id: "ctx.clip.reveal".into(),
+                label: self
+                    .tr("editor.contextMenu.showInExplorer", "Show in File Explorer")
+                    .to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextRevealInExplorer(asset.id.clone()),
+            });
+            if asset.camera_track.is_some() {
+                items.push(DropdownOption {
+                    id: "ctx.clip.revealCam".into(),
+                    label: self
+                        .tr("editor.contextMenu.showWebcamInFolder", "Show webcam file in folder")
+                        .to_string(),
+                    badge: None,
+                    checked: false,
+                    danger: false,
+                    action: DropdownOptionAction::ContextRevealWebcamInExplorer(asset.id.clone()),
+                });
+            }
+            items.push(DropdownOption {
+                id: "ctx.clip.copyPath".into(),
+                label: self
+                    .tr("editor.contextMenu.copyFilePath", "Copy file path")
+                    .to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextCopyFilePath(asset.id.clone()),
+            });
+            items.push(DropdownOption {
+                id: "ctx.clip.rawCopy".into(),
+                label: self
+                    .tr("editor.contextMenu.saveRawCopy", "Save a copy of the original…")
+                    .to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextSaveRawCopy(asset.id),
             });
         }
         items.push(DropdownOption {
@@ -12104,7 +12305,7 @@ impl EditorPilotState {
             items,
             scroll_y: 0.0,
             hovered_idx: Some(0),
-            min_width: 204.0,
+            min_width: 242.0,
         });
     }
 
@@ -12296,13 +12497,20 @@ impl EditorPilotState {
         Some(self.tr(&format!("timeline.volume.help.{}", help.key()), fallback).replace("{{name}}", &name))
     }
 
-    /// Open a native right-click context menu on a Media Stage card (`D-12`).
+    /// Open a native right-click context menu on a Media Stage card (`D-12`, `#1817`).
     pub fn open_media_card_context_menu(&mut self, asset_id: String, px: f32, py: f32) {
         self.media_selected_asset_id = Some(asset_id.clone());
-        let items = vec![
+        let has_cam = self
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == asset_id)
+            .and_then(|a| a.camera_track.as_ref())
+            .is_some();
+        let mut items = vec![
             DropdownOption {
                 id: "ctx.media.add".into(),
-                label: self.tr("media.addToTimeline", "Add to timeline").to_string(),
+                label: self.tr("editor.mediaStage.addToTimeline", "Add to timeline").to_string(),
                 badge: None,
                 checked: false,
                 danger: false,
@@ -12310,20 +12518,54 @@ impl EditorPilotState {
             },
             DropdownOption {
                 id: "ctx.media.reveal".into(),
-                label: self.tr("common.actions.revealInExplorer", "Reveal in Explorer").to_string(),
+                label: self
+                    .tr("editor.contextMenu.showInExplorer", "Show in File Explorer")
+                    .to_string(),
                 badge: None,
                 checked: false,
                 danger: false,
-                action: DropdownOptionAction::ContextRevealInExplorer(asset_id),
+                action: DropdownOptionAction::ContextRevealInExplorer(asset_id.clone()),
             },
         ];
+        if has_cam {
+            items.push(DropdownOption {
+                id: "ctx.media.revealCam".into(),
+                label: self
+                    .tr("editor.contextMenu.showWebcamInFolder", "Show webcam file in folder")
+                    .to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextRevealWebcamInExplorer(asset_id.clone()),
+            });
+        }
+        items.push(DropdownOption {
+            id: "ctx.media.copyPath".into(),
+            label: self
+                .tr("editor.contextMenu.copyFilePath", "Copy file path")
+                .to_string(),
+            badge: None,
+            checked: false,
+            danger: false,
+            action: DropdownOptionAction::ContextCopyFilePath(asset_id.clone()),
+        });
+        items.push(DropdownOption {
+            id: "ctx.media.rawCopy".into(),
+            label: self
+                .tr("editor.contextMenu.saveRawCopy", "Save a copy of the original…")
+                .to_string(),
+            badge: None,
+            checked: false,
+            danger: false,
+            action: DropdownOptionAction::ContextSaveRawCopy(asset_id),
+        });
         self.open_dropdown = Some(OpenDropdownState {
             kind: DropdownKind::MediaCardContext,
             anchor: RectF { x: px, y: py, width: 1.0, height: 1.0 },
             items,
             scroll_y: 0.0,
             hovered_idx: Some(0),
-            min_width: 210.0,
+            min_width: 242.0,
         });
     }
 
@@ -12446,6 +12688,7 @@ pub enum UiControlHit {
     TimelineZoomFit,
     TimelineZoomIn,
     PlayPause,
+    TransportClockToggle,
     ScrubToSec(f64),
     TimelinePill { id: String, kind: TimelinePillKind },
     TimelineMarker { id: String, raw_sec: f64 },
@@ -14394,9 +14637,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             (hidden_rect, hidden_rect, hidden_rect, if rtl { 16.0 } else { w - 16.0 })
         };
 
-    // Center transport cluster (34px white circular Play/Pause + tabular timecode) clamped clear of tools & zoom
-    let transport_cluster_w = 181.0_f32; // 34px play + 15px gap + 132px timecode
-    let ideal_play_x = w * 0.5 - 75.0;
+    // Center transport cluster (34px white circular Play/Pause + clickable tabular timecode + Output pill)
+    let transport_cluster_w = 216.0_f32; // 34px play + 12px gap + 170px timecode/badge
+    let ideal_play_x = w * 0.5 - 88.0;
     let (min_play_x, max_play_x) = if rtl {
         (
             zoom_cluster_edge + 10.0,
@@ -14420,9 +14663,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         height: 34.0,
     };
     let transport_timecode_rect = RectF {
-        x: play_x + 49.0,
+        x: play_x + 46.0,
         y: timeline_dock.y + 10.0,
-        width: 132.0,
+        width: 170.0,
         height: 28.0,
     };
 
@@ -15563,10 +15806,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             .find(|(k, _)| *k == TimelineToolKind::AutoEnhance)
             .map(|(_, r)| *r)
             .unwrap_or(RectF { x: 16.0, y: timeline_dock.y + 8.0, width: 32.0, height: 32.0 });
-        let apw = 236.0_f32;
-        let aph = 82.0_f32;
+        let apw = 272.0_f32;
+        let aph = 118.0_f32;
         let apx = safe_clamp_pos(anchor_r.x, 8.0, w - apw - 8.0);
         let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
+        let has_clips = !state.doc.timeline.clips.is_empty();
         let has_transcript = !state.doc.transcripts.is_empty()
             || state.doc.transcript.is_some();
         let has_ai = state.is_acp_ready_or_connected();
@@ -15582,7 +15826,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 id: "autoEnhance.zooms".into(),
                 rect: RectF { x: apx + 6.0, y: apy + 6.0, width: apw - 12.0, height: 30.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Automatic zooms".into(),
+                label: state
+                    .tr("timeline.toolbar.automaticZooms", "Automatic zooms")
+                    .to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
@@ -15594,10 +15840,39 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 action: InspectorControlAction::AutoEnhanceZooms,
             },
             PanelControl {
-                id: "autoEnhance.smartCuts".into(),
+                id: "autoEnhance.cutSilences".into(),
                 rect: RectF { x: apx + 6.0, y: apy + 42.0, width: apw - 12.0, height: 30.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Smart cuts".into(),
+                label: state
+                    .tr("timeline.toolbar.cutSilences", "Cut silences")
+                    .to_string(),
+                value_label: if state.audio_silence_scanning {
+                    "Scanning…".into()
+                } else {
+                    state
+                        .tr("timeline.toolbar.cutSilencesHint", "From recorded audio")
+                        .to_string()
+                },
+                active: has_clips && !state.audio_silence_scanning,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: if has_clips && !state.audio_silence_scanning {
+                    InspectorControlAction::AutoEnhanceCutAudioSilences
+                } else {
+                    InspectorControlAction::None
+                },
+            },
+            PanelControl {
+                id: "autoEnhance.smartCuts".into(),
+                rect: RectF { x: apx + 6.0, y: apy + 78.0, width: apw - 12.0, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: state
+                    .tr("timeline.toolbar.smartZoomsAndCuts", "Smart cuts")
+                    .to_string(),
                 value_label: smart_badge.into(),
                 active: has_transcript && has_ai,
                 slider_frac: 0.0,
@@ -16085,6 +16360,9 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
         InspectorControlAction::SetCamRoundness(_) => Some(InspectorControlAction::SetCamRoundness(frac * 100.0)),
         InspectorControlAction::SetCamBlurIntensity(_) => {
             Some(InspectorControlAction::SetCamBlurIntensity(frac * 100.0))
+        }
+        InspectorControlAction::SetCamChromaSensitivity(_) => {
+            Some(InspectorControlAction::SetCamChromaSensitivity(frac * 100.0))
         }
         InspectorControlAction::SetOutputGain(_) => Some(InspectorControlAction::SetOutputGain(frac * 200.0)),
         InspectorControlAction::SetClipGainDb(curve, _) => Some(InspectorControlAction::SetClipGainDb(
@@ -17080,6 +17358,9 @@ pub fn hit_test_editor_ui(
             });
         }
     }
+    if layout.transport_timecode_rect.contains(px, py) {
+        return Some(UiControlHit::TransportClockToggle);
+    }
     if playhead_cap_rect(state, layout).is_some_and(|cap| cap.contains(px, py))
         || layout.scrub_track.contains(px, py)
     {
@@ -17939,6 +18220,23 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             rtl: layout.rtl,
             bounds: layout.transport_play_btn,
             value: Some(if state.playing { "playing" } else { "paused" }.into()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "timeline.transportClock".into(),
+            role: UiaRole::Button,
+            name: state
+                .tr("editor.transport.outputClock", "Exported video time")
+                .into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.transport_timecode_rect,
+            value: Some(if state.transport_clock.is_output() {
+                "output"
+            } else {
+                "timeline"
+            }
+            .into()),
             children: Vec::new(),
         },
         UiAutomationNode {
@@ -19410,6 +19708,36 @@ pub fn resolve_editor_tooltip(
                 txt,
                 kbd(crate::shortcuts_store::ShortcutActionId::PlayPause),
                 layout.transport_play_btn,
+                TooltipSide::Top,
+            ));
+        }
+        if layout.transport_timecode_rect.contains(px, py) {
+            let readout = openscreen_core::audio_live::transport_clock_readout(
+                &state.doc,
+                state.timeline_sec,
+                state.transport_clock,
+            );
+            let txt = if state.transport_clock.is_output() {
+                state
+                    .tr(
+                        "editor.transport.timelineClockHint",
+                        "Time in the exported video, after cuts and speed changes. Click to show timeline time",
+                    )
+                    .to_string()
+            } else {
+                state
+                    .tr(
+                        "editor.transport.outputClockHint",
+                        "In the exported video: {{position}} / {{length}}. Click to show this time instead",
+                    )
+                    .replace("{{position}}", &format_timecode(readout.output_current_sec))
+                    .replace("{{length}}", &format_timecode(readout.output_total_sec))
+            };
+            return Some(tip(
+                "tl.transportClock",
+                txt,
+                None,
+                layout.transport_timecode_rect,
                 TooltipSide::Top,
             ));
         }

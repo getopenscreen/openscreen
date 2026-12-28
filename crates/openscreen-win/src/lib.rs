@@ -1722,11 +1722,12 @@ mod tests {
         assert_eq!(base.viewport.height.fract(), 0.0);
         assert!((base.scrub_track.x - 21.0).abs() < 0.01);
 
-        // 2. Export modal: 960×392 compact card + canonical GIF FPS ladder switch (15/20/25/30)
+        // 2. Export modal: 960×434 compact card (incl. #1702 Made with OpenScreen toggle) + canonical GIF FPS ladder switch (15/20/25/30)
         state.dialog = ActiveDialog::Export;
         let exp_mp4 = compute_editor_layout(&state, 1440.0, 900.0);
         let ep = exp_mp4.dialog_panel.expect("export dialog");
-        assert!((ep.width - 960.0).abs() <= 1.0 && (ep.height - 392.0).abs() <= 1.0);
+        assert!((ep.width - 960.0).abs() <= 1.0 && (ep.height - 434.0).abs() <= 1.0);
+        assert!(exp_mp4.dialog_controls.iter().any(|c| c.id == "dlg.exportCredit" && !c.active));
         assert!(exp_mp4.dialog_controls.iter().any(|c| c.id == "dlg.fps.60" && c.active));
         state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
         assert_eq!(state.export_fps, 15);
@@ -1930,11 +1931,11 @@ mod tests {
             ))
         );
 
-        // 2. Export modal exact Legacy label "Quality" & exact y=54..446 (border y=53..444) geometry
+        // 2. Export modal exact Legacy label "Quality" & exact y=54..488 (h=434 incl. #1702 credit row) geometry
         state.dialog = ActiveDialog::Export;
         let exp_lay = compute_editor_layout(&state, 1438.0, 898.0);
         let ep = exp_lay.dialog_panel.expect("export panel");
-        assert!((ep.y - 54.0).abs() <= 0.5 && (ep.height - 392.0).abs() <= 0.5);
+        assert!((ep.y - 54.0).abs() <= 0.5 && (ep.height - 434.0).abs() <= 0.5);
         let q_hdr = exp_lay
             .dialog_controls
             .iter()
@@ -3351,18 +3352,41 @@ mod tests {
         assert!(peak > 0.01, "click SFX must synthesize audible peak on silent video, got {peak}");
         let _ = std::fs::remove_dir_all(&tmp_dir);
 
-        // 4. `CHK-5`: Layout Camera background section gated on `onnx_ready`
+        // 4. `CHK-5` + `#1321`: Camera background stays available via GPU Green screen even without ONNX;
+        //    the `AI` keying toggle is disabled (`None`) when `!onnx_ready` and enabled when `onnx_ready`.
         state.facet = InspectorFacet::Layout;
+        state.cam_bg_mode = crate::ui_model::CamBackgroundMode::Transparent;
         state.onnx_ready = false;
         let lay_no_onnx = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(
-            !lay_no_onnx.inspector_controls.iter().any(|c| c.id.starts_with("lay.bg.")),
-            "Camera background segmentation modes must hide when ONNX is unavailable"
+            lay_no_onnx.inspector_controls.iter().any(|c| c.id == "lay.bg.hdr"),
+            "Camera background section must remain visible for GPU Green screen when ONNX is unavailable"
+        );
+        assert!(
+            lay_no_onnx
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "lay.bg.keying.ai" && c.action == InspectorControlAction::None),
+            "AI keying option must be disabled when ONNX is unavailable"
+        );
+        assert!(
+            lay_no_onnx
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "lay.bg.keying.chromakey"
+                    && c.action == InspectorControlAction::SetCamKeyingMethod("chromakey")),
+            "Green screen keying option must remain selectable when ONNX is unavailable"
         );
         state.onnx_ready = true;
         let lay_onnx = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_onnx.inspector_controls.iter().any(|c| c.id == "lay.bg.hdr"));
         assert!(lay_onnx.inspector_controls.iter().any(|c| c.id == "lay.bg.1"));
+        assert!(lay_onnx
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "lay.bg.keying.ai"
+                && c.action == InspectorControlAction::SetCamKeyingMethod("ai")));
+        state.cam_bg_mode = crate::ui_model::CamBackgroundMode::None;
 
         // 5. `CHK-2`: HUD DeviceSettings hides camera quality when no cameras & uses 1080p/1440p/4K with default 2160p
         let mut hud = HudPilotState::bottom_centered_in_work_area(0.0, 0.0, 1920.0, 1040.0, false);
@@ -4284,7 +4308,7 @@ mod tests {
             cutout_bgra: Some(wide_cutout),
         });
 
-        state.cam_bg_mode = CamBackgroundMode::None;
+        state.cam_bg_mode = crate::ui_model::CamBackgroundMode::None;
         let (_, _, std_orig) = render_and_measure(&mut state);
 
         state.cam_bg_mode = CamBackgroundMode::Blur;
@@ -4487,11 +4511,18 @@ mod tests {
         state.facet = InspectorFacet::Layout;
         state.cam_bg_mode = CamBackgroundMode::Custom;
         state.cam_bg_tab = BgTabKind::Gradient;
-        // Availability depends on the staged runtime, absent on a clean CI runner.
-        // Exercise both UI paths without reading the host's ONNX installation.
+        // Availability of AI keying depends on the staged ONNX runtime, while GPU Green screen
+        // (`#1321`) keeps Custom background tabs (`Image | Gradient | Color`) usable without ONNX.
         state.onnx_ready = false;
-        assert!(!compute_editor_layout(&state, 1440.0, 900.0).inspector_controls
-            .iter().any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(_))));
+        let lay_cam_no_onnx = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cam_no_onnx
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "lay.bg.keying.ai" && c.action == InspectorControlAction::None));
+        assert!(lay_cam_no_onnx
+            .inspector_controls
+            .iter()
+            .any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(_))));
         state.onnx_ready = true;
         let lay_cam_g = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_cam_g

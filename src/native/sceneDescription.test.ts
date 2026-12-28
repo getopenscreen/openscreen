@@ -1205,7 +1205,14 @@ describe("buildSceneDescription.audio", () => {
 		expect(buildSceneDescription(makeDoc()).audio).toEqual({ gainDb: 0 });
 	});
 
-	it("exposes only the gain", () => {
+	it("carries explicit recording normalization to export and leaves default scenes unchanged", () => {
+		for (const value of ["-23", "-16", "-14", "-12", "off"]) {
+			expect(
+				buildSceneDescription(makeDoc({ legacyEditor: { recordingNormalization: value } })).audio,
+			).toEqual({ gainDb: 0, recordingNormalization: value });
+		}
+	});
+	it("exposes only the gain by default", () => {
 		// Guards the parity contract itself, not a value: an extra key here means the
 		// export applies something the preview does not.
 		expect(Object.keys(buildSceneDescription(makeDoc()).audio)).toEqual(["gainDb"]);

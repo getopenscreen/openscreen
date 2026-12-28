@@ -727,6 +727,7 @@ export const audioTrackSchema = endGteStart(
 		durationSec: z.number().nonnegative().default(0),
 		offsetMs: z.number().int().nonnegative().default(0),
 		gainDb: z.number().min(-60).max(12).default(0),
+		normalization: z.enum(["default", "off", "-23", "-16", "-14", "-12"]).optional(),
 		loop: z.boolean().default(false),
 		fadeInMs: z.number().int().nonnegative().default(0),
 		fadeOutMs: z.number().int().nonnegative().default(0),

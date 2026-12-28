@@ -267,6 +267,7 @@ function takesJoin(left: AxcutAudioTrack, right: AxcutAudioTrack): boolean {
 		left.kind === right.kind &&
 		left.loop === right.loop &&
 		left.gainDb === right.gainDb &&
+		(left.normalization ?? "default") === (right.normalization ?? "default") &&
 		left.muted === right.muted &&
 		Math.abs(left.endMs - right.startMs) <= 1 &&
 		(left.loop
@@ -392,7 +393,9 @@ export function dropUnusedGeneratedMedia(doc: AxcutDocument): AxcutDocument {
 export function patchAudioTrack(
 	doc: AxcutDocument,
 	trackId: string,
-	patch: Partial<Pick<AxcutAudioTrack, "gainDb" | "muted" | "loop" | "fadeInMs" | "fadeOutMs">> & {
+	patch: Partial<
+		Pick<AxcutAudioTrack, "gainDb" | "muted" | "loop" | "fadeInMs" | "fadeOutMs" | "normalization">
+	> & {
 		offsetMs?: number;
 	},
 ): AxcutDocument {
@@ -410,6 +413,7 @@ export function patchAudioTrack(
 			return {
 				...t,
 				...(patch.gainDb === undefined ? {} : { gainDb: patch.gainDb }),
+				...(patch.normalization === undefined ? {} : { normalization: patch.normalization }),
 				...(patch.muted === undefined ? {} : { muted: patch.muted }),
 				...(patch.loop === undefined ? {} : { loop: patch.loop }),
 				// Fades live on the outer edges; an interior fragment keeps none.

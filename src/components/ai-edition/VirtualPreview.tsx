@@ -5,6 +5,11 @@ import {
 	MAX_NATIVE_PLAYBACK_RATE,
 } from "@/components/video-editor/types";
 import {
+	audioNormalizationTarget,
+	normalizationCacheKey,
+	recordingNormalizationTarget,
+} from "@/lib/ai-edition/audioNormalization";
+import {
 	clickHitBuffers,
 	playClickHits,
 	resetClickPlayhead,
@@ -680,15 +685,21 @@ export function VirtualPreview({
 	const loudnessGainDbByPathRef = useRef(loudnessGainDbByPath);
 	loudnessGainDbByPathRef.current = loudnessGainDbByPath;
 	const requestedLoudnessRef = useRef(new Set<string>());
-	const voicePathsKey = [
-		activeSource?.filePath,
-		...audioTracks
-			.filter((track) => track.kind === "voiceover")
-			.map((track) => audioSources.find((source) => source.id === track.assetId)?.filePath),
-	]
-		.filter((path): path is string => Boolean(path))
-		.join("\n");
-	const activeVoicePath = activeSource?.filePath;
+	const recordingTarget = recordingNormalizationTarget(settings.recordingNormalization);
+	const voicePathsKey = JSON.stringify([
+		...(activeSource?.filePath && recordingTarget !== null
+			? [{ path: activeSource.filePath, target: recordingTarget }]
+			: []),
+		...audioTracks.flatMap((track) => {
+			const target = audioNormalizationTarget(track);
+			const path = audioSources.find((source) => source.id === track.assetId)?.filePath;
+			return path && target !== null ? [{ path, target }] : [];
+		}),
+	]);
+	const activeVoicePath =
+		activeSource?.filePath && recordingTarget !== null
+			? normalizationCacheKey(activeSource.filePath, recordingTarget)
+			: undefined;
 	const measuredForRetryRef = useRef(retryToken);
 	useEffect(() => {
 		const getLoudnessGain = window.electronAPI?.getLoudnessGain;
@@ -707,13 +718,18 @@ export function VirtualPreview({
 				});
 			}
 		}
-		for (const path of voicePathsKey.split("\n")) {
-			if (!path || requestedLoudnessRef.current.has(path)) continue;
-			requestedLoudnessRef.current.add(path);
-			void getLoudnessGain(path).then(
+		for (const { path, target } of JSON.parse(voicePathsKey) as Array<{
+			path: string;
+			target: number;
+		}>) {
+			const key = normalizationCacheKey(path, target);
+			if (!path || requestedLoudnessRef.current.has(key)) continue;
+			requestedLoudnessRef.current.add(key);
+			const request = target === -16 ? getLoudnessGain(path) : getLoudnessGain(path, target);
+			void request.then(
 				(result) =>
 					setLoudnessGainDbByPath((previous) =>
-						new Map(previous).set(path, result.success ? result.gainDb : 0),
+						new Map(previous).set(key, result.success ? result.gainDb : 0),
 					),
 				() => undefined,
 			);
@@ -722,8 +738,8 @@ export function VirtualPreview({
 	// A muted recording is silenced on its own gain, so the added tracks keep playing (#1104).
 	const voiceGainDb = settings.recordingMuted
 		? Number.NEGATIVE_INFINITY
-		: activeSource?.filePath
-			? (loudnessGainDbByPath.get(activeSource.filePath) ?? 0)
+		: activeVoicePath
+			? (loudnessGainDbByPath.get(activeVoicePath) ?? 0)
 			: 0;
 	const voiceGainDbRef = useRef(voiceGainDb);
 	voiceGainDbRef.current = voiceGainDb;
@@ -1192,14 +1208,18 @@ export function VirtualPreview({
 				// there — the sum `mix_external_tracks` applies. A music bed is not levelled; it
 				// ducks under the voice instead.
 				let trackGainDb = track.gainDb;
-				if (track.kind === "voiceover") {
+				const normalizationTarget = audioNormalizationTarget(track);
+				if (normalizationTarget !== null) {
 					const path = audioSourcesRef.current.find(
 						(source) => source.id === track.assetId,
 					)?.filePath;
-					trackGainDb += path ? (loudnessGainDbByPathRef.current.get(path) ?? 0) : 0;
-				} else {
-					trackGainDb += duck.db;
+					trackGainDb += path
+						? (loudnessGainDbByPathRef.current.get(
+								normalizationCacheKey(path, normalizationTarget),
+							) ?? 0)
+						: 0;
 				}
+				if (track.kind === "music") trackGainDb += duck.db;
 				const trackGainNode = audioTrackGainNodesRef.current.get(fragment.id);
 				if (trackGainNode) {
 					trackGainNode.gain.value = audioGainScalar(trackGainDb) * fade;

@@ -4953,6 +4953,7 @@ export function registerIpcHandlers(
 		async (
 			_,
 			filePath: string,
+			targetLufs?: number,
 		): Promise<{ success: boolean; gainDb: number; message?: string }> => {
 			try {
 				// Same approval gate as every other read of a renderer-supplied path.
@@ -4962,7 +4963,13 @@ export function registerIpcHandlers(
 				}
 				return {
 					success: true,
-					gainDb: (await loudnessService.loudnessGainDb(normalizedPath)) ?? 0,
+					gainDb:
+						(await loudnessService.loudnessGainDb(
+							normalizedPath,
+							targetLufs !== undefined && [-23, -16, -14, -12].includes(targetLufs)
+								? targetLufs
+								: undefined,
+						)) ?? 0,
 				};
 			} catch (error) {
 				return { success: false, gainDb: 0, message: String(error) };

@@ -181,6 +181,7 @@ describe("patchAudioTrack", () => {
 		const doc = { ...emptyDoc(), audioTracks: frags };
 		const next = patchAudioTrack(doc, trackGroupId(frags[0]), {
 			gainDb: -6,
+			normalization: "-14",
 			muted: true,
 			// `loop` is the third payload key the patch spreads, and the one a half-applied
 			// patch would break loudest: a track looping on one fragment and not the other
@@ -188,6 +189,7 @@ describe("patchAudioTrack", () => {
 			loop: true,
 		});
 		expect(next.audioTracks.map((t) => t.gainDb)).toEqual([-6, -6]);
+		expect(next.audioTracks.map((t) => t.normalization)).toEqual(["-14", "-14"]);
 		expect(next.audioTracks.every((t) => t.muted)).toBe(true);
 		expect(next.audioTracks.every((t) => t.loop)).toBe(true);
 	});

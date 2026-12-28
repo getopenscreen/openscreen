@@ -36,6 +36,7 @@ import {
 	type WebcamMask,
 } from "@/lib/projectDefaults";
 import type { AspectRatio } from "@/utils/aspectRatioUtils";
+import { type AudioNormalizationPreset, readNormalizationPreset } from "../audioNormalization";
 import type { AxcutDocument } from "../schema";
 
 // ponytail: avoid dragging in lib/exporter full surface here — we only
@@ -126,6 +127,7 @@ export interface EditorSettingsSnapshot {
 	audioGainDb: number;
 	/** The recording's own sound is left out of the preview and the export; added tracks play. */
 	recordingMuted: boolean;
+	recordingNormalization: AudioNormalizationPreset;
 	webcamBackgroundMode: WebcamBackgroundMode;
 	webcamWallpaper: string;
 	webcamBlurIntensity: number;
@@ -148,6 +150,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettingsSnapshot = {
 	webcamCropPan: DEFAULT_CROP_PAN,
 	audioGainDb: 0,
 	recordingMuted: false,
+	recordingNormalization: "default",
 	formatFollowCursor: null,
 };
 
@@ -182,6 +185,7 @@ interface LegacyShape {
 	webcamCropPan?: CropPan;
 	audioGainDb?: number;
 	recordingMuted?: boolean;
+	recordingNormalization?: AudioNormalizationPreset;
 	webcamBackgroundMode?: WebcamBackgroundMode;
 	webcamWallpaper?: string;
 	webcamBlurIntensity?: number;
@@ -331,6 +335,7 @@ export function getEditorSettings(doc: AxcutDocument | null | undefined): Editor
 			Math.max(-AUDIO_GAIN_DB_LIMIT, num(legacy?.audioGainDb, 0)),
 		),
 		recordingMuted: bool(legacy?.recordingMuted, DEFAULT_EDITOR_SETTINGS.recordingMuted),
+		recordingNormalization: readNormalizationPreset(legacy?.recordingNormalization),
 		webcamBackgroundMode: isWebcamBackgroundMode(legacy?.webcamBackgroundMode)
 			? legacy.webcamBackgroundMode
 			: DEFAULT_EDITOR_SETTINGS.webcamBackgroundMode,
@@ -378,6 +383,7 @@ export interface EditorSettingsPatch {
 	webcamCropPan?: CropPan;
 	audioGainDb?: number;
 	recordingMuted?: boolean;
+	recordingNormalization?: AudioNormalizationPreset;
 	webcamBackgroundMode?: WebcamBackgroundMode;
 	webcamWallpaper?: string;
 	webcamBlurIntensity?: number;

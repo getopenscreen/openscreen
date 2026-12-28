@@ -56,6 +56,10 @@ import {
 	type WebcamBackgroundMode,
 } from "@/components/video-editor/types";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
+import {
+	AUDIO_NORMALIZATION_OPTIONS,
+	readNormalizationPreset,
+} from "@/lib/ai-edition/audioNormalization";
 import { resolveCaptionLane } from "@/lib/ai-edition/captions/settings";
 import {
 	AUDIO_FADE_MAX_MS,
@@ -3458,9 +3462,31 @@ function WebcamFraming({
 
 export function AudioPane() {
 	const ts = useScopedT("settings");
+	const tc = useScopedT("common");
 	const { settings, set, setLive, commit, hasDocument } = useEditorSettings();
 	return (
 		<Pane title={ts("audio.title")} icon={<AudioLines size={16} />} helpText={ts("audio.help")}>
+			<div className={styles.paneRow}>
+				<label className={styles.label} htmlFor="recording-normalization-target">
+					LUFS
+				</label>
+				<select
+					id="recording-normalization-target"
+					disabled={!hasDocument}
+					value={settings.recordingNormalization}
+					onChange={(event) =>
+						void set({ recordingNormalization: readNormalizationPreset(event.target.value) })
+					}
+				>
+					<option value="default">{tc("actions.resetToDefault")}</option>
+					<option value="off">{ts("effects.off")}</option>
+					{AUDIO_NORMALIZATION_OPTIONS.map(([target, label]) => (
+						<option key={target} value={target}>
+							{label}
+						</option>
+					))}
+				</select>
+			</div>
 			<div className={styles.sliderGrid}>
 				<SliderCell
 					label={ts("audio.outputGain")}
@@ -3489,7 +3515,9 @@ export function AudioPane() {
 				type="button"
 				className={styles.secondaryBtn}
 				disabled={!hasDocument}
-				onClick={() => void set({ audioGainDb: 0, recordingMuted: false })}
+				onClick={() =>
+					void set({ audioGainDb: 0, recordingMuted: false, recordingNormalization: "default" })
+				}
 			>
 				{ts("audio.reset")}
 			</button>
@@ -3514,6 +3542,7 @@ type TimelineApi = ReturnType<typeof useTimeline>;
  */
 export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () => void }) {
 	const ts = useScopedT("settings");
+	const tc = useScopedT("common");
 	const trackId = tl.selectedAudioTrackId;
 	// The document stores one clip-anchored fragment per clip the track covers;
 	// the inspector edits the user-visible TRACK, so collapse first. Editing a
@@ -3574,6 +3603,28 @@ export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () 
 				}}
 			>
 				{fileName}
+			</div>
+			<div className={styles.paneRow}>
+				<label className={styles.label} htmlFor="audio-normalization-target">
+					LUFS
+				</label>
+				<select
+					id="audio-normalization-target"
+					value={track.normalization ?? "default"}
+					onChange={(event) =>
+						void tl.updateAudioTrack(track.id, {
+							normalization: event.target.value as AxcutAudioTrack["normalization"],
+						})
+					}
+				>
+					<option value="default">{tc("actions.resetToDefault")}</option>
+					<option value="off">{ts("effects.off")}</option>
+					{AUDIO_NORMALIZATION_OPTIONS.map(([target, label]) => (
+						<option key={target} value={target}>
+							{label}
+						</option>
+					))}
+				</select>
 			</div>
 			<div className={styles.sliderGrid}>
 				<SliderCell
@@ -3666,6 +3717,7 @@ export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () 
 					// voice, not to a 0 dB level that buries it.
 					void tl.updateAudioTrack(track.id, {
 						...audioTrackDefaults(track.kind),
+						normalization: "default",
 						muted: false,
 						loop: false,
 					});

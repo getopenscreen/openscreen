@@ -562,7 +562,7 @@ export interface SceneDescription {
 	 * One field, and it takes some resisting to keep it that way. The preview plays the
 	 * untouched SOURCE file, seeked; the export runs on the assembled timeline — trimmed,
 	 * speed-adjusted, concatenated. A linear gain is the only operation that means the same
-	 * thing on both. That is why the loudness normalisation is not a field here: it is a gain
+	 * thing on both. The optional recording normalization preset resolves to a gain
 	 * per voice FILE, measured over the whole file by the compositor, which the export and
 	 * the preview both ask for (`loudness_gain_db`). Anything with memory diverges across
 	 * cuts — the export's peak limiter is the one such stage, and it runs at export only —
@@ -572,6 +572,7 @@ export interface SceneDescription {
 	 */
 	audio: {
 		gainDb: number;
+		recordingNormalization?: AxcutAudioTrack["normalization"];
 	};
 	/**
 	 * Timeline audio tracks (issue #350), mixed over the assembled programme by
@@ -599,6 +600,7 @@ export interface SceneDescription {
 		fadeOutSec: number;
 		/** A voiceover is voice: the export levels it like the recording's own audio. */
 		kind: AxcutAudioTrack["kind"];
+		normalization?: AxcutAudioTrack["normalization"];
 	}>;
 	/**
 	 * The "mouse clicks" toggle (see `src/lib/ai-edition/clickSound.ts`): the recorded clicks as
@@ -978,6 +980,7 @@ export function buildSceneDescription(
 			fadeInSec: track.fadeInMs / 1000,
 			fadeOutSec: track.fadeOutMs / 1000,
 			kind: track.kind,
+			...(track.normalization === undefined ? {} : { normalization: track.normalization }),
 		};
 		// The window the file has left after the offset. Without a probed duration
 		// there is nothing to loop over and nothing to cap the tail with, so the
@@ -1566,6 +1569,9 @@ export function buildSceneDescription(
 		},
 		audio: {
 			gainDb: settings.audioGainDb,
+			...(settings.recordingNormalization === "default"
+				? {}
+				: { recordingNormalization: settings.recordingNormalization }),
 		},
 		audioTracks,
 		...(clickSound ? { clickSound } : {}),

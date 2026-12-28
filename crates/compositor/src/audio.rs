@@ -579,8 +579,13 @@ fn measure_file_loudness_inner(
 /// The gain, in dB, that takes audio measured at `loudness` to the target: negative for a
 /// hot recording, positive up to `LOUDNESS_MAX_BOOST_DB` for a quiet one, 0 for silence.
 fn loudness_gain_for(loudness: Option<f64>) -> f32 {
+    loudness_gain_for_target(loudness, LOUDNESS_TARGET_LUFS)
+}
+
+/// A preset changes only the target level, not the source measurement or boost cap.
+fn loudness_gain_for_target(loudness: Option<f64>, target_lufs: f64) -> f32 {
     loudness.map_or(0.0, |lufs| {
-        (LOUDNESS_TARGET_LUFS - lufs).min(LOUDNESS_MAX_BOOST_DB) as f32
+        (target_lufs - lufs).min(LOUDNESS_MAX_BOOST_DB) as f32
     })
 }
 
@@ -596,23 +601,40 @@ fn loudness_gain_for(loudness: Option<f64>) -> f32 {
 /// every export job of every clip cut from the same file share one measurement. A file that
 /// cannot be read measures as 0 dB, the same degradation a clip without audio gets.
 pub fn loudness_gain_db(path: &str) -> f32 {
-    loudness_gain_db_inner(path, None).unwrap_or(0.0)
+    loudness_gain_db_for_target(path, LOUDNESS_TARGET_LUFS)
 }
 
 /// Cancellable variant of [`loudness_gain_db`]: aborts promptly when `control` is cancelled
 /// without caching a partial or aborted measurement.
 pub fn loudness_gain_db_cancellable(path: &str, control: &ExportControl) -> Result<f32> {
-    loudness_gain_db_inner(path, Some(control))
+    loudness_gain_db_for_target_cancellable(path, LOUDNESS_TARGET_LUFS, control)
 }
 
-fn loudness_gain_db_inner(path: &str, control: Option<&ExportControl>) -> Result<f32> {
+pub fn loudness_gain_db_for_target_cancellable(path: &str, target: f64, control: &ExportControl) -> Result<f32> {
+    cached_file_loudness(path, Some(control)).map(|loudness| loudness_gain_for_target(loudness, target))
+}
+
+/// Calculate an alternative target from the same cached source measurement.
+/// The supported presets are -23, -16, -14 and -12 LUFS. Invalid targets use the
+/// existing voice default; silence and failed measurement retain unity gain.
+pub fn loudness_gain_db_for_target(path: &str, target_lufs: f64) -> f32 {
+    let target = if [-23.0, -16.0, -14.0, -12.0].contains(&target_lufs) {
+        target_lufs
+    } else {
+        LOUDNESS_TARGET_LUFS
+    };
+    loudness_gain_for_target(cached_file_loudness(path, None).unwrap_or(None), target)
+}
+
+fn cached_file_loudness(path: &str, control: Option<&ExportControl>) -> Result<Option<f64>> {
     if let Some(ctrl) = control {
         ctrl.check()?;
     }
     type Key = (String, u64, Option<SystemTime>);
-    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Mutex<Option<f32>>>>>> = OnceLock::new();
+    type MeasurementSlot = Arc<Mutex<Option<Option<f64>>>>;
+    static CACHE: OnceLock<Mutex<HashMap<Key, MeasurementSlot>>> = OnceLock::new();
     let Ok(metadata) = std::fs::metadata(path) else {
-        return Ok(0.0);
+        return Ok(None);
     };
     let key = (path.to_owned(), metadata.len(), metadata.modified().ok());
     let cell = CACHE
@@ -633,23 +655,22 @@ fn loudness_gain_db_inner(path: &str, control: Option<&ExportControl>) -> Result
     }
     match measure_file_loudness_inner(path, control) {
         Ok(loudness) => {
-            let gain = loudness_gain_for(loudness);
-            *slot = Some(gain);
-            Ok(gain)
+            *slot = Some(loudness);
+            Ok(loudness)
         }
         Err(error) if error.downcast_ref::<ExportCancelled>().is_some() => Err(error),
         Err(error) => {
             eprintln!("[audio] loudness of {path} not measured ({error:#}); left as recorded");
-            *slot = Some(0.0);
-            Ok(0.0)
+            *slot = Some(None);
+            Ok(None)
         }
     }
 }
 
 fn acquire_loudness_slot<'a>(
-    cell: &'a Mutex<Option<f32>>,
+    cell: &'a Mutex<Option<Option<f64>>>,
     control: Option<&ExportControl>,
-) -> Result<MutexGuard<'a, Option<f32>>> {
+) -> Result<MutexGuard<'a, Option<Option<f64>>>> {
     let Some(ctrl) = control else {
         return Ok(cell
             .lock()
@@ -2171,10 +2192,9 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     // -12 here floored every quiet bed at a tenth of the attenuation asked for.
     // A voiceover is voice, levelled like the recording (see `loudness_gain_db`); its
     // own gain then trims from there, exactly as the preview applies it.
-    let normalisation = match track.kind {
-        SceneAudioTrackKind::Voiceover => loudness_gain_db(&track.path),
-        SceneAudioTrackKind::Music => 0.0,
-    };
+    let normalisation = track.normalization.target(track.kind).map_or(0.0, |target| {
+        loudness_gain_db_for_target(&track.path, target)
+    });
     let gain = 10.0f32.powf((track.gain_db.clamp(-60.0, 12.0) + normalisation) / 20.0);
     overlay_track_pcm(
         programme,
@@ -3016,7 +3036,7 @@ mod tests {
         for gain_db in [-12.0f32, -6.0206, 0.0, 6.0206, 12.0] {
             let result = finish_audio(
                 planar(&[0.15, -0.15]),
-                SceneAudio { gain_db },
+                SceneAudio { gain_db, ..Default::default() },
             );
             let expected = 0.15 * 10.0f32.powf(gain_db / 20.0);
             assert!(
@@ -3032,11 +3052,11 @@ mod tests {
     fn out_of_range_gain_is_clamped_to_the_editor_bound() {
         // A hand-edited project, the AI edition agent, or a future UI change must not be
         // able to ask for a gain the slider cannot display.
-        let quiet = finish_audio(planar(&[0.5]), SceneAudio { gain_db: -99.0 });
+        let quiet = finish_audio(planar(&[0.5]), SceneAudio { gain_db: -99.0, ..Default::default() });
         let floor = 0.5 * 10.0f32.powf(-12.0 / 20.0);
         assert!((quiet[0][0] - floor).abs() < 1e-6);
 
-        let loud = finish_audio(planar(&[0.1]), SceneAudio { gain_db: 99.0 });
+        let loud = finish_audio(planar(&[0.1]), SceneAudio { gain_db: 99.0, ..Default::default() });
         let ceiling = 0.1 * 10.0f32.powf(12.0 / 20.0);
         assert!((loud[0][0] - ceiling).abs() < 1e-6);
     }
@@ -3218,6 +3238,73 @@ mod tests {
         assert_eq!(loudness_gain_for(None), 0.0);
     }
 
+    #[test]
+    fn normalization_presets_share_measurement_and_keep_silence_and_boost_limits() {
+        for target in [-23.0, -16.0, -14.0, -12.0] {
+            assert_eq!(loudness_gain_for_target(Some(-20.0), target), (target + 20.0) as f32);
+            assert_eq!(loudness_gain_for_target(Some(-70.0), target), LOUDNESS_MAX_BOOST_DB as f32);
+            assert_eq!(loudness_gain_for_target(None, target), 0.0);
+        }
+        assert_eq!(loudness_gain_db_for_target("/no/such/recording.wav", -14.0), 0.0);
+    }
+
+    #[test]
+    fn imported_track_normalization_changes_export_to_selected_targets() {
+        use crate::scene::SceneAudioNormalization;
+        let path = std::env::temp_dir().join(format!("openscreen-presets-{}.wav", std::process::id()));
+        let samples = tone_segments(&[(-23.0, 3.0)]);
+        write_wav(&path, &samples);
+        let initial = measure_file_loudness(path.to_str().unwrap()).unwrap().unwrap();
+        for (normalization, target) in [
+            (SceneAudioNormalization::Broadcast, -23.0),
+            (SceneAudioNormalization::Podcast, -16.0),
+            (SceneAudioNormalization::Web, -14.0),
+            (SceneAudioNormalization::Shorts, -12.0),
+            (SceneAudioNormalization::Off, initial),
+        ] {
+            let track = SceneAudioTrack {
+                path: path.to_str().unwrap().into(),
+                trim_end_sec: Some(3.0),
+                normalization,
+                ..Default::default()
+            };
+            let out = mix_external_tracks(vec![vec![0.0; samples[0].len()]; 2], &[track]);
+            // The source meter reads a window padded to a minute, while export is exactly
+            // three seconds; partial gating windows at the edge can differ slightly.
+            let measured = loudness_of(&out).unwrap();
+            assert!((measured - target).abs() < 0.3, "{measured:.3} LUFS vs {target}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn recording_audio_jobs_apply_selected_presets_and_off() {
+        use crate::scene::SceneAudioNormalization;
+        let path = std::env::temp_dir().join(format!("openscreen-recording-presets-{}.wav", std::process::id()));
+        let samples = tone_segments(&[(-23.0, 3.0)]);
+        write_wav(&path, &samples);
+        let control = ExportControl::default();
+        let segment = SpeedSegment {
+            start_sec: 0.0, end_sec: 3.0, speed: 1.0,
+            output_start_sec: 0.0, first_frame: 0, frame_count: 90,
+        };
+        for (preset, target) in [
+            (SceneAudioNormalization::Default, -16.0),
+            (SceneAudioNormalization::Broadcast, -23.0),
+            (SceneAudioNormalization::Podcast, -16.0),
+            (SceneAudioNormalization::Web, -14.0),
+            (SceneAudioNormalization::Shorts, -12.0),
+            (SceneAudioNormalization::Off, loudness_of(&samples).unwrap()),
+        ] {
+            let out = crate::audio_jobs::decode_and_stretch_clip_audio(
+                0, path.to_str().unwrap(), 0.0, 3.0, &[segment], 30.0, preset, &control,
+            ).expect("recording audio decoded");
+            let measured = loudness_of(&out).unwrap();
+            assert!((measured - target).abs() < 0.3, "{measured:.3} LUFS vs {target}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// A 16-bit stereo 48 kHz WAV of `pcm`: ffmpeg reads it, so the test walks the same
     /// decode as a real recording without a media fixture.
     fn write_wav(path: &std::path::Path, pcm: &PlanarPcm) {
@@ -3296,7 +3383,7 @@ mod tests {
     #[test]
     fn a_signal_under_the_ceiling_leaves_finishing_untouched() {
         let pcm = sine(1.0);
-        let result = finish_audio(pcm.clone(), SceneAudio { gain_db: 0.0 });
+        let result = finish_audio(pcm.clone(), SceneAudio { gain_db: 0.0, ..Default::default() });
         assert_eq!(result, pcm, "the limiter must be transparent below its ceiling");
     }
 
@@ -3342,7 +3429,7 @@ mod tests {
             }
         }
         let len = pcm[0].len();
-        let result = finish_audio(pcm, SceneAudio { gain_db: 12.0 });
+        let result = finish_audio(pcm, SceneAudio { gain_db: 12.0, ..Default::default() });
         assert_eq!(result[0].len(), len);
         let peak = result.iter().flatten().fold(0.0f32, |peak, s| peak.max(s.abs()));
         assert!(peak <= LIMITER_CEILING * (1.0 + 1e-6), "peak {peak} over the ceiling");
@@ -3405,7 +3492,7 @@ mod tests {
             .map(|i| (PI / 2.0 * i as f32 + PI / 4.0).sin())
             .collect();
         assert!(plane.iter().all(|s| s.abs() <= LIMITER_CEILING), "the samples are all under");
-        let result = finish_audio(vec![plane.clone(), plane], SceneAudio { gain_db: 0.0 });
+        let result = finish_audio(vec![plane.clone(), plane], SceneAudio { gain_db: 0.0, ..Default::default() });
         // Away from the edges the samples are the tone's at 45°: its amplitude is theirs × √2.
         let amplitude = result[0][len / 4..3 * len / 4]
             .iter()
@@ -3528,7 +3615,7 @@ mod tests {
         assert!(hot > 1.0, "crests over full scale, like #1157's +4.9 dBTP: {hot:.2}");
         let unmade = limited_loudness(&recording, &true_peak_envelope(&recording), 1.0).unwrap();
 
-        let finished = finish_audio(recording, SceneAudio { gain_db: 0.0 });
+        let finished = finish_audio(recording, SceneAudio { gain_db: 0.0, ..Default::default() });
         let exported = through_aac(&finished, "clipped-export");
         let peak = true_peak_dbtp(&exported);
         assert!(peak <= -1.0, "true peak {peak:.2} dBTP, over −1");
@@ -3561,7 +3648,7 @@ mod tests {
         apply_gain_db(&mut recording, gain);
         assert!(true_peak_dbtp(&recording) > -1.0, "the plosives need limiting");
 
-        let finished = finish_audio(recording, SceneAudio { gain_db: 0.0 });
+        let finished = finish_audio(recording, SceneAudio { gain_db: 0.0, ..Default::default() });
         let exported = through_aac(&finished, "plosive-export");
         let loudness = loudness_of(&exported).unwrap();
         let peak = true_peak_dbtp(&exported);
@@ -3601,7 +3688,7 @@ mod tests {
         let single_peak = true_peak_envelope(&single).into_iter().fold(0.0f32, f32::max);
         assert!(single_peak > LIMITER_CEILING, "the fixture must reach past one pass");
 
-        let result = finish_audio(pcm, SceneAudio { gain_db: 0.0 });
+        let result = finish_audio(pcm, SceneAudio { gain_db: 0.0, ..Default::default() });
         let peak = true_peak_envelope(&result).into_iter().fold(0.0f32, f32::max);
         assert!(peak <= LIMITER_CEILING * 1.000_01, "{peak} over {LIMITER_CEILING}");
     }
@@ -3617,7 +3704,7 @@ mod tests {
         let envelope = true_peak_envelope(&pcm);
         let makeup = loudness_makeup(&pcm, &envelope);
         assert!(makeup <= 10.0f32.powf(LIMITER_MAX_MAKEUP_DB as f32 / 20.0) * 1.0001);
-        let result = finish_audio(pcm, SceneAudio { gain_db: 0.0 });
+        let result = finish_audio(pcm, SceneAudio { gain_db: 0.0, ..Default::default() });
         assert!(true_peak_envelope(&result).iter().all(|&p| p <= LIMITER_CEILING * 1.01));
     }
 

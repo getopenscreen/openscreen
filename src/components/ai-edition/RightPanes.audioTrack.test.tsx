@@ -21,6 +21,7 @@ describe("AudioTrackPane reset button", () => {
 
 	it("allows imported audio tracks to be lowered below -12 dB", () => {
 		const setAudioTrackGain = vi.fn();
+		const updateAudioTrack = vi.fn();
 		const mockTrack: AxcutAudioTrack = {
 			id: "audio_track_1",
 			clipId: "clip_1",
@@ -45,6 +46,7 @@ describe("AudioTrackPane reset button", () => {
 			audioTracks: [mockTrack],
 			assets: [],
 			setAudioTrackGain,
+			updateAudioTrack,
 		} as unknown as TimelineApi;
 
 		render(
@@ -62,6 +64,12 @@ describe("AudioTrackPane reset button", () => {
 
 		expect(gainSlider).toHaveValue("-24");
 		expect(setAudioTrackGain).toHaveBeenCalledWith("audio_track_1", -24);
+		const normalization = screen.getByRole("combobox", { name: "LUFS" });
+		expect(normalization).toHaveValue("default");
+		fireEvent.change(normalization, { target: { value: "-14" } });
+		expect(updateAudioTrack).toHaveBeenCalledWith("audio_track_1", { normalization: "-14" });
+		fireEvent.change(normalization, { target: { value: "off" } });
+		expect(updateAudioTrack).toHaveBeenCalledWith("audio_track_1", { normalization: "off" });
 	});
 
 	it("resets a music bed to the level a new bed starts at, under the voice", () => {
@@ -127,6 +135,7 @@ describe("AudioTrackPane reset button", () => {
 		expect(updateAudioTrack).toHaveBeenCalledTimes(1);
 		expect(updateAudioTrack).toHaveBeenCalledWith("audio_track_1", {
 			gainDb: -18,
+			normalization: "default",
 			fadeInMs: 1000,
 			fadeOutMs: 1000,
 			muted: false,
@@ -195,6 +204,7 @@ describe("AudioTrackPane reset button", () => {
 		fireEvent.click(screen.getByRole("button", { name: /reset/i }));
 		expect(updateAudioTrack).toHaveBeenCalledWith("audio_track_1", {
 			gainDb: 0,
+			normalization: "default",
 			fadeInMs: 0,
 			fadeOutMs: 0,
 			muted: false,
@@ -264,6 +274,7 @@ describe("AudioTrackPane reset button", () => {
 		expect(updateAudioTrack).toHaveBeenCalledTimes(1);
 		expect(updateAudioTrack).toHaveBeenCalledWith("audio_track_1", {
 			gainDb: -18,
+			normalization: "default",
 			fadeInMs: 1000,
 			fadeOutMs: 1000,
 			muted: false,

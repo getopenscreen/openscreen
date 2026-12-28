@@ -816,6 +816,8 @@ pub struct SceneCrop {
 pub struct SceneAudio {
     #[serde(default)]
     pub gain_db: f32,
+    #[serde(default)]
+    pub recording_normalization: SceneAudioNormalization,
 }
 
 /// One imported audio track (issue #350) mixed over the assembled programme —
@@ -854,6 +856,37 @@ pub struct SceneAudioTrack {
     /// what every imported file was before voiceovers were recorded in the app.
     #[serde(default)]
     pub kind: SceneAudioTrackKind,
+    #[serde(default)]
+    pub normalization: SceneAudioNormalization,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SceneAudioNormalization {
+    #[default]
+    Default,
+    Off,
+    #[serde(rename = "-23")]
+    Broadcast,
+    #[serde(rename = "-16")]
+    Podcast,
+    #[serde(rename = "-14")]
+    Web,
+    #[serde(rename = "-12")]
+    Shorts,
+}
+
+impl SceneAudioNormalization {
+    pub fn target(self, kind: SceneAudioTrackKind) -> Option<f64> {
+        match self {
+            Self::Default if kind == SceneAudioTrackKind::Voiceover => Some(crate::audio::LOUDNESS_TARGET_LUFS),
+            Self::Default | Self::Off => None,
+            Self::Broadcast => Some(-23.0),
+            Self::Podcast => Some(-16.0),
+            Self::Web => Some(-14.0),
+            Self::Shorts => Some(-12.0),
+        }
+    }
 }
 
 /// `AxcutAudioTrack["kind"]` on the app side.

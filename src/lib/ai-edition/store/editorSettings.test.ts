@@ -170,6 +170,19 @@ describe("getEditorSettings", () => {
 });
 
 describe("patchEditorSettings", () => {
+	it("persists recording normalization and preserves the legacy default", () => {
+		expect(getEditorSettings(baseDoc).recordingNormalization).toBe("default");
+		for (const preset of ["-23", "-16", "-14", "-12", "off"] as const) {
+			const next = patchEditorSettings(baseDoc, { recordingNormalization: preset });
+			expect(getEditorSettings(JSON.parse(JSON.stringify(next))).recordingNormalization).toBe(
+				preset,
+			);
+		}
+		expect(
+			getEditorSettings({ ...baseDoc, legacyEditor: { recordingNormalization: "invalid" } })
+				.recordingNormalization,
+		).toBe("default");
+	});
 	it("persists the recording mute, off by default (#1104)", () => {
 		expect(getEditorSettings(baseDoc).recordingMuted).toBe(false);
 		const saved = patchEditorSettings(baseDoc, { recordingMuted: true });

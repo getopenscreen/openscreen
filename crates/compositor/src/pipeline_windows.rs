@@ -1851,6 +1851,7 @@ unsafe fn run_multi_inner(
                         source_end_sec,
                         &segments,
                         out_fps as f64,
+                        audio_settings.recording_normalization,
                         &audio_control,
                     )
                 });

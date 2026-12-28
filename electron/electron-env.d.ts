@@ -430,7 +430,10 @@ interface Window {
 			message?: string;
 			error?: string;
 		}>;
-		getLoudnessGain: (filePath: string) => Promise<{
+		getLoudnessGain: (
+			filePath: string,
+			targetLufs?: number,
+		) => Promise<{
 			success: boolean;
 			gainDb: number;
 			message?: string;

@@ -453,8 +453,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		return ipcRenderer.invoke("prepare-preview-audio-track", filePath);
 	},
 	/** Loudness-normalisation gain the export applies to a voice file. See the handler. */
-	getLoudnessGain: (filePath: string) => {
-		return ipcRenderer.invoke("get-loudness-gain", filePath);
+	getLoudnessGain: (filePath: string, targetLufs?: number) => {
+		return ipcRenderer.invoke("get-loudness-gain", filePath, targetLufs);
 	},
 	clearCurrentVideoPath: () => {
 		return ipcRenderer.invoke("clear-current-video-path");

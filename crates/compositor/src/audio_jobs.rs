@@ -23,7 +23,7 @@
 
 use crate::audio::{
     apply_gain_db, conform_owned_clip_pcm, decode_clip_audio_cancellable,
-    loudness_gain_db_cancellable, PlanarPcm,
+    loudness_gain_db_for_target_cancellable, PlanarPcm,
 };
 use crate::export_control::{ExportCancelled, ExportControl};
 use crate::regions::SpeedSegment;
@@ -53,6 +53,7 @@ pub fn decode_and_stretch_clip_audio(
     source_end_sec: f64,
     speed_segments: &[SpeedSegment],
     out_fps: f64,
+    normalization: crate::scene::SceneAudioNormalization,
     control: &ExportControl,
 ) -> Option<PlanarPcm> {
     if control.check().is_err() {
@@ -67,7 +68,10 @@ pub fn decode_and_stretch_clip_audio(
             if control.check().is_err() {
                 return None;
             }
-            match loudness_gain_db_cancellable(screen_path, control) {
+            let Some(target) = normalization.target(crate::scene::SceneAudioTrackKind::Voiceover) else {
+                return Some(pcm);
+            };
+            match loudness_gain_db_for_target_cancellable(screen_path, target, control) {
                 Ok(gain_db) => {
                     apply_gain_db(&mut pcm, gain_db);
                     Some(pcm)
@@ -290,6 +294,7 @@ mod tests {
             60.0,
             &[],
             60.0,
+            crate::scene::SceneAudioNormalization::Default,
             &control,
         );
         assert!(pcm.is_none());

@@ -296,6 +296,7 @@ export interface CompositorViewAddon {
 	 *
 	 *  Optional for the same reason as `remuxSeekable`: a stale `.node` predates it. */
 	loudnessGainDb?(path: string): Promise<number>;
+	loudnessGainDbForTarget?(path: string, targetLufs: number): Promise<number>;
 }
 
 /**

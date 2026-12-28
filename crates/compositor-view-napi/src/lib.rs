@@ -1131,6 +1131,7 @@ pub fn remux_seekable(input_path: String, output_path: String) -> AsyncTask<Remu
 
 pub struct LoudnessGainTask {
     path: String,
+    target_lufs: f64,
 }
 
 impl Task for LoudnessGainTask {
@@ -1138,7 +1139,7 @@ impl Task for LoudnessGainTask {
     type JsValue = f64;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        Ok(f64::from(openscreen_compositor::audio::loudness_gain_db(&self.path)))
+        Ok(f64::from(openscreen_compositor::audio::loudness_gain_db_for_target(&self.path, self.target_lufs)))
     }
 
     fn resolve(&mut self, _env: Env, out: Self::Output) -> Result<Self::JsValue> {
@@ -1155,5 +1156,10 @@ impl Task for LoudnessGainTask {
 /// suit ne le refait pas.
 #[napi]
 pub fn loudness_gain_db(path: String) -> AsyncTask<LoudnessGainTask> {
-    AsyncTask::new(LoudnessGainTask { path })
+    AsyncTask::new(LoudnessGainTask { path, target_lufs: openscreen_compositor::audio::LOUDNESS_TARGET_LUFS })
+}
+
+#[napi]
+pub fn loudness_gain_db_for_target(path: String, target_lufs: f64) -> AsyncTask<LoudnessGainTask> {
+    AsyncTask::new(LoudnessGainTask { path, target_lufs })
 }

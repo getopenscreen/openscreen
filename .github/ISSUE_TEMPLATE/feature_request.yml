@@ -3,6 +3,12 @@ description: Suggest an idea for this project
 title: "[Feature]: "
 labels: ["enhancement", "feature-request"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Heads up — OpenScreen v3.0.0 (the full native Rust/SwiftUI/GTK4/Win32 rewrite) is scheduled for January 12.**
+        > Please hold off on opening new Electron-focused feature requests until v3.0.0 lands. Discussions remain welcome, and active v3 work lives on `codex/rc3-native-integration`.
+
   - type: checkboxes
     attributes:
       label: Search existing issues

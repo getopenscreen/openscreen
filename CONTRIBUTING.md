@@ -1,4 +1,8 @@
- # Contribution Guidelines
+# Contribution Guidelines
+
+> [!IMPORTANT]
+> **OpenScreen v3.0.0 — the full native Rust, SwiftUI, GTK4, and Win32 rewrite — is scheduled for release on January 12.**
+> Please hold off on opening new Electron-focused issues or pull requests against `main` until v3.0.0 lands, as the Electron app is being retired. Critical regressions and GitHub Discussions remain welcome, and ongoing v3 development lives on the [`codex/rc3-native-integration`](https://github.com/getopenscreen/openscreen/tree/codex/rc3-native-integration) branch.
 
 Thank you for considering contributing to this project! By contributing, you help make this project better for everyone. Please take a moment to review these guidelines to ensure a smooth contribution process.
 

@@ -311,10 +311,10 @@ pub struct Compositor {
     seg_sync: RefCell<Option<crate::segmentation::Segmenter>>,
     /// Export : cadence par frame et inférence synchrone, au lieu de l'horloge et du worker.
     seg_deterministic: std::cell::Cell<bool>,
-    /// Boîte aux lettres du worker. Le masque est déposé depuis le thread d'inférence et
-    /// téléversé depuis le thread de rendu : aucun appel D3D ne traverse de thread, malgré
-    /// le device multithread-protected qui l'autoriserait.
-    seg_inbox: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// Boîte aux lettres du worker. Les coefficients Color Guided Filter (`RGBA16F`) sont déposés
+    /// depuis le thread d'inférence et téléversés depuis le thread de rendu : aucun appel D3D ne
+    /// traverse de thread, malgré le device multithread-protected qui l'autoriserait.
+    seg_inbox: std::sync::Arc<std::sync::Mutex<Option<(Vec<u16>, u32, u32)>>>,
     seg_rate: RefCell<crate::segmentation::RateLimiter>,
     /// Frame RGB réutilisée d'une capture à l'autre.
     seg_scratch: RefCell<Vec<u8>>,
@@ -326,6 +326,10 @@ pub struct Compositor {
     seg_scrubbing: Cell<bool>,
     /// True once `webcam_mask` reflects the latest submitted segmentation frame (no pending stale mask).
     seg_mask_fresh: Cell<bool>,
+    /// Monotonic decoded webcam frame ID supplied by `timeline_walk` during deterministic export
+    /// so duplicate webcam frames (e.g. 60 fps export of 30 fps webcam) reuse the cached GPU mask.
+    seg_webcam_frame_id: Cell<Option<u64>>,
+    seg_last_frame_id: Cell<Option<u64>>,
     /// Staging NV12 du readback d'ENCODAGE (backend CPU) — même motif de cache par taille
     /// que `live_readback_staging`, mais en NV12 et non en RGBA : l'encodeur logiciel veut
     /// les plans Y/UV, pas des pixels RGBA. Voir `read_nv12_scaled`.
@@ -914,6 +918,8 @@ impl Compositor {
             seg_mask_ready_cb: RefCell::new(None),
             seg_scrubbing: Cell::new(false),
             seg_mask_fresh: Cell::new(false),
+            seg_webcam_frame_id: Cell::new(None),
+            seg_last_frame_id: Cell::new(None),
             nv12_readback_staging: RefCell::new(None),
             dof_pyramid: RefCell::new(None),
             footage_copy: RefCell::new(None),
@@ -2141,6 +2147,9 @@ impl Compositor {
             bail!("webcam capture with zero dimensions ({width}x{height})");
         }
         self.ensure_seg_capture(width, height)?;
+        if let Some(cap) = self.seg_capture.borrow_mut().as_mut() {
+            cap.in_flight[0] = false;
+        }
 
         let cap = self.seg_capture.borrow();
         let cap = cap.as_ref().expect("created just above");
@@ -2203,36 +2212,50 @@ impl Compositor {
         let mut cap_guard = self.seg_capture.borrow_mut();
         let cap = cap_guard.as_mut().expect("created just above");
 
-        // 1. Harvest previous in-flight staging slot without ever blocking the GPU queue.
-        let read_idx = 1 - cap.write_idx;
+        // 1. Harvest any completed staging slot without ever blocking the GPU queue. Check the
+        //    newer slot (`1 - write_idx`) first so we always keep the freshest completed frame,
+        //    and also drain the older slot (`write_idx`) so two simultaneously in-flight slots
+        //    can never jam the ring.
         let mut got_frame = false;
-        if cap.in_flight[read_idx] {
+        let order = [1 - cap.write_idx, cap.write_idx];
+        for idx in order {
+            if !cap.in_flight[idx] {
+                continue;
+            }
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             match self.ctx.Map(
-                &cap.staging[read_idx],
+                &cap.staging[idx],
                 0,
                 D3D11_MAP_READ,
                 D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
                 Some(&mut mapped),
             ) {
                 Ok(()) => {
-                    Self::copy_mapped_rgba_to_rgb(&mapped, width, height, out);
-                    self.ctx.Unmap(&cap.staging[read_idx], 0);
-                    cap.in_flight[read_idx] = false;
-                    got_frame = true;
+                    if !got_frame {
+                        Self::copy_mapped_rgba_to_rgb(&mapped, width, height, out);
+                        got_frame = true;
+                    }
+                    self.ctx.Unmap(&cap.staging[idx], 0);
+                    cap.in_flight[idx] = false;
                 }
                 Err(err) if err.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
                     // GPU still finishing previous copy — never stall the compose thread!
                 }
                 Err(_) => {
-                    cap.in_flight[read_idx] = false;
+                    cap.in_flight[idx] = false;
                 }
             }
         }
 
-        // 2. Kick the next asynchronous CopyResource into `write_idx` if idle.
-        let wi = cap.write_idx;
-        if !cap.in_flight[wi] {
+        // 2. Kick the next asynchronous CopyResource into whichever slot is idle (prefer write_idx).
+        let kick_idx = if !cap.in_flight[cap.write_idx] {
+            Some(cap.write_idx)
+        } else if !cap.in_flight[1 - cap.write_idx] {
+            Some(1 - cap.write_idx)
+        } else {
+            None
+        };
+        if let Some(wi) = kick_idx {
             let rtv = cap.rtv.clone();
             let rt = cap.rt.clone();
             let dst_staging = cap.staging[wi].clone();
@@ -2266,12 +2289,8 @@ impl Compositor {
         Ok(got_frame)
     }
 
-    /// Publie le masque de segmentation du sujet webcam (R8, `width`x`height`, 0 = fond).
-    ///
-    /// Appelé depuis le thread d'inférence, pas depuis le thread de rendu — d'où le
-    /// `SetMultithreadProtected(true)` posé à la création du device (`d3d_windows.rs`). La
-    /// texture est `DYNAMIC` et réécrite en place ; elle n'est recréée que si la résolution du
-    /// modèle change, ce qui n'arrive pas en régime établi.
+    /// Publie un masque R8 hérité (`width`x`height`, 0 = fond) en l'empaquetant en coefficients
+    /// Color Guided Filter identité `(0, 0, 0, m/255)` en `RGBA16Float`.
     pub fn set_webcam_mask(&self, data: &[u8], width: u32, height: u32) -> Result<()> {
         if width == 0 || height == 0 {
             bail!("webcam mask with zero dimensions ({width}x{height})");
@@ -2279,6 +2298,23 @@ impl Compositor {
         let expected = (width as usize) * (height as usize);
         if data.len() < expected {
             bail!("webcam mask too short: {} bytes for {width}x{height}", data.len());
+        }
+        let packed = crate::segmentation::pack_r8_mask_as_guided_rgba16f(&data[..expected]);
+        self.set_webcam_mask_rgba16f(&packed, width, height)
+    }
+
+    /// Publie les coefficients Color Guided Filter `(ā_r, ā_g, ā_b, b̄)` en `RGBA16Float`
+    /// (`4 * width * height` demi-flottants IEEE-754) dans le slot `t3` (`texMask`).
+    pub fn set_webcam_mask_rgba16f(&self, data: &[u16], width: u32, height: u32) -> Result<()> {
+        if width == 0 || height == 0 {
+            bail!("webcam mask with zero dimensions ({width}x{height})");
+        }
+        let expected = (width as usize) * (height as usize) * 4;
+        if data.len() < expected {
+            bail!(
+                "webcam RGBA16F mask too short: {} u16s for {width}x{height}",
+                data.len()
+            );
         }
 
         let mut slot = self.webcam_mask.borrow_mut();
@@ -2289,7 +2325,7 @@ impl Compositor {
                 Height: height,
                 MipLevels: 1,
                 ArraySize: 1,
-                Format: DXGI_FORMAT_R8_UNORM,
+                Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 Usage: D3D11_USAGE_DYNAMIC,
                 BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
@@ -2305,15 +2341,15 @@ impl Compositor {
         }
 
         let mask = slot.as_ref().expect("allocated just above");
+        let row_bytes = (width as usize) * 8;
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(&mask.tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
-            // `RowPitch` n'est pas `width` : le driver aligne les lignes, donc on recopie
-            // ligne à ligne plutôt que d'un bloc.
+            let src_bytes = data.as_ptr() as *const u8;
             for row in 0..height as usize {
                 let dst = (mapped.pData as *mut u8).add(row * mapped.RowPitch as usize);
-                let src = data.as_ptr().add(row * width as usize);
-                std::ptr::copy_nonoverlapping(src, dst, width as usize);
+                let src = src_bytes.add(row * row_bytes);
+                std::ptr::copy_nonoverlapping(src, dst, row_bytes);
             }
             self.ctx.Unmap(&mask.tex, 0);
         }
@@ -2369,18 +2405,15 @@ impl Compositor {
             }
         }
 
-        if let Some(mask) = self.seg_inbox.lock().unwrap().take() {
-            self.set_webcam_mask(
-                &mask,
-                crate::segmentation::MODEL_WIDTH,
-                crate::segmentation::MODEL_HEIGHT,
-            )?;
+        if let Some((gf, mw, mh)) = self.seg_inbox.lock().unwrap().take() {
+            self.set_webcam_mask_rgba16f(&gf, mw, mh)?;
             self.seg_mask_fresh.set(true);
         }
 
         // La cadence horloge est le bon réglage en preview et le mauvais à l'export, où les
         // frames défilent aussi vite que la machine décode : le nombre de frames couvertes par
-        // un masque dépendrait alors de la charge. En déterministe, une inférence par frame.
+        // un masque dépendrait alors de la charge. En déterministe, une inférence par frame
+        // webcam unique (déduplication exacte quand l'export 60 fps répète une frame 30 fps).
         if !self.seg_deterministic.get()
             && !self.seg_rate.borrow_mut().should_run(std::time::Instant::now())
         {
@@ -2388,37 +2421,33 @@ impl Compositor {
         }
         let mut scratch = self.seg_scratch.borrow_mut();
         if self.seg_deterministic.get() {
-            // La frame ENTIÈRE, pas le sous-rect dessiné : un crop utilisateur serré amputerait
-            // le sujet en entrée du modèle, et le masque serait faux là où il compte le plus.
-            // Le shader ramène ses coordonnées dans cet espace via `fx.xy`.
-            self.capture_webcam_rgb(
-                wy,
-                wuv,
-                [0.0, 0.0, valid[0], valid[1]],
-                crate::segmentation::MODEL_WIDTH,
-                crate::segmentation::MODEL_HEIGHT,
-                &mut scratch,
-            )?;
-            // Synchrone : le masque doit exister avant que cette frame ne soit composée, sinon
-            // on retombe sur le défaut qu'on corrige. Une inférence ratée laisse le masque
-            // précédent, comme le fait le worker.
+            let cur_id = self.seg_webcam_frame_id.get();
+            if cur_id.is_some()
+                && cur_id == self.seg_last_frame_id.get()
+                && self.webcam_mask.borrow().is_some()
+            {
+                return Ok(());
+            }
+            let (mw, mh) = match self.seg_sync.borrow().as_ref() {
+                Some(seg) => (seg.input_width(), seg.input_height()),
+                None => return Ok(()),
+            };
+            self.capture_webcam_rgb(wy, wuv, [0.0, 0.0, valid[0], valid[1]], mw, mh, &mut scratch)?;
             let mut sync = self.seg_sync.borrow_mut();
             if let Some(seg) = sync.as_mut() {
-                match seg.run(&scratch) {
-                    Ok(mask) => {
-                        let mask = mask.to_vec();
+                match seg.run_guided_rgba16f(&scratch) {
+                    Ok(gf) => {
+                        let gf = gf.to_vec();
                         drop(sync);
-                        self.set_webcam_mask(
-                            &mask,
-                            crate::segmentation::MODEL_WIDTH,
-                            crate::segmentation::MODEL_HEIGHT,
-                        )?;
+                        self.set_webcam_mask_rgba16f(&gf, mw, mh)?;
+                        self.seg_last_frame_id.set(cur_id);
                         self.seg_mask_fresh.set(true);
                     }
                     Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
+            let (mw, mh) = (w.input_width(), w.input_height());
             // Non-blocking ping-pong capture in live preview (never stalls GPU queue during scrub!).
             // Only the very first paused enable (no mask yet, not scrubbing) reads immediately so
             // the first mask lands in ~10 ms without needing a second UI frame.
@@ -2427,8 +2456,8 @@ impl Compositor {
                 wy,
                 wuv,
                 [0.0, 0.0, valid[0], valid[1]],
-                crate::segmentation::MODEL_WIDTH,
-                crate::segmentation::MODEL_HEIGHT,
+                mw,
+                mh,
                 blocking_first,
                 &mut scratch,
             )? {
@@ -2448,25 +2477,27 @@ impl Compositor {
         if self.seg_worker.borrow().is_some() || self.seg_sync.borrow().is_some() {
             return Ok(());
         }
-        let segmenter = crate::segmentation::Segmenter::load(model_path)?;
-        // En déterministe, le segmenteur reste ici : l'inférence tourne sur le thread de rendu,
-        // donc le masque de la frame N est prêt AVANT qu'elle ne soit composée. Le worker est un
-        // choix de preview — ne jamais bloquer l'affichage — et c'est exactement ce qui rend
-        // l'export irreproductible, le masque arrivant quelques frames plus tard selon la charge.
+        // In offline deterministic export (no 60 Hz UI render loop competing for cores), allow up
+        // to 4 intra-op threads so 320x192 segmentation stays fast alongside hardware encode.
         if self.seg_deterministic.get() {
+            let export_threads = std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(2, 4))
+                .unwrap_or(2);
+            let segmenter =
+                crate::segmentation::Segmenter::load_with_threads(model_path, export_threads)?;
             *self.seg_sync.borrow_mut() = Some(segmenter);
             return Ok(());
         }
+        let segmenter = crate::segmentation::Segmenter::load(model_path)?;
         let inbox = std::sync::Arc::clone(&self.seg_inbox);
         let on_ready = self.seg_mask_ready_cb.borrow().clone();
-        let worker = crate::segmentation::SegmentationWorker::spawn(segmenter, move |mask, _, _| {
-            // Écrase le masque précédent s'il n'a pas encore été téléversé : c'est le plus
-            // récent qui vaut, jamais une file.
-            *inbox.lock().unwrap() = Some(mask.to_vec());
-            if let Some(ref cb) = on_ready {
-                cb();
-            }
-        });
+        let worker =
+            crate::segmentation::SegmentationWorker::spawn_guided(segmenter, move |gf, w, h| {
+                *inbox.lock().unwrap() = Some((gf.to_vec(), w, h));
+                if let Some(ref cb) = on_ready {
+                    cb();
+                }
+            });
         *self.seg_worker.borrow_mut() = Some(worker);
         Ok(())
     }
@@ -2482,6 +2513,25 @@ impl Compositor {
         self.seg_rate.borrow_mut().reset();
         *self.seg_failed.borrow_mut() = false;
         self.seg_mask_fresh.set(false);
+        self.seg_webcam_frame_id.set(None);
+        self.seg_last_frame_id.set(None);
+    }
+
+    /// Reset Motion-Adaptive Temporal EMA history and export frame cache on seek, clip switch,
+    /// or export start (`Preview == Export` determinism).
+    pub fn reset_segmentation_temporal(&self) {
+        if let Some(seg) = self.seg_sync.borrow_mut().as_mut() {
+            seg.reset_temporal();
+        }
+        if let Some(w) = self.seg_worker.borrow().as_ref() {
+            w.reset_temporal();
+        }
+        self.seg_last_frame_id.set(None);
+    }
+
+    /// Tag the decoded webcam frame identity for deterministic export deduplication.
+    pub fn set_segmentation_webcam_frame_id(&self, id: Option<u64>) {
+        self.seg_webcam_frame_id.set(id);
     }
 
     pub fn set_segmentation_mask_ready_callback(
@@ -2548,6 +2598,8 @@ impl Compositor {
         // Et le masque que le worker démonté avait peut-être déjà déposé : il vient de l'autre
         // mode, il n'a rien à faire sur la première frame de celui-ci.
         *self.seg_inbox.lock().unwrap() = None;
+        self.seg_webcam_frame_id.set(None);
+        self.seg_last_frame_id.set(None);
     }
 
     /// Éteint l'effet : la webcam se redessine telle quelle à la frame suivante.
@@ -5042,5 +5094,448 @@ mod tests {
         // 270 deg CW: top white half rotates to the LEFT half; bottom black half rotates to the RIGHT.
         let (left270, right270) = render(270);
         assert!(left270 > 235 && right270 < 20, "270 deg CW expected left=white right=black, got ({left270}, {right270})");
+    }
+
+    /// Build a D3D11 NV12 texture + AVFrame from an RGB8 buffer (`tex_w x tex_h`), with
+    /// visible dimensions `valid_w x valid_h` (`<= tex_w x tex_h`, mirroring D3D11VA stride
+    /// alignment padding). Uses BT.709 limited range (exact inverse of `yuv709_limited`).
+    fn nv12_frame_from_rgb(
+        gpu: &crate::d3d::Gpu,
+        rgb: &[u8],
+        tex_w: u32,
+        tex_h: u32,
+        valid_w: u32,
+        valid_h: u32,
+    ) -> (Box<AVFrame>, ID3D11Texture2D) {
+        let (tw, th) = (tex_w as usize, tex_h as usize);
+        assert_eq!(rgb.len(), tw * th * 3);
+        let mut nv12 = vec![128u8; tw * th * 3 / 2];
+        let to_yuv = |r: f32, g: f32, b: f32| -> (u8, f32, f32) {
+            let y = (16.0 + 219.0 * (0.2126 * r + 0.7152 * g + 0.0722 * b))
+                .round()
+                .clamp(16.0, 235.0) as u8;
+            let u = 128.0 + 224.0 * (-0.114572 * r - 0.385428 * g + 0.5 * b);
+            let v = 128.0 + 224.0 * (0.5 * r - 0.454153 * g - 0.045847 * b);
+            (y, u, v)
+        };
+        for row in 0..th {
+            for col in 0..tw {
+                let i = (row * tw + col) * 3;
+                let (y, _, _) = to_yuv(
+                    rgb[i] as f32 / 255.0,
+                    rgb[i + 1] as f32 / 255.0,
+                    rgb[i + 2] as f32 / 255.0,
+                );
+                nv12[row * tw + col] = y;
+            }
+        }
+        let uv_base = tw * th;
+        for row in (0..th).step_by(2) {
+            for col in (0..tw).step_by(2) {
+                let mut u_sum = 0.0f32;
+                let mut v_sum = 0.0f32;
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let i = ((row + dy) * tw + (col + dx)) * 3;
+                        let (_, u, v) = to_yuv(
+                            rgb[i] as f32 / 255.0,
+                            rgb[i + 1] as f32 / 255.0,
+                            rgb[i + 2] as f32 / 255.0,
+                        );
+                        u_sum += u;
+                        v_sum += v;
+                    }
+                }
+                let uv_idx = uv_base + (row / 2) * tw + col;
+                nv12[uv_idx] = (u_sum * 0.25).round().clamp(16.0, 240.0) as u8;
+                nv12[uv_idx + 1] = (v_sum * 0.25).round().clamp(16.0, 240.0) as u8;
+            }
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: tex_w,
+            Height: tex_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: nv12.as_ptr().cast(),
+            SysMemPitch: tex_w,
+            SysMemSlicePitch: 0,
+        };
+        unsafe {
+            let mut tex: Option<ID3D11Texture2D> = None;
+            gpu.device.CreateTexture2D(&desc, Some(&init), Some(&mut tex)).expect("NV12");
+            let tex = tex.expect("NV12");
+            let mut frame: Box<AVFrame> = Box::new(std::mem::zeroed());
+            frame.data[0] = tex.as_raw() as *mut u8;
+            frame.width = valid_w as i32;
+            frame.height = valid_h as i32;
+            (frame, tex)
+        }
+    }
+
+    fn camera_only_effect_scene(
+        out_w: u32,
+        out_h: u32,
+        bg_hex: &str,
+        effect: serde_json::Value,
+    ) -> Scene {
+        let json = serde_json::json!({
+            "clips": [],
+            "layout": {
+                "preset": "camera-only",
+                "webcamSize": 1.0,
+                "webcamShape": "rectangle",
+                "webcamMirror": false,
+                "webcamPosition": null,
+                "webcamReactiveZoom": false,
+                "webcamRect": { "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 },
+                "webcamRadiusFrac": 0.0
+            },
+            "effects": { "padding": 0.0, "blur": false, "shadow": 0.0, "roundnessFrac": 0.0, "motionBlur": 0.0 },
+            "background": { "kind": "color", "color": bg_hex },
+            "zoomRegions": [],
+            "cursor": { "show": false, "size": 1.0, "smoothing": 0.0, "motionBlur": 0.0, "clickBounce": 0.0, "clipToBounds": false, "theme": "default" },
+            "output": { "width": out_w, "height": out_h, "fps": 60 },
+            "webcamEffect": effect
+        });
+        Scene::from_json(&json.to_string()).expect("camera-only scene")
+    }
+
+    /// GPU test 1: `RGBA16Float` Color Guided Filter (`eval_webcam_mask`) upsamples a 4x-coarser
+    /// (`16x16`) mask onto a sharp high-resolution (`64x64`) RGB edge on the GPU, eliminating the
+    /// bilinear blur seam of a raw `16x16` R8 mask.
+    #[test]
+    fn guided_filter_rgba16f_snaps_mask_to_sharp_webcam_edge_on_gpu() {
+        let Ok(gpu) = crate::d3d::Gpu::create_auto(false) else {
+            eprintln!("pas de device D3D11 — test sauté");
+            return;
+        };
+        let (w, h) = (64usize, 64usize);
+        let (mw, mh) = (16usize, 16usize);
+        let mut rgb_hi = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                if x < w / 2 {
+                    rgb_hi[i] = 20;
+                    rgb_hi[i + 1] = 30;
+                    rgb_hi[i + 2] = 190;
+                } else {
+                    rgb_hi[i] = 240;
+                    rgb_hi[i + 1] = 150;
+                    rgb_hi[i + 2] = 30;
+                }
+            }
+        }
+        let mut rgb_lo = vec![0u8; mw * mh * 3];
+        let mut mask_lo = vec![0.0f32; mw * mh];
+        for y in 0..mh {
+            for x in 0..mw {
+                let i = (y * mw + x) * 3;
+                if x < mw / 2 {
+                    rgb_lo[i] = 20;
+                    rgb_lo[i + 1] = 30;
+                    rgb_lo[i + 2] = 190;
+                    mask_lo[y * mw + x] = 0.0;
+                } else {
+                    rgb_lo[i] = 240;
+                    rgb_lo[i + 1] = 150;
+                    rgb_lo[i + 2] = 30;
+                    mask_lo[y * mw + x] = 1.0;
+                }
+            }
+        }
+        let mut scratch = crate::segmentation::GuidedFilterScratch::default();
+        let mut gf_rgba16f = Vec::new();
+        crate::segmentation::compute_color_guided_filter_rgba16f(
+            &rgb_lo,
+            &mask_lo,
+            mw,
+            mh,
+            crate::segmentation::GUIDED_FILTER_RADIUS,
+            crate::segmentation::GUIDED_FILTER_EPS,
+            &mut scratch,
+            &mut gf_rgba16f,
+        );
+
+        let (cam, _cam_tex) = nv12_frame_from_rgb(&gpu, &rgb_hi, w as u32, h as u32, w as u32, h as u32);
+        let raw_r8: Vec<u8> = mask_lo
+            .iter()
+            .map(|&v| (v * 255.0).round() as u8)
+            .collect();
+        let render_with_mask = |use_guided: bool| -> ([u8; 4], [u8; 4]) {
+            let comp = Compositor::new_sized(&gpu, w as u32, h as u32).expect("comp");
+            if use_guided {
+                comp.set_webcam_mask_rgba16f(&gf_rgba16f, mw as u32, mh as u32)
+                    .expect("set_webcam_mask_rgba16f");
+            } else {
+                comp.set_webcam_mask(&raw_r8, mw as u32, mh as u32).expect("set_webcam_mask");
+            }
+            let scene = camera_only_effect_scene(
+                w as u32,
+                h as u32,
+                "#00ff00",
+                serde_json::json!({ "mode": "transparent", "blurIntensity": 0.0 }),
+            );
+            comp.set_live_params(live_params_from_scene(&scene));
+            comp.set_has_webcam(true);
+            comp.set_scene(Some(scene));
+            unsafe { comp.compose_frame(&*cam, &*cam, 0.0, &fx_cfg()) }.expect("compose");
+            let (rw, _rh, rgba) = unsafe { comp.readback_direct() }.expect("readback");
+            let px = |x: u32, y: u32| -> [u8; 4] {
+                let i = ((y * rw + x) * 4) as usize;
+                [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+            };
+            // Inside the 4x bilinear transition zone (`x = 30` vs `x = 33`, between low-res texel
+            // centers 30 and 34): raw R8 blends halfway across the edge, whereas the Guided Filter
+            // snaps both pixels cleanly to full-resolution RGB.
+            (px(30, 32), px(33, 32))
+        };
+        let (left_raw, right_raw) = render_with_mask(false);
+        let (left_gf, right_gf) = render_with_mask(true);
+        assert!(
+            left_gf[1] > left_raw[1] && left_gf[1] >= 250 && left_gf[0] <= 5,
+            "guided filter did not snap left of 4x edge to pure green bg: raw={left_raw:?} gf={left_gf:?}"
+        );
+        assert!(
+            right_gf[0] > right_raw[0] + 10 && right_gf[0] >= 235,
+            "guided filter did not snap right of 4x edge to orange subject: raw={left_raw:?}/{right_raw:?} gf={left_gf:?}/{right_gf:?}"
+        );
+    }
+
+    /// GPU test 2: in-shader Edge Color Decontamination removes green background color spill
+    /// from semi-transparent edge pixels (`0.02 < person < 0.96`) without touching solid interior.
+    #[test]
+    fn edge_decontamination_removes_background_halo_without_altering_solid_interior() {
+        let Ok(gpu) = crate::d3d::Gpu::create_auto(false) else {
+            eprintln!("pas de device D3D11 — test sauté");
+            return;
+        };
+        let (w, h) = (64usize, 64usize);
+        let mut rgb = vec![0u8; w * h * 3];
+        let mut mask = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                if x < 30 {
+                    // Pure bright green background
+                    rgb[i] = 10;
+                    rgb[i + 1] = 235;
+                    rgb[i + 2] = 10;
+                    mask[y * w + x] = 0;
+                } else if x < 32 {
+                    // Contaminated fringe pixel (strong green halo mixed into edge)
+                    rgb[i] = 20;
+                    rgb[i + 1] = 230;
+                    rgb[i + 2] = 20;
+                    mask[y * w + x] = 128; // person ~ 0.50 -> enters decontamination band
+                } else {
+                    // Clean warm red foreground subject
+                    rgb[i] = 230;
+                    rgb[i + 1] = 40;
+                    rgb[i + 2] = 35;
+                    mask[y * w + x] = 255;
+                }
+            }
+        }
+        let (cam, _cam_tex) = nv12_frame_from_rgb(&gpu, &rgb, w as u32, h as u32, w as u32, h as u32);
+        let comp = Compositor::new_sized(&gpu, w as u32, h as u32).expect("comp");
+        comp.set_has_webcam(true);
+        comp.set_webcam_mask(&mask, w as u32, h as u32).expect("mask");
+        let scene = camera_only_effect_scene(
+            w as u32,
+            h as u32,
+            "#000000",
+            serde_json::json!({
+                "mode": "custom",
+                "blurIntensity": 0.0,
+                "background": { "kind": "color", "color": "#101828" }
+            }),
+        );
+        comp.set_live_params(live_params_from_scene(&scene));
+        comp.set_has_webcam(true);
+        comp.set_scene(Some(scene));
+        unsafe { comp.compose_frame(&*cam, &*cam, 0.0, &fx_cfg()) }.expect("compose");
+        let (rw, _rh, rgba) = unsafe { comp.readback_direct() }.expect("readback");
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * rw + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let fringe = px(31, 32);
+        let interior = px(48, 32);
+        let bg = px(10, 32);
+        assert!(
+            interior[0] > 210 && interior[1] < 60,
+            "solid interior was altered by decontamination: {interior:?}"
+        );
+        assert!(
+            bg[0] < 30 && bg[1] < 40 && bg[2] < 60,
+            "custom dark navy background did not render cleanly: {bg:?}"
+        );
+        // Without decontamination, fringe = lerp(#101828, #14e614, 0.5) => R~18, G~127 (green halo!).
+        // With inward foreground gather, fringe replaces the green spill with clean red => R > G!
+        assert!(
+            fringe[0] > fringe[1] + 25,
+            "fringe pixel retained green halo instead of decontaminating toward red subject: {fringe:?}"
+        );
+    }
+
+    /// GPU test 3: fixed `blur_webcam_bg` weights Vogel taps by `(1 - tap_mask)` so a bright
+    /// foreground subject never bleeds a halo into a dark blurred background, AND clamps taps to
+    /// `valid_uv = fx.xy` so hardware-aligned NV12 padding never bleeds in from the right/bottom.
+    #[test]
+    fn blur_webcam_bg_eliminates_foreground_bleed_and_clamps_nv12_valid_uv() {
+        let Ok(gpu) = crate::d3d::Gpu::create_auto(false) else {
+            eprintln!("pas de device D3D11 — test sauté");
+            return;
+        };
+        let (tex_w, tex_h) = (128usize, 128usize);
+        let (valid_w, valid_h) = (96usize, 96usize);
+        let mut rgb = vec![0u8; tex_w * tex_h * 3];
+        let mut mask = vec![0u8; valid_w * valid_h];
+        for y in 0..tex_h {
+            for x in 0..tex_w {
+                let i = (y * tex_w + x) * 3;
+                let in_padding = x >= valid_w || y >= valid_h;
+                let in_subject = (32..64).contains(&x) && (32..64).contains(&y);
+                if in_padding || in_subject {
+                    // Blazing white foreground subject & blazing white NV12 padding margin
+                    rgb[i] = 255;
+                    rgb[i + 1] = 255;
+                    rgb[i + 2] = 255;
+                } else {
+                    // Dark background
+                    rgb[i] = 8;
+                    rgb[i + 1] = 8;
+                    rgb[i + 2] = 8;
+                }
+                if !in_padding {
+                    mask[y * valid_w + x] = if in_subject { 255 } else { 0 };
+                }
+            }
+        }
+        let (cam, _cam_tex) = nv12_frame_from_rgb(
+            &gpu,
+            &rgb,
+            tex_w as u32,
+            tex_h as u32,
+            valid_w as u32,
+            valid_h as u32,
+        );
+        let comp = Compositor::new_sized(&gpu, valid_w as u32, valid_h as u32).expect("comp");
+        comp.set_has_webcam(true);
+        comp.set_webcam_mask(&mask, valid_w as u32, valid_h as u32).expect("mask");
+        let scene = camera_only_effect_scene(
+            valid_w as u32,
+            valid_h as u32,
+            "#000000",
+            serde_json::json!({ "mode": "blur", "blurIntensity": 1.0 }),
+        );
+        comp.set_live_params(live_params_from_scene(&scene));
+        comp.set_has_webcam(true);
+        comp.set_scene(Some(scene));
+        unsafe { comp.compose_frame(&*cam, &*cam, 0.0, &fx_cfg()) }.expect("compose");
+        let (rw, _rh, rgba) = unsafe { comp.readback_direct() }.expect("readback");
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * rw + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let subject_center = px(48, 48);
+        let near_subject_bg = px(28, 48); // 4px outside white subject, well inside blur radius
+        let near_padding_bg = px(93, 48); // 3px inside valid NV12 edge next to white padding
+        assert!(
+            subject_center[0] > 235,
+            "subject center should remain bright white: {subject_center:?}"
+        );
+        assert!(
+            near_subject_bg[0] < 30,
+            "bright foreground bled into dark blurred background: {near_subject_bg:?}"
+        );
+        assert!(
+            near_padding_bg[0] < 30,
+            "white NV12 padding beyond fx.xy bled into blurred background: {near_padding_bg:?}"
+        );
+    }
+
+    /// GPU test 4: deterministic export mode deduplicates consecutive frames sharing the same
+    /// `webcam_frame_id` and resets temporal state cleanly on seek/clip switch.
+    #[test]
+    fn deterministic_export_dedup_and_temporal_reset() {
+        if !crate::segmentation::runtime_available() {
+            eprintln!("ONNX Runtime absent (ORT_DYLIB_PATH) — test sauté");
+            return;
+        }
+        let model = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx");
+        if !model.is_file() {
+            eprintln!("modèle absent ({}) — test sauté", model.display());
+            return;
+        }
+        let Ok(gpu) = crate::d3d::Gpu::create_auto(false) else {
+            eprintln!("pas de device D3D11 — test sauté");
+            return;
+        };
+        let (w, h) = (320u32, 192u32);
+        let rgb_a = vec![128u8; (w * h * 3) as usize];
+        let mut rgb_b = vec![20u8; (w * h * 3) as usize];
+        for y in 40..180 {
+            for x in 100..220 {
+                let i = ((y * w + x) * 3) as usize;
+                rgb_b[i] = 220;
+                rgb_b[i + 1] = 175;
+                rgb_b[i + 2] = 145;
+            }
+        }
+        let (cam_a, _ta) = nv12_frame_from_rgb(&gpu, &rgb_a, w, h, w, h);
+        let (cam_b, _tb) = nv12_frame_from_rgb(&gpu, &rgb_b, w, h, w, h);
+
+        let comp = Compositor::new_sized(&gpu, w, h).expect("comp");
+        comp.set_has_webcam(true);
+        comp.set_segmentation_deterministic(true);
+        let scene = camera_only_effect_scene(
+            w,
+            h,
+            "#00ff00",
+            serde_json::json!({
+                "mode": "transparent",
+                "blurIntensity": 0.0,
+                "modelPath": model.to_string_lossy()
+            }),
+        );
+        comp.set_live_params(live_params_from_scene(&scene));
+        comp.set_has_webcam(true);
+        comp.set_scene(Some(scene));
+
+        comp.reset_segmentation_temporal();
+        comp.set_segmentation_webcam_frame_id(Some(7));
+        unsafe { comp.compose_frame(&*cam_a, &*cam_a, 0.0, &fx_cfg()) }.expect("frame 1");
+        let (_, _, px1) = unsafe { comp.readback_direct() }.expect("rb1");
+
+        // Same webcam_frame_id (e.g. 60 fps export of 30 fps webcam): dedup skips inference and
+        // produces bit-identical output.
+        comp.set_segmentation_webcam_frame_id(Some(7));
+        unsafe { comp.compose_frame(&*cam_a, &*cam_a, 1.0 / 60.0, &fx_cfg()) }.expect("frame 2");
+        let (_, _, px2) = unsafe { comp.readback_direct() }.expect("rb2");
+        assert_eq!(px1, px2, "duplicate webcam_frame_id must be bit-identical");
+
+        // Advance frame ID + reset_segmentation_temporal: run twice and verify bit-for-bit
+        // determinism across independent export starts.
+        comp.reset_segmentation_temporal();
+        comp.set_segmentation_webcam_frame_id(Some(8));
+        unsafe { comp.compose_frame(&*cam_b, &*cam_b, 2.0 / 60.0, &fx_cfg()) }.expect("frame 3a");
+        let (_, _, run_a) = unsafe { comp.readback_direct() }.expect("rba");
+
+        comp.reset_segmentation_temporal();
+        comp.set_segmentation_webcam_frame_id(Some(8));
+        unsafe { comp.compose_frame(&*cam_b, &*cam_b, 2.0 / 60.0, &fx_cfg()) }.expect("frame 3b");
+        let (_, _, run_b) = unsafe { comp.readback_direct() }.expect("rbb");
+        assert_eq!(run_a, run_b, "reset_segmentation_temporal must yield bit-identical exports");
     }
 }

@@ -143,8 +143,16 @@ pub(crate) unsafe fn advance_decoder_to(
     target_source_time: f64,
     timeline_offset_sec: f64,
 ) -> Result<bool> {
+    Ok(advance_decoder_to_tracking(decoder, target_source_time, timeline_offset_sec)?.0)
+}
+
+unsafe fn advance_decoder_to_tracking(
+    decoder: &mut Decoder,
+    target_source_time: f64,
+    timeline_offset_sec: f64,
+) -> Result<(bool, bool)> {
     if decoder.cur_frame().is_null() {
-        return Ok(false);
+        return Ok((false, false));
     }
     // Defer GPU/IOSurface presentation until the target frame is selected: during 2x-16x
     // speed regions we skip intermediate decoded frames without paying redundant sws_scale
@@ -155,9 +163,9 @@ pub(crate) unsafe fn advance_decoder_to(
         match frame_step(next, timeline_offset_sec, target_source_time) {
             FrameStep::Hold => {
                 if advanced {
-                    return Ok(!decoder.present_committed()?.is_null());
+                    return Ok((!decoder.present_committed()?.is_null(), true));
                 }
-                return Ok(true);
+                return Ok((true, false));
             }
             FrameStep::Commit => {
                 decoder.adopt_peek_without_present()?;
@@ -165,7 +173,7 @@ pub(crate) unsafe fn advance_decoder_to(
             }
             FrameStep::CommitAndStop => {
                 decoder.adopt_peek_without_present()?;
-                return Ok(!decoder.present_committed()?.is_null());
+                return Ok((!decoder.present_committed()?.is_null(), true));
             }
         }
     }
@@ -581,8 +589,12 @@ unsafe fn walk_timeline(
     // suivrait la charge machine, et les premières frames sortiraient AVANT le premier masque,
     // donc avec le vrai arrière-plan de la webcam gravé dans le fichier.
     comp.set_segmentation_deterministic(true);
+    comp.reset_segmentation_temporal();
+    let mut webcam_frame_seq: u64 = 0;
 
     'clips: for (clip_index, clip) in clips.iter().enumerate() {
+        comp.reset_segmentation_temporal();
+        webcam_frame_seq = webcam_frame_seq.wrapping_add(1);
         // A completed inspection must not open or seek an unrelated later clip.
         if let Some(only) = only {
             if only.last().is_none_or(|&last| frames > last) {
@@ -812,6 +824,7 @@ unsafe fn walk_timeline(
                 // SAFETY: a local guard dropped at the end of this scope, so pools pop in LIFO order.
                 let _pool = unsafe { crate::autorelease::FramePool::new() };
                 let target_source_time = segment.source_time(segment_frame, out_fps as f64);
+                let mut webcam_caught_up = false;
                 if let Some(only) = only {
                     if only.last().is_none_or(|&last| *frames > last) {
                         return Ok(FrameWalk::StopTimeline);
@@ -826,6 +839,7 @@ unsafe fn walk_timeline(
                             target_source_time - clip.webcam_offset_sec,
                             (clip.source_start_sec - clip.webcam_offset_sec).max(0.0),
                         )?;
+                        webcam_caught_up = true;
                     }
                 }
                 {
@@ -838,14 +852,25 @@ unsafe fn walk_timeline(
                 if sf.is_null() {
                     return Ok(FrameWalk::EndClip);
                 }
+                let mut webcam_has_frame = false;
                 let wf = if let Some(wdec) = wdec.as_deref_mut() {
-                    {
+                    let advanced = {
                         let _p =
                             crate::export_probe::scope(crate::export_probe::Stage::DecodeWebcam);
-                        if !advance_decoder_to(wdec, target_source_time, clip.webcam_offset_sec)? {
+                        let (ok, adv) = advance_decoder_to_tracking(
+                            wdec,
+                            target_source_time,
+                            clip.webcam_offset_sec,
+                        )?;
+                        if !ok {
                             return Ok(FrameWalk::EndClip);
                         }
+                        adv
+                    };
+                    if webcam_caught_up || advanced {
+                        webcam_frame_seq = webcam_frame_seq.wrapping_add(1);
                     }
+                    webcam_has_frame = true;
                     let wf = wdec.cur_frame();
                     if wf.is_null() {
                         return Ok(FrameWalk::EndClip);
@@ -855,6 +880,11 @@ unsafe fn walk_timeline(
                     sf
                 };
 
+                comp.set_segmentation_webcam_frame_id(if webcam_has_frame {
+                    Some(webcam_frame_seq)
+                } else {
+                    None
+                });
                 comp.set_timeline_time(Some(target_source_time as f32));
                 // Le temps de SORTIE, lui, ne saute ni aux coupes ni aux clips. Même
                 // arithmétique (f64 puis f32) que `ProgrammeClock::at` côté preview.
@@ -889,6 +919,7 @@ unsafe fn walk_timeline(
     comp.set_cursor_time(None);
     comp.set_timeline_time(None);
     comp.set_programme_time(None);
+    comp.set_segmentation_webcam_frame_id(None);
     // Le compositeur est réutilisé par la preview après un export : lui rendre sa cadence.
     comp.set_segmentation_deterministic(false);
     Ok(frames)

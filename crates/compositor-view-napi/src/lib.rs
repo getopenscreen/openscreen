@@ -98,22 +98,63 @@ impl Task for SegmentFrameTask {
     type JsValue = Buffer;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let rgb: Vec<u8> = self
-            .rgba
-            .chunks_exact(4)
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
-        // ponytail: une session ONNX chargée par appel (quelques dizaines de ms), parce qu'il
-        // n'y a qu'un appel par caméra et par ouverture du panneau. À garder en cache si un
-        // appelant se met à segmenter en continu.
         let mut segmenter = openscreen_compositor::segmentation::Segmenter::load(
             std::path::Path::new(&self.model_path),
         )
         .map_err(|e| Error::from_reason(format!("{e:#}")))?;
-        segmenter
+
+        let model_w = segmenter.input_width() as usize;
+        let model_h = segmenter.input_height() as usize;
+        let legacy_w = openscreen_compositor::segmentation::MODEL_WIDTH as usize;
+        let legacy_h = openscreen_compositor::segmentation::MODEL_HEIGHT as usize;
+        let src_pixels = self.rgba.len() / 4;
+        let (src_w, src_h) = if src_pixels == model_w * model_h {
+            (model_w, model_h)
+        } else {
+            (legacy_w, legacy_h)
+        };
+
+        let rgb: Vec<u8> = if src_w == model_w && src_h == model_h {
+            self.rgba
+                .chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect()
+        } else {
+            let mut out = Vec::with_capacity(model_w * model_h * 3);
+            for dy in 0..model_h {
+                let sy = ((dy * src_h) / model_h).min(src_h.saturating_sub(1));
+                for dx in 0..model_w {
+                    let sx = ((dx * src_w) / model_w).min(src_w.saturating_sub(1));
+                    let off = (sy * src_w + sx) * 4;
+                    if off + 3 <= self.rgba.len() {
+                        out.push(self.rgba[off]);
+                        out.push(self.rgba[off + 1]);
+                        out.push(self.rgba[off + 2]);
+                    } else {
+                        out.extend_from_slice(&[0, 0, 0]);
+                    }
+                }
+            }
+            out
+        };
+
+        let mask = segmenter
             .run(&rgb)
             .map(<[u8]>::to_vec)
-            .map_err(|e| Error::from_reason(format!("{e:#}")))
+            .map_err(|e| Error::from_reason(format!("{e:#}")))?;
+        if src_w == model_w && src_h == model_h {
+            return Ok(mask);
+        }
+        // Resample back to caller's RGBA dimensions (`MODEL_WIDTH x MODEL_HEIGHT`) for ABI compat.
+        let mut resampled = Vec::with_capacity(src_w * src_h);
+        for dy in 0..src_h {
+            let sy = ((dy * model_h) / src_h).min(model_h - 1);
+            for dx in 0..src_w {
+                let sx = ((dx * model_w) / src_w).min(model_w - 1);
+                resampled.push(mask[sy * model_w + sx]);
+            }
+        }
+        Ok(resampled)
     }
 
     fn resolve(&mut self, _env: Env, mask: Self::Output) -> Result<Self::JsValue> {

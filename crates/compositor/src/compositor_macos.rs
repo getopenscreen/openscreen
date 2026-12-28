@@ -280,20 +280,28 @@ const SEGMENTATION_SCRUB_HZ: u32 = 10;
 struct SegCapture {
     /// Cible de la passe de capture. `Private` : écrite par le GPU, jamais lue par le CPU.
     rt: metal::Texture,
-    /// Miroir CPU de `rt` (`cpu_storage`), rempli par blit dans le même command buffer.
-    read: metal::Texture,
+    /// Deux miroirs CPU en ping-pong (`cpu_storage`) + leurs command buffers en vol pour
+    /// capturer la webcam sans jamais bloquer la preview sur `wait_until_completed`.
+    read: [metal::Texture; 2],
+    cmd: [Option<metal::CommandBuffer>; 2],
+    write_idx: usize,
     width: u32,
     height: u32,
 }
 
-/// Texture du masque de segmentation, recréée seulement quand la résolution du modèle
-/// change — c'est-à-dire jamais, en régime établi. Pendant Metal de
-/// `compositor_windows::WebcamMask` : pas de vue à côté de la texture, un `MTLTexture` est
-/// déjà ce que `set_fragment_texture` prend.
+/// Texture du masque de segmentation en `RGBA16Float` (ping-pong à 2 slots pour éviter
+/// tout `self.sync()` lors de la mise à jour du masque en preview).
 struct WebcamMask {
-    tex: metal::Texture,
+    tex: [metal::Texture; 2],
+    active: usize,
     width: u32,
     height: u32,
+}
+
+impl WebcamMask {
+    fn active_tex(&self) -> &metal::Texture {
+        &self.tex[self.active]
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -462,9 +470,10 @@ pub struct Compositor {
     seg_sync: RefCell<Option<crate::segmentation::Segmenter>>,
     /// Export : cadence par frame et inférence synchrone, au lieu de l'horloge et du worker.
     seg_deterministic: std::cell::Cell<bool>,
-    /// Boîte aux lettres du worker. Le masque est déposé depuis le thread d'inférence et
-    /// téléversé depuis le thread de rendu : aucun appel Metal ne traverse de thread.
-    seg_inbox: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// Boîte aux lettres du worker. Les coefficients Color Guided Filter (`RGBA16F`) sont déposés
+    /// depuis le thread d'inférence et téléversés depuis le thread de rendu : aucun appel Metal ne
+    /// traverse de thread.
+    seg_inbox: std::sync::Arc<std::sync::Mutex<Option<(Vec<u16>, u32, u32)>>>,
     seg_rate: RefCell<crate::segmentation::RateLimiter>,
     /// Frame RGB réutilisée d'une capture à l'autre.
     seg_scratch: RefCell<Vec<u8>>,
@@ -474,6 +483,8 @@ pub struct Compositor {
     seg_mask_ready_cb: RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     seg_scrubbing: std::cell::Cell<bool>,
     seg_mask_fresh: std::cell::Cell<bool>,
+    seg_webcam_frame_id: std::cell::Cell<Option<u64>>,
+    seg_last_frame_id: std::cell::Cell<Option<u64>>,
 }
 
 /// Descripteur de texture — les six cibles ne diffèrent que par format, taille et
@@ -986,6 +997,8 @@ impl Compositor {
             seg_mask_ready_cb: RefCell::new(None),
             seg_scrubbing: std::cell::Cell::new(false),
             seg_mask_fresh: std::cell::Cell::new(false),
+            seg_webcam_frame_id: std::cell::Cell::new(None),
+            seg_last_frame_id: std::cell::Cell::new(None),
         })
     }
 
@@ -2501,6 +2514,58 @@ impl Compositor {
     /// Le buffer `out` est réutilisé d'un appel à l'autre : il est dimensionné au RGBA lu
     /// puis compacté sur place en RGB, ce qui laisse sa capacité au maximum des deux et ne
     /// réalloue donc plus après la première capture.
+    fn ensure_seg_capture(&self, width: u32, height: u32) {
+        let mut slot = self.seg_capture.borrow_mut();
+        if !matches!(slot.as_ref(), Some(c) if c.width == width && c.height == height) {
+            let mk_read = || {
+                make_texture(
+                    &self.gpu.device,
+                    metal::MTLPixelFormat::RGBA8Unorm,
+                    width,
+                    height,
+                    cpu_storage(&self.gpu.device),
+                    metal::MTLTextureUsage::ShaderRead,
+                )
+            };
+            *slot = Some(SegCapture {
+                rt: make_texture(
+                    &self.gpu.device,
+                    metal::MTLPixelFormat::RGBA8Unorm,
+                    width,
+                    height,
+                    metal::MTLStorageMode::Private,
+                    metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead,
+                ),
+                read: [mk_read(), mk_read()],
+                cmd: [None, None],
+                write_idx: 0,
+                width,
+                height,
+            });
+        }
+    }
+
+    fn read_metal_rgba_to_rgb(tex: &metal::Texture, width: u32, height: u32, out: &mut Vec<u8>) {
+        let (w, h) = (width as usize, height as usize);
+        out.resize(w * h * 4, 0);
+        tex.get_bytes(
+            out.as_mut_ptr() as *mut std::ffi::c_void,
+            (w * 4) as u64,
+            metal::MTLRegion {
+                origin: metal::MTLOrigin { x: 0, y: 0, z: 0 },
+                size: metal::MTLSize { width: w as u64, height: h as u64, depth: 1 },
+            },
+            0,
+        );
+        for i in 0..w * h {
+            let (r, g, b) = (out[i * 4], out[i * 4 + 1], out[i * 4 + 2]);
+            out[i * 3] = r;
+            out[i * 3 + 1] = g;
+            out[i * 3 + 2] = b;
+        }
+        out.truncate(w * h * 3);
+    }
+
     pub unsafe fn capture_webcam_rgb(
         &self,
         wy: &metal::Texture,
@@ -2515,43 +2580,19 @@ impl Compositor {
                 "webcam capture with zero dimensions ({width}x{height})"
             ));
         }
+        self.ensure_seg_capture(width, height);
         {
-            let mut slot = self.seg_capture.borrow_mut();
-            if !matches!(slot.as_ref(), Some(c) if c.width == width && c.height == height) {
-                *slot = Some(SegCapture {
-                    rt: make_texture(
-                        &self.gpu.device,
-                        metal::MTLPixelFormat::RGBA8Unorm,
-                        width,
-                        height,
-                        metal::MTLStorageMode::Private,
-                        metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead,
-                    ),
-                    read: make_texture(
-                        &self.gpu.device,
-                        metal::MTLPixelFormat::RGBA8Unorm,
-                        width,
-                        height,
-                        cpu_storage(&self.gpu.device),
-                        metal::MTLTextureUsage::ShaderRead,
-                    ),
-                    width,
-                    height,
-                });
+            let mut cap_guard = self.seg_capture.borrow_mut();
+            let cap = cap_guard.as_mut().expect("created just above");
+            if let Some(prev) = cap.cmd[0].take() {
+                prev.wait_until_completed();
             }
         }
         let slot = self.seg_capture.borrow();
         let cap = slot.as_ref().expect("created just above");
 
-        // Command buffer PROPRE, et surtout PAS `submit`/`sync` : `sync` attend `last_cmd`,
-        // et `read_nv12_scaled` compte sur `last_cmd` pour être le buffer de `render_nv12`.
-        // Le remplacer ici ferait attendre la capture au lieu de la conversion NV12, et le
-        // readback d'encodage lirait des plans que rien n'a encore écrits.
         let cmd_buf = self.gpu.context.new_command_buffer();
         {
-            // Plein cadre de la cible, sans coins ni motion blur : le modèle veut l'image,
-            // pas la mise en forme. `fx` reste à zéro — la branche de masque du shader ne
-            // doit surtout pas se prendre sur la capture qui l'alimente.
             let enc = self.begin_pass(
                 cmd_buf,
                 &cap.rt,
@@ -2575,46 +2616,111 @@ impl Compositor {
             enc.end_encoding();
         }
         let blit = cmd_buf.new_blit_command_encoder();
-        copy_for_cpu(blit, &cap.rt, &cap.read, width, height);
+        copy_for_cpu(blit, &cap.rt, &cap.read[0], width, height);
         blit.end_encoding();
         cmd_buf.commit();
         cmd_buf.wait_until_completed();
 
-        let (w, h) = (width as usize, height as usize);
-        out.resize(w * h * 4, 0);
-        cap.read.get_bytes(
-            out.as_mut_ptr() as *mut std::ffi::c_void,
-            (w * 4) as u64,
-            metal::MTLRegion {
-                origin: metal::MTLOrigin { x: 0, y: 0, z: 0 },
-                size: metal::MTLSize { width: w as u64, height: h as u64, depth: 1 },
-            },
-            0,
-        );
-        // RGBA → RGB sur place : le modèle n'a pas de canal alpha en entrée. La destination
-        // (`3i`) court derrière la source (`4i`), donc aucune écriture n'écrase un octet pas
-        // encore lu.
-        for i in 0..w * h {
-            let (r, g, b) = (out[i * 4], out[i * 4 + 1], out[i * 4 + 2]);
-            out[i * 3] = r;
-            out[i * 3 + 1] = g;
-            out[i * 3 + 2] = b;
-        }
-        out.truncate(w * h * 3);
+        Self::read_metal_rgba_to_rgb(&cap.read[0], width, height, out);
         Ok(())
     }
 
-    /// Publie le masque de segmentation du sujet webcam (R8, `width`x`height`, 0 = fond).
-    ///
-    /// La texture est écrivable par le CPU (`cpu_storage`) et réécrite en place par
-    /// `replace_region` ; elle n'est recréée que si la résolution du modèle change, ce qui
-    /// n'arrive pas en régime établi.
-    ///
-    /// Réécrire une texture que le GPU pourrait encore lire serait une course — ici il ne
-    /// le peut pas : les trois chemins de frame macOS drainent la file avant de rendre la
-    /// main (`readback_direct` et `rgb_to_nv12` font `submit` + `sync`, `read_nv12_scaled`
-    /// fait `sync`), donc plus rien n'est en vol quand `compose_frame` rappelle
-    /// `pump_segmentation`. C'est ce qui dispense d'un double buffer, pas la chance.
+    /// Ping-pong non-blocking webcam RGB capture for live preview (parity with Windows D3D11):
+    /// harvests the previous slot once its Metal command buffer has completed (zero GPU stall)
+    /// and kicks the next blit asynchronously into the alternating slot.
+    unsafe fn capture_webcam_rgb_nonblocking(
+        &self,
+        wy: &metal::Texture,
+        wuv: &metal::Texture,
+        src: [f32; 4],
+        width: u32,
+        height: u32,
+        blocking_first: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        if blocking_first {
+            self.capture_webcam_rgb(wy, wuv, src, width, height, out)?;
+            return Ok(true);
+        }
+        if width == 0 || height == 0 {
+            return Err(anyhow!(
+                "webcam capture with zero dimensions ({width}x{height})"
+            ));
+        }
+        self.ensure_seg_capture(width, height);
+
+        let mut cap_guard = self.seg_capture.borrow_mut();
+        let cap = cap_guard.as_mut().expect("created just above");
+
+        // 1. Harvest any completed slot without blocking the preview render thread. Check the
+        //    newer slot (`1 - write_idx`) first so we keep the freshest frame, and also drain the
+        //    older slot (`write_idx`) so two simultaneously in-flight slots can never jam the ring.
+        let mut got_frame = false;
+        let order = [1 - cap.write_idx, cap.write_idx];
+        for idx in order {
+            if let Some(cb) = cap.cmd[idx].as_ref() {
+                match cb.status() {
+                    metal::MTLCommandBufferStatus::Completed => {
+                        if !got_frame {
+                            Self::read_metal_rgba_to_rgb(&cap.read[idx], width, height, out);
+                            got_frame = true;
+                        }
+                        cap.cmd[idx] = None;
+                    }
+                    metal::MTLCommandBufferStatus::Error => {
+                        cap.cmd[idx] = None;
+                    }
+                    _ => {
+                        // Still running on GPU — never stall preview!
+                    }
+                }
+            }
+        }
+
+        // 2. Kick next async render+blit into whichever slot is idle (prefer write_idx).
+        let kick_idx = if cap.cmd[cap.write_idx].is_none() {
+            Some(cap.write_idx)
+        } else if cap.cmd[1 - cap.write_idx].is_none() {
+            Some(1 - cap.write_idx)
+        } else {
+            None
+        };
+        if let Some(wi) = kick_idx {
+            let cmd_buf = self.gpu.context.new_command_buffer();
+            {
+                let enc = self.begin_pass(
+                    cmd_buf,
+                    &cap.rt,
+                    Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 1.0)),
+                    &self.pipeline_main,
+                )?;
+                self.draw_video(
+                    enc,
+                    &LayerCB {
+                        dst: [0.0, 0.0, 1.0, 1.0],
+                        src,
+                        quad_px: [width as f32, height as f32],
+                        mode: 0.0,
+                        color: [0.0, 0.0, 0.0, 1.0],
+                        mb: [1.0, 1.0, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                    wy,
+                    wuv,
+                );
+                enc.end_encoding();
+            }
+            let blit = cmd_buf.new_blit_command_encoder();
+            copy_for_cpu(blit, &cap.rt, &cap.read[wi], width, height);
+            blit.end_encoding();
+            cmd_buf.commit();
+            cap.cmd[wi] = Some(cmd_buf.to_owned());
+            cap.write_idx = 1 - wi;
+        }
+        Ok(got_frame)
+    }
+
+    /// Publie un masque R8 hérité (`width`x`height`, 0 = fond) empaqueté en `RGBA16Float`.
     pub fn set_webcam_mask(&self, data: &[u8], width: u32, height: u32) -> Result<()> {
         if width == 0 || height == 0 {
             return Err(anyhow!("webcam mask with zero dimensions ({width}x{height})"));
@@ -2626,41 +2732,59 @@ impl Compositor {
                 data.len()
             ));
         }
+        let packed = crate::segmentation::pack_r8_mask_as_guided_rgba16f(&data[..expected]);
+        self.set_webcam_mask_rgba16f(&packed, width, height)
+    }
 
+    /// Publie les coefficients Color Guided Filter `(ā_r, ā_g, ā_b, b̄)` en `RGBA16Float` dans
+    /// le slot inactif d'un anneau ping-pong (aucun `self.sync()` requis en preview).
+    pub fn set_webcam_mask_rgba16f(&self, data: &[u16], width: u32, height: u32) -> Result<()> {
+        if width == 0 || height == 0 {
+            return Err(anyhow!("webcam mask with zero dimensions ({width}x{height})"));
+        }
+        let expected = (width as usize) * (height as usize) * 4;
+        if data.len() < expected {
+            return Err(anyhow!(
+                "webcam RGBA16F mask too short: {} u16s for {width}x{height}",
+                data.len()
+            ));
+        }
+
+        let mut slot = self.webcam_mask.borrow_mut();
         let reusing = matches!(
-            self.webcam_mask.borrow().as_ref(),
+            slot.as_ref(),
             Some(m) if m.width == width && m.height == height
         );
-        if reusing {
-            // Ensure any pipelined Metal command buffer has finished sampling the previous
-            // mask texture before `replace_region` overwrites it in place.
-            self.sync();
-        }
-        let mut slot = self.webcam_mask.borrow_mut();
         if !reusing {
-            *slot = Some(WebcamMask {
-                tex: make_texture(
+            let mk_tex = || {
+                make_texture(
                     &self.gpu.device,
-                    metal::MTLPixelFormat::R8Unorm,
+                    metal::MTLPixelFormat::RGBA16Float,
                     width,
                     height,
                     cpu_storage(&self.gpu.device),
                     metal::MTLTextureUsage::ShaderRead,
-                ),
+                )
+            };
+            *slot = Some(WebcamMask {
+                tex: [mk_tex(), mk_tex()],
+                active: 0,
                 width,
                 height,
             });
         }
-        let mask = slot.as_ref().expect("allocated just above");
-        mask.tex.replace_region(
+        let mask = slot.as_mut().expect("allocated just above");
+        let next = if reusing { 1 - mask.active } else { 0 };
+        mask.tex[next].replace_region(
             metal::MTLRegion {
                 origin: metal::MTLOrigin { x: 0, y: 0, z: 0 },
                 size: metal::MTLSize { width: width as u64, height: height as u64, depth: 1 },
             },
             0,
             data.as_ptr() as *const std::ffi::c_void,
-            width as u64,
+            (width as u64) * 8,
         );
+        mask.active = next;
         Ok(())
     }
 
@@ -2715,90 +2839,85 @@ impl Compositor {
             }
         }
 
-        if let Some(mask) = self.seg_inbox.lock().unwrap().take() {
-            self.set_webcam_mask(
-                &mask,
-                crate::segmentation::MODEL_WIDTH,
-                crate::segmentation::MODEL_HEIGHT,
-            )?;
+        if let Some((gf, mw, mh)) = self.seg_inbox.lock().unwrap().take() {
+            self.set_webcam_mask_rgba16f(&gf, mw, mh)?;
             self.seg_mask_fresh.set(true);
         }
 
-        // La cadence horloge est le bon réglage en preview et le mauvais à l'export, où les
-        // frames défilent aussi vite que la machine décode : le nombre de frames couvertes par
-        // un masque dépendrait alors de la charge. En déterministe, une inférence par frame.
         if !self.seg_deterministic.get()
             && !self.seg_rate.borrow_mut().should_run(std::time::Instant::now())
         {
             return Ok(());
         }
         let mut scratch = self.seg_scratch.borrow_mut();
-        // La frame ENTIÈRE, pas le sous-rect dessiné : un crop utilisateur serré amputerait
-        // le sujet en entrée du modèle, et le masque serait faux là où il compte le plus.
-        // Le shader ramène ses coordonnées dans cet espace via `fx.xy`.
-        self.capture_webcam_rgb(
-            wy,
-            wuv,
-            [0.0, 0.0, valid[0], valid[1]],
-            crate::segmentation::MODEL_WIDTH,
-            crate::segmentation::MODEL_HEIGHT,
-            &mut scratch,
-        )?;
         if self.seg_deterministic.get() {
-            // Synchrone : le masque doit exister avant que cette frame ne soit composée, sinon
-            // on retombe sur le défaut qu'on corrige. Une inférence ratée laisse le masque
-            // précédent, comme le fait le worker.
+            let cur_id = self.seg_webcam_frame_id.get();
+            if cur_id.is_some()
+                && cur_id == self.seg_last_frame_id.get()
+                && self.webcam_mask.borrow().is_some()
+            {
+                return Ok(());
+            }
+            let (mw, mh) = match self.seg_sync.borrow().as_ref() {
+                Some(seg) => (seg.input_width(), seg.input_height()),
+                None => return Ok(()),
+            };
+            self.capture_webcam_rgb(wy, wuv, [0.0, 0.0, valid[0], valid[1]], mw, mh, &mut scratch)?;
             let mut sync = self.seg_sync.borrow_mut();
             if let Some(seg) = sync.as_mut() {
-                match seg.run(&scratch) {
-                    Ok(mask) => {
-                        let mask = mask.to_vec();
+                match seg.run_guided_rgba16f(&scratch) {
+                    Ok(gf) => {
+                        let gf = gf.to_vec();
                         drop(sync);
-                        self.set_webcam_mask(
-                            &mask,
-                            crate::segmentation::MODEL_WIDTH,
-                            crate::segmentation::MODEL_HEIGHT,
-                        )?;
+                        self.set_webcam_mask_rgba16f(&gf, mw, mh)?;
+                        self.seg_last_frame_id.set(cur_id);
                         self.seg_mask_fresh.set(true);
                     }
                     Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
-            self.seg_mask_fresh.set(false);
-            w.submit(&scratch);
+            let (mw, mh) = (w.input_width(), w.input_height());
+            let blocking_first = self.webcam_mask.borrow().is_none() && !self.seg_scrubbing.get();
+            if self.capture_webcam_rgb_nonblocking(
+                wy,
+                wuv,
+                [0.0, 0.0, valid[0], valid[1]],
+                mw,
+                mh,
+                blocking_first,
+                &mut scratch,
+            )? {
+                self.seg_mask_fresh.set(false);
+                w.submit(&scratch);
+            }
         }
         Ok(())
     }
 
-    /// Démarre la segmentation du sujet webcam pour ce compositeur.
-    ///
-    /// Idempotent. Tant qu'elle n'est pas appelée, `compose_frame` ne fait rien de plus et
-    /// la webcam se dessine comme avant — c'est ce qui rend l'effet inerte plutôt que cassé
-    /// sur une build sans modèle.
     pub fn enable_segmentation(&self, model_path: &std::path::Path) -> Result<()> {
         if self.seg_worker.borrow().is_some() || self.seg_sync.borrow().is_some() {
             return Ok(());
         }
-        let segmenter = crate::segmentation::Segmenter::load(model_path)?;
-        // En déterministe, le segmenteur reste ici : l'inférence tourne sur le thread de rendu,
-        // donc le masque de la frame N est prêt AVANT qu'elle ne soit composée. Le worker est un
-        // choix de preview — ne jamais bloquer l'affichage — et c'est exactement ce qui rend
-        // l'export irreproductible, le masque arrivant quelques frames plus tard selon la charge.
         if self.seg_deterministic.get() {
+            let export_threads = std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(2, 4))
+                .unwrap_or(2);
+            let segmenter =
+                crate::segmentation::Segmenter::load_with_threads(model_path, export_threads)?;
             *self.seg_sync.borrow_mut() = Some(segmenter);
             return Ok(());
         }
+        let segmenter = crate::segmentation::Segmenter::load(model_path)?;
         let inbox = std::sync::Arc::clone(&self.seg_inbox);
         let on_ready = self.seg_mask_ready_cb.borrow().clone();
-        let worker = crate::segmentation::SegmentationWorker::spawn(segmenter, move |mask, _, _| {
-            // Écrase le masque précédent s'il n'a pas encore été téléversé : c'est le plus
-            // récent qui vaut, jamais une file.
-            *inbox.lock().unwrap() = Some(mask.to_vec());
-            if let Some(ref cb) = on_ready {
-                cb();
-            }
-        });
+        let worker =
+            crate::segmentation::SegmentationWorker::spawn_guided(segmenter, move |gf, w, h| {
+                *inbox.lock().unwrap() = Some((gf.to_vec(), w, h));
+                if let Some(ref cb) = on_ready {
+                    cb();
+                }
+            });
         *self.seg_worker.borrow_mut() = Some(worker);
         Ok(())
     }
@@ -2814,6 +2933,22 @@ impl Compositor {
         self.seg_rate.borrow_mut().reset();
         *self.seg_failed.borrow_mut() = false;
         self.seg_mask_fresh.set(false);
+        self.seg_webcam_frame_id.set(None);
+        self.seg_last_frame_id.set(None);
+    }
+
+    pub fn reset_segmentation_temporal(&self) {
+        if let Some(seg) = self.seg_sync.borrow_mut().as_mut() {
+            seg.reset_temporal();
+        }
+        if let Some(w) = self.seg_worker.borrow().as_ref() {
+            w.reset_temporal();
+        }
+        self.seg_last_frame_id.set(None);
+    }
+
+    pub fn set_segmentation_webcam_frame_id(&self, id: Option<u64>) {
+        self.seg_webcam_frame_id.set(id);
     }
 
     pub fn set_segmentation_mask_ready_callback(
@@ -2879,6 +3014,8 @@ impl Compositor {
         // Et le masque que le worker démonté avait peut-être déjà déposé : il vient de l'autre
         // mode, il n'a rien à faire sur la première frame de celui-ci.
         *self.seg_inbox.lock().unwrap() = None;
+        self.seg_webcam_frame_id.set(None);
+        self.seg_last_frame_id.set(None);
     }
 
     /// Éteint l'effet : la webcam se redessine telle quelle à la frame suivante.
@@ -3743,7 +3880,7 @@ impl Compositor {
             // t3 à `None` : cet état meurt avec l'encodeur, et les annotations en ouvrent un
             // autre. Il n'y a rien sur quoi fuir.
             if let Some(m) = mask.as_ref() {
-                enc.set_fragment_texture(3, Some(&m.tex));
+                enc.set_fragment_texture(3, Some(m.active_tex()));
             }
             self.draw_video(
                 enc,
@@ -4362,12 +4499,26 @@ mod tests {
         let mask = vec![255u8; (w * h) as usize];
 
         comp.set_webcam_mask(&mask, w, h).expect("premier téléversement");
-        let first = comp.webcam_mask.borrow().as_ref().map(|m| m.tex.as_ptr());
+        let first = comp
+            .webcam_mask
+            .borrow()
+            .as_ref()
+            .map(|m| (m.tex[0].as_ptr(), m.tex[1].as_ptr(), m.active));
         comp.set_webcam_mask(&mask, w, h).expect("deuxième téléversement");
-        let second = comp.webcam_mask.borrow().as_ref().map(|m| m.tex.as_ptr());
+        let second = comp
+            .webcam_mask
+            .borrow()
+            .as_ref()
+            .map(|m| (m.tex[0].as_ptr(), m.tex[1].as_ptr(), m.active));
         assert_eq!(
-            first, second,
-            "la texture est recréée à chaque frame alors que la résolution du modèle est fixe"
+            first.map(|(a, b, _)| (a, b)),
+            second.map(|(a, b, _)| (a, b)),
+            "les textures ping-pong sont recréées à chaque frame alors que la résolution du modèle est fixe"
+        );
+        assert_ne!(
+            first.map(|(_, _, idx)| idx),
+            second.map(|(_, _, idx)| idx),
+            "le téléversement doit alterner les deux slots ping-pong pour éviter un `sync()` GPU"
         );
 
         // Un masque trop court doit être refusé, pas lu hors bornes : `replace_region` lit
@@ -4406,7 +4557,8 @@ mod tests {
             .expect("begin_pass");
         {
             let mask = comp.webcam_mask.borrow();
-            enc.set_fragment_texture(3, Some(&mask.as_ref().expect("masque posé").tex));
+            let m = mask.as_ref().expect("masque posé");
+            enc.set_fragment_texture(3, Some(&m.tex[m.active]));
         }
         unsafe {
             comp.draw_video(
@@ -4467,7 +4619,8 @@ mod tests {
             .expect("begin_pass");
         {
             let mask = comp.webcam_mask.borrow();
-            enc.set_fragment_texture(3, Some(&mask.as_ref().expect("masque posé").tex));
+            let m = mask.as_ref().expect("masque posé");
+            enc.set_fragment_texture(3, Some(&m.tex[m.active]));
         }
         unsafe {
             comp.draw_video(

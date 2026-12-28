@@ -107,9 +107,11 @@ public final class MenuBarStatusController: NSObject {
 
         if !isManagedChannel {
             if let prepared = NativeUpdateController.shared.preparedUpdate {
-                let title = i18n.currentLocale.hasPrefix("fr")
-                    ? "Mettre à jour vers v\(prepared.version)"
-                    : "Update to v\(prepared.version)"
+                let title = i18n.pick(
+                    en: "Update to v\(prepared.version)",
+                    fr: "Mettre à jour vers v\(prepared.version)",
+                    fa: "به‌روزرسانی به v\(prepared.version)"
+                )
                 let updateItem = NSMenuItem(title: title, action: #selector(handleInstallUpdate), keyEquivalent: "")
                 updateItem.target = self
                 menu.addItem(updateItem)

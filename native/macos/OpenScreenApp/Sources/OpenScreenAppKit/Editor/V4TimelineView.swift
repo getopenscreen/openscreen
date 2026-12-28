@@ -612,7 +612,9 @@ public struct V4TimelineView: View {
                     .background(p.fg, in: Circle())
             }
             .buttonStyle(.osPlain)
-            .help(osNative: controller.playing ? (fr ? "Pause (Espace)" : "Pause (Space)") : (fr ? "Lire (Espace)" : "Play (Space)"))
+            .help(osNative: controller.playing
+                ? i18n.pick(en: "Pause (Space)", fr: "Pause (Espace)", fa: "مکث (Space)")
+                : i18n.pick(en: "Play (Space)", fr: "Lire (Espace)", fa: "پخش (Space)"))
 
             TimelineTimecodeReadoutView(
                 controller: controller,
@@ -692,7 +694,7 @@ public struct V4TimelineView: View {
                 "square-split-horizontal",
                 fallback: "square.split.2x1",
                 size: btnSize,
-                help: fr ? "Couper le clip à la tête de lecture" : "Split clip at playhead",
+                help: i18n.pick(en: "Split clip at playhead", fr: "Couper le clip à la tête de lecture", fa: "تقسیم کلیپ در محل نشانگر پخش"),
                 palette: p
             ) {
                 resignTextFocus()
@@ -711,7 +713,7 @@ public struct V4TimelineView: View {
                 "audio-lines",
                 fallback: "waveform",
                 size: btnSize,
-                help: fr ? "Importer un fichier audio" : "Import audio file",
+                help: i18n.pick(en: "Import audio file", fr: "Importer un fichier audio", fa: "وارد کردن فایل صوتی"),
                 palette: p
             ) {
                 resignTextFocus()
@@ -913,7 +915,7 @@ public struct V4TimelineView: View {
                 } label: {
                     HStack(spacing: 6) {
                         LucideIconView("trash-2", size: 13, strokeWidth: 2.0, fallback: "trash")
-                        Text(isFrench ? "Supprimer ce changement" : "Remove layout change")
+                        Text(i18n.pick(en: "Remove layout change", fr: "Supprimer ce changement", fa: "حذف تغییر چیدمان"))
                     }
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(p.danger)
@@ -956,7 +958,7 @@ public struct V4TimelineView: View {
             }
             .buttonStyle(.osPlain)
             .disabled(viewport.zoomMultiplier <= 1.001)
-            .help(osNative: isFrench ? "Dézoomer la timeline" : "Zoom out timeline")
+            .help(osNative: i18n.pick(en: "Zoom out timeline", fr: "Dézoomer la timeline", fa: "کوچک‌نمایی خط زمان"))
 
             V4SliderView(
                 value: zoomBinding,
@@ -964,7 +966,7 @@ public struct V4TimelineView: View {
                 palette: p
             )
             .frame(width: tbLayout.zoomSliderWidth)
-            .help(osNative: isFrench ? "Zoom de la timeline" : "Timeline zoom")
+            .help(osNative: i18n.pick(en: "Timeline zoom", fr: "Zoom de la timeline", fa: "بزرگ‌نمایی خط زمان"))
 
             Button {
                 viewport.zoomIn(anchorViewportFrac: playheadViewportAnchorFrac())
@@ -977,7 +979,7 @@ public struct V4TimelineView: View {
             }
             .buttonStyle(.osPlain)
             .disabled(viewport.zoomMultiplier >= 11.999)
-            .help(osNative: isFrench ? "Zoomer la timeline" : "Zoom in timeline")
+            .help(osNative: i18n.pick(en: "Zoom in timeline", fr: "Zoomer la timeline", fa: "بزرگ‌نمایی خط زمان"))
 
             Text(String(format: "%.1f×", viewport.zoomMultiplier))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -987,7 +989,7 @@ public struct V4TimelineView: View {
             Button {
                 viewport.fitAll()
             } label: {
-                Text(isFrench ? "Ajuster" : "Fit")
+                Text(i18n.pick(en: "Fit", fr: "Ajuster", fa: "تنظیم"))
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -1001,7 +1003,7 @@ public struct V4TimelineView: View {
                     )
             }
             .buttonStyle(.osPlain)
-            .help(osNative: isFrench ? "Ajuster la timeline (1×)" : "Fit timeline (1×)")
+            .help(osNative: i18n.pick(en: "Fit timeline (1×)", fr: "Ajuster la timeline (1×)", fa: "تنظیم کل خط زمان (1×)"))
         }
     }
 
@@ -1325,7 +1327,7 @@ public struct V4TimelineView: View {
                     )
                 }
                 .contextMenu {
-                    Button(fr ? "Supprimer l’annotation" : "Delete annotation", role: .destructive) {
+                    Button(i18n.pick(en: "Delete annotation", fr: "Supprimer l’annotation", fa: "حذف نشانه‌گذاری"), role: .destructive) {
                         controller.selection = .annotation(id: ann.id)
                         controller.deleteSelectedElement()
                     }
@@ -1406,7 +1408,7 @@ public struct V4TimelineView: View {
                     )
                 }
                 .contextMenu {
-                    Button(fr ? "Supprimer le changement de vitesse" : "Delete speed segment", role: .destructive) {
+                    Button(i18n.pick(en: "Delete speed segment", fr: "Supprimer le changement de vitesse", fa: "حذف بخش تغییر سرعت"), role: .destructive) {
                         controller.selection = .speed(index: idx)
                         controller.deleteSelectedElement()
                     }
@@ -1492,7 +1494,7 @@ public struct V4TimelineView: View {
                     )
                 }
                 .contextMenu {
-                    Button(i18n.currentLocale.hasPrefix("fr") ? "Rétablir" : "Restore cut") {
+                    Button(i18n.pick(en: "Restore cut", fr: "Rétablir", fa: "بازگردانی برش")) {
                         controller.changeTrim(index)
                     }
                 }
@@ -1593,7 +1595,7 @@ public struct V4TimelineView: View {
                     )
                 }
                 .contextMenu {
-                    Button(fr ? "Supprimer le zoom" : "Delete zoom", role: .destructive) {
+                    Button(i18n.pick(en: "Delete zoom", fr: "Supprimer le zoom", fa: "حذف بزرگ‌نمایی"), role: .destructive) {
                         controller.selection = .zoom(id: zoom.id)
                         controller.deleteSelectedElement()
                     }
@@ -1736,7 +1738,7 @@ public struct V4TimelineView: View {
                                 }
                                 .buttonStyle(.osPlain)
                                 .padding(.trailing, 12)
-                                .help(osNative: fr ? "Retirer ce changement" : "Remove this change")
+                                .help(osNative: i18n.pick(en: "Remove this change", fr: "Retirer ce changement", fa: "حذف این تغییر"))
                             }
                             .frame(width: w, height: height)
                         }
@@ -1752,7 +1754,7 @@ public struct V4TimelineView: View {
                         }
                         if canDelete {
                             Divider()
-                            Button(fr ? "Retirer ce changement" : "Remove this change", role: .destructive) {
+                            Button(i18n.pick(en: "Remove this change", fr: "Retirer ce changement", fa: "حذف این تغییر"), role: .destructive) {
                                 controller.deleteLayoutRegion(id: region.id)
                             }
                         }
@@ -1924,14 +1926,16 @@ public struct V4TimelineView: View {
                 controller.splitClip(selected: .audioTrack(id: track.id))
             }
         }
-        Button(track.muted ? (fr ? "Réactiver le son" : "Unmute") : (fr ? "Couper le son" : "Mute")) {
+        Button(track.muted
+            ? i18n.pick(en: "Unmute", fr: "Réactiver le son", fa: "وصل صدا")
+            : i18n.pick(en: "Mute", fr: "Couper le son", fa: "بی‌صدا")) {
             controller.mutate { doc in
                 if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
                     doc.audioTracks[idx].muted.toggle()
                 }
             }
         }
-        Button(fr ? "Supprimer la piste audio" : "Delete audio track", role: .destructive) {
+        Button(i18n.pick(en: "Delete audio track", fr: "Supprimer la piste audio", fa: "حذف لایهٔ صدا"), role: .destructive) {
             controller.deleteAudioTrack(id: track.id)
         }
     }
@@ -1947,7 +1951,9 @@ public struct V4TimelineView: View {
             })
         }
         items.append(LevelNativeMenuItem(
-            title: isMuted ? (fr ? "Réactiver le son" : "Unmute") : (fr ? "Couper le son" : "Mute")
+            title: isMuted
+                ? i18n.pick(en: "Unmute", fr: "Réactiver le son", fa: "وصل صدا")
+                : i18n.pick(en: "Mute", fr: "Couper le son", fa: "بی‌صدا")
         ) {
             controller.mutate { doc in
                 if let idx = doc.audioTracks.firstIndex(where: { $0.id == track.id }) {
@@ -1956,7 +1962,7 @@ public struct V4TimelineView: View {
             }
         })
         items.append(LevelNativeMenuItem(
-            title: fr ? "Supprimer la piste audio" : "Delete audio track",
+            title: i18n.pick(en: "Delete audio track", fr: "Supprimer la piste audio", fa: "حذف لایهٔ صدا"),
             isDestructive: true
         ) {
             controller.deleteAudioTrack(id: track.id)
@@ -1966,7 +1972,7 @@ public struct V4TimelineView: View {
 
     @ViewBuilder
     private func clipContextMenuItems(clip: AxcutClipModel, hold: Bool, fr: Bool) -> some View {
-        Button(fr ? "Modifier le clip…" : "Edit clip…") {
+        Button(i18n.pick(en: "Edit clip…", fr: "Modifier le clip…", fa: "ویرایش کلیپ…")) {
             resignTextFocus()
             controller.selection = .clip(id: clip.id)
             if !hold {
@@ -1980,10 +1986,10 @@ public struct V4TimelineView: View {
                 controller.splitClip(selected: .clip(id: clip.id))
             }
         }
-        Button(fr ? "Dupliquer" : "Duplicate") {
+        Button(i18n.pick(en: "Duplicate", fr: "Dupliquer", fa: "تکثیر")) {
             _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
         }
-        Button(fr ? "Supprimer le clip" : "Remove clip", role: .destructive) {
+        Button(i18n.pick(en: "Remove clip", fr: "Supprimer le clip", fa: "حذف کلیپ"), role: .destructive) {
             _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
             if controller.selection == .clip(id: clip.id) {
                 controller.selection = nil
@@ -1995,7 +2001,7 @@ public struct V4TimelineView: View {
     private func buildClipFallbackContextMenu(clip: AxcutClipModel, hold: Bool, fr: Bool) -> NSMenu {
         var items: [LevelNativeMenuItem] = [
             LevelNativeMenuItem(
-                title: fr ? "Modifier le clip…" : "Edit clip…",
+                title: i18n.pick(en: "Edit clip…", fr: "Modifier le clip…", fa: "ویرایش کلیپ…"),
                 isEnabled: !hold
             ) {
                 resignTextFocus()
@@ -2011,11 +2017,11 @@ public struct V4TimelineView: View {
                 controller.splitClip(selected: .clip(id: clip.id))
             })
         }
-        items.append(LevelNativeMenuItem(title: fr ? "Dupliquer" : "Duplicate") {
+        items.append(LevelNativeMenuItem(title: i18n.pick(en: "Duplicate", fr: "Dupliquer", fa: "تکثیر")) {
             _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
         })
         items.append(LevelNativeMenuItem(
-            title: fr ? "Supprimer le clip" : "Remove clip",
+            title: i18n.pick(en: "Remove clip", fr: "Supprimer le clip", fa: "حذف کلیپ"),
             isDestructive: true
         ) {
             _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
@@ -2268,7 +2274,7 @@ public struct V4TimelineView: View {
                         normalColor: ink,
                         hoverColor: ink,
                         help: hold
-                            ? (fr ? "Modifier le discours inséré" : "Edit inserted speech")
+                            ? i18n.pick(en: "Edit inserted speech", fr: "Modifier le discours inséré", fa: "ویرایش گفتار درج‌شده")
                             : i18n.string("editor.editClipDialog.title", fallback: i18n.string("inspector.editClip")),
                         action: onEdit
                     )
@@ -2281,8 +2287,8 @@ public struct V4TimelineView: View {
                         normalColor: ink,
                         hoverColor: p.danger,
                         help: hold
-                            ? (fr ? "Supprimer le discours inséré et réunir le clip" : "Delete inserted speech & rejoin clip")
-                            : (fr ? "Supprimer le clip" : "Delete clip"),
+                            ? i18n.pick(en: "Delete inserted speech & rejoin clip", fr: "Supprimer le discours inséré et réunir le clip", fa: "حذف گفتار درج‌شده و اتصال دوبارهٔ کلیپ")
+                            : i18n.pick(en: "Delete clip", fr: "Supprimer le clip", fa: "حذف کلیپ"),
                         action: onDelete
                     )
                 }

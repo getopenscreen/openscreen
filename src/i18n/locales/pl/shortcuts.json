@@ -27,7 +27,13 @@
 		"deleteSelected": "Usuń zaznaczone",
 		"playPause": "Odtwórz / Wstrzymaj",
 		"copySelected": "Kopiuj zaznaczone",
-		"paste": "Wklej"
+		"paste": "Wklej",
+		"startRecording": "Rozpocznij nagrywanie",
+		"pauseRecording": "Wstrzymaj nagrywanie",
+		"resumeRecording": "Wznów nagrywanie",
+		"stopRecording": "Zatrzymaj nagrywanie",
+		"addMarker": "Dodaj znacznik nagrania",
+		"pauseResumeRecording": "Wstrzymaj / Wznów nagrywanie"
 	},
 	"fixedActions": {
 		"undo": "Cofnij",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Powiększ oś czasu",
 		"frameBack": "Klatka wstecz",
 		"frameForward": "Klatka do przodu"
+	},
+	"globalSection": "Nagrywanie i globalne",
+	"globalHelpText": "Działają nawet gdy OpenScreen nie jest aktywny. Wymagają Ctrl, Alt lub Shift (albo klawisza funkcyjnego).",
+	"globalUnavailable": "Skróty globalne nie są obsługiwane w tej sesji pulpitu.",
+	"globalModifierRequired": "Skróty globalne muszą zawierać Ctrl, Alt lub Shift (albo klawisz funkcyjny).",
+	"editorSection": "Edytor",
+	"resetShortcut": "Przywróć domyślny",
+	"registrationFailedFor": "Nie udało się zarejestrować skrótu dla {{actions}}. Może być używany przez inną aplikację.",
+	"saveFailed": "Nie udało się zapisać skrótów klawiszowych. Spróbuj ponownie.",
+	"notifications": {
+		"started": "Rozpoczęto nagrywanie",
+		"paused": "Wstrzymano nagrywanie",
+		"resumed": "Wznowiono nagrywanie",
+		"stopped": "Zatrzymano nagrywanie",
+		"selectSource": "Wybierz ekran lub okno do nagrania",
+		"markerAdded": "Dodano znacznik (#{{count}})"
 	}
 }

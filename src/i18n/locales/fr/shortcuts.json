@@ -27,7 +27,13 @@
 		"deleteSelected": "Supprimer la sélection",
 		"playPause": "Lecture / Pause",
 		"copySelected": "Copier la sélection",
-		"paste": "Coller"
+		"paste": "Coller",
+		"startRecording": "Démarrer l'enregistrement",
+		"pauseRecording": "Mettre en pause l'enregistrement",
+		"resumeRecording": "Reprendre l'enregistrement",
+		"stopRecording": "Arrêter l'enregistrement",
+		"addMarker": "Ajouter un repère d'enregistrement",
+		"pauseResumeRecording": "Mettre en pause / Reprendre l'enregistrement"
 	},
 	"fixedActions": {
 		"undo": "Annuler",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Zoom de la timeline",
 		"frameBack": "Image précédente",
 		"frameForward": "Image suivante"
+	},
+	"globalSection": "Enregistrement et globaux",
+	"globalHelpText": "Fonctionnent même quand OpenScreen n'est pas au premier plan. Nécessitent Ctrl, Alt ou Maj (ou une touche de fonction).",
+	"globalUnavailable": "Les raccourcis globaux ne sont pas pris en charge par cette session.",
+	"globalModifierRequired": "Les raccourcis globaux doivent inclure Ctrl, Alt ou Maj (ou une touche de fonction).",
+	"editorSection": "Éditeur",
+	"resetShortcut": "Réinitialiser par défaut",
+	"registrationFailedFor": "Échec de l'enregistrement du raccourci pour {{actions}}. Il est peut-être utilisé par une autre application.",
+	"saveFailed": "Impossible d'enregistrer les raccourcis clavier. Veuillez réessayer.",
+	"notifications": {
+		"started": "Enregistrement démarré",
+		"paused": "Enregistrement en pause",
+		"resumed": "Enregistrement repris",
+		"stopped": "Enregistrement arrêté",
+		"selectSource": "Choisissez un écran ou une fenêtre à enregistrer",
+		"markerAdded": "Repère ajouté (#{{count}})"
 	}
 }

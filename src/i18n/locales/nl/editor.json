@@ -248,7 +248,20 @@
 		"effectTierHeavy": "Zwaar",
 		"effectTierVeryHeavy": "Zeer zwaar",
 		"effectCode": "Code",
-		"copyEffectCode": "Code kopiëren"
+		"copyEffectCode": "Code kopiëren",
+		"keystrokes": {
+			"title": "Toetsaanslagen",
+			"show": "Toetsaanslagen tonen",
+			"position": "Positie",
+			"size": "Grootte",
+			"theme": "Thema",
+			"small": "Klein",
+			"medium": "Gemiddeld",
+			"large": "Groot",
+			"dark": "Donker",
+			"light": "Licht",
+			"glass": "Glas"
+		}
 	},
 	"chat": {
 		"changeProvider": "Provider wijzigen",

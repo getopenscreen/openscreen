@@ -27,7 +27,13 @@
 		"deleteSelected": "Xóa mục đã chọn",
 		"playPause": "Phát / Tạm dừng",
 		"copySelected": "Sao chép mục đã chọn",
-		"paste": "Dán"
+		"paste": "Dán",
+		"startRecording": "Bắt đầu ghi hình",
+		"pauseRecording": "Tạm dừng ghi hình",
+		"resumeRecording": "Tiếp tục ghi hình",
+		"stopRecording": "Dừng ghi hình",
+		"addMarker": "Thêm dấu mốc ghi hình",
+		"pauseResumeRecording": "Tạm dừng / Tiếp tục ghi hình"
 	},
 	"fixedActions": {
 		"undo": "Hoàn tác",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Thu phóng Trục thời gian",
 		"frameBack": "Lùi một khung hình",
 		"frameForward": "Tiến một khung hình"
+	},
+	"globalSection": "Ghi hình & Toàn cục",
+	"globalHelpText": "Hoạt động ngay cả khi OpenScreen không được chọn. Yêu cầu Ctrl, Alt hoặc Shift (hoặc phím chức năng).",
+	"globalUnavailable": "Phiên màn hình này không hỗ trợ phím tắt toàn cục.",
+	"globalModifierRequired": "Phím tắt toàn cục phải có Ctrl, Alt hoặc Shift (hoặc dùng phím chức năng).",
+	"editorSection": "Trình chỉnh sửa",
+	"resetShortcut": "Đặt lại mặc định",
+	"registrationFailedFor": "Không thể đăng ký phím tắt cho {{actions}}. Phím có thể đang được ứng dụng khác sử dụng.",
+	"saveFailed": "Không thể lưu phím tắt. Vui lòng thử lại.",
+	"notifications": {
+		"started": "Đã bắt đầu ghi hình",
+		"paused": "Đã tạm dừng ghi hình",
+		"resumed": "Đã tiếp tục ghi hình",
+		"stopped": "Đã dừng ghi hình",
+		"selectSource": "Chọn màn hình hoặc cửa sổ để ghi hình",
+		"markerAdded": "Đã thêm dấu mốc (#{{count}})"
 	}
 }

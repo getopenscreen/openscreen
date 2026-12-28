@@ -248,7 +248,20 @@
 		"effectTierHeavy": "Ağır",
 		"effectTierVeryHeavy": "Çok ağır",
 		"effectCode": "Kod",
-		"copyEffectCode": "Kodu kopyala"
+		"copyEffectCode": "Kodu kopyala",
+		"keystrokes": {
+			"title": "Tuş Vuruşları",
+			"show": "Tuşları göster",
+			"position": "Konum",
+			"size": "Boyut",
+			"theme": "Tema",
+			"small": "Küçük",
+			"medium": "Orta",
+			"large": "Büyük",
+			"dark": "Koyu",
+			"light": "Açık",
+			"glass": "Cam"
+		}
 	},
 	"chat": {
 		"changeProvider": "Sağlayıcıyı değiştir",

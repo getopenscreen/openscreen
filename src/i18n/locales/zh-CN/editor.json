@@ -248,7 +248,20 @@
 		"effectTierHeavy": "重",
 		"effectTierVeryHeavy": "很重",
 		"effectCode": "代码",
-		"copyEffectCode": "复制代码"
+		"copyEffectCode": "复制代码",
+		"keystrokes": {
+			"title": "按键提示",
+			"show": "显示按键",
+			"position": "位置",
+			"size": "大小",
+			"theme": "主题",
+			"small": "小",
+			"medium": "中",
+			"large": "大",
+			"dark": "深色",
+			"light": "浅色",
+			"glass": "磨砂"
+		}
 	},
 	"chat": {
 		"changeProvider": "更换提供方",

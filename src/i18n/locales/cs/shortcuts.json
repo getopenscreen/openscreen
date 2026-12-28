@@ -27,7 +27,13 @@
 		"deleteSelected": "Smazat vybrané",
 		"playPause": "Přehrát / Pozastavit",
 		"copySelected": "Kopírovat vybrané",
-		"paste": "Vložit"
+		"paste": "Vložit",
+		"startRecording": "Spustit nahrávání",
+		"pauseRecording": "Pozastavit nahrávání",
+		"resumeRecording": "Pokračovat v nahrávání",
+		"stopRecording": "Zastavit nahrávání",
+		"addMarker": "Přidat značku záznamu",
+		"pauseResumeRecording": "Pozastavit / Pokračovat v nahrávání"
 	},
 	"fixedActions": {
 		"undo": "Zpět",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Přiblížit časovou osu",
 		"frameBack": "Snímek zpět",
 		"frameForward": "Snímek dopředu"
+	},
+	"globalSection": "Nahrávání a globální",
+	"globalHelpText": "Fungují i když OpenScreen není aktivní. Vyžadují Ctrl, Alt nebo Shift (nebo funkční klávesu).",
+	"globalUnavailable": "Globální zkratky nejsou v této relaci plochy podporovány.",
+	"globalModifierRequired": "Globální zkratky musí obsahovat Ctrl, Alt nebo Shift (nebo funkční klávesu).",
+	"editorSection": "Editor",
+	"resetShortcut": "Obnovit výchozí",
+	"registrationFailedFor": "Nepodařilo se zaregistrovat zkratku pro {{actions}}. Možná ji používá jiná aplikace. Zkuste jinou klávesu.",
+	"saveFailed": "Nepodařilo se uložit klávesové zkratky. Zkuste to prosím znovu.",
+	"notifications": {
+		"started": "Nahrávání spuštěno",
+		"paused": "Nahrávání pozastaveno",
+		"resumed": "Nahrávání obnoveno",
+		"stopped": "Nahrávání zastaveno",
+		"selectSource": "Vyberte obrazovku nebo okno k nahrávání",
+		"markerAdded": "Značka přidána (#{{count}})"
 	}
 }

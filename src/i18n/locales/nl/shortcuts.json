@@ -27,7 +27,13 @@
 		"deleteSelected": "Selectie verwijderen",
 		"playPause": "Afspelen / Pauzeren",
 		"copySelected": "Selectie kopiëren",
-		"paste": "Plakken"
+		"paste": "Plakken",
+		"startRecording": "Opname starten",
+		"pauseRecording": "Opname pauzeren",
+		"resumeRecording": "Opname hervatten",
+		"stopRecording": "Opname stoppen",
+		"addMarker": "Opnamemarkering toevoegen",
+		"pauseResumeRecording": "Opname pauzeren / hervatten"
 	},
 	"fixedActions": {
 		"undo": "Ongedaan maken",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Timeline zoomen",
 		"frameBack": "Frame terug",
 		"frameForward": "Frame vooruit"
+	},
+	"globalSection": "Opname & Globaal",
+	"globalHelpText": "Werken ook wanneer OpenScreen niet actief is. Vereisen Ctrl, Alt of Shift (of een functietoets).",
+	"globalUnavailable": "Globale sneltoetsen worden niet ondersteund in deze bureaubladsessie.",
+	"globalModifierRequired": "Globale sneltoetsen moeten Ctrl, Alt of Shift bevatten (of een functietoets zijn).",
+	"editorSection": "Editor",
+	"resetShortcut": "Standaard herstellen",
+	"registrationFailedFor": "Kan sneltoets voor {{actions}} niet registreren. Mogelijk al in gebruik door een andere app.",
+	"saveFailed": "Kan sneltoetsen niet opslaan. Probeer het opnieuw.",
+	"notifications": {
+		"started": "Opname gestart",
+		"paused": "Opname gepauzeerd",
+		"resumed": "Opname hervat",
+		"stopped": "Opname gestopt",
+		"selectSource": "Kies een scherm of venster om op te nemen",
+		"markerAdded": "Markering toegevoegd (#{{count}})"
 	}
 }

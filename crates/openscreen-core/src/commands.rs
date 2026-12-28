@@ -367,6 +367,39 @@ pub enum DocumentCommand {
     #[serde(rename_all = "camelCase")]
     RemoveTrimRange { id: String },
     #[serde(rename_all = "camelCase")]
+    AddTimelineMarker {
+        asset_id: String,
+        t_ms: f64,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateTimelineMarker {
+        id: String,
+        #[serde(default)]
+        t_ms: Option<f64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        label: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        color: Option<Option<String>>,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveTimelineMarker { id: String },
+    #[serde(rename_all = "camelCase")]
+    SetKeystrokeSettings {
+        settings: crate::keystrokes::KeystrokeOverlaySettings,
+    },
+    #[serde(rename_all = "camelCase")]
     SetLegacyEditorKeys {
         patch: BTreeMap<String, Option<serde_json::Value>>,
     },
@@ -1993,6 +2026,110 @@ pub fn apply_command_raw(
             Ok(("Remove trim range".to_string(), Some(id)))
         }
 
+        DocumentCommand::AddTimelineMarker {
+            asset_id,
+            t_ms,
+            label,
+            color,
+        } => {
+            let Some(norm_ms) = crate::markers::normalize_marker_ms(t_ms) else {
+                bail!("invalid marker timestamp {t_ms}");
+            };
+            let resolved_asset = if !asset_id.trim().is_empty() {
+                asset_id
+            } else {
+                doc.project
+                    .primary_asset_id
+                    .clone()
+                    .or_else(|| doc.assets.first().map(|a| a.id.clone()))
+                    .context("no asset available for timeline marker")?
+            };
+            let id = next_unique_id("mkr");
+            doc.markers.push(crate::markers::AxcutTimelineMarker {
+                id: id.clone(),
+                asset_id: resolved_asset,
+                t_ms: norm_ms,
+                label: label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                color: color
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            });
+            doc.markers.sort_by(|a, b| a.t_ms.total_cmp(&b.t_ms));
+            Ok(("Add timeline marker".to_string(), Some(id)))
+        }
+
+        DocumentCommand::UpdateTimelineMarker {
+            id,
+            t_ms,
+            label,
+            color,
+        } => {
+            // Materialize any legacy markers before mutating so Undo/Redo stays consistent.
+            if !doc.markers.iter().any(|m| m.id == id) {
+                let merged = crate::markers::collect_document_markers(doc);
+                if merged.iter().any(|m| m.id == id) {
+                    doc.markers = merged;
+                    if let Some(map) = doc.legacy_editor.as_mut().and_then(|v| v.as_object_mut()) {
+                        map.remove("timelineMarkers");
+                    }
+                }
+            }
+            let Some(marker) = doc.markers.iter_mut().find(|m| m.id == id) else {
+                bail!("timeline marker `{id}` not found");
+            };
+            if let Some(ms) = t_ms {
+                let Some(norm_ms) = crate::markers::normalize_marker_ms(ms) else {
+                    bail!("invalid marker timestamp {ms}");
+                };
+                marker.t_ms = norm_ms;
+            }
+            if let Some(next_label) = label {
+                marker.label = next_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            if let Some(next_color) = color {
+                marker.color = next_color
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            doc.markers.sort_by(|a, b| a.t_ms.total_cmp(&b.t_ms));
+            Ok(("Update timeline marker".to_string(), Some(id)))
+        }
+
+        DocumentCommand::RemoveTimelineMarker { id } => {
+            if !doc.markers.iter().any(|m| m.id == id) {
+                let merged = crate::markers::collect_document_markers(doc);
+                if merged.iter().any(|m| m.id == id) {
+                    doc.markers = merged;
+                    if let Some(map) = doc.legacy_editor.as_mut().and_then(|v| v.as_object_mut()) {
+                        map.remove("timelineMarkers");
+                    }
+                }
+            }
+            let before = doc.markers.len();
+            doc.markers.retain(|m| m.id != id);
+            if doc.markers.len() == before {
+                bail!("timeline marker `{id}` not found");
+            }
+            Ok(("Remove timeline marker".to_string(), Some(id)))
+        }
+
+        DocumentCommand::SetKeystrokeSettings { settings } => {
+            crate::keystrokes::write_keystroke_settings(doc, &settings);
+            Ok(("Update keystroke overlay settings".to_string(), None))
+        }
+
         DocumentCommand::SetLegacyEditorKeys { patch } => {
             let entry = doc
                 .legacy_editor
@@ -3342,5 +3479,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn timeline_markers_and_keystroke_settings_support_undo_redo() {
+        let mut doc = fixture_doc();
+        let mut hist = CommandHistory::default();
+
+        let id = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::AddTimelineMarker {
+                    asset_id: "a1".into(),
+                    t_ms: 2500.0,
+                    label: Some("Mistake".into()),
+                    color: Some("#f59e0b".into()),
+                },
+            )
+            .unwrap()
+            .created_id
+            .unwrap();
+        assert_eq!(doc.markers.len(), 1);
+        assert_eq!(doc.markers[0].label.as_deref(), Some("Mistake"));
+
+        hist.apply(
+            &mut doc,
+            DocumentCommand::UpdateTimelineMarker {
+                id: id.clone(),
+                t_ms: Some(3000.0),
+                label: Some(Some("Edited flag".into())),
+                color: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.markers[0].t_ms, 3000.0);
+        assert_eq!(doc.markers[0].label.as_deref(), Some("Edited flag"));
+
+        hist.apply(&mut doc, DocumentCommand::RemoveTimelineMarker { id: id.clone() })
+            .unwrap();
+        assert!(doc.markers.is_empty());
+
+        // Undo removal -> marker returns
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.markers.len(), 1);
+        assert_eq!(doc.markers[0].label.as_deref(), Some("Edited flag"));
+        // Undo edit -> original label & timestamp return
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.markers[0].t_ms, 2500.0);
+        assert_eq!(doc.markers[0].label.as_deref(), Some("Mistake"));
+        // Redo edit -> edited values return
+        assert!(hist.redo(&mut doc).is_some());
+        assert_eq!(doc.markers[0].t_ms, 3000.0);
+
+        // Keystroke overlay settings Undo/Redo (non-destructive)
+        let ks = crate::keystrokes::KeystrokeOverlaySettings {
+            show_keystrokes: true,
+            position: crate::keystrokes::KeystrokePosition::TopCenter,
+            size: crate::keystrokes::KeystrokeSize::Large,
+            theme: crate::keystrokes::KeystrokeTheme::Light,
+        };
+        hist.apply(&mut doc, DocumentCommand::SetKeystrokeSettings { settings: ks.clone() })
+            .unwrap();
+        assert_eq!(crate::keystrokes::read_keystroke_settings(&doc), ks);
+        assert!(hist.undo(&mut doc).is_some());
+        assert!(!crate::keystrokes::read_keystroke_settings(&doc).show_keystrokes);
     }
 }

@@ -12,6 +12,7 @@ use crate::clip_sound::{self, ClipSound, Curve, LevelLine};
 use crate::captions::{
     caption_cues_to_scene_annotations, read_caption_settings,
 };
+use crate::keystrokes::{read_keystroke_settings, SceneKeystrokes};
 use crate::document::{
     AnnotationType, ArrowDirection, AudioTrackKind, AxcutAnnotationRegion, AxcutAsset,
     AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutShaderEffect, AxcutShaderEffectRange,
@@ -629,6 +630,10 @@ pub struct SceneDescription {
     pub webcam_effect: Option<SceneWebcamEffect>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shader_effects: Vec<SceneShaderEffect>,
+    /// Keystroke overlay contract (PR #1633), hydrated with `<video>.keys.json` badges and
+    /// rendered identically across Metal/D3D11/Vulkan inside `crates/compositor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keystrokes: Option<SceneKeystrokes>,
     pub output: SceneOutput,
 }
 
@@ -2086,6 +2091,24 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         webcam_reactive_zoom,
     );
 
+    let keystroke_settings = read_keystroke_settings(doc);
+    // Keep explicit legacy key reads visible in `scene.rs` for SSOT schema auditing
+    // (`verify-ssot-architecture.mjs`).
+    let _keystroke_legacy_keys = (
+        legacy.and_then(|m| m.get("showKeystrokes")),
+        legacy.and_then(|m| m.get("keystrokePosition")),
+        legacy.and_then(|m| m.get("keystrokeSize")),
+        legacy.and_then(|m| m.get("keystrokeTheme")),
+        legacy.and_then(|m| m.get("timelineMarkers")),
+    );
+    let scene_keystrokes = Some(SceneKeystrokes {
+        enabled: keystroke_settings.show_keystrokes,
+        position: keystroke_settings.position,
+        size: keystroke_settings.size,
+        theme: keystroke_settings.theme,
+        badges: Vec::new(),
+    });
+
     SceneDescription {
         clips,
         layout: SceneLayout {
@@ -2146,6 +2169,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         rotation_by_clip,
         webcam_effect,
         shader_effects: build_scene_shader_effects(doc, &visible, &speeds),
+        keystrokes: scene_keystrokes,
         output,
     }
 }

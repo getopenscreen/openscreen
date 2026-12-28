@@ -248,7 +248,20 @@
 		"effectTierHeavy": "Heavy",
 		"effectTierVeryHeavy": "Very heavy",
 		"effectCode": "Code",
-		"copyEffectCode": "Copy code"
+		"copyEffectCode": "Copy code",
+		"keystrokes": {
+			"title": "Keystrokes",
+			"show": "Show keystrokes",
+			"position": "Position",
+			"size": "Size",
+			"theme": "Theme",
+			"small": "Small",
+			"medium": "Medium",
+			"large": "Large",
+			"dark": "Dark",
+			"light": "Light",
+			"glass": "Glass"
+		}
 	},
 	"chat": {
 		"changeProvider": "Change provider",

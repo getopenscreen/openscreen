@@ -248,7 +248,20 @@
 		"effectTierHeavy": "Nặng",
 		"effectTierVeryHeavy": "Rất nặng",
 		"effectCode": "Mã",
-		"copyEffectCode": "Sao chép mã"
+		"copyEffectCode": "Sao chép mã",
+		"keystrokes": {
+			"title": "Phím bấm",
+			"show": "Hiển thị phím bấm",
+			"position": "Vị trí",
+			"size": "Kích thước",
+			"theme": "Giao diện",
+			"small": "Nhỏ",
+			"medium": "Vừa",
+			"large": "Lớn",
+			"dark": "Tối",
+			"light": "Sáng",
+			"glass": "Kính"
+		}
 	},
 	"chat": {
 		"changeProvider": "Đổi nhà cung cấp",

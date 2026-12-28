@@ -18,7 +18,13 @@ const SHORTCUTS_FILE: &str = "shortcuts.json";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShortcutActionId {
+    #[serde(alias = "openApp", alias = "toggleHud")]
     ToggleRecording,
+    StartRecording,
+    #[serde(alias = "pauseRecording", alias = "resumeRecording")]
+    PauseResumeRecording,
+    StopRecording,
+    AddMarker,
     AddZoom,
     AddTrim,
     AddSpeed,
@@ -37,6 +43,10 @@ impl ShortcutActionId {
     pub fn all() -> &'static [ShortcutActionId] {
         &[
             Self::ToggleRecording,
+            Self::StartRecording,
+            Self::PauseResumeRecording,
+            Self::StopRecording,
+            Self::AddMarker,
             Self::AddZoom,
             Self::AddTrim,
             Self::AddSpeed,
@@ -51,9 +61,50 @@ impl ShortcutActionId {
         ]
     }
 
+    pub fn global_actions() -> &'static [ShortcutActionId] {
+        &[
+            Self::StartRecording,
+            Self::PauseResumeRecording,
+            Self::StopRecording,
+            Self::AddMarker,
+            Self::ToggleRecording,
+        ]
+    }
+
+    pub fn editor_actions() -> &'static [ShortcutActionId] {
+        &[
+            Self::AddZoom,
+            Self::AddTrim,
+            Self::AddSpeed,
+            Self::ChangeLayout,
+            Self::AddAnnotation,
+            Self::AddAudio,
+            Self::RecordVoiceover,
+            Self::Duplicate,
+            Self::PlayPause,
+            Self::Copy,
+            Self::Paste,
+        ]
+    }
+
+    pub const fn is_global(self) -> bool {
+        matches!(
+            self,
+            Self::ToggleRecording
+                | Self::StartRecording
+                | Self::PauseResumeRecording
+                | Self::StopRecording
+                | Self::AddMarker
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Self::ToggleRecording => "Open App",
+            Self::ToggleRecording => "Toggle HUD / Open App",
+            Self::StartRecording => "Start Recording",
+            Self::PauseResumeRecording => "Pause / Resume Recording",
+            Self::StopRecording => "Stop Recording",
+            Self::AddMarker => "Add Recording Marker",
             Self::AddZoom => "Add Zoom",
             Self::AddTrim => "Add Trim",
             Self::AddSpeed => "Add Speed",
@@ -99,7 +150,7 @@ impl KeyCode {
             0x2E => Self::Delete,
             0x0D => Self::Enter,
             0x1B => Self::Escape,
-            0x70..=0x7B => Self::Function((vk - 0x70 + 1) as u8),
+            0x70..=0x87 => Self::Function((vk - 0x70 + 1) as u8),
             0x30..=0x39 | 0x41..=0x5A => Self::Char((vk as u8) as char),
             other => Self::Raw(other),
         }
@@ -116,7 +167,7 @@ impl KeyCode {
             Self::Delete => 0x2E,
             Self::Enter => 0x0D,
             Self::Escape => 0x1B,
-            Self::Function(n) if (1..=12).contains(&n) => 0x70 + (n as u16 - 1),
+            Self::Function(n) if (1..=24).contains(&n) => 0x70 + (n as u16 - 1),
             Self::Function(n) => n as u16,
             Self::Char(ch) => ch.to_ascii_uppercase() as u16,
             Self::Raw(v) => v,
@@ -194,7 +245,73 @@ impl ShortcutBinding {
     pub fn format_keycap(&self) -> String {
         self.format_keycap_for_os(cfg!(target_os = "macos"))
     }
+
+    /// Global hotkeys (PR #1809) MUST carry at least one modifier (`Ctrl`/`Cmd`, `Alt`/`Option`,
+    /// or `Shift`) OR be a function key (`F1..F24`), so bare letters cannot hijack OS typing.
+    pub fn is_valid_global_binding(&self) -> bool {
+        if self.vk == 0 || matches!(self.vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5) {
+            return false;
+        }
+        let is_function_key = (0x70..=0x87).contains(&self.vk);
+        self.ctrl || self.shift || self.alt || is_function_key
+    }
+
+    /// Format as an XDG Desktop Portal GlobalShortcuts `preferred_trigger` string (e.g.
+    /// `"SHIFT+ALT+r"`, `"CTRL+SHIFT+o"`).
+    pub fn to_xdg_portal_trigger(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("CTRL".to_owned());
+        }
+        if self.shift {
+            parts.push("SHIFT".to_owned());
+        }
+        if self.alt {
+            parts.push("ALT".to_owned());
+        }
+        let key = match self.key_code() {
+            KeyCode::Char(c) => c.to_ascii_lowercase().to_string(),
+            KeyCode::Function(n) => format!("F{n}"),
+            KeyCode::Space => "space".to_owned(),
+            other => other.label().to_ascii_lowercase(),
+        };
+        parts.push(key);
+        parts.join("+")
+    }
 }
+
+/// Validation errors returned when rebinding a global or editor shortcut (PR #1809).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ShortcutRebindError {
+    /// Global shortcut lacked Ctrl/Cmd, Alt/Option, Shift (and wasn't F1..F24).
+    ModifierRequiredForGlobal,
+    /// Swapping with another shortcut would leave a global shortcut modifierless.
+    UnsafeGlobalSwap { conflicting_action: ShortcutActionId },
+    /// Binding collides with a fixed non-rebindable editor shortcut.
+    FixedConflict { label: String },
+}
+
+impl std::fmt::Display for ShortcutRebindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ModifierRequiredForGlobal => write!(
+                f,
+                "Global recording shortcuts require a modifier key (Ctrl/Cmd, Alt, Shift) or F1–F24"
+            ),
+            Self::UnsafeGlobalSwap { conflicting_action } => write!(
+                f,
+                "Cannot swap with {}: would leave a global shortcut without a modifier",
+                conflicting_action.label()
+            ),
+            Self::FixedConflict { label } => {
+                write!(f, "Cannot bind: reserved by {label}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ShortcutRebindError {}
 
 /// Read-only fixed editor shortcuts shown in the Shortcuts dialog (`F7-3`).
 pub const FIXED_SHORTCUTS: &[(&str, &str)] = &[
@@ -252,6 +369,42 @@ impl ShortcutMap {
                 ctrl: true,
                 shift: true,
                 alt: false,
+            },
+        );
+        bindings.insert(
+            ShortcutActionId::StartRecording,
+            ShortcutBinding {
+                vk: b'R' as u16,
+                ctrl: false,
+                shift: true,
+                alt: true,
+            },
+        );
+        bindings.insert(
+            ShortcutActionId::PauseResumeRecording,
+            ShortcutBinding {
+                vk: b'P' as u16,
+                ctrl: false,
+                shift: true,
+                alt: true,
+            },
+        );
+        bindings.insert(
+            ShortcutActionId::StopRecording,
+            ShortcutBinding {
+                vk: b'S' as u16,
+                ctrl: false,
+                shift: true,
+                alt: true,
+            },
+        );
+        bindings.insert(
+            ShortcutActionId::AddMarker,
+            ShortcutBinding {
+                vk: b'M' as u16,
+                ctrl: false,
+                shift: true,
+                alt: true,
             },
         );
         bindings.insert(
@@ -401,6 +554,63 @@ impl ShortcutMap {
         let json = serde_json::to_string_pretty(self)?;
         write_file_atomic(&Self::file_path(config_dir), json.as_bytes())?;
         Ok(())
+    }
+
+    /// Validate a candidate rebind (including PR #1809 global modifier and safe-swap guards).
+    /// Returns `Ok(Some(conflicting_action))` when a safe swap is available, `Ok(None)` when free.
+    pub fn validate_rebind(
+        &self,
+        action: ShortcutActionId,
+        binding: ShortcutBinding,
+    ) -> std::result::Result<Option<ShortcutActionId>, ShortcutRebindError> {
+        if action.is_global() && !binding.is_valid_global_binding() {
+            return Err(ShortcutRebindError::ModifierRequiredForGlobal);
+        }
+        if let Some(fixed) = fixed_shortcut_conflict_label(binding) {
+            return Err(ShortcutRebindError::FixedConflict {
+                label: fixed.to_owned(),
+            });
+        }
+        if let Some(other) = self.find_conflict(action, binding) {
+            let prev = self.binding_for(action);
+            if other.is_global() && !prev.is_valid_global_binding() {
+                return Err(ShortcutRebindError::UnsafeGlobalSwap {
+                    conflicting_action: other,
+                });
+            }
+            return Ok(Some(other));
+        }
+        Ok(None)
+    }
+
+    /// Validated rebind with safe swap; returns the swapped action (if any) or validation error.
+    pub fn rebind_validated(
+        &mut self,
+        action: ShortcutActionId,
+        binding: ShortcutBinding,
+    ) -> std::result::Result<Option<ShortcutActionId>, ShortcutRebindError> {
+        let conflict = self.validate_rebind(action, binding)?;
+        self.rebind(action, binding);
+        Ok(conflict)
+    }
+
+    /// Return all 5 global recording & HUD shortcut bindings in canonical order.
+    pub fn global_bindings(&self) -> Vec<(ShortcutActionId, ShortcutBinding)> {
+        ShortcutActionId::global_actions()
+            .iter()
+            .map(|&a| (a, self.binding_for(a)))
+            .collect()
+    }
+
+    /// Reset ONLY the global recording hotkeys back to canonical defaults without clobbering
+    /// user-customized editor shortcuts.
+    pub fn reset_global_defaults(&mut self) {
+        let def = Self::default_bindings();
+        for &action in ShortcutActionId::global_actions() {
+            if let Some(b) = def.bindings.get(&action).copied() {
+                self.bindings.insert(action, b);
+            }
+        }
     }
 
     /// Rebind `action` to `binding`, swapping with any existing action that held the same combo.
@@ -640,5 +850,59 @@ mod tests {
         assert!(map.is_modified(ShortcutActionId::AddTrim));
         map.reset_action(ShortcutActionId::AddZoom);
         assert!(!map.is_modified(ShortcutActionId::AddZoom));
+    }
+
+    #[test]
+    fn global_recording_hotkeys_enforce_modifiers_safe_swap_and_xdg_triggers() {
+        let mut map = ShortcutMap::default_bindings();
+        assert_eq!(map.global_bindings().len(), 5);
+        assert_eq!(
+            map.binding_for(ShortcutActionId::StartRecording).to_xdg_portal_trigger(),
+            "SHIFT+ALT+r"
+        );
+        assert_eq!(
+            map.binding_for(ShortcutActionId::AddMarker).to_xdg_portal_trigger(),
+            "SHIFT+ALT+m"
+        );
+
+        // Bare letter rejected for global action
+        let bare_r = ShortcutBinding {
+            vk: b'R' as u16,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        assert_eq!(
+            map.validate_rebind(ShortcutActionId::StartRecording, bare_r),
+            Err(ShortcutRebindError::ModifierRequiredForGlobal)
+        );
+
+        // Function key F9 allowed for global action without modifiers
+        let f9 = ShortcutBinding {
+            vk: 0x78,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        assert_eq!(map.validate_rebind(ShortcutActionId::StartRecording, f9), Ok(None));
+
+        // Unsafe swap: trying to bind bare editor action AddZoom (`Z`) to StopRecording's
+        // `Shift+Alt+S` would push bare `Z` onto global StopRecording -> MUST be rejected!
+        let stop_bind = map.binding_for(ShortcutActionId::StopRecording);
+        assert_eq!(
+            map.validate_rebind(ShortcutActionId::AddZoom, stop_bind),
+            Err(ShortcutRebindError::UnsafeGlobalSwap {
+                conflicting_action: ShortcutActionId::StopRecording
+            })
+        );
+
+        // Safe swap between two global shortcuts succeeds cleanly
+        let start_bind = map.binding_for(ShortcutActionId::StartRecording);
+        assert_eq!(
+            map.rebind_validated(ShortcutActionId::StopRecording, start_bind),
+            Ok(Some(ShortcutActionId::StartRecording))
+        );
+        assert_eq!(map.binding_for(ShortcutActionId::StopRecording), start_bind);
+        assert_eq!(map.binding_for(ShortcutActionId::StartRecording), stop_bind);
     }
 }

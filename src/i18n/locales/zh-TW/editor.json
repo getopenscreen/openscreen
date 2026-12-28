@@ -248,7 +248,20 @@
 		"effectTierHeavy": "重",
 		"effectTierVeryHeavy": "很重",
 		"effectCode": "程式碼",
-		"copyEffectCode": "複製程式碼"
+		"copyEffectCode": "複製程式碼",
+		"keystrokes": {
+			"title": "按鍵提示",
+			"show": "顯示按鍵",
+			"position": "位置",
+			"size": "大小",
+			"theme": "主題",
+			"small": "小",
+			"medium": "中",
+			"large": "大",
+			"dark": "深色",
+			"light": "淺色",
+			"glass": "毛玻璃"
+		}
 	},
 	"chat": {
 		"changeProvider": "更換提供者",

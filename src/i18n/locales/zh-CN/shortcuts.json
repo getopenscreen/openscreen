@@ -27,7 +27,13 @@
 		"deleteSelected": "删除所选",
 		"playPause": "播放 / 暂停",
 		"copySelected": "复制所选",
-		"paste": "粘贴"
+		"paste": "粘贴",
+		"startRecording": "开始录制",
+		"pauseRecording": "暂停录制",
+		"resumeRecording": "恢复录制",
+		"stopRecording": "停止录制",
+		"addMarker": "添加录制标记",
+		"pauseResumeRecording": "暂停 / 继续录制"
 	},
 	"fixedActions": {
 		"undo": "撤销",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "缩放时间轴",
 		"frameBack": "上一帧",
 		"frameForward": "下一帧"
+	},
+	"globalSection": "录制与全局快捷键",
+	"globalHelpText": "即使 OpenScreen 不在焦点窗口也能生效。需包含 Ctrl、Alt 或 Shift（或使用功能键）。",
+	"globalUnavailable": "当前桌面会话不支持全局快捷键。",
+	"globalModifierRequired": "全局快捷键必须包含 Ctrl、Alt 或 Shift（或使用功能键）。",
+	"editorSection": "编辑器",
+	"resetShortcut": "恢复默认",
+	"registrationFailedFor": "无法为 {{actions}} 注册快捷键，可能已被其他应用占用。请尝试其他按键。",
+	"saveFailed": "保存快捷键失败，请重试。",
+	"notifications": {
+		"started": "已开始录制",
+		"paused": "录制已暂停",
+		"resumed": "录制已恢复",
+		"stopped": "录制已停止",
+		"selectSource": "请选择要录制的屏幕或窗口",
+		"markerAdded": "已添加标记 (#{{count}})"
 	}
 }

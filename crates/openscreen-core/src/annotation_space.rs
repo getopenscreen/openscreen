@@ -61,6 +61,7 @@ pub fn footage_rect_at(doc: &AxcutDocument, timeline_sec: f64) -> Option<SceneRe
         original_narration: None,
         voice_spans: Default::default(),
         spoken_voices: Default::default(),
+        markers: Vec::new(),
     };
     let (width, height) = compute_export_dimensions(&layout_doc, "1080p", None);
     let scene = build_scene_description(&layout_doc, SceneOutput { width, height, fps: None });

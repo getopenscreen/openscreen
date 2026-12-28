@@ -97,6 +97,7 @@ pub enum VectorIcon {
     FoldVertical,
     Eye,
     EyeOff,
+    Bookmark,
 }
 
 pub const ALL_VECTOR_ICONS: &[VectorIcon] = &[
@@ -113,6 +114,7 @@ pub const ALL_VECTOR_ICONS: &[VectorIcon] = &[
     VectorIcon::HardDrive,
     VectorIcon::Save,
     VectorIcon::Keyboard,
+    VectorIcon::Bookmark,
     VectorIcon::Sparkles,
     VectorIcon::Sun,
     VectorIcon::Moon,
@@ -630,6 +632,9 @@ pub fn icon_shapes(icon: VectorIcon) -> &'static [SvgShape] {
             SvgShape::Path("M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"),
             SvgShape::Path("m2 2 20 20"),
         ],
+        VectorIcon::Bookmark => &[
+            SvgShape::Path("m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"),
+        ],
     }
 }
 
@@ -715,6 +720,7 @@ pub fn icon_name(icon: VectorIcon) -> &'static str {
         VectorIcon::FoldVertical => "fold-vertical",
         VectorIcon::Eye => "eye",
         VectorIcon::EyeOff => "eye-off",
+        VectorIcon::Bookmark => "bookmark",
     }
 }
 

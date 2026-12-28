@@ -92,6 +92,7 @@ foreach ($theme in $CursorThemes) {
 foreach ($shape in $DefaultExtraCursorShapes) {
     $PublicAssetMappings += [ordered]@{ Rel = "public/cursors/default/$shape.png"; Src = Join-Path $RepoRoot "public\cursors\default\$shape.png" }
 }
+$PublicAssetMappings += [ordered]@{ Rel = "public/cursors/touch/disk.png"; Src = Join-Path $RepoRoot "public\cursors\touch\disk.png" }
 $PublicAssetMappings += [ordered]@{
     Rel = "public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx"
     Src = Join-Path $RepoRoot "public\mediapipe\selfie_segmentation\pp_humansegv2_lite_320x192.onnx"

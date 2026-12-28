@@ -1729,6 +1729,7 @@ struct ExportJobState {
     video_duration_s: f64,
     output_bytes: u64,
     used_cpu_fallback: bool,
+    saved_with_credit: bool,
     cancelled: bool,
     last_output_path: Option<PathBuf>,
     finished_msg: Option<String>,
@@ -2026,6 +2027,13 @@ struct EditorWindowCtx {
     export_preview: ExportPreviewCoordinator,
     stt_job: Arc<Mutex<SttJobState>>,
     ai_job: Arc<Mutex<AsyncAiJobState>>,
+    audio_silence_rx: Option<
+        std::sync::mpsc::Receiver<(
+            String,
+            usize,
+            openscreen_app::silence_detect::AudioSilenceScanResult,
+        )>,
+    >,
     current_cursor: NativeCursorKind,
     editor_tracking_mouse: bool,
     capture: Option<ActiveWgcCapture>,
@@ -2494,6 +2502,31 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
         } else {
             let _ = AppendMenuW(menu, MF_STRING, 201, w!("Open"));
             let _ = AppendMenuW(menu, MF_STRING, 202, w!("Open Studio"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let open_rec_lbl: Vec<u16> = ctx
+                .state
+                .tr("common.actions.openRecordingsFolder", "Open Recordings Folder")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let _ = AppendMenuW(menu, MF_STRING, 208, PCWSTR(open_rec_lbl.as_ptr()));
+            let rec_dir = ctx
+                .state
+                .recordings_dir_override
+                .clone()
+                .unwrap_or_else(|| {
+                    crate::recordings_store::default_recordings_dir(&ctx.state.settings_dir)
+                });
+            if openscreen_app::file_actions::latest_recording_path(&rec_dir).is_some() {
+                let latest_lbl: Vec<u16> = ctx
+                    .state
+                    .tr("common.actions.revealLatestRecording", "Reveal Latest Recording")
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let _ = AppendMenuW(menu, MF_STRING, 209, PCWSTR(latest_lbl.as_ptr()));
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             if !ctx.state.install_channel.platform_owns_updates() {
                 if let Some(ref ver) = ctx.state.available_update_version {
                     let lbl_str = crate::ui_model::format_update_available_label(&ctx.state.locale, ver);
@@ -2547,6 +2580,29 @@ fn show_tray_context_menu(ctx: &mut EditorWindowCtx) {
             }
             207 => {
                 spawn_update_check(ctx);
+            }
+            208 => {
+                let rec_dir = ctx
+                    .state
+                    .recordings_dir_override
+                    .clone()
+                    .unwrap_or_else(|| {
+                        crate::recordings_store::default_recordings_dir(&ctx.state.settings_dir)
+                    });
+                let _ = std::fs::create_dir_all(&rec_dir);
+                let _ = openscreen_app::file_actions::reveal_in_folder(&rec_dir);
+            }
+            209 => {
+                let rec_dir = ctx
+                    .state
+                    .recordings_dir_override
+                    .clone()
+                    .unwrap_or_else(|| {
+                        crate::recordings_store::default_recordings_dir(&ctx.state.settings_dir)
+                    });
+                let target = openscreen_app::file_actions::latest_recording_path(&rec_dir)
+                    .unwrap_or(rec_dir);
+                let _ = openscreen_app::file_actions::reveal_in_folder(&target);
             }
             _ => {}
         }
@@ -3734,6 +3790,7 @@ impl Win32PilotSession {
             export_preview: ExportPreviewCoordinator::default(),
             stt_job: Arc::new(Mutex::new(SttJobState::default())),
             ai_job: Arc::new(Mutex::new(AsyncAiJobState::default())),
+            audio_silence_rx: None,
             current_cursor: NativeCursorKind::Arrow,
             editor_tracking_mouse: false,
             capture: None,
@@ -3995,6 +4052,7 @@ impl Win32PilotSession {
                 self.ctx.state.export_video_duration_s = job.video_duration_s;
                 self.ctx.state.export_output_bytes = job.output_bytes;
                 self.ctx.state.export_used_cpu_compositor = job.used_cpu_fallback;
+                self.ctx.state.export_saved_with_credit = job.saved_with_credit;
                 if let Some(out_p) = job.last_output_path.take() {
                     self.ctx.state.export_last_output_path = Some(out_p);
                 }
@@ -5190,7 +5248,100 @@ impl Win32PilotSession {
             .clamp(0.0, 0.1);
         self.ctx.last_tick = now;
 
-        if self.ctx.state.clip_waves.poll(&self.ctx.state.doc) {
+        if let Some(rx) = &self.ctx.audio_silence_rx {
+            match rx.try_recv() {
+                Ok((proj_id, clip_count, scan)) => {
+                    self.ctx.audio_silence_rx = None;
+                    self.ctx.state.audio_silence_scanning = false;
+                    if self.ctx.state.doc.project.id == proj_id {
+                        if self.ctx.state.doc.timeline.clips.len() != clip_count {
+                            self.ctx.state.status_banner = Some(
+                                self.ctx
+                                    .state
+                                    .tr(
+                                        "timeline.toolbar.silenceCutsNewRecording",
+                                        "No silences cut: a recording was added during the analysis. Run Cut silences again",
+                                    )
+                                    .to_string(),
+                            );
+                        } else if scan.cuts.is_empty() {
+                            let msg = if scan.skipped_reason.as_deref() == Some("no_audio") {
+                                self.ctx
+                                    .state
+                                    .tr(
+                                        "timeline.toolbar.noRecordedSound",
+                                        "No recorded sound to cut silences from",
+                                    )
+                                    .to_string()
+                            } else {
+                                self.ctx
+                                    .state
+                                    .tr("timeline.toolbar.noSilences", "No silences to cut")
+                                    .to_string()
+                            };
+                            self.ctx.state.status_banner = Some(msg);
+                        } else {
+                            let n = scan.cuts.len();
+                            let dur_str = format!("{:.1}", scan.total_cut_sec);
+                            if let Err(err) = self.ctx.state.apply_command(
+                                DocumentCommand::ApplyAudioSilenceCuts { cuts: scan.cuts },
+                            ) {
+                                self.ctx.state.status_banner = Some(format!("{err}"));
+                            } else {
+                                let tpl = if n == 1 {
+                                    self.ctx.state.tr(
+                                        "timeline.toolbar.cutSilence",
+                                        "Cut {{count}} silence ({{duration}} s)",
+                                    )
+                                } else {
+                                    self.ctx.state.tr(
+                                        "timeline.toolbar.cutSilencePlural",
+                                        "Cut {{count}} silences ({{duration}} s)",
+                                    )
+                                };
+                                self.ctx.state.status_banner = Some(
+                                    tpl.replace("{{count}}", &n.to_string())
+                                        .replace("{{duration}}", &dur_str),
+                                );
+                            }
+                        }
+                        self.ctx.layout_dirty = true;
+                        self.ctx.needs_render = true;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.ctx.audio_silence_rx = None;
+                    self.ctx.state.audio_silence_scanning = false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        let wave_vp = {
+            let track_w = self
+                .ctx
+                .cached_layout
+                .as_ref()
+                .map(|(_, _, _, l)| l.scrub_track.width as f64)
+                .unwrap_or(960.0)
+                .max(120.0);
+            let total_dur = raw_timeline_duration_sec(&self.ctx.state.doc).max(1.0);
+            let vis_span =
+                (total_dur / (self.ctx.state.timeline_zoom.max(1.0) as f64)).max(0.25);
+            let max_scroll = (total_dur - vis_span).max(0.0);
+            let scroll_s = (self.ctx.state.timeline_scroll_x as f64).clamp(0.0, max_scroll);
+            openscreen_core::clip_wave::WaveViewport {
+                px_per_sec: track_w / vis_span,
+                visible_start_sec: scroll_s,
+                visible_end_sec: (scroll_s + vis_span).min(total_dur),
+            }
+        };
+        if self
+            .ctx
+            .state
+            .clip_waves
+            .poll_viewport(&self.ctx.state.doc, wave_vp)
+        {
             self.ctx.needs_render = true;
         }
         if self.ctx.state.echo_cancellation_enabled || self.ctx.state.aec_computing {
@@ -10975,7 +11126,12 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         let quality = ctx.state.export_quality.to_ascii_lowercase();
                         let gif_loop = ctx.state.export_gif_loop;
                         let mute_recording = ctx.state.mute_recording;
-                        let doc_clone = ctx.state.doc.clone();
+                        let export_with_credit = ctx.state.export_credit;
+                        let doc_clone = if export_with_credit {
+                            openscreen_core::export::with_made_with_credit(&ctx.state.doc)
+                        } else {
+                            ctx.state.doc.clone()
+                        };
                         let job_arc = Arc::clone(&ctx.export_job);
                         ctx.export_cancel.store(false, Ordering::Relaxed);
                         let cancel_flag = Arc::clone(&ctx.export_cancel);
@@ -10988,6 +11144,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.state.export_current_frame = 0;
                         ctx.state.export_total_frames = total_frames;
                         ctx.state.export_elapsed_sec = 0.0;
+                        ctx.state.export_saved_with_credit = false;
                         if let Ok(mut job) = job_arc.lock() {
                             job.running = true;
                             job.phase = ExportPhase::Rendering;
@@ -10998,6 +11155,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             job.video_duration_s = 0.0;
                             job.output_bytes = 0;
                             job.used_cpu_fallback = ctx.gpu.used_warp_fallback;
+                            job.saved_with_credit = export_with_credit;
                             job.cancelled = false;
                             job.last_output_path = None;
                             job.finished_msg = None;
@@ -11088,14 +11246,46 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 InspectorControlAction::RevealExportFile => {
                     if let Some(path) = &ctx.state.export_last_output_path {
-                        use std::os::windows::process::CommandExt;
-                        let _ = std::process::Command::new("explorer.exe")
-                            .raw_arg(format!("/select,\"{}\"", path.display()))
-                            .creation_flags(0x0800_0000)
-                            .spawn();
+                        if let Err(err) = openscreen_app::file_actions::reveal_in_folder(path) {
+                            eprintln!("[win_shell] reveal export failed: {err:#}");
+                            ctx.state.status_banner = Some(
+                                ctx.state
+                                    .tr("editor.contextMenu.revealFailed", "Could not show the file")
+                                    .to_string(),
+                            );
+                        }
                     } else {
                         ctx.state.status_banner = Some("No recent export to reveal".into());
                     }
+                }
+                InspectorControlAction::CopyExportFilePath => {
+                    if let Some(path) = &ctx.state.export_last_output_path {
+                        let s = path.to_string_lossy().into_owned();
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            if cb.set_text(s).is_ok() {
+                                ctx.state.status_banner = Some(
+                                    ctx.state
+                                        .tr("editor.contextMenu.pathCopied", "Path copied")
+                                        .to_string(),
+                                );
+                            } else {
+                                ctx.state.status_banner = Some(
+                                    ctx.state
+                                        .tr("editor.contextMenu.copyFailed", "Could not copy the path")
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
+                InspectorControlAction::ToggleExportCredit => {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::ToggleExportCredit);
+                    persist_editor_settings(&ctx.state);
+                }
+                InspectorControlAction::ShareExportOnX => {
+                    let url = openscreen_core::export::made_with_share_url();
+                    open_url_in_browser(hwnd, &url);
                 }
                 InspectorControlAction::OpenExportFile => {
                     if let Some(path) = &ctx.state.export_last_output_path {
@@ -12742,6 +12932,32 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
                 }
+                InspectorControlAction::AutoEnhanceCutAudioSilences => {
+                    ctx.state.auto_enhance_popover_open = false;
+                    if ctx.state.audio_silence_scanning {
+                        return;
+                    }
+                    if ctx.state.doc.timeline.clips.is_empty() {
+                        ctx.state.status_banner = Some(
+                            ctx.state
+                                .tr("timeline.toolbar.noRecordedSound", "No recorded sound to cut silences from")
+                                .to_string(),
+                        );
+                        return;
+                    }
+                    let doc_clone = ctx.state.doc.clone();
+                    let proj_id = doc_clone.project.id.clone();
+                    let clip_count = doc_clone.timeline.clips.len();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    ctx.audio_silence_rx = Some(rx);
+                    ctx.state.audio_silence_scanning = true;
+                    ctx.state.status_banner = Some("Scanning audio for silences…".into());
+                    std::thread::spawn(move || {
+                        let scan =
+                            openscreen_app::silence_detect::detect_document_audio_silences(&doc_clone);
+                        let _ = tx.send((proj_id, clip_count, scan));
+                    });
+                }
                 InspectorControlAction::AutoEnhanceSmartCuts => {
                     ctx.state.auto_enhance_popover_open = false;
                     let has_transcript = ctx
@@ -13256,6 +13472,12 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::PlayPause => {
             toggle_play_pause(ctx);
         }
+        UiControlHit::TransportClockToggle => {
+            ctx.state.transport_clock = ctx.state.transport_clock.toggled();
+            persist_editor_settings(&ctx.state);
+            ctx.needs_render = true;
+            ctx.uia_deferred = true;
+        }
         UiControlHit::ScrubToSec(sec) => {
             seek_timeline_lock_free(ctx, sec);
             ctx.needs_render = true;
@@ -13454,15 +13676,85 @@ fn execute_dropdown_action(
         DropdownOptionAction::ContextRevealInExplorer(asset_id) => {
             if let Some(asset) = ctx.state.doc.assets.iter().find(|a| a.id == asset_id) {
                 let p = PathBuf::from(&asset.original_path);
-                if p.exists() {
-                    use std::os::windows::process::CommandExt;
-                    let arg = format!("/select,{}", p.display());
-                    let _ = std::process::Command::new("explorer.exe")
-                        .arg(arg)
-                        .creation_flags(0x0800_0000)
-                        .spawn();
-                } else {
-                    ctx.state.status_banner = Some("Media file not found on disk".into());
+                if let Err(err) = openscreen_app::file_actions::reveal_in_folder(&p) {
+                    eprintln!("[win_shell] reveal media failed: {err:#}");
+                    ctx.state.status_banner = Some(
+                        ctx.state
+                            .tr("editor.contextMenu.revealFailed", "Could not show the file")
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        DropdownOptionAction::ContextRevealWebcamInExplorer(asset_id) => {
+            if let Some(cam) = ctx
+                .state
+                .doc
+                .assets
+                .iter()
+                .find(|a| a.id == asset_id)
+                .and_then(|a| a.camera_track.as_ref())
+            {
+                let p = PathBuf::from(&cam.source_path);
+                if let Err(err) = openscreen_app::file_actions::reveal_in_folder(&p) {
+                    eprintln!("[win_shell] reveal webcam failed: {err:#}");
+                    ctx.state.status_banner = Some(
+                        ctx.state
+                            .tr("editor.contextMenu.revealFailed", "Could not show the file")
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        DropdownOptionAction::ContextCopyFilePath(asset_id) => {
+            if let Some(asset) = ctx.state.doc.assets.iter().find(|a| a.id == asset_id) {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    if cb.set_text(asset.original_path.clone()).is_ok() {
+                        ctx.state.status_banner = Some(
+                            ctx.state
+                                .tr("editor.contextMenu.pathCopied", "Path copied")
+                                .to_string(),
+                        );
+                    } else {
+                        ctx.state.status_banner = Some(
+                            ctx.state
+                                .tr("editor.contextMenu.copyFailed", "Could not copy the path")
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        }
+        DropdownOptionAction::ContextSaveRawCopy(asset_id) => {
+            if let Some(asset) = ctx.state.doc.assets.iter().find(|a| a.id == asset_id) {
+                let src = PathBuf::from(&asset.original_path);
+                let suggested = openscreen_app::file_actions::suggested_raw_copy_filename(&src);
+                let title = ctx
+                    .state
+                    .tr("dialogs.fileDialogs.saveRawCopy", "Save a copy of the original")
+                    .to_string();
+                if let Some(dst) = rfd::FileDialog::new()
+                    .set_title(&title)
+                    .set_file_name(&suggested)
+                    .save_file()
+                {
+                    match openscreen_app::file_actions::save_raw_copy(&src, &dst) {
+                        Ok(_) => {
+                            ctx.state.status_banner = Some(
+                                ctx.state
+                                    .tr("editor.contextMenu.rawCopySaved", "Copy saved")
+                                    .to_string(),
+                            );
+                        }
+                        Err(err) => {
+                            eprintln!("[win_shell] save_raw_copy failed: {err:#}");
+                            ctx.state.status_banner = Some(
+                                ctx.state
+                                    .tr("editor.contextMenu.rawCopyFailed", "Could not save the copy")
+                                    .to_string(),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -14925,6 +15217,7 @@ fn map_uia_action_to_hit(
             ),
         )),
         "transport.playPause" => Some(UiControlHit::PlayPause),
+        "timeline.transportClock" => Some(UiControlHit::TransportClockToggle),
         "rec.sourcePill" => Some(UiControlHit::PanelControl(
             InspectorControlAction::OpenRecordSourcePicker,
         )),

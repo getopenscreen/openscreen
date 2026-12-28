@@ -3250,17 +3250,17 @@ pub(crate) fn build_inspector_controls(
                     y += cell_h * 3.0 + 20.0;
                 }
 
-                // 7. Camera background (AI ONNX Segmentation: gated on real `onnx_ready` probe `CHK-5`)
-                if state.onnx_ready {
+                // 7. Camera background (AI ONNX OR GPU Green screen inside the exact same Cutout/Blur/Custom section — `#1321`)
+                {
                 controls.push(PanelControl {
                     id: "lay.bg.hdr".into(),
                     rect: RectF { x: ix, y, width: iw, height: 18.0 },
                     kind: PanelControlKind::SectionHeader,
                     label: state
-                        .tr_bi("settings.layout.cameraBackground", "Camera background", "Arrière-plan caméra")
+                        .tr_bi("settings.layout.webcamBackground", "Camera background", "Arrière-plan caméra")
                         .to_string(),
                     value_label: String::new(),
-                    active: state.onnx_ready,
+                    active: state.onnx_ready || state.cam_keying_method == "chromakey",
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
@@ -3268,11 +3268,11 @@ pub(crate) fn build_inspector_controls(
                 });
                 y += 22.0;
                 let bw = (iw - 15.0) / 4.0;
-                for (bi, (mode, label)) in [
-                    (CamBackgroundMode::None, "Original"),
-                    (CamBackgroundMode::Transparent, "Cutout"),
-                    (CamBackgroundMode::Blur, "Blur"),
-                    (CamBackgroundMode::Custom, "Custom"),
+                for (bi, (mode, key, fb)) in [
+                    (CamBackgroundMode::None, "settings.layout.bgModes.none", "Original"),
+                    (CamBackgroundMode::Transparent, "settings.layout.bgModes.transparent", "Cutout"),
+                    (CamBackgroundMode::Blur, "settings.layout.bgModes.blur", "Blur"),
+                    (CamBackgroundMode::Custom, "settings.layout.bgModes.custom", "Custom"),
                 ]
                 .iter()
                 .enumerate()
@@ -3286,7 +3286,7 @@ pub(crate) fn build_inspector_controls(
                             height: 48.0,
                         },
                         kind: PanelControlKind::CamBgModeTile,
-                        label: (*label).to_string(),
+                        label: state.tr(key, fb).to_string(),
                         value_label: String::new(),
                         active: state.cam_bg_mode == *mode,
                         slider_frac: 0.0,
@@ -3296,6 +3296,100 @@ pub(crate) fn build_inspector_controls(
                     });
                 }
                 y += 56.0;
+
+                // Tiny `AI | Green screen` keying toggle inside Cutout / Blur / Custom (`#1321`)
+                if state.cam_bg_mode != CamBackgroundMode::None {
+                    let kw = (iw - 6.0) * 0.5;
+                    let is_chroma = state.cam_keying_method == "chromakey";
+                    controls.push(PanelControl {
+                        id: "lay.bg.keying.ai".into(),
+                        rect: RectF { x: ix, y, width: kw, height: 26.0 },
+                        kind: PanelControlKind::SegmentedTab,
+                        label: state.tr("settings.layout.keyingAi", "AI").to_string(),
+                        value_label: String::new(),
+                        active: !is_chroma,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if state.onnx_ready {
+                            InspectorControlAction::SetCamKeyingMethod("ai")
+                        } else {
+                            InspectorControlAction::None
+                        },
+                    });
+                    controls.push(PanelControl {
+                        id: "lay.bg.keying.chromakey".into(),
+                        rect: RectF { x: ix + kw + 6.0, y, width: kw, height: 26.0 },
+                        kind: PanelControlKind::SegmentedTab,
+                        label: state
+                            .tr("settings.layout.keyingGreenScreen", "Green screen")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: is_chroma,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCamKeyingMethod("chromakey"),
+                    });
+                    y += 32.0;
+
+                    if is_chroma {
+                        // Minimal Key color swatches (Green / Blue / Magenta) + Sensitivity slider ONLY
+                        let swatches: [(&str, u32); 3] = [
+                            ("#00FF00", 0x00ff00),
+                            ("#0000FF", 0x0000ff),
+                            ("#FF00FF", 0xff00ff),
+                        ];
+                        let sw_w = 24.0_f32;
+                        controls.push(PanelControl {
+                            id: "lay.bg.chroma.colorHdr".into(),
+                            rect: RectF { x: ix, y: y + 3.0, width: (iw - 96.0).max(60.0), height: 20.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: state
+                                .tr("settings.layout.webcamChromaKeyColor", "Key color")
+                                .to_string(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        for (ci, &(hex_str, hex_u32)) in swatches.iter().enumerate() {
+                            let sx = ix + iw - (3 - ci) as f32 * (sw_w + 6.0) + 6.0;
+                            controls.push(PanelControl {
+                                id: format!("lay.bg.chroma.color.{ci}"),
+                                rect: RectF { x: sx, y, width: sw_w, height: 24.0 },
+                                kind: PanelControlKind::Swatch,
+                                label: hex_str.to_string(),
+                                value_label: String::new(),
+                                active: state.cam_chroma_color.eq_ignore_ascii_case(hex_str),
+                                slider_frac: 0.0,
+                                swatch_colors: Some([hex_u32, hex_u32]),
+                                visual: ControlVisual::SolidSwatch(hex_u32),
+                                action: InspectorControlAction::SetCamChromaColor(hex_str.to_string()),
+                            });
+                        }
+                        y += 30.0;
+                        controls.push(PanelControl {
+                            id: "lay.bg.chroma.sensitivity".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::Slider,
+                            label: state
+                                .tr("settings.layout.webcamChromaKeySensitivity", "Sensitivity")
+                                .to_string(),
+                            value_label: format!("{}%", state.cam_chroma_sensitivity_pct.round() as i32),
+                            active: false,
+                            slider_frac: (state.cam_chroma_sensitivity_pct / 100.0).clamp(0.0, 1.0),
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCamChromaSensitivity(
+                                state.cam_chroma_sensitivity_pct,
+                            ),
+                        });
+                        y += 40.0;
+                    }
+                }
 
                 if state.cam_bg_mode == CamBackgroundMode::Blur {
                     controls.push(PanelControl {
@@ -3904,19 +3998,37 @@ pub(crate) fn build_inspector_controls(
             let trows = crate::settings_store::CURSOR_THEME_IDS.len().div_ceil(tcols);
             y += (trows as f32) * (th + tgap) + 14.0;
 
-            // `3D cursor` directly below Cursor style grid (exact Legacy y=400)
-            controls.push(PanelControl {
-                id: "cur.3d".into(),
-                rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                kind: PanelControlKind::ToggleRow,
-                label: state.tr("settings.cursor.3d", "3D cursor").to_string(),
-                value_label: if state.cursor_3d { "On" } else { "Off" }.into(),
-                active: state.cursor_3d,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ToggleCursor3d,
-            });
+            let is_touch_cursor = state.cursor_theme == "touch";
+            // Under Touch style (`#1417`), swap `3D cursor` for `Drag trail` and hide pointer-only knobs.
+            if is_touch_cursor {
+                controls.push(PanelControl {
+                    id: "cur.touchTrail".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state
+                        .tr("settings.cursor.touchTrail", "Drag trail")
+                        .to_string(),
+                    value_label: if state.cursor_touch_trail { "On" } else { "Off" }.into(),
+                    active: state.cursor_touch_trail,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ToggleCursorTouchTrail,
+                });
+            } else {
+                controls.push(PanelControl {
+                    id: "cur.3d".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state.tr("settings.cursor.model3d", "3D cursor").to_string(),
+                    value_label: if state.cursor_3d { "On" } else { "Off" }.into(),
+                    active: state.cursor_3d,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ToggleCursor3d,
+                });
+            }
             y += 56.0;
 
             controls.push(PanelControl {
@@ -3957,19 +4069,21 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::ToggleCursorSmooth,
             });
             y += 38.0;
-            controls.push(PanelControl {
-                id: "cur.bounce".into(),
-                rect: RectF { x: ix, y, width: iw, height: 32.0 },
-                kind: PanelControlKind::ToggleRow,
-                label: state.tr("settings.cursor.clickBounce", "Click bounce").to_string(),
-                value_label: if state.cursor_click_bounce { "On" } else { "Off" }.into(),
-                active: state.cursor_click_bounce,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ToggleClickBounce,
-            });
-            y += 38.0;
+            if !is_touch_cursor {
+                controls.push(PanelControl {
+                    id: "cur.bounce".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state.tr("settings.cursor.clickBounce", "Click bounce").to_string(),
+                    value_label: if state.cursor_click_bounce { "On" } else { "Off" }.into(),
+                    active: state.cursor_click_bounce,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ToggleClickBounce,
+                });
+                y += 38.0;
+            }
             controls.push(PanelControl {
                 id: "cur.impact".into(),
                 rect: RectF { x: ix, y, width: iw, height: 32.0 },
@@ -3983,31 +4097,33 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::ToggleClickImpact,
             });
             y += 42.0;
-            controls.push(PanelControl {
-                id: "cur.blur".into(),
-                rect: RectF { x: ix, y, width: iw - 26.0, height: 34.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr("settings.cursor.motionBlur", "Motion blur").to_string(),
-                value_label: format!("{}%", state.cursor_motion_blur_pct.round() as i32),
-                active: false,
-                slider_frac: (state.cursor_motion_blur_pct / 100.0).clamp(0.0, 1.0),
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::SetCursorMotionBlur(state.cursor_motion_blur_pct),
-            });
-            controls.push(PanelControl {
-                id: "cur.blur.reset".into(),
-                rect: RectF { x: ix + iw - 22.0, y: y + 12.0, width: 22.0, height: 22.0 },
-                kind: PanelControlKind::PillButton,
-                label: "Reset blur".into(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::ResetIconButton,
-                action: InspectorControlAction::ResetCursorMotionBlur,
-            });
-            y += 42.0;
+            if !is_touch_cursor {
+                controls.push(PanelControl {
+                    id: "cur.blur".into(),
+                    rect: RectF { x: ix, y, width: iw - 26.0, height: 34.0 },
+                    kind: PanelControlKind::Slider,
+                    label: state.tr("settings.cursor.motionBlur", "Motion blur").to_string(),
+                    value_label: format!("{}%", state.cursor_motion_blur_pct.round() as i32),
+                    active: false,
+                    slider_frac: (state.cursor_motion_blur_pct / 100.0).clamp(0.0, 1.0),
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetCursorMotionBlur(state.cursor_motion_blur_pct),
+                });
+                controls.push(PanelControl {
+                    id: "cur.blur.reset".into(),
+                    rect: RectF { x: ix + iw - 22.0, y: y + 12.0, width: 22.0, height: 22.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: "Reset blur".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::ResetIconButton,
+                    action: InspectorControlAction::ResetCursorMotionBlur,
+                });
+                y += 42.0;
+            }
             // CHK-3: Mouse clicks SFX toggle (hidden when !cursor_visible) + conditional Click volume (-24..0 dB) + Cursor types
             controls.push(PanelControl {
                 id: "cur.clickSound".into(),
@@ -4040,7 +4156,7 @@ pub(crate) fn build_inspector_controls(
                     });
                     y += 42.0;
                 }
-                if !state.recorded_cursor_types.is_empty() {
+                if !is_touch_cursor && !state.recorded_cursor_types.is_empty() {
                     controls.push(PanelControl {
                         id: "cur.types.hdr".into(),
                         rect: RectF { x: ix, y, width: iw, height: 18.0 },
@@ -4337,6 +4453,28 @@ pub(crate) fn build_inspector_controls(
                         });
                         y += 54.0;
                     } else {
+                        let silence_count =
+                            openscreen_core::transcript_ops::count_transcript_silences(&state.doc);
+                        if silence_count > 0 {
+                            controls.push(PanelControl {
+                                id: "tr.removeAllSilences".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: state
+                                    .tr(
+                                        "settings.transcript.removeAllSilences",
+                                        "Remove all silences ({{n}})",
+                                    )
+                                    .replace("{{n}}", &silence_count.to_string()),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::RemoveAllTranscriptSilences,
+                            });
+                            y += 36.0;
+                        }
                         // Calm, Descript-clean editorial prose hint (Round 19)
                         controls.push(PanelControl {
                             id: "tr.hint".into(),

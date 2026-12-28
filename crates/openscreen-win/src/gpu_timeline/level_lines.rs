@@ -103,7 +103,11 @@ impl ZeroCopyGpuPipeline {
                 pill.rect,
                 radius,
                 wave_rect(lane, pill.rect),
-                &lane.wave(if system { &wave.others } else { &wave.levels }),
+                &lane.wave_span(
+                    if system { &wave.others } else { &wave.levels },
+                    wave.start_frac,
+                    wave.end_frac,
+                ),
                 output_gain,
                 &self.make_brush(RgbaColor::from_hex(ink, area))?,
                 &self.make_brush(RgbaColor::from_hex(ink, line))?,

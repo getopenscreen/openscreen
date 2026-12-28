@@ -1361,7 +1361,11 @@ impl ZeroCopyGpuPipeline {
                 vp_h,
                 scene_gen,
                 doc_update: if need_doc {
-                    Some(Arc::new(state.doc.clone()))
+                    Some(Arc::new(if state.export_credit {
+                        openscreen_core::export::with_made_with_credit(&state.doc)
+                    } else {
+                        state.doc.clone()
+                    }))
                 } else {
                     None
                 },
@@ -8045,7 +8049,7 @@ impl ZeroCopyGpuPipeline {
                                         &self.d2d_context,
                                         pub_dir,
                                         theme_id,
-                                        "arrow",
+                                        if *theme_id == "touch" { "disk" } else { "arrow" },
                                     )
                                     .cloned()
                                 {

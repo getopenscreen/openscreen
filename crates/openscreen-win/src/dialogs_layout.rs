@@ -108,7 +108,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 }
                 ExportPhase::Error => 62.0,
             };
-            let target_h = 392.0 + gif_extra_h + cpu_banner_h + phase_extra_h;
+            let target_h = 434.0 + gif_extra_h + cpu_banner_h + phase_extra_h;
             let pw = 960.0_f32.min((w - 40.0).max(520.0));
             let ph = target_h.min((h - 32.0).max(360.0));
             let panel = RectF {
@@ -406,15 +406,41 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 y += 45.0;
             }
 
+            // Optional "Made with OpenScreen" end-credit toggle (`#1702`, OFF by default, persisted)
+            body_ctrls.push(PanelControl {
+                id: "dlg.exportCredit".into(),
+                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                kind: PanelControlKind::ToggleRow,
+                label: state
+                    .tr(
+                        "editor.exportDialog.madeWithCredit",
+                        "“Made with OpenScreen” credit",
+                    )
+                    .to_string(),
+                value_label: if state.export_credit { "On" } else { "Off" }.into(),
+                active: state.export_credit,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: if is_busy {
+                    InspectorControlAction::None
+                } else {
+                    InspectorControlAction::ToggleExportCredit
+                },
+            });
+            y += 42.0;
+
             // Inline Done / Star action buttons (cards themselves are drawn in `gpu_dialogs.rs`)
             let status_top_y = y + cpu_banner_h + 6.0;
             if state.export_phase == ExportPhase::Done {
                 let btn_y = status_top_y + 52.0;
-                let reveal=state.tr("editor.exportDialog.showInFolder", "Show in folder");
-                let reveal_w=(crate::ui_model::button_label_width(reveal)+20.).clamp(132.,iw.max(300.)*0.6);
+                let reveal = state.tr("editor.exportDialog.showInFolder", "Show in folder");
+                let reveal_w = (crate::ui_model::button_label_width(reveal) + 20.)
+                    .clamp(132., iw.max(300.) * 0.36);
+                let mut bx = ix + 16.0;
                 body_ctrls.push(PanelControl {
                     id: "dlg.exportReveal".into(),
-                    rect: RectF { x: ix + 16.0, y: btn_y, width: reveal_w, height: 30.0 },
+                    rect: RectF { x: bx, y: btn_y, width: reveal_w, height: 30.0 },
                     kind: PanelControlKind::PillButton,
                     label: reveal.to_string(),
                     value_label: String::new(),
@@ -424,9 +450,26 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::RevealExportFile,
                 });
+                bx += reveal_w + 10.0;
+                let copy_lbl = state.tr("editor.contextMenu.copyFilePath", "Copy file path");
+                let copy_w = (crate::ui_model::button_label_width(copy_lbl) + 20.)
+                    .clamp(112., iw.max(300.) * 0.28);
+                body_ctrls.push(PanelControl {
+                    id: "dlg.exportCopyPath".into(),
+                    rect: RectF { x: bx, y: btn_y, width: copy_w, height: 30.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: copy_lbl.to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::CopyExportFilePath,
+                });
+                bx += copy_w + 10.0;
                 body_ctrls.push(PanelControl {
                     id: "dlg.exportOpen".into(),
-                    rect: RectF { x: ix + 26.0 + reveal_w, y: btn_y, width: 92.0, height: 30.0 },
+                    rect: RectF { x: bx, y: btn_y, width: 84.0, height: 30.0 },
                     kind: PanelControlKind::PillButton,
                     label: state.tr("common.actions.open", "Open").to_string(),
                     value_label: String::new(),
@@ -436,6 +479,24 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::OpenExportFile,
                 });
+                bx += 94.0;
+                if state.export_saved_with_credit {
+                    let share_lbl = state.tr("editor.exportDialog.shareOnX", "Share on X");
+                    let share_w = (crate::ui_model::button_label_width(share_lbl) + 22.)
+                        .clamp(108., (ix + iw - 16.0 - bx).max(108.));
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.exportShareX".into(),
+                        rect: RectF { x: bx, y: btn_y, width: share_w, height: 30.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: share_lbl.to_string(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ShareExportOnX,
+                    });
+                }
                 if state.export_star_prompt_visible {
                     let star_y = status_top_y + 102.0;
                     let star = format!("★ {}",state.tr("common.actions.starOnGithub","Star on GitHub"));

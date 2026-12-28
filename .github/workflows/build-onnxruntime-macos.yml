@@ -169,10 +169,14 @@ jobs:
         # built here. The one thing Python IS needed for is generating the symbol
         # export list (`onnxruntime.lds`); pointing `Python_EXECUTABLE` at
         # whatever the runner has is enough, and `gen_def.py` parses on 3.9.
+        # `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`: CMake 4.x dropped compatibility
+        # with `cmake_minimum_required(< 3.5)`, which CoreML's fetched `psimd`
+        # and `fp16` dependencies still declare.
         run: |
           set -euo pipefail
           cmake -S onnxruntime-src/cmake -B onnxruntime-build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ steps.floor.outputs.floor }} \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -Donnxruntime_BUILD_SHARED_LIB=ON \

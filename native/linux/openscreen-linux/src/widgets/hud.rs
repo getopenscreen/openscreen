@@ -3418,9 +3418,7 @@ impl HudWindowWidget {
                 let recording = pol_ref.borrow().recording;
                 let count = {
                     let mut st = rt_ref.borrow_mut();
-                    let Some(cap) = st.capture.as_ref() else {
-                        return None;
-                    };
+                    let cap = st.capture.as_ref()?;
                     let paused = cap.is_paused();
                     let elapsed_ms = cap.active_elapsed().as_secs_f64() * 1000.0;
                     let saving = st.saving_recording;

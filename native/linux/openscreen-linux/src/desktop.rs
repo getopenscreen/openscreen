@@ -1174,46 +1174,44 @@ where
                         root: libc::c_ulong,
                         map: &ShortcutMap|
          -> Vec<(u8, libc::c_uint, &'static str)> {
-            unsafe {
-                x_ungrab_key(dpy, ANY_KEY, ANY_MODIFIER, root);
-                let mut entries = Vec::new();
-                for (action, binding) in map.global_bindings() {
-                    if !binding.is_valid_global_binding() {
-                        continue;
-                    }
-                    let Some(sym) = vk_to_x11_keysym(binding.vk) else {
-                        continue;
-                    };
-                    let code = x_keysym_to_code(dpy, sym);
-                    if code == 0 {
-                        continue;
-                    }
-                    let mut mask: libc::c_uint = 0;
-                    if binding.ctrl {
-                        mask |= CONTROL_MASK;
-                    }
-                    if binding.shift {
-                        mask |= SHIFT_MASK;
-                    }
-                    if binding.alt {
-                        mask |= MOD1_MASK;
-                    }
-                    for extra in [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK] {
-                        x_grab_key(
-                            dpy,
-                            code as libc::c_int,
-                            mask | extra,
-                            root,
-                            0,
-                            GRAB_MODE_ASYNC,
-                            GRAB_MODE_ASYNC,
-                        );
-                    }
-                    entries.push((code, mask, global_shortcut_portal_id(action)));
+            x_ungrab_key(dpy, ANY_KEY, ANY_MODIFIER, root);
+            let mut entries = Vec::new();
+            for (action, binding) in map.global_bindings() {
+                if !binding.is_valid_global_binding() {
+                    continue;
                 }
-                x_flush(dpy);
-                entries
+                let Some(sym) = vk_to_x11_keysym(binding.vk) else {
+                    continue;
+                };
+                let code = x_keysym_to_code(dpy, sym);
+                if code == 0 {
+                    continue;
+                }
+                let mut mask: libc::c_uint = 0;
+                if binding.ctrl {
+                    mask |= CONTROL_MASK;
+                }
+                if binding.shift {
+                    mask |= SHIFT_MASK;
+                }
+                if binding.alt {
+                    mask |= MOD1_MASK;
+                }
+                for extra in [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK] {
+                    x_grab_key(
+                        dpy,
+                        code as libc::c_int,
+                        mask | extra,
+                        root,
+                        0,
+                        GRAB_MODE_ASYNC,
+                        GRAB_MODE_ASYNC,
+                    );
+                }
+                entries.push((code, mask, global_shortcut_portal_id(action)));
             }
+            x_flush(dpy);
+            entries
         };
 
         let mut active_rev = GLOBAL_SHORTCUTS_REVISION.load(Ordering::SeqCst);
@@ -2002,7 +2000,7 @@ pub const fn x11_keysym_modifier_bit(keysym: u64) -> u8 {
     match keysym {
         0xFFE1 | 0xFFE2 => KEY_MOD_SHIFT,            // XK_Shift_L / R
         0xFFE3 | 0xFFE4 => KEY_MOD_CTRL,             // XK_Control_L / R
-        0xFFE9 | 0xFFEA | 0xFFE7 | 0xFFE8 => KEY_MOD_ALT, // XK_Alt_L/R / Meta_L/R
+        0xFFE7..=0xFFEA => KEY_MOD_ALT,              // XK_Meta_L/R / Alt_L/R
         0xFFEB | 0xFFEC => KEY_MOD_META,             // XK_Super_L / R
         _ => 0,
     }
@@ -2197,9 +2195,9 @@ fn run_x11_keystroke_sampler(
         let x_close: XCloseDisplayFn = std::mem::transmute(p_close);
         let x_keymap: XQueryKeymapFn = std::mem::transmute(p_keymap);
         let xkb_sym: Option<XkbKeycodeToKeysymFn> =
-            (!p_xkb.is_null()).then(|| unsafe { std::mem::transmute(p_xkb) });
+            (!p_xkb.is_null()).then(|| std::mem::transmute(p_xkb));
         let legacy_sym: Option<XKeycodeToKeysymFn> =
-            (!p_legacy.is_null()).then(|| unsafe { std::mem::transmute(p_legacy) });
+            (!p_legacy.is_null()).then(|| std::mem::transmute(p_legacy));
 
         let dpy = x_open(std::ptr::null());
         if dpy.is_null() {

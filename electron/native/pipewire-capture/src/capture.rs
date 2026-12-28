@@ -54,25 +54,32 @@ pub struct AudioSource {
     /// microphone carries the UI's boost.
     pub gain: f32,
     pub bitrate: i64,
+    /// False when capturing system loopback solely as `-system.wav` AEC3 reference
+    /// (Mic=ON, System=OFF, Echo Cancellation pre-enabled).
+    pub mix_into_output: bool,
 }
 
 /// One capture source on its own, next to the take that mixes them all: only the
-/// voice is transcribed, and the timeline draws the voice apart from the rest.
-/// Mono PCM16 at 16 kHz. A source that was off leaves an empty file, which says so.
+/// voice is transcribed, the timeline draws the voice apart from the rest, and
+/// AEC3 cancels speaker echo against the full-band 48 kHz reference.
+/// Voice is 48 kHz mono PCM16; system is 48 kHz stereo PCM16.
+/// A source that was off leaves an empty file, which says so.
 struct SourceWav {
     file: BufWriter<File>,
-    /// Sum and count of the samples waiting for a full output sample.
+    channels: u16,
+    /// Sum and count of stereo channels waiting for a mono output sample (`channels == 1`).
     pending: (f32, usize),
     bytes: u32,
 }
 
 impl SourceWav {
-    const RATE: usize = 16_000;
+    const RATE: usize = 48_000;
 
     fn create(take: &Path, source: &str) -> std::io::Result<Self> {
         let stem = take.file_stem().unwrap_or_default().to_string_lossy();
         let file = File::create(take.with_file_name(format!("{stem}-{source}.wav")))?;
-        let mut wav = Self { file: BufWriter::new(file), pending: (0.0, 0), bytes: 0 };
+        let channels = if source == "system" { 2 } else { 1 };
+        let mut wav = Self { file: BufWriter::new(file), channels, pending: (0.0, 0), bytes: 0 };
         // Unknown length until `finish`: readers take a crashed take to its end.
         wav.header(u32::MAX)?;
         Ok(wav)
@@ -80,26 +87,39 @@ impl SourceWav {
 
     fn header(&mut self, bytes: u32) -> std::io::Result<()> {
         let rate = Self::RATE as u32;
+        let ch = self.channels;
+        let block_align = ch * 2;
+        let byte_rate = rate * u32::from(block_align);
         self.file.write_all(b"RIFF")?;
         self.file.write_all(&bytes.saturating_add(36).to_le_bytes())?;
         self.file.write_all(b"WAVEfmt ")?;
         self.file.write_all(&16u32.to_le_bytes())?;
-        self.file.write_all(&[1, 0, 1, 0])?;
+        self.file.write_all(&1u16.to_le_bytes())?;
+        self.file.write_all(&ch.to_le_bytes())?;
         self.file.write_all(&rate.to_le_bytes())?;
-        self.file.write_all(&(rate * 2).to_le_bytes())?;
-        self.file.write_all(&[2, 0, 16, 0])?;
+        self.file.write_all(&byte_rate.to_le_bytes())?;
+        self.file.write_all(&block_align.to_le_bytes())?;
+        self.file.write_all(&16u16.to_le_bytes())?;
         self.file.write_all(b"data")?;
         self.file.write_all(&bytes.to_le_bytes())
     }
 
     fn write(&mut self, samples: impl Iterator<Item = f32>) -> std::io::Result<()> {
+        if self.channels == 2 {
+            for sample in samples {
+                let value = sample.clamp(-1.0, 1.0) * 32_767.0;
+                self.file.write_all(&(value as i16).to_le_bytes())?;
+                self.bytes = self.bytes.saturating_add(2);
+            }
+            return Ok(());
+        }
         const GROUP: usize = AUDIO_SAMPLE_RATE as usize / SourceWav::RATE * AUDIO_CHANNELS;
         for sample in samples {
             self.pending = (self.pending.0 + sample, self.pending.1 + 1);
             if self.pending.1 == GROUP {
                 let value = (self.pending.0 / GROUP as f32).clamp(-1.0, 1.0) * 32_767.0;
                 self.file.write_all(&(value as i16).to_le_bytes())?;
-                self.bytes += 2;
+                self.bytes = self.bytes.saturating_add(2);
                 self.pending = (0.0, 0);
             }
         }
@@ -118,6 +138,7 @@ struct AudioInput {
     label: &'static str,
     ring: Arc<AudioRing>,
     gain: f32,
+    mix_into_output: bool,
     /// Samples drained but not yet mixed, because the other inputs had fewer.
     pending: Vec<f32>,
     /// This source alone. Losing it must never cost the recording itself.
@@ -197,11 +218,16 @@ impl AudioMix {
                     input.alone = None;
                 }
             }
-            for (out, sample) in self.scratch.iter_mut().zip(input.pending.drain(..n)) {
-                // Summed, then clamped ONCE at the end rather than per input:
-                // clamping each contribution would quietly attenuate the mix
-                // whenever one source alone is already near full scale.
-                *out += sample * input.gain;
+            let drained = input.pending.drain(..n);
+            if input.mix_into_output {
+                for (out, sample) in self.scratch.iter_mut().zip(drained) {
+                    // Summed, then clamped ONCE at the end rather than per input:
+                    // clamping each contribution would quietly attenuate the mix
+                    // whenever one source alone is already near full scale.
+                    *out += sample * input.gain;
+                }
+            } else {
+                drop(drained);
             }
         }
         for sample in &mut self.scratch {
@@ -439,6 +465,7 @@ impl Capture {
                         label: source.label,
                         ring: source.ring,
                         gain: source.gain,
+                        mix_into_output: source.mix_into_output,
                         pending: Vec::new(),
                         alone: alone[usize::from(source.label != "microphone")].take(),
                     })
@@ -1042,20 +1069,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_source_kept_apart_is_a_mono_16_khz_wav() {
+    fn sources_kept_apart_are_48_khz_mono_voice_and_stereo_system_wavs() {
         let take = std::env::temp_dir().join(format!("openscreen-apart-{}.mp4", std::process::id()));
-        let alone = take.with_extension("").to_string_lossy().into_owned() + "-voice.wav";
-        let mut wav = SourceWav::create(&take, "voice").unwrap();
-        // Two drains that do not end on a full output sample.
-        wav.write(std::iter::repeat_n(0.5, 100)).unwrap();
-        wav.write(std::iter::repeat_n(0.5, 500)).unwrap();
-        wav.finish().unwrap();
-        let bytes = std::fs::read(&alone).unwrap();
-        std::fs::remove_file(&alone).unwrap();
-        assert_eq!(bytes.len(), 44 + 200);
-        assert_eq!(&bytes[24..28], &16_000u32.to_le_bytes());
-        assert_eq!(&bytes[40..44], &200u32.to_le_bytes());
-        assert!(bytes[44..].chunks(2).all(|s| i16::from_le_bytes([s[0], s[1]]) == 16_383));
+        let voice_path = take.with_extension("").to_string_lossy().into_owned() + "-voice.wav";
+        let sys_path = take.with_extension("").to_string_lossy().into_owned() + "-system.wav";
+
+        let mut voice = SourceWav::create(&take, "voice").unwrap();
+        // Two drains with odd boundary (101 + 499 = 600 stereo floats = 300 mono frames @ 48 kHz).
+        voice.write(std::iter::repeat_n(0.5, 101)).unwrap();
+        voice.write(std::iter::repeat_n(0.5, 499)).unwrap();
+        voice.finish().unwrap();
+
+        let mut system = SourceWav::create(&take, "system").unwrap();
+        // 600 interleaved stereo floats = 300 stereo frames @ 48 kHz = 1200 bytes.
+        system.write(std::iter::repeat_n(-0.25, 600)).unwrap();
+        system.finish().unwrap();
+
+        let v_bytes = std::fs::read(&voice_path).unwrap();
+        let s_bytes = std::fs::read(&sys_path).unwrap();
+        let _ = std::fs::remove_file(&voice_path);
+        let _ = std::fs::remove_file(&sys_path);
+
+        assert_eq!(v_bytes.len(), 44 + 600);
+        assert_eq!(&v_bytes[22..24], &1u16.to_le_bytes());
+        assert_eq!(&v_bytes[24..28], &48_000u32.to_le_bytes());
+        assert_eq!(&v_bytes[40..44], &600u32.to_le_bytes());
+        assert!(v_bytes[44..].chunks(2).all(|s| i16::from_le_bytes([s[0], s[1]]) == 16_383));
+
+        assert_eq!(s_bytes.len(), 44 + 1200);
+        assert_eq!(&s_bytes[22..24], &2u16.to_le_bytes());
+        assert_eq!(&s_bytes[24..28], &48_000u32.to_le_bytes());
+        assert_eq!(&s_bytes[40..44], &1200u32.to_le_bytes());
+        assert!(s_bytes[44..].chunks(2).all(|s| i16::from_le_bytes([s[0], s[1]]) == -8_191));
     }
 
     fn frame(width: i32, height: i32, format: u32) -> shim::Frame {

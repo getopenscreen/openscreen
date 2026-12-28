@@ -224,6 +224,11 @@ public struct CapturedSessionResult: Equatable, Sendable {
     public let markers: [SidecarMarkerEntryDTO]
     public let sourceTitle: String
     public let appendToCurrentProject: Bool
+    /// True when system audio was off in the UI, so loopback was captured exclusively into
+    /// `-system.wav` as AEC3 reference and the imported clip must mute `sound.others`.
+    public let aecReferenceOnly: Bool
+    /// True when Echo Cancellation was pre-enabled in recording prefs with microphone active.
+    public let echoCancellationPreEnabled: Bool
 
     public init(
         videoURL: URL,
@@ -240,7 +245,9 @@ public struct CapturedSessionResult: Equatable, Sendable {
         cursorSamples: [RecordedCursorSample] = [],
         markers: [SidecarMarkerEntryDTO] = [],
         sourceTitle: String = "Screen Recording",
-        appendToCurrentProject: Bool = false
+        appendToCurrentProject: Bool = false,
+        aecReferenceOnly: Bool = false,
+        echoCancellationPreEnabled: Bool = false
     ) {
         self.videoURL = videoURL
         self.cursorURL = cursorURL
@@ -257,6 +264,8 @@ public struct CapturedSessionResult: Equatable, Sendable {
         self.markers = markers
         self.sourceTitle = sourceTitle
         self.appendToCurrentProject = appendToCurrentProject
+        self.aecReferenceOnly = aecReferenceOnly
+        self.echoCancellationPreEnabled = echoCancellationPreEnabled
     }
 }
 
@@ -562,10 +571,13 @@ public protocol CaptureMixedAudioSink: AnyObject {
 public typealias CaptureTimelineClock = @Sendable () -> CMTime
 
 /// One capture source on its own, next to the take that mixes them all: only the voice is
-/// transcribed, and the timeline draws the voice apart from the rest. Mono PCM16 at 16 kHz.
+/// transcribed, the timeline draws the voice apart from the rest, and AEC3 cancels speaker echo
+/// against the full-band 48 kHz reference.
+/// Voice is 48 kHz mono PCM16; system is 48 kHz stereo PCM16.
 /// A source that was off leaves an empty file, which says so.
 final class CaptureSourceWav {
-    private static let sampleRate = 16_000
+    private static let sampleRate = 48_000
+    private let channels: Int
     private var file: FileHandle?
     private var bytes: UInt32 = 0
 
@@ -576,15 +588,16 @@ final class CaptureSourceWav {
 
     /// Drops a take with the sounds kept next to it.
     static func removeTake(at take: URL) {
-        for file in [take] + ["voice", "system"].map({ url(take: take, source: $0) }) {
+        for file in [take] + ["voice", "system", "voice-aec"].map({ url(take: take, source: $0) }) {
             try? FileManager.default.removeItem(at: file)
         }
     }
 
     init(take: URL, source: String) {
+        self.channels = (source == "system") ? 2 : 1
         let alone = Self.url(take: take, source: source)
         // Unknown length until `finish`: readers take a crashed take to its end.
-        guard FileManager.default.createFile(atPath: alone.path, contents: Self.header(.max)),
+        guard FileManager.default.createFile(atPath: alone.path, contents: Self.header(.max, channels: self.channels)),
               let file = try? FileHandle(forWritingTo: alone) else {
             logCaptureWarning("Could not keep the \(source) sound apart.")
             return
@@ -593,17 +606,29 @@ final class CaptureSourceWav {
         self.file = file
     }
 
-    /// `samples` holds a whole number of output samples, `group` input samples each.
-    func write(_ samples: [Float], group: Int) {
+    /// Writes interleaved 48 kHz stereo Float32 samples: downmixes stereo pairs to 48 kHz mono PCM16
+    /// for voice (`channels == 1`), or preserves 48 kHz stereo PCM16 for system (`channels == 2`).
+    func write(_ samples: [Float]) {
         guard let file else { return }
-        var pcm = Data(capacity: samples.count / group * 2)
-        for start in stride(from: 0, to: samples.count - group + 1, by: group) {
-            let mean = samples[start..<(start + group)].reduce(0, +) / Float(group)
-            withUnsafeBytes(of: Int16(min(max(mean, -1), 1) * 32_767).littleEndian) { pcm.append(contentsOf: $0) }
+        var pcm: Data
+        if channels == 2 {
+            pcm = Data(capacity: samples.count * 2)
+            for s in samples {
+                let q = Int16(min(max(s, -1), 1) * 32_767).littleEndian
+                withUnsafeBytes(of: q) { pcm.append(contentsOf: $0) }
+            }
+        } else {
+            let frames = samples.count / 2
+            pcm = Data(capacity: frames * 2)
+            for frame in 0..<frames {
+                let mean = (samples[frame * 2] + samples[frame * 2 + 1]) * 0.5
+                let q = Int16(min(max(mean, -1), 1) * 32_767).littleEndian
+                withUnsafeBytes(of: q) { pcm.append(contentsOf: $0) }
+            }
         }
         do {
             try file.write(contentsOf: pcm)
-            bytes += UInt32(pcm.count)
+            bytes &+= UInt32(pcm.count)
         } catch {
             logCaptureWarning("A sound is no longer kept apart: \(error.localizedDescription)")
             finish()
@@ -614,24 +639,26 @@ final class CaptureSourceWav {
         guard let file else { return }
         self.file = nil
         try? file.seek(toOffset: 0)
-        try? file.write(contentsOf: Self.header(bytes))
+        try? file.write(contentsOf: Self.header(bytes, channels: channels))
         try? file.close()
     }
 
-    private static func header(_ bytes: UInt32) -> Data {
+    private static func header(_ bytes: UInt32, channels: Int) -> Data {
         var data = Data()
         func number<T: FixedWidthInteger>(_ value: T) {
             withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
         }
+        let ch = UInt16(channels)
+        let blockAlign = ch * 2
         data.append(contentsOf: "RIFF".utf8)
         number(bytes == .max ? bytes : bytes + 36)
         data.append(contentsOf: "WAVEfmt ".utf8)
         number(UInt32(16))
         number(UInt16(1))
-        number(UInt16(1))
+        number(ch)
         number(UInt32(sampleRate))
-        number(UInt32(sampleRate * 2))
-        number(UInt16(2))
+        number(UInt32(sampleRate) * UInt32(blockAlign))
+        number(blockAlign)
         number(UInt16(16))
         data.append(contentsOf: "data".utf8)
         number(bytes)
@@ -677,6 +704,7 @@ public final class CaptureAudioTrackMixer {
     private let clock: CaptureTimelineClock
     private let includesSystemAudio: Bool
     private let includesMicrophone: Bool
+    private let captureAecReference: Bool
     private let microphoneGain: Float
     private let outputFormatDescription: CMAudioFormatDescription?
 
@@ -699,6 +727,7 @@ public final class CaptureAudioTrackMixer {
         includesMicrophone: Bool,
         microphoneGain: Double = 1.4,
         take: URL? = nil,
+        captureAecReference: Bool = false,
         clock: @escaping CaptureTimelineClock
     ) {
         self.input = input
@@ -706,6 +735,7 @@ public final class CaptureAudioTrackMixer {
         self.clock = clock
         self.includesSystemAudio = includesSystemAudio
         self.includesMicrophone = includesMicrophone
+        self.captureAecReference = captureAecReference
         let sanitized = microphoneGain.isFinite ? max(0, microphoneGain) : 1
         self.microphoneGain = Float(sanitized)
         self.outputFormatDescription = Self.makeOutputFormatDescription()
@@ -844,7 +874,7 @@ public final class CaptureAudioTrackMixer {
 
     private func includes(_ source: Source) -> Bool {
         switch source {
-        case .system: return includesSystemAudio
+        case .system: return includesSystemAudio || (includesMicrophone && captureAecReference)
         case .microphone: return includesMicrophone
         }
     }
@@ -886,16 +916,22 @@ public final class CaptureAudioTrackMixer {
     private func emitChunk() {
         var mix = [Float](repeating: 0, count: MixFormat.chunkFrames * MixFormat.channelCount)
         for index in sources.indices {
+            let source: Source = (index == Source.system.rawValue) ? .system : .microphone
+            let mixIntoOutput = (source == .microphone) ? includesMicrophone : includesSystemAudio
             guard !alone.isEmpty else {
-                sources[index].drain(into: &mix, from: cursor, frameCount: MixFormat.chunkFrames)
+                if mixIntoOutput {
+                    sources[index].drain(into: &mix, from: cursor, frameCount: MixFormat.chunkFrames)
+                }
                 continue
             }
             var own = [Float](repeating: 0, count: mix.count)
             sources[index].drain(into: &own, from: cursor, frameCount: MixFormat.chunkFrames)
-            if includes(index == Source.system.rawValue ? .system : .microphone) {
-                alone[index].write(own, group: 3 * MixFormat.channelCount)
+            if includes(source) {
+                alone[index].write(own)
             }
-            for sample in mix.indices { mix[sample] += own[sample] }
+            if mixIntoOutput {
+                for sample in mix.indices { mix[sample] += own[sample] }
+            }
         }
 
         let presentationTime = CMTimeAdd(
@@ -1391,6 +1427,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     @Published public private(set) var elapsedSeconds: TimeInterval = 0
     @Published public var captureSystemAudio: Bool = false
     @Published public var captureMicrophone: Bool = false
+    @Published public var captureEchoCancellation: Bool = false
     @Published public var captureWebcam: Bool = false
     @Published public var captureEditableCursor: Bool = true
     @Published public var captureKeystrokes: Bool = false
@@ -1415,6 +1452,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     /// Replaced in tests.
     var freeSpace: (URL) -> UInt64? = NativeScreenCaptureManager.availableBytes
 
+    private var activeAecReferenceOnly: Bool = false
+    private var activeEchoCancellationPreEnabled: Bool = false
     private var stream: SCStream?
     private var systemAudioStream: SCStream?
     private let writerSink = CaptureWriterSink()
@@ -1921,7 +1960,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 filter = built.filter
                 fallbackBounds = built.bounds
                 fallbackDisplayID = built.displayID
-                if built.isWindowSource && captureSystemAudio {
+                let wantSystemOrAecRef = captureSystemAudio || (captureMicrophone && captureEchoCancellation)
+                if built.isWindowSource && wantSystemOrAecRef {
                     auxAudioDisplay = content.displays.first
                 }
             }
@@ -2004,7 +2044,11 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 }
             }
 
-            let captureSystemAudioOnMainStream = captureSystemAudio && (candidateAuxAudioStream == nil)
+            let captureAecReference = nativeMicrophoneEnabled && !captureSystemAudio && captureEchoCancellation
+            let needsSystemAudioCapture = captureSystemAudio || captureAecReference
+            let captureSystemAudioOnMainStream = needsSystemAudioCapture && (candidateAuxAudioStream == nil)
+            self.activeAecReferenceOnly = captureAecReference
+            self.activeEchoCancellationPreEnabled = nativeMicrophoneEnabled && captureEchoCancellation
 
             let config = SCStreamConfiguration()
             config.width = targetW
@@ -2054,7 +2098,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 height: targetH,
                 fps: targetFPS,
                 includesSystemAudio: captureSystemAudio,
-                includesMicrophone: nativeMicrophoneEnabled
+                includesMicrophone: nativeMicrophoneEnabled,
+                captureAecReference: captureAecReference
             )
             try writerSink.configure(
                 configuration: writerConfig,
@@ -2398,7 +2443,9 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             cursorSamples: cursorSamples,
             markers: capturedMarkers,
             sourceTitle: selectedSource?.title ?? "Screen Recording",
-            appendToCurrentProject: appendFlag
+            appendToCurrentProject: appendFlag,
+            aecReferenceOnly: activeAecReferenceOnly,
+            echoCancellationPreEnabled: activeEchoCancellationPreEnabled
         )
     }
 
@@ -2916,6 +2963,7 @@ public final class CaptureWriterSink: @unchecked Sendable {
         public let bitrate: Int
         public let includesSystemAudio: Bool
         public let includesMicrophone: Bool
+        public let captureAecReference: Bool
         public let microphoneGain: Double
         public let enableAudioTicker: Bool
         public let movieFragmentInterval: CMTime
@@ -2928,6 +2976,7 @@ public final class CaptureWriterSink: @unchecked Sendable {
             bitrate: Int? = nil,
             includesSystemAudio: Bool = false,
             includesMicrophone: Bool = false,
+            captureAecReference: Bool = false,
             microphoneGain: Double = 1.4,
             enableAudioTicker: Bool = true,
             movieFragmentInterval: CMTime = CMTime(seconds: 1, preferredTimescale: 600)
@@ -2942,6 +2991,7 @@ public final class CaptureWriterSink: @unchecked Sendable {
             self.bitrate = bitrate ?? CaptureSizing.defaultVideoBitrate(width: safeW, height: safeH, fps: safeFps)
             self.includesSystemAudio = includesSystemAudio
             self.includesMicrophone = includesMicrophone
+            self.captureAecReference = captureAecReference
             self.microphoneGain = microphoneGain
             self.enableAudioTicker = enableAudioTicker
             self.movieFragmentInterval = movieFragmentInterval
@@ -3062,6 +3112,7 @@ public final class CaptureWriterSink: @unchecked Sendable {
                 includesMicrophone: configuration.includesMicrophone,
                 microphoneGain: configuration.microphoneGain,
                 take: configuration.outputURL,
+                captureAecReference: configuration.captureAecReference,
                 clock: { [weak self] in self?.timelineNow() ?? .invalid }
             )
         }

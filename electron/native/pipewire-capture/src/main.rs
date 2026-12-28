@@ -133,6 +133,9 @@ struct Request {
     cursor_mode: Option<String>,
     video: Option<VideoRequest>,
     audio: Option<AudioRequest>,
+    /// Capture system sink monitor exclusively into `-system.wav` as AEC3 reference
+    /// (not mixed into the MP4 track) when microphone is enabled and system audio is off.
+    capture_aec_reference: bool,
     /// Negotiate the portal, report `source-selected`, then WAIT for `record` on
     /// stdin before connecting to PipeWire.
     ///
@@ -209,6 +212,16 @@ impl Request {
                 capture_sink: true,
                 gain: 1.0,
                 bitrate: DEFAULT_AUDIO_BITRATE,
+                mix_into_output: true,
+            });
+        } else if audio.microphone.enabled && self.capture_aec_reference {
+            sources.push(AudioSourceConfig {
+                label: "system",
+                target: None,
+                capture_sink: true,
+                gain: 1.0,
+                bitrate: DEFAULT_AUDIO_BITRATE,
+                mix_into_output: false,
             });
         }
         if audio.microphone.enabled {
@@ -218,6 +231,7 @@ impl Request {
                 capture_sink: false,
                 gain: audio.microphone.gain.filter(|gain| *gain > 0.0).unwrap_or(1.0),
                 bitrate: DEFAULT_AUDIO_BITRATE,
+                mix_into_output: true,
             });
         }
         sources
@@ -230,6 +244,7 @@ struct AudioSourceConfig {
     capture_sink: bool,
     gain: f32,
     bitrate: i64,
+    mix_into_output: bool,
 }
 
 enum Message {
@@ -525,6 +540,7 @@ fn start_audio<W: Write>(
                     ring,
                     gain: config.gain,
                     bitrate: config.bitrate,
+                    mix_into_output: config.mix_into_output,
                 });
             }
             Err(message) => {

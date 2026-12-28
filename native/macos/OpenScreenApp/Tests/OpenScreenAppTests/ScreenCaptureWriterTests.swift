@@ -681,17 +681,54 @@ final class ScreenCaptureWriterTests: XCTestCase {
         clock.advance(seconds: 0.2)
         mixer.finish(atSourceTime: clock.now)
 
-        for (source, level) in [("voice", 0.25), ("system", 0.4)] {
+        for (source, channels, level) in [("voice", 1, 0.25), ("system", 2, 0.4)] {
             let stem = take.deletingPathExtension().lastPathComponent
             let wav = try Data(contentsOf: take.deletingLastPathComponent().appendingPathComponent("\(stem)-\(source).wav"))
-            // 0.2 s of mono PCM16 at 16 kHz.
-            XCTAssertEqual(wav.count, 44 + 6_400, source)
+            // 0.2 s at 48 kHz PCM16: mono voice (19,200 B) and stereo system (38,400 B).
+            let expectedBytes = 9_600 * channels * 2
+            XCTAssertEqual(wav.count, 44 + expectedBytes, source)
+            let wavChannels = wav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 22, as: UInt16.self) }
+            let wavRate = wav.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24, as: UInt32.self) }
+            XCTAssertEqual(Int(wavChannels), channels, source)
+            XCTAssertEqual(Int(wavRate), 48_000, source)
             let peak = wav.dropFirst(44).withUnsafeBytes { raw in
                 stride(from: 0, to: raw.count, by: 2).map { abs(Int(raw.loadUnaligned(fromByteOffset: $0, as: Int16.self))) }.max() ?? 0
             }
-            // The fixtures flip sign on every sample: averaging three of them keeps a third.
-            XCTAssertEqual(Double(peak) / 32_767, level / 3, accuracy: 0.01, source)
+            XCTAssertEqual(Double(peak) / 32_767, level, accuracy: 0.01, source)
         }
+    }
+
+    func testCaptureAecReferenceWritesSystemWavWithoutMixingIntoMp4() throws {
+        let take = makeTempMP4URL(prefix: "aecref")
+        defer { CaptureSourceWav.removeTake(at: take) }
+        let start = CMTime(seconds: 5.0, preferredTimescale: 48_000)
+        let clock = TestClock(start)
+        let sink = RecordingAudioSink()
+        let mixer = CaptureAudioTrackMixer(
+            input: sink,
+            includesSystemAudio: false,
+            includesMicrophone: true,
+            microphoneGain: 1.0,
+            take: take,
+            captureAecReference: true,
+            clock: { clock.now }
+        )
+        mixer.beginTimeline(at: start)
+        mixer.ingest(
+            try makeFloatAudioBuffer(seconds: 0.1, channels: 2, nonInterleaved: true, left: 0.6, right: 0.6, at: clock.now),
+            from: .system
+        )
+        mixer.ingest(try makeMono24BitPackedMicBuffer(seconds: 0.1, amplitude: 0.0, at: clock.now), from: .microphone)
+        clock.advance(seconds: 0.1)
+        mixer.finish(atSourceTime: clock.now)
+
+        let stem = take.deletingPathExtension().lastPathComponent
+        let sysWav = try Data(contentsOf: take.deletingLastPathComponent().appendingPathComponent("\(stem)-system.wav"))
+        XCTAssertEqual(sysWav.count, 44 + 4_800 * 4)
+        let sysPeak = sysWav.dropFirst(44).withUnsafeBytes { raw in
+            stride(from: 0, to: raw.count, by: 2).map { abs(Int(raw.loadUnaligned(fromByteOffset: $0, as: Int16.self))) }.max() ?? 0
+        }
+        XCTAssertGreaterThan(sysPeak, 10_000, "AEC reference -system.wav must contain system audio")
     }
 
     /// Regression test for #1788 / PR #1802:

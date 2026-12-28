@@ -585,7 +585,7 @@ public struct ExportSheetView: View {
                 Button {
                     closeEditorModal(onClose, fallback: dismiss)
                 } label: {
-                    Text("Dismiss export")
+                    Text(i18n.pick(en: "Dismiss export", fr: "Fermer l’export", fa: "بستن پنجرهٔ خروجی"))
                         .frame(width: 0, height: 0)
                 }
                 .buttonStyle(.osPlain)
@@ -785,7 +785,11 @@ public struct ExportSheetView: View {
                 if snap.phase == .preparing {
                     return i18n.string(
                         "export.preparingEncoder",
-                        fallback: isFr ? "Préparation de la timeline et de l’encodeur…" : "Preparing timeline and encoder…"
+                        fallback: i18n.pick(
+                            en: "Preparing timeline and encoder…",
+                            fr: "Préparation de la timeline et de l’encodeur…",
+                            fa: "در حال آماده‌سازی خط زمان و کدگذار…"
+                        )
                     )
                 }
                 if snap.phase == .writing {
@@ -853,7 +857,7 @@ public struct ExportSheetView: View {
                 ? i18n.string("export.exportedGif", fallback: isFr ? "GIF exporté" : "GIF exported")
                 : i18n.string("export.exportedVideo", fallback: isFr ? "Vidéo exportée" : "Video exported")
             let ofLabel = format == .gif
-                ? (isFr ? "de GIF exporté en" : "of GIF exported in")
+                ? i18n.pick(en: "of GIF exported in", fr: "de GIF exporté en", fa: "از GIF پردازش شد در")
                 : i18n.string("export.exportedVideoOf", fallback: isFr ? "de vidéo exportée en" : "of video exported in")
             let recapText = "\(videoHms) \(ofLabel) \(wallHms)"
 
@@ -920,7 +924,11 @@ public struct ExportSheetView: View {
                                     Text(
                                         i18n.string(
                                             "export.starOnGithub",
-                                            fallback: isFr ? "Mettre une étoile sur GitHub" : "Star on GitHub"
+                                            fallback: i18n.pick(
+                                                en: "Star on GitHub",
+                                                fr: "Mettre une étoile sur GitHub",
+                                                fa: "ستاره دادن در GitHub"
+                                            )
                                         )
                                     )
                                 }
@@ -938,7 +946,11 @@ public struct ExportSheetView: View {
                                 Text(
                                     i18n.string(
                                         "export.starPromptNoThanks",
-                                        fallback: isFr ? "Non merci" : "No thanks"
+                                        fallback: i18n.pick(
+                                            en: "No thanks",
+                                            fr: "Non merci",
+                                            fa: "نه، ممنون"
+                                        )
                                     )
                                 )
                                 .font(.system(size: 12, weight: .medium))

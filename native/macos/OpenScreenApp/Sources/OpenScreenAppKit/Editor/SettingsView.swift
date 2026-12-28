@@ -1529,11 +1529,11 @@ public struct SettingsView: View {
             // fal.ai API Key card
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("fal.ai API Key")
+                    Text(i18n.pick(en: "fal.ai API Key", fr: "Clé API fal.ai", fa: "کلید API سایت fal.ai"))
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(p.fgEmphasis)
                     if let falURL = URL(string: "https://fal.ai/dashboard/keys") {
-                        Button(isFr ? "Obtenir une clé ↗" : "Get key ↗") {
+                        Button(i18n.pick(en: "Get key ↗", fr: "Obtenir une clé ↗", fa: "دریافت کلید ↗")) {
                             NSWorkspace.shared.open(falURL)
                         }
                         .buttonStyle(.osPlain)
@@ -1597,7 +1597,7 @@ public struct SettingsView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 LucideIconView("rotate-ccw", size: 11.5, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
-                                Text(isFr ? "Réinitialiser la voix clonée" : "Reset Cloned Voice")
+                                Text(i18n.pick(en: "Reset Cloned Voice", fr: "Réinitialiser la voix clonée", fa: "بازنشانی صدای شبیه‌سازی‌شده"))
                             }
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(vm.hasCachedClonedVoice ? p.fgEmphasis : p.muted)
@@ -1624,9 +1624,9 @@ public struct SettingsView: View {
 
                     Text(usesCloning
                         ? (vm.hasCachedClonedVoice
-                            ? (isFr ? "Voix clonée en cache prête · les générations suivantes réutilisent ce clone." : "Cached voice clone ready · subsequent syntheses reuse this clone.")
-                            : (isFr ? "Clone automatiquement votre voix depuis votre référence locale lors de la première génération." : "Automatically clones your voice from your local reference on first synthesis."))
-                        : (isFr ? "Ce modèle utilise une voix prédéfinie (sans clonage vocal)." : "This model uses a preset voice (no voice cloning)."))
+                            ? i18n.pick(en: "Cached voice clone ready · subsequent syntheses reuse this clone.", fr: "Voix clonée en cache prête · les générations suivantes réutilisent ce clone.", fa: "نسخهٔ ذخیره‌شدهٔ صدای شبیه‌سازی‌شده آماده است · تولیدهای بعدی از همین صدا استفاده می‌کنند.")
+                            : i18n.pick(en: "Automatically clones your voice from your local reference on first synthesis.", fr: "Clone automatiquement votre voix depuis votre référence locale lors de la première génération.", fa: "در اولین تولید، صدای شما را به‌طور خودکار از نمونهٔ محلی شبیه‌سازی می‌کند."))
+                        : i18n.pick(en: "This model uses a preset voice (no voice cloning).", fr: "Ce modèle utilise une voix prédéfinie (sans clonage vocal).", fa: "این مدل از یک صدای از‌پیش‌تعیین‌شده استفاده می‌کند (بدون شبیه‌سازی صدا)."))
                         .font(.system(size: 11))
                         .foregroundStyle(p.muted)
                 }
@@ -1649,7 +1649,7 @@ public struct SettingsView: View {
 
                 // fal.ai Video Resolution (`480p` | `720p` | `1080p`)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(isFr ? "Résolution vidéo fal.ai" : "fal.ai Video Resolution")
+                    Text(i18n.pick(en: "fal.ai Video Resolution", fr: "Résolution vidéo fal.ai", fa: "وضوح ویدیوی fal.ai"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(p.fg2)
                     HStack(spacing: 6) {
@@ -1751,7 +1751,7 @@ public struct SettingsView: View {
                 HStack(spacing: 8) {
                     LucideIconView("key-round", size: 15, strokeWidth: 2.0, fallback: "key")
                         .foregroundStyle(p.brand)
-                    Text(isFr ? "Migrer les clés Electron v2.x vers le Trousseau" : "Migrate Electron v2.x Credentials to Keychain")
+                    Text(i18n.pick(en: "Migrate Electron v2.x Credentials to Keychain", fr: "Migrer les clés Electron v2.x vers le Trousseau", fa: "انتقال کلیدهای نسخهٔ ۲.x Electron به Keychain"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(p.fg)
                 }
@@ -1765,11 +1765,11 @@ public struct SettingsView: View {
         GroupBox("Migrate Electron v2.x safeStorage Credentials") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Button("Scan / Dry-Run") {
+                    Button(i18n.pick(en: "Scan / Dry-Run", fr: "Scanner (simulation)", fa: "بررسی آزمایشی")) {
                         vm.runMigrationDryRun(handoffJSON: importedHandoffJSON.isEmpty ? nil : importedHandoffJSON)
                     }
                     .buttonStyle(.osBordered)
-                    Button("Import Handoff JSON…") {
+                    Button(i18n.pick(en: "Import Handoff JSON…", fr: "Importer le JSON…", fa: "وارد کردن فایل JSON…")) {
                         let panel = NSOpenPanel()
                         panel.allowedContentTypes = [.json]
                         if panel.runModal() == .OK, let url = panel.url,
@@ -1780,7 +1780,7 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.osBordered)
                     Spacer()
-                    Button("Commit to Keychain") {
+                    Button(i18n.pick(en: "Commit to Keychain", fr: "Enregistrer dans le Trousseau", fa: "ذخیره در Keychain")) {
                         vm.runMigrationCommit(handoffJSON: importedHandoffJSON.isEmpty ? nil : importedHandoffJSON)
                     }
                     .buttonStyle(.osBorderedProminent)

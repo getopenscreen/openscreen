@@ -58,8 +58,11 @@ fn catalog() -> Rc<LocaleCatalog> {
 }
 
 fn fit_button_strings(locale: &str) -> (&'static str, &'static str) {
-    if locale.to_ascii_lowercase().starts_with("fr") {
+    let lower = locale.to_ascii_lowercase();
+    if lower.starts_with("fr") {
         ("Ajuster", "Ajuster toute la timeline à la vue")
+    } else if lower.starts_with("fa") {
+        ("تنظیم", "تنظیم کل خط زمان در نما")
     } else {
         ("Fit", "Fit entire timeline to view")
     }

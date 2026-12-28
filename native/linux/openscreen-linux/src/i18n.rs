@@ -102,10 +102,13 @@ pub fn is_cjk_locale(locale: &str) -> bool {
 /// are not on disk or do not yet contain a key.
 fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> {
     let fr = locale.starts_with("fr");
+    let fa = locale.starts_with("fa");
     Some(match key {
         "common.actions.cancel" => {
             if fr {
                 "Annuler"
+            } else if fa {
+                "انصراف"
             } else {
                 "Cancel"
             }
@@ -113,6 +116,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.recording.quitTitle" => {
             if fr {
                 "Un enregistrement est en cours. Enregistrer avant de quitter ?"
+            } else if fa {
+                "ضبط در حال انجام است. پیش از خروج ذخیره شود؟"
             } else {
                 "A recording is in progress. Save before quitting?"
             }
@@ -120,6 +125,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.recording.quitDetail" => {
             if fr {
                 "OpenScreen est toujours en train d'enregistrer. Enregistrez et quittez pour conserver la capture, ignorez et quittez, ou annulez pour continuer l'enregistrement."
+            } else if fa {
+                "OpenScreen هنوز در حال ضبط است. برای نگه‌داشتن ضبط ذخیره و خروج را بزنید، برای خروج بدون ذخیره آن را نادیده بگیرید، یا انصراف بزنید تا ضبط ادامه یابد."
             } else {
                 "OpenScreen is still recording. Save and quit to keep your recording, discard and quit, or cancel to keep recording."
             }
@@ -127,6 +134,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.recording.saveAndQuit" => {
             if fr {
                 "Enregistrer et quitter"
+            } else if fa {
+                "ذخیره و خروج"
             } else {
                 "Save & Quit"
             }
@@ -134,6 +143,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.recording.discardAndQuit" => {
             if fr {
                 "Ignorer et quitter"
+            } else if fa {
+                "صرف‌نظر و خروج"
             } else {
                 "Discard & Quit"
             }
@@ -141,6 +152,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.recording.quitSaveFailedTitle" => {
             if fr {
                 "Impossible d'enregistrer la capture"
+            } else if fa {
+                "ذخیرهٔ ضبط ممکن نشد"
             } else {
                 "Recording could not be saved"
             }
@@ -148,6 +161,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.recording.quitSaveFailedDetail" => {
             if fr {
                 "La capture n'a pas pu être terminée et enregistrée. Quittez quand même et perdez-la, ou annulez pour rester dans OpenScreen."
+            } else if fa {
+                "نهایی کردن و ذخیرهٔ ضبط ممکن نشد. می‌توانید با وجود از دست رفتن آن خارج شوید یا با انصراف در OpenScreen بمانید."
             } else {
                 "The recording could not be finished and saved. Quit anyway and lose it, or cancel to stay in OpenScreen."
             }
@@ -155,6 +170,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.recording.quitAnyway" => {
             if fr {
                 "Quitter quand même"
+            } else if fa {
+                "خروج به هر حال"
             } else {
                 "Quit Anyway"
             }
@@ -162,6 +179,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.sttDownload.title" => {
             if fr {
                 "Télécharger les modèles de reconnaissance vocale ?"
+            } else if fa {
+                "مدل‌های تشخیص گفتار دانلود شوند؟"
             } else {
                 "Download speech recognition models?"
             }
@@ -169,6 +188,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.sttDownload.body" => {
             if fr {
                 "La transcription locale nécessite le téléchargement des modèles de reconnaissance vocale Whisper et de détection de voix (~266 Mo). Rien n'est téléchargé sans votre accord."
+            } else if fa {
+                "رونویسی محلی نیازمند دانلود مدل‌های تشخیص گفتار Whisper و تشخیص صدا (~266 مگابایت) است. بدون تأیید شما هیچ فایلی دانلود نمی‌شود."
             } else {
                 "Local transcription requires downloading the Whisper speech recognition and voice detection models (~266 MB). Nothing is downloaded without your approval."
             }
@@ -176,6 +197,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.sttDownload.confirm" => {
             if fr {
                 "Télécharger (~266 Mo)"
+            } else if fa {
+                "دانلود (~266 مگابایت)"
             } else {
                 "Download (~266 MB)"
             }
@@ -183,6 +206,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.sttDownload.notNow" => {
             if fr {
                 "Plus tard"
+            } else if fa {
+                "بعداً"
             } else {
                 "Not now"
             }
@@ -190,6 +215,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "dialogs.sttDownload.disableAuto" => {
             if fr {
                 "Ne plus demander"
+            } else if fa {
+                "دیگر نپرس"
             } else {
                 "Don't ask again"
             }
@@ -197,6 +224,8 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "editor.project.openFailed" => {
             if fr {
                 "Impossible d'ouvrir le projet"
+            } else if fa {
+                "باز کردن پروژه ممکن نشد"
             } else {
                 "Could not open project"
             }
@@ -513,5 +542,17 @@ mod tests {
             fr.t("editor.project.openFailed"),
             "Impossible d'ouvrir le projet"
         );
+    }
+
+    #[test]
+    fn persian_locale_is_rtl_and_covers_builtin_dialog_fallbacks() {
+        let fa = LocaleCatalog::load("fa", None);
+        assert!(fa.rtl);
+        assert_eq!(fa.t("common.actions.cancel"), "انصراف");
+        assert_eq!(fa.t("dialogs.recording.saveAndQuit"), "ذخیره و خروج");
+        assert_eq!(fa.t("dialogs.recording.discardAndQuit"), "صرف‌نظر و خروج");
+        assert!(fa.t("dialogs.sttDownload.body").contains("Whisper"));
+        assert!(fa.t("dialogs.sttDownload.confirm").contains("دانلود"));
+        assert_eq!(fa.t("editor.project.openFailed"), "باز کردن پروژه ممکن نشد");
     }
 }

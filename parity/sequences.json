@@ -1578,6 +1578,126 @@
 			}
 		},
 		{
+			"id": "ED-SILENCES-WAVE-TC",
+			"group": "Timeline & Preview",
+			"surface": "ED-SILENCES-WAVE-TC · Transcript Remove-All Silences, Audio Silence Cuts, Zoom Waveform & Exported Timecode",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/silence_detect.rs",
+				"crates/openscreen-core/src/transcript_ops.rs",
+				"crates/openscreen-core/src/clip_wave.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-core/src/commands.rs",
+				"crates/openscreen-core/src/level_lane.rs",
+				"crates/openscreen-app/src/silence_detect.rs",
+				"crates/openscreen-app/src/clip_wave.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/gpu_timeline.rs",
+				"crates/openscreen-win/src/gpu_timeline/level_lines.rs",
+				"crates/openscreen-win/src/ui_model.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/linux/openscreen-linux/src/widgets/timeline.rs",
+				"native/linux/openscreen-linux/src/widgets/timeline/**",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "ed-remove-all-silences",
+					"type": "click",
+					"description": "Open Transcript tab on a transcribed clip with multiple uncut [silence] pills, click 'Remove all silences (N)', then press Ctrl/Cmd+Z once",
+					"expect": "All remaining [silence] pills are cut in a single atomic operation, the button disappears (count 0), and one Undo step restores every silence cut"
+				},
+				{
+					"id": "ed-audio-cut-silences-no-whisper",
+					"type": "click",
+					"description": "On an untranscribed clip with speech and pauses (zero Whisper transcript), open Auto-enhance popover, click 'Cut silences' (From recorded audio), verify trim pills appear, then press Ctrl/Cmd+Z once",
+					"expect": "Pure-Rust RMS detector cuts silent pauses without requiring Whisper, reports count and seconds removed, and one Undo step restores all cuts cleanly"
+				},
+				{
+					"id": "ed-zoom-waveform-detail",
+					"type": "click",
+					"description": "Zoom timeline in from 1x to high zoom on a long take with speech and pauses and pan horizontally",
+					"expect": "Waveform re-projects dynamically from 200-peaks/sec buffers at higher resolution so word boundaries and pauses stay crisp without blocking playback"
+				},
+				{
+					"id": "ed-clickable-export-timecode",
+					"type": "click",
+					"description": "With trim and speed regions active, hover then click the timeline header timecode twice and verify persistence across restart",
+					"expect": "Hover shows hand cursor and tooltip with exported position/length; clicking toggles between raw timeline time and real exported duration (after trims & speed regions) with a subtle 'Output' badge"
+				}
+			],
+			"rubric": ["smooth-scrub-no-freeze", "pills-clips-no-regression", "os-chrome"],
+			"assertions": {
+				"minDurationSec": 3
+			}
+		},
+		{
+			"id": "ED-CHROMA-TOUCH-CTX-CREDIT",
+			"group": "Timeline & Preview",
+			"surface": "ED-CHROMA-TOUCH-CTX-CREDIT · Green Screen Toggle, Touch Cursor, Context Menus (J5 Safe) & Export Credit",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/compositor/src/scene.rs",
+				"crates/compositor/src/shaders.hlsl",
+				"crates/compositor/src/shaders.metal",
+				"crates/compositor/src/vk_shaders/layer.wgsl",
+				"crates/compositor/src/cursor.rs",
+				"crates/compositor/src/frame_geometry.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-core/src/export.rs",
+				"crates/openscreen-app/src/file_actions.rs",
+				"crates/openscreen-app/src/settings_store.rs",
+				"crates/openscreen-mcp/src/tools/**",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"crates/openscreen-win/src/ui_model.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/**",
+				"native/linux/openscreen-linux/src/**"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "ed-chroma-key-simple-toggle",
+					"type": "click",
+					"description": "Open Layout inspector -> Camera background (Original / Cutout / Blur / Custom), select Cutout/Blur/Custom, switch the tiny 'AI | Green screen' toggle to Green screen, pick Key color and adjust Sensitivity",
+					"expect": "Zero duplicated background section; exact same Cutout/Blur/Custom modes render via GPU chroma key on Metal/D3D11/Vulkan (Preview == Export) and only Key color + Sensitivity appear while Green screen is active"
+				},
+				{
+					"id": "ed-touch-cursor-style",
+					"type": "click",
+					"description": "Open Cursor inspector, select 'Touch' style, toggle 'Drag trail', scrub across a press/drag interval, and verify exported frame matches preview",
+					"expect": "Touch disk replaces arrow cursor, contracts on press with optional fading drag trail, swaps 3D toggle for Drag trail, hides Motion blur / Click bounce / Cursor types, and Preview == Export"
+				},
+				{
+					"id": "ed-context-menus-j5-safe",
+					"type": "click",
+					"description": "Right-click a Media Library card, right-click a Timeline clip's volume curve zone (J5), right-click the Timeline clip's top grip strip, and open System Tray idle menu",
+					"expect": "Media card and clip top grip strip expose Show in Folder, Copy file path, and Save a copy of the original; volume curve zone STILL opens ONLY the Volume menu ('Volume, ...') with zero J5 regression; Tray idle menu offers Open Recordings Folder and Reveal Latest Recording"
+				},
+				{
+					"id": "ed-export-credit-and-share",
+					"type": "click",
+					"description": "Open Export dialog (verify 'Made with OpenScreen' credit defaults OFF), enable it, export MP4, inspect last 3 exported seconds and Done card",
+					"expect": "Credit appears in preview and final 3s of exported video without modifying the saved .openscreen project; Export Done card shows Copy file path and Share on X (opening x.com/intent/post with ref=made-with) ONLY when exported with credit enabled"
+				}
+			],
+			"rubric": ["pills-clips-no-regression", "export-ffprobe-parity", "os-chrome"],
+			"assertions": {
+				"minDurationSec": 3
+			}
+		},
+		{
 			"id": "UPD-V3",
 			"group": "Updater & Platform",
 			"surface": "Native V3 In-Place Updater (latest-v3.json) & Click-Only Install",

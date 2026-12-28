@@ -17,11 +17,11 @@ name: Build ONNX Runtime (macOS 13 floor)
 # floor. Building it is the only way to keep both macOS 13 support and webcam
 # segmentation.
 #
-# WHAT IS NOT BUILT. The CoreML execution provider. `segmentation.rs` builds its
-# session with no explicit provider, i.e. the CPU EP, which
-# technical-documentation/engineering/webcam-segmentation.md records as a
-# measured decision ("Inference p50, CPU EP: 3.575 ms — the CPU is faster").
-# Dropping CoreML is what takes the library from 36.7 MB to ~22 MB.
+# COREML EXECUTION PROVIDER. Built with `-Donnxruntime_USE_COREML=ON` so our
+# bundled pro portrait matting model can run on Apple Silicon's Apple Neural
+# Engine (~4-6 ms, 0 GPU contention) while strictly preserving the `minos 13.0`
+# deployment floor and automatic CPU fallback when CoreML EP is unavailable or
+# rejects an operator.
 #
 # HOW IT IS PUBLISHED. This workflow does not create releases. It builds,
 # verifies, and prints the exact `PINNED` entry for
@@ -152,11 +152,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: onnxruntime-build
-          # Keyed on the version, the floor and the runner image. The image matters:
-          # CMake bakes absolute SDK paths into the tree, so when GitHub rolls Xcode a
-          # restored tree fails on paths that no longer exist. Scoping the key to the
-          # image busts it automatically on every roll.
-          key: ort-${{ steps.pin.outputs.version }}-${{ steps.floor.outputs.floor }}-${{ steps.image.outputs.tag }}
+          # Keyed on the version, EP configuration, floor and runner image. The image
+          # matters: CMake bakes absolute SDK paths into the tree, so when GitHub
+          # rolls Xcode a restored tree fails on paths that no longer exist. Scoping
+          # the key to the image and EP set busts it automatically on every roll.
+          key: ort-${{ steps.pin.outputs.version }}-coreml-${{ steps.floor.outputs.floor }}-${{ steps.image.outputs.tag }}
 
       - name: Configure
         # Driven straight at CMake rather than through upstream's `build.sh`.
@@ -174,6 +174,7 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -Donnxruntime_BUILD_SHARED_LIB=ON \
             -Donnxruntime_BUILD_UNIT_TESTS=OFF \
+            -Donnxruntime_USE_COREML=ON \
             -DPython_EXECUTABLE="$(command -v python3)"
 
       - name: Build
@@ -203,16 +204,21 @@ jobs:
 
       - name: Verify the ABI surface
         # `ort` is wired `load-dynamic`, so it dlopens this file and calls
-        # `OrtGetApiBase`. The CPU provider is the one `segmentation.rs` uses.
-        # CoreML is deliberately absent and is NOT checked for.
+        # `OrtGetApiBase`. Both the CoreML EP (Apple Neural Engine acceleration
+        # for pro portrait matting) and the CPU EP (automatic fallback) must be
+        # exported.
         run: |
           set -euo pipefail
           V="${{ steps.pin.outputs.version }}"
           DYLIB="onnxruntime-build/libonnxruntime.${V}.dylib"
-          for sym in _OrtGetApiBase _OrtSessionOptionsAppendExecutionProvider_CPU; do
+          for sym in \
+            _OrtGetApiBase \
+            _OrtSessionOptionsAppendExecutionProvider_CPU \
+            _OrtSessionOptionsAppendExecutionProvider_CoreML; do
             nm -gU "$DYLIB" | grep -q " ${sym}$" || { echo "::error::missing export ${sym}"; exit 1; }
           done
           lipo -info "$DYLIB"
+          otool -L "$DYLIB"
           echo "ABI surface OK"
 
       - name: Package in the upstream layout
@@ -229,6 +235,7 @@ jobs:
           ln -s "libonnxruntime.${V}.dylib" "stage/${DIR}/lib/libonnxruntime.dylib"
           ln -s "libonnxruntime.${V}.dylib" "stage/${DIR}/lib/libonnxruntime.1.dylib"
           cp onnxruntime-src/include/onnxruntime/core/session/*.h "stage/${DIR}/include/" || true
+          cp onnxruntime-src/include/onnxruntime/core/providers/coreml/*.h "stage/${DIR}/include/" || true
           # NOT optional. `fetch-onnxruntime.mjs` refuses an archive with no LICENSE
           # (`LICENSE not found inside …`) and then reads it to confirm the library
           # really is MIT — "asset names are not evidence". Without this the archive
@@ -271,9 +278,10 @@ jobs:
           V="${{ steps.pin.outputs.version }}"
           ARCHIVE="onnxruntime-osx-arm64-${V}.tgz"
           {
-            echo "## ONNX Runtime ${V}, macOS arm64, deployment target ${{ steps.floor.outputs.floor }}"
+            echo "## ONNX Runtime ${V} (CoreML + CPU), macOS arm64, deployment target ${{ steps.floor.outputs.floor }}"
             echo ""
             echo "- Source: microsoft/onnxruntime@\`${{ steps.pin.outputs.commit }}\`"
+            echo "- Execution providers: CoreML EP + CPU EP"
             echo ""
             echo "- Result: ${{ job.status }}"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -172,9 +172,18 @@ jobs:
         # `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`: CMake 4.x dropped compatibility
         # with `cmake_minimum_required(< 3.5)`, which CoreML's fetched `psimd`
         # and `fp16` dependencies still declare.
+        # `--compile-no-warning-as-error`: upstream `model.mm:409`
+        # (`ConfigureOptimizationHints`) omits `API_AVAILABLE_COREML8` even
+        # though its call site (`model.mm:586`) is already guarded by
+        # `if (HAS_COREML8_OR_LATER)` (`@available(macOS 15, *)`), which trips
+        # `-Werror,-Wunguarded-availability-new` at `deployment target 13.0`.
+        # Disabling CMake's `COMPILE_WARNING_AS_ERROR` compiles unmodified
+        # upstream source while Clang still weak-imports `MLOptimizationHints`
+        # for macOS 13.0 compatibility.
         run: |
           set -euo pipefail
-          cmake -S onnxruntime-src/cmake -B onnxruntime-build \
+          cmake --compile-no-warning-as-error \
+            -S onnxruntime-src/cmake -B onnxruntime-build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ steps.floor.outputs.floor }} \
@@ -208,6 +217,17 @@ jobs:
           echo "minos=$MINOS  floor=${{ steps.floor.outputs.floor }}"
           [ "$MINOS" = "${{ steps.floor.outputs.floor }}" ] || {
             echo "::error::built for macOS $MINOS, expected ${{ steps.floor.outputs.floor }}"; exit 1; }
+          # Newer CoreML classes behind `@available` guards (e.g.
+          # MLOptimizationHints, introduced in macOS 14.4) must be weak-imported
+          # so dyld on macOS 13.0 never fails with `Symbol not found`.
+          ML_OPT_SYMS="$(nm -m "$DYLIB" | grep '_OBJC_CLASS_\$_MLOptimizationHints' || true)"
+          if [ -n "$ML_OPT_SYMS" ]; then
+            echo "$ML_OPT_SYMS"
+            if echo "$ML_OPT_SYMS" | grep -qv 'weak external'; then
+              echo "::error::MLOptimizationHints is strongly linked instead of weak-imported"
+              exit 1
+            fi
+          fi
 
       - name: Verify the ABI surface
         # `ort` is wired `load-dynamic`, so it dlopens this file and calls

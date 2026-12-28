@@ -2829,6 +2829,24 @@ mod tests {
         );
         assert!(sc.audio.voice_enhance);
 
+        // E-9b: ToggleEchoCancellation persists "echoCancellation" and syncs into SceneAudio.
+        assert!(!state.echo_cancellation_enabled);
+        state.apply_panel_action(InspectorControlAction::ToggleEchoCancellation);
+        assert!(state.echo_cancellation_enabled);
+        assert_eq!(
+            state.doc.legacy_editor.as_ref().unwrap()["echoCancellation"].as_bool(),
+            Some(true)
+        );
+        let sc_aec = openscreen_core::scene::build_scene_description(
+            &state.doc,
+            openscreen_core::scene::SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert!(sc_aec.audio.echo_cancellation);
+
         // E-10: SetCamShape preserves user-customized roundness.
         state.apply_panel_action(InspectorControlAction::SetCamRoundness(42.0));
         state.apply_panel_action(InspectorControlAction::SetCamShape(CamMaskShape::Square));

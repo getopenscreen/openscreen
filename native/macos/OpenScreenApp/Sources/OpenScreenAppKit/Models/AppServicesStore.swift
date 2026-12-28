@@ -569,6 +569,14 @@ public final class AppServicesStore: ObservableObject {
             UserDefaults.standard.set(autoZoomAfterRecording, forKey: "openscreen-auto-zoom-after-recording")
         }
     }
+    @Published public var echoCancellationDuringRecording: Bool = false {
+        didSet {
+            UserDefaults.standard.set(echoCancellationDuringRecording, forKey: "openscreen-echo-cancellation-recording")
+            if NativeScreenCaptureManager.shared.captureEchoCancellation != echoCancellationDuringRecording {
+                NativeScreenCaptureManager.shared.captureEchoCancellation = echoCancellationDuringRecording
+            }
+        }
+    }
     @Published public var hideDesktopIconsDuringRecording: Bool = false {
         didSet {
             UserDefaults.standard.set(hideDesktopIconsDuringRecording, forKey: "openscreen-hide-desktop-icons")
@@ -658,6 +666,8 @@ public final class AppServicesStore: ObservableObject {
             ?? McpRuntimeStatusDTO(running: false, enabled: false, allowEdits: false, port: 47821, url: "http://127.0.0.1:47821/mcp", token: "", error: nil)
         self.onnxSegmentationAvailable = OnnxSegmentationProbe.isAvailable(configDir: resolvedConfig)
         self.autoZoomAfterRecording = UserDefaults.standard.bool(forKey: "openscreen-auto-zoom-after-recording")
+        self.echoCancellationDuringRecording = UserDefaults.standard.bool(forKey: "openscreen-echo-cancellation-recording")
+        NativeScreenCaptureManager.shared.captureEchoCancellation = self.echoCancellationDuringRecording
         self.hideDesktopIconsDuringRecording = UserDefaults.standard.bool(forKey: "openscreen-hide-desktop-icons")
         NativeScreenCaptureManager.shared.captureKeystrokes = self.settings.recordingPrefs.keystrokeOverlayEnabled
 

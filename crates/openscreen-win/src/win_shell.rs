@@ -1827,6 +1827,8 @@ struct ActiveWgcCapture {
     target_mode: RecTargetMode,
     launched_from_editor: bool,
     screen_path: PathBuf,
+    aec_reference_only: bool,
+    echo_cancellation_pre_enabled: bool,
 }
 
 struct CompletedCaptureStop {
@@ -1837,6 +1839,8 @@ struct CompletedCaptureStop {
     launched_from_editor: bool,
     /// Stopped by Restart: a new take replaces this one.
     restart: bool,
+    aec_reference_only: bool,
+    echo_cancellation_pre_enabled: bool,
 }
 
 type DeviceRefreshPayload = (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>);
@@ -3452,6 +3456,7 @@ impl Win32PilotSession {
         hud.editable_cursor = state.rec_editable_cursor;
         hud.auto_zoom_enabled = state.rec_auto_zoom;
         hud.keystrokes_enabled = state.rec_keystrokes_enabled;
+        hud.echo_cancellation_enabled = state.rec_echo_cancellation;
         hud.managed_install_channel = state.install_channel.platform_owns_updates();
         hud.countdown_sec = state.rec_countdown_sec;
         hud.camera_quality = state.rec_camera_quality.clone();
@@ -5187,6 +5192,16 @@ impl Win32PilotSession {
 
         if self.ctx.state.clip_waves.poll(&self.ctx.state.doc) {
             self.ctx.needs_render = true;
+        }
+        if self.ctx.state.echo_cancellation_enabled || self.ctx.state.aec_computing {
+            let prev_computing = self.ctx.state.aec_computing;
+            let aec_status = openscreen_app::aec_cache::poll_aec_for_doc(&self.ctx.state.doc);
+            self.ctx.state.aec_computing = aec_status.computing;
+            if prev_computing && !aec_status.computing {
+                sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
+                spawn_decode_audio_for_doc_opts(&self.ctx.state.doc, &self.ctx.audio, false);
+                self.ctx.needs_render = true;
+            }
         }
         // Single authoritative 1.000× master playback clock:
         // - When WASAPI render thread is active, it alone advances `clock.timeline_sec` at exact
@@ -12803,6 +12818,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::SelectSttLanguage(_)
                             | InspectorControlAction::SelectMediaTranscriptLang(_)
                             | InspectorControlAction::ToggleVoiceEnhance
+                            | InspectorControlAction::ToggleEchoCancellation
                             | InspectorControlAction::SelectTtsProvider(_)
                             | InspectorControlAction::ToggleMuteRecording
                             | InspectorControlAction::ToggleMcpServer
@@ -12813,6 +12829,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::RecToggleEditableCursor
                             | InspectorControlAction::RecToggleAutoZoom
                             | InspectorControlAction::RecToggleKeystrokes
+                            | InspectorControlAction::RecToggleEchoCancellation
                             | InspectorControlAction::RecToggleHideIcons
                             | InspectorControlAction::SelectRecMicDevice(_)
                             | InspectorControlAction::SelectRecCamDevice(_)
@@ -12894,6 +12911,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::RecToggleEditableCursor
                             | InspectorControlAction::RecToggleAutoZoom
                             | InspectorControlAction::RecToggleKeystrokes
+                            | InspectorControlAction::RecToggleEchoCancellation
                             | InspectorControlAction::RecToggleCountdown
                             | InspectorControlAction::SelectRecMicDevice(_)
                             | InspectorControlAction::SelectRecCamDevice(_)
@@ -12904,6 +12922,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.hud.editable_cursor = ctx.state.rec_editable_cursor;
                         ctx.hud.auto_zoom_enabled = ctx.state.rec_auto_zoom;
                         ctx.hud.keystrokes_enabled = ctx.state.rec_keystrokes_enabled;
+                        ctx.hud.echo_cancellation_enabled = ctx.state.rec_echo_cancellation;
                         ctx.hud.countdown_sec = ctx.state.rec_countdown_sec;
                         ctx.hud.recompute_layout();
                         sync_hud_popover(ctx);
@@ -14600,6 +14619,7 @@ fn spawn_stt_transcription(
         }
     }
     let french = ctx.state.locale.starts_with("fr");
+    let doc_for_aec = ctx.state.doc.clone();
     let stt_lang = ctx.state.stt_language.clone();
     let vocab = ctx.state.stt_vocabulary.trim().to_string();
     let preferred_model = openscreen_core::stt::WHISPER_DOWNLOAD_CATALOG
@@ -14656,6 +14676,12 @@ fn spawn_stt_transcription(
                 "This video has no audio track.".into()
             });
             return;
+        }
+        if openscreen_app::take_sounds::echo_cancellation_enabled(&doc_for_aec) {
+            let cancel_aec = Arc::clone(&cancel);
+            let _ = openscreen_app::aec_cache::ensure_aec_ready_for_doc(&doc_for_aec, move || {
+                cancel_aec.load(Ordering::Relaxed)
+            });
         }
         let source_media = match openscreen_app::take_sounds::speech_source(&source_media) {
             Ok(path) => path,
@@ -15226,6 +15252,8 @@ fn start_wgc_recording_inner(
     // CRITICAL v2.5.0 parity: `captureCursor` is `false` when Editable Cursor is ON so OS cursor
     // is hidden in video and composited cleanly from `<screenPath>.cursor.json`!
     let cam_path_for_cleanup = cam_path.clone();
+    let want_aec_ref = want_mic && !want_sys_audio && ctx.state.rec_echo_cancellation;
+    let pre_enabled_aec = want_mic && ctx.state.rec_echo_cancellation;
     let cfg = WgcCaptureConfig {
         schema_version: 2,
         recording_id,
@@ -15249,6 +15277,7 @@ fn start_wgc_recording_inner(
         has_display_bounds: has_bounds,
         capture_system_audio: want_sys_audio,
         capture_mic: want_mic,
+        capture_aec_reference: want_aec_ref,
         microphone_device_id: mic_id,
         microphone_device_name: mic_name,
         microphone_gain: 1.0,
@@ -15327,6 +15356,8 @@ fn start_wgc_recording_inner(
                 target_mode,
                 launched_from_editor,
                 screen_path: out_path,
+                aec_reference_only: want_aec_ref,
+                echo_cancellation_pre_enabled: pre_enabled_aec,
             });
             ctx.hud.recording = true;
             ctx.hud.saving = false;
@@ -15475,6 +15506,8 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx, restart: b
                     target_mode: cap.target_mode,
                     launched_from_editor: cap.launched_from_editor,
                     restart,
+                    aec_reference_only: cap.aec_reference_only,
+                    echo_cancellation_pre_enabled: cap.echo_cancellation_pre_enabled,
                 });
             }
             unsafe {
@@ -15551,6 +15584,14 @@ fn complete_wgc_recording_stop(
                 );
                 let (_asset_id, clip_id) =
                     append_capture_to_document(&mut new_doc, &res, Some(completed.elapsed));
+                if completed.aec_reference_only {
+                    if let Some(clip) = new_doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
+                        let mut sound = clip.sound.clone().unwrap_or_default();
+                        sound.apart = true;
+                        sound.others.muted = true;
+                        clip.sound = sound.stored();
+                    }
+                }
                 if auto_zoom_on {
                     if let (Some(cpath), Some(clip)) =
                         (res.cursor_path.as_deref(), new_doc.timeline.clips.last())
@@ -15581,6 +15622,7 @@ fn complete_wgc_recording_stop(
                     "cursorShow": true,
                     "cursorTheme": "default",
                     "recordingMuted": false,
+                    "echoCancellation": completed.echo_cancellation_pre_enabled,
                     "showWebcam": res.webcam_path.is_some(),
                     "showKeystrokes": has_keys_sidecar,
                 });
@@ -15641,6 +15683,14 @@ fn complete_wgc_recording_stop(
                 let prev = ctx.state.doc.clone();
                 let (_asset_id, clip_id) =
                     append_capture_to_document(&mut ctx.state.doc, &res, Some(completed.elapsed));
+                if completed.aec_reference_only {
+                    if let Some(clip) = ctx.state.doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
+                        let mut sound = clip.sound.clone().unwrap_or_default();
+                        sound.apart = true;
+                        sound.others.muted = true;
+                        clip.sound = sound.stored();
+                    }
+                }
                 if auto_zoom_on {
                     if let (Some(cpath), Some(clip)) = (
                         res.cursor_path.as_deref(),
@@ -16205,6 +16255,15 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 ctx.hud_needs_paint = true;
                 ctx.needs_render = true;
             }
+            HudPopoverAction::ToggleEchoCancellation => {
+                ctx.state
+                    .apply_panel_action(InspectorControlAction::RecToggleEchoCancellation);
+                ctx.hud.echo_cancellation_enabled = ctx.state.rec_echo_cancellation;
+                persist_editor_settings(&ctx.state);
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+                ctx.needs_render = true;
+            }
             HudPopoverAction::CheckForUpdates => {
                 if !ctx.hud.managed_install_channel && ctx.capture.is_none() {
                     spawn_update_check(ctx);
@@ -16726,7 +16785,10 @@ fn sync_audio_settings_to_mixer(
     } else {
         false
     };
-    // A clip that just got its own volumes, or lost some of its voice, plays the sounds of its take.
+    if state.echo_cancellation_enabled {
+        let _ = openscreen_app::aec_cache::poll_aec_for_doc(&state.doc);
+    }
+    // A clip that just got its own volumes, or lost some of its voice, or enabled AEC, plays the sounds of its take.
     if state.doc.timeline.clips.iter().any(|c| !openscreen_app::take_sounds::played_beside(&state.doc, c).is_empty()) {
         spawn_decode_audio_for_doc_opts(&state.doc, audio, false);
     }
@@ -16854,6 +16916,7 @@ fn open_project_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
             fresh.rec_camera = ctx.state.rec_camera;
             fresh.rec_countdown_sec = ctx.state.rec_countdown_sec;
             fresh.rec_auto_zoom = ctx.state.rec_auto_zoom;
+            fresh.rec_echo_cancellation = ctx.state.rec_echo_cancellation;
             fresh.rec_hide_icons = ctx.state.rec_hide_icons;
             fresh.rec_editable_cursor = ctx.state.rec_editable_cursor;
             fresh.rec_camera_quality = ctx.state.rec_camera_quality.clone();

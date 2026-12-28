@@ -98,6 +98,11 @@ fn infer(src: &Source, config: &Path, lang: &str, stop: &AtomicBool) -> Result<A
             .join(next_unique_id("transcribe"))
             .with_extension("wav"),
     );
+    if openscreen_app::take_sounds::echo_cancellation_enabled(before) {
+        let _ = openscreen_app::aec_cache::ensure_aec_ready_for_doc(before, || {
+            stop.load(Ordering::Relaxed)
+        });
+    }
     let speech = openscreen_app::take_sounds::speech_source(path)?;
     let ok = Command::new(find_ffmpeg_binary().context("FFmpeg is missing")?)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])

@@ -976,6 +976,15 @@ impl SharedAudioMixerState {
             || !self.click_hits.is_empty();
 
         if has_any_real_pcm {
+            let split_voice_enhance = self.voice_enhance_enabled
+                && self.doc.timeline.clips.iter().any(|c| {
+                    !take_sounds::played_beside(&self.doc, c).is_empty()
+                });
+            let mut other_pcm = if split_voice_enhance {
+                vec![0.0_f32; frames * ch]
+            } else {
+                Vec::new()
+            };
             let mut rendered_frames = 0usize;
             while rendered_frames < frames && self.clock.playing {
                 let start_timeline_sec = self.clock.timeline_sec;
@@ -1050,7 +1059,9 @@ impl SharedAudioMixerState {
                     }
                 }
 
-                // 2. Auxiliary `doc.audio_tracks` (voiceover WAVs, music/SFX) with fade, gain & -10 dB ducking
+                // 2. Auxiliary `doc.audio_tracks` (separated voice/system, voiceover WAVs, music/SFX)
+                //    When `split_voice_enhance` is active, route stereo `#system` & Music into
+                //    `other_pcm` so DeepFilterNet3 processes `#voice` alone without mangling system audio!
                 for track in &sub_plan.tracks {
                     if track.muted || track.gain <= 0.0 {
                         continue;
@@ -1074,15 +1085,21 @@ impl SharedAudioMixerState {
                         .track_wsolas
                         .entry(track.asset_id.clone())
                         .or_insert_with(|| RealtimeWsola::new(self.sample_rate));
-                    let sub_out =
-                        &mut out_pcm[rendered_frames * ch..(rendered_frames + sub_frames) * ch];
+                    let bypass_enhance = split_voice_enhance
+                        && (track.asset_id.ends_with(take_sounds::SYSTEM)
+                            || track.kind == openscreen_core::audio_live::AudioSourceKind::Music);
+                    let dst_buf = if bypass_enhance {
+                        &mut other_pcm[rendered_frames * ch..(rendered_frames + sub_frames) * ch]
+                    } else {
+                        &mut out_pcm[rendered_frames * ch..(rendered_frames + sub_frames) * ch]
+                    };
                     wsola.render_into(
                         pcm,
                         &track.asset_id,
                         track.source_time_sec,
                         t_rate,
                         t_gain,
-                        sub_out,
+                        dst_buf,
                         ch,
                     );
                 }
@@ -1093,6 +1110,11 @@ impl SharedAudioMixerState {
                         project_doc_raw_to_programme_sec(&self.doc, start_timeline_sec);
                     let win_start = start_prog_sec - 0.16;
                     let win_end = start_prog_sec + sub_dt + 0.02;
+                    let click_dst: &mut [f32] = if split_voice_enhance {
+                        &mut other_pcm
+                    } else {
+                        &mut *out_pcm
+                    };
                     for hit in &self.click_hits {
                         if hit.time_sec < win_start || hit.time_sec > win_end {
                             continue;
@@ -1112,9 +1134,9 @@ impl SharedAudioMixerState {
                             let dt = t - hit.time_sec;
                             if (0.0..0.15).contains(&dt) {
                                 let (l, r) = pcm.sample_linear(dt);
-                                out_pcm[idx * ch] += l * h_gain;
+                                click_dst[idx * ch] += l * h_gain;
                                 if ch > 1 {
-                                    out_pcm[idx * ch + 1] += r * h_gain;
+                                    click_dst[idx * ch + 1] += r * h_gain;
                                 }
                             }
                         }
@@ -1133,6 +1155,11 @@ impl SharedAudioMixerState {
                         .process_interleaved_stereo(&mut out_pcm[..frames * 2]);
                 } else {
                     self.voice_enhance_dsp.process_mono(&mut out_pcm[..frames]);
+                }
+                if split_voice_enhance {
+                    for (dst, src) in out_pcm.iter_mut().zip(&other_pcm) {
+                        *dst += *src;
+                    }
                 }
             }
 
@@ -2815,6 +2842,37 @@ mod tests {
             "voice enhance should process speech cleanly without clipping: dry={} ve={}",
             snap_dry.peak_level,
             snap_ve.peak_level
+        );
+
+        // Apart stereo system stem synergy: when `apart == true`, stereo `#system` audio (L=+0.3, R=-0.3)
+        // must bypass `VoiceEnhanceDsp` untouched while `#voice` is processed separately.
+        let mut doc_apart = doc.clone();
+        doc_apart.timeline.clips[0].sound = Some(openscreen_core::clip_sound::ClipSound {
+            apart: true,
+            ..Default::default()
+        });
+        let mut mixer_apart = SharedAudioMixerState::new(doc_apart, sr as u32);
+        mixer_apart.asset_pcm.insert(
+            format!("a1{}", take_sounds::VOICE),
+            Arc::new(DecodedAssetPcm::from_mono(vec![0.0_f32; sr], sr as u32)),
+        );
+        mixer_apart.asset_pcm.insert(
+            format!("a1{}", take_sounds::SYSTEM),
+            Arc::new(DecodedAssetPcm {
+                left: vec![0.3_f32; sr],
+                right: vec![-0.3_f32; sr],
+                sample_rate: sr as u32,
+            }),
+        );
+        mixer_apart.voice_enhance_enabled = true;
+        mixer_apart.clock.playing = true;
+        let mut buf_apart = vec![0.0_f32; 4096 * 2];
+        let _ = mixer_apart.render_block(&mut buf_apart);
+        let tail_l = buf_apart[(4096 - 16) * 2];
+        let tail_r = buf_apart[(4096 - 16) * 2 + 1];
+        assert!(
+            (tail_l - 0.3).abs() < 0.02 && (tail_r + 0.3).abs() < 0.02,
+            "stereo #system stem must bypass VoiceEnhanceDsp untouched: L={tail_l} R={tail_r}"
         );
 
         // DC rumble test: constant +0.4 offset should decay well below 0.05 after settling through 90 Hz HPF.

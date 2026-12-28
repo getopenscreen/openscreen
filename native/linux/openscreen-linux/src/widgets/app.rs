@@ -2472,6 +2472,36 @@ impl OpenScreenAppWindow {
                     aud_ref.set_voice_enhance(enabled);
                 })
             },
+            on_echo_cancellation: {
+                let aud_ref = Rc::clone(&audio_worker);
+                let doc_ref = Rc::clone(&doc);
+                Rc::new(move |enabled| {
+                    let snap = doc_ref.borrow().clone();
+                    aud_ref.update_document(&snap);
+                    if enabled {
+                        let st = openscreen_app::aec_cache::poll_aec_for_doc(&snap);
+                        if st.computing {
+                            let aud_poll = Rc::clone(&aud_ref);
+                            let doc_poll = Rc::clone(&doc_ref);
+                            gtk4::glib::timeout_add_local(
+                                std::time::Duration::from_millis(120),
+                                move || {
+                                    let cur = doc_poll.borrow().clone();
+                                    if !openscreen_core::take_sounds::echo_cancellation_enabled(&cur) {
+                                        return gtk4::glib::ControlFlow::Break;
+                                    }
+                                    let s = openscreen_app::aec_cache::poll_aec_for_doc(&cur);
+                                    if !s.computing {
+                                        aud_poll.update_document(&cur);
+                                        return gtk4::glib::ControlFlow::Break;
+                                    }
+                                    gtk4::glib::ControlFlow::Continue
+                                },
+                            );
+                        }
+                    }
+                })
+            },
         }));
         *inspector_slot.borrow_mut() = Some(Rc::clone(&inspector));
 
@@ -3047,6 +3077,8 @@ impl OpenScreenAppWindow {
                                         fps: meta.map(|m| m.fps).unwrap_or(30.0),
                                         source_label: "Recording".to_string(),
                                         auto_zoom: false,
+                                        aec_reference_only: false,
+                                        echo_cancellation_pre_enabled: false,
                                     };
                                     let asset_id = {
                                         let mut d = d_ref.borrow_mut();

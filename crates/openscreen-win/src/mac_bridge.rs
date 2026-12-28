@@ -355,6 +355,9 @@ fn step(
         );
     }
     if let Some(path) = input["transcribe"].as_str() {
+        if openscreen_app::take_sounds::echo_cancellation_enabled(doc) {
+            let _ = openscreen_app::aec_cache::ensure_aec_ready_for_doc(doc, || false);
+        }
         return openscreen_app::local_stt::recognize(
             path,
             input["language"].as_str(),

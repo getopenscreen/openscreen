@@ -1862,6 +1862,42 @@ public struct FloatingInspectorView: View {
                 .osInteractiveCursor()
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(i18n.string("settings.audio.echoCancellation", fallback: isFrench ? "Annulation d’écho haut-parleur" : "Speaker echo cancellation"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                    Spacer()
+                    if controller.aecComputing {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Toggle("", isOn: Binding(
+                        get: { controller.composition.echoCancellation },
+                        set: { val in
+                            controller.mutateComposition { $0.echoCancellation = val }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(p.brand)
+                    .accessibilityIdentifier("insp.audio.echo_cancellation")
+                    .osInteractiveCursor()
+                }
+                .help(i18n.string("settings.audio.echoCancellationHint", fallback: "Remove speaker bleed from your microphone without ducking system audio"))
+
+                if !controller.hasAecReference {
+                    Text(i18n.string("settings.audio.echoCancellationNoRef", fallback: isFrench ? "Aucune référence audio système dans cet enregistrement" : "No system audio reference in this recording"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if controller.aecComputing {
+                    Text(i18n.string("settings.audio.echoCancellationProcessing", fallback: isFrench ? "Suppression de l’écho…" : "Removing speaker echo…"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted)
+                }
+            }
+
             // An older project can still mute its whole recording. The switch only shows there,
             // to be turned off, and then it is gone.
             if controller.muteRecording {

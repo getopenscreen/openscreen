@@ -149,6 +149,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
 
     // HUD Device Settings popover
     hud.recording = false;
+    hud.mic_enabled = true;
     hud.editable_cursor = true;
     hud.auto_zoom_enabled = true;
     hud.managed_install_channel = false;
@@ -197,6 +198,13 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         .any(|it| matches!(it.action, HudPopoverAction::ToggleKeystrokes) && rect_positive(it.rect))
     {
         wired.insert("hud.dev.keystrokes_toggle".into());
+    }
+    if hud
+        .popover_items
+        .iter()
+        .any(|it| matches!(it.action, HudPopoverAction::ToggleEchoCancellation) && rect_positive(it.rect))
+    {
+        wired.insert("hud.device.echo_cancellation".into());
     }
     if hud
         .popover_items
@@ -549,6 +557,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         "lay.onnx_bg_mode",
         "lay.framing_crop_interactive",
         "aud.controls",
+        "insp.audio.echo_cancellation",
         "cur.controls",
         "cur.click_sound",
         "cur.types_override",

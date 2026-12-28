@@ -3720,6 +3720,78 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::ToggleVoiceEnhance,
             });
             y += if compact { 32.0 } else { 38.0 };
+            let has_aec_ref = openscreen_core::take_sounds::doc_has_aec_reference(&state.doc);
+            controls.push(PanelControl {
+                id: "insp.audio.echo_cancellation".into(),
+                rect: RectF {
+                    x: ix,
+                    y,
+                    width: iw,
+                    height: if compact { 28.0 } else { 32.0 },
+                },
+                kind: PanelControlKind::ToggleRow,
+                label: state
+                    .tr_bi(
+                        "settings.audio.echoCancellation",
+                        "Speaker echo cancellation",
+                        "Annulation d’écho haut-parleur",
+                    )
+                    .to_string(),
+                value_label: if state.aec_computing {
+                    "…".into()
+                } else if state.echo_cancellation_enabled {
+                    "On".into()
+                } else {
+                    "Off".into()
+                },
+                active: state.echo_cancellation_enabled,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ToggleEchoCancellation,
+            });
+            y += if compact { 32.0 } else { 36.0 };
+            if !has_aec_ref {
+                controls.push(PanelControl {
+                    id: "insp.audio.echo_cancellation.hint".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state
+                        .tr_bi(
+                            "settings.audio.echoCancellationNoRef",
+                            "No system audio reference in this recording",
+                            "Aucune référence audio système dans cet enregistrement",
+                        )
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 22.0;
+            } else if state.aec_computing {
+                controls.push(PanelControl {
+                    id: "insp.audio.echo_cancellation.status".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state
+                        .tr_bi(
+                            "settings.audio.echoCancellationProcessing",
+                            "Removing speaker echo…",
+                            "Suppression de l’écho…",
+                        )
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 22.0;
+            }
             // An older project can still mute its whole recording. The switch only shows there,
             // to be turned off, and then it is gone.
             if state.mute_recording {

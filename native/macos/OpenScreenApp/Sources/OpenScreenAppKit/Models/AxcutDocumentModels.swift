@@ -848,6 +848,7 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var cursorClickSoundGainDb: Double = 0.0
     public var cursorAsArrow: [String] = []
     public var voiceEnhance: Bool = false
+    public var echoCancellation: Bool = false
 
     public var clickBounce: Bool {
         get { cursorClickBounce > 0.05 }

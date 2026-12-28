@@ -505,11 +505,12 @@ public final class LiveAudioEngine: ObservableObject {
         player: AVAudioPlayerNode,
         timePitch: AVAudioUnitTimePitch,
         currentFormat: AVAudioFormat?,
-        targetFormat: AVAudioFormat
+        targetFormat: AVAudioFormat,
+        bypassVoiceEnhance: Bool = false
     ) -> AVAudioFormat {
         let nodes = ensureGraphConfigured()
         let engine = nodes.engine
-        let preEnhanceMixer = nodes.preEnhanceMixer
+        let targetMixer = bypassVoiceEnhance ? engine.mainMixerNode : nodes.preEnhanceMixer
         timePitch.pitch = 0.0
         timePitch.bypass = false
         guard Self.shouldReconnectPlayerConnection(
@@ -527,7 +528,7 @@ public final class LiveAudioEngine: ObservableObject {
         engine.detach(timePitch)
         engine.attach(timePitch)
         engine.connect(player, to: timePitch, format: targetFormat)
-        engine.connect(timePitch, to: preEnhanceMixer, format: targetFormat)
+        engine.connect(timePitch, to: targetMixer, format: targetFormat)
         return targetFormat
     }
 
@@ -862,7 +863,9 @@ public final class LiveAudioEngine: ObservableObject {
         }
         let nodes = ensureGraphConfigured()
         let engine = nodes.engine
-        let preEnhanceMixer = nodes.preEnhanceMixer
+        // Route separated `#system` audio directly to `mainMixerNode`, bypassing `VoiceEnhanceAUAudioUnit`
+        // so DeepFilterNet3 processes `#voice` alone without mangling stereo system audio.
+        let targetMixer = trackId.hasSuffix("#system") ? engine.mainMixerNode : nodes.preEnhanceMixer
         let player = AVAudioPlayerNode()
         let pitch = AVAudioUnitTimePitch()
         pitch.pitch = 0.0
@@ -872,7 +875,7 @@ public final class LiveAudioEngine: ObservableObject {
         engine.attach(player)
         engine.attach(pitch)
         engine.connect(player, to: pitch, format: mixFormat)
-        engine.connect(pitch, to: preEnhanceMixer, format: mixFormat)
+        engine.connect(pitch, to: targetMixer, format: mixFormat)
         auxiliaryConnectedFormats[trackId] = mixFormat
         let pair = (player, pitch)
         auxiliaryNodes[trackId] = pair
@@ -906,7 +909,8 @@ public final class LiveAudioEngine: ObservableObject {
             player: pair.player,
             timePitch: pair.pitch,
             currentFormat: auxiliaryConnectedFormats[trackId],
-            targetFormat: file.processingFormat
+            targetFormat: file.processingFormat,
+            bypassVoiceEnhance: trackId.hasSuffix("#system")
         )
         startEngineIfNeeded()
         guard engine.isRunning else { return }

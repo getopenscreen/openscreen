@@ -2439,6 +2439,23 @@ private struct FloatingHUDPopoverContentView: View {
                 .accessibilityIdentifier("hud.dev.keystrokes_toggle")
             }
 
+            if capture.captureMicrophone {
+                HStack {
+                    Text(i18n.string("settings.audio.echoCancellation", fallback: "Speaker echo cancellation"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(titleFg)
+                    Spacer()
+                    Toggle("", isOn: $services.echoCancellationDuringRecording)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(mint)
+                        .accessibilityIdentifier("hud.device.echo_cancellation")
+                        .hudInteractiveCursor()
+                }
+                .help(i18n.string("settings.audio.echoCancellationHint", fallback: "Remove speaker bleed from your microphone without ducking system audio"))
+            }
+
             if !updater.isManagedChannel && !capture.isRecording && !capture.isSaving {
                 Button {
                     hud.dismissActivePopover()

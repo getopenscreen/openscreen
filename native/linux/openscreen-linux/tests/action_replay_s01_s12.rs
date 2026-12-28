@@ -330,6 +330,8 @@ fn s04_record_mode_pipewire_ndjson_camera_wayland_countdown_and_t001() {
         fps: 60.0,
         source_label: "Screen 1".into(),
         auto_zoom: true,
+        aec_reference_only: false,
+        echo_cancellation_pre_enabled: false,
     };
     let (mut saved_doc, proj_path) = create_and_save_project_from_recording(&store, &rec1).unwrap();
     assert!(proj_path.exists());
@@ -347,6 +349,8 @@ fn s04_record_mode_pipewire_ndjson_camera_wayland_countdown_and_t001() {
         fps: 60.0,
         source_label: "Take 2".into(),
         auto_zoom: true,
+        aec_reference_only: false,
+        echo_cancellation_pre_enabled: false,
     };
     append_recording_to_document(&mut saved_doc, &rec2);
     assert_eq!(saved_doc.timeline.clips.len(), 2);

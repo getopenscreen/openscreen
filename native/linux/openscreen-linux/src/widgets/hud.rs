@@ -412,6 +412,7 @@ struct HudRuntimeState {
     countdown_enabled: bool,
     auto_zoom: bool,
     keystroke_overlay_enabled: bool,
+    echo_cancellation: bool,
     add_to_current_project: bool,
     recordings_dir: Option<PathBuf>,
     locale: String,
@@ -495,6 +496,7 @@ pub struct HudWindowWidget {
     pub source_btn: gtk4::Button,
     pub sys_audio_btn: gtk4::ToggleButton,
     pub auto_zoom_switch: gtk4::Switch,
+    pub echo_cancellation_switch: gtk4::Switch,
     pub countdown_switch: gtk4::Switch,
     pub keystrokes_switch: gtk4::Switch,
     pub rec_dir_label: gtk4::Label,
@@ -611,6 +613,7 @@ impl HudWindowWidget {
             countdown_enabled: initial_countdown,
             auto_zoom: true,
             keystroke_overlay_enabled: initial_keystrokes,
+            echo_cancellation: persisted.recording_prefs.echo_cancellation,
             add_to_current_project: opts.add_to_current_project,
             recordings_dir: initial_rec_dir.clone(),
             locale: catalog.locale.clone(),
@@ -1129,6 +1132,33 @@ impl HudWindowWidget {
         ks_row.append(&ks_lbl);
         ks_row.append(&keystrokes_switch);
         pop_box.append(&ks_row);
+
+        let aec_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let aec_lbl = gtk4::Label::new(Some(&catalog.t_or(
+            "settings.audio.echoCancellation",
+            "Speaker echo cancellation",
+        )));
+        aec_lbl.set_hexpand(true);
+        aec_lbl.set_wrap(true);
+        aec_lbl.set_xalign(0.0);
+        let aec_switch = gtk4::Switch::new();
+        aec_switch.set_widget_name("hud.device.echo_cancellation");
+        aec_switch.set_active(persisted.recording_prefs.echo_cancellation);
+        {
+            let rt_ref = Rc::clone(&runtime);
+            let cfg_dir = opts.config_dir.clone();
+            aec_switch.connect_active_notify(move |sw| {
+                let on = sw.is_active();
+                rt_ref.borrow_mut().echo_cancellation = on;
+                let mut s = load_persisted_settings(&cfg_dir);
+                s.recording_prefs.echo_cancellation = on;
+                let _ = save_persisted_settings(&cfg_dir, &s);
+            });
+        }
+        aec_row.append(&aec_lbl);
+        aec_row.append(&aec_switch);
+        aec_row.set_visible(runtime.borrow().mic_enabled);
+        pop_box.append(&aec_row);
 
         let initial_effective_rec_dir = initial_rec_dir
             .clone()
@@ -2524,9 +2554,11 @@ impl HudWindowWidget {
         }
         {
             let rt_ref = Rc::clone(&runtime);
+            let aec_row_ref = aec_row.clone();
             mic_btn.connect_toggled(move |btn| {
                 let on = btn.is_active();
                 rt_ref.borrow_mut().mic_enabled = on;
+                aec_row_ref.set_visible(on);
                 btn.set_child(Some(&lucide_image(
                     if on {
                         VectorIcon::Mic
@@ -2839,7 +2871,7 @@ impl HudWindowWidget {
                     .unwrap_or(0);
                 let out_path = rec_dir.join(format!("recording-{stamp}.mp4"));
 
-                let (sys_aud, mic_on, mic_dev, editable, use_cd, cam_cfg) = {
+                let (sys_aud, mic_on, aec_on, mic_dev, editable, use_cd, cam_cfg) = {
                     let cam_enabled = pol_ref.borrow().camera_active;
                     let mut st = rt_ref.borrow_mut();
                     let resolved_mic = st
@@ -2867,6 +2899,7 @@ impl HudWindowWidget {
                     (
                         st.system_audio,
                         st.mic_enabled,
+                        st.echo_cancellation,
                         resolved_mic,
                         st.editable_cursor,
                         st.countdown_enabled,
@@ -2917,6 +2950,7 @@ impl HudWindowWidget {
                     restore_token,
                     persist_grant: hyprland_active,
                     probe_only: false,
+                    capture_aec_reference: mic_on && !sys_aud && aec_on,
                     video: VideoCaptureConfig {
                         fps: 60,
                         bitrate: None,
@@ -2933,7 +2967,8 @@ impl HudWindowWidget {
 
                 if let Some(helper) = discover_pipewire_helper() {
                     match PipeWireCaptureProcess::spawn_with_webcam(&helper, &req, cam_cfg) {
-                        Ok(proc) => {
+                        Ok(mut proc) => {
+                            proc.set_echo_cancellation_pre_enabled(aec_on && mic_on);
                             let mut st = rt_ref.borrow_mut();
                             st.capture = Some(proc);
                             st.start_guard.mark_capture_spawned();
@@ -4020,6 +4055,7 @@ impl HudWindowWidget {
             source_btn,
             sys_audio_btn,
             auto_zoom_switch: az_switch,
+            echo_cancellation_switch: aec_switch,
             countdown_switch,
             keystrokes_switch,
             rec_dir_label: rec_dir_lbl,

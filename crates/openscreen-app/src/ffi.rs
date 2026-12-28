@@ -2436,6 +2436,119 @@ pub unsafe extern "C" fn os_app_aec_ensure_doc_json(
     }
 }
 
+// ── Audio Silence Detection, Zoom-Aware Waveforms & File Actions (`#1721`, `#1715`, `#1817`) ──
+
+/// Detect silent stretches purely from clip audio (no Whisper transcript required, `#1721`),
+/// returning [`crate::silence_detect::AudioSilenceScanResult`] JSON.
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_detect_audio_silences_json(
+    doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_app_detect_audio_silences_json",
+        );
+    }
+    let result = crate::silence_detect::detect_document_audio_silences(unsafe { &*doc }.doc());
+    write_json_out(&result, out_json)
+}
+
+/// Compute zoom-aware clip (and optionally added-sound) waveforms for a timeline viewport (`#1715`),
+/// returning a JSON array of [`openscreen_core::clip_wave::ClipWave`].
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_clip_waves_viewport_json(
+    doc: *const OsDocument,
+    px_per_sec: f64,
+    visible_start_sec: f64,
+    visible_end_sec: f64,
+    include_added: bool,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_app_clip_waves_viewport_json",
+        );
+    }
+    let vp = openscreen_core::clip_wave::WaveViewport {
+        px_per_sec,
+        visible_start_sec,
+        visible_end_sec,
+    };
+    let d = unsafe { &*doc }.doc();
+    let waves = if include_added {
+        crate::clip_wave::all_waves_for_viewport(d, vp)
+    } else {
+        crate::clip_wave::clip_waves_for_viewport(d, vp)
+    };
+    write_json_out(&waves, out_json)
+}
+
+/// Atomically copy a raw media file from `src` to `dst` without re-encoding (`#1817`).
+///
+/// # Safety
+/// `src_ptr` and `dst_ptr` must be valid UTF-8 slices of the given lengths.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_save_raw_copy(
+    src_ptr: *const c_char,
+    src_len: usize,
+    dst_ptr: *const c_char,
+    dst_len: usize,
+) -> OsStatus {
+    let (Some(src), Some(dst)) = (
+        unsafe { optional_utf8(src_ptr, src_len) },
+        unsafe { optional_utf8(dst_ptr, dst_len) },
+    ) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid UTF-8 paths in os_app_save_raw_copy",
+        );
+    };
+    match crate::file_actions::save_raw_copy(Path::new(src), Path::new(dst)) {
+        Ok(_) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Return the newest primary recording path in `recordings_dir` (`NotFound` when empty, `#1817`).
+///
+/// # Safety
+/// `recordings_dir_ptr` and `out_path` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_latest_recording_path(
+    recordings_dir_ptr: *const c_char,
+    recordings_dir_len: usize,
+    out_path: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_path.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_path in os_app_latest_recording_path",
+        );
+    }
+    let Some(dir) = (unsafe { optional_utf8(recordings_dir_ptr, recordings_dir_len) }) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid recordings_dir in os_app_latest_recording_path",
+        );
+    };
+    match crate::file_actions::latest_recording_path(Path::new(dir)) {
+        Some(path) => {
+            unsafe { *out_path = OsOwnedStr::from_string(path.to_string_lossy().into_owned()) };
+            OsStatus::ok()
+        }
+        None => OsStatus::err(OsStatusCode::NotFound, "no recordings found"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

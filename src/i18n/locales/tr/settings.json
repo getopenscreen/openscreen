@@ -194,7 +194,9 @@
 		"noClipTranscript": "Bu klip için döküm yok — medya kartını açıp yeniden oluşturun.",
 		"editingHintDev": "Bir kelimeye çift tıklayarak düzeltin, Backspace onu videodan keser, iki kelimenin arasına yazarak yeni kelime ekleyin.",
 		"noAudio": "Bu medyada ses parçası yok",
-		"blankedWord": "boşaltıldı"
+		"blankedWord": "boşaltıldı",
+		"removeAllSilences": "Tüm sessizlikleri kaldır ({{n}})",
+		"removeAllSilencesHint": "Tüm [sessizlik] bölümlerini tek adımda videodan keser. Ctrl+Z geri getirir."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Özel",
 			"none": "Orijinal",
 			"blur": "Bulanık",
-			"transparent": "Kesme"
+			"transparent": "Kesme",
+			"chromakey": "Yeşil perde"
 		},
 		"webcamBlurIntensity": "Bulanıklık Yoğunluğu",
 		"preset": "Ön Ayar",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Kamera Arka Planı",
 		"helpNoWebcam": "Bu projede kamera yok; bu yüzden yerleşim denetimleri kapalı ve ön ayar “Web kamerası yok” gösteriyor. Kaydettiğiniz yerleşim, bir kamera eklediğinizde kullanılmak üzere korunur.",
 		"title": "Kamera düzeni",
-		"noWebcam": "Web kamerası yok"
+		"noWebcam": "Web kamerası yok",
+		"keyingMethod": "Ayırma",
+		"keyingAi": "YZ",
+		"keyingGreenScreen": "Yeşil perde",
+		"webcamChromaKeyColor": "Anahtar renk",
+		"webcamChromaKeySensitivity": "Hassasiyet",
+		"webcamChromaKeySimilarity": "Tolerans",
+		"webcamChromaKeySmoothness": "Kenar yumuşaklığı",
+		"webcamChromaKeySpill": "Renk taşması giderme"
 	},
 	"textAnimation": {
 		"slideLeft": "Sola Kaydırma",
@@ -458,7 +469,9 @@
 		"autoHideTip": "İmleç durduğunda yavaşça kaybolur",
 		"bounceNone": "Yok",
 		"bounceLight": "Hafif",
-		"bounceStrong": "Belirgin"
+		"bounceStrong": "Belirgin",
+		"themeTouch": "Dokunma",
+		"touchTrail": "Sürükleme izi"
 	},
 	"export": {
 		"gifButton": "GIF Olarak Dışa Aktar",

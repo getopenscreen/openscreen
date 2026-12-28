@@ -222,7 +222,9 @@
 		"noReadableFrames": "未导出任何视频帧。请确认片段包含可读取的视频后再导出。",
 		"cameraEnded": "无法导出第 {{clip}} 个片段：摄像头视频在该片段开始前已结束。请重新录制摄像头视频，或移除摄像头轨道后再导出。",
 		"cameraUnreadable": "无法导出第 {{clip}} 个片段：摄像头视频在片段起点没有可读取的画面。请重新录制摄像头视频，或移除摄像头轨道后再导出。",
-		"screenUnreadable": "无法导出第 {{clip}} 个片段：无法读取片段起点的屏幕视频。请检查录屏或调整片段后再导出。"
+		"screenUnreadable": "无法导出第 {{clip}} 个片段：无法读取片段起点的屏幕视频。请检查录屏或调整片段后再导出。",
+		"madeWithCredit": "“Made with OpenScreen”署名",
+		"shareOnX": "分享到 X"
 	},
 	"inspector": {
 		"resetFocusPoint": "重置焦点",
@@ -435,7 +437,11 @@
 		"playbackControls": "播放控件",
 		"play": "播放",
 		"pause": "暂停",
-		"loop": "循环"
+		"loop": "循环",
+		"output": "输出",
+		"outputClock": "导出视频的时间",
+		"outputClockHint": "导出视频中：{{position}} / {{length}}。点击改为显示此时间",
+		"timelineClockHint": "应用剪切和变速后，导出视频中的时间。点击改为显示时间轴时间"
 	},
 	"shell": {
 		"aiEditor": "AI 编辑器",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "没有兼容的 GPU，正在使用 CPU 渲染，因此播放较慢。",
 		"exportWarning": "没有兼容的 GPU：本次导出将在 CPU 上运行，耗时会比平常长很多。"
+	},
+	"contextMenu": {
+		"showInExplorer": "在文件资源管理器中显示",
+		"revealInFinder": "在访达中显示",
+		"showInFolder": "在文件夹中显示",
+		"showWebcamInFolder": "在文件夹中显示摄像头文件",
+		"showProjectInFolder": "在文件夹中显示项目文件",
+		"copyFilePath": "复制文件路径",
+		"copyProjectPath": "复制项目文件路径",
+		"pathCopied": "路径已复制",
+		"copyFailed": "无法复制路径",
+		"revealFailed": "无法显示文件",
+		"saveRawCopy": "另存原始文件的副本…",
+		"rawCopySaved": "副本已保存",
+		"rawCopyFailed": "无法保存副本",
+		"duplicateClip": "复制片段",
+		"jumpToStart": "跳到开头",
+		"mute": "静音",
+		"unmute": "取消静音",
+		"delete": "删除",
+		"play": "播放",
+		"pause": "暂停",
+		"openProject": "打开项目",
+		"select": "选择",
+		"deselect": "取消选择"
 	}
 }

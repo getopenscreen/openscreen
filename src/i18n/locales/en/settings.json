@@ -194,7 +194,9 @@
 		"noClipTranscript": "No transcript for this clip — open the asset card and regenerate.",
 		"editingHintDev": "Double-click a word to correct it, Backspace cuts it from the film, type between two words to add one.",
 		"noAudio": "This media has no audio track",
-		"blankedWord": "blanked"
+		"blankedWord": "blanked",
+		"removeAllSilences": "Remove all silences ({{n}})",
+		"removeAllSilencesHint": "Cut every [silence] pill out of the film in one step. Ctrl+Z brings them back."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Custom",
 			"none": "Original",
 			"blur": "Blur",
-			"transparent": "Cutout"
+			"transparent": "Cutout",
+			"chromakey": "Green screen"
 		},
 		"webcamBlurIntensity": "Blur intensity",
 		"preset": "Preset",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Camera background",
 		"helpNoWebcam": "This project has no camera, so the layout controls are off and the preset reads “No webcam”. Your saved layout is kept for when a camera is added.",
 		"title": "Camera layout",
-		"noWebcam": "No webcam"
+		"noWebcam": "No webcam",
+		"keyingMethod": "Keying",
+		"keyingAi": "AI",
+		"keyingGreenScreen": "Green screen",
+		"webcamChromaKeyColor": "Key color",
+		"webcamChromaKeySensitivity": "Sensitivity",
+		"webcamChromaKeySimilarity": "Tolerance",
+		"webcamChromaKeySmoothness": "Edge softness",
+		"webcamChromaKeySpill": "Spill suppression"
 	},
 	"textAnimation": {
 		"slideLeft": "Slide left",
@@ -458,7 +469,9 @@
 		"autoHideTip": "The cursor fades out when it stops moving",
 		"bounceNone": "None",
 		"bounceLight": "Light",
-		"bounceStrong": "Strong"
+		"bounceStrong": "Strong",
+		"themeTouch": "Touch",
+		"touchTrail": "Drag trail"
 	},
 	"export": {
 		"gifButton": "Export GIF",

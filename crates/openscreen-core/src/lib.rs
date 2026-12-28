@@ -34,6 +34,7 @@ pub mod region_clipboard;
 pub mod scene;
 pub mod secrets;
 pub mod shader_effects;
+pub mod silence_detect;
 pub mod store;
 pub mod stt;
 pub mod style_math;

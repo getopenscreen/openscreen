@@ -573,12 +573,29 @@ static const float3 VOGEL_TAPS[21] = {
     float3(-0.633036, -0.758588, 0.087119)
 };
 
+float eval_chroma_key_mask(float3 rgb, float3 key_rgb, float4 chroma_params)
+{
+    float2 cur_cbcr = float2(
+        -0.168736 * rgb.r - 0.331264 * rgb.g + 0.5 * rgb.b,
+         0.5 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b
+    );
+    float2 key_cbcr = float2(
+        -0.168736 * key_rgb.r - 0.331264 * key_rgb.g + 0.5 * key_rgb.b,
+         0.5 * key_rgb.r - 0.418688 * key_rgb.g - 0.081312 * key_rgb.b
+    );
+    float dist = length(cur_cbcr - key_cbcr);
+    float similarity = max(chroma_params.x, 0.001);
+    float smoothness = max(chroma_params.y, 0.001);
+    return smoothstep(similarity, similarity + smoothness, dist);
+}
+
 float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2 qpx, float2 local_px)
 {
     float max_r_px = max(intensity, 0.0) * 22.0 + 1.5;
     float2 texel_uv = valid_uv / max(qpx, 1.0);
     float2 max_uv = max(valid_uv - texel_uv, float2(0.0, 0.0));
     float2 step = max_r_px * texel_uv;
+    bool use_chroma = (trail_a.w > 0.5);
     // Interleaved Gradient Noise pour rotation aléatoire par pixel
     float noise = frac(52.9829189 * frac(0.06711056 * local_px.x + 0.00583715 * local_px.y));
     float angle = noise * 6.2831853;
@@ -595,7 +612,15 @@ float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2 qpx, f
         float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
         float2 tap_uv = clamp(uv + rot_p * step, float2(0.0, 0.0), max_uv);
         float3 tap_rgb = sample_yuv_level(tap_uv);
-        float tap_mask = eval_webcam_mask(tap_uv, valid_uv, tap_rgb);
+        float tap_mask;
+        if (use_chroma)
+        {
+            tap_mask = eval_chroma_key_mask(tap_rgb, color.rgb, trail_a);
+        }
+        else
+        {
+            tap_mask = eval_webcam_mask(tap_uv, valid_uv, tap_rgb);
+        }
         float bg_w = w * (1.0 - tap_mask);
         sum += tap_rgb * bg_w;
         total += bg_w;
@@ -4367,10 +4392,36 @@ float4 ps_main(VSOut i) : SV_Target
         if (effect > 0.5)
         {
             float2 valid_uv = max(fx.xy, 1e-6);
-            float person = eval_webcam_mask(uv_now, valid_uv, rgb);
+            bool use_chroma = (trail_a.w > 0.5);
+            float person;
+            if (use_chroma)
+            {
+                float3 key_rgb = color.rgb;
+                person = eval_chroma_key_mask(rgb, key_rgb, trail_a);
+                float spill = saturate(trail_a.z);
+                if (spill > 0.0)
+                {
+                    if (key_rgb.g >= key_rgb.r && key_rgb.g >= key_rgb.b)
+                    {
+                        rgb.g = lerp(rgb.g, min(rgb.g, max(rgb.r, rgb.b)), spill);
+                    }
+                    else if (key_rgb.b >= key_rgb.r && key_rgb.b >= key_rgb.g)
+                    {
+                        rgb.b = lerp(rgb.b, min(rgb.b, max(rgb.r, rgb.g)), spill);
+                    }
+                    else
+                    {
+                        rgb.r = lerp(rgb.r, min(rgb.r, max(rgb.g, rgb.b)), spill);
+                    }
+                }
+            }
+            else
+            {
+                person = eval_webcam_mask(uv_now, valid_uv, rgb);
+            }
             if (effect > 2.5)
             {
-                if (person > 0.02 && person < 0.96)
+                if (!use_chroma && person > 0.02 && person < 0.96)
                 {
                     float2 texel_uv = abs(src.zw - src.xy) / max(quad_px, 1.0);
                     rgb = decontaminate_webcam_edge(uv_now, valid_uv, texel_uv, rgb, person);
@@ -4383,7 +4434,7 @@ float4 ps_main(VSOut i) : SV_Target
             }
             else
             {
-                if (person > 0.02 && person < 0.96)
+                if (!use_chroma && person > 0.02 && person < 0.96)
                 {
                     float2 texel_uv = abs(src.zw - src.xy) / max(quad_px, 1.0);
                     rgb = decontaminate_webcam_edge(uv_now, valid_uv, texel_uv, rgb, person);

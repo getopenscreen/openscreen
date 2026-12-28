@@ -811,6 +811,9 @@ pub struct SceneCursor {
     /// `#[serde(default)]` : l'app omet la clé quand elle est fausse.
     #[serde(default)]
     pub click_impact: bool,
+    /// Touch theme: fading disks behind a held drag. Omitted when off.
+    #[serde(default)]
+    pub touch_trail: bool,
     pub clip_to_bounds: bool,
     /// id du thème (jeu de sprites) — informatif ici : le natif consomme `cursor_sprites`.
     pub theme: String,
@@ -984,10 +987,39 @@ pub struct SceneOutput {
 /// la segmentation qui tourne dans ce processus (`segmentation.rs`) et arrive au shader comme
 /// texture `t3`. Une version antérieure faisait cuire le composite côté app et l'envoyait
 /// comme piste vidéo : le codec ne sait pas porter l'alpha, et preview et export divergeaient.
+/// Paramètres GPU Chroma Key (fond vert) : le shader calcule le masque `person` par
+/// distance chrominance CbCr avec adoucissement de bord et suppression des reflets, et
+/// alimente les trois modes d'arrière-plan (`transparent`, `blur`, `custom`) sans ONNX.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneChromaKey {
+    #[serde(default = "default_chroma_color")]
+    pub color: String,
+    #[serde(default = "default_chroma_similarity")]
+    pub similarity: f32,
+    #[serde(default = "default_chroma_smoothness")]
+    pub smoothness: f32,
+    #[serde(default = "default_chroma_spill")]
+    pub spill: f32,
+}
+
+fn default_chroma_color() -> String {
+    "#00FF00".to_string()
+}
+fn default_chroma_similarity() -> f32 {
+    0.4
+}
+fn default_chroma_smoothness() -> f32 {
+    0.1
+}
+fn default_chroma_spill() -> f32 {
+    0.5
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneWebcamEffect {
-    /// "none" | "transparent" | "blur" | "custom"
+    /// "none" | "transparent" | "blur" | "custom" (plus legacy "chromakey" -> transparent + chroma)
     pub mode: String,
     /// 0..1, seulement pour `blur`.
     #[serde(default)]
@@ -1000,18 +1032,55 @@ pub struct SceneWebcamEffect {
     /// natif ne devine pas. Absent = pas de segmentation, l'effet reste éteint.
     #[serde(default)]
     pub model_path: Option<String>,
+    /// Paramètres chroma key (fond vert) quand le détourage utilise le GPU au lieu d'ONNX.
+    #[serde(default)]
+    pub chroma_key: Option<SceneChromaKey>,
 }
 
 impl SceneWebcamEffect {
     /// Code passé au shader dans `fx.z` : 0 = aucun (la webcam se dessine telle quelle),
     /// 1 = détourage, 2 = flou, 3 = fond personnalisé.
+    /// Le mode historique `"chromakey"` se lit comme `"transparent"` avec `uses_chroma_key() == true`.
     pub(crate) fn shader_code(&self) -> f32 {
         match self.mode.as_str() {
-            "transparent" => 1.0,
+            "transparent" | "chromakey" => 1.0,
             "blur" => 2.0,
             "custom" => 3.0,
             _ => 0.0,
         }
+    }
+
+    /// Vrai lorsque le masque `person` vient du shader chroma key GPU plutôt que d'ONNX.
+    pub(crate) fn uses_chroma_key(&self) -> bool {
+        self.shader_code() > 0.0 && (self.mode == "chromakey" || self.chroma_key.is_some())
+    }
+
+    /// Vrai lorsque l'effet nécessite l'inférence ONNX CPU (`segmentation.rs`).
+    pub(crate) fn needs_ai_segmentation(&self) -> bool {
+        self.shader_code() > 0.0 && !self.uses_chroma_key()
+    }
+
+    /// Renvoie `(color, trail_a)` pour le `LayerCB` de la webcam.
+    /// En mode chroma key, `color` porte `[key_r, key_g, key_b, 1.0]` et
+    /// `trail_a` porte `[similarity, smoothness, spill, 1.0]` (`w = 1.0` active le chroma key GPU
+    /// dans HLSL, Metal et WGSL pour tous les modes : détourage, flou et fond personnalisé).
+    pub(crate) fn chroma_uniforms(&self) -> ([f32; 4], [f32; 4]) {
+        if self.uses_chroma_key() {
+            if let Some(ck) = &self.chroma_key {
+                let mut c = crate::frame_geometry::parse_hex(&ck.color)
+                    .unwrap_or([0.0, 1.0, 0.0, 1.0]);
+                c[3] = 1.0;
+                let params = [
+                    ck.similarity.clamp(0.01, 0.95),
+                    ck.smoothness.clamp(0.005, 0.5),
+                    ck.spill.clamp(0.0, 1.0),
+                    1.0,
+                ];
+                return (c, params);
+            }
+            return ([0.0, 1.0, 0.0, 1.0], [0.4, 0.1, 0.5, 1.0]);
+        }
+        ([0.0, 0.0, 0.0, 1.0], [0.0; 4])
     }
 }
 
@@ -1949,5 +2018,36 @@ mod cursor_break_tests {
         let off = Scene::from_json(&base_json(false, "bottom-center", "large", "light")).unwrap();
         assert!(off.annotations.is_empty());
         assert_eq!(off.keystrokes.as_ref().unwrap().badges.len(), 1);
+    }
+
+    #[test]
+    fn webcam_chroma_key_supports_all_three_background_modes_and_skips_ai_segmentation() {
+        let parse = |json: &str| -> SceneWebcamEffect { serde_json::from_str(json).unwrap() };
+        let ai_cutout = parse(r#"{"mode":"transparent"}"#);
+        assert_eq!(ai_cutout.shader_code(), 1.0);
+        assert!(!ai_cutout.uses_chroma_key());
+        assert!(ai_cutout.needs_ai_segmentation());
+        assert_eq!(ai_cutout.chroma_uniforms(), ([0.0, 0.0, 0.0, 1.0], [0.0; 4]));
+
+        let legacy_ck = parse(r##"{"mode":"chromakey","chromaKey":{"color":"#00FF00","similarity":0.35,"smoothness":0.15,"spill":0.6}}"##);
+        assert_eq!(legacy_ck.shader_code(), 1.0);
+        assert!(legacy_ck.uses_chroma_key());
+        assert!(!legacy_ck.needs_ai_segmentation());
+        assert_eq!(legacy_ck.chroma_uniforms(), ([0.0, 1.0, 0.0, 1.0], [0.35, 0.15, 0.6, 1.0]));
+
+        for (mode, expected_code) in [("transparent", 1.0), ("blur", 2.0), ("custom", 3.0)] {
+            let fx = parse(&format!(
+                r##"{{"mode":"{mode}","blurIntensity":0.7,"chromaKey":{{"color":"#0000FF","similarity":0.42,"smoothness":0.1,"spill":0.5}}}}"##
+            ));
+            assert_eq!(fx.shader_code(), expected_code);
+            assert!(fx.uses_chroma_key());
+            assert!(!fx.needs_ai_segmentation());
+            assert_eq!(fx.chroma_uniforms(), ([0.0, 0.0, 1.0, 1.0], [0.42, 0.1, 0.5, 1.0]));
+        }
+
+        let none_with_ck = parse(r##"{"mode":"none","chromaKey":{"color":"#00FF00"}}"##);
+        assert_eq!(none_with_ck.shader_code(), 0.0);
+        assert!(!none_with_ck.uses_chroma_key());
+        assert!(!none_with_ck.needs_ai_segmentation());
     }
 }

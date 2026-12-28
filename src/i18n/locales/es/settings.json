@@ -194,7 +194,9 @@
 		"noClipTranscript": "Este clip no tiene transcripción: abre la ficha del recurso y vuelve a generarla.",
 		"editingHintDev": "Haz doble clic en una palabra para corregirla, Retroceso la corta del vídeo, escribe entre dos palabras para añadir una.",
 		"noAudio": "Este medio no tiene pista de audio",
-		"blankedWord": "vaciada"
+		"blankedWord": "vaciada",
+		"removeAllSilences": "Quitar todos los silencios ({{n}})",
+		"removeAllSilencesHint": "Corta todos los [silencios] del vídeo de una vez. Ctrl+Z los restaura."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Personalizado",
 			"none": "Original",
 			"blur": "Desenfocado",
-			"transparent": "Recortado"
+			"transparent": "Recortado",
+			"chromakey": "Pantalla verde"
 		},
 		"webcamBlurIntensity": "Intensidad del desenfoque",
 		"preset": "Predefinido",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Fondo de la cámara",
 		"helpNoWebcam": "Este proyecto no tiene cámara, así que los controles de diseño están desactivados y el preajuste muestra «Sin cámara». Tu diseño guardado se conserva para cuando añadas una cámara.",
 		"title": "Disposición de cámara",
-		"noWebcam": "Sin cámara"
+		"noWebcam": "Sin cámara",
+		"keyingMethod": "Recorte",
+		"keyingAi": "IA",
+		"keyingGreenScreen": "Pantalla verde",
+		"webcamChromaKeyColor": "Color clave",
+		"webcamChromaKeySensitivity": "Sensibilidad",
+		"webcamChromaKeySimilarity": "Tolerancia",
+		"webcamChromaKeySmoothness": "Suavidad de bordes",
+		"webcamChromaKeySpill": "Supresión de rebose"
 	},
 	"textAnimation": {
 		"slideLeft": "Deslizar izquierda",
@@ -458,7 +469,9 @@
 		"autoHideTip": "El cursor se desvanece cuando deja de moverse",
 		"bounceNone": "Ninguno",
 		"bounceLight": "Suave",
-		"bounceStrong": "Marcado"
+		"bounceStrong": "Marcado",
+		"themeTouch": "Táctil",
+		"touchTrail": "Estela al arrastrar"
 	},
 	"export": {
 		"gifButton": "Exportar GIF",

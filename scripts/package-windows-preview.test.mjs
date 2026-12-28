@@ -58,7 +58,8 @@ describe("portable OpenScreen 3 preview", () => {
 		expect(names.filter((name) => name.startsWith("locales/"))).toHaveLength(18 * 7);
 		expect(names.filter((name) => name.endsWith(".ttf"))).toHaveLength(12);
 		expect(names.filter((name) => name.endsWith("-OFL.txt"))).toHaveLength(7);
-		expect(names.filter((name) => name.startsWith("public/cursors/"))).toHaveLength(28);
+		expect(names.filter((name) => name.startsWith("public/cursors/"))).toHaveLength(29);
+		expect(names).toContain("public/cursors/touch/disk.png");
 		expect(names.filter((name) => name.startsWith("public/wallpapers/"))).toHaveLength(36);
 		expect(names.filter((name) => name.endsWith(".exe")).sort()).toEqual([
 			"cursor-sampler.exe",

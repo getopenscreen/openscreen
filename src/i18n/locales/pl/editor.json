@@ -222,7 +222,9 @@
 		"noReadableFrames": "Nie wyeksportowano żadnych klatek wideo. Sprawdź, czy klipy zawierają czytelne wideo, zanim eksportujesz ponownie.",
 		"cameraEnded": "Nie można wyeksportować klipu {{clip}}: wideo z kamery kończy się przed rozpoczęciem tego klipu. Nagraj kamerę ponownie lub usuń jej ścieżkę przed eksportem.",
 		"cameraUnreadable": "Nie można wyeksportować klipu {{clip}}: wideo z kamery nie ma czytelnej klatki na początku klipu. Nagraj kamerę ponownie lub usuń jej ścieżkę przed eksportem.",
-		"screenUnreadable": "Nie można wyeksportować klipu {{clip}}: wideo ekranu nie może zostać odczytane na początku klipu. Sprawdź nagranie lub dostosuj klip przed ponownym eksportem."
+		"screenUnreadable": "Nie można wyeksportować klipu {{clip}}: wideo ekranu nie może zostać odczytane na początku klipu. Sprawdź nagranie lub dostosuj klip przed ponownym eksportem.",
+		"madeWithCredit": "Dopisek „Made with OpenScreen”",
+		"shareOnX": "Udostępnij na X"
 	},
 	"inspector": {
 		"resetFocusPoint": "Resetuj punkt ostrości",
@@ -435,7 +437,11 @@
 		"playbackControls": "Sterowanie odtwarzaniem",
 		"play": "Odtwórz",
 		"pause": "Wstrzymaj",
-		"loop": "Zapętl"
+		"loop": "Zapętl",
+		"output": "Wynik",
+		"outputClock": "Czas eksportowanego wideo",
+		"outputClockHint": "W eksportowanym wideo: {{position}} / {{length}}. Kliknij, aby pokazać ten czas",
+		"timelineClockHint": "Czas w eksportowanym wideo po cięciach i zmianach prędkości. Kliknij, aby pokazać czas osi czasu"
 	},
 	"shell": {
 		"aiEditor": "Edytor AI",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "Działa bez zgodnej karty graficznej — renderowanie na procesorze, więc odtwarzanie jest wolniejsze.",
 		"exportWarning": "Brak zgodnej karty graficznej: ten eksport działa na procesorze i potrwa znacznie dłużej niż zwykle."
+	},
+	"contextMenu": {
+		"showInExplorer": "Pokaż w Eksploratorze plików",
+		"revealInFinder": "Pokaż w Finderze",
+		"showInFolder": "Pokaż w folderze",
+		"showWebcamInFolder": "Pokaż plik kamery w folderze",
+		"showProjectInFolder": "Pokaż plik projektu w folderze",
+		"copyFilePath": "Kopiuj ścieżkę pliku",
+		"copyProjectPath": "Kopiuj ścieżkę pliku projektu",
+		"pathCopied": "Skopiowano ścieżkę",
+		"copyFailed": "Nie udało się skopiować ścieżki",
+		"revealFailed": "Nie udało się pokazać pliku",
+		"saveRawCopy": "Zapisz kopię oryginału…",
+		"rawCopySaved": "Zapisano kopię",
+		"rawCopyFailed": "Nie udało się zapisać kopii",
+		"duplicateClip": "Duplikuj klip",
+		"jumpToStart": "Przejdź na początek",
+		"mute": "Wycisz",
+		"unmute": "Włącz dźwięk",
+		"delete": "Usuń",
+		"play": "Odtwarzaj",
+		"pause": "Wstrzymaj",
+		"openProject": "Otwórz projekt",
+		"select": "Zaznacz",
+		"deselect": "Odznacz"
 	}
 }

@@ -1,5 +1,10 @@
 //! Decoded peaks behind `openscreen_core::clip_wave`, shared by the three shells.
-use openscreen_core::clip_wave::{added_waves, clip_waves as project, ClipWave, Sounds};
+use openscreen_core::clip_wave::{
+    added_waves, added_waves_for_viewport, clip_waves as project,
+    clip_waves_for_viewport as project_viewport, ClipWave, Sounds, WaveViewport,
+};
+#[cfg(feature = "compositor-bridge")]
+use openscreen_core::clip_wave::MAX_PEAK_BLOCKS;
 use openscreen_core::document::{AxcutAsset, AxcutDocument};
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
@@ -14,21 +19,48 @@ type Key = (String, u64, Option<SystemTime>, String);
 pub struct ClipWaves {
     shown: Arc<[ClipWave]>,
     of: Option<AxcutDocument>,
+    of_viewport: Option<WaveViewport>,
     checked: Option<Instant>,
     running: Option<mpsc::Receiver<Vec<ClipWave>>>,
-    read: fn(&AxcutDocument) -> Vec<ClipWave>,
+    include_added: bool,
 }
 
 impl Default for ClipWaves {
     fn default() -> Self {
-        Self { shown: Vec::new().into(), of: None, checked: None, running: None, read: clip_waves }
+        Self {
+            shown: Vec::new().into(),
+            of: None,
+            of_viewport: None,
+            checked: None,
+            running: None,
+            include_added: false,
+        }
     }
+}
+
+fn viewport_materially_changed(prev: Option<WaveViewport>, next: WaveViewport) -> bool {
+    let Some(p) = prev else {
+        return true;
+    };
+    let pps_ratio = if p.px_per_sec > 0.0 {
+        (next.px_per_sec / p.px_per_sec).max(p.px_per_sec / next.px_per_sec.max(1e-6))
+    } else {
+        f64::INFINITY
+    };
+    if pps_ratio >= 1.08 {
+        return true;
+    }
+    let span = (next.visible_end_sec - next.visible_start_sec).max(0.25);
+    let shift = (next.visible_start_sec - p.visible_start_sec)
+        .abs()
+        .max((next.visible_end_sec - p.visible_end_sec).abs());
+    shift >= span * 0.15
 }
 
 impl ClipWaves {
     /// The added sounds too, under the ids of their tracks.
     pub fn with_added_sounds() -> Self {
-        Self { read: all_waves, ..Self::default() }
+        Self { include_added: true, ..Self::default() }
     }
 
     pub fn shown(&self) -> Arc<[ClipWave]> {
@@ -39,7 +71,7 @@ impl ClipWaves {
         self.shown.iter().find(|w| w.clip_id == clip_id)
     }
 
-    /// Call from the UI tick. True when the timeline must be redrawn.
+    /// Call from the UI tick (overview resolution). True when the timeline must be redrawn.
     pub fn poll(&mut self, doc: &AxcutDocument) -> bool {
         if let Some(rx) = &self.running {
             match rx.try_recv() {
@@ -58,11 +90,57 @@ impl ClipWaves {
             return false;
         }
         self.checked = Some(Instant::now());
-        if self.of.as_ref() != Some(doc) {
+        if self.of.as_ref() != Some(doc) || self.of_viewport.is_some() {
             self.of = Some(doc.clone());
+            self.of_viewport = None;
             let (tx, rx) = mpsc::channel();
-            let (doc, read) = (doc.clone(), self.read);
-            std::thread::spawn(move || tx.send(read(&doc)));
+            let (doc, include_added) = (doc.clone(), self.include_added);
+            std::thread::spawn(move || {
+                let waves = if include_added {
+                    all_waves(&doc)
+                } else {
+                    clip_waves(&doc)
+                };
+                let _ = tx.send(waves);
+            });
+            self.running = Some(rx);
+        }
+        false
+    }
+
+    /// Zoom-aware poll (`#1715`): dynamically refines waveform resolution as the user zooms
+    /// into the timeline, re-projecting from cached 200-peaks/sec buffers without re-decoding.
+    pub fn poll_viewport(&mut self, doc: &AxcutDocument, viewport: WaveViewport) -> bool {
+        if let Some(rx) = &self.running {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return false,
+                done => {
+                    self.running = None;
+                    let next = done.unwrap_or_default();
+                    let changed = *next != *self.shown;
+                    self.shown = next.into();
+                    return changed;
+                }
+            }
+        }
+        let vp_changed = viewport_materially_changed(self.of_viewport, viewport);
+        if !vp_changed && self.checked.is_some_and(|at| at.elapsed() < Duration::from_millis(100)) {
+            return false;
+        }
+        self.checked = Some(Instant::now());
+        if vp_changed || self.of.as_ref() != Some(doc) {
+            self.of = Some(doc.clone());
+            self.of_viewport = Some(viewport);
+            let (tx, rx) = mpsc::channel();
+            let (doc, include_added) = (doc.clone(), self.include_added);
+            std::thread::spawn(move || {
+                let waves = if include_added {
+                    all_waves_for_viewport(&doc, viewport)
+                } else {
+                    clip_waves_for_viewport(&doc, viewport)
+                };
+                let _ = tx.send(waves);
+            });
             self.running = Some(rx);
         }
         false
@@ -78,6 +156,18 @@ pub fn clip_waves(doc: &AxcutDocument) -> Vec<ClipWave> {
 pub fn all_waves(doc: &AxcutDocument) -> Vec<ClipWave> {
     let mut waves = clip_waves(doc);
     waves.extend(added_waves(doc, sounds));
+    waves
+}
+
+/// Zoom-aware clip waveforms tailored to `viewport` (`#1715`).
+pub fn clip_waves_for_viewport(doc: &AxcutDocument, viewport: WaveViewport) -> Vec<ClipWave> {
+    project_viewport(doc, viewport, sounds)
+}
+
+/// Zoom-aware clip + added-sound waveforms tailored to `viewport` (`#1715`).
+pub fn all_waves_for_viewport(doc: &AxcutDocument, viewport: WaveViewport) -> Vec<ClipWave> {
+    let mut waves = clip_waves_for_viewport(doc, viewport);
+    waves.extend(added_waves_for_viewport(doc, viewport, sounds));
     waves
 }
 
@@ -119,19 +209,30 @@ fn peaks(path: &str, duration: Option<f64>, heard_as: &str) -> Peaks {
 fn decode(path: &str, duration: Option<f64>) -> Peaks {
     use openscreen_compositor::audio::{decode_clip_audio, AUDIO_OUTPUT_SAMPLE_RATE};
     const WINDOW: f64 = 60.;
-    let block = (AUDIO_OUTPUT_SAMPLE_RATE as f64 / openscreen_core::clip_wave::PEAKS_PER_SEC) as usize;
+    let block = ((AUDIO_OUTPUT_SAMPLE_RATE as f64 / openscreen_core::clip_wave::PEAKS_PER_SEC)
+        .round() as usize)
+        .max(1);
     let end = duration.unwrap_or(WINDOW);
     let mut out = Vec::new();
     let mut start = 0.;
-    while start < end {
+    while start < end && out.len() < MAX_PEAK_BLOCKS {
         let Ok(Some(pcm)) = decode_clip_audio(path, start, (start + WINDOW).min(end)) else { break };
         let frames = pcm.iter().map(Vec::len).max().unwrap_or(0);
-        out.resize((start * openscreen_core::clip_wave::PEAKS_PER_SEC) as usize, 0.);
-        out.extend((0..frames).step_by(block).map(|i| {
-            pcm.iter()
-                .flat_map(|c| c.iter().take(i + block).skip(i))
-                .fold(0_f32, |a, b| a.max(b.abs()))
-        }));
+        let target_len = ((start * openscreen_core::clip_wave::PEAKS_PER_SEC) as usize).min(MAX_PEAK_BLOCKS);
+        if out.len() < target_len {
+            out.resize(target_len, 0.);
+        }
+        let room = MAX_PEAK_BLOCKS.saturating_sub(out.len());
+        out.extend(
+            (0..frames)
+                .step_by(block)
+                .take(room)
+                .map(|i| {
+                    pcm.iter()
+                        .flat_map(|c| c.iter().take(i + block).skip(i))
+                        .fold(0_f32, |a, b| a.max(b.abs()))
+                }),
+        );
         start += WINDOW;
     }
     (!out.is_empty()).then(|| out.into())

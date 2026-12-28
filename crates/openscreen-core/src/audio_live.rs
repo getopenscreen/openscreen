@@ -415,6 +415,43 @@ pub fn total_programme_duration_sec_for_doc(doc: &AxcutDocument) -> f64 {
     total_programme_duration_sec(&doc.timeline.clips, &doc.timeline.trim_ranges, &speeds)
 }
 
+/// Which clock the editor's timeline timecode displays (`#1806`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransportClockMode {
+    /// Raw timeline ruler time (matches the ruler under it, including cuts and unscaled speeds).
+    #[default]
+    Timeline,
+    /// Exported video time, after cuts (`trim_ranges`) and speed regions (`speed_ranges`).
+    Output,
+}
+
+impl TransportClockMode {
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Timeline => Self::Output,
+            Self::Output => Self::Timeline,
+        }
+    }
+
+    pub const fn is_output(self) -> bool {
+        matches!(self, Self::Output)
+    }
+}
+
+/// Complete readout for clickable timeline timecode toggles across Windows, macOS, and Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransportClockReadout {
+    pub mode: TransportClockMode,
+    pub shown_current_sec: f64,
+    pub shown_total_sec: f64,
+    pub raw_current_sec: f64,
+    pub raw_total_sec: f64,
+    pub output_current_sec: f64,
+    pub output_total_sec: f64,
+}
+
 /// Elapsed and total playback seconds for editor clocks. The mixer keeps raw
 /// overhang to skip audio past the last frame. A transport instead stops at
 /// the last kept frame, including when a trim removes the entire final clip.
@@ -423,6 +460,35 @@ pub fn transport_times(doc: &AxcutDocument, raw_sec: f64) -> (f64, f64) {
     let kept = kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
     let (elapsed, total) = crate::timeline::playback_position_and_duration(&kept, raw_sec, &speeds);
     (elapsed.min(total), total)
+}
+
+/// Compute both raw timeline time and real exported duration (after trims & speed regions),
+/// plus the currently shown pair for `mode` (`#1806` SSOT).
+pub fn transport_clock_readout(
+    doc: &AxcutDocument,
+    raw_sec: f64,
+    mode: TransportClockMode,
+) -> TransportClockReadout {
+    let raw_total_sec = raw_timeline_duration_sec(doc).max(0.0);
+    let raw_current_sec = if raw_sec.is_finite() {
+        raw_sec.clamp(0.0, raw_total_sec)
+    } else {
+        0.0
+    };
+    let (output_current_sec, output_total_sec) = transport_times(doc, raw_current_sec);
+    let (shown_current_sec, shown_total_sec) = match mode {
+        TransportClockMode::Timeline => (raw_current_sec, raw_total_sec),
+        TransportClockMode::Output => (output_current_sec, output_total_sec),
+    };
+    TransportClockReadout {
+        mode,
+        shown_current_sec,
+        shown_total_sec,
+        raw_current_sec,
+        raw_total_sec,
+        output_current_sec,
+        output_total_sec,
+    }
 }
 
 /// First playable RAW timestamp (non-zero when the head of clip 0 is trimmed).
@@ -1229,6 +1295,19 @@ mod tests {
         assert_eq!(transport_times(&doc, 9.0), (5.0, 6.0));
         assert_eq!(transport_times(&doc, 11.0), (6.0, 6.0));
         assert_eq!(transport_times(&doc, 12.0), (6.0, 6.0));
+
+        // Clickable transport clock readout (#1806): raw vs exported duration.
+        let tl_ro = transport_clock_readout(&doc, 9.0, TransportClockMode::Timeline);
+        assert_eq!(tl_ro.shown_current_sec, 9.0);
+        assert_eq!(tl_ro.shown_total_sec, 12.0);
+        assert_eq!(tl_ro.output_current_sec, 5.0);
+        assert_eq!(tl_ro.output_total_sec, 6.0);
+        let out_ro = transport_clock_readout(&doc, 9.0, tl_ro.mode.toggled());
+        assert_eq!(out_ro.mode, TransportClockMode::Output);
+        assert_eq!(out_ro.shown_current_sec, 5.0);
+        assert_eq!(out_ro.shown_total_sec, 6.0);
+        assert_eq!(out_ro.raw_current_sec, 9.0);
+        assert_eq!(out_ro.raw_total_sec, 12.0);
         assert_eq!(project_doc_raw_to_programme_sec(&doc, 12.0), 8.0);
         let mut fast = doc.clone();
         fast.timeline.speed_ranges[0].reason = "16x".into();

@@ -194,7 +194,9 @@
 		"noClipTranscript": "این کلیپ متن گفتار ندارد. کارت رسانه را باز کنید و متن را دوباره تولید کنید.",
 		"editingHintDev": "برای اصلاح واژه دوبار روی آن کلیک کنید. با Backspace آن بخش را از ویدیو ببرید. برای افزودن واژه، بین دو واژه تایپ کنید.",
 		"noAudio": "این رسانه ترک صوتی ندارد",
-		"blankedWord": "متن پاک شده"
+		"blankedWord": "متن پاک شده",
+		"removeAllSilences": "حذف همه سکوت‌ها ({{n}})",
+		"removeAllSilencesHint": "همه بخش‌های [سکوت] را با یک کلیک از فیلم حذف می‌کند. Ctrl+Z آن‌ها را برمی‌گرداند."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "سفارشی",
 			"none": "اصلی",
 			"blur": "محو",
-			"transparent": "حذف پس‌زمینه"
+			"transparent": "حذف پس‌زمینه",
+			"chromakey": "پرده سبز"
 		},
 		"webcamBlurIntensity": "شدت محوشدگی",
 		"preset": "پیش‌تنظیم",
@@ -320,7 +323,15 @@
 		"webcamBackground": "پس‌زمینهٔ دوربین",
 		"helpNoWebcam": "این پروژه دوربین ندارد، پس تنظیمات چیدمان غیرفعال‌اند و «بدون دوربین» نمایش داده می‌شود. چیدمان ذخیره‌شده هنگام افزودن دوربین دوباره قابل استفاده است.",
 		"title": "چیدمان دوربین",
-		"noWebcam": "بدون دوربین"
+		"noWebcam": "بدون دوربین",
+		"keyingMethod": "روش جداسازی",
+		"keyingAi": "هوش مصنوعی",
+		"keyingGreenScreen": "پرده سبز",
+		"webcamChromaKeyColor": "رنگ کلید",
+		"webcamChromaKeySensitivity": "حساسیت",
+		"webcamChromaKeySimilarity": "تلورانس",
+		"webcamChromaKeySmoothness": "نرمی لبه‌ها",
+		"webcamChromaKeySpill": "حذف بازتاب رنگ"
 	},
 	"textAnimation": {
 		"slideLeft": "لغزش به چپ",
@@ -458,7 +469,9 @@
 		"autoHideTip": "با توقف حرکت، نشانگر به‌تدریج محو می‌شود",
 		"bounceNone": "بدون جهش",
 		"bounceLight": "ملایم",
-		"bounceStrong": "زیاد"
+		"bounceStrong": "زیاد",
+		"themeTouch": "لمس",
+		"touchTrail": "رد کشیدن"
 	},
 	"export": {
 		"gifButton": "خروجی GIF",

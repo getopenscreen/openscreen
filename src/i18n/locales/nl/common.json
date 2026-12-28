@@ -50,7 +50,9 @@
 		"saveDiagnostics": "Diagnostiek opslaan",
 		"starOnGithub": "Ster geven op GitHub",
 		"permissions": "Machtigingen…",
-		"closeNotification": "Melding sluiten"
+		"closeNotification": "Melding sluiten",
+		"openRecordingsFolder": "Opnamemap openen",
+		"revealLatestRecording": "Laatste opname tonen"
 	},
 	"updates": {
 		"available": "OpenScreen {{latestVersion}} is beschikbaar. Je gebruikt {{currentVersion}}.",

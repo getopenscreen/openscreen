@@ -88,7 +88,8 @@
 		"audioFiles": "فایل‌های صوتی",
 		"openscreenProject": "پروژهٔ OpenScreen",
 		"allFiles": "همهٔ فایل‌ها",
-		"selectRecordingsFolder": "انتخاب پوشهٔ ضبط‌ها"
+		"selectRecordingsFolder": "انتخاب پوشهٔ ضبط‌ها",
+		"saveRawCopy": "ذخیرهٔ نسخه‌ای از فایل اصلی"
 	},
 	"recording": {
 		"lowDiskSpace": "فضای کافی برای شروع ضبط وجود ندارد (فقط {{availableMb}} مگابایت آزاد است). فضا خالی کنید یا پوشهٔ دیگری برای ضبط‌ها انتخاب کنید و دوباره امتحان کنید.",

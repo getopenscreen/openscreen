@@ -88,7 +88,8 @@
 		"audioFiles": "Audiobestanden",
 		"openscreenProject": "OpenScreen-project",
 		"allFiles": "Alle bestanden",
-		"selectRecordingsFolder": "Kies een map voor opnames"
+		"selectRecordingsFolder": "Kies een map voor opnames",
+		"saveRawCopy": "Kopie van het origineel opslaan"
 	},
 	"recording": {
 		"lowDiskSpace": "Er is te weinig schijfruimte om de opname te starten (slechts {{availableMb}} MB vrij). Maak ruimte vrij of kies een andere map voor opnames en probeer het opnieuw.",

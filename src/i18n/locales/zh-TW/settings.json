@@ -194,7 +194,9 @@
 		"noClipTranscript": "此片段沒有逐字稿 — 請開啟素材卡片並重新產生。",
 		"editingHintDev": "雙擊單字即可修正，Backspace 將其從影片中剪掉，在兩個單字之間輸入即可新增新詞。",
 		"noAudio": "此媒體沒有音訊軌道",
-		"blankedWord": "已清空"
+		"blankedWord": "已清空",
+		"removeAllSilences": "刪除所有靜音 ({{n}})",
+		"removeAllSilencesHint": "一次從影片中剪掉所有[靜音]片段。按 Ctrl+Z 可復原。"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "自訂",
 			"none": "原畫",
 			"blur": "模糊",
-			"transparent": "去背"
+			"transparent": "去背",
+			"chromakey": "綠幕"
 		},
 		"webcamBlurIntensity": "模糊強度",
 		"preset": "預設",
@@ -320,7 +323,15 @@
 		"webcamBackground": "攝影機背景",
 		"helpNoWebcam": "此專案沒有攝影機，因此版面配置控制項已停用，預設顯示為「無攝影機」。你儲存的版面配置會保留，以便新增攝影機後使用。",
 		"title": "攝影機版面",
-		"noWebcam": "無攝影機"
+		"noWebcam": "無攝影機",
+		"keyingMethod": "去背方式",
+		"keyingAi": "AI",
+		"keyingGreenScreen": "綠幕",
+		"webcamChromaKeyColor": "關鍵顏色",
+		"webcamChromaKeySensitivity": "靈敏度",
+		"webcamChromaKeySimilarity": "容差",
+		"webcamChromaKeySmoothness": "邊緣柔和度",
+		"webcamChromaKeySpill": "溢色抑制"
 	},
 	"textAnimation": {
 		"slideLeft": "向左滑動",
@@ -458,7 +469,9 @@
 		"autoHideTip": "游標停止移動後逐漸隱藏",
 		"bounceNone": "無",
 		"bounceLight": "輕",
-		"bounceStrong": "強"
+		"bounceStrong": "強",
+		"themeTouch": "觸控",
+		"touchTrail": "拖曳軌跡"
 	},
 	"export": {
 		"gifButton": "匯出 GIF",

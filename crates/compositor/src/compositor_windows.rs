@@ -983,7 +983,7 @@ impl Compositor {
         let wants_seg = s
             .as_ref()
             .and_then(|sc| sc.webcam_effect.as_ref())
-            .is_some_and(|e| e.shader_code() > 0.0);
+            .is_some_and(|e| e.needs_ai_segmentation());
         *self.scene.borrow_mut() = s;
         if !wants_seg
             && (self.seg_worker.borrow().is_some()
@@ -2377,7 +2377,7 @@ impl Compositor {
         let (wants_effect, model_path) = {
             let scene = self.scene.borrow();
             match scene.as_ref().and_then(|s| s.webcam_effect.as_ref()) {
-                Some(e) if e.shader_code() > 0.0 => (true, e.model_path.clone()),
+                Some(e) if e.needs_ai_segmentation() => (true, e.model_path.clone()),
                 _ => (false, None),
             }
         };
@@ -3266,6 +3266,17 @@ impl Compositor {
                 for cb in &plan.impacts {
                     self.draw_solid(cb);
                 }
+                for stamp in &plan.touch_trail {
+                    self.draw_cur_themed(
+                        &cursor_sprites,
+                        cursor_type,
+                        stamp.placement,
+                        stamp.size_px,
+                        stamp.alpha,
+                        plan.clip,
+                        None,
+                    );
+                }
                 if plan.taps <= 1 {
                     if let Some((ref cache_srv, blit_dst, _, _, _, _, _)) = cached_cursor {
                         self.ctx.PSSetShaderResources(2, Some(&[Some(cache_srv.clone())]));
@@ -3446,10 +3457,12 @@ impl Compositor {
             // (parité `preset.shadow` web, `null` hors PiP dans `compositeLayout.ts`).
             // L'ombre appartient à la bulle PiP. En détourage il n'y a plus de bulle — une
             // ombre portée par un rectangle invisible se lit comme un artefact.
-            let is_cutout = matches!(
-                scene_ref.as_ref().and_then(|s| s.webcam_effect.as_ref()),
-                Some(e) if e.shader_code() == 1.0
-            ) && self.webcam_mask.borrow().is_some();
+            let is_cutout = match scene_ref.as_ref().and_then(|s| s.webcam_effect.as_ref()) {
+                Some(e) if e.shader_code() == 1.0 => {
+                    e.uses_chroma_key() || self.webcam_mask.borrow().is_some()
+                }
+                _ => false,
+            };
             if cfg.shadow && g.webcam_shadow > 0.0 && !is_cutout && shape_fade > 0.0 {
                 let strength = WEBCAM_SHADOW_OPACITY * shape_fade * g.webcam_shadow;
                 self.draw_shadow(
@@ -3462,32 +3475,32 @@ impl Compositor {
                 );
             }
             // Effet d'arrière-plan : le mode vient de la scène, le masque par pixel de
-            // l'inférence. Les DEUX sont requis — un mode sans masque rendrait la webcam
-            // invisible en détourage, donc tant que rien n'a été segmenté on dessine la piste
-            // telle quelle. C'est aussi ce qui rend le premier lancement gracieux.
+            // l'inférence (ou directement du shader GPU en mode chroma key).
             let mask = self.webcam_mask.borrow();
             let effect = scene_ref
                 .as_ref()
                 .and_then(|s| s.webcam_effect.as_ref())
-                .filter(|_| mask.is_some())
+                .filter(|e| e.uses_chroma_key() || mask.is_some())
                 .map(|e| (e.shader_code(), e))
                 .filter(|(code, _)| *code > 0.0);
 
             // Fond personnalisé : on PEINT le fond dans la bulle, puis on y découpe la caméra
-            // par-dessus — le mélange alpha donne `lerp(fond, caméra, personne)`, soit exactement
-            // ce que la branche « mode 3 » du shader calculait, mais pour les TROIS sortes de
-            // fond. Le shader ne sait peindre qu'une couleur plate sous le masque ; dégradés et
-            // images y tombaient sur du noir, et le défaut EST une image.
-            let (effect_code, blur_intensity) = match effect {
+            // par-dessus — le mélange alpha donne `lerp(fond, caméra, personne)`, pour IA et
+            // fond vert pareillement.
+            let (effect_code, blur_intensity, color, trail_a) = match effect {
                 Some((code, e)) if code > 2.5 => {
                     self.draw_webcam_bg(e.background.as_ref(), w_dst, w_px, w_radius);
-                    (1.0, 0.0)
+                    let (c, ta) = e.chroma_uniforms();
+                    (1.0, 0.0, c, ta)
                 }
-                Some((code, e)) => (code, e.blur_intensity.clamp(0.0, 1.0)),
-                None => (0.0, 0.0),
+                Some((code, e)) => {
+                    let (c, ta) = e.chroma_uniforms();
+                    (code, e.blur_intensity.clamp(0.0, 1.0), c, ta)
+                }
+                None => (0.0, 0.0, [0.0, 0.0, 0.0, 1.0], [0.0; 4]),
             };
 
-            let bind_mask = effect.is_some() && mask.is_some();
+            let bind_mask = effect.is_some_and(|(_, e)| !e.uses_chroma_key()) && mask.is_some();
             if bind_mask {
                 if let Some(m) = mask.as_ref() {
                     // `draw_video` ne lie que les slots 0-1, donc le masque posé ici tient pour
@@ -3503,13 +3516,14 @@ impl Compositor {
                     quad_px: w_px,
                     radius_px: w_radius,
                     mode: 0.0,
-                    // `color.a` porte l'alpha du découpage (`color.a * personne`) ; le RGB n'est
-                    // plus lu, le fond ayant déjà été peint sous la caméra.
-                    color: [0.0, 0.0, 0.0, 1.0],
+                    // `color.a` porte l'alpha du découpage (`color.a * personne`) ; en mode
+                    // chromakey, `color.rgb` porte la couleur clé et `trail_a` la tolérance.
+                    color,
                     fx: [w_valid[0], w_valid[1], effect_code, blur_intensity],
                     src_prev: [u0, sv0, u1, sv1], // src fixe (pas de zoom webcam)
                     dst_prev: w_dst_prev,
                     mb: [mb_taps, mb_amount, 1.0, 0.0],
+                    trail_a,
                     ..Default::default()
                 },
                 &wy,

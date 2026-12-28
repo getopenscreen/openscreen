@@ -194,7 +194,9 @@
 		"noClipTranscript": "このクリップには文字起こしがありません。アセットカードを開いて再生成してください。",
 		"editingHintDev": "ダブルクリックで単語を修正、Backspace で映像からカット、2つの単語の間に入力して新しい単語を追加。",
 		"noAudio": "このメディアには音声トラックがありません",
-		"blankedWord": "空欄"
+		"blankedWord": "空欄",
+		"removeAllSilences": "すべての無音を削除 ({{n}})",
+		"removeAllSilencesHint": "すべての[無音]を一度に動画からカットします。Ctrl+Zで元に戻せます。"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "カスタム",
 			"none": "オリジナル",
 			"blur": "ぼかし",
-			"transparent": "切り抜き"
+			"transparent": "切り抜き",
+			"chromakey": "グリーンスクリーン"
 		},
 		"webcamBlurIntensity": "ぼかしの強さ",
 		"preset": "プリセット",
@@ -320,7 +323,15 @@
 		"webcamBackground": "カメラ背景",
 		"helpNoWebcam": "このプロジェクトにはカメラがないため、レイアウトの設定は無効で、プリセットは「Webカメラなし」と表示されます。保存されたレイアウトは、カメラを追加したときのために保持されます。",
 		"title": "カメラレイアウト",
-		"noWebcam": "Webカメラなし"
+		"noWebcam": "Webカメラなし",
+		"keyingMethod": "切り抜き方式",
+		"keyingAi": "AI",
+		"keyingGreenScreen": "グリーンスクリーン",
+		"webcamChromaKeyColor": "キーカラー",
+		"webcamChromaKeySensitivity": "感度",
+		"webcamChromaKeySimilarity": "許容値",
+		"webcamChromaKeySmoothness": "エッジの滑らかさ",
+		"webcamChromaKeySpill": "スピル抑制"
 	},
 	"textAnimation": {
 		"slideLeft": "左へスライド",
@@ -458,7 +469,9 @@
 		"autoHideTip": "カーソルは動きが止まるとフェードアウトします",
 		"bounceNone": "なし",
 		"bounceLight": "弱",
-		"bounceStrong": "強"
+		"bounceStrong": "強",
+		"themeTouch": "タッチ",
+		"touchTrail": "ドラッグの軌跡"
 	},
 	"export": {
 		"gifButton": "GIF をエクスポート",

@@ -1305,7 +1305,7 @@ impl Compositor {
         let wants_seg = s
             .as_ref()
             .and_then(|sc| sc.webcam_effect.as_ref())
-            .is_some_and(|e| e.shader_code() > 0.0);
+            .is_some_and(|e| e.needs_ai_segmentation());
         *self.scene.borrow_mut() = s;
         if !wants_seg
             && (self.seg_worker.borrow().is_some()
@@ -2616,7 +2616,7 @@ impl Compositor {
         let (wants_effect, model_path) = {
             let scene = self.scene.borrow();
             match scene.as_ref().and_then(|s| s.webcam_effect.as_ref()) {
-                Some(e) if e.shader_code() > 0.0 => (true, e.model_path.clone()),
+                Some(e) if e.needs_ai_segmentation() => (true, e.model_path.clone()),
                 _ => (false, None),
             }
         };
@@ -2895,7 +2895,7 @@ impl Compositor {
             .borrow()
             .as_ref()
             .and_then(|s| s.webcam_effect.as_ref())
-            .is_some_and(|e| e.shader_code() > 0.0);
+            .is_some_and(|e| e.needs_ai_segmentation());
         if wants_seg && lp.has_webcam && !webcam.is_null() {
             // `nv12_srvs` dereference `data[0]` sans verifier la frame elle-meme,
             // d'ou le garde de nullite au-dessus (meme condition que le draw PiP).
@@ -3190,25 +3190,16 @@ impl Compositor {
         // lancement gracieux, le temps que l'inference rende son premier masque.
         //
         // Calcule ICI, avant le draw comme avant l'ombre : les deux en dependent.
-        let (effect_code, blur_intensity, webcam_bg) = {
+        let (effect_code, blur_intensity, webcam_bg, chroma_color, chroma_trail_a) = {
             let has_mask = self.webcam_mask.borrow().is_some();
             let effect = scene_ref
                 .as_ref()
                 .and_then(|s| s.webcam_effect.as_ref())
-                .filter(|_| has_mask)
+                .filter(|e| e.uses_chroma_key() || has_mask)
                 .map(|e| (e.shader_code(), e))
                 .filter(|(code, _)| *code > 0.0);
             match effect {
-                // Fond personnalise : on PEINT le fond dans la bulle, puis on y
-                // decoupe la camera par-dessus — le melange alpha donne
-                // `lerp(fond, camera, personne)`, soit exactement ce que la branche
-                // « mode 3 » du shader calculait, mais pour les TROIS sortes de
-                // fond. Le shader ne sait peindre qu'une couleur plate sous le
-                // masque ; degrades et images y tombaient sur du noir, et le defaut
-                // EST une image.
                 Some((code, e)) if code > 2.5 => {
-                    // Sans piste webcam le fond peindrait un rectangle seul dans le
-                    // cadre : il ne se prepare que si la camera se dessine.
                     let bg = webcam_planes.is_some().then(|| {
                         self.webcam_bg_draw(
                             e.background.as_ref(),
@@ -3218,20 +3209,26 @@ impl Compositor {
                             &dummy,
                         )
                     });
-                    (1.0, 0.0, bg)
+                    let (c, ta) = e.chroma_uniforms();
+                    (1.0, 0.0, bg, c, ta)
                 }
-                Some((code, e)) => (code, e.blur_intensity.clamp(0.0, 1.0), None),
-                None => (0.0, 0.0, None),
+                Some((code, e)) => {
+                    let (c, ta) = e.chroma_uniforms();
+                    (code, e.blur_intensity.clamp(0.0, 1.0), None, c, ta)
+                }
+                None => (0.0, 0.0, None, [0.0, 0.0, 0.0, 1.0], [0.0; 4]),
             }
         };
         // L'ombre se juge sur le mode DE LA SCENE, pas sur `effect_code` : le fond
         // personnalise se compose desormais en detourage (code 1) tout en gardant
         // sa bulle, et tester le code compose la lui retirerait. Meme lecture que
         // `is_cutout` cote Windows.
-        let is_cutout = matches!(
-            scene_ref.as_ref().and_then(|s| s.webcam_effect.as_ref()),
-            Some(e) if e.shader_code() == 1.0
-        ) && self.webcam_mask.borrow().is_some();
+        let is_cutout = match scene_ref.as_ref().and_then(|s| s.webcam_effect.as_ref()) {
+            Some(e) if e.shader_code() == 1.0 => {
+                e.uses_chroma_key() || self.webcam_mask.borrow().is_some()
+            }
+            _ => false,
+        };
         let webcam_draw = webcam_planes.as_ref().map(|(wy, wu, wv)| {
             // COVER-CROP. `src` etait cable a [0,0,1,1], donc la texture entiere
             // etait etiree sur la boite quelle que soit sa forme : le facteur de
@@ -3268,9 +3265,9 @@ impl Compositor {
                 quad_px: g.w_px,
                 radius_px: g.w_radius,
                 mode: 0.0,
-                // `color.a` porte l'alpha du decoupage (`color.a * personne`) ; le
-                // RGB n'est plus lu, le fond ayant deja ete peint sous la camera.
-                color: [0.0, 0.0, 0.0, 1.0],
+                // `color.a` porte l'alpha du decoupage (`color.a * personne`) ; en mode
+                // chromakey, `color.rgb` porte la couleur cle et `trail_a` la tolerance.
+                color: chroma_color,
                 // `fx.xy` = etendue valide de la texture webcam, par quoi le
                 // shader divise `uv` pour retomber dans l'espace du masque ;
                 // `fx.z` = mode, `fx.w` = intensite du flou. Contrat commun aux
@@ -3279,6 +3276,7 @@ impl Compositor {
                 src_prev: [u0, cv0, u1, cv1],
                 dst_prev: g.w_dst_prev,
                 mb: [g.mb_taps, g.mb_amount, 1.0, 0.0],
+                trail_a: chroma_trail_a,
                 ..Default::default()
             };
             // Le masque est lie par `make_bind` sur tous les draws, pas seulement
@@ -3718,7 +3716,7 @@ impl Compositor {
                     bounds[3].max(dst[1] + dst[3]),
                 ];
             };
-            let impacts: Vec<LayerBind> =
+            let mut impacts: Vec<LayerBind> =
                 plan.impacts.iter().map(|cb| self.make_bind(cb, None, &dummy)).collect();
 
             let sprites = scene_ref
@@ -3773,6 +3771,17 @@ impl Compositor {
             };
             let hotspot = [sprite.hotspot_x, sprite.hotspot_y];
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            for stamp in &plan.touch_trail {
+                let cb = cursor_sprite_cb(
+                    stamp.placement,
+                    [stamp.size_px; 2],
+                    hotspot,
+                    stamp.alpha,
+                    plan.clip,
+                    [rw, rh],
+                );
+                impacts.push(self.make_bind(&cb, Some((&view, &view, &view)), &dummy));
+            }
 
             // Curseur modelise (mode 15) : ce meme sprite extrude, `plan_cursor` en a tire la
             // pose. La copie de l'image composee au binding 1 (texY), que refracte le cristal de

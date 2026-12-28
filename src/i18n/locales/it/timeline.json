@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "Nessun parlato rilevato",
 		"smartCutsFailed": "Trascrizione non riuscita: riprova da Contenuti multimediali",
 		"addAudioTooltip": "Aggiungi audio",
-		"addedWord": "Parola aggiunta: «{{word}}» — nessun audio dietro"
+		"addedWord": "Parola aggiunta: «{{word}}» — nessun audio dietro",
+		"cutSilences": "Taglia i silenzi",
+		"cutSilencesHint": "Dall'audio registrato",
+		"cutSilence": "Tagliato {{count}} silenzio ({{duration}} s)",
+		"cutSilencePlural": "Tagliati {{count}} silenzi ({{duration}} s)",
+		"noSilences": "Nessun silenzio da tagliare",
+		"noRecordedSound": "Nessun suono registrato da cui tagliare i silenzi",
+		"silenceDetectionFailed": "Rilevamento dei silenzi non riuscito",
+		"silenceCutsVoiceover": "Nessun silenzio tagliato: la timeline ora contiene una voce fuori campo",
+		"silenceCutsNewRecording": "Nessun silenzio tagliato: durante l'analisi è stata aggiunta una registrazione. Esegui di nuovo «Taglia i silenzi»"
 	},
 	"audio": {
 		"addVoiceover": "Aggiungi voce fuori campo",

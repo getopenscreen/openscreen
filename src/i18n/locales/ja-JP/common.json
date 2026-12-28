@@ -50,7 +50,9 @@
 		"saveDiagnostics": "診断情報を保存",
 		"starOnGithub": "GitHub でスターを付ける",
 		"permissions": "アクセス許可…",
-		"closeNotification": "通知を閉じる"
+		"closeNotification": "通知を閉じる",
+		"openRecordingsFolder": "録画フォルダーを開く",
+		"revealLatestRecording": "最新の録画を表示"
 	},
 	"updates": {
 		"available": "OpenScreen {{latestVersion}} を利用できます。現在のバージョンは {{currentVersion}} です。",

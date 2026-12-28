@@ -222,7 +222,9 @@
 		"noReadableFrames": "Aucune image vidéo n’a été exportée. Vérifiez que les clips contiennent une vidéo lisible avant de réessayer.",
 		"cameraEnded": "Impossible d’exporter le clip {{clip}} : la vidéo de la caméra se termine avant le début de ce clip. Réenregistrez la caméra ou retirez sa piste avant d’exporter.",
 		"cameraUnreadable": "Impossible d’exporter le clip {{clip}} : la vidéo de la caméra ne contient aucune image lisible au début du clip. Réenregistrez la caméra ou retirez sa piste avant d’exporter.",
-		"screenUnreadable": "Impossible d’exporter le clip {{clip}} : la vidéo de l’écran est illisible au début du clip. Vérifiez l’enregistrement ou ajustez le clip avant de réessayer."
+		"screenUnreadable": "Impossible d’exporter le clip {{clip}} : la vidéo de l’écran est illisible au début du clip. Vérifiez l’enregistrement ou ajustez le clip avant de réessayer.",
+		"madeWithCredit": "Crédit « Made with OpenScreen »",
+		"shareOnX": "Partager sur X"
 	},
 	"inspector": {
 		"resetFocusPoint": "Réinitialiser le point de focus",
@@ -435,7 +437,11 @@
 		"playbackControls": "Contrôles de lecture",
 		"play": "Lecture",
 		"pause": "Pause",
-		"loop": "Boucle"
+		"loop": "Boucle",
+		"output": "Sortie",
+		"outputClock": "Temps de la vidéo exportée",
+		"outputClockHint": "Dans la vidéo exportée : {{position}} / {{length}}. Cliquez pour afficher ce temps",
+		"timelineClockHint": "Temps dans la vidéo exportée, après coupes et changements de vitesse. Cliquez pour afficher le temps de la timeline"
 	},
 	"shell": {
 		"aiEditor": "Éditeur IA",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "Aucun GPU compatible — rendu sur CPU, la lecture est donc plus lente.",
 		"exportWarning": "Aucun GPU compatible : cet export tourne sur CPU et sera beaucoup plus long que d'habitude."
+	},
+	"contextMenu": {
+		"showInExplorer": "Afficher dans l'Explorateur de fichiers",
+		"revealInFinder": "Afficher dans le Finder",
+		"showInFolder": "Afficher dans le dossier",
+		"showWebcamInFolder": "Afficher le fichier de la webcam dans le dossier",
+		"showProjectInFolder": "Afficher le fichier du projet dans le dossier",
+		"copyFilePath": "Copier le chemin du fichier",
+		"copyProjectPath": "Copier le chemin du fichier du projet",
+		"pathCopied": "Chemin copié",
+		"copyFailed": "Impossible de copier le chemin",
+		"revealFailed": "Impossible d'afficher le fichier",
+		"saveRawCopy": "Enregistrer une copie de l'original…",
+		"rawCopySaved": "Copie enregistrée",
+		"rawCopyFailed": "Impossible d'enregistrer la copie",
+		"duplicateClip": "Dupliquer le clip",
+		"jumpToStart": "Aller au début",
+		"mute": "Couper le son",
+		"unmute": "Réactiver le son",
+		"delete": "Supprimer",
+		"play": "Lecture",
+		"pause": "Pause",
+		"openProject": "Ouvrir le projet",
+		"select": "Sélectionner",
+		"deselect": "Désélectionner"
 	}
 }

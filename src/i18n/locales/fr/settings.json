@@ -194,7 +194,9 @@
 		"noClipTranscript": "Aucune transcription pour ce clip — ouvrez la fiche du média et relancez la génération.",
 		"editingHintDev": "Double-cliquez sur un mot pour le corriger, Retour arrière le coupe du film, tapez entre deux mots pour en ajouter un.",
 		"noAudio": "Ce média n'a pas de piste audio",
-		"blankedWord": "vidé"
+		"blankedWord": "vidé",
+		"removeAllSilences": "Supprimer tous les silences ({{n}})",
+		"removeAllSilencesHint": "Coupe tous les [silences] du film en une fois. Ctrl+Z les rétablit."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Personnalisé",
 			"none": "Original",
 			"blur": "Flouté",
-			"transparent": "Détouré"
+			"transparent": "Détouré",
+			"chromakey": "Fond vert"
 		},
 		"webcamBlurIntensity": "Intensité du flou",
 		"preset": "Préréglage",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Arrière-plan de la caméra",
 		"helpNoWebcam": "Ce projet n’a pas de caméra : les réglages de disposition sont désactivés et le préréglage affiche « Sans webcam ». Votre disposition enregistrée est conservée pour le jour où une caméra sera ajoutée.",
 		"title": "Disposition caméra",
-		"noWebcam": "Sans webcam"
+		"noWebcam": "Sans webcam",
+		"keyingMethod": "Détourage",
+		"keyingAi": "IA",
+		"keyingGreenScreen": "Fond vert",
+		"webcamChromaKeyColor": "Couleur clé",
+		"webcamChromaKeySensitivity": "Sensibilité",
+		"webcamChromaKeySimilarity": "Tolérance",
+		"webcamChromaKeySmoothness": "Douceur des bords",
+		"webcamChromaKeySpill": "Suppression des reflets"
 	},
 	"textAnimation": {
 		"slideLeft": "Glisser à gauche",
@@ -458,7 +469,9 @@
 		"autoHideTip": "Le curseur s'estompe quand il ne bouge plus",
 		"bounceNone": "Aucun",
 		"bounceLight": "Léger",
-		"bounceStrong": "Marqué"
+		"bounceStrong": "Marqué",
+		"themeTouch": "Tactile",
+		"touchTrail": "Traînée au glisser"
 	},
 	"export": {
 		"gifButton": "Exporter le GIF",

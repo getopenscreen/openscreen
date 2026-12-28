@@ -502,6 +502,8 @@ pub struct SceneCursor {
     pub model3d: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub click_impact: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub touch_trail: bool,
     pub clip_to_bounds: bool,
     pub theme: String,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -590,6 +592,31 @@ pub struct SceneOutput {
     pub fps: Option<f64>,
 }
 
+pub const DEFAULT_WEBCAM_CHROMA_KEY_COLOR: &str = "#00FF00";
+pub const DEFAULT_WEBCAM_CHROMA_KEY_SIMILARITY: f32 = 0.4;
+pub const DEFAULT_WEBCAM_CHROMA_KEY_SMOOTHNESS: f32 = 0.1;
+pub const DEFAULT_WEBCAM_CHROMA_KEY_SPILL: f32 = 0.5;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneChromaKey {
+    pub color: String,
+    pub similarity: f32,
+    pub smoothness: f32,
+    pub spill: f32,
+}
+
+impl Default for SceneChromaKey {
+    fn default() -> Self {
+        Self {
+            color: DEFAULT_WEBCAM_CHROMA_KEY_COLOR.to_owned(),
+            similarity: DEFAULT_WEBCAM_CHROMA_KEY_SIMILARITY,
+            smoothness: DEFAULT_WEBCAM_CHROMA_KEY_SMOOTHNESS,
+            spill: DEFAULT_WEBCAM_CHROMA_KEY_SPILL,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneWebcamEffect {
@@ -600,6 +627,8 @@ pub struct SceneWebcamEffect {
     pub background: Option<SceneBackground>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chroma_key: Option<SceneChromaKey>,
 }
 
 /// Complete serializable scene description consumed by `crates/compositor`.
@@ -1353,10 +1382,23 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .to_owned();
     let webcam_crop = parse_webcam_crop(legacy.and_then(|m| m.get("webcamCropRegion")))
         .or_else(|| parse_webcam_crop_pan(legacy.and_then(|m| m.get("webcamCropPan"))));
-    let webcam_bg_mode = legacy
+    let raw_webcam_bg_mode = legacy
         .and_then(|m| m.get("webcamBackgroundMode"))
         .and_then(Value::as_str)
         .unwrap_or("none");
+    let legacy_chromakey_mode = raw_webcam_bg_mode.eq_ignore_ascii_case("chromakey");
+    let webcam_bg_mode = if legacy_chromakey_mode {
+        "transparent"
+    } else {
+        raw_webcam_bg_mode
+    };
+    let webcam_keying_method = legacy
+        .and_then(|m| m.get("webcamKeyingMethod"))
+        .and_then(Value::as_str)
+        .unwrap_or(if legacy_chromakey_mode { "chromakey" } else { "ai" });
+    let use_chroma_key = legacy_chromakey_mode
+        || webcam_keying_method.eq_ignore_ascii_case("chromakey")
+        || webcam_keying_method.eq_ignore_ascii_case("greenscreen");
     let webcam_shadow = if webcam_bg_mode == "transparent" {
         Some(0.0)
     } else {
@@ -1375,6 +1417,38 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 .or_else(|| m.get("cameraBackgroundImage"))
         })
         .and_then(Value::as_str);
+    let chroma_key = if use_chroma_key {
+        let color = legacy
+            .and_then(|m| m.get("webcamChromaKeyColor"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit()))
+            .unwrap_or(DEFAULT_WEBCAM_CHROMA_KEY_COLOR)
+            .to_ascii_uppercase();
+        let similarity = legacy
+            .and_then(|m| m.get("webcamChromaKeySimilarity"))
+            .and_then(Value::as_f64)
+            .map(|v| (v as f32).clamp(0.01, 0.95))
+            .unwrap_or(DEFAULT_WEBCAM_CHROMA_KEY_SIMILARITY);
+        let smoothness = legacy
+            .and_then(|m| m.get("webcamChromaKeySmoothness"))
+            .and_then(Value::as_f64)
+            .map(|v| (v as f32).clamp(0.005, 0.5))
+            .unwrap_or(DEFAULT_WEBCAM_CHROMA_KEY_SMOOTHNESS);
+        let spill = legacy
+            .and_then(|m| m.get("webcamChromaKeySpill"))
+            .and_then(Value::as_f64)
+            .map(|v| (v as f32).clamp(0.0, 1.0))
+            .unwrap_or(DEFAULT_WEBCAM_CHROMA_KEY_SPILL);
+        Some(SceneChromaKey {
+            color,
+            similarity,
+            smoothness,
+            spill,
+        })
+    } else {
+        None
+    };
     let webcam_effect = if matches!(webcam_bg_mode, "transparent" | "blur" | "custom") {
         Some(SceneWebcamEffect {
             mode: webcam_bg_mode.to_owned(),
@@ -1383,6 +1457,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| parse_background_value(s, None, WallpaperMotion::None)),
             model_path: None,
+            chroma_key,
         })
     } else {
         None
@@ -1457,6 +1532,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     let cursor_click_impact = legacy
         .and_then(|m| m.get("cursorClickImpact"))
         .or_else(|| legacy_cursor.and_then(|c| c.get("clickImpact")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cursor_touch_trail = legacy
+        .and_then(|m| m.get("cursorTouchTrail"))
+        .or_else(|| legacy_cursor.and_then(|c| c.get("touchTrail")))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let cursor_theme = legacy
@@ -2229,6 +2309,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             click_bounce: cursor_click_bounce,
             model3d: cursor_model3d,
             click_impact: cursor_click_impact,
+            touch_trail: cursor_touch_trail,
             clip_to_bounds: false,
             theme: cursor_theme,
             cursor_sprites: HashMap::new(),

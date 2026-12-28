@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "未偵測到語音",
 		"smartCutsFailed": "轉錄失敗 — 請在「媒體」中重試",
 		"addAudioTooltip": "新增音訊",
-		"addedWord": "已加入的字詞：「{{word}}」— 背後沒有聲音"
+		"addedWord": "已加入的字詞：「{{word}}」— 背後沒有聲音",
+		"cutSilences": "剪掉靜音",
+		"cutSilencesHint": "根據錄製的音訊",
+		"cutSilence": "已剪掉 {{count}} 處靜音（{{duration}} 秒）",
+		"cutSilencePlural": "已剪掉 {{count}} 處靜音（{{duration}} 秒）",
+		"noSilences": "沒有可剪掉的靜音",
+		"noRecordedSound": "沒有已錄製的聲音可供剪掉靜音",
+		"silenceDetectionFailed": "靜音偵測失敗",
+		"silenceCutsVoiceover": "未剪掉靜音：時間軸上現在有旁白",
+		"silenceCutsNewRecording": "未剪掉靜音：分析期間新增了錄製內容。請再次執行「剪掉靜音」"
 	},
 	"audio": {
 		"addVoiceover": "新增旁白",

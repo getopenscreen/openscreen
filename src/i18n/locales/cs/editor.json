@@ -222,7 +222,9 @@
 		"noReadableFrames": "Nebyly exportovány žádné snímky videa. Před dalším exportem ověřte, že klipy obsahují čitelné video.",
 		"cameraEnded": "Klip {{clip}} nelze exportovat: video z kamery končí před začátkem klipu. Nahrajte kameru znovu nebo před exportem odstraňte její stopu.",
 		"cameraUnreadable": "Klip {{clip}} nelze exportovat: video z kamery nemá na začátku klipu čitelný snímek. Nahrajte kameru znovu nebo před exportem odstraňte její stopu.",
-		"screenUnreadable": "Klip {{clip}} nelze exportovat: video obrazovky nelze na začátku klipu přečíst. Před dalším exportem zkontrolujte nahrávku nebo upravte klip."
+		"screenUnreadable": "Klip {{clip}} nelze exportovat: video obrazovky nelze na začátku klipu přečíst. Před dalším exportem zkontrolujte nahrávku nebo upravte klip.",
+		"madeWithCredit": "Zmínka „Made with OpenScreen“",
+		"shareOnX": "Sdílet na X"
 	},
 	"inspector": {
 		"resetFocusPoint": "Obnovit bod zaostření",
@@ -435,7 +437,11 @@
 		"playbackControls": "Ovládání přehrávání",
 		"play": "Přehrát",
 		"pause": "Pozastavit",
-		"loop": "Opakovat"
+		"loop": "Opakovat",
+		"output": "Výstup",
+		"outputClock": "Čas exportovaného videa",
+		"outputClockHint": "V exportovaném videu: {{position}} / {{length}}. Kliknutím zobrazíte tento čas",
+		"timelineClockHint": "Čas v exportovaném videu po střizích a změnách rychlosti. Kliknutím zobrazíte čas časové osy"
 	},
 	"shell": {
 		"aiEditor": "AI editor",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "Běží bez kompatibilního GPU, takže renderování probíhá na CPU a přehrávání je pomalejší.",
 		"exportWarning": "Žádné kompatibilní GPU: tento export běží na CPU a bude trvat mnohem déle než obvykle."
+	},
+	"contextMenu": {
+		"showInExplorer": "Zobrazit v Průzkumníku souborů",
+		"revealInFinder": "Zobrazit ve Finderu",
+		"showInFolder": "Zobrazit ve složce",
+		"showWebcamInFolder": "Zobrazit soubor webkamery ve složce",
+		"showProjectInFolder": "Zobrazit soubor projektu ve složce",
+		"copyFilePath": "Kopírovat cestu k souboru",
+		"copyProjectPath": "Kopírovat cestu k souboru projektu",
+		"pathCopied": "Cesta zkopírována",
+		"copyFailed": "Cestu se nepodařilo zkopírovat",
+		"revealFailed": "Soubor se nepodařilo zobrazit",
+		"saveRawCopy": "Uložit kopii originálu…",
+		"rawCopySaved": "Kopie uložena",
+		"rawCopyFailed": "Kopii se nepodařilo uložit",
+		"duplicateClip": "Duplikovat klip",
+		"jumpToStart": "Přejít na začátek",
+		"mute": "Ztlumit",
+		"unmute": "Zrušit ztlumení",
+		"delete": "Smazat",
+		"play": "Přehrát",
+		"pause": "Pozastavit",
+		"openProject": "Otevřít projekt",
+		"select": "Vybrat",
+		"deselect": "Zrušit výběr"
 	}
 }

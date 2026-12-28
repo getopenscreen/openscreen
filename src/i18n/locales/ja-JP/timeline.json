@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "音声が検出されませんでした",
 		"smartCutsFailed": "文字起こしに失敗しました — メディアから再試行してください",
 		"addAudioTooltip": "音声を追加",
-		"addedWord": "追加した単語:「{{word}}」— 音声はありません"
+		"addedWord": "追加した単語:「{{word}}」— 音声はありません",
+		"cutSilences": "無音をカット",
+		"cutSilencesHint": "記録された音声から",
+		"cutSilence": "無音を {{count}} 件カットしました（{{duration}} 秒）",
+		"cutSilencePlural": "無音を {{count}} 件カットしました（{{duration}} 秒）",
+		"noSilences": "カットする無音部分はありません",
+		"noRecordedSound": "無音をカットできる録音された音声がありません",
+		"silenceDetectionFailed": "無音の検出に失敗しました",
+		"silenceCutsVoiceover": "無音をカットしませんでした：タイムラインにナレーションが追加されています",
+		"silenceCutsNewRecording": "無音をカットしませんでした：分析中に録画が追加されました。「無音をカット」をもう一度実行してください"
 	},
 	"audio": {
 		"addVoiceover": "ナレーションを追加",

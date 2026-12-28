@@ -600,6 +600,21 @@ fn decontaminate_webcam_edge(
     return rgb;
 }
 
+fn eval_chroma_key_mask(rgb: vec3<f32>, key_rgb: vec3<f32>, chroma_params: vec4<f32>) -> f32 {
+    let cur_cbcr = vec2<f32>(
+        -0.168736 * rgb.r - 0.331264 * rgb.g + 0.5 * rgb.b,
+         0.5 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b,
+    );
+    let key_cbcr = vec2<f32>(
+        -0.168736 * key_rgb.r - 0.331264 * key_rgb.g + 0.5 * key_rgb.b,
+         0.5 * key_rgb.r - 0.418688 * key_rgb.g - 0.081312 * key_rgb.b,
+    );
+    let dist = length(cur_cbcr - key_cbcr);
+    let similarity = max(chroma_params.x, 0.001);
+    let smoothness = max(chroma_params.y, 0.001);
+    return smoothstep(similarity, similarity + smoothness, dist);
+}
+
 fn blur_webcam_bg(
     uv: vec2<f32>,
     valid_uv: vec2<f32>,
@@ -611,6 +626,7 @@ fn blur_webcam_bg(
     let texel_uv = valid_uv / max(qpx, vec2<f32>(1.0));
     let max_uv = max(valid_uv - texel_uv, vec2<f32>(0.0));
     let step = max_r_px * texel_uv;
+    let use_chroma = layer.trail_a.w > 0.5;
     let noise = fract(52.9829189 * fract(0.06711056 * local_px.x + 0.00583715 * local_px.y));
     let angle = noise * 6.2831853;
     let s = sin(angle);
@@ -625,7 +641,12 @@ fn blur_webcam_bg(
         let rot_p = vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
         let tap_uv = clamp(uv + rot_p * step, vec2<f32>(0.0), max_uv);
         let tap_rgb = sample_yuv_level(tap_uv);
-        let tap_mask = eval_webcam_mask(tap_uv, valid_uv, tap_rgb);
+        var tap_mask: f32;
+        if use_chroma {
+            tap_mask = eval_chroma_key_mask(tap_rgb, layer.color.rgb, layer.trail_a);
+        } else {
+            tap_mask = eval_webcam_mask(tap_uv, valid_uv, tap_rgb);
+        }
         let bg_w = w * (1.0 - tap_mask);
         sum = sum + tap_rgb * bg_w;
         total = total + bg_w;
@@ -2546,9 +2567,26 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         let effect = layer.fx.z;
         if effect > 0.5 {
             let valid_uv = max(layer.fx.xy, vec2<f32>(1e-6));
-            let person = eval_webcam_mask(i.uv, valid_uv, rgb);
+            let use_chroma = layer.trail_a.w > 0.5;
+            var person: f32;
+            if use_chroma {
+                let key_rgb = layer.color.rgb;
+                person = eval_chroma_key_mask(rgb, key_rgb, layer.trail_a);
+                let spill = clamp(layer.trail_a.z, 0.0, 1.0);
+                if spill > 0.0 {
+                    if key_rgb.g >= key_rgb.r && key_rgb.g >= key_rgb.b {
+                        rgb.g = mix(rgb.g, min(rgb.g, max(rgb.r, rgb.b)), spill);
+                    } else if key_rgb.b >= key_rgb.r && key_rgb.b >= key_rgb.g {
+                        rgb.b = mix(rgb.b, min(rgb.b, max(rgb.r, rgb.g)), spill);
+                    } else {
+                        rgb.r = mix(rgb.r, min(rgb.r, max(rgb.g, rgb.b)), spill);
+                    }
+                }
+            } else {
+                person = eval_webcam_mask(i.uv, valid_uv, rgb);
+            }
             if effect > 2.5 {
-                if person > 0.02 && person < 0.96 {
+                if !use_chroma && person > 0.02 && person < 0.96 {
                     let texel_uv = abs(layer.src.zw - layer.src.xy) / max(layer.quad_px, vec2<f32>(1.0));
                     rgb = decontaminate_webcam_edge(i.uv, valid_uv, texel_uv, rgb, person);
                 }
@@ -2556,7 +2594,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
             } else if effect > 1.5 {
                 rgb = mix(blur_webcam_bg(i.uv, valid_uv, layer.fx.w, layer.quad_px, i.local), rgb, person);
             } else {
-                if person > 0.02 && person < 0.96 {
+                if !use_chroma && person > 0.02 && person < 0.96 {
                     let texel_uv = abs(layer.src.zw - layer.src.xy) / max(layer.quad_px, vec2<f32>(1.0));
                     rgb = decontaminate_webcam_edge(i.uv, valid_uv, texel_uv, rgb, person);
                 }

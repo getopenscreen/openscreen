@@ -50,7 +50,9 @@
 		"saveDiagnostics": "ذخیرهٔ اطلاعات عیب‌یابی",
 		"starOnGithub": "ستاره دادن در GitHub",
 		"permissions": "مجوزها…",
-		"closeNotification": "بستن اعلان"
+		"closeNotification": "بستن اعلان",
+		"openRecordingsFolder": "باز کردن پوشهٔ ضبط‌ها",
+		"revealLatestRecording": "نمایش آخرین ضبط"
 	},
 	"updates": {
 		"available": "نسخهٔ {{latestVersion}} از OpenScreen آمادهٔ دریافت است. نسخهٔ فعلی شما {{currentVersion}} است.",

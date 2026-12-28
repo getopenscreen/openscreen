@@ -194,7 +194,9 @@
 		"noClipTranscript": "Для этого клипа нет расшифровки — откройте карточку файла и создайте её заново.",
 		"editingHintDev": "Дважды щёлкните слово, чтобы исправить его, Backspace вырезает его из фильма, напечатайте между двумя словами, чтобы добавить одно.",
 		"noAudio": "В этом медиафайле нет аудиодорожки",
-		"blankedWord": "очищено"
+		"blankedWord": "очищено",
+		"removeAllSilences": "Удалить все паузы ({{n}})",
+		"removeAllSilencesHint": "Вырезает все [паузы] из видео за один шаг. Ctrl+Z вернёт их."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Пользовательский",
 			"none": "Оригинал",
 			"blur": "Размытие",
-			"transparent": "Вырезка"
+			"transparent": "Вырезка",
+			"chromakey": "Хромакей"
 		},
 		"webcamBlurIntensity": "Интенсивность размытия",
 		"preset": "Пресет",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Фон камеры",
 		"helpNoWebcam": "В этом проекте нет камеры, поэтому настройки компоновки отключены, а пресет показывает «Без веб-камеры». Сохранённая компоновка останется на случай, если вы добавите камеру.",
 		"title": "Расположение камеры",
-		"noWebcam": "Без веб-камеры"
+		"noWebcam": "Без веб-камеры",
+		"keyingMethod": "Вырезание",
+		"keyingAi": "ИИ",
+		"keyingGreenScreen": "Хромакей",
+		"webcamChromaKeyColor": "Ключевой цвет",
+		"webcamChromaKeySensitivity": "Чувствительность",
+		"webcamChromaKeySimilarity": "Допуск",
+		"webcamChromaKeySmoothness": "Мягкость краёв",
+		"webcamChromaKeySpill": "Подавление ореола"
 	},
 	"textAnimation": {
 		"slideLeft": "Скольжение влево",
@@ -458,7 +469,9 @@
 		"autoHideTip": "Курсор исчезает, когда перестаёт двигаться",
 		"bounceNone": "Нет",
 		"bounceLight": "Лёгкий",
-		"bounceStrong": "Сильный"
+		"bounceStrong": "Сильный",
+		"themeTouch": "Касание",
+		"touchTrail": "След при перетаскивании"
 	},
 	"export": {
 		"gifButton": "Экспорт GIF",

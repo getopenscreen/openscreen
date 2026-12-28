@@ -666,6 +666,12 @@ pub struct PersistedNativeSettings {
     /// User clicked Star or No thanks on the First-Export GitHub Star callout (`EXP-4`).
     #[serde(default)]
     pub star_prompt_dismissed: bool,
+    /// Preferred timeline transport clock readout (`timeline` raw vs `output` exported duration, `#1806`).
+    #[serde(default)]
+    pub transport_clock: openscreen_core::audio_live::TransportClockMode,
+    /// Opt-in "Made with OpenScreen" end credit on export (OFF by default, `#1702`).
+    #[serde(default)]
+    pub export_credit: bool,
 }
 
 /// Pure v2.5.0 First-Export GitHub Star trigger (`electron/star-prompt.ts:11-55`, `EXP-4`):
@@ -713,6 +719,10 @@ struct PersistedRecordingSettings {
     star_prompt_dismissed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ui_locale: Option<String>,
+    #[serde(default)]
+    transport_clock: openscreen_core::audio_live::TransportClockMode,
+    #[serde(default)]
+    export_credit: bool,
 }
 
 const RECORDING_CONFIG_FILE: &str = "recording-settings.json";
@@ -739,6 +749,8 @@ impl Default for PersistedNativeSettings {
             recording_prefs: RecordingPrefs::default(),
             successful_exports: 0,
             star_prompt_dismissed: false,
+            transport_clock: openscreen_core::audio_live::TransportClockMode::Timeline,
+            export_credit: false,
         }
     }
 }
@@ -917,6 +929,8 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
             };
             out.successful_exports = parsed.successful_exports;
             out.star_prompt_dismissed = parsed.star_prompt_dismissed;
+            out.transport_clock = parsed.transport_clock;
+            out.export_credit = parsed.export_credit;
         }
     }
     if out.recordings_dir.is_none() {
@@ -990,6 +1004,8 @@ pub fn save_persisted_settings(
             successful_exports: settings.successful_exports,
             star_prompt_dismissed: settings.star_prompt_dismissed,
             ui_locale: settings.recording_prefs.ui_locale.clone(),
+            transport_clock: settings.transport_clock,
+            export_credit: settings.export_credit,
         })?,
     )?;
     let loc_path = config_dir.join(RECORDINGS_LOCATION_FILE);
@@ -5707,10 +5723,28 @@ pub const CURSOR_THEME_IDS: &[(&str, &str)] = &[
     ("pixel-candy", "Pixel Candy"),
     ("star-sprout", "Star Sprout"),
     ("glass-lens", "Glass Lens"),
+    ("touch", "Touch"),
 ];
 
 /// Resolve cursor sprites for `theme` (`default` + optional theme arrow/pointer override).
 pub fn resolve_cursor_sprite_entries(theme: &str) -> Vec<ResolvedCursorSprite> {
+    if theme.trim() == "touch" {
+        let abs = resolve_bundled_asset_path("cursors/touch/disk.png");
+        if Path::new(&abs).is_file() {
+            return DEFAULT_CURSOR_SPRITE_SPECS
+                .iter()
+                .map(|&(state, _, _, _)| ResolvedCursorSprite {
+                    state,
+                    path: abs.clone(),
+                    hotspot_x: 0.5,
+                    hotspot_y: 0.5,
+                    sculpt: None,
+                    glass: None,
+                })
+                .collect();
+        }
+    }
+
     let mut out: Vec<ResolvedCursorSprite> = DEFAULT_CURSOR_SPRITE_SPECS
         .iter()
         .filter_map(|&(state, rel, hx, hy)| {
@@ -6895,6 +6929,48 @@ mod tests {
         // Already-long WAV is returned unchanged without re-encoding
         let untouched = ensure_min_wav_duration(&ffmpeg, &extended, 10.5).unwrap();
         assert_eq!(untouched, extended);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transport_clock_export_credit_and_touch_cursor_sprites_persist_and_resolve() {
+        let dir = std::env::temp_dir().join(format!(
+            "os_settings_rc15_{}",
+            openscreen_core::store::next_unique_id("s")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let def = load_persisted_settings(&dir);
+        assert_eq!(
+            def.transport_clock,
+            openscreen_core::audio_live::TransportClockMode::Timeline
+        );
+        assert!(!def.export_credit, "Made with OpenScreen credit must default OFF");
+
+        let mut custom = def;
+        custom.transport_clock = openscreen_core::audio_live::TransportClockMode::Output;
+        custom.export_credit = true;
+        save_persisted_settings(&dir, &custom).unwrap();
+
+        let reloaded = load_persisted_settings(&dir);
+        assert_eq!(
+            reloaded.transport_clock,
+            openscreen_core::audio_live::TransportClockMode::Output
+        );
+        assert!(reloaded.export_credit);
+
+        // Touch cursor theme resolves every state to cursors/touch/disk.png with centered hotspot (0.5, 0.5)
+        assert!(CURSOR_THEME_IDS.iter().any(|&(id, _)| id == "touch"));
+        let touch_sprites = resolve_cursor_sprite_entries("touch");
+        assert!(!touch_sprites.is_empty());
+        assert!(touch_sprites.iter().all(|s| {
+            s.path.replace('\\', "/").ends_with("cursors/touch/disk.png")
+                && (s.hotspot_x - 0.5).abs() < 1e-6
+                && (s.hotspot_y - 0.5).abs() < 1e-6
+                && s.sculpt.is_none()
+                && s.glass.is_none()
+        }));
 
         let _ = fs::remove_dir_all(&dir);
     }

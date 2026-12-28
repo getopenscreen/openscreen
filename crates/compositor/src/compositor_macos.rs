@@ -1071,7 +1071,7 @@ impl Compositor {
         let wants_seg = s
             .as_ref()
             .and_then(|sc| sc.webcam_effect.as_ref())
-            .is_some_and(|e| e.shader_code() > 0.0);
+            .is_some_and(|e| e.needs_ai_segmentation());
         *self.scene.borrow_mut() = s;
         if !wants_seg
             && (self.seg_worker.borrow().is_some()
@@ -2811,7 +2811,7 @@ impl Compositor {
         let (wants_effect, model_path) = {
             let scene = self.scene.borrow();
             match scene.as_ref().and_then(|s| s.webcam_effect.as_ref()) {
-                Some(e) if e.shader_code() > 0.0 => (true, e.model_path.clone()),
+                Some(e) if e.needs_ai_segmentation() => (true, e.model_path.clone()),
                 _ => (false, None),
             }
         };
@@ -3675,6 +3675,22 @@ impl Compositor {
                     }
                     e.end_encoding();
                 }
+                if !plan.touch_trail.is_empty() {
+                    let e = self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?;
+                    for stamp in &plan.touch_trail {
+                        self.draw_cur_themed(
+                            e,
+                            &sprites,
+                            kind,
+                            stamp.placement,
+                            stamp.size_px,
+                            stamp.alpha,
+                            plan.clip,
+                            None,
+                        );
+                    }
+                    e.end_encoding();
+                }
                 if plan.taps <= 1 {
                     let e = self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?;
                     if let Some((ref cache_tex, blit_dst, _, _, _, _, _)) = cached_cursor {
@@ -3832,7 +3848,7 @@ impl Compositor {
             let effect = scene_ref
                 .as_ref()
                 .and_then(|s| s.webcam_effect.as_ref())
-                .filter(|_| mask.is_some())
+                .filter(|e| e.uses_chroma_key() || mask.is_some())
                 .map(|e| (e.shader_code(), e))
                 .filter(|(code, _)| *code > 0.0);
 
@@ -3855,32 +3871,28 @@ impl Compositor {
             }
 
             // Fond personnalisé : on PEINT le fond dans la bulle, puis on y découpe la caméra
-            // par-dessus — le mélange alpha donne `lerp(fond, caméra, personne)`, soit exactement
-            // ce que la branche « mode 3 » du shader calculait, mais pour les TROIS sortes de
-            // fond. Le shader ne sait peindre qu'une couleur plate sous le masque ; dégradés et
-            // images y tombaient sur du noir, et le défaut EST une image. L'ordre est imposé :
-            // ombre, puis fond, puis caméra.
-            let (effect_code, blur_intensity) = match effect {
+            // par-dessus — pour IA et fond vert pareillement. L'ordre est imposé : ombre, puis
+            // fond, puis caméra.
+            let (effect_code, blur_intensity, color, trail_a) = match effect {
                 Some((code, e)) if code > 2.5 => {
                     self.draw_webcam_bg(enc, e.background.as_ref(), g.w_dst, g.w_px, g.w_radius);
-                    (1.0, 0.0)
+                    let (c, ta) = e.chroma_uniforms();
+                    (1.0, 0.0, c, ta)
                 }
-                Some((code, e)) => (code, e.blur_intensity.clamp(0.0, 1.0)),
-                None => (0.0, 0.0),
+                Some((code, e)) => {
+                    let (c, ta) = e.chroma_uniforms();
+                    (code, e.blur_intensity.clamp(0.0, 1.0), c, ta)
+                }
+                None => (0.0, 0.0, [0.0, 0.0, 0.0, 1.0], [0.0; 4]),
             };
 
-            // Metal tolère l'index 3 non lié tant que `fx.z` reste à 0 : la branche n'est
-            // pas prise, la texture n'est pas échantillonnée. Dès qu'il monte, elle doit
-            // l'être sur TOUT draw capable de la prendre — ici il n'y en a qu'un. L'état
-            // d'un encodeur est rémanent, donc lier avant le draw suffit, et l'ombre puis le
-            // fond qui précèdent sont en modes 1/2/5/6, que `ps_main` garde hors de la branche
-            // (`mode < 0.5`).
-            //
-            // Pas de déliaison après coup, contrairement au chemin Windows qui remet le slot
-            // t3 à `None` : cet état meurt avec l'encodeur, et les annotations en ouvrent un
-            // autre. Il n'y a rien sur quoi fuir.
-            if let Some(m) = mask.as_ref() {
-                enc.set_fragment_texture(3, Some(m.active_tex()));
+            // Metal tolère l'index 3 non lié tant que `fx.z` reste à 0 ou en mode chromakey
+            // (`trail_a.w > 0.5`, qui n'échantillonne jamais `texMask`). En mode IA, on lie
+            // le slot actif du ring RGBA16Float avant le draw webcam.
+            if effect.is_some_and(|(_, e)| !e.uses_chroma_key()) {
+                if let Some(m) = mask.as_ref() {
+                    enc.set_fragment_texture(3, Some(m.active_tex()));
+                }
             }
             self.draw_video(
                 enc,
@@ -3890,13 +3902,14 @@ impl Compositor {
                     quad_px: g.w_px,
                     radius_px: g.w_radius,
                     mode: 0.0,
-                    // `color.a` porte l'alpha du découpage (`color.a * personne`) ; le RGB n'est
-                    // plus lu, le fond ayant déjà été peint sous la caméra.
-                    color: [0.0, 0.0, 0.0, 1.0],
+                    // `color.a` porte l'alpha du découpage (`color.a * personne`) ; en mode
+                    // chromakey, `color.rgb` porte la couleur clé et `trail_a` la tolérance.
+                    color,
                     fx: [w_valid[0], w_valid[1], effect_code, blur_intensity],
                     src_prev: [u0, cv0, u1, cv1],
                     dst_prev: g.w_dst_prev,
                     mb: [g.mb_taps, g.mb_amount, 1.0, 0.0],
+                    trail_a,
                     ..Default::default()
                 },
                 wy,

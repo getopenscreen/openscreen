@@ -50,7 +50,9 @@
 		"saveDiagnostics": "حفظ التشخيصات",
 		"starOnGithub": "ضع نجمة على GitHub",
 		"permissions": "الأذونات…",
-		"closeNotification": "إغلاق الإشعار"
+		"closeNotification": "إغلاق الإشعار",
+		"openRecordingsFolder": "فتح مجلد التسجيلات",
+		"revealLatestRecording": "إظهار أحدث تسجيل"
 	},
 	"updates": {
 		"available": "يتوفر OpenScreen {{latestVersion}}. الإصدار المثبت هو {{currentVersion}}.",

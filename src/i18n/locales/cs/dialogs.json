@@ -88,7 +88,8 @@
 		"audioFiles": "Zvukové soubory",
 		"openscreenProject": "Projekt OpenScreen",
 		"allFiles": "Všechny soubory",
-		"selectRecordingsFolder": "Vybrat složku pro nahrávky"
+		"selectRecordingsFolder": "Vybrat složku pro nahrávky",
+		"saveRawCopy": "Uložit kopii originálu"
 	},
 	"recording": {
 		"lowDiskSpace": "Nedostatek místa na disku pro zahájení nahrávání (volno pouze {{availableMb}} MB). Uvolněte místo nebo vyberte jinou složku pro nahrávky a zkuste to znovu.",

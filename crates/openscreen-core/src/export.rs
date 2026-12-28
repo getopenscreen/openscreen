@@ -209,6 +209,257 @@ pub fn format_elapsed_short(secs: f64) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Optional "Made with OpenScreen" export credit & Share on X (PR #1702)
+// ---------------------------------------------------------------------------
+
+/// Brand text placed in the bottom-right corner when the user opts into the export credit.
+pub const MADE_WITH_CREDIT_TEXT: &str = "Made with OpenScreen";
+/// Duration of the credit in seconds of the exported video.
+pub const MADE_WITH_CREDIT_SECONDS: f64 = 3.0;
+/// Stable synthetic annotation id — never written to the project file on disk.
+pub const MADE_WITH_CREDIT_ID: &str = "openscreen-made-with-credit";
+
+const CREDIT_FONT_SIZE: f64 = 26.0;
+const CREDIT_BOX_HEIGHT: f64 = 48.0;
+const CREDIT_BOX_WIDTH: f64 = (MADE_WITH_CREDIT_TEXT.len() as f64) * CREDIT_FONT_SIZE * 0.56 + 40.0;
+const CREDIT_MARGIN: f64 = 28.0;
+const CREDIT_REFERENCE_HEIGHT: f64 = 1080.0;
+
+fn url_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            other => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{other:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Referral link tagged with `ref=made-with` and `utm_source`.
+pub fn made_with_link(source: &str) -> String {
+    format!(
+        "https://getopenscreen.com/?ref=made-with&utm_source={}",
+        url_encode_component(source)
+    )
+}
+
+/// Prefilled X share copy (the user attaches the exported video file in the composer).
+pub fn made_with_share_text() -> String {
+    format!("\u{1F3AC} {MADE_WITH_CREDIT_TEXT} {}", made_with_link("app-x"))
+}
+
+/// Prefilled X intent URL opened by the export completion card's "Share on X" button.
+pub fn made_with_share_url() -> String {
+    format!(
+        "https://x.com/intent/post?text={}",
+        url_encode_component(&made_with_share_text())
+    )
+}
+
+/// Raw timeline second where an output window of `output_sec` ending at `end_sec` starts,
+/// walking backwards through `speed_spans` and never crossing below `floor_sec` (`#1702`).
+pub fn raw_start_for_output_window(
+    end_sec: f64,
+    floor_sec: f64,
+    output_sec: f64,
+    speed_spans: &[crate::timeline::SpeedSpan],
+) -> f64 {
+    if !end_sec.is_finite() || !floor_sec.is_finite() || end_sec <= floor_sec || output_sec <= 0.0 {
+        return floor_sec.min(end_sec);
+    }
+    let mut edges: Vec<f64> = speed_spans
+        .iter()
+        .flat_map(|r| [r.start_sec, r.end_sec])
+        .filter(|&edge| edge > floor_sec && edge < end_sec)
+        .collect();
+    edges.sort_by(|a, b| b.total_cmp(a));
+    edges.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    edges.push(floor_sec);
+
+    let mut cursor = end_sec;
+    let mut left = output_sec;
+    for edge in edges {
+        if edge >= cursor {
+            continue;
+        }
+        let mid = 0.5 * (cursor + edge);
+        let speed = speed_spans
+            .iter()
+            .find(|r| mid >= r.start_sec && mid < r.end_sec && r.speed > 0.0)
+            .map(|r| crate::timeline::clamp_playback_speed(r.speed))
+            .unwrap_or(1.0);
+        let piece = (cursor - edge) / speed;
+        if piece >= left {
+            return (cursor - left * speed).max(floor_sec);
+        }
+        left -= piece;
+        cursor = edge;
+    }
+    floor_sec
+}
+
+fn resolve_credit_aspect(doc: &AxcutDocument) -> f64 {
+    let raw = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("aspectRatio"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto");
+    let preset = match raw.trim() {
+        "16:9" => Some(16.0 / 9.0),
+        "9:16" => Some(9.0 / 16.0),
+        "1:1" => Some(1.0),
+        "4:3" => Some(4.0 / 3.0),
+        "4:5" => Some(4.0 / 5.0),
+        "16:10" => Some(16.0 / 10.0),
+        "10:16" => Some(10.0 / 16.0),
+        _ => None,
+    };
+    if let Some(ar) = preset {
+        return ar;
+    }
+    for clip in &doc.timeline.clips {
+        if let Some(v) = doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .and_then(|a| a.video.as_ref())
+        {
+            if v.width > 0 && v.height > 0 {
+                let cw = clip.crop_region.map_or(1.0, |c| c.width.clamp(0.05, 1.0));
+                let ch = clip.crop_region.map_or(1.0, |c| c.height.clamp(0.05, 1.0));
+                let ew = (v.width as f64) * cw;
+                let eh = (v.height as f64) * ch;
+                if matches!(clip.rotation.unwrap_or(0) % 360, 90 | 270) {
+                    return eh / ew.max(1.0);
+                }
+                return ew / eh.max(1.0);
+            }
+        }
+    }
+    16.0 / 9.0
+}
+
+/// Return a clone of `doc` carrying the optional "Made with OpenScreen" text annotation
+/// over the last 3 exported seconds of its last kept segment (`#1702` Preview == Export SSOT).
+/// Never mutates the original document; returns an unchanged clone if the timeline is empty.
+pub fn with_made_with_credit(doc: &AxcutDocument) -> AxcutDocument {
+    use crate::document::{
+        AnnotationStyle, AnnotationType, AxcutAnnotationRegion, FontStyleKind, FontWeightKind,
+        Point2D, Size2D, TextAlignKind, TextAnimationKind, TextDecorationKind,
+    };
+
+    let visible = crate::scene::resolve_visible_clips(doc);
+    let Some(last) = visible.last() else {
+        return doc.clone();
+    };
+    let raw_clip = doc.timeline.clips.iter().find(|c| {
+        c.id == last.id
+            || last.id.starts_with(&format!("{}_seg", c.id))
+            || (c.asset_id == last.asset_id
+                && last.source_start_sec >= c.source_start_sec - 1e-4
+                && last.resolved_source_end_sec() <= c.resolved_source_end_sec() + 1e-4)
+    });
+    let Some(raw_clip) = raw_clip else {
+        return doc.clone();
+    };
+    let source_end_sec = last.resolved_source_end_sec();
+    let Some(segment_span) = crate::timeline::anchored_to_raw_span_sec(
+        &raw_clip.id,
+        last.source_start_sec,
+        source_end_sec,
+        &doc.timeline.clips,
+    ) else {
+        return doc.clone();
+    };
+    let speeds = crate::audio_live::doc_speed_spans(doc);
+    let raw_start_sec = raw_start_for_output_window(
+        segment_span.end_sec,
+        segment_span.start_sec,
+        MADE_WITH_CREDIT_SECONDS,
+        &speeds,
+    );
+    let source_start_sec = last.source_start_sec + (raw_start_sec - segment_span.start_sec);
+    if !source_end_sec.is_finite()
+        || !source_start_sec.is_finite()
+        || source_end_sec <= source_start_sec + 1e-6
+    {
+        return doc.clone();
+    }
+    let Some(span) = crate::timeline::anchored_to_raw_span_sec(
+        &raw_clip.id,
+        source_start_sec,
+        source_end_sec,
+        &doc.timeline.clips,
+    ) else {
+        return doc.clone();
+    };
+
+    let aspect = resolve_credit_aspect(doc);
+    let frame_width = CREDIT_REFERENCE_HEIGHT
+        * if aspect.is_finite() && aspect > 0.0 {
+            aspect
+        } else {
+            16.0 / 9.0
+        };
+    let width = ((CREDIT_BOX_WIDTH / frame_width) * 100.0).min(90.0);
+    let height = (CREDIT_BOX_HEIGHT / CREDIT_REFERENCE_HEIGHT) * 100.0;
+    let margin_x = (CREDIT_MARGIN / frame_width) * 100.0;
+    let margin_y = (CREDIT_MARGIN / CREDIT_REFERENCE_HEIGHT) * 100.0;
+
+    let mut out = doc.clone();
+    out.annotations.retain(|a| a.id != MADE_WITH_CREDIT_ID);
+    let z_index = out
+        .annotations
+        .iter()
+        .map(|a| a.z_index.saturating_add(1))
+        .max()
+        .unwrap_or(0);
+    out.annotations.push(AxcutAnnotationRegion {
+        id: MADE_WITH_CREDIT_ID.to_owned(),
+        start_ms: (span.start_sec * 1000.0).round(),
+        end_ms: (span.end_sec * 1000.0).round(),
+        clip_id: Some(raw_clip.id.clone()),
+        source_start_sec: Some(source_start_sec),
+        source_end_sec: Some(source_end_sec),
+        kind: AnnotationType::Text,
+        content: MADE_WITH_CREDIT_TEXT.to_owned(),
+        text_content: Some(MADE_WITH_CREDIT_TEXT.to_owned()),
+        image_content: None,
+        space: Some("frame".to_owned()),
+        position: Point2D {
+            x: (100.0 - width - margin_x).max(0.0),
+            y: (100.0 - height - margin_y).max(0.0),
+        },
+        size: Size2D { width, height },
+        style: AnnotationStyle {
+            color: "#ffffff".to_owned(),
+            background_color: "rgba(0, 0, 0, 0.55)".to_owned(),
+            last_background_color: None,
+            font_size: CREDIT_FONT_SIZE,
+            font_family: "Inter".to_owned(),
+            font_weight: FontWeightKind::Bold,
+            font_style: FontStyleKind::Normal,
+            text_decoration: TextDecorationKind::None,
+            text_align: TextAlignKind::Center,
+            text_animation: Some(TextAnimationKind::Fade),
+        },
+        z_index,
+        figure_data: None,
+        blur_data: None,
+        annotation_source: None,
+    });
+    out
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ExportFormat {
@@ -661,5 +912,87 @@ mod tests {
         let high = target_mp4_bitrate_bps(1920, 1080, 60.0, "high");
         let master = target_mp4_bitrate_bps(1920, 1080, 60.0, "master");
         assert!(draft < balanced && balanced < high && high == master);
+    }
+
+    #[test]
+    fn made_with_credit_spans_last_3_exported_seconds_across_trims_and_speeds() {
+        let mut doc = crate::document::create_empty_document("cr", "Credit", "2026-12-28T00:00:00Z");
+        doc.assets.push(crate::document::AxcutAsset {
+            id: "a1".into(),
+            kind: crate::document::AssetKind::Video,
+            label: "take.mp4".into(),
+            original_path: "/tmp/take.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(20.0),
+            size_bytes: None,
+            video: Some(crate::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(crate::document::AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(20.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 20.0,
+            word_refs: Vec::new(),
+            origin: crate::document::RegionOrigin::User,
+            reason: String::new(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+
+        let credited = with_made_with_credit(&doc);
+        assert!(doc.annotations.is_empty(), "original document must stay untouched");
+        let ann = credited
+            .annotations
+            .iter()
+            .find(|a| a.id == MADE_WITH_CREDIT_ID)
+            .expect("credit annotation");
+        assert_eq!(ann.content, MADE_WITH_CREDIT_TEXT);
+        assert_eq!(ann.space.as_deref(), Some("frame"));
+        assert!((ann.source_start_sec.unwrap() - 17.0).abs() < 1e-6);
+        assert!((ann.source_end_sec.unwrap() - 20.0).abs() < 1e-6);
+        assert!(ann.position.x > 50.0 && ann.position.y > 80.0);
+
+        // Trimmed end [15..20] -> credit lands on [12..15].
+        let mut trimmed = doc.clone();
+        trimmed.timeline.trim_ranges.push(crate::document::AxcutTrimRange {
+            id: "t1".into(),
+            asset_id: "a1".into(),
+            clip_id: Some("c1".into()),
+            start_sec: 15.0,
+            end_sec: 20.0,
+            reason: String::new(),
+            origin: crate::document::RegionOrigin::User,
+        });
+        let trim_ann = &with_made_with_credit(&trimmed).annotations[0];
+        assert!((trim_ann.source_start_sec.unwrap() - 12.0).abs() < 1e-3);
+        assert!((trim_ann.source_end_sec.unwrap() - 15.0).abs() < 1e-3);
+
+        // 2x speed over [14..20] -> 6 raw seconds = 3 exported seconds!
+        let mut fast = doc.clone();
+        fast.legacy_editor = Some(serde_json::json!({
+            "speedRegions": [{ "startMs": 14000, "endMs": 20000, "speed": 2.0 }]
+        }));
+        let fast_ann = &with_made_with_credit(&fast).annotations[0];
+        assert!((fast_ann.source_start_sec.unwrap() - 14.0).abs() < 1e-6);
+        assert!((fast_ann.source_end_sec.unwrap() - 20.0).abs() < 1e-6);
+
+        // Share URL points to x.com with ref=made-with&utm_source=app-x.
+        let url = made_with_share_url();
+        assert!(url.starts_with("https://x.com/intent/post?text="));
+        assert!(url.contains("ref%3Dmade-with"));
+        assert!(url.contains("utm_source%3Dapp-x"));
     }
 }

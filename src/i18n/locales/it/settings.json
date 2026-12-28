@@ -194,7 +194,9 @@
 		"noClipTranscript": "Nessuna trascrizione per questo clip: apri la scheda della risorsa e rigenerala.",
 		"editingHintDev": "Fai doppio clic su una parola per correggerla, Backspace la taglia dal video, scrivi tra due parole per aggiungerne una.",
 		"noAudio": "Questo contenuto non ha una traccia audio",
-		"blankedWord": "svuotata"
+		"blankedWord": "svuotata",
+		"removeAllSilences": "Rimuovi tutti i silenzi ({{n}})",
+		"removeAllSilencesHint": "Taglia tutti i [silenzi] dal video in un solo passaggio. Ctrl+Z li ripristina."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Personalizzato",
 			"none": "Originale",
 			"blur": "Sfocato",
-			"transparent": "Scontornato"
+			"transparent": "Scontornato",
+			"chromakey": "Green screen"
 		},
 		"webcamBlurIntensity": "Intensità sfocatura",
 		"preset": "Predefinito",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Sfondo della fotocamera",
 		"helpNoWebcam": "Questo progetto non ha una webcam, quindi i controlli di layout sono disattivati e il preset mostra «Nessuna webcam». Il layout salvato viene conservato per quando aggiungerai una webcam.",
 		"title": "Disposizione camera",
-		"noWebcam": "Nessuna webcam"
+		"noWebcam": "Nessuna webcam",
+		"keyingMethod": "Scontorno",
+		"keyingAi": "IA",
+		"keyingGreenScreen": "Green screen",
+		"webcamChromaKeyColor": "Colore chiave",
+		"webcamChromaKeySensitivity": "Sensibilità",
+		"webcamChromaKeySimilarity": "Tolleranza",
+		"webcamChromaKeySmoothness": "Morbidezza bordi",
+		"webcamChromaKeySpill": "Rimozione riflesso"
 	},
 	"textAnimation": {
 		"slideLeft": "Scivola a sinistra",
@@ -458,7 +469,9 @@
 		"autoHideTip": "Il cursore svanisce quando smette di muoversi",
 		"bounceNone": "Nessuno",
 		"bounceLight": "Leggero",
-		"bounceStrong": "Marcato"
+		"bounceStrong": "Marcato",
+		"themeTouch": "Tocco",
+		"touchTrail": "Scia di trascinamento"
 	},
 	"export": {
 		"gifButton": "Esporta GIF",

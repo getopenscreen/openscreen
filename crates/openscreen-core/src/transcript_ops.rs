@@ -319,3 +319,234 @@ pub fn fan_out_and_rederive_regions(
         }
     }
 }
+
+/// Collect every remaining uncut `[silence]` pill across the film (`#1807`), ready to apply
+/// in ONE atomic undoable step (`DocumentCommand::RemoveAllTranscriptSilences`).
+///
+/// Uses the canonical V3 `narration::Sheet` projection so each coalesced uncut silence run
+/// on a transcribed clip matches the exact `[silence]` pill shown in the Transcript pane.
+/// Clips with no spoken words at all (untranscribed takes) are left untouched.
+pub fn collect_transcript_silence_cuts(
+    doc: &AxcutDocument,
+) -> Vec<crate::silence_detect::AudioSilenceCut> {
+    use crate::narration::{source, Sheet, EPS, PAUSE_SEC};
+    use crate::silence_detect::{merge_close_cuts, AudioSilenceCut};
+    use crate::timeline::{subtract_interval, trim_applies_to_clip, Interval};
+
+    let sheet = Sheet::new(doc);
+    // Only cut silences from clips that actually carry spoken words.
+    let mut clips_with_words = HashSet::new();
+    for piece in &sheet.pieces {
+        if piece.word.is_some() {
+            clips_with_words.insert(piece.clip);
+        }
+    }
+    if clips_with_words.is_empty() {
+        return Vec::new();
+    }
+
+    // Coalesce consecutive 1-second gap pieces on the same clip into one silence pill span.
+    let mut raw_spans: Vec<(usize, f64, f64)> = Vec::new();
+    for piece in &sheet.pieces {
+        if !piece.gap() || piece.erased.is_some() || !clips_with_words.contains(&piece.clip) {
+            continue;
+        }
+        if let Some(last) = raw_spans.last_mut() {
+            if last.0 == piece.clip && (piece.time.start - last.2).abs() <= 1e-3 {
+                last.2 = piece.time.end;
+                continue;
+            }
+        }
+        raw_spans.push((piece.clip, piece.time.start, piece.time.end));
+    }
+
+    // Map each coalesced silence to clip-local source time, merge close cuts, and never empty a clip.
+    let mut by_clip: std::collections::BTreeMap<usize, Vec<(f64, f64)>> =
+        std::collections::BTreeMap::new();
+    for (clip_idx, tl_start, tl_end) in raw_spans {
+        if tl_end - tl_start < PAUSE_SEC - EPS {
+            continue;
+        }
+        let Some(clip) = doc.timeline.clips.get(clip_idx) else {
+            continue;
+        };
+        let s0 = source(clip, tl_start);
+        let s1 = source(clip, tl_end);
+        if s1 > s0 + EPS {
+            by_clip.entry(clip_idx).or_default().push((s0, s1));
+        }
+    }
+
+    let mut cuts = Vec::new();
+    for (clip_idx, spans) in by_clip {
+        let Some(clip) = doc.timeline.clips.get(clip_idx) else {
+            continue;
+        };
+        let asset = doc.assets.iter().find(|a| a.id == clip.asset_id);
+        let fps = asset.and_then(|a| a.video.as_ref()).map(|v| v.fps);
+        let clip_start = clip.source_start_sec;
+        let clip_end = clip.resolved_source_end_sec();
+        let existing: Vec<Interval> = doc
+            .timeline
+            .trim_ranges
+            .iter()
+            .filter(|t| trim_applies_to_clip(t, clip))
+            .map(|t| Interval {
+                start_sec: t.start_sec,
+                end_sec: t.end_sec,
+            })
+            .collect();
+        let mut neighbours = existing.clone();
+        let mut placed: Vec<Interval> = Vec::new();
+        for (s0, s1) in spans {
+            let mut all_nb = neighbours.clone();
+            all_nb.extend_from_slice(&placed);
+            let merged = merge_close_cuts(
+                Interval {
+                    start_sec: s0,
+                    end_sec: s1,
+                },
+                &all_nb,
+                fps,
+            );
+            let clamped = Interval {
+                start_sec: merged.start_sec.max(clip_start),
+                end_sec: merged.end_sec.min(clip_end),
+            };
+            if clamped.end_sec > clamped.start_sec + EPS {
+                placed.push(clamped);
+            }
+        }
+        // Safety guard: never empty a clip completely.
+        let mut kept = vec![Interval {
+            start_sec: clip_start,
+            end_sec: clip_end,
+        }];
+        for &c in existing.iter().chain(placed.iter()) {
+            kept = subtract_interval(&kept, c);
+        }
+        let kept_sec: f64 = kept.iter().map(|s| s.end_sec - s.start_sec).sum();
+        let min_kept = 2.0 / fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0);
+        if kept_sec < min_kept - EPS {
+            continue;
+        }
+        neighbours.extend_from_slice(&placed);
+        for iv in placed {
+            cuts.push(AudioSilenceCut {
+                asset_id: clip.asset_id.clone(),
+                clip_id: Some(clip.id.clone()),
+                start_sec: iv.start_sec,
+                end_sec: iv.end_sec,
+                reason: format!(
+                    "Skip silence {:.0}ms-{:.0}ms.",
+                    iv.start_sec * 1000.0,
+                    iv.end_sec * 1000.0
+                ),
+            });
+        }
+    }
+    cuts
+}
+
+/// Number of remaining uncut `[silence]` pills in the film (`#1807`).
+pub fn count_transcript_silences(doc: &AxcutDocument) -> usize {
+    collect_transcript_silence_cuts(doc).len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_transcript_silence_cuts_counts_and_skips_already_trimmed_silences() {
+        let mut doc = create_empty_document("tr_sil", "Silences", "2026-12-28T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "rec".into(),
+            kind: AssetKind::Video,
+            label: "rec".into(),
+            original_path: "/rec.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(6.0),
+            size_bytes: None,
+            video: Some(AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "clip_1".into(),
+            asset_id: "rec".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(6.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 6.0,
+            word_refs: vec!["w1".into(), "w2".into()],
+            origin: RegionOrigin::User,
+            reason: String::new(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        // Words at 0..1 and 3..4 -> two silences: [1..3] and [4..6].
+        doc.transcripts.push(AxcutTranscript {
+            asset_id: "rec".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: Vec::new(),
+            words: vec![
+                AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "s".into(),
+                    start_sec: 0.0,
+                    end_sec: 1.0,
+                    text: "Hello".into(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                    fragment_of: None,
+                    keep_voice: false,
+                    camera_requested: None,
+                },
+                AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "s".into(),
+                    start_sec: 3.0,
+                    end_sec: 4.0,
+                    text: "World".into(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                    fragment_of: None,
+                    keep_voice: false,
+                    camera_requested: None,
+                },
+            ],
+        });
+
+        let cuts = collect_transcript_silence_cuts(&doc);
+        assert_eq!(cuts.len(), 2, "{cuts:?}");
+        assert!((cuts[0].start_sec - 1.0).abs() < 1e-6 && (cuts[0].end_sec - 3.0).abs() < 1e-6);
+        assert!((cuts[1].start_sec - 4.0).abs() < 1e-6 && (cuts[1].end_sec - 6.0).abs() < 1e-6);
+        assert_eq!(count_transcript_silences(&doc), 2);
+
+        // Once [1..3] is already trimmed, only [4..6] remains.
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "trim_1".into(),
+            asset_id: "rec".into(),
+            clip_id: Some("clip_1".into()),
+            start_sec: 1.0,
+            end_sec: 3.0,
+            reason: "silence".into(),
+            origin: RegionOrigin::User,
+        });
+        let rem = collect_transcript_silence_cuts(&doc);
+        assert_eq!(rem.len(), 1, "{rem:?}");
+        assert!((rem[0].start_sec - 4.0).abs() < 1e-6 && (rem[0].end_sec - 6.0).abs() < 1e-6);
+    }
+}

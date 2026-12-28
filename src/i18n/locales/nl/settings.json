@@ -194,7 +194,9 @@
 		"noClipTranscript": "Geen transcriptie voor deze clip. Open de itemkaart en genereer opnieuw.",
 		"editingHintDev": "Dubbelklik op een woord om het te corrigeren. Backspace knipt het uit de film. Typ tussen twee woorden om er een toe te voegen.",
 		"noAudio": "Deze media heeft geen audiospoor",
-		"blankedWord": "weggelaten"
+		"blankedWord": "weggelaten",
+		"removeAllSilences": "Alle stiltes verwijderen ({{n}})",
+		"removeAllSilencesHint": "Knipt alle [stilte]-stukken in één keer uit de film. Ctrl+Z zet ze terug."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Aangepast",
 			"none": "Origineel",
 			"blur": "Blur",
-			"transparent": "Uitsnede"
+			"transparent": "Uitsnede",
+			"chromakey": "Groen scherm"
 		},
 		"webcamBlurIntensity": "Blur-intensiteit",
 		"preset": "Preset",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Camera-achtergrond",
 		"helpNoWebcam": "Dit project heeft geen camera, dus de lay-outbediening staat uit en de preset toont “Geen webcam”. Je opgeslagen lay-out blijft bewaard voor als er een camera wordt toegevoegd.",
 		"title": "Cameralay-out",
-		"noWebcam": "Geen webcam"
+		"noWebcam": "Geen webcam",
+		"keyingMethod": "Vrijstaand maken",
+		"keyingAi": "AI",
+		"keyingGreenScreen": "Groen scherm",
+		"webcamChromaKeyColor": "Sleutelkleur",
+		"webcamChromaKeySensitivity": "Gevoeligheid",
+		"webcamChromaKeySimilarity": "Tolerantie",
+		"webcamChromaKeySmoothness": "Randzachtheid",
+		"webcamChromaKeySpill": "Kleurwaas onderdrukken"
 	},
 	"textAnimation": {
 		"slideLeft": "Naar links schuiven",
@@ -458,7 +469,9 @@
 		"autoHideTip": "De cursor vervaagt wanneer hij stopt met bewegen",
 		"bounceNone": "Geen",
 		"bounceLight": "Licht",
-		"bounceStrong": "Sterk"
+		"bounceStrong": "Sterk",
+		"themeTouch": "Aanraken",
+		"touchTrail": "Sleepspoor"
 	},
 	"export": {
 		"gifButton": "GIF exporteren",

@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "Aucune parole détectée",
 		"smartCutsFailed": "Échec de la transcription — relancez-la depuis Médias",
 		"addAudioTooltip": "Ajouter un audio",
-		"addedWord": "Mot ajouté : « {{word}} » — aucun son derrière"
+		"addedWord": "Mot ajouté : « {{word}} » — aucun son derrière",
+		"cutSilences": "Couper les silences",
+		"cutSilencesHint": "À partir de l'audio enregistré",
+		"cutSilence": "{{count}} silence coupé ({{duration}} s)",
+		"cutSilencePlural": "{{count}} silences coupés ({{duration}} s)",
+		"noSilences": "Aucun silence à couper",
+		"noRecordedSound": "Aucun son enregistré dans lequel couper les silences",
+		"silenceDetectionFailed": "Échec de la détection des silences",
+		"silenceCutsVoiceover": "Aucun silence coupé : la timeline contient maintenant une voix off",
+		"silenceCutsNewRecording": "Aucun silence coupé : un enregistrement a été ajouté pendant l'analyse. Relancez « Couper les silences »"
 	},
 	"audio": {
 		"addVoiceover": "Ajouter une voix off",

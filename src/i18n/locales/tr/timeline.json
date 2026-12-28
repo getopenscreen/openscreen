@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "Konuşma algılanmadı",
 		"smartCutsFailed": "Metne dökme başarısız — Medya bölümünden yeniden deneyin",
 		"addAudioTooltip": "Ses ekle",
-		"addedWord": "Eklenen kelime: \"{{word}}\" — arkasında ses yok"
+		"addedWord": "Eklenen kelime: \"{{word}}\" — arkasında ses yok",
+		"cutSilences": "Sessizlikleri kes",
+		"cutSilencesHint": "Kaydedilen sesten",
+		"cutSilence": "{{count}} sessizlik kesildi ({{duration}} sn)",
+		"cutSilencePlural": "{{count}} sessizlik kesildi ({{duration}} sn)",
+		"noSilences": "Kesilecek sessizlik yok",
+		"noRecordedSound": "Sessizliklerin kesileceği kayıtlı ses yok",
+		"silenceDetectionFailed": "Sessizlik algılama başarısız oldu",
+		"silenceCutsVoiceover": "Sessizlik kesilmedi: zaman çizelgesinde artık bir seslendirme var",
+		"silenceCutsNewRecording": "Sessizlik kesilmedi: analiz sırasında bir kayıt eklendi. “Sessizlikleri kes” seçeneğini yeniden çalıştırın"
 	},
 	"audio": {
 		"addVoiceover": "Seslendirme ekle",

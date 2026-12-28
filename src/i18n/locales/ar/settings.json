@@ -194,7 +194,9 @@
 		"noClipTranscript": "لا يوجد نص لهذا المقطع — افتح بطاقة الوسيط وأعد التوليد.",
 		"editingHintDev": "انقر نقرًا مزدوجًا على كلمة لتصحيحها، واضغط Backspace لقطعها من الفيلم، واكتب بين كلمتين لإضافة كلمة.",
 		"noAudio": "لا يحتوي هذا الملف على مسار صوتي",
-		"blankedWord": "مُفرَّغة"
+		"blankedWord": "مُفرَّغة",
+		"removeAllSilences": "حذف كل فترات الصمت ({{n}})",
+		"removeAllSilencesHint": "قص كل فترات [الصمت] من الفيديو بخطوة واحدة. Ctrl+Z يعيدها."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "مخصص",
 			"none": "الأصلي",
 			"blur": "تمويه",
-			"transparent": "تفريغ"
+			"transparent": "تفريغ",
+			"chromakey": "كروما خضراء"
 		},
 		"webcamBlurIntensity": "شدة الضبابية",
 		"preset": "الإعداد المسبق",
@@ -320,7 +323,15 @@
 		"webcamBackground": "خلفية الكاميرا",
 		"helpNoWebcam": "لا يحتوي هذا المشروع على كاميرا، لذلك فإن عناصر التحكم في التخطيط معطّلة ويعرض الإعداد المسبق «بدون كاميرا». يُحتفظ بالتخطيط المحفوظ لحين إضافة كاميرا.",
 		"title": "تخطيط الكاميرا",
-		"noWebcam": "بدون كاميرا"
+		"noWebcam": "بدون كاميرا",
+		"keyingMethod": "طريقة العزل",
+		"keyingAi": "الذكاء الاصطناعي",
+		"keyingGreenScreen": "كروما خضراء",
+		"webcamChromaKeyColor": "لون المفتاح",
+		"webcamChromaKeySensitivity": "الحساسية",
+		"webcamChromaKeySimilarity": "التسامح",
+		"webcamChromaKeySmoothness": "نعومة الحواف",
+		"webcamChromaKeySpill": "إزالة انعكاس اللون"
 	},
 	"textAnimation": {
 		"slideLeft": "انزلاق لليسار",
@@ -458,7 +469,9 @@
 		"autoHideTip": "يتلاشى المؤشر عندما يتوقف عن الحركة",
 		"bounceNone": "بلا",
 		"bounceLight": "خفيف",
-		"bounceStrong": "قوي"
+		"bounceStrong": "قوي",
+		"themeTouch": "لمس",
+		"touchTrail": "أثر السحب"
 	},
 	"export": {
 		"gifButton": "تصدير GIF",

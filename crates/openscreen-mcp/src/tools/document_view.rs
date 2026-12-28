@@ -78,6 +78,7 @@ pub(super) const CURSOR_THEME_ENTRIES: &[(&str, &str)] = &[
     ("pixel-candy", "Pixel Candy"),
     ("star-sprout", "Star Sprout"),
     ("glass-lens", "Glass Lens"),
+    ("touch", "Touch"),
 ];
 
 pub(super) const CURSOR_KIND_IDS: &[&str] = &[
@@ -118,6 +119,7 @@ pub(super) const RECORDING_FRAMES: &[&str] = &["none", "window", "laptop", "phon
 pub(super) const FRAME_THEMES: &[&str] = &["light", "dark"];
 pub(super) const WALLPAPER_MOTIONS: &[&str] = &["none", "drift", "aurora", "waves"];
 pub(super) const WEBCAM_BACKGROUND_MODES: &[&str] = &["none", "transparent", "blur", "custom"];
+pub(super) const WEBCAM_KEYING_METHODS: &[&str] = &["ai", "chromakey"];
 
 pub(super) fn definitions() -> [McpToolDefinition; 1] {
     [McpToolDefinition {
@@ -758,6 +760,7 @@ pub(super) struct CursorSettingsView {
     pub click_sound: bool,
     pub click_sound_gain_db: f64,
     pub model3d: bool,
+    pub touch_trail: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -786,6 +789,11 @@ pub(super) struct EffectiveEditorSettings {
     pub webcam_crop_region: CropRegionView,
     pub webcam_crop_pan: CropPanView,
     pub webcam_background_mode: String,
+    pub webcam_keying_method: String,
+    pub webcam_chroma_key_color: String,
+    pub webcam_chroma_key_similarity: f64,
+    pub webcam_chroma_key_smoothness: f64,
+    pub webcam_chroma_key_spill: f64,
     pub webcam_wallpaper: String,
     pub webcam_blur_intensity: f64,
     pub audio_gain_db: f64,
@@ -997,10 +1005,26 @@ pub(super) fn read_effective_editor_settings(doc: &AxcutDocument) -> EffectiveEd
         height: stored_crop.height,
     };
 
-    let webcam_background_mode = get_str("webcamBackgroundMode")
-        .filter(|m| WEBCAM_BACKGROUND_MODES.contains(m))
-        .unwrap_or("none")
+    let raw_bg_mode = get_str("webcamBackgroundMode");
+    let webcam_background_mode = match raw_bg_mode {
+        Some("chromakey") => "transparent",
+        Some(m) if WEBCAM_BACKGROUND_MODES.contains(&m) => m,
+        _ => "none",
+    }
+    .to_owned();
+    let webcam_keying_method = match get_str("webcamKeyingMethod") {
+        Some(m) if WEBCAM_KEYING_METHODS.contains(&m) => m,
+        _ if raw_bg_mode == Some("chromakey") => "chromakey",
+        _ => "ai",
+    }
+    .to_owned();
+    let webcam_chroma_key_color = get_str("webcamChromaKeyColor")
+        .filter(|c| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or("#00FF00")
         .to_owned();
+    let webcam_chroma_key_similarity = get_f64("webcamChromaKeySimilarity", 0.0, 1.0, 0.4);
+    let webcam_chroma_key_smoothness = get_f64("webcamChromaKeySmoothness", 0.0, 1.0, 0.15);
+    let webcam_chroma_key_spill = get_f64("webcamChromaKeySpill", 0.0, 1.0, 0.5);
     let webcam_wallpaper = get_str("webcamWallpaper")
         .unwrap_or(DEFAULT_WALLPAPER)
         .to_owned();
@@ -1054,6 +1078,11 @@ pub(super) fn read_effective_editor_settings(doc: &AxcutDocument) -> EffectiveEd
         webcam_crop_region,
         webcam_crop_pan,
         webcam_background_mode,
+        webcam_keying_method,
+        webcam_chroma_key_color,
+        webcam_chroma_key_similarity,
+        webcam_chroma_key_smoothness,
+        webcam_chroma_key_spill,
         webcam_wallpaper,
         webcam_blur_intensity: get_f64("webcamBlurIntensity", 0.0, 1.0, 0.5),
         audio_gain_db: get_f64("audioGainDb", -12.0, 12.0, 0.0),
@@ -1072,6 +1101,7 @@ pub(super) fn read_effective_editor_settings(doc: &AxcutDocument) -> EffectiveEd
             click_sound: get_bool("cursorClickSound", false),
             click_sound_gain_db: get_f64("cursorClickSoundGainDb", -24.0, 0.0, 0.0),
             model3d: get_bool("cursorModel3d", false),
+            touch_trail: get_bool("cursorTouchTrail", false),
         },
     }
 }
@@ -1160,6 +1190,11 @@ pub(super) fn inactive_settings(doc: &AxcutDocument) -> Map<String, Value> {
             "webcamCropRegion",
             "webcamCropPan",
             "webcamBackgroundMode",
+            "webcamKeyingMethod",
+            "webcamChromaKeyColor",
+            "webcamChromaKeySimilarity",
+            "webcamChromaKeySmoothness",
+            "webcamChromaKeySpill",
             "webcamWallpaper",
             "webcamBlurIntensity",
         ] {
@@ -1190,6 +1225,25 @@ pub(super) fn inactive_settings(doc: &AxcutDocument) -> Map<String, Value> {
                 )),
             );
         }
+        if s.webcam_background_mode == "none" {
+            out.insert(
+                "webcamKeyingMethod".into(),
+                json!("Only used when webcamBackgroundMode is transparent, blur, or custom."),
+            );
+        }
+        if s.webcam_background_mode == "none" || s.webcam_keying_method != "chromakey" {
+            for key in [
+                "webcamChromaKeyColor",
+                "webcamChromaKeySimilarity",
+                "webcamChromaKeySmoothness",
+                "webcamChromaKeySpill",
+            ] {
+                out.insert(
+                    key.into(),
+                    json!("Only used when webcamKeyingMethod is chromakey and webcamBackgroundMode is not none."),
+                );
+            }
+        }
         if s.webcam_background_mode != "blur" {
             out.insert(
                 "webcamBlurIntensity".into(),
@@ -1209,6 +1263,7 @@ pub(super) fn inactive_settings(doc: &AxcutDocument) -> Map<String, Value> {
         for key in [
             "cursor.autoHide",
             "cursor.model3d",
+            "cursor.touchTrail",
             "cursor.asArrow",
             "cursor.clickImpact",
             "cursor.clickSound",
@@ -1216,11 +1271,28 @@ pub(super) fn inactive_settings(doc: &AxcutDocument) -> Map<String, Value> {
         ] {
             out.insert(key.into(), json!(why));
         }
-    } else if !s.cursor.click_sound {
-        out.insert(
-            "cursor.clickSoundGainDb".into(),
-            json!("The click sound is off (cursor.clickSound is false)."),
-        );
+    } else {
+        if s.cursor.theme == "touch" {
+            for key in [
+                "cursor.model3d",
+                "cursor.asArrow",
+                "cursor.motionBlur",
+                "cursor.clickBounce",
+            ] {
+                out.insert(key.into(), json!("Not used by the Touch cursor style."));
+            }
+        } else {
+            out.insert(
+                "cursor.touchTrail".into(),
+                json!("Only used when cursor.theme is touch."),
+            );
+        }
+        if !s.cursor.click_sound {
+            out.insert(
+                "cursor.clickSoundGainDb".into(),
+                json!("The click sound is off (cursor.clickSound is false)."),
+            );
+        }
     }
 
     out

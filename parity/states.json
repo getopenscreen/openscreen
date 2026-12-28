@@ -176,6 +176,48 @@
 			"visibilityRules": [],
 			"platformExceptions": [],
 			"rubric": ["acp-wizard-and-live-chat"]
+		},
+		{
+			"id": "I18N-RTL-FA",
+			"group": "UI Polish & Responsiveness",
+			"surface": "I18N-RTL-FA · Persian (fa) Localization, Live RTL Direction & Unclipped RTL Layout",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"src/i18n/locales/fa/**",
+				"crates/openscreen-win/src/win_gpu.rs",
+				"crates/openscreen-win/src/ui_model.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/I18n/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorTopBar.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Permissions/PermissionsManager.swift",
+				"native/linux/openscreen-linux/src/i18n.rs",
+				"native/linux/openscreen-linux/src/widgets/app.rs",
+				"native/linux/openscreen-linux/src/widgets/timeline.rs"
+			],
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "menu.lang_submenu",
+					"cardinality": 1,
+					"labels": {
+						"en": "Language submenu"
+					}
+				},
+				{
+					"id": "hud.lang_menu",
+					"cardinality": 1,
+					"labels": {
+						"en": "Language selector"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": ["os-chrome", "i18n-rtl-unclipped"]
 		}
 	]
 }

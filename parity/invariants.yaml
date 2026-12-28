@@ -79,3 +79,21 @@ invariants:
       - { kind: contract, id: acp-chat-engine }
       - { kind: contract, id: acp-wizard-spec }
       - { kind: contract, id: acp-fal-translation }
+
+  - id: i18n-rtl-persian
+    domain: i18n
+    description: Persian (fa) localization and live RTL direction/alignment stay consistent across Windows, macOS, and Linux with unclipped RTL text and chronological LTR timelines.
+    states: [I18N-RTL-FA]
+    files:
+      - src/i18n/locales/fa/common.json
+      - crates/openscreen-win/src/win_gpu.rs
+      - crates/openscreen-win/src/lib.rs
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/I18n/LocalizationManager.swift
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/FloatingHUDController.swift
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorTopBar.swift
+      - native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift
+      - native/linux/openscreen-linux/src/widgets/app.rs
+      - native/linux/openscreen-linux/src/widgets/timeline.rs
+    checks:
+      - { kind: contract, id: i18n-rtl-direction }
+      - { kind: contract, id: i18n-persian-fa-coverage }

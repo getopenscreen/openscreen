@@ -944,6 +944,60 @@
 			"rubric": ["os-chrome"]
 		},
 		{
+			"id": "I18N-RTL-FA",
+			"group": "UI Polish & Responsiveness",
+			"surface": "I18N-RTL-FA · Persian (fa) Localization, Live RTL Direction & Unclipped RTL Layout",
+			"priority": "P1",
+			"gate": "core",
+			"watchPaths": [
+				"src/i18n/locales/fa/**",
+				"crates/openscreen-win/src/win_gpu.rs",
+				"crates/openscreen-win/src/ui_model.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/I18n/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/EditorTopBar.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/**",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Permissions/PermissionsManager.swift",
+				"native/linux/openscreen-linux/src/i18n.rs",
+				"native/linux/openscreen-linux/src/widgets/app.rs",
+				"native/linux/openscreen-linux/src/widgets/timeline.rs"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true
+			},
+			"actions": [
+				{
+					"id": "i18n-rtl-switch-fa",
+					"type": "click",
+					"description": "Switch UI locale live from English (en) to Persian (fa) via Language menu in Editor and HUD",
+					"expect": "Top bar (رسانه / ویرایش / ضبط, خروجی), Inspector facets, Export sheet, Settings, floating HUD, popovers, Notes, and Permissions localize completely to Persian and immediately flip to live RTL direction across Windows, macOS, and Linux"
+				},
+				{
+					"id": "i18n-rtl-chrome-tooltips-caret",
+					"type": "inspect",
+					"description": "Hover Editor/Timeline controls to display Persian tooltips, focus empty AI Chat composer, and inspect top-bar window chrome in Persian (fa)",
+					"expect": "Persian tooltips render unclipped inside their background pills, Windows empty chat caret sits at the right RTL reading edge, and macOS traffic lights keep physical left clearance with zero overlap against Export or top-bar buttons"
+				},
+				{
+					"id": "i18n-rtl-timeline-and-captions",
+					"type": "scrub",
+					"description": "Scrub timeline playhead, inspect timeline Fit button and pills, and check left/right caption horizontal anchors under Persian (fa)",
+					"expect": "Timeline ruler, clips, pills, and playhead remain strictly chronological left-to-right (0:00 -> duration) with unclipped RTL labels inside pills/empty hints, and left/right caption anchors stay on their physical horizontal edges"
+				},
+				{
+					"id": "i18n-rtl-switch-back-en",
+					"type": "click",
+					"description": "Switch UI locale live back to English (en) without restarting the app",
+					"expect": "Editor, floating HUD, popovers, and widget layout directions cleanly revert to LTR with zero stale RTL alignment artifacts"
+				}
+			],
+			"rubric": ["os-chrome", "modals-responsive-unclipped", "i18n-rtl-unclipped"],
+			"assertions": {
+				"minDurationSec": 2
+			}
+		},
+		{
 			"id": "J12",
 			"group": "Export & Compositor",
 			"surface": "J12 · Undo/Redo & Real Native GPU MP4 Export + ffprobe Verification",

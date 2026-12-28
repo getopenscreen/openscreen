@@ -73,6 +73,10 @@
 		{
 			"id": "updater-click-only",
 			"description": "Quitting with an available update badge must never auto-install; only explicit user click installs the update."
+		},
+		{
+			"id": "i18n-rtl-unclipped",
+			"description": "Switching live to Persian (fa) or another RTL locale must update layout direction across Editor, Inspector, floating HUD/popovers, and modals with zero clipped RTL glyphs, right-aligned Windows RTL tooltips and empty chat caret, macOS traffic-light clearance on the physical left, and chronologically LTR timeline tracks."
 		}
 	]
 }

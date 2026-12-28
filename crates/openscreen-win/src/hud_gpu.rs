@@ -506,6 +506,55 @@ impl ZeroCopyGpuPipeline {
                 14.5,
                 dim(if can_hov { red_col } else { aux_muted }, hud.saving),
             );
+
+            // Mid-recording timeline marker button (PR #1575) with compact count badge
+            if hud.marker_btn.width > 0.0 {
+                let mk_r = local(hud.marker_btn);
+                let mk_locked = hud.saving || hud.paused;
+                let mk_hov = is_hov(&HudHitAction::AddMarker) && !mk_locked;
+                if mk_hov {
+                    self.fill_round(mk_r, r_btn, &brand_soft_b);
+                }
+                self.draw_vec_icon(
+                    VectorIcon::Bookmark,
+                    mk_r.x + mk_r.width * 0.5,
+                    mk_r.y + mk_r.height * 0.5,
+                    14.5,
+                    dim(
+                        if hud.marker_count > 0 || mk_hov {
+                            brand_col
+                        } else {
+                            aux_muted
+                        },
+                        mk_locked,
+                    ),
+                );
+                if hud.marker_count > 0 {
+                    let badge_txt = if hud.marker_count > 99 {
+                        "99+".to_owned()
+                    } else {
+                        hud.marker_count.to_string()
+                    };
+                    let bw = if badge_txt.len() > 2 { 22.0 } else { 15.0 };
+                    let badge_r = RectF {
+                        x: mk_r.x + mk_r.width - bw + 2.0,
+                        y: mk_r.y - 2.0,
+                        width: bw,
+                        height: 14.0,
+                    };
+                    self.fill_round(badge_r, 7.0, &brand_b);
+                    self.draw_text(
+                        &badge_txt,
+                        badge_r,
+                        9.0,
+                        DWRITE_FONT_WEIGHT_BOLD,
+                        FontFamilyKind::UiTabular,
+                        TextAlignKind::Center,
+                        dark_ink,
+                        &hud.active_locale,
+                    )?;
+                }
+            }
         } else {
             let st_r = local(hud.studio_btn);
             let st_hov = is_hov(&HudHitAction::OpenStudio);
@@ -1582,6 +1631,181 @@ impl ZeroCopyGpuPipeline {
             RgbaColor::from_hex(0xffffff, 0.94),
             "en",
         )?;
+        Ok(())
+    }
+
+    /// Paint the ~1.3s post-countdown animated recording marquee ring around the selected target
+    /// display perimeter (PR #1632), driven by SSOT `openscreen_app::hud_bounds::marquee_ring_sweep_state`.
+    pub(crate) unsafe fn draw_recording_marquee_ring(
+        &self,
+        w: f32,
+        h: f32,
+        elapsed_ms: u64,
+    ) -> Result<()> {
+        let sample = openscreen_app::hud_bounds::marquee_ring_sweep_state(elapsed_ms);
+        if sample.opacity <= 0.005 || w < 16.0 || h < 16.0 {
+            return Ok(());
+        }
+        let inset = sample.border_px * 0.5 + 1.0;
+        let ring_r = RectF {
+            x: inset,
+            y: inset,
+            width: (w - inset * 2.0).max(4.0),
+            height: (h - inset * 2.0).max(4.0),
+        };
+        let corner_r = sample.corner_radius_px.min(ring_r.width * 0.25).min(ring_r.height * 0.25);
+
+        // Soft base glow border around the recorded target display
+        let base_b = self.make_brush(RgbaColor::from_hex(
+            openscreen_app::hud_bounds::RECORDING_MARQUEE_COLOR_PRIMARY,
+            0.42 * sample.opacity,
+        ))?;
+        self.stroke_round(ring_r, corner_r, &base_b, sample.border_px);
+
+        // Sweeping luminous highlight traveling along the display perimeter (`0 -> 1.5` turns)
+        let perim = 2.0 * (ring_r.width + ring_r.height);
+        let head_dist = (sample.sweep_turns.fract() * perim).rem_euclid(perim);
+        let seg_count = 18usize;
+        let arc_len = perim * 0.28;
+        let point_at = |dist: f32| -> (f32, f32) {
+            let d = dist.rem_euclid(perim);
+            let rw = ring_r.width;
+            let rh = ring_r.height;
+            if d < rw {
+                (ring_r.x + d, ring_r.y)
+            } else if d < rw + rh {
+                (ring_r.x + rw, ring_r.y + (d - rw))
+            } else if d < 2.0 * rw + rh {
+                (ring_r.x + rw - (d - rw - rh), ring_r.y + rh)
+            } else {
+                (ring_r.x, ring_r.y + rh - (d - 2.0 * rw - rh))
+            }
+        };
+        for i in 0..seg_count {
+            let frac0 = i as f32 / seg_count as f32;
+            let frac1 = (i + 1) as f32 / seg_count as f32;
+            let (x0, y0) = point_at(head_dist - (1.0 - frac0) * arc_len);
+            let (x1, y1) = point_at(head_dist - (1.0 - frac1) * arc_len);
+            // Only connect points on the same edge to avoid diagonal corner shortcuts
+            if (x1 - x0).abs() > 1.5 && (y1 - y0).abs() > 1.5 {
+                continue;
+            }
+            let intensity = (frac1 * frac1) * sample.opacity;
+            let hex = if frac1 > 0.65 {
+                openscreen_app::hud_bounds::RECORDING_MARQUEE_COLOR_HIGHLIGHT
+            } else {
+                openscreen_app::hud_bounds::RECORDING_MARQUEE_COLOR_PRIMARY
+            };
+            let seg_b = self.make_brush(RgbaColor::from_hex(hex, intensity.clamp(0.0, 1.0)))?;
+            self.d2d_context.DrawLine(
+                D2D_POINT_2F { x: x0, y: y0 },
+                D2D_POINT_2F { x: x1, y: y1 },
+                &seg_b,
+                sample.border_px + 1.5,
+                None,
+            );
+        }
+        Ok(())
+    }
+
+    /// Paint a brief non-focusable top-center status toast pill (PR #1809 global hotkey notice or
+    /// PR #1633 live keystroke badge pill).
+    pub(crate) unsafe fn draw_status_pill_overlay(
+        &self,
+        w: f32,
+        h: f32,
+        message: &str,
+        shortcut_badge: Option<&str>,
+        accent: &str,
+        locale: &str,
+    ) -> Result<()> {
+        if message.trim().is_empty() {
+            return Ok(());
+        }
+        let accent_hex = match accent {
+            "red" => 0xf87171,
+            "amber" => 0xfbbf24,
+            "mint" => 0x10b981,
+            _ => 0x94a3b8,
+        };
+        let msg_w = self.measure_text_width(
+            message,
+            13.5,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            FontFamilyKind::Ui,
+            locale,
+        );
+        let badge_w = shortcut_badge
+            .map(|s| {
+                self.measure_text_width(
+                    s,
+                    11.5,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    FontFamilyKind::UiTabular,
+                    locale,
+                ) + 18.0
+            })
+            .unwrap_or(0.0);
+        let pill_w = (40.0 + msg_w + if badge_w > 0.0 { badge_w + 10.0 } else { 0.0 })
+            .clamp(120.0, (w - 16.0).max(120.0));
+        let pill_h = 38.0_f32.min((h - 8.0).max(28.0));
+        let pill_r = RectF {
+            x: ((w - pill_w) * 0.5).round(),
+            y: ((h - pill_h) * 0.5).round(),
+            width: pill_w,
+            height: pill_h,
+        };
+        let bg_b = self.make_brush(RgbaColor::from_hex(0x0f172a, 0.90))?;
+        let brd_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.16))?;
+        let dot_b = self.make_brush(RgbaColor::from_hex(accent_hex, 1.0))?;
+        self.fill_round(pill_r, pill_h * 0.5, &bg_b);
+        self.stroke_round_crisp(pill_r, pill_h * 0.5, &brd_b);
+        self.d2d_context.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F {
+                    x: pill_r.x + 18.0,
+                    y: pill_r.y + pill_r.height * 0.5,
+                },
+                radiusX: 4.5,
+                radiusY: 4.5,
+            },
+            &dot_b,
+        );
+        self.draw_text(
+            message,
+            RectF {
+                x: pill_r.x + 30.0,
+                y: pill_r.y,
+                width: msg_w + 8.0,
+                height: pill_r.height,
+            },
+            13.5,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            FontFamilyKind::Ui,
+            TextAlignKind::Natural,
+            RgbaColor::from_hex(0xf8fafc, 1.0),
+            locale,
+        )?;
+        if let Some(sc) = shortcut_badge {
+            let sc_r = RectF {
+                x: pill_r.x + pill_r.width - badge_w - 10.0,
+                y: pill_r.y + 7.0,
+                width: badge_w,
+                height: pill_r.height - 14.0,
+            };
+            let sc_bg = self.make_brush(RgbaColor::from_hex(0xffffff, 0.12))?;
+            self.fill_round(sc_r, 6.0, &sc_bg);
+            self.draw_text(
+                sc,
+                sc_r,
+                11.5,
+                DWRITE_FONT_WEIGHT_BOLD,
+                FontFamilyKind::UiTabular,
+                TextAlignKind::Center,
+                RgbaColor::from_hex(0xe2e8f0, 1.0),
+                locale,
+            )?;
+        }
         Ok(())
     }
 }

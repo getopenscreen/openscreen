@@ -568,6 +568,17 @@ pub struct ZoomTrailRect {
     pub cut_rect: Option<RectF>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineMarkerRect {
+    pub id: String,
+    pub raw_sec: f64,
+    pub t_ms: f64,
+    pub x: f32,
+    pub rect: RectF,
+    pub label: Option<String>,
+    pub formatted_time: String,
+}
+
 /// Pure geometry hit-test for timeline pill resize handles (left/right edge).
 ///
 /// Mirrors `V4Timeline.tsx`'s dual-mode handle affordance:
@@ -723,6 +734,7 @@ pub enum SettingsTab {
     #[serde(alias = "tts-heygen", alias = "avatars")]
     VoiceLipSync,
     Mcp,
+    Hotkeys,
     SafeStorageMigration,
 }
 
@@ -860,6 +872,8 @@ pub enum DropdownOptionAction {
     AcpSelectMode(String),
     SelectMediaTranscriptLang(String),
     ContextDeleteItem(String),
+    ContextJumpToMarker(String),
+    ContextDeleteMarker(String),
     ContextDuplicateItem(String),
     ContextSplitClipAtPlayhead(String),
     ContextEditClip(String),
@@ -1407,6 +1421,7 @@ pub enum InspectorControlAction {
     SelectRecMicDevice(usize),
     SelectRecCamDevice(usize),
     RecToggleCountdown,
+    RecToggleKeystrokes,
     RecChangeFolder,
     RecResetFolder,
     RecOpenFolder,
@@ -1438,6 +1453,7 @@ pub enum InspectorControlAction {
     ShortcutsSwapConflict,
     ShortcutsCancelConflict,
     ShortcutsResetSingle(crate::shortcuts_store::ShortcutActionId),
+    ShortcutsResetGlobalDefaults,
     ManageRecToggleSelect(PathBuf),
     ManageRecSelectUnused,
     ManageRecSelectAll,
@@ -1466,6 +1482,13 @@ pub enum InspectorControlAction {
     ToggleCursorClickSound,
     SetCursorClickVolumeDb(f32),
     ToggleCursorType(String),
+    ToggleShowKeystrokes,
+    SetKeystrokePosition(openscreen_core::keystrokes::KeystrokePosition),
+    SetKeystrokeSize(openscreen_core::keystrokes::KeystrokeSize),
+    SetKeystrokeTheme(openscreen_core::keystrokes::KeystrokeTheme),
+    JumpToTimelineMarker(String),
+    AddTimelineMarkerAtPlayhead,
+    RemoveTimelineMarker(String),
     AutoEnhanceZooms,
     AutoEnhanceSmartCuts,
     TimelineImportAudioFile,
@@ -1665,6 +1688,8 @@ pub struct EditorLayout {
     pub pills: Vec<TimelinePillRect>,
     pub layout_segments: Vec<LayoutSegmentRect>,
     pub zoom_trails: Vec<ZoomTrailRect>,
+    /// Projected mid-recording & user timeline markers positioned on the ruler (PR #1575).
+    pub timeline_markers: Vec<TimelineMarkerRect>,
     /// The level lines, in volume mode only.
     pub levels: Vec<openscreen_core::level_lane::LevelLane>,
     /// Whether the pointer works on `levels`, in the Edit mode.
@@ -1747,6 +1772,7 @@ pub enum HudPopoverAction {
     SelectCameraQuality(String),
     ToggleCountdown,
     ToggleAutoZoom,
+    ToggleKeystrokes,
     CheckForUpdates,
     SelectLocale(String),
 }
@@ -1788,6 +1814,7 @@ pub enum HudHitAction {
     PauseResume,
     RestartRecord,
     CancelRecord,
+    AddMarker,
     OpenStudio,
     ToggleNotes,
     ToggleLanguageMenu,
@@ -1815,7 +1842,9 @@ pub struct HudPilotState {
     pub camera_preview_visible: bool,
     pub editable_cursor: bool,
     pub auto_zoom_enabled: bool,
+    pub keystrokes_enabled: bool,
     pub managed_install_channel: bool,
+    pub marker_count: usize,
     pub source_chosen: bool,
     pub notes_open: bool,
     pub source_label: String,
@@ -1859,6 +1888,7 @@ pub struct HudPilotState {
     pub pause_btn: RectF,
     pub restart_btn: RectF,
     pub cancel_btn: RectF,
+    pub marker_btn: RectF,
     pub notes_btn: RectF,
     pub locale_btn: RectF,
     pub hide_btn: RectF,
@@ -1889,10 +1919,21 @@ impl HudPilotState {
         work_h: f32,
         content_protection_enabled: bool,
     ) -> Self {
-        let cw = HUD_CANVAS_W.min(work_w.max(320.0));
-        let ch = HUD_CANVAS_H.min(work_h.max(240.0));
-        let x = (work_x + (work_w - cw) * 0.5).round();
-        let y = (work_y + work_h - ch).round();
+        let placed = openscreen_app::hud_bounds::hud_default_bounds_for_work_area(
+            HUD_CANVAS_W,
+            HUD_CANVAS_H,
+            openscreen_app::hud_bounds::DisplayWorkArea {
+                x: work_x,
+                y: work_y,
+                width: work_w.max(320.0),
+                height: work_h.max(240.0),
+            },
+            Some(0.0),
+        );
+        let cw = placed.width;
+        let ch = placed.height;
+        let x = placed.x;
+        let y = placed.y;
         let zero = RectF { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
         let mut hud = Self {
             visible: true,
@@ -1908,7 +1949,9 @@ impl HudPilotState {
             camera_preview_visible: true,
             editable_cursor: true,
             auto_zoom_enabled: true,
+            keystrokes_enabled: false,
             managed_install_channel: false,
+            marker_count: 0,
             source_chosen: false,
             notes_open: false,
             source_label: "Screen".into(),
@@ -1950,6 +1993,7 @@ impl HudPilotState {
             pause_btn: zero,
             restart_btn: zero,
             cancel_btn: zero,
+            marker_btn: zero,
             notes_btn: zero,
             locale_btn: zero,
             hide_btn: zero,
@@ -1962,6 +2006,30 @@ impl HudPilotState {
         };
         hud.recompute_layout();
         hud
+    }
+
+    /// Re-anchor the HUD bottom-centered inside a new cursor monitor's work area (PR #1820).
+    pub fn move_to_work_area(&mut self, work_x: f32, work_y: f32, work_w: f32, work_h: f32) {
+        let placed = openscreen_app::hud_bounds::hud_default_bounds_for_work_area(
+            HUD_CANVAS_W,
+            HUD_CANVAS_H,
+            openscreen_app::hud_bounds::DisplayWorkArea {
+                x: work_x,
+                y: work_y,
+                width: work_w.max(320.0),
+                height: work_h.max(240.0),
+            },
+            Some(0.0),
+        );
+        self.bounds = RectF {
+            x: placed.x,
+            y: placed.y,
+            width: placed.width,
+            height: placed.height,
+        };
+        self.bar_pinned = false;
+        self.pre_vertical_bar_pos = None;
+        self.recompute_layout();
     }
 
     /// Resolve the canonical Windows [`DesignProfile`] for the floating HUD overlay.
@@ -2172,7 +2240,7 @@ impl HudPilotState {
                 0.0
             };
             let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
-            let rec_extra = if active_take { 114.0 } else { 0.0 };
+            let rec_extra = if active_take { 148.0 } else { 0.0 };
             let upd_extra = if show_update { 108.0 } else { 0.0 };
             let bar_w = 666.0 + src_extra + cam_extra + rec_extra + upd_extra;
             let bar_h = 54.0;
@@ -2228,19 +2296,21 @@ impl HudPilotState {
                 self.pause_btn = RectF { x: bx + 482.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
                 self.restart_btn = RectF { x: bx + 516.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
                 self.cancel_btn = RectF { x: bx + 550.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
-                self.notes_btn = RectF { x: bx + 585.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
-                push_div(&mut self.dividers, 624.5 + ox);
+                self.marker_btn = RectF { x: bx + 584.0 + ox, y: by + 11.0, width: 32.0, height: 32.0 };
+                self.notes_btn = RectF { x: bx + 619.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                push_div(&mut self.dividers, 658.5 + ox);
                 self.update_btn = zero;
-                self.locale_btn = RectF { x: bx + 632.0 + ox, y: by + 10.0, width: 58.0, height: 34.0 };
-                push_div(&mut self.dividers, 695.5 + ox);
-                self.hide_btn = RectF { x: bx + 700.0 + ox, y: by + 10.0, width: 32.0, height: 34.0 };
-                self.close_btn = RectF { x: bx + 736.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
+                self.locale_btn = RectF { x: bx + 666.0 + ox, y: by + 10.0, width: 58.0, height: 34.0 };
+                push_div(&mut self.dividers, 729.5 + ox);
+                self.hide_btn = RectF { x: bx + 734.0 + ox, y: by + 10.0, width: 32.0, height: 34.0 };
+                self.close_btn = RectF { x: bx + 770.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
             } else {
                 self.record_btn = RectF { x: bx + 394.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
                 self.studio_btn = RectF { x: bx + 433.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
                 self.pause_btn = zero;
                 self.restart_btn = zero;
                 self.cancel_btn = zero;
+                self.marker_btn = zero;
                 self.notes_btn = RectF { x: bx + 471.0 + ox, y: by + 10.0, width: 34.0, height: 34.0 };
                 push_div(&mut self.dividers, 510.5 + ox);
                 if show_update {
@@ -2260,7 +2330,7 @@ impl HudPilotState {
             // short 720p / high-DPI work areas so `close_btn` NEVER overflows `bar_rect` or screen!
             let bar_w = if active_take { 86.0 } else { 54.0 };
             let cam_extra = if show_cam_eye { 34.0 } else { 0.0 };
-            let rec_extra = if active_take { 68.0 } else { 0.0 };
+            let rec_extra = if active_take { 102.0 } else { 0.0 };
             let upd_extra = if show_update { 35.0 } else { 0.0 };
             let nominal_h = 533.0_f32 + cam_extra + rec_extra + upd_extra;
             let max_bar_h = (self.bounds.height - 20.0).max(320.0);
@@ -2340,6 +2410,8 @@ impl HudPilotState {
                 self.restart_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: sv(30.0) };
                 cy += sv(33.0);
                 self.cancel_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: sv(30.0) };
+                cy += sv(33.0);
+                self.marker_btn = RectF { x: cx_btn(32.0), y: cy, width: 32.0, height: sv(30.0) };
                 cy += sv(34.0);
             } else {
                 self.record_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(34.0) };
@@ -2349,6 +2421,7 @@ impl HudPilotState {
                 self.pause_btn = zero;
                 self.restart_btn = zero;
                 self.cancel_btn = zero;
+                self.marker_btn = zero;
             }
             self.notes_btn = RectF { x: cx_btn(34.0), y: cy, width: 34.0, height: sv(30.0) };
             cy += sv(35.0);
@@ -2539,12 +2612,14 @@ impl HudPilotState {
                 let show_check_updates =
                     !self.recording && !self.saving && !self.managed_install_channel;
                 let auto_zoom_extra = if show_auto_zoom { 38.0 } else { 0.0 };
+                let keystrokes_extra = 34.0;
                 let check_updates_extra = if show_check_updates { 30.0 } else { 0.0 };
                 let full_content_h = 206.0
                     + mic_rows * 30.0
                     + cam_rows * 30.0
                     + preview_extra
                     + auto_zoom_extra
+                    + keystrokes_extra
                     + check_updates_extra;
                 let max_h = (self.bounds.height - 96.0).clamp(240.0, 568.0);
                 let ph = full_content_h.min(max_h);
@@ -2662,6 +2737,22 @@ impl HudPilotState {
                         active: self.auto_zoom_enabled,
                         kind: HudPopoverItemKind::ToggleRow,
                         action: HudPopoverAction::ToggleAutoZoom,
+                    });
+                    y += 32.0;
+                }
+                if y + 28.0 >= vis_top && y <= vis_bot {
+                    self.popover_items.push(HudPopoverItem {
+                        id: "hud.pop.keystrokes".into(),
+                        label: if self.active_locale.starts_with("fr") {
+                            "Afficher les raccourcis".into()
+                        } else {
+                            "Show keystrokes".into()
+                        },
+                        sublabel: String::new(),
+                        rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                        active: self.keystrokes_enabled,
+                        kind: HudPopoverItemKind::ToggleRow,
+                        action: HudPopoverAction::ToggleKeystrokes,
                     });
                 }
                 if show_check_updates {
@@ -2783,6 +2874,9 @@ impl HudPilotState {
             if self.cancel_btn.contains(gx, gy) {
                 return Some((HudHitAction::CancelRecord, self.cancel_btn));
             }
+            if self.marker_btn.width > 0.0 && self.marker_btn.contains(gx, gy) {
+                return Some((HudHitAction::AddMarker, self.marker_btn));
+            }
         } else if self.studio_btn.contains(gx, gy) {
             return Some((HudHitAction::OpenStudio, self.studio_btn));
         }
@@ -2837,6 +2931,9 @@ impl HudPilotState {
         }
         if !self.recording {
             return false;
+        }
+        if matches!(act, HudHitAction::AddMarker) {
+            return self.paused || self.saving;
         }
         matches!(
             act,
@@ -2960,6 +3057,19 @@ impl HudPilotState {
             }
             HudHitAction::CancelRecord => {
                 if fr { "Annuler l'enregistrement".into() } else { "Cancel recording".into() }
+            }
+            HudHitAction::AddMarker => {
+                if self.marker_count > 0 {
+                    if fr {
+                        format!("Ajouter un repère ({})", self.marker_count)
+                    } else {
+                        format!("Add a timeline marker ({})", self.marker_count)
+                    }
+                } else if fr {
+                    "Ajouter un repère".into()
+                } else {
+                    "Add a timeline marker".into()
+                }
             }
             HudHitAction::OpenStudio => {
                 if fr { "Ouvrir Studio".into() } else { "Open Studio".into() }
@@ -4126,6 +4236,9 @@ pub struct EditorPilotState {
     pub rec_editable_cursor: bool,
     pub rec_auto_zoom: bool,
     pub rec_hide_icons: bool,
+    pub rec_keystrokes_enabled: bool,
+    pub keystroke_settings: openscreen_core::keystrokes::KeystrokeOverlaySettings,
+    pub selected_marker_id: Option<String>,
     pub rec_sources: Vec<DisplaySourceOption>,
     pub rec_source_idx: usize,
     pub rec_source_chosen: bool,
@@ -4829,6 +4942,9 @@ impl EditorPilotState {
             rec_editable_cursor: true,
             rec_auto_zoom: true,
             rec_hide_icons: false,
+            rec_keystrokes_enabled: false,
+            keystroke_settings: openscreen_core::keystrokes::KeystrokeOverlaySettings::default(),
+            selected_marker_id: None,
             rec_sources: Vec::new(),
             rec_source_idx: 0,
             rec_source_chosen: false,
@@ -6589,6 +6705,27 @@ impl EditorPilotState {
         self.scene_dirty = true;
     }
 
+    pub fn apply_keystroke_settings_with_undo(
+        &mut self,
+        next: openscreen_core::keystrokes::KeystrokeOverlaySettings,
+    ) {
+        if self
+            .history
+            .apply(
+                &mut self.doc,
+                DocumentCommand::SetKeystrokeSettings {
+                    settings: next.clone(),
+                },
+            )
+            .is_ok()
+        {
+            self.keystroke_settings = openscreen_core::keystrokes::read_keystroke_settings(&self.doc);
+            self.dirty = true;
+            self.scene_dirty = true;
+            self.bump_doc_revision();
+        }
+    }
+
     pub fn export_is_busy(&self) -> bool {
         matches!(
             self.export_phase,
@@ -6859,6 +6996,7 @@ impl EditorPilotState {
         self.rec_editable_cursor = loaded.recording_prefs.editable_cursor;
         self.rec_auto_zoom = loaded.recording_prefs.auto_zoom;
         self.rec_hide_icons = loaded.recording_prefs.hide_desktop_icons;
+        self.rec_keystrokes_enabled = loaded.recording_prefs.keystroke_overlay_enabled;
         if !loaded.recording_prefs.camera_quality.trim().is_empty() {
             self.rec_camera_quality = loaded.recording_prefs.camera_quality.clone();
         }
@@ -7057,6 +7195,7 @@ impl EditorPilotState {
                 editable_cursor: self.rec_editable_cursor,
                 auto_zoom: self.rec_auto_zoom,
                 hide_desktop_icons: self.rec_hide_icons,
+                keystroke_overlay_enabled: self.rec_keystrokes_enabled,
                 countdown_sec: self.rec_countdown_sec,
                 recordings_dir: self
                     .recordings_dir_override
@@ -7694,6 +7833,7 @@ impl EditorPilotState {
     }
 
     pub fn sync_cached_fields_from_doc(&mut self) {
+        self.keystroke_settings = openscreen_core::keystrokes::read_keystroke_settings(&self.doc);
         let legacy = self.doc.legacy_editor.as_ref().and_then(|v| v.as_object());
         let raw_wallpaper = legacy
             .and_then(|m| m.get("wallpaper"))
@@ -10201,6 +10341,9 @@ impl EditorPilotState {
             InspectorControlAction::RecToggleCountdown => {
                 self.rec_countdown_sec = if self.rec_countdown_sec == 0 { 3 } else { 0 };
             }
+            InspectorControlAction::RecToggleKeystrokes => {
+                self.rec_keystrokes_enabled = !self.rec_keystrokes_enabled;
+            }
             InspectorControlAction::ToggleNotesWindow => {
                 self.notes_window_open = !self.notes_window_open;
             }
@@ -10589,23 +10732,33 @@ impl EditorPilotState {
                 self.capturing_shortcut = None;
                 self.shortcut_conflict_error = None;
                 self.shortcut_pending_swap = None;
-                self.dialog = ActiveDialog::None;
+                if self.dialog == ActiveDialog::Shortcuts {
+                    self.dialog = ActiveDialog::None;
+                }
             }
             InspectorControlAction::ShortcutsCancelDraft => {
                 self.shortcuts_draft = None;
                 self.capturing_shortcut = None;
                 self.shortcut_conflict_error = None;
                 self.shortcut_pending_swap = None;
-                self.dialog = ActiveDialog::None;
+                if self.dialog == ActiveDialog::Shortcuts {
+                    self.dialog = ActiveDialog::None;
+                }
             }
             InspectorControlAction::ShortcutsSwapConflict => {
                 if let Some((act, _other, binding)) = self.shortcut_pending_swap.take() {
                     let draft = self
                         .shortcuts_draft
                         .get_or_insert_with(|| self.shortcuts.clone());
-                    draft.rebind(act, binding);
-                    self.shortcut_conflict_error = None;
-                    self.capturing_shortcut = None;
+                    match draft.rebind_validated(act, binding) {
+                        Ok(_) => {
+                            self.shortcut_conflict_error = None;
+                            self.capturing_shortcut = None;
+                        }
+                        Err(err) => {
+                            self.shortcut_conflict_error = Some(err.to_string());
+                        }
+                    }
                 }
             }
             InspectorControlAction::ShortcutsCancelConflict => {
@@ -10618,6 +10771,14 @@ impl EditorPilotState {
                     .shortcuts_draft
                     .get_or_insert_with(|| self.shortcuts.clone());
                 draft.reset_action(act);
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
+            }
+            InspectorControlAction::ShortcutsResetGlobalDefaults => {
+                let draft = self
+                    .shortcuts_draft
+                    .get_or_insert_with(|| self.shortcuts.clone());
+                draft.reset_global_defaults();
                 self.shortcut_conflict_error = None;
                 self.shortcut_pending_swap = None;
             }
@@ -10713,6 +10874,85 @@ impl EditorPilotState {
                     self.cursor_as_arrow.push(key);
                 }
                 self.sync_cursor_click_sound_to_doc();
+            }
+            InspectorControlAction::ToggleShowKeystrokes => {
+                let mut next = self.keystroke_settings.clone();
+                next.show_keystrokes = !next.show_keystrokes;
+                self.apply_keystroke_settings_with_undo(next);
+            }
+            InspectorControlAction::SetKeystrokePosition(pos) => {
+                let mut next = self.keystroke_settings.clone();
+                next.position = pos;
+                self.apply_keystroke_settings_with_undo(next);
+            }
+            InspectorControlAction::SetKeystrokeSize(sz) => {
+                let mut next = self.keystroke_settings.clone();
+                next.size = sz;
+                self.apply_keystroke_settings_with_undo(next);
+            }
+            InspectorControlAction::SetKeystrokeTheme(th) => {
+                let mut next = self.keystroke_settings.clone();
+                next.theme = th;
+                self.apply_keystroke_settings_with_undo(next);
+            }
+            InspectorControlAction::JumpToTimelineMarker(id) => {
+                if let Some(m) = openscreen_core::markers::project_timeline_markers(&self.doc)
+                    .into_iter()
+                    .find(|m| m.id == id)
+                {
+                    self.timeline_sec = m.raw_sec;
+                    self.selected_marker_id = Some(m.id);
+                    self.scene_dirty = true;
+                }
+            }
+            InspectorControlAction::AddTimelineMarkerAtPlayhead => {
+                let target = self
+                    .doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .find(|c| {
+                        self.timeline_sec >= c.timeline_start_sec - 1e-4
+                            && self.timeline_sec <= c.timeline_end_sec + 1e-4
+                    })
+                    .map(|clip| {
+                        let src_sec = clip.source_start_sec
+                            + (self.timeline_sec - clip.timeline_start_sec).max(0.0);
+                        (clip.asset_id.clone(), (src_sec * 1000.0).round())
+                    });
+                if let Some((asset_id, t_ms)) = target {
+                    if let Ok(outcome) = self.history.apply(
+                        &mut self.doc,
+                        openscreen_core::commands::DocumentCommand::AddTimelineMarker {
+                            asset_id,
+                            t_ms,
+                            label: None,
+                            color: None,
+                        },
+                    ) {
+                        self.selected_marker_id = outcome.created_id;
+                        self.dirty = true;
+                        self.bump_doc_revision();
+                    }
+                }
+            }
+            InspectorControlAction::RemoveTimelineMarker(id) => {
+                if self
+                    .history
+                    .apply(
+                        &mut self.doc,
+                        openscreen_core::commands::DocumentCommand::RemoveTimelineMarker {
+                            id: id.clone(),
+                        },
+                    )
+                    .is_ok()
+                {
+                    if self.selected_marker_id.as_deref() == Some(id.as_str()) {
+                        self.selected_marker_id = None;
+                    }
+                    self.dirty = true;
+                    self.bump_doc_revision();
+                }
             }
             InspectorControlAction::AddLayoutChange(preset) => {
                 let next = openscreen_core::layout_regions::add_layout_change(
@@ -11807,6 +12047,51 @@ impl EditorPilotState {
         });
     }
 
+    pub fn open_marker_context_menu(
+        &mut self,
+        id: String,
+        formatted_time: &str,
+        px: f32,
+        py: f32,
+    ) {
+        self.selected_marker_id = Some(id.clone());
+        let fr = self.locale.starts_with("fr");
+        let items = vec![
+            DropdownOption {
+                id: "ctx.markerJump".into(),
+                label: if fr {
+                    format!("Aller au repère ({formatted_time})")
+                } else {
+                    format!("Jump to marker ({formatted_time})")
+                },
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextJumpToMarker(id.clone()),
+            },
+            DropdownOption {
+                id: "ctx.markerDelete".into(),
+                label: if fr {
+                    "Supprimer le repère".into()
+                } else {
+                    "Remove marker".into()
+                },
+                badge: None,
+                checked: false,
+                danger: true,
+                action: DropdownOptionAction::ContextDeleteMarker(id),
+            },
+        ];
+        self.open_dropdown = Some(OpenDropdownState {
+            kind: DropdownKind::TimelineContext,
+            anchor: RectF { x: px, y: py, width: 1.0, height: 1.0 },
+            items,
+            scroll_y: 0.0,
+            hovered_idx: Some(0),
+            min_width: 204.0,
+        });
+    }
+
     /// What a level line changes, as the tooltips and the Audio tab call it.
     pub fn level_name(&self, lane: &openscreen_core::level_lane::LevelLane) -> String {
         use openscreen_core::level_lane::{LevelSound, LevelTarget};
@@ -12102,6 +12387,7 @@ pub enum UiControlHit {
     PlayPause,
     ScrubToSec(f64),
     TimelinePill { id: String, kind: TimelinePillKind },
+    TimelineMarker { id: String, raw_sec: f64 },
     OpenEditClip(Option<String>),
     DeleteClip(String),
     Overlay(String),
@@ -15508,6 +15794,39 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         None
     };
 
+    let timeline_markers: Vec<TimelineMarkerRect> = if state.mode == EditorWorkspaceMode::Edit {
+        openscreen_core::markers::project_timeline_markers(&state.doc)
+            .into_iter()
+            .filter_map(|m| {
+                if m.raw_sec < scroll_s - 0.001 || m.raw_sec > scroll_s + vis_span + 0.001 {
+                    return None;
+                }
+                let f = ((m.raw_sec - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
+                let mx = if rtl {
+                    scrub_track.x + (1.0 - f) * scrub_track.width
+                } else {
+                    scrub_track.x + f * scrub_track.width
+                };
+                Some(TimelineMarkerRect {
+                    id: m.id,
+                    raw_sec: m.raw_sec,
+                    t_ms: m.t_ms,
+                    x: mx,
+                    rect: RectF {
+                        x: mx - 7.0,
+                        y: scrub_track.y,
+                        width: 14.0,
+                        height: scrub_track.height,
+                    },
+                    label: m.label,
+                    formatted_time: m.formatted_time,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     EditorLayout {
         width: w,
         height: h,
@@ -15583,6 +15902,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         pills,
         layout_segments,
         zoom_trails,
+        timeline_markers,
         levels,
         levels_live: editing,
         overlays,
@@ -16691,6 +17011,14 @@ pub fn hit_test_editor_ui(
     if layout.transport_play_btn.contains(px, py) {
         return Some(UiControlHit::PlayPause);
     }
+    for mkr in &layout.timeline_markers {
+        if mkr.rect.contains(px, py) {
+            return Some(UiControlHit::TimelineMarker {
+                id: mkr.id.clone(),
+                raw_sec: mkr.raw_sec,
+            });
+        }
+    }
     if playhead_cap_rect(state, layout).is_some_and(|cap| cap.contains(px, py))
         || layout.scrub_track.contains(px, py)
     {
@@ -17630,6 +17958,23 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         });
     }
 
+    for mkr in &layout.timeline_markers {
+        timeline_children.push(UiAutomationNode {
+            automation_id: format!("timeline.marker.{}", mkr.id),
+            role: UiaRole::Button,
+            name: mkr
+                .label
+                .clone()
+                .filter(|l| !l.trim().is_empty())
+                .unwrap_or_else(|| format!("Marker {}", mkr.formatted_time)),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: mkr.rect,
+            value: Some(mkr.formatted_time.clone()),
+            children: Vec::new(),
+        });
+    }
+
     for pill in &layout.pills {
         let Some(bounds) = layout.visible_track_rect(pill.rect) else { continue };
         timeline_children.push(UiAutomationNode {
@@ -18345,6 +18690,12 @@ pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
             if fr { "Annuler l'enregistrement" } else { "Cancel recording" },
             hud.cancel_btn,
             None,
+        ));
+        children.push(btn(
+            "hud.marker",
+            if fr { "Ajouter un repère" } else { "Add marker" },
+            hud.marker_btn,
+            Some(hud.marker_count.to_string()),
         ));
     } else {
         children.push(btn(

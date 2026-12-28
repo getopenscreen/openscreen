@@ -12258,6 +12258,113 @@ impl ZeroCopyGpuPipeline {
         Ok(())
     }
 
+    /// Render the ~1.3s post-countdown animated recording marquee ring around the target display (PR #1632).
+    pub fn render_marquee_to_presenter(
+        &self,
+        presenter: &DirectCompositionPresenter,
+        elapsed_ms: u64,
+        dpi: f32,
+    ) -> Result<()> {
+        let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
+        let scale = (dpi / 96.0).max(1.0);
+        let (_rtv, target_bmp) = presenter.get_or_create_targets(self, &backbuffer, 96.0 * scale)?;
+        unsafe {
+            self.d2d_context.SetDpi(96.0 * scale, 96.0 * scale);
+            self.d2d_context.SetTarget(&target_bmp);
+            self.d2d_context.BeginDraw();
+            self.d2d_context
+                .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            self.d2d_context.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            let draw_res = self.draw_recording_marquee_ring(
+                presenter.width as f32 / scale,
+                presenter.height as f32 / scale,
+                elapsed_ms,
+            );
+            let end_res = self.d2d_context.EndDraw(None, None);
+            self.d2d_context.SetTarget(None);
+            draw_res?;
+            end_res?;
+            presenter.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+
+    /// Present a fully transparent cleared frame before hiding an overlay window (PR #1632 guarantee).
+    pub fn render_clear_to_presenter(
+        &self,
+        presenter: &DirectCompositionPresenter,
+        dpi: f32,
+    ) -> Result<()> {
+        let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
+        let scale = (dpi / 96.0).max(1.0);
+        let (_rtv, target_bmp) = presenter.get_or_create_targets(self, &backbuffer, 96.0 * scale)?;
+        unsafe {
+            self.d2d_context.SetDpi(96.0 * scale, 96.0 * scale);
+            self.d2d_context.SetTarget(&target_bmp);
+            self.d2d_context.BeginDraw();
+            self.d2d_context
+                .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            self.d2d_context.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            let end_res = self.d2d_context.EndDraw(None, None);
+            self.d2d_context.SetTarget(None);
+            end_res?;
+            presenter.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+
+    /// Render a non-focusable top-center status pill (PR #1809 hotkey notice / PR #1633 live key badge).
+    pub fn render_status_pill_to_presenter(
+        &self,
+        presenter: &DirectCompositionPresenter,
+        message: &str,
+        shortcut_badge: Option<&str>,
+        accent: &str,
+        locale: &str,
+        dpi: f32,
+    ) -> Result<()> {
+        let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
+        let scale = (dpi / 96.0).max(1.0);
+        let (_rtv, target_bmp) = presenter.get_or_create_targets(self, &backbuffer, 96.0 * scale)?;
+        unsafe {
+            self.d2d_context.SetDpi(96.0 * scale, 96.0 * scale);
+            self.d2d_context.SetTarget(&target_bmp);
+            self.d2d_context.BeginDraw();
+            self.d2d_context
+                .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            self.d2d_context.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            let draw_res = self.draw_status_pill_overlay(
+                presenter.width as f32 / scale,
+                presenter.height as f32 / scale,
+                message,
+                shortcut_badge,
+                accent,
+                locale,
+            );
+            let end_res = self.d2d_context.EndDraw(None, None);
+            self.d2d_context.SetTarget(None);
+            draw_res?;
+            end_res?;
+            presenter.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+
     /// Render the transparent floating HUD directly into a `DirectCompositionPresenter` swapchain
     /// with per-pixel alpha transparency (`Clear(0,0,0,0)` outside painted surfaces).
     pub fn render_hud_to_presenter(

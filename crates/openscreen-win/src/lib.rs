@@ -600,56 +600,60 @@ mod tests {
 
         // Offscreen GPU render under Persian MUST draw visible ruler tick labels across the full ruler
         // (not just 0:00 on the far right!).
-        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("D3D11 pipeline");
-        let (bgra, _) = pipeline
-            .render_to_bgra_pixels(1440, 900, 96.0, &state)
-            .expect("Persian RTL render");
-        let label_y0 = (lay.scrub_track.y + 24.0).round() as usize;
-        let label_y1 = (lay.scrub_track.y + 40.0).round() as usize;
-        let mut quarters_with_ticks = 0usize;
-        for q in 0..4usize {
-            let x0 = (lay.scrub_track.x + (q as f32) * lay.scrub_track.width * 0.25 + 16.0) as usize;
-            let x1 = (lay.scrub_track.x + ((q + 1) as f32) * lay.scrub_track.width * 0.25 - 16.0) as usize;
-            let mut lit_px = 0usize;
-            for y in label_y0..label_y1.min(900) {
-                for x in x0..x1.min(1440) {
-                    let idx = (y * 1440 + x) * 4;
-                    let (b, g, r) = (bgra[idx], bgra[idx + 1], bgra[idx + 2]);
-                    if r > 60 || g > 60 || b > 70 {
-                        lit_px += 1;
+        #[cfg(windows)]
+        {
+            let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("D3D11 pipeline");
+            let (bgra, _) = pipeline
+                .render_to_bgra_pixels(1440, 900, 96.0, &state)
+                .expect("Persian RTL render");
+            let label_y0 = (lay.scrub_track.y + 24.0).round() as usize;
+            let label_y1 = (lay.scrub_track.y + 40.0).round() as usize;
+            let mut quarters_with_ticks = 0usize;
+            for q in 0..4usize {
+                let x0 = (lay.scrub_track.x + (q as f32) * lay.scrub_track.width * 0.25 + 16.0) as usize;
+                let x1 = (lay.scrub_track.x + ((q + 1) as f32) * lay.scrub_track.width * 0.25 - 16.0) as usize;
+                let mut lit_px = 0usize;
+                for y in label_y0..label_y1.min(900) {
+                    for x in x0..x1.min(1440) {
+                        let idx = (y * 1440 + x) * 4;
+                        let (b, g, r) = (bgra[idx], bgra[idx + 1], bgra[idx + 2]);
+                        if r > 60 || g > 60 || b > 70 {
+                            lit_px += 1;
+                        }
                     }
                 }
+                if lit_px >= 10 {
+                    quarters_with_ticks += 1;
+                }
             }
-            if lit_px >= 10 {
-                quarters_with_ticks += 1;
-            }
-        }
-        assert_eq!(
-            quarters_with_ticks, 4,
-            "All 4 quarters of the Persian timeline ruler must render visible tick labels 0:00..0:10"
-        );
+            assert_eq!(
+                quarters_with_ticks, 4,
+                "All 4 quarters of the Persian timeline ruler must render visible tick labels 0:00..0:10"
+            );
 
-        // OpenCode ACP card tagline fits cleanly without left-edge clipping in RTL.
-        let tagline = "Zero-Node native ACP agent with 1-click fal.ai key support";
-        let oc_card = lay
-            .chat_controls
-            .iter()
-            .find(|c| c.id.ends_with(".card.opencode"))
-            .expect("OpenCode ACP card present in chat setup");
-        let avail_w = (oc_card.rect.width - 24.0).max(40.0);
-        let measured_w = pipeline.measure_text_width(
-            tagline,
-            10.5,
-            windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL,
-            crate::win_gpu::FontFamilyKind::Ui,
-            "en",
-        );
-        assert!(
-            measured_w <= avail_w + 1.0,
-            "OpenCode tagline ({measured_w:.1}px) must fit inside full card inner width ({avail_w:.1}px) with zero clipping"
-        );
+            // OpenCode ACP card tagline fits cleanly without left-edge clipping in RTL.
+            let tagline = "Zero-Node native ACP agent with 1-click fal.ai key support";
+            let oc_card = lay
+                .chat_controls
+                .iter()
+                .find(|c| c.id.ends_with(".card.opencode"))
+                .expect("OpenCode ACP card present in chat setup");
+            let avail_w = (oc_card.rect.width - 24.0).max(40.0);
+            let measured_w = pipeline.measure_text_width(
+                tagline,
+                10.5,
+                windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL,
+                crate::win_gpu::FontFamilyKind::Ui,
+                "en",
+            );
+            assert!(
+                measured_w <= avail_w + 1.0,
+                "OpenCode tagline ({measured_w:.1}px) must fit inside full card inner width ({avail_w:.1}px) with zero clipping"
+            );
+        }
     }
 
+    #[cfg(windows)]
     #[test]
     fn aec_legacy_noref_hint_wraps_unclipped_across_en_fr_fa_and_compact_widths() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;

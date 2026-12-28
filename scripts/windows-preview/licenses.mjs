@@ -48,6 +48,10 @@ const FILES = {
 		"rust-bakery/nom/2cec1b3e4c9ccac62c902d60c00de6d1549ccbe1/LICENSE",
 		"4dbda04344456f09a7a588140455413a9ac59b6b26a1ef7cdf9c800c012d87f0",
 	],
+	"sonora-aec3 0.3.0 (BSD-3-Clause)": [
+		"dignifiedquire/sonora/1632d47c1e77d0857f9145bd175134b348541e11/LICENSE",
+		"d130affc26760004865ad4fb009f8daf7f6d4b1b738f01fb7623e99c1a275a4a",
+	],
 	"MediaPipe (Apache-2.0)": [
 		"spdx/license-list-data/v3.26.0/text/Apache-2.0.txt",
 		"074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",

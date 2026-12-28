@@ -1156,6 +1156,57 @@ window.osd.openscreen-camera-bubble,
     background-color: {hud_rec_bg};
     color: #f87171;
 }}
+.openscreen-hud-marker-badge {{
+    background-color: #f59e0b;
+    color: #090b10;
+    border-radius: 9999px;
+    font-size: 9px;
+    font-weight: 800;
+    min-width: 14px;
+    min-height: 14px;
+    padding: 0 3px;
+}}
+.openscreen-hotkey-toast,
+.osd.openscreen-hotkey-toast {{
+    background-color: {osd_bg};
+    background-image: {osd_bg_image};
+    border: {osd_border_w} solid {osd_border_color};
+    border-radius: 9999px;
+    box-shadow: {osd_badge_shadow};
+    color: #f5f7fa;
+    padding: 7px 14px;
+    font-weight: 600;
+    font-size: 13px;
+}}
+.openscreen-hotkey-toast-dot {{
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 9999px;
+}}
+.openscreen-hotkey-toast-dot-mint {{
+    background-color: #10b981;
+}}
+.openscreen-hotkey-toast-dot-amber {{
+    background-color: #fbbf24;
+}}
+.openscreen-hotkey-toast-dot-red {{
+    background-color: #ef4444;
+}}
+.openscreen-hotkey-toast-dot-neutral {{
+    background-color: #94a3b8;
+}}
+.openscreen-keystroke-live-pill,
+.osd.openscreen-keystroke-live-pill {{
+    background-color: rgba(14, 17, 23, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    box-shadow: {osd_badge_shadow};
+    color: #f8fafc;
+    padding: 6px 14px;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+}}
 .openscreen-countdown-pill,
 .osd.openscreen-countdown-pill {{
     background-color: transparent;

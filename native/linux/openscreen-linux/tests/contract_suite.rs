@@ -2,9 +2,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use openscreen_acp::{AcpEvent, PermissionScope};
+use openscreen_app::hud_bounds::{
+    marquee_ring_sweep_state, CountdownOverlayPhase, CountdownOverlayStateMachine,
+    DisplayWorkArea, RecordingKeystrokeSession, RecordingMarkerSession,
+    RECORDING_MARQUEE_TOTAL_MS,
+};
+use openscreen_app::shortcuts_store::{ShortcutActionId, ShortcutMap};
 use openscreen_core::document::{
     AssetKind, AxcutAsset, AxcutClip, AxcutTranscript, AxcutWord, RegionOrigin, WordSource,
 };
+use openscreen_core::keystrokes::KEY_MOD_CTRL;
 use openscreen_core::secrets::{
     llm_secret_account, ElectronCredentialRow, MigrationStatus, NativeVaultBackend,
     SafeStorageHandoffPayload, SecretStore,
@@ -13,7 +20,11 @@ use openscreen_core::store::{next_unique_id, ProjectStore};
 
 use openscreen_linux::audio::{CaptureRingSink, LiveAudioEngine};
 use openscreen_linux::capture::{parse_helper_event_line, CursorCaptureMode, PipeWireHelperEvent};
-use openscreen_linux::desktop::{default_openscreen_shortcuts, DesktopSessionKind, HudWaylandPolicy, HudWindowCommand};
+use openscreen_linux::desktop::{
+    compute_hud_cursor_display_target, default_openscreen_shortcuts, diff_x11_keymap,
+    shortcut_action_from_portal_id, shortcut_specs_from_map, DesktopSessionKind, HudWaylandPolicy,
+    HudWindowCommand, X11MonitorInfo,
+};
 use openscreen_linux::gpu_surface::{
     DmabufFrameDesc, DmabufPlane, InteractiveStageModel, ZeroCopySurfaceHandle,
     DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR,
@@ -175,7 +186,109 @@ fn end_to_end_linux_headless_contracts() {
     cam.set_enabled(true);
     cam.set_minimized(true);
     assert_eq!(cam.surface_dimensions(), (1, 1));
-    assert_eq!(default_openscreen_shortcuts().len(), 2);
+    assert_eq!(default_openscreen_shortcuts().len(), 5);
+    let specs = shortcut_specs_from_map(&ShortcutMap::default());
+    assert_eq!(specs.len(), 5);
+    for spec in &specs {
+        assert!(shortcut_action_from_portal_id(&spec.id).is_some());
+    }
+    assert_eq!(
+        shortcut_action_from_portal_id("add-marker"),
+        Some(ShortcutActionId::AddMarker)
+    );
+
+    // 5b. Chantier D headless contracts (#1820, #1632, #1575, #1633)
+    let mon = X11MonitorInfo {
+        display_id: 2,
+        geometry: DisplayWorkArea {
+            x: 1920.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1440.0,
+        },
+        work_area: DisplayWorkArea {
+            x: 1920.0,
+            y: 32.0,
+            width: 2560.0,
+            height: 1408.0,
+        },
+        scale: 1,
+    };
+    assert!(compute_hud_cursor_display_target(
+        1,
+        &mon,
+        660.0,
+        54.0,
+        false,
+        false,
+        DesktopSessionKind::X11,
+        false
+    )
+    .is_some());
+    assert!(compute_hud_cursor_display_target(
+        1,
+        &mon,
+        660.0,
+        54.0,
+        false,
+        false,
+        DesktopSessionKind::Wayland,
+        true
+    )
+    .is_none());
+
+    let mut cd_sm = CountdownOverlayStateMachine::default();
+    let run_id = cd_sm.begin(3);
+    assert_eq!(
+        cd_sm.tick_countdown_second(run_id),
+        CountdownOverlayPhase::Counting { run_id, value: 2 }
+    );
+    assert_eq!(
+        cd_sm.tick_countdown_second(run_id),
+        CountdownOverlayPhase::Counting { run_id, value: 1 }
+    );
+    assert_eq!(
+        cd_sm.tick_countdown_second(run_id),
+        CountdownOverlayPhase::Marquee {
+            run_id,
+            elapsed_ms: 0
+        }
+    );
+    assert!(!marquee_ring_sweep_state(500).finished);
+    assert!(cd_sm.tick_marquee(run_id, RECORDING_MARQUEE_TOTAL_MS));
+    assert!(cd_sm.cleared_before_capture);
+
+    let mut marker_sess = RecordingMarkerSession::new();
+    marker_sess.reset_for_new_take();
+    assert_eq!(
+        marker_sess.stamp(1200.0, true, false, false, false, None),
+        Some(1)
+    );
+    assert_eq!(marker_sess.badge_text().as_deref(), Some("1"));
+
+    let mut ks_sess = RecordingKeystrokeSession::new();
+    ks_sess.reset_for_new_take();
+    let ev = ks_sess
+        .on_key_down(500, Some(100), b'C' as u16, KEY_MOD_CTRL, false, false, false, false)
+        .expect("Ctrl+C shortcut accepted");
+    assert_eq!(ev.label, "Ctrl + C");
+    let prev_km = [0u8; 32];
+    let mut next_km = [0u8; 32];
+    next_km[4] |= 1 << 5; // keycode 37 (Ctrl_L)
+    next_km[6] |= 1 << 6; // keycode 54 ('c')
+    let samples = diff_x11_keymap(
+        &prev_km,
+        &next_km,
+        |kc| match kc {
+            37 => 0xFFE3,
+            54 => 0x0063,
+            _ => 0,
+        },
+        150,
+    );
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].vk, b'C' as u16);
+    assert_eq!(samples[0].modifiers, KEY_MOD_CTRL);
 
     // 6. PipeWire NDJSON + Secret Service + safeStorage migration
     let ev = parse_helper_event_line(

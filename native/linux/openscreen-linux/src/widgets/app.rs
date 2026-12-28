@@ -176,6 +176,7 @@ pub struct RecordOptions {
     pub editable_cursor: bool,
     pub auto_zoom: bool,
     pub countdown_sec: u8,
+    pub keystroke_overlay_enabled: bool,
     pub selected_mic: Option<String>,
     pub selected_camera: Option<PathBuf>,
     pub recordings_dir: Option<PathBuf>,
@@ -195,6 +196,7 @@ impl Default for RecordOptions {
             editable_cursor: true,
             auto_zoom: true,
             countdown_sec: 0,
+            keystroke_overlay_enabled: false,
             selected_mic: None,
             selected_camera: None,
             recordings_dir: None,
@@ -1416,6 +1418,10 @@ impl OpenScreenAppWindow {
                             return;
                         }
                     };
+                    let show_keystrokes = request
+                        .get("showKeystrokes")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
                     let opts = RecordOptions {
                         append: false,
                         system_audio,
@@ -1424,6 +1430,7 @@ impl OpenScreenAppWindow {
                         editable_cursor,
                         auto_zoom: true,
                         countdown_sec: 0,
+                        keystroke_overlay_enabled: show_keystrokes,
                         selected_mic,
                         selected_camera,
                         recordings_dir: None,
@@ -2190,6 +2197,7 @@ impl OpenScreenAppWindow {
             let b_ref = Rc::clone(&legacy_bundle);
             let mcp_ref = Rc::clone(&mcp_runtime);
             let doc_ref = Rc::clone(&doc);
+            let sc_ref = Rc::clone(&shortcuts);
             let dir_ref = config_dir.clone();
             let cat_ref = Rc::clone(&catalog);
             let ad_ref = Rc::clone(&active_dialog);
@@ -2222,6 +2230,7 @@ impl OpenScreenAppWindow {
                         legacy_bundle: Rc::clone(&b_ref),
                         mcp_runtime: Rc::clone(&mcp_ref),
                         doc: Rc::clone(&doc_ref),
+                        shortcuts: Rc::clone(&sc_ref),
                         config_dir: dir_ref.clone(),
                         on_doc_changed: Rc::clone(&ch),
                         on_ai_settings_changed,
@@ -3210,6 +3219,7 @@ impl OpenScreenAppWindow {
             let ann_cb = Rc::clone(&do_add_annotation);
             let level_drag = Rc::clone(&timeline.level_drag);
             let level_stretch = Rc::clone(&timeline.level_stretch);
+            let sel_marker_ref = Rc::clone(&timeline.selected_marker);
             let timeline_area = timeline.drawing_area.clone();
             let sec_ref = Rc::clone(&timeline_sec);
             let sc_ref = Rc::clone(&shortcuts);
@@ -3246,9 +3256,36 @@ impl OpenScreenAppWindow {
                 if keyval == gdk::Key::Escape {
                     let cleared_drag = level_drag.take().is_some();
                     let cleared_stretch = level_stretch.take().is_some();
-                    if cleared_drag || cleared_stretch {
+                    let cleared_marker = sel_marker_ref.borrow_mut().take().is_some();
+                    if cleared_drag || cleared_stretch || cleared_marker {
+                        if cleared_marker
+                            && matches!(insp_ref.selection(), Some(TimelineSelection::Marker(_)))
+                        {
+                            insp_ref.show_selection(None);
+                        }
                         timeline_area.queue_draw();
                         return gtk4::glib::Propagation::Stop;
+                    }
+                }
+                if matches!(
+                    keyval,
+                    gdk::Key::Delete | gdk::Key::KP_Delete | gdk::Key::BackSpace
+                ) {
+                    if let Some(TimelineSelection::Marker(marker_id)) = insp_ref.selection() {
+                        let removed = hist_ref
+                            .borrow_mut()
+                            .apply(
+                                &mut doc_ref.borrow_mut(),
+                                DocumentCommand::RemoveTimelineMarker { id: marker_id },
+                            )
+                            .is_ok();
+                        if removed {
+                            *sel_marker_ref.borrow_mut() = None;
+                            insp_ref.show_selection(None);
+                            changed_cb();
+                            timeline_area.queue_draw();
+                            return gtk4::glib::Propagation::Stop;
+                        }
                     }
                 }
                 if let Some(kc) = gdk_key_to_keycode(keyval) {
@@ -4175,6 +4212,7 @@ mod tests {
         assert!(def.editable_cursor);
         assert!(def.auto_zoom);
         assert_eq!(def.countdown_sec, 0);
+        assert!(!def.keystroke_overlay_enabled);
         assert_eq!(def.selected_mic, None);
         assert_eq!(def.selected_camera, None);
         assert_eq!(def.recordings_dir, None);
@@ -4188,12 +4226,14 @@ mod tests {
             editable_cursor: false,
             auto_zoom: false,
             countdown_sec: 3,
+            keystroke_overlay_enabled: true,
             selected_mic: Some("mic_dcfix".to_string()),
             selected_camera: Some(PathBuf::from("/dev/video0")),
             recordings_dir: Some(PathBuf::from("/tmp/os-rec")),
             auto_start: true,
         };
         assert!(custom.auto_start);
+        assert!(custom.keystroke_overlay_enabled);
         assert_eq!(custom.countdown_sec, 3);
         assert_eq!(custom.selected_mic.as_deref(), Some("mic_dcfix"));
         assert_eq!(

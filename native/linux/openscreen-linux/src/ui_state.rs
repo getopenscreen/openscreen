@@ -107,6 +107,7 @@ pub enum TimelineSelection {
     AudioTrack(String),
     LayoutRegion(String),
     ShaderEffect(String),
+    Marker(String),
 }
 
 impl TimelineSelection {
@@ -119,7 +120,8 @@ impl TimelineSelection {
             | Self::Annotation(id)
             | Self::AudioTrack(id)
             | Self::LayoutRegion(id)
-            | Self::ShaderEffect(id) => id.clone(),
+            | Self::ShaderEffect(id)
+            | Self::Marker(id) => id.clone(),
         }
     }
 
@@ -184,6 +186,8 @@ pub struct V4TimelineModel {
     pub scroll_sec: f64,
     pub rtl: bool,
     pub pills: Vec<TimelinePill>,
+    /// Projected mid-recording timeline markers anchored on the ruler (PR #1575).
+    pub markers: Vec<openscreen_core::markers::ProjectedTimelineMarker>,
     /// Computed with the static timeline, never during playhead motion.
     pub speech: std::sync::Arc<[openscreen_core::narration::SpeechSpan]>,
     pub waves: std::sync::Arc<[openscreen_core::clip_wave::ClipWave]>,
@@ -445,9 +449,21 @@ impl V4TimelineModel {
             scroll_sec: 0.0,
             rtl,
             pills,
+            markers: openscreen_core::markers::project_timeline_markers(doc),
             speech: openscreen_core::narration::speech_preview(doc).into(),
             waves: Vec::new().into(),
             levels: Vec::new(),
+        }
+    }
+
+    pub fn marker_x(&self, raw_sec: f64, width_px: f64) -> f64 {
+        let margin_x = 20.0;
+        let usable_w = (width_px - margin_x * 2.0).max(120.0);
+        let frac = (raw_sec / self.duration_sec).clamp(0.0, 1.0);
+        if self.rtl {
+            margin_x + (1.0 - frac) * usable_w
+        } else {
+            margin_x + frac * usable_w
         }
     }
 

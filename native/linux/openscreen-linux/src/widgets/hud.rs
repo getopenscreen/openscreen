@@ -17,6 +17,11 @@ use adw::prelude::*;
 use gtk4::gdk;
 use gtk4::glib;
 use libadwaita as adw;
+use openscreen_app::hud_bounds::{
+    marquee_ring_sweep_state, CountdownOverlayPhase, CountdownOverlayStateMachine,
+    MarqueeRingSample, RecordingKeystrokeSession, RecordingMarkerSession,
+    RECORDING_MARQUEE_COLOR_HIGHLIGHT, RECORDING_MARQUEE_COLOR_PRIMARY,
+};
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::recordings_store::{default_recordings_dir, low_recording_space_mib};
 use openscreen_app::settings_store::{
@@ -31,7 +36,12 @@ use crate::capture::{
     MicCaptureConfig, NativeLinuxRecordingRequest, PipeWireCaptureProcess, PipeWireHelperEvent,
     SystemAudioConfig, VideoCaptureConfig, WebcamCaptureConfig, X11Source,
 };
-use crate::desktop::{detect_session_kind, DesktopSessionKind, HudWaylandPolicy, HudWindowCommand};
+use crate::desktop::{
+    compute_hud_cursor_display_target, detect_session_kind, move_and_resize_x11_window,
+    move_x11_window, resolve_monitor_for_point, resolve_x11_monitors_and_cursor,
+    DesktopSessionKind, HudWaylandPolicy, HudWindowCommand, LinuxKeystrokeMonitor,
+    LiveKeystrokePillOverlay,
+};
 use crate::i18n::{
     apply_gtk_locale_direction, locale_display_name, locale_short_code, LocaleCatalog,
     SUPPORTED_LOCALES,
@@ -390,6 +400,7 @@ impl RecordingStartGuard {
 
 struct HudRuntimeState {
     vertical: bool,
+    is_dragging: bool,
     system_audio: bool,
     mic_enabled: bool,
     selected_mic: Option<String>,
@@ -400,14 +411,21 @@ struct HudRuntimeState {
     editable_cursor: bool,
     countdown_enabled: bool,
     auto_zoom: bool,
+    keystroke_overlay_enabled: bool,
     add_to_current_project: bool,
     recordings_dir: Option<PathBuf>,
     locale: String,
     capture: Option<PipeWireCaptureProcess>,
     start_guard: RecordingStartGuard,
     countdown_active: bool,
-    countdown_remaining: u8,
     countdown_progress: f64,
+    countdown_sm: CountdownOverlayStateMachine,
+    marquee_started_at: Option<Instant>,
+    marker_session: RecordingMarkerSession,
+    saving_recording: bool,
+    pause_in_flight: bool,
+    keystroke_session: RecordingKeystrokeSession,
+    keystroke_monitor: Option<LinuxKeystrokeMonitor>,
     popover_open: bool,
     popover_poll_source: Option<glib::SourceId>,
     mic_meter: Option<LiveMicLevelMeter>,
@@ -478,6 +496,7 @@ pub struct HudWindowWidget {
     pub sys_audio_btn: gtk4::ToggleButton,
     pub auto_zoom_switch: gtk4::Switch,
     pub countdown_switch: gtk4::Switch,
+    pub keystrokes_switch: gtk4::Switch,
     pub rec_dir_label: gtk4::Label,
     pub mic_btn: gtk4::ToggleButton,
     pub mic_vu_area: gtk4::DrawingArea,
@@ -492,6 +511,8 @@ pub struct HudWindowWidget {
     pub record_btn: gtk4::Button,
     pub record_label: gtk4::Label,
     pub pause_btn: gtk4::Button,
+    pub marker_btn: gtk4::Button,
+    pub marker_badge_label: gtk4::Label,
     pub restart_btn: gtk4::Button,
     pub cancel_btn: gtk4::Button,
     pub studio_btn: gtk4::Button,
@@ -507,6 +528,7 @@ pub struct HudWindowWidget {
     pub cam_bubble_close_btn: gtk4::Button,
     pub countdown_win: gtk4::Window,
     pub countdown_label: gtk4::Label,
+    pub live_keystroke_pill: Rc<LiveKeystrokePillOverlay>,
     pub notes_win: gtk4::Window,
     pub notes_toolbar: gtk4::Box,
     pub notes_play_btn: gtk4::ToggleButton,
@@ -521,6 +543,9 @@ pub struct HudWindowWidget {
     config_dir: PathBuf,
     begin_recording: Rc<dyn Fn(bool)>,
     settings_panel_win: Option<gtk4::Window>,
+    stop_recording_fn: Rc<dyn Fn() -> bool>,
+    toggle_pause_fn: Rc<dyn Fn() -> Option<bool>>,
+    add_marker_fn: Rc<dyn Fn() -> Option<usize>>,
     runtime: Rc<RefCell<HudRuntimeState>>,
     quit_guard: Rc<RefCell<RecordingQuitGuard>>,
     close_hud_fn: Rc<dyn Fn()>,
@@ -567,12 +592,14 @@ impl HudWindowWidget {
             .map(PathBuf::from);
         let initial_cam_quality =
             sanitize_camera_quality(&persisted.recording_prefs.camera_quality);
+        let initial_keystrokes = persisted.recording_prefs.keystroke_overlay_enabled;
         let hud_install_channel = openscreen_app::updater::probe_install_channel();
         let real_mics = enumerate_linux_microphones();
         let real_cams = enumerate_v4l2_devices();
 
         let runtime = Rc::new(RefCell::new(HudRuntimeState {
             vertical: false,
+            is_dragging: false,
             system_audio: false,
             mic_enabled: false,
             selected_mic: real_mics.first().map(|m| m.node_name.clone()),
@@ -583,20 +610,28 @@ impl HudWindowWidget {
             editable_cursor: true,
             countdown_enabled: initial_countdown,
             auto_zoom: true,
+            keystroke_overlay_enabled: initial_keystrokes,
             add_to_current_project: opts.add_to_current_project,
             recordings_dir: initial_rec_dir.clone(),
             locale: catalog.locale.clone(),
             capture: None,
             start_guard: RecordingStartGuard::default(),
             countdown_active: false,
-            countdown_remaining: 0,
             countdown_progress: 1.0,
+            countdown_sm: CountdownOverlayStateMachine::default(),
+            marquee_started_at: None,
+            marker_session: RecordingMarkerSession::new(),
+            saving_recording: false,
+            pause_in_flight: false,
+            keystroke_session: RecordingKeystrokeSession::new(),
+            keystroke_monitor: None,
             popover_open: false,
             popover_poll_source: None,
             mic_meter: None,
             mic_level: 0.0,
             cam_stream: None,
         }));
+        let live_keystroke_pill = Rc::new(LiveKeystrokePillOverlay::new(app));
 
         let hyprland_active = crate::hyprland::runs_under_hyprland();
         let hud_title = if hyprland_active {
@@ -650,7 +685,9 @@ impl HudWindowWidget {
         {
             let win_ref = window.clone();
             let handle_ref = drag_handle.clone();
+            let rt_drag = Rc::clone(&runtime);
             drag_click.connect_pressed(move |gesture, _n, x, y| {
+                rt_drag.borrow_mut().is_dragging = true;
                 if let (Some(surface), Some(device)) = (
                     win_ref.surface().and_downcast::<gdk::Toplevel>(),
                     gesture.current_event_device(),
@@ -662,6 +699,18 @@ impl HudWindowWidget {
                         .unwrap_or((x, y));
                     surface.begin_move(&device, 1, sx, sy, ts);
                 }
+            });
+            let rt_rel = Rc::clone(&runtime);
+            drag_click.connect_released(move |_, _, _, _| {
+                rt_rel.borrow_mut().is_dragging = false;
+            });
+            let rt_stop = Rc::clone(&runtime);
+            drag_click.connect_stopped(move |_| {
+                rt_stop.borrow_mut().is_dragging = false;
+            });
+            let rt_cancel = Rc::clone(&runtime);
+            drag_click.connect_cancel(move |_, _| {
+                rt_cancel.borrow_mut().is_dragging = false;
             });
         }
         drag_handle.add_controller(drag_click);
@@ -1050,6 +1099,37 @@ impl HudWindowWidget {
         az_row.append(&az_switch);
         pop_box.append(&az_row);
 
+        // Opt-in Keystroke Overlay toggle (`hud.dev.keystrokes_toggle`, PR #1633 — default OFF)
+        let ks_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let ks_lbl = gtk4::Label::new(Some(&catalog.t_or(
+            "editor.rec.keystrokeOverlay",
+            if is_fr_init {
+                "Afficher les touches"
+            } else {
+                "Show keystrokes"
+            },
+        )));
+        ks_lbl.set_hexpand(true);
+        ks_lbl.set_wrap(true);
+        ks_lbl.set_xalign(0.0);
+        let keystrokes_switch = gtk4::Switch::new();
+        keystrokes_switch.set_widget_name("hud.dev.keystrokes_toggle");
+        keystrokes_switch.set_active(initial_keystrokes);
+        {
+            let rt_ref = Rc::clone(&runtime);
+            let cfg_dir = opts.config_dir.clone();
+            keystrokes_switch.connect_active_notify(move |sw| {
+                let on = sw.is_active();
+                rt_ref.borrow_mut().keystroke_overlay_enabled = on;
+                let mut s = load_persisted_settings(&cfg_dir);
+                s.recording_prefs.keystroke_overlay_enabled = on;
+                let _ = save_persisted_settings(&cfg_dir, &s);
+            });
+        }
+        ks_row.append(&ks_lbl);
+        ks_row.append(&keystrokes_switch);
+        pop_box.append(&ks_row);
+
         let initial_effective_rec_dir = initial_rec_dir
             .clone()
             .unwrap_or_else(|| default_recordings_dir(&opts.config_dir));
@@ -1301,7 +1381,7 @@ impl HudWindowWidget {
         record_btn.set_child(Some(&rec_inner));
         record_btn.set_tooltip_text(Some(&catalog.t("launch.record")));
 
-        // 8. Active Recording Controls: Pause/Resume, Restart, Cancel (hidden when idle)
+        // 8. Active Recording Controls: Pause/Resume, Add Marker (`hud.marker_btn`), Restart, Cancel
         let pause_btn = gtk4::Button::new();
         pause_btn.add_css_class("openscreen-hud-btn");
         pause_btn.set_child(Some(&lucide_image(
@@ -1312,6 +1392,33 @@ impl HudWindowWidget {
         )));
         pause_btn.set_tooltip_text(Some("Pause / Resume recording"));
         pause_btn.set_visible(false);
+
+        let marker_btn = gtk4::Button::new();
+        marker_btn.set_widget_name("hud.marker_btn");
+        marker_btn.add_css_class("openscreen-hud-btn");
+        marker_btn.set_tooltip_text(Some(&catalog.t_or(
+            "launch.tooltips.addTimelineMarker",
+            if is_fr_init {
+                "Ajouter un repère sur la timeline"
+            } else {
+                "Add timeline marker"
+            },
+        )));
+        let marker_overlay = gtk4::Overlay::new();
+        marker_overlay.set_child(Some(&lucide_image(
+            VectorIcon::Bookmark,
+            16,
+            "#f59e0b",
+            "user-bookmarks-symbolic",
+        )));
+        let marker_badge_label = gtk4::Label::new(None);
+        marker_badge_label.add_css_class("openscreen-hud-marker-badge");
+        marker_badge_label.set_halign(gtk4::Align::End);
+        marker_badge_label.set_valign(gtk4::Align::Start);
+        marker_badge_label.set_visible(false);
+        marker_overlay.add_overlay(&marker_badge_label);
+        marker_btn.set_child(Some(&marker_overlay));
+        marker_btn.set_visible(false);
 
         let restart_btn = gtk4::Button::new();
         restart_btn.add_css_class("openscreen-hud-btn");
@@ -2065,7 +2172,7 @@ impl HudWindowWidget {
         }
         floating_camera_win.set_child(Some(&cam_overlay));
 
-        // Floating 3..2..1 Centered Countdown Overlay with animated circular progress ring (`Escape` cancels)
+        // Target-display 3..2..1 Countdown + ~1.3s Cairo Marquee Ring Overlay (PR #1632; `Escape` cancels)
         let cd_geom = CountdownOverlayGeometry::DEFAULT;
         if hyprland_active {
             let _ = crate::hyprland::preset_undecorated_window_env(
@@ -2088,14 +2195,19 @@ impl HudWindowWidget {
             .build();
         countdown_win.add_css_class("openscreen-hud-window");
         let countdown_ring_area = gtk4::DrawingArea::new();
+        countdown_ring_area.set_hexpand(true);
+        countdown_ring_area.set_vexpand(true);
         countdown_ring_area.set_content_width(cd_geom.panel_w);
         countdown_ring_area.set_content_height(cd_geom.panel_h);
         {
             let rt_ref = Rc::clone(&runtime);
             let esc_hint = catalog.t_or("launch.countdownEscHint", "Esc to cancel");
             countdown_ring_area.set_draw_func(move |_area, cr, w, h| {
-                let progress = rt_ref.borrow().countdown_progress;
-                draw_countdown_progress_ring(cr, w as f64, h as f64, progress, &esc_hint);
+                let (phase, progress) = {
+                    let st = rt_ref.borrow();
+                    (st.countdown_sm.phase, st.countdown_progress)
+                };
+                draw_countdown_overlay(cr, w as f64, h as f64, phase, progress, &esc_hint);
             });
         }
         let countdown_label = gtk4::Label::new(Some("3"));
@@ -2105,6 +2217,8 @@ impl HudWindowWidget {
         countdown_label.set_valign(gtk4::Align::Center);
         countdown_label.set_margin_bottom(36);
         let countdown_overlay = gtk4::Overlay::new();
+        countdown_overlay.set_hexpand(true);
+        countdown_overlay.set_vexpand(true);
         countdown_overlay.set_child(Some(&countdown_ring_area));
         countdown_overlay.add_overlay(&countdown_label);
         countdown_win.set_child(Some(&countdown_overlay));
@@ -2113,21 +2227,35 @@ impl HudWindowWidget {
         {
             let rt_ref = Rc::clone(&runtime);
             let cd_win_ref = countdown_win.clone();
+            let cd_lbl_ref = countdown_label.clone();
+            let cd_ring_ref = countdown_ring_area.clone();
+            let pill_ref = Rc::clone(&live_keystroke_pill);
             let notice_ref = status_notice.clone();
             cd_key.connect_key_pressed(move |_ctrl, keyval, _code, _mods| {
                 if keyval == gdk::Key::Escape {
-                    let mut st = rt_ref.borrow_mut();
-                    st.countdown_active = false;
-                    st.start_guard.mark_idle();
-                    if let Some(mut cap) = st.capture.take() {
-                        cap.cancel_and_cleanup();
-                    }
-                    if st.popover_open && st.cam_stream.is_none() {
-                        if let Some(dev) = st.selected_camera.clone() {
-                            st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
+                    {
+                        let mut st = rt_ref.borrow_mut();
+                        st.countdown_active = false;
+                        st.start_guard.mark_idle();
+                        st.countdown_sm.cancel();
+                        st.marquee_started_at = None;
+                        st.marker_session.reset_for_new_take();
+                        st.keystroke_session.reset_for_new_take();
+                        if let Some(mon) = st.keystroke_monitor.take() {
+                            mon.stop();
+                        }
+                        if let Some(mut cap) = st.capture.take() {
+                            cap.cancel_and_cleanup();
+                        }
+                        if st.popover_open && st.cam_stream.is_none() {
+                            if let Some(dev) = st.selected_camera.clone() {
+                                st.cam_stream =
+                                    Some(LiveCameraPreviewStream::start(dev, 320, 180));
+                            }
                         }
                     }
-                    cd_win_ref.set_visible(false);
+                    pill_ref.hide();
+                    hide_countdown_overlay_atomically(&cd_win_ref, &cd_lbl_ref, &cd_ring_ref);
                     notice_ref.set_text("Recording cancelled");
                     notice_ref.set_visible(true);
                     return glib::Propagation::Stop;
@@ -2155,6 +2283,7 @@ impl HudWindowWidget {
         bar_box.append(&div3);
         bar_box.append(&record_btn);
         bar_box.append(&pause_btn);
+        bar_box.append(&marker_btn);
         bar_box.append(&restart_btn);
         bar_box.append(&cancel_btn);
         bar_box.append(&studio_btn);
@@ -2278,6 +2407,7 @@ impl HudWindowWidget {
                 cursor_btn.clone().upcast(),
                 record_btn.clone().upcast(),
                 pause_btn.clone().upcast(),
+                marker_btn.clone().upcast(),
                 restart_btn.clone().upcast(),
                 cancel_btn.clone().upcast(),
                 studio_btn.clone().upcast(),
@@ -2533,11 +2663,29 @@ impl HudWindowWidget {
             cursor_btn.clone().upcast(),
         ];
 
+        let sync_marker_badge: Rc<dyn Fn()> = {
+            let rt_ref = Rc::clone(&runtime);
+            let badge_ref = marker_badge_label.clone();
+            Rc::new(move || {
+                let text = rt_ref.borrow().marker_session.badge_text();
+                if let Some(txt) = text {
+                    badge_ref.set_text(&txt);
+                    badge_ref.set_visible(true);
+                } else {
+                    badge_ref.set_text("");
+                    badge_ref.set_visible(false);
+                }
+            })
+        };
+
         let apply_recording_visuals = {
             let rec_btn_ref = record_btn.clone();
             let rec_icon_ref = rec_icon_box.clone();
             let rec_lbl_ref = record_label.clone();
             let pause_ref = pause_btn.clone();
+            let marker_ref = marker_btn.clone();
+            let marker_badge_ref = marker_badge_label.clone();
+            let rt_vis = Rc::clone(&runtime);
             let restart_ref = restart_btn.clone();
             let cancel_ref = cancel_btn.clone();
             let studio_ref = studio_btn.clone();
@@ -2552,7 +2700,16 @@ impl HudWindowWidget {
                     w.set_sensitive(!recording);
                     w.set_opacity(if recording { 0.5 } else { 1.0 });
                 }
+                let saving = rt_vis.borrow().saving_recording;
+                let marker_active = recording && !paused && !saving;
                 pause_ref.set_visible(recording);
+                marker_ref.set_visible(recording);
+                marker_ref.set_sensitive(marker_active);
+                marker_ref.set_opacity(if marker_active { 1.0 } else { 0.45 });
+                if !recording {
+                    marker_badge_ref.set_text("");
+                    marker_badge_ref.set_visible(false);
+                }
                 restart_ref.set_visible(recording);
                 cancel_ref.set_visible(recording);
                 studio_ref.set_visible(!recording);
@@ -2613,7 +2770,7 @@ impl HudWindowWidget {
             })
         };
 
-        // Start a real PipeWire capture session (with optional 3s countdown).
+        // Start a real PipeWire capture session (with target-display 3..2..1 countdown + ~1.3s marquee ring).
         // `is_restart`: true only when invoked by Restart take, which replays the one-shot
         // Hyprland restore token and bypasses the fresh-start guard held by Restart itself.
         let quit_guard = Rc::new(RefCell::new(RecordingQuitGuard::default()));
@@ -2623,11 +2780,13 @@ impl HudWindowWidget {
             let qg_ref = Rc::clone(&quit_guard);
             let cfg_dir = opts.config_dir.clone();
             let vis_fn = Rc::clone(&apply_recording_visuals);
+            let sync_badge_fn = Rc::clone(&sync_marker_badge);
             let rec_lbl_ref = record_label.clone();
             let notice_ref = status_notice.clone();
             let cd_win_ref = countdown_win.clone();
             let cd_lbl_ref = countdown_label.clone();
             let cd_ring_ref = countdown_ring_area.clone();
+            let pill_ref = Rc::clone(&live_keystroke_pill);
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
             let close_settings_ui = Rc::clone(&close_device_settings_ui);
             let hud = window.downgrade();
@@ -2808,289 +2967,557 @@ impl HudWindowWidget {
                 {
                     let mut st = rt_ref.borrow_mut();
                     st.countdown_active = true;
-                    st.countdown_remaining = if use_cd { 3 } else { 0 };
                     st.countdown_progress = 1.0;
+                    st.countdown_sm.cancel();
+                    st.marquee_started_at = None;
+                    st.marker_session.reset_for_new_take();
+                    st.keystroke_session.reset_for_new_take();
+                    st.saving_recording = false;
+                    st.pause_in_flight = false;
+                    if let Some(mon) = st.keystroke_monitor.take() {
+                        mon.stop();
+                    }
                 }
+                pill_ref.hide();
+                sync_badge_fn();
                 cd_lbl_ref.set_text("3");
                 cd_ring_ref.queue_draw();
 
-                // Poll capture events, countdown ticks, and tabular MM:SS timer
+                // Poll capture events, target-display countdown + marquee ring (#1632),
+                // tabular MM:SS timer, and opt-in keystroke monitor (#1633) at ~30 Hz.
                 let rt_poll = Rc::clone(&rt_ref);
                 let pol_poll = Rc::clone(&pol_ref);
                 let vis_poll = Rc::clone(&vis_fn);
+                let sync_badge_poll = Rc::clone(&sync_badge_fn);
                 let lbl_poll = rec_lbl_ref.clone();
                 let notice_poll = notice_ref.clone();
                 let cd_w = cd_win_ref.clone();
                 let cd_l = cd_lbl_ref.clone();
                 let cd_r = cd_ring_ref.clone();
+                let pill_poll = Rc::clone(&pill_ref);
                 let hud_ref = hud.clone();
                 let t_cb = Rc::clone(&toggle_cb);
-                let cd_ticks = Rc::new(RefCell::new(0u32));
-                let mut start_after = None;
+                let mut overlay_started = false;
+                let mut hud_hidden_for_start = false;
+                let mut countdown_sec_started: Option<Instant> = None;
+                let mut clear_wait_until: Option<Instant> = None;
+                let mut start_after: Option<Instant> = None;
+                let mut last_timer_text = String::new();
 
-                glib::timeout_add_local(Duration::from_millis(100), move || {
-                    let mut st_guard = rt_poll.borrow_mut();
-                    let st = &mut *st_guard;
-                    let mut source_ready = false;
-                    let mut err_event: Option<(Option<String>, String)> = None;
-                    let mut child_exited_early = false;
-                    if let Some(cap) = st.capture.as_mut() {
-                        for ev in cap.poll_events() {
-                            match ev {
-                                PipeWireHelperEvent::SourceSelected { .. } => source_ready = true,
-                                PipeWireHelperEvent::Error { code, message } => {
-                                    err_event = Some((code, message));
+                glib::timeout_add_local(Duration::from_millis(33), move || {
+                    let mut live_keystroke_labels: Vec<String> = Vec::new();
+                    let mut flow = glib::ControlFlow::Continue;
+                    {
+                        let mut st_guard = rt_poll.borrow_mut();
+                        let st = &mut *st_guard;
+                        let mut source_ready = false;
+                        let mut err_event: Option<(Option<String>, String)> = None;
+                        let mut child_exited_early = false;
+                        let mut source_rect: Option<(i32, i32, i32, i32)> = None;
+                        if let Some(cap) = st.capture.as_mut() {
+                            for ev in cap.poll_events() {
+                                match ev {
+                                    PipeWireHelperEvent::SourceSelected { .. } => {
+                                        source_ready = true;
+                                    }
+                                    PipeWireHelperEvent::Error { code, message } => {
+                                        err_event = Some((code, message));
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
+                            }
+                            if cap.is_source_selected() {
+                                source_ready = true;
+                            }
+                            source_rect = cap.source_monitor_rect();
+                            if err_event.is_none()
+                                && st.countdown_active
+                                && !source_ready
+                                && cap.has_exited()
+                            {
+                                child_exited_early = true;
                             }
                         }
-                        if cap.is_source_selected() {
-                            source_ready = true;
-                        }
-                        if err_event.is_none()
-                            && st.countdown_active
-                            && !source_ready
-                            && cap.has_exited()
-                        {
-                            child_exited_early = true;
-                        }
-                    }
-                    if let Some((code, msg)) = err_event {
-                        let cancelled = is_portal_cancelled_error(code.as_deref(), &msg);
-                        let is_fr = st.locale.starts_with("fr");
-                        st.countdown_active = false;
-                        st.start_guard.mark_idle();
-                        st.capture = None;
-                        cd_w.set_visible(false);
-                        pol_poll.borrow_mut().recording = false;
-                        vis_poll(false, false);
-                        if pol_poll.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
-                            if let Some(w) = hud_ref.upgrade() {
-                                w.set_visible(true);
-                                w.present();
+                        if let Some((code, msg)) = err_event {
+                            let cancelled = is_portal_cancelled_error(code.as_deref(), &msg);
+                            let is_fr = st.locale.starts_with("fr");
+                            st.countdown_active = false;
+                            st.start_guard.mark_idle();
+                            st.countdown_sm.cancel();
+                            st.marquee_started_at = None;
+                            if let Some(mon) = st.keystroke_monitor.take() {
+                                mon.stop();
                             }
-                        }
-                        t_cb(false);
-                        if cancelled {
-                            let cancel_txt = if is_fr {
-                                "Sélection de l'écran annulée"
+                            st.capture = None;
+                            drop(st_guard);
+                            pill_poll.hide();
+                            hide_countdown_overlay_atomically(&cd_w, &cd_l, &cd_r);
+                            pol_poll.borrow_mut().recording = false;
+                            vis_poll(false, false);
+                            if pol_poll.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
+                                if let Some(w) = hud_ref.upgrade() {
+                                    w.set_visible(true);
+                                    w.present();
+                                }
+                            }
+                            t_cb(false);
+                            if cancelled {
+                                let cancel_txt = if is_fr {
+                                    "Sélection de l'écran annulée"
+                                } else {
+                                    "Screen selection cancelled"
+                                };
+                                notice_poll.set_text(cancel_txt);
+                                notice_poll.set_visible(true);
+                                let n_hide = notice_poll.clone();
+                                let expected = cancel_txt.to_string();
+                                glib::timeout_add_local_once(
+                                    Duration::from_millis(2600),
+                                    move || {
+                                        if n_hide.text() == expected {
+                                            n_hide.set_visible(false);
+                                        }
+                                    },
+                                );
                             } else {
-                                "Screen selection cancelled"
-                            };
-                            notice_poll.set_text(cancel_txt);
-                            notice_poll.set_visible(true);
-                            let n_hide = notice_poll.clone();
-                            let expected = cancel_txt.to_string();
-                            glib::timeout_add_local_once(Duration::from_millis(2600), move || {
-                                if n_hide.text() == expected {
-                                    n_hide.set_visible(false);
-                                }
-                            });
-                        } else {
-                            notice_poll.set_text(&format!("Recording error: {msg}"));
-                            notice_poll.set_visible(true);
-                        }
-                        return glib::ControlFlow::Break;
-                    }
-                    if child_exited_early {
-                        let last_err = st.capture.as_ref().and_then(|c| c.last_error());
-                        let cancelled = last_err
-                            .as_deref()
-                            .map(|m| is_portal_cancelled_error(None, m))
-                            .unwrap_or(true);
-                        let is_fr = st.locale.starts_with("fr");
-                        st.countdown_active = false;
-                        st.start_guard.mark_idle();
-                        st.capture = None;
-                        cd_w.set_visible(false);
-                        pol_poll.borrow_mut().recording = false;
-                        vis_poll(false, false);
-                        if pol_poll.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
-                            if let Some(w) = hud_ref.upgrade() {
-                                w.set_visible(true);
-                                w.present();
+                                notice_poll.set_text(&format!("Recording error: {msg}"));
+                                notice_poll.set_visible(true);
                             }
+                            return glib::ControlFlow::Break;
                         }
-                        t_cb(false);
-                        if cancelled {
-                            let cancel_txt = if is_fr {
-                                "Sélection de l'écran annulée"
-                            } else {
-                                "Screen selection cancelled"
-                            };
-                            notice_poll.set_text(cancel_txt);
-                            notice_poll.set_visible(true);
-                            let n_hide = notice_poll.clone();
-                            let expected = cancel_txt.to_string();
-                            glib::timeout_add_local_once(Duration::from_millis(2600), move || {
-                                if n_hide.text() == expected {
-                                    n_hide.set_visible(false);
+                        if child_exited_early {
+                            let last_err = st.capture.as_ref().and_then(|c| c.last_error());
+                            let cancelled = last_err
+                                .as_deref()
+                                .map(|m| is_portal_cancelled_error(None, m))
+                                .unwrap_or(true);
+                            let is_fr = st.locale.starts_with("fr");
+                            st.countdown_active = false;
+                            st.start_guard.mark_idle();
+                            st.countdown_sm.cancel();
+                            st.marquee_started_at = None;
+                            if let Some(mon) = st.keystroke_monitor.take() {
+                                mon.stop();
+                            }
+                            st.capture = None;
+                            drop(st_guard);
+                            pill_poll.hide();
+                            hide_countdown_overlay_atomically(&cd_w, &cd_l, &cd_r);
+                            pol_poll.borrow_mut().recording = false;
+                            vis_poll(false, false);
+                            if pol_poll.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
+                                if let Some(w) = hud_ref.upgrade() {
+                                    w.set_visible(true);
+                                    w.present();
                                 }
-                            });
-                        } else if let Some(msg) = last_err {
-                            notice_poll.set_text(&format!("Recording error: {msg}"));
-                            notice_poll.set_visible(true);
+                            }
+                            t_cb(false);
+                            if cancelled {
+                                let cancel_txt = if is_fr {
+                                    "Sélection de l'écran annulée"
+                                } else {
+                                    "Screen selection cancelled"
+                                };
+                                notice_poll.set_text(cancel_txt);
+                                notice_poll.set_visible(true);
+                                let n_hide = notice_poll.clone();
+                                let expected = cancel_txt.to_string();
+                                glib::timeout_add_local_once(
+                                    Duration::from_millis(2600),
+                                    move || {
+                                        if n_hide.text() == expected {
+                                            n_hide.set_visible(false);
+                                        }
+                                    },
+                                );
+                            } else if let Some(msg) = last_err {
+                                notice_poll.set_text(&format!("Recording error: {msg}"));
+                                notice_poll.set_visible(true);
+                            }
+                            return glib::ControlFlow::Break;
                         }
-                        return glib::ControlFlow::Break;
-                    }
 
-                    if st.countdown_active {
-                        if source_ready {
+                        if st.countdown_active {
+                            if !source_ready {
+                                return glib::ControlFlow::Continue;
+                            }
+                            if let Some(deadline) = clear_wait_until {
+                                if Instant::now() < deadline {
+                                    return glib::ControlFlow::Continue;
+                                }
+                                clear_wait_until = None;
+                                hud_hidden_for_start = true;
+                                cd_w.unfullscreen();
+                                cd_w.set_visible(false);
+                                let mut p = pol_poll.borrow_mut();
+                                if p.hide_bar() == HudWindowCommand::Hide {
+                                    if let Some(w) = hud_ref.upgrade() {
+                                        w.set_visible(false);
+                                    }
+                                }
+                                let delay = capture_delay(p.session);
+                                if !delay.is_zero() {
+                                    start_after = Some(Instant::now() + delay);
+                                    return glib::ControlFlow::Continue;
+                                }
+                            }
                             if let Some(deadline) = start_after {
                                 if Instant::now() < deadline {
                                     return glib::ControlFlow::Continue;
                                 }
+                                start_after = None;
                             }
-                            let mut ticks = cd_ticks.borrow_mut();
-                            if use_cd && *ticks == 0 && st.countdown_remaining == 3 {
+
+                            if use_cd && !overlay_started {
+                                overlay_started = true;
+                                let _ = st.countdown_sm.begin(3);
                                 st.countdown_progress = 1.0;
+                                st.marquee_started_at = None;
+                                countdown_sec_started = Some(Instant::now());
+                                cd_l.set_text("3");
+                                cd_l.set_visible(true);
                                 if hyprland_active {
                                     let _ = crate::hyprland::preset_undecorated_window_env(
                                         crate::hyprland::COUNTDOWN_RULE,
                                         crate::hyprland::COUNTDOWN_TITLE,
                                     );
                                 }
-                                cd_w.present();
-                                let cd_center = cd_w.downgrade();
-                                let hud_anchor = hud_ref.clone();
-                                glib::idle_add_local_once(move || {
-                                    if let Some(cw) = cd_center.upgrade() {
-                                        center_x11_window_on_monitor(
-                                            &cw,
-                                            hud_anchor.upgrade().as_ref(),
-                                        );
-                                    }
-                                });
-                            }
-                            *ticks += 1;
-                            if use_cd {
-                                st.countdown_progress =
-                                    (1.0 - f64::from(*ticks) / 10.0).clamp(0.0, 1.0);
+                                let hud_opt = hud_ref.upgrade();
+                                show_countdown_overlay_on_target_display(
+                                    &cd_w,
+                                    hud_opt.as_ref(),
+                                    source_rect,
+                                );
                                 cd_r.queue_draw();
+                                return glib::ControlFlow::Continue;
                             }
-                            if !use_cd || *ticks >= 10 || start_after.is_some() {
-                                *ticks = 0;
-                                if st.countdown_remaining > 1 {
-                                    st.countdown_remaining -= 1;
-                                    st.countdown_progress = 1.0;
-                                    cd_l.set_text(&st.countdown_remaining.to_string());
-                                    cd_r.queue_draw();
-                                } else {
-                                    if start_after.is_none() {
-                                        cd_w.set_visible(false);
-                                        let mut p = pol_poll.borrow_mut();
-                                        if p.hide_bar() == HudWindowCommand::Hide {
-                                            if let Some(w) = hud_ref.upgrade() {
-                                                w.set_visible(false);
+
+                            if use_cd {
+                                match st.countdown_sm.phase {
+                                    CountdownOverlayPhase::Counting { run_id, .. } => {
+                                        let elapsed_ms = countdown_sec_started
+                                            .map(|t| t.elapsed().as_secs_f64() * 1000.0)
+                                            .unwrap_or(0.0);
+                                        if elapsed_ms >= 1000.0 {
+                                            countdown_sec_started = Some(Instant::now());
+                                            match st.countdown_sm.tick_countdown_second(run_id) {
+                                                CountdownOverlayPhase::Counting {
+                                                    value, ..
+                                                } => {
+                                                    st.countdown_progress = 1.0;
+                                                    cd_l.set_text(&value.to_string());
+                                                }
+                                                CountdownOverlayPhase::Marquee { .. } => {
+                                                    // Hide digit immediately when marquee sweep begins (#1632)
+                                                    st.countdown_progress = 0.0;
+                                                    st.marquee_started_at = Some(Instant::now());
+                                                    cd_l.set_visible(false);
+                                                }
+                                                CountdownOverlayPhase::Hidden => {}
                                             }
+                                        } else {
+                                            st.countdown_progress =
+                                                (1.0 - elapsed_ms / 1000.0).clamp(0.0, 1.0);
                                         }
-                                        let delay = capture_delay(p.session);
-                                        if !delay.is_zero() {
-                                            start_after = Some(Instant::now() + delay);
-                                            return glib::ControlFlow::Continue;
-                                        }
+                                        cd_r.queue_draw();
+                                        return glib::ControlFlow::Continue;
                                     }
-                                    st.countdown_active = false;
-                                    if let Some(cap) = st.capture.as_mut() {
-                                        if let Err(e) = cap.start_deferred_recording() {
-                                            st.start_guard.mark_idle();
-                                            pol_poll.borrow_mut().show_bar();
-                                            if let Some(w) = hud_ref.upgrade() {
-                                                w.present();
-                                            }
-                                            notice_poll.set_text(&format!("Recording error: {e}"));
-                                            notice_poll.set_visible(true);
-                                            st.capture = None;
-                                            return glib::ControlFlow::Break;
+                                    CountdownOverlayPhase::Marquee { run_id, .. } => {
+                                        let marquee_ms = st
+                                            .marquee_started_at
+                                            .map(|t| t.elapsed().as_millis() as u64)
+                                            .unwrap_or(0);
+                                        let finished =
+                                            st.countdown_sm.tick_marquee(run_id, marquee_ms);
+                                        cd_r.queue_draw();
+                                        if finished {
+                                            // Atomic surface clear frame before unmapping & arming capture (#1632)
+                                            cd_l.set_visible(false);
+                                            cd_r.queue_draw();
+                                            clear_wait_until =
+                                                Some(Instant::now() + Duration::from_millis(50));
                                         }
+                                        return glib::ControlFlow::Continue;
                                     }
-                                    st.start_guard.mark_recording_started();
-                                    pol_poll.borrow_mut().recording = true;
-                                    vis_poll(true, false);
-                                    lbl_poll.set_text("00:00");
-                                    t_cb(true);
+                                    CountdownOverlayPhase::Hidden => {}
+                                }
+                            } else if !hud_hidden_for_start {
+                                // Countdown disabled: hide HUD & honor Wayland fade delay before capture arms
+                                hud_hidden_for_start = true;
+                                cd_w.set_visible(false);
+                                let mut p = pol_poll.borrow_mut();
+                                if p.hide_bar() == HudWindowCommand::Hide {
+                                    if let Some(w) = hud_ref.upgrade() {
+                                        w.set_visible(false);
+                                    }
+                                }
+                                let delay = capture_delay(p.session);
+                                if !delay.is_zero() {
+                                    start_after = Some(Instant::now() + delay);
+                                    return glib::ControlFlow::Continue;
+                                }
+                            }
+
+                            st.countdown_active = false;
+                            st.marquee_started_at = None;
+                            if let Some(cap) = st.capture.as_mut() {
+                                if let Err(e) = cap.start_deferred_recording() {
+                                    st.start_guard.mark_idle();
+                                    st.capture = None;
+                                    drop(st_guard);
+                                    pol_poll.borrow_mut().show_bar();
+                                    if let Some(w) = hud_ref.upgrade() {
+                                        w.present();
+                                    }
+                                    notice_poll.set_text(&format!("Recording error: {e}"));
+                                    notice_poll.set_visible(true);
+                                    return glib::ControlFlow::Break;
+                                }
+                            }
+                            if st.keystroke_overlay_enabled && st.keystroke_monitor.is_none() {
+                                st.keystroke_monitor = Some(LinuxKeystrokeMonitor::start());
+                            }
+                            st.start_guard.mark_recording_started();
+                            drop(st_guard);
+                            pol_poll.borrow_mut().recording = true;
+                            vis_poll(true, false);
+                            sync_badge_poll();
+                            last_timer_text = "00:00".to_string();
+                            lbl_poll.set_text(&last_timer_text);
+                            t_cb(true);
+                            return glib::ControlFlow::Continue;
+                        }
+
+                        if !pol_poll.borrow().recording {
+                            flow = glib::ControlFlow::Break;
+                        } else {
+                            let (timer_secs, elapsed_ms, is_paused) = st
+                                .capture
+                                .as_ref()
+                                .map(|cap| {
+                                    let dur = cap.active_elapsed();
+                                    (dur.as_secs(), dur.as_millis() as u64, cap.is_paused())
+                                })
+                                .unwrap_or((0, 0, false));
+                            let mm = timer_secs / 60;
+                            let ss = timer_secs % 60;
+                            let txt = format!("{mm:02}:{ss:02}");
+                            if txt != last_timer_text {
+                                lbl_poll.set_text(&txt);
+                                last_timer_text = txt;
+                            }
+                            if let Some(samples) = st
+                                .keystroke_monitor
+                                .as_ref()
+                                .map(LinuxKeystrokeMonitor::poll_samples)
+                            {
+                                for s in samples {
+                                    if s.is_down {
+                                        if let Some(ev) = st.keystroke_session.on_key_down(
+                                            elapsed_ms,
+                                            Some(s.pressed_at_mono_ms),
+                                            s.vk,
+                                            s.modifiers,
+                                            s.extended,
+                                            false,
+                                            is_paused,
+                                            false,
+                                        ) {
+                                            live_keystroke_labels.push(ev.label);
+                                        }
+                                    } else {
+                                        st.keystroke_session.on_key_up(s.vk, s.extended);
+                                    }
                                 }
                             }
                         }
-                        return glib::ControlFlow::Continue;
                     }
-
-                    if !pol_poll.borrow().recording {
-                        return glib::ControlFlow::Break;
+                    if let Some(last_label) = live_keystroke_labels.last() {
+                        pill_poll.show_label(last_label);
                     }
-                    if let Some(cap) = st.capture.as_ref() {
-                        let secs = cap.active_elapsed().as_secs();
-                        let mm = secs / 60;
-                        let ss = secs % 60;
-                        lbl_poll.set_text(&format!("{mm:02}:{ss:02}"));
-                    }
-                    glib::ControlFlow::Continue
+                    flow
                 });
+            })
+        };
+
+        // Shared Stop Recording action (used by HUD Stop button & global StopRecording hotkey #1809)
+        let stop_recording_fn: Rc<dyn Fn() -> bool> = {
+            let pol_ref = Rc::clone(&policy);
+            let rt_ref = Rc::clone(&runtime);
+            let vis_fn = Rc::clone(&apply_recording_visuals);
+            let sync_badge = Rc::clone(&sync_marker_badge);
+            let pill_ref = Rc::clone(&live_keystroke_pill);
+            let toggle_cb = Rc::clone(&opts.on_toggle_record);
+            let finish_cb = Rc::clone(&opts.on_recording_finished);
+            let notice_ref = status_notice.clone();
+            let win_ref = window.clone();
+
+            Rc::new(move || {
+                if !pol_ref.borrow().recording {
+                    return false;
+                }
+                let (
+                    cap_opt,
+                    auto_zoom,
+                    add_to_proj,
+                    mut pending_markers,
+                    mut pending_keystrokes,
+                ) = {
+                    let mut st = rt_ref.borrow_mut();
+                    st.saving_recording = true;
+                    st.start_guard.mark_idle();
+                    drain_and_stop_keystroke_monitor(&mut st);
+                    (
+                        st.capture.take(),
+                        st.auto_zoom,
+                        st.add_to_current_project,
+                        std::mem::take(&mut st.marker_session),
+                        std::mem::take(&mut st.keystroke_session),
+                    )
+                };
+                pill_ref.hide();
+                sync_badge();
+                pol_ref.borrow_mut().recording = false;
+                vis_fn(false, false);
+                toggle_cb(false);
+                if let Some(mut cap) = cap_opt {
+                    notice_ref.set_text("Saving recording…");
+                    notice_ref.set_visible(true);
+                    match cap.stop_and_finalize(auto_zoom) {
+                        Ok(rec) => {
+                            let _ = pending_markers.flush_to_sidecar(&rec.screen_path);
+                            let _ = pending_keystrokes.flush_to_sidecar(&rec.screen_path, "linux");
+                            rt_ref.borrow_mut().saving_recording = false;
+                            notice_ref.set_visible(false);
+                            win_ref.set_visible(false);
+                            finish_cb(rec, add_to_proj);
+                        }
+                        Err(err) => {
+                            rt_ref.borrow_mut().saving_recording = false;
+                            if pol_ref.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
+                                win_ref.set_visible(true);
+                                win_ref.present();
+                            }
+                            notice_ref.set_text(&format!("Save failed: {err}"));
+                            notice_ref.set_visible(true);
+                        }
+                    }
+                } else {
+                    rt_ref.borrow_mut().saving_recording = false;
+                }
+                true
+            })
+        };
+
+        // Shared Add Marker action (`hud.marker_btn` & global AddMarker hotkey #1575 / #1809)
+        let add_marker_fn: Rc<dyn Fn() -> Option<usize>> = {
+            let pol_ref = Rc::clone(&policy);
+            let rt_ref = Rc::clone(&runtime);
+            let sync_badge = Rc::clone(&sync_marker_badge);
+            Rc::new(move || {
+                let recording = pol_ref.borrow().recording;
+                let count = {
+                    let mut st = rt_ref.borrow_mut();
+                    let Some(cap) = st.capture.as_ref() else {
+                        return None;
+                    };
+                    let paused = cap.is_paused();
+                    let elapsed_ms = cap.active_elapsed().as_secs_f64() * 1000.0;
+                    let saving = st.saving_recording;
+                    let pause_in_flight = st.pause_in_flight;
+                    st.marker_session.stamp(
+                        elapsed_ms,
+                        recording,
+                        paused,
+                        saving,
+                        pause_in_flight,
+                        None,
+                    )
+                };
+                if count.is_some() {
+                    sync_badge();
+                }
+                count
+            })
+        };
+
+        // Shared Pause / Resume action (HUD Pause button & global PauseResumeRecording hotkey #1809)
+        let toggle_pause_fn: Rc<dyn Fn() -> Option<bool>> = {
+            let pol_ref = Rc::clone(&policy);
+            let rt_ref = Rc::clone(&runtime);
+            let vis_fn = Rc::clone(&apply_recording_visuals);
+            let pill_ref = Rc::clone(&live_keystroke_pill);
+            Rc::new(move || {
+                if !pol_ref.borrow().recording {
+                    return None;
+                }
+                let next_paused = {
+                    let mut st = rt_ref.borrow_mut();
+                    st.pause_in_flight = true;
+                    let res = if let Some(cap) = st.capture.as_mut() {
+                        if cap.is_paused() {
+                            let _ = cap.resume();
+                            Some(false)
+                        } else {
+                            let _ = cap.pause();
+                            Some(true)
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(paused_now) = res {
+                        if paused_now {
+                            st.keystroke_session.on_paused();
+                        } else {
+                            let mono_ms = st
+                                .keystroke_monitor
+                                .as_ref()
+                                .map(LinuxKeystrokeMonitor::mono_ms)
+                                .unwrap_or(0);
+                            st.keystroke_session.on_resumed(mono_ms);
+                        }
+                    }
+                    st.pause_in_flight = false;
+                    res
+                };
+                if let Some(paused_now) = next_paused {
+                    if paused_now {
+                        pill_ref.hide();
+                    }
+                    vis_fn(true, paused_now);
+                }
+                next_paused
             })
         };
 
         // Wire Record / Stop button
         {
             let pol_ref = Rc::clone(&policy);
-            let rt_ref = Rc::clone(&runtime);
             let start_fn = Rc::clone(&begin_recording_session);
-            let vis_fn = Rc::clone(&apply_recording_visuals);
-            let toggle_cb = Rc::clone(&opts.on_toggle_record);
-            let finish_cb = Rc::clone(&opts.on_recording_finished);
-            let notice_ref = status_notice.clone();
-            let win_ref = window.clone();
+            let stop_fn = Rc::clone(&stop_recording_fn);
 
             record_btn.connect_clicked(move |_| {
-                let was_recording = pol_ref.borrow().recording;
-                if !was_recording {
+                if !pol_ref.borrow().recording {
                     start_fn(false);
                 } else {
-                    pol_ref.borrow_mut().recording = false;
-                    vis_fn(false, false);
-                    toggle_cb(false);
-                    let (cap_opt, auto_zoom, add_to_proj) = {
-                        let mut st = rt_ref.borrow_mut();
-                        st.start_guard.mark_idle();
-                        (st.capture.take(), st.auto_zoom, st.add_to_current_project)
-                    };
-                    if let Some(mut cap) = cap_opt {
-                        notice_ref.set_text("Saving recording…");
-                        notice_ref.set_visible(true);
-                        match cap.stop_and_finalize(auto_zoom) {
-                            Ok(rec) => {
-                                notice_ref.set_visible(false);
-                                win_ref.set_visible(false);
-                                finish_cb(rec, add_to_proj);
-                            }
-                            Err(err) => {
-                                if pol_ref.borrow_mut().show_bar() == HudWindowCommand::ShowAndPresent {
-                                    win_ref.set_visible(true);
-                                    win_ref.present();
-                                }
-                                notice_ref.set_text(&format!("Save failed: {err}"));
-                                notice_ref.set_visible(true);
-                            }
-                        }
-                    }
+                    stop_fn();
                 }
             });
         }
 
         // Wire Pause / Resume
         {
-            let rt_ref = Rc::clone(&runtime);
-            let vis_fn = Rc::clone(&apply_recording_visuals);
+            let pause_fn = Rc::clone(&toggle_pause_fn);
             pause_btn.connect_clicked(move |_| {
-                let mut st = rt_ref.borrow_mut();
-                if let Some(cap) = st.capture.as_mut() {
-                    if cap.is_paused() {
-                        let _ = cap.resume();
-                        vis_fn(true, false);
-                    } else {
-                        let _ = cap.pause();
-                        vis_fn(true, true);
-                    }
-                }
+                let _ = pause_fn();
+            });
+        }
+
+        // Wire Add Timeline Marker button (`hud.marker_btn`, PR #1575)
+        {
+            let marker_fn = Rc::clone(&add_marker_fn);
+            marker_btn.connect_clicked(move |_| {
+                let _ = marker_fn();
             });
         }
 
@@ -3100,11 +3527,13 @@ impl HudWindowWidget {
             let rt_ref = Rc::clone(&runtime);
             let start_fn = Rc::clone(&begin_recording_session);
             let vis_fn = Rc::clone(&apply_recording_visuals);
+            let sync_badge = Rc::clone(&sync_marker_badge);
+            let pill_ref = Rc::clone(&live_keystroke_pill);
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
             let finish_cb = Rc::clone(&opts.on_recording_finished);
             let win_ref = window.clone();
             restart_btn.connect_clicked(move |_| {
-                let (cap, auto_zoom, add_to_proj) = {
+                let (cap, auto_zoom, add_to_proj, mut old_markers, mut old_keystrokes) = {
                     let mut st = rt_ref.borrow_mut();
                     let restore_token = st
                         .capture
@@ -3113,10 +3542,24 @@ impl HudWindowWidget {
                     if !st.start_guard.begin_restart(restore_token, hyprland_active) {
                         return;
                     }
-                    (st.capture.take(), st.auto_zoom, st.add_to_current_project)
+                    drain_and_stop_keystroke_monitor(&mut st);
+                    (
+                        st.capture.take(),
+                        st.auto_zoom,
+                        st.add_to_current_project,
+                        std::mem::take(&mut st.marker_session),
+                        std::mem::take(&mut st.keystroke_session),
+                    )
                 };
+                pill_ref.hide();
+                sync_badge();
                 // Finished rather than deleted: it is all there is if the new take cannot start.
-                let mut replaced = cap.and_then(|mut cap| cap.stop_and_finalize(auto_zoom).ok());
+                let mut replaced = cap.and_then(|mut cap| {
+                    let rec = cap.stop_and_finalize(auto_zoom).ok()?;
+                    let _ = old_markers.flush_to_sidecar(&rec.screen_path);
+                    let _ = old_keystrokes.flush_to_sidecar(&rec.screen_path, "linux");
+                    Some(rec)
+                });
                 pol_ref.borrow_mut().recording = false;
                 start_fn(true);
 
@@ -3157,14 +3600,25 @@ impl HudWindowWidget {
             let pol_ref = Rc::clone(&policy);
             let rt_ref = Rc::clone(&runtime);
             let vis_fn = Rc::clone(&apply_recording_visuals);
+            let sync_badge = Rc::clone(&sync_marker_badge);
+            let pill_ref = Rc::clone(&live_keystroke_pill);
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
             let cd_w = countdown_win.clone();
+            let cd_l = countdown_label.clone();
+            let cd_r = countdown_ring_area.clone();
             let win_ref = window.clone();
             cancel_btn.connect_clicked(move |_| {
                 {
                     let mut st = rt_ref.borrow_mut();
                     st.countdown_active = false;
                     st.start_guard.mark_idle();
+                    st.countdown_sm.cancel();
+                    st.marquee_started_at = None;
+                    st.marker_session.reset_for_new_take();
+                    st.keystroke_session.reset_for_new_take();
+                    if let Some(mon) = st.keystroke_monitor.take() {
+                        mon.stop();
+                    }
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
@@ -3174,7 +3628,9 @@ impl HudWindowWidget {
                         }
                     }
                 }
-                cd_w.set_visible(false);
+                pill_ref.hide();
+                sync_badge();
+                hide_countdown_overlay_atomically(&cd_w, &cd_l, &cd_r);
                 {
                     let mut p = pol_ref.borrow_mut();
                     p.recording = false;
@@ -3194,6 +3650,9 @@ impl HudWindowWidget {
             let win_ref = window.clone();
             let cam_w = floating_camera_win.clone();
             let cd_w = countdown_win.clone();
+            let cd_l = countdown_label.clone();
+            let cd_r = countdown_ring_area.clone();
+            let pill_ref = Rc::clone(&live_keystroke_pill);
             let pol_ref = Rc::clone(&policy);
             let rt_ref = Rc::clone(&runtime);
             studio_btn.connect_clicked(move |_| {
@@ -3201,11 +3660,17 @@ impl HudWindowWidget {
                     let mut st = rt_ref.borrow_mut();
                     st.countdown_active = false;
                     st.start_guard.mark_idle();
+                    st.countdown_sm.cancel();
+                    st.marquee_started_at = None;
+                    if let Some(mon) = st.keystroke_monitor.take() {
+                        mon.stop();
+                    }
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
                 }
-                cd_w.set_visible(false);
+                pill_ref.hide();
+                hide_countdown_overlay_atomically(&cd_w, &cd_l, &cd_r);
                 win_ref.set_visible(false);
                 cam_w.set_visible(false);
                 st_cb();
@@ -3242,12 +3707,17 @@ impl HudWindowWidget {
             let notes_w = notes_win.clone();
             let cd_w = countdown_win.clone();
             let panel_w = settings_panel_win.clone();
+            let pill_ref = Rc::clone(&live_keystroke_pill);
             let rt_ref = Rc::clone(&runtime);
             Rc::new(move || {
                 force_ref.set(true);
                 {
                     let mut st = rt_ref.borrow_mut();
                     st.start_guard.mark_idle();
+                    st.countdown_sm.cancel();
+                    if let Some(mon) = st.keystroke_monitor.take() {
+                        mon.stop();
+                    }
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
@@ -3256,8 +3726,10 @@ impl HudWindowWidget {
                 if let Some(panel) = panel_w.as_ref() {
                     panel.close();
                 }
+                pill_ref.close();
                 cam_w.close();
                 notes_w.close();
+                cd_w.unfullscreen();
                 cd_w.close();
                 win_ref.close();
             })
@@ -3268,11 +3740,15 @@ impl HudWindowWidget {
             let rt_ref = Rc::clone(&runtime);
             let qg_ref = Rc::clone(&quit_guard);
             let vis_fn = Rc::clone(&apply_recording_visuals);
+            let sync_badge = Rc::clone(&sync_marker_badge);
+            let pill_ref = Rc::clone(&live_keystroke_pill);
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
             let finish_cb = Rc::clone(&opts.on_recording_finished);
             let notice_ref = status_notice.clone();
             let win_ref = window.clone();
             let cd_w = countdown_win.clone();
+            let cd_l = countdown_label.clone();
+            let cd_r = countdown_ring_area.clone();
 
             Rc::new(move |parent: Option<gtk4::Widget>, proceed: Rc<dyn Fn()>| {
                 let recording_active = pol_ref.borrow().recording
@@ -3302,11 +3778,15 @@ impl HudWindowWidget {
                         let rt_r = Rc::clone(&rt_ref);
                         let qg_r = Rc::clone(&qg_ref);
                         let vis_r = Rc::clone(&vis_fn);
+                        let badge_r = Rc::clone(&sync_badge);
+                        let pill_r = Rc::clone(&pill_ref);
                         let toggle_r = Rc::clone(&toggle_cb);
                         let finish_r = Rc::clone(&finish_cb);
                         let notice_r = notice_ref.clone();
                         let win_r = win_ref.clone();
-                        let cd_r = cd_w.clone();
+                        let cd_r_win = cd_w.clone();
+                        let cd_r_lbl = cd_l.clone();
+                        let cd_r_ring = cd_r.clone();
                         let proceed_r = Rc::clone(&proceed);
                         let retry_parent = present_parent.clone();
 
@@ -3319,32 +3799,64 @@ impl HudWindowWidget {
                                         let mut st = rt_r.borrow_mut();
                                         st.countdown_active = false;
                                         st.start_guard.mark_idle();
+                                        st.countdown_sm.cancel();
+                                        st.marquee_started_at = None;
+                                        st.marker_session.reset_for_new_take();
+                                        st.keystroke_session.reset_for_new_take();
+                                        if let Some(mon) = st.keystroke_monitor.take() {
+                                            mon.stop();
+                                        }
                                         if let Some(mut cap) = st.capture.take() {
                                             cap.cancel_and_cleanup();
                                         }
                                     }
-                                    cd_r.set_visible(false);
+                                    pill_r.hide();
+                                    badge_r();
+                                    hide_countdown_overlay_atomically(
+                                        &cd_r_win,
+                                        &cd_r_lbl,
+                                        &cd_r_ring,
+                                    );
                                     pol_r.borrow_mut().recording = false;
                                     vis_r(false, false);
                                     toggle_r(false);
                                     proceed_r();
                                 }
                                 RecordingQuitResolution::SaveBeforeQuit => {
-                                    pol_r.borrow_mut().recording = false;
-                                    vis_r(false, false);
-                                    toggle_r(false);
-                                    let (cap_opt, auto_zoom, add_to_proj) = {
+                                    let (
+                                        cap_opt,
+                                        auto_zoom,
+                                        add_to_proj,
+                                        pending_markers,
+                                        pending_keystrokes,
+                                    ) = {
                                         let mut st = rt_r.borrow_mut();
+                                        st.saving_recording = true;
                                         st.countdown_active = false;
                                         st.start_guard.mark_idle();
+                                        st.countdown_sm.cancel();
+                                        st.marquee_started_at = None;
+                                        drain_and_stop_keystroke_monitor(&mut st);
                                         (
                                             st.capture.take(),
                                             st.auto_zoom,
                                             st.add_to_current_project,
+                                            std::mem::take(&mut st.marker_session),
+                                            std::mem::take(&mut st.keystroke_session),
                                         )
                                     };
-                                    cd_r.set_visible(false);
+                                    pill_r.hide();
+                                    badge_r();
+                                    pol_r.borrow_mut().recording = false;
+                                    vis_r(false, false);
+                                    toggle_r(false);
+                                    hide_countdown_overlay_atomically(
+                                        &cd_r_win,
+                                        &cd_r_lbl,
+                                        &cd_r_ring,
+                                    );
                                     let Some(mut cap) = cap_opt else {
+                                        rt_r.borrow_mut().saving_recording = false;
                                         let _ = qg_r.borrow_mut().finish_save(true);
                                         proceed_r();
                                         return;
@@ -3358,7 +3870,10 @@ impl HudWindowWidget {
                                             .map_err(|e| format!("{e:#}"));
                                         let _ = tx.send(res);
                                     });
+                                    let mut pending_markers = Some(pending_markers);
+                                    let mut pending_keystrokes = Some(pending_keystrokes);
                                     let qg_poll = Rc::clone(&qg_r);
+                                    let rt_save_poll = Rc::clone(&rt_r);
                                     let finish_poll = Rc::clone(&finish_r);
                                     let notice_poll = notice_r.clone();
                                     let pol_poll = Rc::clone(&pol_r);
@@ -3370,6 +3885,16 @@ impl HudWindowWidget {
                                         Duration::from_millis(40),
                                         move || match rx.try_recv() {
                                             Ok(Ok(rec)) => {
+                                                if let Some(mut ms) = pending_markers.take() {
+                                                    let _ = ms.flush_to_sidecar(&rec.screen_path);
+                                                }
+                                                if let Some(mut ks) = pending_keystrokes.take() {
+                                                    let _ = ks.flush_to_sidecar(
+                                                        &rec.screen_path,
+                                                        "linux",
+                                                    );
+                                                }
+                                                rt_save_poll.borrow_mut().saving_recording = false;
                                                 notice_poll.set_visible(false);
                                                 finish_poll(rec, add_to_proj);
                                                 let _ = qg_poll.borrow_mut().finish_save(true);
@@ -3377,6 +3902,7 @@ impl HudWindowWidget {
                                                 glib::ControlFlow::Break
                                             }
                                             Ok(Err(err_msg)) => {
+                                                rt_save_poll.borrow_mut().saving_recording = false;
                                                 let _ = qg_poll.borrow_mut().finish_save(false);
                                                 if pol_poll.borrow_mut().show_bar()
                                                     == HudWindowCommand::ShowAndPresent
@@ -3417,6 +3943,7 @@ impl HudWindowWidget {
                                                 glib::ControlFlow::Continue
                                             }
                                             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                                rt_save_poll.borrow_mut().saving_recording = false;
                                                 let _ = qg_poll.borrow_mut().finish_save(false);
                                                 let _ = qg_poll
                                                     .borrow_mut()
@@ -3496,6 +4023,7 @@ impl HudWindowWidget {
             sys_audio_btn,
             auto_zoom_switch: az_switch,
             countdown_switch,
+            keystrokes_switch,
             rec_dir_label: rec_dir_lbl,
             mic_btn,
             mic_vu_area,
@@ -3510,6 +4038,8 @@ impl HudWindowWidget {
             record_btn,
             record_label,
             pause_btn,
+            marker_btn,
+            marker_badge_label,
             restart_btn,
             cancel_btn,
             studio_btn,
@@ -3525,6 +4055,7 @@ impl HudWindowWidget {
             cam_bubble_close_btn,
             countdown_win,
             countdown_label,
+            live_keystroke_pill,
             notes_win,
             notes_toolbar,
             notes_play_btn,
@@ -3539,6 +4070,9 @@ impl HudWindowWidget {
             config_dir: opts.config_dir,
             begin_recording: begin_recording_session,
             settings_panel_win,
+            stop_recording_fn,
+            toggle_pause_fn,
+            add_marker_fn,
             runtime,
             quit_guard,
             close_hud_fn: close_hud,
@@ -3596,6 +4130,14 @@ impl HudWindowWidget {
 
     pub fn countdown_enabled(&self) -> bool {
         self.runtime.borrow().countdown_enabled
+    }
+
+    pub fn keystroke_overlay_enabled(&self) -> bool {
+        self.runtime.borrow().keystroke_overlay_enabled
+    }
+
+    pub fn marker_count(&self) -> usize {
+        self.runtime.borrow().marker_session.count()
     }
 
     pub fn selected_mic(&self) -> Option<String> {
@@ -3665,6 +4207,9 @@ impl HudWindowWidget {
         self.cursor_btn.set_active(options.editable_cursor);
         self.auto_zoom_switch.set_active(options.auto_zoom);
         self.countdown_switch.set_active(options.countdown_sec >= 3);
+        self.runtime.borrow_mut().keystroke_overlay_enabled = options.keystroke_overlay_enabled;
+        self.keystrokes_switch
+            .set_active(options.keystroke_overlay_enabled);
     }
 
     /// Immediately trigger recording capture (opening the XDG `ScreenCast` portal on Wayland,
@@ -3681,6 +4226,47 @@ impl HudWindowWidget {
         }
         (self.begin_recording)(false);
         true
+    }
+
+    /// Stop an active recording immediately (global `StopRecording` hotkey, PR #1809).
+    pub fn stop_recording_now(&self) -> bool {
+        (self.stop_recording_fn)()
+    }
+
+    /// Toggle pause/resume on an active recording (global `PauseResumeRecording` hotkey, PR #1809).
+    /// Returns `Some(true)` if now paused, `Some(false)` if resumed, or `None` if not recording.
+    pub fn toggle_pause_recording(&self) -> Option<bool> {
+        (self.toggle_pause_fn)()
+    }
+
+    /// Stamp a live timeline marker at the current pause-excluded recording clock (PR #1575 / #1809).
+    pub fn add_live_marker(&self) -> Option<usize> {
+        (self.add_marker_fn)()
+    }
+
+    /// Move the HUD bar to the bottom-center of the active cursor display on X11 (PR #1820).
+    /// Gracefully a no-op on Wayland where global pointer coordinates are unavailable.
+    pub fn move_to_cursor_display(&self, force_initial: bool) {
+        let session = self.policy.borrow().session;
+        let win_weak = self.window.downgrade();
+        let rt_ref = Rc::clone(&self.runtime);
+        if self.window.is_mapped() {
+            let is_dragging = rt_ref.borrow().is_dragging;
+            move_hud_window_to_cursor_display(&self.window, session, is_dragging, force_initial);
+        }
+        glib::idle_add_local_once(move || {
+            if let Some(w) = win_weak.upgrade() {
+                let is_dragging = rt_ref.borrow().is_dragging;
+                move_hud_window_to_cursor_display(&w, session, is_dragging, force_initial);
+            }
+        });
+    }
+
+    /// Present the HUD bar and place it on the active cursor display on launch (PR #1820).
+    pub fn present_on_cursor_display(&self) {
+        self.window.set_visible(true);
+        self.window.present();
+        self.move_to_cursor_display(true);
     }
 
     /// Hand off from the editor's Record tab to the floating HUD.
@@ -3738,10 +4324,151 @@ impl HudWindowWidget {
             } else {
                 self.window.set_visible(true);
                 self.window.present();
+                self.move_to_cursor_display(false);
             }
         }
         // Floating live camera preview window remains disabled on Linux.
         self.floating_camera_win.set_visible(false);
+    }
+
+    /// Alias emphasizing cursor-display reactivation placement on X11 (PR #1820).
+    pub fn restore_wayland_safe_on_cursor_display(&self) {
+        self.restore_wayland_safe();
+    }
+}
+
+fn drain_and_stop_keystroke_monitor(st: &mut HudRuntimeState) {
+    if let Some(mon) = st.keystroke_monitor.take() {
+        if let Some(cap) = st.capture.as_ref() {
+            let elapsed_ms = cap.active_elapsed().as_millis() as u64;
+            let is_paused = cap.is_paused();
+            for s in mon.poll_samples() {
+                if s.is_down {
+                    let _ = st.keystroke_session.on_key_down(
+                        elapsed_ms,
+                        Some(s.pressed_at_mono_ms),
+                        s.vk,
+                        s.modifiers,
+                        s.extended,
+                        false,
+                        is_paused,
+                        false,
+                    );
+                } else {
+                    st.keystroke_session.on_key_up(s.vk, s.extended);
+                }
+            }
+        }
+        mon.stop();
+    }
+}
+
+fn move_hud_window_to_cursor_display(
+    win: &gtk4::Window,
+    session: DesktopSessionKind,
+    is_dragging: bool,
+    force_initial: bool,
+) {
+    if matches!(session, DesktopSessionKind::Wayland) || !win.is_mapped() {
+        return;
+    }
+    let is_minimized = win
+        .surface()
+        .and_downcast::<gdk::Toplevel>()
+        .is_some_and(|t| t.state().contains(gdk::ToplevelState::MINIMIZED));
+    let display = win
+        .surface()
+        .map(|s| s.display())
+        .unwrap_or_else(|| gtk4::prelude::WidgetExt::display(win));
+    let Some((cur_id, cursor_mon)) =
+        resolve_x11_monitors_and_cursor(&display, win.surface().as_ref())
+    else {
+        return;
+    };
+    let (_, nat_w, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
+    let (_, nat_h, _, _) = win.measure(gtk4::Orientation::Vertical, -1);
+    let hud_w = nat_w.max(win.width()).max(320) as f32;
+    let hud_h = nat_h.max(win.height()).max(54) as f32;
+    let Some(target) = compute_hud_cursor_display_target(
+        cur_id,
+        &cursor_mon,
+        hud_w,
+        hud_h,
+        is_dragging,
+        is_minimized,
+        session,
+        force_initial,
+    ) else {
+        return;
+    };
+    let sf = cursor_mon.scale.max(1) as f32;
+    let _ = move_x11_window(
+        win,
+        (target.x * sf).round() as i32,
+        (target.y * sf).round() as i32,
+    );
+}
+
+fn hide_countdown_overlay_atomically(
+    cd_win: &gtk4::Window,
+    cd_label: &gtk4::Label,
+    cd_ring: &gtk4::DrawingArea,
+) {
+    cd_label.set_visible(false);
+    cd_ring.queue_draw();
+    cd_win.unfullscreen();
+    cd_win.set_visible(false);
+}
+
+fn show_countdown_overlay_on_target_display(
+    cd_win: &gtk4::Window,
+    hud_win: Option<&gtk4::Window>,
+    source_rect: Option<(i32, i32, i32, i32)>,
+) {
+    let display = hud_win
+        .and_then(|w| w.surface().map(|s| s.display()))
+        .or_else(gdk::Display::default);
+    let target_monitor = display.as_ref().and_then(|d| {
+        source_rect
+            .and_then(|(sx, sy, sw, sh)| {
+                resolve_monitor_for_point(d, sx + sw / 2, sy + sh / 2)
+            })
+            .or_else(|| {
+                hud_win
+                    .and_then(|w| w.surface())
+                    .and_then(|s| d.monitor_at_surface(&s))
+            })
+            .or_else(|| d.monitors().item(0).and_downcast::<gdk::Monitor>())
+    });
+
+    let is_x11_display = display
+        .as_ref()
+        .is_some_and(|d| d.type_().name().starts_with("GdkX11"));
+
+    if let Some(mon) = target_monitor {
+        let g = mon.geometry();
+        let scale = mon.scale_factor().max(1);
+        if is_x11_display {
+            cd_win.set_default_size(g.width().max(240), g.height().max(256));
+            cd_win.present();
+            let cd_weak = cd_win.downgrade();
+            let (gx, gy, gw, gh) = (
+                g.x() * scale,
+                g.y() * scale,
+                g.width().max(240) * scale,
+                g.height().max(256) * scale,
+            );
+            glib::idle_add_local_once(move || {
+                if let Some(cw) = cd_weak.upgrade() {
+                    let _ = move_and_resize_x11_window(&cw, gx, gy, gw, gh);
+                }
+            });
+        } else {
+            cd_win.present();
+            cd_win.fullscreen_on_monitor(&mon);
+        }
+    } else {
+        cd_win.present();
     }
 }
 
@@ -3893,76 +4620,6 @@ pub fn center_rect_on_monitor(w: i32, h: i32, monitor_rect: (i32, i32, i32, i32)
     (cx, cy)
 }
 
-#[cfg(target_os = "linux")]
-fn center_x11_window_on_monitor(win: &gtk4::Window, anchor_win: Option<&gtk4::Window>) {
-    use std::ffi::c_void;
-
-    if !win.is_mapped() {
-        return;
-    }
-    let Some(surface) = win.surface() else {
-        return;
-    };
-    let display = surface.display();
-    if !surface.type_().name().starts_with("GdkX11")
-        || !display.type_().name().starts_with("GdkX11")
-    {
-        return;
-    }
-    let anchor_surface = anchor_win.and_then(|w| w.surface());
-    let Some(monitor) = anchor_surface
-        .as_ref()
-        .and_then(|s| display.monitor_at_surface(s))
-        .or_else(|| display.monitor_at_surface(&surface))
-        .or_else(|| display.monitors().item(0).and_downcast::<gdk::Monitor>())
-    else {
-        return;
-    };
-
-    let scale = monitor.scale_factor().max(1);
-    let geom = monitor.geometry();
-    let mon_dev = (
-        geom.x() * scale,
-        geom.y() * scale,
-        geom.width() * scale,
-        geom.height() * scale,
-    );
-    let (_, nat_w, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
-    let (_, nat_h, _, _) = win.measure(gtk4::Orientation::Vertical, -1);
-    let w_dev = nat_w.max(CountdownOverlayGeometry::DEFAULT.panel_w) * scale;
-    let h_dev = nat_h.max(CountdownOverlayGeometry::DEFAULT.panel_h) * scale;
-    let (cx, cy) = center_rect_on_monitor(w_dev, h_dev, mon_dev);
-
-    type GdkX11DisplayGetXDisplayFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
-    type GdkX11SurfaceGetXidFn = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
-    type XMoveWindowFn =
-        unsafe extern "C" fn(*mut c_void, libc::c_ulong, libc::c_int, libc::c_int) -> libc::c_int;
-    type XFlushFn = unsafe extern "C" fn(*mut c_void) -> libc::c_int;
-
-    unsafe {
-        let p_disp = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_display_get_xdisplay".as_ptr());
-        let p_xid = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr());
-        let p_move = libc::dlsym(libc::RTLD_DEFAULT, c"XMoveWindow".as_ptr());
-        let p_flush = libc::dlsym(libc::RTLD_DEFAULT, c"XFlush".as_ptr());
-        if p_disp.is_null() || p_xid.is_null() || p_move.is_null() || p_flush.is_null() {
-            return;
-        }
-        let get_xdisplay: GdkX11DisplayGetXDisplayFn = std::mem::transmute(p_disp);
-        let get_xid: GdkX11SurfaceGetXidFn = std::mem::transmute(p_xid);
-        let move_window: XMoveWindowFn = std::mem::transmute(p_move);
-        let flush: XFlushFn = std::mem::transmute(p_flush);
-        let xdisplay = get_xdisplay(glib::object::ObjectType::as_ptr(&display).cast::<c_void>());
-        let xid = get_xid(glib::object::ObjectType::as_ptr(&surface).cast::<c_void>());
-        if !xdisplay.is_null() && xid != 0 {
-            move_window(xdisplay, xid, cx, cy);
-            flush(xdisplay);
-        }
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn center_x11_window_on_monitor(_win: &gtk4::Window, _anchor_win: Option<&gtk4::Window>) {}
-
 /// Compute uniform aspect-preserving cover transform `(scale, dx, dy)` so a `(src_w, src_h)`
 /// 16:9 camera feed fills `(dst_w, dst_h)` without horizontal/vertical squish.
 pub fn compute_cover_transform(dst_w: f64, dst_h: f64, src_w: f64, src_h: f64) -> (f64, f64, f64) {
@@ -3974,6 +4631,107 @@ pub fn compute_cover_transform(dst_w: f64, dst_h: f64, src_w: f64, src_h: f64) -
     (scale, dx, dy)
 }
 
+fn draw_countdown_overlay(
+    cr: &gtk4::cairo::Context,
+    w: f64,
+    h: f64,
+    phase: CountdownOverlayPhase,
+    progress: f64,
+    esc_hint: &str,
+) {
+    // Always clear the overlay surface atomically before painting so no stale digit or marquee
+    // pixel ever leaks across frames or into capture frame 1 (PR #1632).
+    let _ = cr.save();
+    cr.set_operator(gtk4::cairo::Operator::Clear);
+    let _ = cr.paint();
+    let _ = cr.restore();
+
+    match phase {
+        CountdownOverlayPhase::Hidden => {}
+        CountdownOverlayPhase::Counting { .. } => {
+            draw_countdown_progress_ring(cr, w, h, progress, esc_hint);
+        }
+        CountdownOverlayPhase::Marquee { elapsed_ms, .. } => {
+            draw_recording_marquee_ring_cairo(cr, w, h, marquee_ring_sweep_state(elapsed_ms));
+        }
+    }
+}
+
+/// Draw the ~1.3s sky-cyan animated border marquee ring around the target display (PR #1632).
+pub fn draw_recording_marquee_ring_cairo(
+    cr: &gtk4::cairo::Context,
+    w: f64,
+    h: f64,
+    sample: MarqueeRingSample,
+) {
+    let opacity = f64::from(sample.opacity).clamp(0.0, 1.0);
+    if opacity <= 0.001 || w < 16.0 || h < 16.0 {
+        return;
+    }
+    let border = f64::from(sample.border_px).max(2.0);
+    let inset = border * 0.5 + 2.0;
+    let rw = (w - inset * 2.0).max(4.0);
+    let rh = (h - inset * 2.0).max(4.0);
+    let r = f64::from(sample.corner_radius_px)
+        .min(rw * 0.25)
+        .min(rh * 0.25);
+
+    let pr = f64::from((RECORDING_MARQUEE_COLOR_PRIMARY >> 16) & 0xFF) / 255.0;
+    let pg = f64::from((RECORDING_MARQUEE_COLOR_PRIMARY >> 8) & 0xFF) / 255.0;
+    let pb = f64::from(RECORDING_MARQUEE_COLOR_PRIMARY & 0xFF) / 255.0;
+    let hr = f64::from((RECORDING_MARQUEE_COLOR_HIGHLIGHT >> 16) & 0xFF) / 255.0;
+    let hg = f64::from((RECORDING_MARQUEE_COLOR_HIGHLIGHT >> 8) & 0xFF) / 255.0;
+    let hb = f64::from(RECORDING_MARQUEE_COLOR_HIGHLIGHT & 0xFF) / 255.0;
+
+    let trace_rounded_rect = |cr: &gtk4::cairo::Context, x: f64, y: f64, rw: f64, rh: f64, rad: f64| {
+        let deg = std::f64::consts::PI / 180.0;
+        cr.new_sub_path();
+        cr.arc(x + rw - rad, y + rad, rad, -90.0 * deg, 0.0);
+        cr.arc(x + rw - rad, y + rh - rad, rad, 0.0, 90.0 * deg);
+        cr.arc(x + rad, y + rh - rad, rad, 90.0 * deg, 180.0 * deg);
+        cr.arc(x + rad, y + rad, rad, 180.0 * deg, 270.0 * deg);
+        cr.close_path();
+    };
+
+    // Subtle full-perimeter sky-cyan glow base
+    trace_rounded_rect(cr, inset, inset, rw, rh, r);
+    cr.set_source_rgba(pr, pg, pb, 0.24 * opacity);
+    cr.set_line_width(border + 4.0);
+    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+    let _ = cr.stroke();
+
+    // Rotating luminous beam sweeping 1.5 turns around the target display perimeter
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let radius = w.hypot(h) * 0.5;
+    let angle = f64::from(sample.sweep_radians) - std::f64::consts::FRAC_PI_2;
+    let dx = angle.cos() * radius;
+    let dy = angle.sin() * radius;
+    let grad = gtk4::cairo::LinearGradient::new(cx - dx, cy - dy, cx + dx, cy + dy);
+    grad.add_color_stop_rgba(0.0, pr, pg, pb, 0.05 * opacity);
+    grad.add_color_stop_rgba(0.32, pr, pg, pb, 0.22 * opacity);
+    grad.add_color_stop_rgba(0.68, pr, pg, pb, 0.90 * opacity);
+    grad.add_color_stop_rgba(0.90, hr, hg, hb, 0.98 * opacity);
+    grad.add_color_stop_rgba(1.0, pr, pg, pb, 0.72 * opacity);
+
+    trace_rounded_rect(cr, inset, inset, rw, rh, r);
+    let _ = cr.set_source(&grad);
+    cr.set_line_width(border);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+    let _ = cr.stroke();
+
+    // Crisp inner highlight rim
+    let inner_inset = inset + border * 0.5;
+    let irw = (w - inner_inset * 2.0).max(2.0);
+    let irh = (h - inner_inset * 2.0).max(2.0);
+    let ir = (r - border * 0.5).max(2.0).min(irw * 0.25).min(irh * 0.25);
+    trace_rounded_rect(cr, inner_inset, inner_inset, irw, irh, ir);
+    cr.set_source_rgba(hr, hg, hb, 0.35 * opacity);
+    cr.set_line_width(1.25);
+    let _ = cr.stroke();
+}
+
 fn draw_countdown_progress_ring(
     cr: &gtk4::cairo::Context,
     w: f64,
@@ -3983,7 +4741,7 @@ fn draw_countdown_progress_ring(
 ) {
     let geom = CountdownOverlayGeometry::DEFAULT;
     let cx = w * 0.5;
-    let cy = geom.ring_center_y.min(h * 0.45);
+    let cy = (h * 0.5 - 18.0).max(geom.ring_radius + geom.outer_margin);
     let r = geom.ring_radius.min((w.min(h) * 0.5) - geom.outer_margin);
     if r <= 8.0 {
         return;
@@ -4463,5 +5221,56 @@ mod tests {
         assert_eq!(guard.consume_restore_token(true), None);
         guard.mark_idle();
         assert!(guard.can_start_fresh());
+    }
+
+    #[test]
+    fn countdown_marquee_ring_draws_border_and_hidden_clears_surface_atomically() {
+        let mut surf =
+            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 320, 200).unwrap();
+        {
+            let cr = gtk4::cairo::Context::new(&surf).unwrap();
+            draw_countdown_overlay(
+                &cr,
+                320.0,
+                200.0,
+                CountdownOverlayPhase::Marquee {
+                    run_id: 1,
+                    elapsed_ms: 400,
+                },
+                0.0,
+                "Esc to cancel",
+            );
+        }
+        surf.flush();
+        let painted_alpha = {
+            let data = surf.data().unwrap();
+            data.chunks_exact(4).filter(|px| px[3] > 0).count()
+        };
+        assert!(
+            painted_alpha > 200,
+            "marquee ring phase must paint visible perimeter border pixels"
+        );
+
+        // Transitioning to Hidden must atomically clear every pixel to transparent before frame 1.
+        {
+            let cr = gtk4::cairo::Context::new(&surf).unwrap();
+            draw_countdown_overlay(
+                &cr,
+                320.0,
+                200.0,
+                CountdownOverlayPhase::Hidden,
+                0.0,
+                "Esc to cancel",
+            );
+        }
+        surf.flush();
+        let remaining_alpha = {
+            let data = surf.data().unwrap();
+            data.chunks_exact(4).filter(|px| px[3] > 0).count()
+        };
+        assert_eq!(
+            remaining_alpha, 0,
+            "Hidden phase must clear Cairo surface to 0 alpha before capture arms"
+        );
     }
 }

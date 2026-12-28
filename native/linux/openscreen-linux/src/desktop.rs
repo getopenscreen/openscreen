@@ -3,15 +3,30 @@
 //! - `org.kde.StatusNotifierItem` D-Bus tray icon via pure-Rust `zbus`
 //! - `org.freedesktop.portal.GlobalShortcuts` portal via `ashpd`
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::mpsc::Sender;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use ashpd::WindowIdentifier;
 use futures_util::StreamExt;
-use gtk4::gdk::prelude::*;
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::prelude::*;
+use openscreen_app::hud_bounds::{
+    build_hotkey_notice, hud_default_bounds_for_work_area, should_move_hud_to_cursor_display,
+    DisplayWorkArea, HotkeyNoticeKind, HudWindowRect,
+};
+use openscreen_app::shortcuts_store::{KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap};
+use openscreen_core::keystrokes::{
+    DEFAULT_KEYSTROKE_BADGE_DURATION_MS, KEY_MOD_ALT, KEY_MOD_CTRL, KEY_MOD_META, KEY_MOD_SHIFT,
+};
 use zbus::interface;
 use zbus::zvariant::{ObjectPath, OwnedValue, Str, StructureBuilder, Value};
 
@@ -749,19 +764,77 @@ pub struct ShortcutSpec {
     pub preferred_trigger: String,
 }
 
+/// Canonical XDG Desktop Portal `GlobalShortcuts` identifier for each global `ShortcutActionId` (PR #1809).
+pub fn global_shortcut_portal_id(action: ShortcutActionId) -> &'static str {
+    match action {
+        ShortcutActionId::StartRecording => "start-recording",
+        ShortcutActionId::PauseResumeRecording => "pause-resume-recording",
+        ShortcutActionId::StopRecording => "stop-recording",
+        ShortcutActionId::AddMarker => "add-marker",
+        ShortcutActionId::ToggleRecording => "toggle-hud",
+        _ => "toggle-hud",
+    }
+}
+
+/// Map an incoming portal / X11 shortcut identifier back to its canonical `ShortcutActionId`.
+pub fn shortcut_action_from_portal_id(id: &str) -> Option<ShortcutActionId> {
+    match id {
+        "start-recording" | "toggle-record" => Some(ShortcutActionId::StartRecording),
+        "pause-resume-recording" => Some(ShortcutActionId::PauseResumeRecording),
+        "stop-recording" => Some(ShortcutActionId::StopRecording),
+        "add-marker" => Some(ShortcutActionId::AddMarker),
+        "toggle-hud" | "open-app" => Some(ShortcutActionId::ToggleRecording),
+        _ => None,
+    }
+}
+
+/// Build the 5 canonical `GlobalShortcuts` specs from a `ShortcutMap` using
+/// `ShortcutBinding::to_xdg_portal_trigger()` (PR #1809).
+pub fn shortcut_specs_from_map(map: &ShortcutMap) -> Vec<ShortcutSpec> {
+    ShortcutActionId::global_actions()
+        .iter()
+        .map(|&action| ShortcutSpec {
+            id: global_shortcut_portal_id(action).to_string(),
+            description: action.label().to_string(),
+            preferred_trigger: map.binding_for(action).to_xdg_portal_trigger(),
+        })
+        .collect()
+}
+
 pub fn default_openscreen_shortcuts() -> Vec<ShortcutSpec> {
-    vec![
-        ShortcutSpec {
-            id: "open-app".to_string(),
-            description: "Open or focus OpenScreen".to_string(),
-            preferred_trigger: "<Control><Shift>o".to_string(),
-        },
-        ShortcutSpec {
-            id: "toggle-record".to_string(),
-            description: "Start or stop screen recording".to_string(),
-            preferred_trigger: "<Control><Shift>r".to_string(),
-        },
-    ]
+    shortcut_specs_from_map(&ShortcutMap::default_bindings())
+}
+
+static GLOBAL_SHORTCUTS_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static GLOBAL_SHORTCUTS_REVISION: AtomicU64 = AtomicU64::new(1);
+static GLOBAL_SHORTCUTS_MAP: OnceLock<Mutex<ShortcutMap>> = OnceLock::new();
+
+fn global_shortcuts_map_cell() -> &'static Mutex<ShortcutMap> {
+    GLOBAL_SHORTCUTS_MAP.get_or_init(|| Mutex::new(ShortcutMap::default_bindings()))
+}
+
+/// Temporarily suspend global shortcuts while Settings / Shortcuts dialogs capture a new key combo.
+pub fn set_global_shortcuts_suspended(suspended: bool) {
+    GLOBAL_SHORTCUTS_SUSPENDED.store(suspended, Ordering::SeqCst);
+}
+
+pub fn are_global_shortcuts_suspended() -> bool {
+    GLOBAL_SHORTCUTS_SUSPENDED.load(Ordering::SeqCst)
+}
+
+/// Publish updated shortcuts so the X11 fallback listener immediately re-grabs the new bindings.
+pub fn notify_global_shortcuts_updated(map: &ShortcutMap) {
+    if let Ok(mut guard) = global_shortcuts_map_cell().lock() {
+        *guard = map.clone();
+    }
+    GLOBAL_SHORTCUTS_REVISION.fetch_add(1, Ordering::SeqCst);
+}
+
+pub fn current_global_shortcuts_map() -> ShortcutMap {
+    global_shortcuts_map_cell()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| ShortcutMap::default_bindings())
 }
 
 /// Bind global shortcuts via `org.freedesktop.portal.GlobalShortcuts` (`ashpd`) and forward
@@ -814,6 +887,9 @@ where
 
     if let Ok(mut stream) = proxy.receive_activated().await {
         while let Some(ev) = stream.next().await {
+            if are_global_shortcuts_suspended() {
+                continue;
+            }
             on_activate(ev.shortcut_id().to_string());
         }
     }
@@ -898,6 +974,27 @@ fn host_gsettings_cmd() -> std::process::Command {
     cmd
 }
 
+/// Format a `ShortcutBinding` as a GNOME gsettings accelerator string (e.g. `"<Control><Shift>o"`).
+pub fn binding_to_gnome_accel(binding: ShortcutBinding) -> String {
+    let mut out = String::new();
+    if binding.ctrl {
+        out.push_str("<Control>");
+    }
+    if binding.shift {
+        out.push_str("<Shift>");
+    }
+    if binding.alt {
+        out.push_str("<Alt>");
+    }
+    match binding.key_code() {
+        KeyCode::Char(c) => out.push(c.to_ascii_lowercase()),
+        KeyCode::Function(n) => out.push_str(&format!("F{n}")),
+        KeyCode::Space => out.push_str("space"),
+        other => out.push_str(&other.label()),
+    }
+    out
+}
+
 fn install_gnome_open_shortcut() -> bool {
     let Ok(out) = host_gsettings_cmd()
         .args(["get", GNOME_MEDIA_KEYS_SCHEMA, "custom-keybindings"])
@@ -910,10 +1007,13 @@ fn install_gnome_open_shortcut() -> bool {
     }
     let existing = String::from_utf8_lossy(&out.stdout);
     let updated = add_gsettings_custom_keybinding(&existing, GNOME_OPEN_SHORTCUT_PATH);
+    let open_accel = binding_to_gnome_accel(
+        current_global_shortcuts_map().binding_for(ShortcutActionId::ToggleRecording),
+    );
 
     let steps: &[&[&str]] = &[
         &["set", GNOME_CUSTOM_KEY_SCHEMA, "name", "OpenScreen — Open or Focus"],
-        &["set", GNOME_CUSTOM_KEY_SCHEMA, "binding", "<Control><Shift>o"],
+        &["set", GNOME_CUSTOM_KEY_SCHEMA, "binding", &open_accel],
         &["set", GNOME_CUSTOM_KEY_SCHEMA, "command", GNOME_ACTIVATE_CMD],
         &["set", GNOME_MEDIA_KEYS_SCHEMA, "custom-keybindings", &updated],
     ];
@@ -954,8 +1054,29 @@ pub fn cleanup_gnome_custom_shortcut() {
         .status();
 }
 
-/// X11 `XGrabKey` fallback via `dlopen("libX11.so.6")` when `org.freedesktop.portal.GlobalShortcuts`
-/// is unavailable on X11 sessions (zero extra crate dependency).
+/// Translate a portable virtual-key code (`ShortcutBinding::vk`) to an X11 KeySym.
+pub fn vk_to_x11_keysym(vk: u16) -> Option<libc::c_ulong> {
+    let sym: u64 = match vk {
+        0x41..=0x5A => u64::from(vk + 32), // 'a'..='z'
+        0x30..=0x39 => u64::from(vk),      // '0'..='9'
+        0x20 => 0x0020,                    // XK_space
+        0x08 => 0xFF08,                    // XK_BackSpace
+        0x09 => 0xFF09,                    // XK_Tab
+        0x0D => 0xFF0D,                    // XK_Return
+        0x1B => 0xFF1B,                    // XK_Escape
+        0x25 => 0xFF51,                    // XK_Left
+        0x26 => 0xFF52,                    // XK_Up
+        0x27 => 0xFF53,                    // XK_Right
+        0x28 => 0xFF54,                    // XK_Down
+        0x2E => 0xFFFF,                    // XK_Delete
+        0x70..=0x87 => 0xFFBE + u64::from(vk - 0x70), // XK_F1..XK_F24
+        _ => return None,
+    };
+    Some(sym as libc::c_ulong)
+}
+
+/// X11 `XGrabKey` fallback via `dlopen("libX11.so.6")` registering all 5 global recording
+/// shortcuts with live reload on rebind and automatic ungrab while suspended during key capture.
 fn run_x11_global_shortcuts_loop<F>(mut on_activate: F) -> bool
 where
     F: FnMut(String),
@@ -981,14 +1102,26 @@ where
             libc::c_int,
             libc::c_int,
         ) -> libc::c_int;
-        type XSelectInputFn = unsafe extern "C" fn(*mut libc::c_void, libc::c_ulong, libc::c_long) -> libc::c_int;
+        type XUngrabKeyFn = unsafe extern "C" fn(
+            *mut libc::c_void,
+            libc::c_int,
+            libc::c_uint,
+            libc::c_ulong,
+        ) -> libc::c_int;
+        type XSelectInputFn =
+            unsafe extern "C" fn(*mut libc::c_void, libc::c_ulong, libc::c_long) -> libc::c_int;
         type XPendingFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
         type XNextEventFn = unsafe extern "C" fn(*mut libc::c_void, *mut u8) -> libc::c_int;
         type XFlushFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
-        type XErrorHandlerFn = unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> libc::c_int;
-        type XSetErrorHandlerFn = unsafe extern "C" fn(Option<XErrorHandlerFn>) -> Option<XErrorHandlerFn>;
+        type XErrorHandlerFn =
+            unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> libc::c_int;
+        type XSetErrorHandlerFn =
+            unsafe extern "C" fn(Option<XErrorHandlerFn>) -> Option<XErrorHandlerFn>;
 
-        unsafe extern "C" fn ignore_x11_error(_dpy: *mut libc::c_void, _err: *mut libc::c_void) -> libc::c_int {
+        unsafe extern "C" fn ignore_x11_error(
+            _dpy: *mut libc::c_void,
+            _err: *mut libc::c_void,
+        ) -> libc::c_int {
             0
         }
 
@@ -1006,13 +1139,16 @@ where
         let x_open: XOpenDisplayFn = load_sym!(c"XOpenDisplay", XOpenDisplayFn);
         let x_close: XCloseDisplayFn = load_sym!(c"XCloseDisplay", XCloseDisplayFn);
         let x_root: XDefaultRootWindowFn = load_sym!(c"XDefaultRootWindow", XDefaultRootWindowFn);
-        let x_keysym_to_code: XKeysymToKeycodeFn = load_sym!(c"XKeysymToKeycode", XKeysymToKeycodeFn);
+        let x_keysym_to_code: XKeysymToKeycodeFn =
+            load_sym!(c"XKeysymToKeycode", XKeysymToKeycodeFn);
         let x_grab_key: XGrabKeyFn = load_sym!(c"XGrabKey", XGrabKeyFn);
+        let x_ungrab_key: XUngrabKeyFn = load_sym!(c"XUngrabKey", XUngrabKeyFn);
         let x_select_input: XSelectInputFn = load_sym!(c"XSelectInput", XSelectInputFn);
         let x_pending: XPendingFn = load_sym!(c"XPending", XPendingFn);
         let x_next_event: XNextEventFn = load_sym!(c"XNextEvent", XNextEventFn);
         let x_flush: XFlushFn = load_sym!(c"XFlush", XFlushFn);
-        let x_set_error_handler: XSetErrorHandlerFn = load_sym!(c"XSetErrorHandler", XSetErrorHandlerFn);
+        let x_set_error_handler: XSetErrorHandlerFn =
+            load_sym!(c"XSetErrorHandler", XSetErrorHandlerFn);
 
         x_set_error_handler(Some(ignore_x11_error));
 
@@ -1022,29 +1158,75 @@ where
             return false;
         }
         let root = x_root(dpy);
-        let code_o = x_keysym_to_code(dpy, 0x006f); // XK_o
-        let code_r = x_keysym_to_code(dpy, 0x0072); // XK_r
-        if code_o == 0 && code_r == 0 {
-            x_close(dpy);
-            libc::dlclose(lib);
-            return false;
-        }
         const SHIFT_MASK: libc::c_uint = 1 << 0;
         const LOCK_MASK: libc::c_uint = 1 << 1;
         const CONTROL_MASK: libc::c_uint = 1 << 2;
+        const MOD1_MASK: libc::c_uint = 1 << 3;
         const MOD2_MASK: libc::c_uint = 1 << 4;
         const GRAB_MODE_ASYNC: libc::c_int = 1;
         const KEY_PRESS_MASK: libc::c_long = 1 << 0;
         const KEY_PRESS_EVENT: i32 = 2;
+        const ANY_KEY: libc::c_int = 0;
+        const ANY_MODIFIER: libc::c_uint = 1 << 15;
+        const RELEVANT_MODS: libc::c_uint = CONTROL_MASK | SHIFT_MASK | MOD1_MASK;
 
-        let base_mod = CONTROL_MASK | SHIFT_MASK;
-        for extra in [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK] {
-            if code_o != 0 {
-                x_grab_key(dpy, code_o as libc::c_int, base_mod | extra, root, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC);
+        let grab_all = |dpy: *mut libc::c_void,
+                        root: libc::c_ulong,
+                        map: &ShortcutMap|
+         -> Vec<(u8, libc::c_uint, &'static str)> {
+            unsafe {
+                x_ungrab_key(dpy, ANY_KEY, ANY_MODIFIER, root);
+                let mut entries = Vec::new();
+                for (action, binding) in map.global_bindings() {
+                    if !binding.is_valid_global_binding() {
+                        continue;
+                    }
+                    let Some(sym) = vk_to_x11_keysym(binding.vk) else {
+                        continue;
+                    };
+                    let code = x_keysym_to_code(dpy, sym);
+                    if code == 0 {
+                        continue;
+                    }
+                    let mut mask: libc::c_uint = 0;
+                    if binding.ctrl {
+                        mask |= CONTROL_MASK;
+                    }
+                    if binding.shift {
+                        mask |= SHIFT_MASK;
+                    }
+                    if binding.alt {
+                        mask |= MOD1_MASK;
+                    }
+                    for extra in [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK] {
+                        x_grab_key(
+                            dpy,
+                            code as libc::c_int,
+                            mask | extra,
+                            root,
+                            0,
+                            GRAB_MODE_ASYNC,
+                            GRAB_MODE_ASYNC,
+                        );
+                    }
+                    entries.push((code, mask, global_shortcut_portal_id(action)));
+                }
+                x_flush(dpy);
+                entries
             }
-            if code_r != 0 {
-                x_grab_key(dpy, code_r as libc::c_int, base_mod | extra, root, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC);
-            }
+        };
+
+        let mut active_rev = GLOBAL_SHORTCUTS_REVISION.load(Ordering::SeqCst);
+        let mut active_suspended = are_global_shortcuts_suspended();
+        let mut grabbed = if active_suspended {
+            Vec::new()
+        } else {
+            grab_all(dpy, root, &current_global_shortcuts_map())
+        };
+        if !active_suspended && grabbed.is_empty() {
+            x_close(dpy);
+            libc::dlclose(lib);
+            return false;
         }
         x_select_input(dpy, root, KEY_PRESS_MASK);
         x_flush(dpy);
@@ -1069,23 +1251,42 @@ where
             keycode: libc::c_uint,
         }
 
-        X11_SHORTCUTS_SHUTDOWN.store(false, std::sync::atomic::Ordering::SeqCst);
+        X11_SHORTCUTS_SHUTDOWN.store(false, Ordering::SeqCst);
         let mut ev_buf = [0u64; 24];
-        while !X11_SHORTCUTS_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
+        while !X11_SHORTCUTS_SHUTDOWN.load(Ordering::Relaxed) {
+            let now_suspended = are_global_shortcuts_suspended();
+            let now_rev = GLOBAL_SHORTCUTS_REVISION.load(Ordering::SeqCst);
+            if now_suspended != active_suspended || now_rev != active_rev {
+                active_suspended = now_suspended;
+                active_rev = now_rev;
+                if active_suspended {
+                    x_ungrab_key(dpy, ANY_KEY, ANY_MODIFIER, root);
+                    x_flush(dpy);
+                    grabbed.clear();
+                } else {
+                    grabbed = grab_all(dpy, root, &current_global_shortcuts_map());
+                }
+            }
             if x_pending(dpy) == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(25));
                 continue;
             }
             let _ = x_next_event(dpy, ev_buf.as_mut_ptr() as *mut u8);
+            if active_suspended {
+                continue;
+            }
             let kev = &*(ev_buf.as_ptr() as *const XKeyEventPrefix);
-            if kev.kind == KEY_PRESS_EVENT && (kev.state & base_mod) == base_mod {
-                if code_o != 0 && kev.keycode == code_o as libc::c_uint {
-                    on_activate("open-app".to_string());
-                } else if code_r != 0 && kev.keycode == code_r as libc::c_uint {
-                    on_activate("toggle-record".to_string());
+            if kev.kind == KEY_PRESS_EVENT {
+                let state = kev.state & RELEVANT_MODS;
+                if let Some(&(_, _, id)) = grabbed
+                    .iter()
+                    .find(|&&(code, mask, _)| kev.keycode == u32::from(code) && state == mask)
+                {
+                    on_activate(id.to_string());
                 }
             }
         }
+        x_ungrab_key(dpy, ANY_KEY, ANY_MODIFIER, root);
         x_close(dpy);
         libc::dlclose(lib);
         true
@@ -1094,7 +1295,7 @@ where
 
 /// Bind global shortcuts via `org.freedesktop.portal.GlobalShortcuts`, falling back cleanly on
 /// Ubuntu 24.04 / GNOME 46 Wayland (`gsettings` custom keybinding -> D-Bus `Application.Activate`)
-/// and X11 (`XGrabKey` via `libX11.so.6`).
+/// and X11 (`XGrabKey` via `libX11.so.6` covering all 5 recording & HUD shortcuts).
 pub async fn bind_global_shortcuts_with_fallback<F>(
     specs: &[ShortcutSpec],
     on_activate: F,
@@ -1102,8 +1303,8 @@ pub async fn bind_global_shortcuts_with_fallback<F>(
 where
     F: FnMut(String) + Send + 'static,
 {
-    let on_activate = std::sync::Arc::new(std::sync::Mutex::new(on_activate));
-    let portal_cb = std::sync::Arc::clone(&on_activate);
+    let on_activate = Arc::new(Mutex::new(on_activate));
+    let portal_cb = Arc::clone(&on_activate);
     let status = bind_global_shortcuts_portal(specs, move |id| {
         if let Ok(mut cb) = portal_cb.lock() {
             cb(id);
@@ -1118,19 +1319,1016 @@ where
         .ok()
         .is_some_and(|v| !v.trim().is_empty());
     if wayland && is_gnome_session() && install_gnome_open_shortcut() {
-        return GlobalShortcutsStatus::Bound(vec!["open-app".to_string()]);
+        return GlobalShortcutsStatus::Bound(vec![
+            global_shortcut_portal_id(ShortcutActionId::ToggleRecording).to_string(),
+        ]);
     }
 
-    let x11_cb = std::sync::Arc::clone(&on_activate);
+    let x11_cb = Arc::clone(&on_activate);
     if run_x11_global_shortcuts_loop(move |id| {
         if let Ok(mut cb) = x11_cb.lock() {
             cb(id);
         }
     }) {
-        return GlobalShortcutsStatus::Bound(vec!["open-app".to_string(), "toggle-record".to_string()]);
+        let ids = ShortcutActionId::global_actions()
+            .iter()
+            .map(|&a| global_shortcut_portal_id(a).to_string())
+            .collect();
+        return GlobalShortcutsStatus::Bound(ids);
     }
 
     status
+}
+
+// =============================================================================
+// #1820 — Active Cursor Display Lookup & X11 Multi-Monitor HUD Placement
+// =============================================================================
+
+/// Logical-DIP monitor geometry & work area paired with HiDPI `scale` for X11 window placement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct X11MonitorInfo {
+    pub display_id: i64,
+    pub geometry: DisplayWorkArea,
+    pub work_area: DisplayWorkArea,
+    pub scale: i32,
+}
+
+/// Find the monitor containing `(px, py)` in logical DIP, falling back to the nearest monitor
+/// (matching `screen.getDisplayNearestPoint` in PR #1820).
+pub fn find_monitor_containing_point(
+    monitors: &[X11MonitorInfo],
+    px: f32,
+    py: f32,
+) -> Option<X11MonitorInfo> {
+    if monitors.is_empty() {
+        return None;
+    }
+    if let Some(&hit) = monitors.iter().find(|m| {
+        px >= m.geometry.x
+            && px < m.geometry.x + m.geometry.width
+            && py >= m.geometry.y
+            && py < m.geometry.y + m.geometry.height
+    }) {
+        return Some(hit);
+    }
+    monitors
+        .iter()
+        .copied()
+        .min_by(|a, b| {
+            let dist_sq = |m: &X11MonitorInfo| -> f32 {
+                let cx = px.clamp(m.geometry.x, m.geometry.x + m.geometry.width);
+                let cy = py.clamp(m.geometry.y, m.geometry.y + m.geometry.height);
+                (px - cx).powi(2) + (py - cy).powi(2)
+            };
+            dist_sq(a).total_cmp(&dist_sq(b))
+        })
+}
+
+/// Pure SSOT placement evaluator combining `should_move_hud_to_cursor_display` and
+/// `hud_default_bounds_for_work_area` (PR #1820). Gracefully returns `None` on Wayland.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_hud_cursor_display_target(
+    current_display_id: i64,
+    cursor_monitor: &X11MonitorInfo,
+    hud_width_dip: f32,
+    hud_height_dip: f32,
+    is_dragging: bool,
+    is_minimized: bool,
+    session: DesktopSessionKind,
+    force_initial: bool,
+) -> Option<HudWindowRect> {
+    let is_wayland = matches!(session, DesktopSessionKind::Wayland);
+    if is_wayland {
+        return None;
+    }
+    if !force_initial
+        && !should_move_hud_to_cursor_display(
+            current_display_id,
+            cursor_monitor.display_id,
+            is_dragging,
+            is_minimized,
+            is_wayland,
+        )
+    {
+        return None;
+    }
+    Some(hud_default_bounds_for_work_area(
+        hud_width_dip,
+        hud_height_dip,
+        cursor_monitor.work_area,
+        None,
+    ))
+}
+
+/// Query global cursor position `(root_x, root_y)` in X11 device pixels (returns `None` on Wayland).
+#[cfg(target_os = "linux")]
+pub fn query_x11_cursor_screen_point(display: &gdk::Display) -> Option<(i32, i32)> {
+    use std::ffi::c_void;
+
+    if !display.type_().name().starts_with("GdkX11") {
+        return None;
+    }
+    type GdkX11DisplayGetXDisplayFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type XDefaultRootWindowFn = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
+    type XQueryPointerFn = unsafe extern "C" fn(
+        *mut c_void,
+        libc::c_ulong,
+        *mut libc::c_ulong,
+        *mut libc::c_ulong,
+        *mut libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_uint,
+    ) -> libc::c_int;
+
+    unsafe {
+        let p_disp = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_display_get_xdisplay".as_ptr());
+        let p_root = libc::dlsym(libc::RTLD_DEFAULT, c"XDefaultRootWindow".as_ptr());
+        let p_query = libc::dlsym(libc::RTLD_DEFAULT, c"XQueryPointer".as_ptr());
+        if p_disp.is_null() || p_root.is_null() || p_query.is_null() {
+            return None;
+        }
+        let get_xdisplay: GdkX11DisplayGetXDisplayFn = std::mem::transmute(p_disp);
+        let default_root: XDefaultRootWindowFn = std::mem::transmute(p_root);
+        let query_pointer: XQueryPointerFn = std::mem::transmute(p_query);
+        let xdisplay = get_xdisplay(glib::object::ObjectType::as_ptr(display).cast::<c_void>());
+        if xdisplay.is_null() {
+            return None;
+        }
+        let root = default_root(xdisplay);
+        let mut root_ret: libc::c_ulong = 0;
+        let mut child_ret: libc::c_ulong = 0;
+        let mut root_x: libc::c_int = 0;
+        let mut root_y: libc::c_int = 0;
+        let mut win_x: libc::c_int = 0;
+        let mut win_y: libc::c_int = 0;
+        let mut mask: libc::c_uint = 0;
+        if query_pointer(
+            xdisplay,
+            root,
+            &mut root_ret,
+            &mut child_ret,
+            &mut root_x,
+            &mut root_y,
+            &mut win_x,
+            &mut win_y,
+            &mut mask,
+        ) != 0
+        {
+            Some((root_x, root_y))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn query_x11_cursor_screen_point(_display: &gdk::Display) -> Option<(i32, i32)> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn query_x11_net_workarea(display: &gdk::Display) -> Option<(i32, i32, i32, i32)> {
+    use std::ffi::c_void;
+
+    if !display.type_().name().starts_with("GdkX11") {
+        return None;
+    }
+    type GdkX11DisplayGetXDisplayFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type XDefaultRootWindowFn = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
+    type XInternAtomFn =
+        unsafe extern "C" fn(*mut c_void, *const libc::c_char, libc::c_int) -> libc::c_ulong;
+    type XGetWindowPropertyFn = unsafe extern "C" fn(
+        *mut c_void,
+        libc::c_ulong,
+        libc::c_ulong,
+        libc::c_long,
+        libc::c_long,
+        libc::c_int,
+        libc::c_ulong,
+        *mut libc::c_ulong,
+        *mut libc::c_int,
+        *mut libc::c_ulong,
+        *mut libc::c_ulong,
+        *mut *mut u8,
+    ) -> libc::c_int;
+    type XFreeFn = unsafe extern "C" fn(*mut c_void) -> libc::c_int;
+
+    unsafe {
+        let p_disp = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_display_get_xdisplay".as_ptr());
+        let p_root = libc::dlsym(libc::RTLD_DEFAULT, c"XDefaultRootWindow".as_ptr());
+        let p_atom = libc::dlsym(libc::RTLD_DEFAULT, c"XInternAtom".as_ptr());
+        let p_prop = libc::dlsym(libc::RTLD_DEFAULT, c"XGetWindowProperty".as_ptr());
+        let p_free = libc::dlsym(libc::RTLD_DEFAULT, c"XFree".as_ptr());
+        if p_disp.is_null()
+            || p_root.is_null()
+            || p_atom.is_null()
+            || p_prop.is_null()
+            || p_free.is_null()
+        {
+            return None;
+        }
+        let get_xdisplay: GdkX11DisplayGetXDisplayFn = std::mem::transmute(p_disp);
+        let default_root: XDefaultRootWindowFn = std::mem::transmute(p_root);
+        let intern_atom: XInternAtomFn = std::mem::transmute(p_atom);
+        let get_prop: XGetWindowPropertyFn = std::mem::transmute(p_prop);
+        let xfree: XFreeFn = std::mem::transmute(p_free);
+
+        let xdisplay = get_xdisplay(glib::object::ObjectType::as_ptr(display).cast::<c_void>());
+        if xdisplay.is_null() {
+            return None;
+        }
+        let root = default_root(xdisplay);
+        let atom = intern_atom(xdisplay, c"_NET_WORKAREA".as_ptr(), 1);
+        if atom == 0 {
+            return None;
+        }
+        const XA_CARDINAL: libc::c_ulong = 6;
+        let mut actual_type: libc::c_ulong = 0;
+        let mut actual_format: libc::c_int = 0;
+        let mut nitems: libc::c_ulong = 0;
+        let mut bytes_after: libc::c_ulong = 0;
+        let mut prop_ptr: *mut u8 = std::ptr::null_mut();
+        let rc = get_prop(
+            xdisplay,
+            root,
+            atom,
+            0,
+            4,
+            0,
+            XA_CARDINAL,
+            &mut actual_type,
+            &mut actual_format,
+            &mut nitems,
+            &mut bytes_after,
+            &mut prop_ptr,
+        );
+        if rc != 0 || prop_ptr.is_null() {
+            return None;
+        }
+        let out = if actual_format == 32 && nitems >= 4 {
+            let vals = std::slice::from_raw_parts(prop_ptr as *const libc::c_long, 4);
+            let (wx, wy, ww, wh) = (vals[0] as i32, vals[1] as i32, vals[2] as i32, vals[3] as i32);
+            (ww > 0 && wh > 0).then_some((wx, wy, ww, wh))
+        } else {
+            None
+        };
+        xfree(prop_ptr.cast::<c_void>());
+        out
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn query_x11_net_workarea(_display: &gdk::Display) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+fn intersect_work_area(geom: DisplayWorkArea, net_wa: (f32, f32, f32, f32)) -> DisplayWorkArea {
+    let (wx, wy, ww, wh) = net_wa;
+    let x0 = geom.x.max(wx);
+    let y0 = geom.y.max(wy);
+    let x1 = (geom.x + geom.width).min(wx + ww);
+    let y1 = (geom.y + geom.height).min(wy + wh);
+    let iw = x1 - x0;
+    let ih = y1 - y0;
+    if iw >= geom.width * 0.5 && ih >= geom.height * 0.5 {
+        DisplayWorkArea {
+            x: x0,
+            y: y0,
+            width: iw,
+            height: ih,
+        }
+    } else {
+        geom
+    }
+}
+
+/// Resolve the current window's display ID and the active cursor monitor on X11 (PR #1820).
+/// Gracefully returns `None` on Wayland where global pointer coordinates are unavailable.
+pub fn resolve_x11_monitors_and_cursor(
+    display: &gdk::Display,
+    current_surface: Option<&gdk::Surface>,
+) -> Option<(i64, X11MonitorInfo)> {
+    if !display.type_().name().starts_with("GdkX11") {
+        return None;
+    }
+    let list = display.monitors();
+    let count = list.n_items();
+    if count == 0 {
+        return None;
+    }
+    let net_wa_dev = query_x11_net_workarea(display);
+    let cur_mon_rect = current_surface
+        .and_then(|s| display.monitor_at_surface(s))
+        .map(|m| m.geometry());
+
+    let mut monitors = Vec::with_capacity(count as usize);
+    let mut current_display_id = -1_i64;
+    for idx in 0..count {
+        let Some(mon) = list.item(idx).and_downcast::<gdk::Monitor>() else {
+            continue;
+        };
+        let rect = mon.geometry();
+        let scale = mon.scale_factor().max(1);
+        let geom = DisplayWorkArea {
+            x: rect.x() as f32,
+            y: rect.y() as f32,
+            width: rect.width().max(1) as f32,
+            height: rect.height().max(1) as f32,
+        };
+        let work_area = if let Some((wx, wy, ww, wh)) = net_wa_dev {
+            let sf = scale as f32;
+            intersect_work_area(geom, (wx as f32 / sf, wy as f32 / sf, ww as f32 / sf, wh as f32 / sf))
+        } else {
+            geom
+        };
+        let id = i64::from(idx);
+        if cur_mon_rect == Some(rect) {
+            current_display_id = id;
+        }
+        monitors.push(X11MonitorInfo {
+            display_id: id,
+            geometry: geom,
+            work_area,
+            scale,
+        });
+    }
+    if monitors.is_empty() {
+        return None;
+    }
+    if current_display_id < 0 {
+        current_display_id = monitors[0].display_id;
+    }
+
+    let (cx_dev, cy_dev) = query_x11_cursor_screen_point(display)?;
+    // Match cursor in device pixels first so mixed-DPI X11 setups resolve accurately.
+    let cursor_mon = monitors
+        .iter()
+        .copied()
+        .find(|m| {
+            let sf = m.scale.max(1) as f32;
+            let px = cx_dev as f32;
+            let py = cy_dev as f32;
+            let mx = m.geometry.x * sf;
+            let my = m.geometry.y * sf;
+            let mw = m.geometry.width * sf;
+            let mh = m.geometry.height * sf;
+            px >= mx && px < mx + mw && py >= my && py < my + mh
+        })
+        .or_else(|| {
+            let sf = monitors[0].scale.max(1) as f32;
+            find_monitor_containing_point(&monitors, cx_dev as f32 / sf, cy_dev as f32 / sf)
+        })?;
+    Some((current_display_id, cursor_mon))
+}
+
+/// Resolve the `gdk::Monitor` containing `(px, py)` (device or logical coordinates), falling back
+/// to monitor 0 when no monitor directly contains the point (PR #1632).
+pub fn resolve_monitor_for_point(
+    display: &gdk::Display,
+    px: i32,
+    py: i32,
+) -> Option<gdk::Monitor> {
+    let list = display.monitors();
+    let count = list.n_items();
+    let mut fallback: Option<gdk::Monitor> = None;
+    for idx in 0..count {
+        let Some(mon) = list.item(idx).and_downcast::<gdk::Monitor>() else {
+            continue;
+        };
+        if fallback.is_none() {
+            fallback = Some(mon.clone());
+        }
+        let g = mon.geometry();
+        let scale = mon.scale_factor().max(1);
+        let contains_dip = px >= g.x()
+            && px < g.x() + g.width()
+            && py >= g.y()
+            && py < g.y() + g.height();
+        let contains_dev = px >= g.x() * scale
+            && px < (g.x() + g.width()) * scale
+            && py >= g.y() * scale
+            && py < (g.y() + g.height()) * scale;
+        if contains_dip || contains_dev {
+            return Some(mon);
+        }
+    }
+    fallback
+}
+
+/// Move a mapped GTK4 window on X11 to `(x_dev, y_dev)` device pixels. No-op on Wayland.
+#[cfg(target_os = "linux")]
+pub fn move_x11_window(win: &gtk4::Window, x_dev: i32, y_dev: i32) -> bool {
+    use std::ffi::c_void;
+
+    if !win.is_mapped() {
+        return false;
+    }
+    let Some(surface) = win.surface() else {
+        return false;
+    };
+    let display = surface.display();
+    if !surface.type_().name().starts_with("GdkX11")
+        || !display.type_().name().starts_with("GdkX11")
+    {
+        return false;
+    }
+    type GdkX11DisplayGetXDisplayFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type GdkX11SurfaceGetXidFn = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
+    type XMoveWindowFn =
+        unsafe extern "C" fn(*mut c_void, libc::c_ulong, libc::c_int, libc::c_int) -> libc::c_int;
+    type XFlushFn = unsafe extern "C" fn(*mut c_void) -> libc::c_int;
+    unsafe {
+        let p_disp = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_display_get_xdisplay".as_ptr());
+        let p_xid = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr());
+        let p_move = libc::dlsym(libc::RTLD_DEFAULT, c"XMoveWindow".as_ptr());
+        let p_flush = libc::dlsym(libc::RTLD_DEFAULT, c"XFlush".as_ptr());
+        if p_disp.is_null() || p_xid.is_null() || p_move.is_null() || p_flush.is_null() {
+            return false;
+        }
+        let get_xdisplay: GdkX11DisplayGetXDisplayFn = std::mem::transmute(p_disp);
+        let get_xid: GdkX11SurfaceGetXidFn = std::mem::transmute(p_xid);
+        let move_window: XMoveWindowFn = std::mem::transmute(p_move);
+        let flush: XFlushFn = std::mem::transmute(p_flush);
+        let xdisplay = get_xdisplay(glib::object::ObjectType::as_ptr(&display).cast::<c_void>());
+        let xid = get_xid(glib::object::ObjectType::as_ptr(&surface).cast::<c_void>());
+        if xdisplay.is_null() || xid == 0 {
+            return false;
+        }
+        move_window(xdisplay, xid, x_dev, y_dev);
+        flush(xdisplay);
+        true
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn move_x11_window(_win: &gtk4::Window, _x_dev: i32, _y_dev: i32) -> bool {
+    false
+}
+
+/// Move and resize a mapped GTK4 window on X11 to `(x_dev, y_dev, w_dev, h_dev)` device pixels.
+#[cfg(target_os = "linux")]
+pub fn move_and_resize_x11_window(
+    win: &gtk4::Window,
+    x_dev: i32,
+    y_dev: i32,
+    w_dev: i32,
+    h_dev: i32,
+) -> bool {
+    use std::ffi::c_void;
+
+    if !win.is_mapped() {
+        return false;
+    }
+    let Some(surface) = win.surface() else {
+        return false;
+    };
+    let display = surface.display();
+    if !surface.type_().name().starts_with("GdkX11")
+        || !display.type_().name().starts_with("GdkX11")
+    {
+        return false;
+    }
+    type GdkX11DisplayGetXDisplayFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type GdkX11SurfaceGetXidFn = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
+    type XMoveResizeWindowFn = unsafe extern "C" fn(
+        *mut c_void,
+        libc::c_ulong,
+        libc::c_int,
+        libc::c_int,
+        libc::c_uint,
+        libc::c_uint,
+    ) -> libc::c_int;
+    type XFlushFn = unsafe extern "C" fn(*mut c_void) -> libc::c_int;
+    unsafe {
+        let p_disp = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_display_get_xdisplay".as_ptr());
+        let p_xid = libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr());
+        let p_mr = libc::dlsym(libc::RTLD_DEFAULT, c"XMoveResizeWindow".as_ptr());
+        let p_flush = libc::dlsym(libc::RTLD_DEFAULT, c"XFlush".as_ptr());
+        if p_disp.is_null() || p_xid.is_null() || p_mr.is_null() || p_flush.is_null() {
+            return false;
+        }
+        let get_xdisplay: GdkX11DisplayGetXDisplayFn = std::mem::transmute(p_disp);
+        let get_xid: GdkX11SurfaceGetXidFn = std::mem::transmute(p_xid);
+        let move_resize: XMoveResizeWindowFn = std::mem::transmute(p_mr);
+        let flush: XFlushFn = std::mem::transmute(p_flush);
+        let xdisplay = get_xdisplay(glib::object::ObjectType::as_ptr(&display).cast::<c_void>());
+        let xid = get_xid(glib::object::ObjectType::as_ptr(&surface).cast::<c_void>());
+        if xdisplay.is_null() || xid == 0 {
+            return false;
+        }
+        move_resize(
+            xdisplay,
+            xid,
+            x_dev,
+            y_dev,
+            w_dev.max(1) as libc::c_uint,
+            h_dev.max(1) as libc::c_uint,
+        );
+        flush(xdisplay);
+        true
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn move_and_resize_x11_window(
+    _win: &gtk4::Window,
+    _x_dev: i32,
+    _y_dev: i32,
+    _w_dev: i32,
+    _h_dev: i32,
+) -> bool {
+    false
+}
+
+/// Position a mapped non-focusable overlay pill top-center on the active cursor monitor on X11.
+pub fn top_center_x11_window_on_cursor_monitor(
+    win: &gtk4::Window,
+    fallback_w: i32,
+    top_margin_dip: i32,
+) {
+    let Some(surface) = win.surface() else {
+        return;
+    };
+    let display = surface.display();
+    let Some((_, cursor_mon)) = resolve_x11_monitors_and_cursor(&display, Some(&surface)) else {
+        return;
+    };
+    let (_, nat_w, _, _) = win.measure(gtk4::Orientation::Horizontal, -1);
+    let w_dip = nat_w.max(fallback_w) as f32;
+    let wa = cursor_mon.work_area;
+    let x_dip = (wa.x + (wa.width - w_dip) * 0.5).clamp(wa.x, wa.x + (wa.width - w_dip).max(0.0));
+    let y_dip = wa.y + top_margin_dip.max(0) as f32;
+    let sf = cursor_mon.scale.max(1) as f32;
+    let _ = move_x11_window(win, (x_dip * sf).round() as i32, (y_dip * sf).round() as i32);
+}
+
+// =============================================================================
+// #1809 — Brief Non-Focusable 1.8s Global Hotkey Status Toast Overlay
+// =============================================================================
+
+/// Non-focusable, click-through GTK4 overlay pill displaying global hotkey notices for `1.8s`
+/// using SSOT `openscreen_app::hud_bounds::build_hotkey_notice` (PR #1809).
+pub struct HotkeyStatusToastOverlay {
+    pub window: gtk4::Window,
+    dot: gtk4::Box,
+    message_label: gtk4::Label,
+    shortcut_label: gtk4::Label,
+    generation: Rc<Cell<u64>>,
+}
+
+impl HotkeyStatusToastOverlay {
+    pub fn new(app: &impl IsA<gtk4::Application>) -> Self {
+        let window = gtk4::Window::builder()
+            .application(app)
+            .title("OpenScreen Status")
+            .decorated(false)
+            .resizable(false)
+            .build();
+        window.add_css_class("openscreen-hud-window");
+        window.set_focusable(false);
+        window.set_can_focus(false);
+        window.set_can_target(false);
+
+        let pill = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        pill.add_css_class("osd");
+        pill.add_css_class("openscreen-hotkey-toast");
+        pill.set_margin_top(6);
+        pill.set_margin_bottom(6);
+        pill.set_margin_start(6);
+        pill.set_margin_end(6);
+
+        let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        dot.add_css_class("openscreen-hotkey-toast-dot");
+        dot.add_css_class("openscreen-hotkey-toast-dot-mint");
+        dot.set_valign(gtk4::Align::Center);
+
+        let message_label = gtk4::Label::new(None);
+        let shortcut_label = gtk4::Label::new(None);
+        shortcut_label.add_css_class("openscreen-keycap");
+        shortcut_label.set_visible(false);
+
+        pill.append(&dot);
+        pill.append(&message_label);
+        pill.append(&shortcut_label);
+        window.set_child(Some(&pill));
+
+        Self {
+            window,
+            dot,
+            message_label,
+            shortcut_label,
+            generation: Rc::new(Cell::new(0)),
+        }
+    }
+
+    pub fn show_notice(&self, kind: HotkeyNoticeKind, shortcut: Option<&str>, locale: &str) {
+        let payload = build_hotkey_notice(kind, shortcut, locale);
+        self.message_label.set_text(&payload.message);
+        if let Some(ref sc) = payload.shortcut_label {
+            self.shortcut_label.set_text(sc);
+            self.shortcut_label.set_visible(true);
+        } else {
+            self.shortcut_label.set_visible(false);
+        }
+        for cls in [
+            "openscreen-hotkey-toast-dot-mint",
+            "openscreen-hotkey-toast-dot-amber",
+            "openscreen-hotkey-toast-dot-red",
+            "openscreen-hotkey-toast-dot-neutral",
+        ] {
+            self.dot.remove_css_class(cls);
+        }
+        let accent_cls = match payload.accent.as_str() {
+            "red" => "openscreen-hotkey-toast-dot-red",
+            "amber" => "openscreen-hotkey-toast-dot-amber",
+            "neutral" => "openscreen-hotkey-toast-dot-neutral",
+            _ => "openscreen-hotkey-toast-dot-mint",
+        };
+        self.dot.add_css_class(accent_cls);
+
+        let next_gen = self.generation.get().wrapping_add(1);
+        self.generation.set(next_gen);
+
+        // Use `set_visible(true)` rather than `present()` so this toast NEVER steals window focus.
+        self.window.set_visible(true);
+        let win_pos = self.window.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(w) = win_pos.upgrade() {
+                top_center_x11_window_on_cursor_monitor(&w, 220, 28);
+            }
+        });
+
+        let gen_ref = Rc::clone(&self.generation);
+        let win_hide = self.window.downgrade();
+        glib::timeout_add_local_once(Duration::from_millis(payload.duration_ms.max(400)), move || {
+            if gen_ref.get() == next_gen {
+                if let Some(w) = win_hide.upgrade() {
+                    w.set_visible(false);
+                }
+            }
+        });
+    }
+
+    pub fn hide(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.window.set_visible(false);
+    }
+
+    pub fn close(&self) {
+        self.hide();
+        self.window.close();
+    }
+}
+
+// =============================================================================
+// #1633 — Opt-In Sanitized Keystroke Monitor & Live Non-Focusable Pill Overlay
+// =============================================================================
+
+/// Raw physical key transition sampled by [`LinuxKeystrokeMonitor`] before passing through
+/// SSOT `openscreen_app::hud_bounds::RecordingKeystrokeSession`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawKeystrokeSample {
+    pub vk: u16,
+    pub modifiers: u8,
+    pub extended: bool,
+    pub is_down: bool,
+    pub pressed_at_mono_ms: u64,
+}
+
+/// Map an X11 modifier keysym to its portable `KEY_MOD_*` bitmask flag.
+pub const fn x11_keysym_modifier_bit(keysym: u64) -> u8 {
+    match keysym {
+        0xFFE1 | 0xFFE2 => KEY_MOD_SHIFT,            // XK_Shift_L / R
+        0xFFE3 | 0xFFE4 => KEY_MOD_CTRL,             // XK_Control_L / R
+        0xFFE9 | 0xFFEA | 0xFFE7 | 0xFFE8 => KEY_MOD_ALT, // XK_Alt_L/R / Meta_L/R
+        0xFFEB | 0xFFEC => KEY_MOD_META,             // XK_Super_L / R
+        _ => 0,
+    }
+}
+
+/// Map an X11 keysym to a portable Win32/USB virtual-key code + `extended` flag
+/// compatible with `openscreen_core::keystrokes::sanitize_keystroke_event`.
+pub const fn x11_keysym_to_vk(keysym: u64) -> Option<(u16, bool)> {
+    let pair = match keysym {
+        0x0061..=0x007A => ((keysym as u16) - 32, false), // 'a'..='z' -> 'A'..='Z'
+        0x0041..=0x005A => (keysym as u16, false),        // 'A'..='Z'
+        0x0030..=0x0039 => (keysym as u16, false),        // '0'..='9'
+        0x0020 => (0x20, false),                          // Space
+        0xFF08 => (0x08, false),                          // BackSpace
+        0xFF09 => (0x09, false),                          // Tab
+        0xFF0D => (0x0D, false),                          // Return
+        0xFF8D => (0x0D, true),                           // KP_Enter (extended)
+        0xFF1B => (0x1B, false),                          // Escape
+        0xFF55 => (0x21, true),                           // Page_Up
+        0xFF56 => (0x22, true),                           // Page_Down
+        0xFF57 => (0x23, true),                           // End
+        0xFF50 => (0x24, true),                           // Home
+        0xFF51 => (0x25, true),                           // Left
+        0xFF52 => (0x26, true),                           // Up
+        0xFF53 => (0x27, true),                           // Right
+        0xFF54 => (0x28, true),                           // Down
+        0xFF61 => (0x2C, true),                           // Print
+        0xFF63 => (0x2D, true),                           // Insert
+        0xFFFF => (0x2E, true),                           // Delete
+        0xFFBE..=0xFFD5 => (0x70 + (keysym - 0xFFBE) as u16, false), // F1..F24
+        0x003B => (0xBA, false),                          // ;
+        0x003D => (0xBB, false),                          // =
+        0x002C => (0xBC, false),                          // ,
+        0x002D => (0xBD, false),                          // -
+        0x002E => (0xBE, false),                          // .
+        0x002F => (0xBF, false),                          // /
+        0x0060 => (0xC0, false),                          // `
+        0x005B => (0xDB, false),                          // [
+        0x005C => (0xDC, false),                          // \
+        0x005D => (0xDD, false),                          // ]
+        0x0027 => (0xDE, false),                          // '
+        _ => return None,
+    };
+    Some(pair)
+}
+
+/// Pure X11 256-bit keymap diff yielding physical keydown/keyup transitions with active modifier mask.
+pub fn diff_x11_keymap(
+    prev: &[u8; 32],
+    next: &[u8; 32],
+    keycode_to_sym: impl Fn(u8) -> u64,
+    mono_ms: u64,
+) -> Vec<RawKeystrokeSample> {
+    let mut modifiers = 0u8;
+    for (byte_idx, &bits) in next.iter().enumerate() {
+        if bits == 0 {
+            continue;
+        }
+        for bit in 0..8u8 {
+            if (bits & (1u8 << bit)) != 0 {
+                let code = (byte_idx as u8) * 8 + bit;
+                modifiers |= x11_keysym_modifier_bit(keycode_to_sym(code));
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (byte_idx, (&prev_bits, &next_bits)) in prev.iter().zip(next.iter()).enumerate() {
+        let changed = prev_bits ^ next_bits;
+        if changed == 0 {
+            continue;
+        }
+        for bit in 0..8u8 {
+            let mask = 1u8 << bit;
+            if (changed & mask) == 0 {
+                continue;
+            }
+            let code = (byte_idx as u8) * 8 + bit;
+            let sym = keycode_to_sym(code);
+            if x11_keysym_modifier_bit(sym) != 0 {
+                continue;
+            }
+            let Some((vk, extended)) = x11_keysym_to_vk(sym) else {
+                continue;
+            };
+            let is_down = (next_bits & mask) != 0;
+            out.push(RawKeystrokeSample {
+                vk,
+                modifiers,
+                extended,
+                is_down,
+                pressed_at_mono_ms: mono_ms,
+            });
+        }
+    }
+    out
+}
+
+/// Opt-in background X11 `XQueryKeymap` keystroke sampler (never grabs keys; only started when
+/// `RecordingPrefs::keystroke_overlay_enabled` is `true` and a take is live).
+pub struct LinuxKeystrokeMonitor {
+    stop_flag: Arc<AtomicBool>,
+    rx: Receiver<RawKeystrokeSample>,
+    started_at: Instant,
+    _worker: Option<JoinHandle<()>>,
+}
+
+impl LinuxKeystrokeMonitor {
+    pub fn start() -> Self {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<RawKeystrokeSample>();
+        let started_at = Instant::now();
+
+        let worker = {
+            let stop_ref = Arc::clone(&stop_flag);
+            let origin = started_at;
+            std::thread::Builder::new()
+                .name("openscreen-linux-keystrokes".into())
+                .spawn(move || {
+                    run_x11_keystroke_sampler(stop_ref, origin, tx);
+                })
+                .ok()
+        };
+
+        Self {
+            stop_flag,
+            rx,
+            started_at,
+            _worker: worker,
+        }
+    }
+
+    pub fn mono_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
+    pub fn poll_samples(&self) -> Vec<RawKeystrokeSample> {
+        let mut out = Vec::new();
+        while let Ok(s) = self.rx.try_recv() {
+            out.push(s);
+        }
+        out
+    }
+
+    pub fn stop(&self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for LinuxKeystrokeMonitor {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_x11_keystroke_sampler(
+    stop: Arc<AtomicBool>,
+    origin: Instant,
+    tx: Sender<RawKeystrokeSample>,
+) {
+    if std::env::var("DISPLAY").ok().is_none_or(|d| d.trim().is_empty()) {
+        return;
+    }
+    unsafe {
+        let lib = libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if lib.is_null() {
+            return;
+        }
+        type XOpenDisplayFn = unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_void;
+        type XCloseDisplayFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
+        type XQueryKeymapFn = unsafe extern "C" fn(*mut libc::c_void, *mut u8) -> libc::c_int;
+        type XkbKeycodeToKeysymFn =
+            unsafe extern "C" fn(*mut libc::c_void, u8, libc::c_uint, libc::c_uint) -> libc::c_ulong;
+        type XKeycodeToKeysymFn =
+            unsafe extern "C" fn(*mut libc::c_void, u8, libc::c_int) -> libc::c_ulong;
+
+        let p_open = libc::dlsym(lib, c"XOpenDisplay".as_ptr());
+        let p_close = libc::dlsym(lib, c"XCloseDisplay".as_ptr());
+        let p_keymap = libc::dlsym(lib, c"XQueryKeymap".as_ptr());
+        let p_xkb = libc::dlsym(lib, c"XkbKeycodeToKeysym".as_ptr());
+        let p_legacy = libc::dlsym(lib, c"XKeycodeToKeysym".as_ptr());
+        if p_open.is_null()
+            || p_close.is_null()
+            || p_keymap.is_null()
+            || (p_xkb.is_null() && p_legacy.is_null())
+        {
+            libc::dlclose(lib);
+            return;
+        }
+        let x_open: XOpenDisplayFn = std::mem::transmute(p_open);
+        let x_close: XCloseDisplayFn = std::mem::transmute(p_close);
+        let x_keymap: XQueryKeymapFn = std::mem::transmute(p_keymap);
+        let xkb_sym: Option<XkbKeycodeToKeysymFn> =
+            (!p_xkb.is_null()).then(|| unsafe { std::mem::transmute(p_xkb) });
+        let legacy_sym: Option<XKeycodeToKeysymFn> =
+            (!p_legacy.is_null()).then(|| unsafe { std::mem::transmute(p_legacy) });
+
+        let dpy = x_open(std::ptr::null());
+        if dpy.is_null() {
+            libc::dlclose(lib);
+            return;
+        }
+
+        // Pre-cache keycode -> keysym lookup table (256 entries) so the 15ms poll loop has zero X11 round-trips.
+        let mut sym_table = [0u64; 256];
+        for (code, slot) in sym_table.iter_mut().enumerate().skip(8) {
+            let kc = code as u8;
+            let sym = if let Some(f) = xkb_sym {
+                f(dpy, kc, 0, 0) as u64
+            } else if let Some(f) = legacy_sym {
+                f(dpy, kc, 0) as u64
+            } else {
+                0
+            };
+            *slot = sym;
+        }
+
+        let mut prev = [0u8; 32];
+        let _ = x_keymap(dpy, prev.as_mut_ptr());
+        let mut next = [0u8; 32];
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(15));
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let _ = x_keymap(dpy, next.as_mut_ptr());
+            if next != prev {
+                let mono_ms = origin.elapsed().as_millis() as u64;
+                for sample in diff_x11_keymap(&prev, &next, |c| sym_table[usize::from(c)], mono_ms) {
+                    if tx.send(sample).is_err() {
+                        x_close(dpy);
+                        libc::dlclose(lib);
+                        return;
+                    }
+                }
+                prev = next;
+            }
+        }
+        x_close(dpy);
+        libc::dlclose(lib);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_x11_keystroke_sampler(
+    _stop: Arc<AtomicBool>,
+    _origin: Instant,
+    _tx: Sender<RawKeystrokeSample>,
+) {
+}
+
+/// Non-focusable, click-through live keystroke badge pill shown top-center while recording when
+/// opt-in `keystroke_overlay_enabled` is active (PR #1633).
+pub struct LiveKeystrokePillOverlay {
+    pub window: gtk4::Window,
+    label: gtk4::Label,
+    generation: Rc<Cell<u64>>,
+}
+
+impl LiveKeystrokePillOverlay {
+    pub fn new(app: &impl IsA<gtk4::Application>) -> Self {
+        let window = gtk4::Window::builder()
+            .application(app)
+            .title("Keystrokes")
+            .decorated(false)
+            .resizable(false)
+            .build();
+        window.add_css_class("openscreen-hud-window");
+        window.set_focusable(false);
+        window.set_can_focus(false);
+        window.set_can_target(false);
+
+        let label = gtk4::Label::new(None);
+        label.add_css_class("osd");
+        label.add_css_class("openscreen-keystroke-live-pill");
+        label.set_margin_top(6);
+        label.set_margin_bottom(6);
+        label.set_margin_start(6);
+        label.set_margin_end(6);
+        window.set_child(Some(&label));
+
+        Self {
+            window,
+            label,
+            generation: Rc::new(Cell::new(0)),
+        }
+    }
+
+    pub fn show_label(&self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.label.set_text(text);
+        let next_gen = self.generation.get().wrapping_add(1);
+        self.generation.set(next_gen);
+        self.window.set_visible(true);
+        let win_pos = self.window.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(w) = win_pos.upgrade() {
+                top_center_x11_window_on_cursor_monitor(&w, 140, 68);
+            }
+        });
+        let gen_ref = Rc::clone(&self.generation);
+        let win_hide = self.window.downgrade();
+        glib::timeout_add_local_once(
+            Duration::from_millis(DEFAULT_KEYSTROKE_BADGE_DURATION_MS),
+            move || {
+                if gen_ref.get() == next_gen {
+                    if let Some(w) = win_hide.upgrade() {
+                        w.set_visible(false);
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn hide(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.window.set_visible(false);
+    }
+
+    pub fn close(&self) {
+        self.hide();
+        self.window.close();
+    }
 }
 
 #[cfg(test)]
@@ -1153,7 +2351,104 @@ mod tests {
         assert!(policy.hud_visible);
         assert_eq!(policy.camera_preview_dimensions(), (240, 135));
 
-        assert_eq!(default_openscreen_shortcuts().len(), 2);
+        assert_eq!(default_openscreen_shortcuts().len(), 5);
+        for &action in ShortcutActionId::global_actions() {
+            let pid = global_shortcut_portal_id(action);
+            assert_eq!(shortcut_action_from_portal_id(pid), Some(action));
+        }
+
+        // #1820: Active cursor monitor selection + Wayland no-op guard
+        let left_mon = X11MonitorInfo {
+            display_id: 0,
+            geometry: DisplayWorkArea {
+                x: -1920.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            work_area: DisplayWorkArea {
+                x: -1920.0,
+                y: 28.0,
+                width: 1920.0,
+                height: 1052.0,
+            },
+            scale: 1,
+        };
+        let main_mon = X11MonitorInfo {
+            display_id: 1,
+            geometry: DisplayWorkArea {
+                x: 0.0,
+                y: 0.0,
+                width: 2560.0,
+                height: 1440.0,
+            },
+            work_area: DisplayWorkArea {
+                x: 0.0,
+                y: 32.0,
+                width: 2560.0,
+                height: 1408.0,
+            },
+            scale: 1,
+        };
+        let picked = find_monitor_containing_point(&[left_mon, main_mon], -400.0, 500.0).unwrap();
+        assert_eq!(picked.display_id, 0);
+        assert!(compute_hud_cursor_display_target(
+            1,
+            &picked,
+            640.0,
+            56.0,
+            false,
+            false,
+            DesktopSessionKind::Wayland,
+            false,
+        )
+        .is_none());
+        let target = compute_hud_cursor_display_target(
+            1,
+            &picked,
+            640.0,
+            56.0,
+            false,
+            false,
+            DesktopSessionKind::X11,
+            false,
+        )
+        .unwrap();
+        assert!((target.x + target.width * 0.5 - (-960.0)).abs() <= 1.0);
+        // Same monitor does not move unless `force_initial`
+        assert!(compute_hud_cursor_display_target(
+            0,
+            &picked,
+            640.0,
+            56.0,
+            false,
+            false,
+            DesktopSessionKind::X11,
+            false,
+        )
+        .is_none());
+
+        // #1633: X11 keymap diff extracts modifier + shortcut keydown/keyup accurately
+        let mut prev = [0u8; 32];
+        let mut next = [0u8; 32];
+        // keycode 37 = Ctrl_L, keycode 54 = 'c'
+        next[37 / 8] |= 1u8 << (37 % 8);
+        next[54 / 8] |= 1u8 << (54 % 8);
+        let lookup = |code: u8| match code {
+            37 => 0xFFE3, // XK_Control_L
+            54 => 0x0063, // XK_c
+            _ => 0,
+        };
+        let samples = diff_x11_keymap(&prev, &next, lookup, 123);
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].vk, b'C' as u16);
+        assert_eq!(samples[0].modifiers, KEY_MOD_CTRL);
+        assert!(samples[0].is_down);
+        prev = next;
+        next[54 / 8] &= !(1u8 << (54 % 8));
+        let releases = diff_x11_keymap(&prev, &next, lookup, 180);
+        assert_eq!(releases.len(), 1);
+        assert!(!releases[0].is_down);
 
         let idle = decode_sni_pixmap(OFFICIAL_TRAY_PNG).expect("idle tray PNG decodes");
         assert_eq!((idle.0, idle.1), (32, 32));

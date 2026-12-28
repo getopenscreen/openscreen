@@ -52,6 +52,7 @@ pub struct RecordTabWidget {
     pub editable_cursor_btn: gtk4::Switch,
     pub auto_zoom_btn: gtk4::Switch,
     pub countdown_btn: gtk4::Switch,
+    pub keystrokes_btn: gtk4::Switch,
     pub add_to_project_btn: gtk4::Switch,
     pub footer_hint_label: gtk4::Label,
     pub preview_subtitle_label: gtk4::Label,
@@ -100,6 +101,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         init_cursor,
         init_auto_zoom,
         init_countdown,
+        init_keystrokes,
         init_mic_id,
         init_cam_id,
         init_custom_rec_dir,
@@ -120,6 +122,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
             prefs.editable_cursor,
             prefs.auto_zoom,
             s.rec_countdown_sec >= 3 || prefs.countdown_sec >= 3,
+            prefs.keystroke_overlay_enabled,
             prefs.mic_device_id.clone(),
             prefs.cam_device_id.clone(),
             custom_dir,
@@ -962,6 +965,76 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_side_inner.append(&cd_row);
     rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
+    // Row 7b: Show keystrokes (`rec.keystrokes_toggle`, PR #1633 — opt-in, default OFF)
+    let keystrokes_btn = make_switch(init_keystrokes);
+    keystrokes_btn.set_widget_name("rec.keystrokes_toggle");
+    let ks_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    ks_row.set_height_request(46);
+    let ks_icon_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    ks_icon_slot.set_valign(gtk4::Align::Center);
+    ks_icon_slot.append(&lucide_image(
+        VectorIcon::Keyboard,
+        16,
+        if init_keystrokes {
+            "#10b981"
+        } else {
+            "#8b95a3"
+        },
+        "input-keyboard-symbolic",
+    ));
+    let ks_lbl = gtk4::Label::new(Some(&cat_init.t_or(
+        "editor.rec.keystrokeOverlay",
+        if cat_init.locale.starts_with("fr") {
+            "Afficher les touches"
+        } else {
+            "Show keystrokes"
+        },
+    )));
+    ks_lbl.add_css_class("heading");
+    ks_lbl.set_wrap(true);
+    ks_lbl.set_max_width_chars(24);
+    ks_lbl.set_hexpand(true);
+    ks_lbl.set_xalign(0.0);
+    {
+        let lw = ks_lbl.downgrade();
+        locale_reg.bind_custom(move |c| {
+            if let Some(l) = lw.upgrade() {
+                l.set_text(&c.t_or(
+                    "editor.rec.keystrokeOverlay",
+                    if c.locale.starts_with("fr") {
+                        "Afficher les touches"
+                    } else {
+                        "Show keystrokes"
+                    },
+                ));
+            }
+        });
+    }
+    ks_row.append(&ks_icon_slot);
+    ks_row.append(&ks_lbl);
+    ks_row.append(&keystrokes_btn);
+    {
+        let slot = ks_icon_slot.clone();
+        let settings_ref = Rc::clone(&settings);
+        let cfg_dir = config_dir.clone();
+        keystrokes_btn.connect_active_notify(move |sw| {
+            let on = sw.is_active();
+            set_icon_slot(
+                &slot,
+                VectorIcon::Keyboard,
+                if on { "#10b981" } else { "#8b95a3" },
+                "input-keyboard-symbolic",
+            );
+            settings_ref
+                .borrow_mut()
+                .recording_prefs
+                .keystroke_overlay_enabled = on;
+            let _ = save_persisted_settings(&cfg_dir, &settings_ref.borrow());
+        });
+    }
+    rec_side_inner.append(&ks_row);
+    rec_side_inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
     // Row 8: Recordings folder (clickable picker button + Reset when custom)
     let effective_dir_init = resolve_effective_recordings_dir(
         &config_dir,
@@ -1240,6 +1313,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         let cur_ref = editable_cursor_btn.clone();
         let az_ref = auto_zoom_btn.clone();
         let cd_ref = countdown_btn.clone();
+        let ks_ref = keystrokes_btn.clone();
         let sw_ref = add_to_project_btn.clone();
         let sel_mic_ref = Rc::clone(&selected_mic);
         let sel_cam_ref = Rc::clone(&selected_camera);
@@ -1251,6 +1325,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
             let mic_choice = sel_mic_ref.borrow().clone();
             let cam_choice = sel_cam_ref.borrow().clone();
             let rec_dir_choice = custom_dir_ref.borrow().clone();
+            let keystrokes_on = ks_ref.is_active();
             {
                 let mut s = settings_ref.borrow_mut();
                 s.rec_countdown_sec = cd_sec;
@@ -1260,6 +1335,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 s.recording_prefs.camera_enabled = cam_ref.is_active();
                 s.recording_prefs.editable_cursor = cur_ref.is_active();
                 s.recording_prefs.auto_zoom = az_ref.is_active();
+                s.recording_prefs.keystroke_overlay_enabled = keystrokes_on;
                 s.recording_prefs.mic_device_id = mic_choice.clone();
                 s.recording_prefs.cam_device_id =
                     cam_choice.as_ref().map(|p| p.to_string_lossy().to_string());
@@ -1279,6 +1355,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 editable_cursor: cur_ref.is_active(),
                 auto_zoom: az_ref.is_active(),
                 countdown_sec: cd_sec,
+                keystroke_overlay_enabled: keystrokes_on,
                 selected_mic: mic_choice,
                 selected_camera: cam_choice,
                 recordings_dir: rec_dir_choice,
@@ -1304,6 +1381,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         editable_cursor_btn,
         auto_zoom_btn,
         countdown_btn,
+        keystrokes_btn,
         add_to_project_btn,
         footer_hint_label,
         preview_subtitle_label,

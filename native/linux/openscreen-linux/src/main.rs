@@ -19,11 +19,13 @@ use adw::prelude::*;
 use gtk4::gdk;
 use gtk4::glib;
 use libadwaita as adw;
+use openscreen_app::hud_bounds::HotkeyNoticeKind;
 use openscreen_app::recordings_store::{build_diagnostics_zip_from_snapshot, DiagnosticsSnapshot};
 use openscreen_app::settings_store::{
     default_app_config_dir, load_persisted_settings, onnx_segmentation_ready,
     resolve_ffmpeg_executable,
 };
+use openscreen_app::shortcuts_store::{ShortcutActionId, ShortcutMap};
 use openscreen_core::document::{
     create_empty_document, parse_document_file, AssetKind, AxcutAsset, AxcutClip, AxcutDocument,
     RegionOrigin,
@@ -36,8 +38,9 @@ use openscreen_linux::capture::{
 };
 use openscreen_linux::desktop::{
     bind_global_shortcuts_with_fallback, cleanup_gnome_custom_shortcut,
-    default_openscreen_shortcuts, emit_tray_layout_updated,
-    start_status_notifier_item, TrayAction, TrayState,
+    current_global_shortcuts_map, emit_tray_layout_updated, notify_global_shortcuts_updated,
+    shortcut_action_from_portal_id, shortcut_specs_from_map, start_status_notifier_item,
+    HotkeyStatusToastOverlay, TrayAction, TrayState,
 };
 use openscreen_linux::i18n::LocaleCatalog;
 use openscreen_linux::theme::{apply_adwaita_theme, ThemeMode, ThemeTokensGtkExt};
@@ -363,13 +366,19 @@ fn main() -> glib::ExitCode {
         app.connect_shutdown(|_| {
             cleanup_gnome_custom_shortcut();
         });
+        let initial_shortcuts = ShortcutMap::load(&config_dir);
+        notify_global_shortcuts_updated(&initial_shortcuts);
+        let initial_shortcut_specs = shortcut_specs_from_map(&initial_shortcuts);
+        let hotkey_toast = Rc::new(HotkeyStatusToastOverlay::new(app));
         let (shortcut_tx, shortcut_rx) = mpsc::channel::<String>();
         {
             std::thread::spawn(move || {
-                let specs = default_openscreen_shortcuts();
-                let _ = pollster::block_on(bind_global_shortcuts_with_fallback(&specs, move |id| {
-                    let _ = shortcut_tx.send(id);
-                }));
+                let _ = pollster::block_on(bind_global_shortcuts_with_fallback(
+                    &initial_shortcut_specs,
+                    move |id| {
+                        let _ = shortcut_tx.send(id);
+                    },
+                ));
             });
         }
 
@@ -544,9 +553,12 @@ fn main() -> glib::ExitCode {
                 on_quit: {
                     let app_ref = app.clone();
                     let ed_slot = Rc::clone(&editor_slot);
+                    let toast_quit = Rc::clone(&hotkey_toast);
                     Rc::new(move |close_hud| {
                         let app_quit = app_ref.clone();
+                        let toast_inner = Rc::clone(&toast_quit);
                         let quit = Rc::new(move || {
+                            toast_inner.close();
                             close_hud();
                             app_quit.quit();
                         });
@@ -565,6 +577,7 @@ fn main() -> glib::ExitCode {
         {
             let ed_slot = Rc::clone(&editor_slot);
             let h_slot = Rc::clone(&hud_slot);
+            let toast_poll = Rc::clone(&hotkey_toast);
             let app_ref = app.clone();
             let cfg_dir = config_dir;
             let ts_poll = Arc::clone(&tray_state);
@@ -586,7 +599,7 @@ fn main() -> glib::ExitCode {
                             if let Some(ed) = ed_opt {
                                 ed.window.present();
                             } else if let Some(h) = hud_opt {
-                                h.restore_wayland_safe();
+                                h.restore_wayland_safe_on_cursor_display();
                             }
                         }
                         TrayAction::StopRecording => {
@@ -800,8 +813,17 @@ fn main() -> glib::ExitCode {
                     }
                 }
                 while let Ok(sc_id) = shortcut_rx.try_recv() {
-                    match sc_id.as_str() {
-                        "open-app" => {
+                    let active_map = current_global_shortcuts_map();
+                    let locale = h_slot
+                        .borrow()
+                        .as_ref()
+                        .map(|h| h.current_locale())
+                        .unwrap_or_else(|| "en".to_string());
+                    match shortcut_action_from_portal_id(&sc_id) {
+                        Some(ShortcutActionId::ToggleRecording) => {
+                            let cap = active_map
+                                .binding_for(ShortcutActionId::ToggleRecording)
+                                .format_keycap();
                             if let Some(ed) = ed_slot.borrow().as_ref() {
                                 if ed.window.is_visible() {
                                     ed.window.present();
@@ -809,12 +831,74 @@ fn main() -> glib::ExitCode {
                                 }
                             }
                             if let Some(h) = h_slot.borrow().as_ref() {
-                                h.restore_wayland_safe();
+                                h.restore_wayland_safe_on_cursor_display();
+                                toast_poll.show_notice(
+                                    HotkeyNoticeKind::ToggleHud,
+                                    Some(&cap),
+                                    &locale,
+                                );
                             }
                         }
-                        "toggle-record" => {
+                        Some(ShortcutActionId::StartRecording) => {
+                            let cap = active_map
+                                .binding_for(ShortcutActionId::StartRecording)
+                                .format_keycap();
                             if let Some(h) = h_slot.borrow().as_ref() {
-                                h.record_btn.emit_clicked();
+                                if h.start_recording_now() {
+                                    toast_poll.show_notice(
+                                        HotkeyNoticeKind::Started,
+                                        Some(&cap),
+                                        &locale,
+                                    );
+                                }
+                            }
+                        }
+                        Some(ShortcutActionId::PauseResumeRecording) => {
+                            let cap = active_map
+                                .binding_for(ShortcutActionId::PauseResumeRecording)
+                                .format_keycap();
+                            if let Some(h) = h_slot.borrow().as_ref() {
+                                match h.toggle_pause_recording() {
+                                    Some(true) => toast_poll.show_notice(
+                                        HotkeyNoticeKind::Paused,
+                                        Some(&cap),
+                                        &locale,
+                                    ),
+                                    Some(false) => toast_poll.show_notice(
+                                        HotkeyNoticeKind::Resumed,
+                                        Some(&cap),
+                                        &locale,
+                                    ),
+                                    None => {}
+                                }
+                            }
+                        }
+                        Some(ShortcutActionId::StopRecording) => {
+                            let cap = active_map
+                                .binding_for(ShortcutActionId::StopRecording)
+                                .format_keycap();
+                            if let Some(h) = h_slot.borrow().as_ref() {
+                                if h.stop_recording_now() {
+                                    toast_poll.show_notice(
+                                        HotkeyNoticeKind::Stopped,
+                                        Some(&cap),
+                                        &locale,
+                                    );
+                                }
+                            }
+                        }
+                        Some(ShortcutActionId::AddMarker) => {
+                            let cap = active_map
+                                .binding_for(ShortcutActionId::AddMarker)
+                                .format_keycap();
+                            if let Some(h) = h_slot.borrow().as_ref() {
+                                if let Some(count) = h.add_live_marker() {
+                                    toast_poll.show_notice(
+                                        HotkeyNoticeKind::MarkerAdded { count },
+                                        Some(&cap),
+                                        &locale,
+                                    );
+                                }
                             }
                         }
                         _ => {}
@@ -854,13 +938,13 @@ fn main() -> glib::ExitCode {
                 }
                 match editor.filter(|ed| ed.window.is_visible()) {
                     Some(ed) => ed.window.present(),
-                    None => hud.restore_wayland_safe(),
+                    None => hud.restore_wayland_safe_on_cursor_display(),
                 }
             }));
         }
 
         if start_hud {
-            hud.window.present();
+            hud.present_on_cursor_display();
         } else {
             open_studio(initial_doc.clone(), initial_path);
             if let Some(out_dir) = launch.capture_screens_dir.clone() {

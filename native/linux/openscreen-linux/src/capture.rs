@@ -2298,6 +2298,8 @@ Source #52
             fps: 60.0,
             source_label: "monitor".into(),
             auto_zoom: false,
+            aec_reference_only: false,
+            echo_cancellation_pre_enabled: false,
         };
         append_recording_to_document(&mut doc, &rec);
         assert_eq!(doc.markers.len(), 1);

@@ -991,6 +991,168 @@ public enum OpenScreenAppServices {
         guard let data = trimmed.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode(String.self, from: data)
     }
+
+    // MARK: Chantier D SSOT Services (#1820, #1632, #1575, #1809, #1633)
+
+    public static func validateRebindShortcut(
+        configDir: URL,
+        action: ShortcutActionIdDTO,
+        binding: ShortcutBindingDTO
+    ) throws -> ShortcutValidateRebindResultDTO {
+        let dir = configDir.path
+        let actionData = try bridgeEncoder.encode(action)
+        let bindingData = try bridgeEncoder.encode(binding)
+        guard let actionJSON = String(data: actionData, encoding: .utf8),
+              let bindingJSON = String(data: bindingData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try actionJSON.withCString { actPtr in
+                try bindingJSON.withCString { bindPtr in
+                    try checkStatus(
+                        os_app_shortcuts_validate_rebind_json(
+                            dirPtr, dir.utf8.count,
+                            actPtr, actionJSON.utf8.count,
+                            bindPtr, bindingJSON.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ShortcutValidateRebindResultDTO.self, from: data)
+    }
+
+    public static func hudDefaultBoundsMacos(
+        winW: Float,
+        winH: Float,
+        visX: Float,
+        visY: Float,
+        visW: Float,
+        visH: Float
+    ) throws -> HudWindowRectDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(
+            os_app_hud_default_bounds_macos_json(winW, winH, visX, visY, visW, visH, &owned)
+        )
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(HudWindowRectDTO.self, from: data)
+    }
+
+    public static func marqueeRingSample(elapsedMs: UInt64) throws -> MarqueeRingSampleDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_marquee_ring_sample_json(elapsedMs, &owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(MarqueeRingSampleDTO.self, from: data)
+    }
+
+    public static func readMarkers(videoPath: String) throws -> [SidecarMarkerEntryDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try videoPath.withCString { ptr in
+            try checkStatus(os_app_markers_read_json(ptr, videoPath.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([SidecarMarkerEntryDTO].self, from: data)
+    }
+
+    public static func writeMarkers(videoPath: String, entries: [SidecarMarkerEntryDTO]) throws {
+        let payload = try bridgeEncoder.encode(entries)
+        guard let raw = String(data: payload, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        try videoPath.withCString { pathPtr in
+            try raw.withCString { rawPtr in
+                try checkStatus(
+                    os_app_markers_write_json(pathPtr, videoPath.utf8.count, rawPtr, raw.utf8.count)
+                )
+            }
+        }
+    }
+
+    public static func projectMarkers(document: OpenScreenDocument) throws -> [ProjectedTimelineMarkerDTO] {
+        try document.projectMarkers()
+    }
+
+    public static func sanitizeKeystroke(
+        tMs: UInt64,
+        rawVk: UInt16,
+        modifiers: UInt8,
+        isSecureInput: Bool,
+        isPaused: Bool,
+        isMacos: Bool = true
+    ) throws -> KeystrokeEventDTO? {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(
+            os_app_keystroke_sanitize_json(tMs, rawVk, modifiers, isSecureInput, isPaused, isMacos, &owned)
+        )
+        let json = consumeOwnedString(owned)
+        let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "null" {
+            return nil
+        }
+        guard let data = trimmed.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(KeystrokeEventDTO.self, from: data)
+    }
+
+    public static func writeKeystrokes(videoPath: String, track: KeystrokeTrackDTO) throws {
+        let payload = try bridgeEncoder.encode(track)
+        guard let raw = String(data: payload, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        try videoPath.withCString { pathPtr in
+            try raw.withCString { rawPtr in
+                try checkStatus(
+                    os_app_keystrokes_write_json(pathPtr, videoPath.utf8.count, rawPtr, raw.utf8.count)
+                )
+            }
+        }
+    }
+
+    public static func hotkeyNotice(
+        kind: HotkeyNoticeKindDTO,
+        shortcut: String? = nil,
+        locale: String = "en"
+    ) throws -> HotkeyNoticePayloadDTO {
+        let kindData = try bridgeEncoder.encode(kind)
+        guard let kindJSON = String(data: kindData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try kindJSON.withCString { kindPtr in
+            try locale.withCString { locPtr in
+                if let shortcut, !shortcut.isEmpty {
+                    try shortcut.withCString { scPtr in
+                        try checkStatus(
+                            os_app_hotkey_notice_json(
+                                kindPtr, kindJSON.utf8.count,
+                                scPtr, shortcut.utf8.count,
+                                locPtr, locale.utf8.count,
+                                &owned
+                            )
+                        )
+                    }
+                } else {
+                    try checkStatus(
+                        os_app_hotkey_notice_json(
+                            kindPtr, kindJSON.utf8.count,
+                            nil, 0,
+                            locPtr, locale.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(HotkeyNoticePayloadDTO.self, from: data)
+    }
 }
 
 // MARK: - OpenScreenDocument Transcript Extensions (`os_app_transcript_*`)
@@ -1079,6 +1241,15 @@ public extension OpenScreenDocument {
         var added: Int = 0
         try checkStatus(os_app_transcript_cut_silences(handle, minGapSec, &added))
         return added
+    }
+
+    /// Project all timeline markers of this document onto raw timeline seconds (PR #1575).
+    func projectMarkers() throws -> [ProjectedTimelineMarkerDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_markers_project_json(handle, &owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([ProjectedTimelineMarkerDTO].self, from: data)
     }
 }
 

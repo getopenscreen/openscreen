@@ -416,6 +416,121 @@ final class BridgeContractTests: XCTestCase {
         let zooms = try OpenScreenAppServices.planAutoZooms(cursorJSON: cursorJSON, clipDurationMs: 10_000, clipId: "c1")
         XCTAssertFalse(zooms.isEmpty)
         XCTAssertEqual(zooms.first?.clipId, "c1")
+
+        // Chantier D: All 9 new SSOT FFI endpoints + DocumentCommand marker/keystroke Undo/Redo
+        // 1. HUD default bounds macOS (#1820)
+        let hudRect = try OpenScreenAppServices.hudDefaultBoundsMacos(
+            winW: 668,
+            winH: 52,
+            visX: -1512,
+            visY: 25,
+            visW: 1512,
+            visH: 957
+        )
+        XCTAssertEqual(hudRect.width, 668, accuracy: 0.5)
+        XCTAssertEqual(hudRect.y, 41, accuracy: 0.5)
+
+        // 2. Marquee ring animation sample (#1632)
+        let marqueeMid = try OpenScreenAppServices.marqueeRingSample(elapsedMs: 600)
+        XCTAssertGreaterThan(marqueeMid.sweepTurns, 0.5)
+        XCTAssertEqual(marqueeMid.opacity, 1.0, accuracy: 0.01)
+        XCTAssertFalse(marqueeMid.finished)
+        let marqueeEnd = try OpenScreenAppServices.marqueeRingSample(elapsedMs: 1_400)
+        XCTAssertTrue(marqueeEnd.finished)
+
+        // 3. Markers sidecar read/write & document projection (#1575)
+        try OpenScreenAppServices.writeMarkers(
+            videoPath: dummyMp4.path,
+            entries: [
+                SidecarMarkerEntryDTO(id: "mkr_1", tMs: 2_500, label: "Intro"),
+                SidecarMarkerEntryDTO(id: "mkr_2", tMs: 6_000, label: "Demo"),
+            ]
+        )
+        let readMarkers = try OpenScreenAppServices.readMarkers(videoPath: dummyMp4.path)
+        XCTAssertEqual(readMarkers.count, 2)
+        XCTAssertEqual(readMarkers.first?.tMs, 2_500)
+
+        let markerDoc = try OpenScreenDocument(json: transcriptDocJSON)
+        let cmdHistory = OpenScreenCommandHistory()
+        let addedMarker = try markerDoc.applyCommandJSON(
+            #"{"type":"addTimelineMarker","assetId":"a1","tMs":2500,"label":"Highlight"}"#,
+            history: cmdHistory
+        )
+        let markerId = try XCTUnwrap(addedMarker.createdId)
+        let projected = try markerDoc.projectMarkers()
+        XCTAssertTrue(projected.contains(where: { $0.id == markerId && $0.label == "Highlight" }))
+
+        _ = try markerDoc.applyCommandJSON(
+            #"{"type":"updateTimelineMarker","id":"\#(markerId)","label":"Edited"}"#,
+            history: cmdHistory
+        )
+        XCTAssertEqual(try markerDoc.projectMarkers().first(where: { $0.id == markerId })?.label, "Edited")
+
+        _ = try markerDoc.applyCommandJSON(
+            #"{"type":"removeTimelineMarker","id":"\#(markerId)"}"#,
+            history: cmdHistory
+        )
+        XCTAssertFalse(try markerDoc.projectMarkers().contains(where: { $0.id == markerId }))
+        _ = try markerDoc.undo(history: cmdHistory)
+        XCTAssertTrue(try markerDoc.projectMarkers().contains(where: { $0.id == markerId }))
+
+        // 4. Keystrokes sanitize, sidecar write & setKeystrokeSettings command (#1633)
+        let blockedSecure = try OpenScreenAppServices.sanitizeKeystroke(
+            tMs: 100,
+            rawVk: 0x43,
+            modifiers: KeystrokeModifiers.meta,
+            isSecureInput: true,
+            isPaused: false,
+            isMacos: true
+        )
+        XCTAssertNil(blockedSecure)
+        let macShortcut = try OpenScreenAppServices.sanitizeKeystroke(
+            tMs: 500,
+            rawVk: 0x4B,
+            modifiers: KeystrokeModifiers.meta | KeystrokeModifiers.shift,
+            isSecureInput: false,
+            isPaused: false,
+            isMacos: true
+        )
+        XCTAssertEqual(macShortcut?.label, "⇧ ⌘ K")
+        if let macShortcut {
+            try OpenScreenAppServices.writeKeystrokes(
+                videoPath: dummyMp4.path,
+                track: KeystrokeTrackDTO(version: 1, platform: "macos", events: [macShortcut])
+            )
+        }
+        _ = try markerDoc.applyCommandJSON(
+            #"{"type":"setKeystrokeSettings","settings":{"showKeystrokes":true,"position":"top-right","size":"large","theme":"glass"}}"#,
+            history: cmdHistory
+        )
+        XCTAssertTrue(try markerDoc.toJSON().contains("\"showKeystrokes\":true"))
+        _ = try markerDoc.undo(history: cmdHistory)
+
+        // 5. Global shortcut validation & hotkey notice payload (#1809)
+        let rejectedGlobal = try OpenScreenAppServices.validateRebindShortcut(
+            configDir: tmpDir,
+            action: .startRecording,
+            binding: ShortcutBindingDTO(vk: 0x52, ctrl: false, shift: false, alt: false)
+        )
+        XCTAssertFalse(rejectedGlobal.ok)
+        XCTAssertEqual(rejectedGlobal.error, .modifierRequiredForGlobal)
+
+        let acceptedGlobal = try OpenScreenAppServices.validateRebindShortcut(
+            configDir: tmpDir,
+            action: .startRecording,
+            binding: ShortcutBindingDTO(vk: 0x52, ctrl: true, shift: true, alt: false)
+        )
+        XCTAssertTrue(acceptedGlobal.ok)
+        XCTAssertEqual(acceptedGlobal.map?.binding(for: .startRecording)?.macOSKeycap, "Cmd + Shift + R")
+
+        let notice = try OpenScreenAppServices.hotkeyNotice(
+            kind: .markerAdded(count: 3),
+            shortcut: "Shift + Option + M",
+            locale: "en"
+        )
+        XCTAssertTrue(notice.message.contains("3"))
+        XCTAssertEqual(notice.durationMs, 1_800)
+        XCTAssertEqual(notice.shortcutLabel, "Shift + Option + M")
     }
 
     func testNativeWebcamSegmenterBridgeAndMetalMaskContract() throws {

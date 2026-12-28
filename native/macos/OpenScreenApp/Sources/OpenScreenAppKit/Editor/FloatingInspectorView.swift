@@ -128,7 +128,7 @@ public struct FloatingInspectorView: View {
             inspectorOpen: controller.inspectorOpen,
             hasSelection: paneSelection != nil,
             selectedFacet: controller.selectedFacet,
-            showCursorFacet: controller.hasRecordedCursor || controller.composition.editableCursorEnabled,
+            showCursorFacet: controller.hasRecordedCursor || controller.composition.editableCursorEnabled || controller.hasRecordedKeystrokes,
             clips: controller.document.timeline.clips,
             showClipPickerMenu: showClipPickerMenu,
             compactRail: compactRail,
@@ -2078,7 +2078,157 @@ public struct FloatingInspectorView: View {
                     }
                 }
             }
+
+            Divider().overlay(p.borderSoft)
+
+            // Non-destructive Keystroke Overlay section (`cur.keystrokes`, PR #1633)
+            keystrokesInspectorSection(palette: p)
         }
+    }
+
+    private func keystrokesInspectorSection(palette p: ResolvedThemePalette) -> some View {
+        let isFr = i18n.currentLocale.hasPrefix("fr")
+        let ks = controller.keystrokeSettings
+
+        let positionRows: [[(KeystrokePositionDTO, String)]] = [
+            [
+                (.topLeft, isFr ? "Haut G." : "Top L"),
+                (.topCenter, isFr ? "Haut C." : "Top C"),
+                (.topRight, isFr ? "Haut D." : "Top R"),
+            ],
+            [
+                (.bottomLeft, isFr ? "Bas G." : "Bot L"),
+                (.bottomCenter, isFr ? "Bas C." : "Bot C"),
+                (.bottomRight, isFr ? "Bas D." : "Bot R"),
+            ],
+        ]
+
+        let sizeOptions: [(KeystrokeSizeDTO, String)] = [
+            (.small, i18n.string("export.sizeSmall")),
+            (.medium, i18n.string("export.sizeMedium")),
+            (.large, i18n.string("export.sizeLarge")),
+        ]
+
+        let themeOptions: [(KeystrokeThemeDTO, String)] = [
+            (.dark, i18n.string("inspector.themeDark")),
+            (.light, i18n.string("inspector.themeLight")),
+            (.glass, isFr ? "Verre" : "Glass"),
+        ]
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                LucideIconView("keyboard", size: 13.5, strokeWidth: 2.0, fallback: "keyboard")
+                    .foregroundStyle(p.muted)
+                Text(i18n.string("inspector.keystrokes"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { ks.showKeystrokes },
+                    set: { enabled in
+                        var next = ks
+                        next.showKeystrokes = enabled
+                        controller.setKeystrokeSettings(next)
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(p.brand)
+                .osInteractiveCursor()
+            }
+
+            if ks.showKeystrokes {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(i18n.string("inspector.keystrokePosition"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.muted)
+                    VStack(spacing: 5) {
+                        ForEach(Array(positionRows.enumerated()), id: \.offset) { _, row in
+                            HStack(spacing: 5) {
+                                ForEach(row, id: \.0) { pos, label in
+                                    let active = ks.position == pos
+                                    Button {
+                                        var next = ks
+                                        next.position = pos
+                                        controller.setKeystrokeSettings(next)
+                                    } label: {
+                                        Text(label)
+                                            .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                            .frame(maxWidth: .infinity, minHeight: 26)
+                                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.osPlain)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(i18n.string("inspector.keystrokeSize"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.muted)
+                    HStack(spacing: 5) {
+                        ForEach(sizeOptions, id: \.0) { size, label in
+                            let active = ks.size == size
+                            Button {
+                                var next = ks
+                                next.size = size
+                                controller.setKeystrokeSettings(next)
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.osPlain)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(i18n.string("inspector.keystrokeTheme"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.muted)
+                    HStack(spacing: 5) {
+                        ForEach(themeOptions, id: \.0) { theme, label in
+                            let active = ks.theme == theme
+                            Button {
+                                var next = ks
+                                next.theme = theme
+                                controller.setKeystrokeSettings(next)
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.osPlain)
+                        }
+                    }
+                }
+
+                if !controller.hasRecordedKeystrokes {
+                    Text(isFr
+                        ? "Activez « Afficher les raccourcis » avant d’enregistrer pour capturer vos raccourcis clavier."
+                        : "Enable Show keystrokes before recording to capture keyboard shortcuts.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .accessibilityIdentifier("cur.keystrokes")
     }
 
     // MARK: - Selection Inspector (`17_selection_zoom.png` + full Annotation, Speed, Trim)

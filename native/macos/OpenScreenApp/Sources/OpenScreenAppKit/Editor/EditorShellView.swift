@@ -2024,6 +2024,21 @@ public struct EditorShellView: View {
                         }
                         Divider().overlay(p.borderSoft)
 
+                        recToggleRow(
+                            icon: "keyboard",
+                            fallback: "keyboard",
+                            title: i18n.string("editor.rec.keystrokeOverlay"),
+                            isOn: Binding(
+                                get: { services.settings.recordingPrefs.keystrokeOverlayEnabled },
+                                set: { enabled in
+                                    services.setKeystrokeOverlayEnabled(enabled)
+                                }
+                            ),
+                            palette: p
+                        )
+                        .accessibilityIdentifier("rec.keystrokes_toggle")
+                        Divider().overlay(p.borderSoft)
+
                         HStack(spacing: 8) {
                             LucideIconView("folder-open", size: 15, strokeWidth: 1.9, fallback: "folder")
                                 .foregroundStyle(p.muted)

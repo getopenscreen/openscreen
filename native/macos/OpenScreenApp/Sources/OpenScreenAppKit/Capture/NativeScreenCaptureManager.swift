@@ -1,5 +1,7 @@
 import AppKit
+import ApplicationServices
 import AVFoundation
+import Carbon
 import CoreAudio
 import CoreGraphics
 import CoreMedia
@@ -209,6 +211,8 @@ public struct CursorSidecarV2File: Codable, Equatable, Sendable {
 public struct CapturedSessionResult: Equatable, Sendable {
     public let videoURL: URL
     public let cursorURL: URL?
+    public let markersURL: URL?
+    public let keystrokesURL: URL?
     public let webcamURL: URL?
     public let webcamWidth: UInt32?
     public let webcamHeight: UInt32?
@@ -217,12 +221,15 @@ public struct CapturedSessionResult: Equatable, Sendable {
     public let height: UInt32
     public let fps: Double
     public let cursorSamples: [RecordedCursorSample]
+    public let markers: [SidecarMarkerEntryDTO]
     public let sourceTitle: String
     public let appendToCurrentProject: Bool
 
     public init(
         videoURL: URL,
         cursorURL: URL? = nil,
+        markersURL: URL? = nil,
+        keystrokesURL: URL? = nil,
         webcamURL: URL? = nil,
         webcamWidth: UInt32? = nil,
         webcamHeight: UInt32? = nil,
@@ -231,11 +238,14 @@ public struct CapturedSessionResult: Equatable, Sendable {
         height: UInt32,
         fps: Double = 60.0,
         cursorSamples: [RecordedCursorSample] = [],
+        markers: [SidecarMarkerEntryDTO] = [],
         sourceTitle: String = "Screen Recording",
         appendToCurrentProject: Bool = false
     ) {
         self.videoURL = videoURL
         self.cursorURL = cursorURL
+        self.markersURL = markersURL
+        self.keystrokesURL = keystrokesURL
         self.webcamURL = webcamURL
         self.webcamWidth = webcamWidth
         self.webcamHeight = webcamHeight
@@ -244,6 +254,7 @@ public struct CapturedSessionResult: Equatable, Sendable {
         self.height = height
         self.fps = fps
         self.cursorSamples = cursorSamples
+        self.markers = markers
         self.sourceTitle = sourceTitle
         self.appendToCurrentProject = appendToCurrentProject
     }
@@ -1382,6 +1393,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     @Published public var captureMicrophone: Bool = false
     @Published public var captureWebcam: Bool = false
     @Published public var captureEditableCursor: Bool = true
+    @Published public var captureKeystrokes: Bool = false
+    @Published public private(set) var recordingMarkers: [SidecarMarkerEntryDTO] = []
     @Published public var hideDesktopIcons: Bool = UserDefaults.standard.bool(forKey: "openscreen-hide-desktop-icons") {
         didSet {
             UserDefaults.standard.set(hideDesktopIcons, forKey: "openscreen-hide-desktop-icons")
@@ -1408,6 +1421,14 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var timer: Timer?
     private var cursorTimer: Timer?
     private var clickMonitor: Any?
+    private var keyDownGlobalMonitor: Any?
+    private var keyDownLocalMonitor: Any?
+    private var keyUpGlobalMonitor: Any?
+    private var keyUpLocalMonitor: Any?
+    private var heldPhysicalKeyCodes: Set<UInt16> = []
+    private var lastResumedUptimeSec: TimeInterval = 0
+    private var keystrokeEvents: [KeystrokeEventDTO] = []
+    private var pauseToggleInFlight: Bool = false
     private var cursorSamples: [RecordedCursorSample] = []
     private var captureBounds: CGRect = CGRect(x: 0, y: 0, width: 1920, height: 1080)
     private var captureTargetSize: (width: Int, height: Int) = (1920, 1080)
@@ -1425,6 +1446,61 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         systemPicker: Bool, hasFilter: Bool, hasSource: Bool
     ) -> Bool {
         systemPicker ? !hasFilter : !hasSource
+    }
+
+    public var markerCount: Int {
+        recordingMarkers.count
+    }
+
+    public var markerBadgeText: String? {
+        Self.formatMarkerBadgeCount(recordingMarkers.count)
+    }
+
+    public nonisolated static func formatMarkerBadgeCount(_ count: Int) -> String? {
+        if count <= 0 { return nil }
+        return count > 99 ? "99+" : "\(count)"
+    }
+
+    /// Stamps a live mid-recording timeline marker at the current pause-excluded recording clock (PR #1575).
+    /// Returns the new marker count when accepted, or `nil` when not actively recording, paused, or saving.
+    @discardableResult
+    public func addRecordingMarker(label: String? = nil) -> Int? {
+        guard isRecording, !isPaused, !isSaving, !pauseToggleInFlight else {
+            return nil
+        }
+        let elapsedMs = (currentRecordingElapsedSec() * 1000.0).rounded()
+        guard elapsedMs.isFinite, elapsedMs >= 0 else { return nil }
+        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entry = SidecarMarkerEntryDTO(
+            id: nil,
+            tMs: elapsedMs,
+            label: (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil,
+            color: nil
+        )
+        recordingMarkers.append(entry)
+        return recordingMarkers.count
+    }
+
+    public static func windowBoundsInTopDownPoints(windowID: CGWindowID) -> CGRect? {
+        cgWindowBounds(UInt32(windowID))
+    }
+
+    /// Top-down frame of the macOS 15.2+ system Content Sharing Picker filter when active (PR #1632).
+    public var pendingPickerTopDownFrame: CGRect? {
+        guard let filter = pendingPickerFilter else { return nil }
+        if #available(macOS 15.2, *),
+           filter.includedWindows.count == 1,
+           let wid = filter.includedWindows.first?.windowID,
+           let bounds = Self.cgWindowBounds(wid) {
+            return bounds
+        }
+        if #available(macOS 14.0, *) {
+            let rect = filter.contentRect
+            if rect.width > 0 && rect.height > 0 {
+                return rect
+            }
+        }
+        return nil
     }
 
     public var needsSourceSelection: Bool {
@@ -2028,6 +2104,10 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             self.totalPausedDuration = 0
             self.pausedStartedAt = nil
             self.recordingStartTime = Date()
+            self.recordingMarkers = []
+            self.keystrokeEvents = []
+            self.heldPhysicalKeyCodes.removeAll()
+            self.lastResumedUptimeSec = 0
             self.lastError = nil
 
             startTimersAndCursorSampling()
@@ -2057,18 +2137,23 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     public func togglePause() {
-        guard isRecording else { return }
+        guard isRecording, !pauseToggleInFlight else { return }
+        pauseToggleInFlight = true
+        defer { pauseToggleInFlight = false }
+        heldPhysicalKeyCodes.removeAll()
         if isPaused {
             if let ps = pausedStartedAt {
                 totalPausedDuration += Date().timeIntervalSince(ps)
             }
             pausedStartedAt = nil
             isPaused = false
+            lastResumedUptimeSec = ProcessInfo.processInfo.systemUptime
             writerSink.setPaused(false)
             WebcamCaptureManager.shared.setWebcamRecordingPaused(false)
         } else {
             pausedStartedAt = Date()
             isPaused = true
+            LiveKeystrokeOverlayController.shared.hide()
             writerSink.setPaused(true)
             WebcamCaptureManager.shared.setWebcamRecordingPaused(true)
         }
@@ -2078,10 +2163,14 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         guard isRecording else { return }
         let wasAppend = appendToCurrentProjectOnStop
         stopTimersAndCursorSampling()
+        LiveKeystrokeOverlayController.shared.hide()
         DesktopIconsOverlayController.shared.hide()
         isRecording = false
         isPaused = false
         appendToCurrentProjectOnStop = false
+        recordingMarkers = []
+        keystrokeEvents = []
+        heldPhysicalKeyCodes.removeAll()
 
         if let stream {
             try? await stream.stopCapture()
@@ -2098,6 +2187,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         if let outURL = lastOutputURL {
             CaptureSourceWav.removeTake(at: outURL)
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".cursor.json"))
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".markers.json"))
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".keys.json"))
         }
         lastOutputURL = nil
         elapsedSeconds = 0
@@ -2110,11 +2201,15 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     public func cancelRecordingForQuit() {
         guard isRecording || isSaving else { return }
         stopTimersAndCursorSampling()
+        LiveKeystrokeOverlayController.shared.hide()
         DesktopIconsOverlayController.shared.hide()
         isRecording = false
         isPaused = false
         isSaving = false
         appendToCurrentProjectOnStop = false
+        recordingMarkers = []
+        keystrokeEvents = []
+        heldPhysicalKeyCodes.removeAll()
 
         let activeStream = stream
         let activeSystemAudioStream = systemAudioStream
@@ -2134,6 +2229,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         if let outURL = lastOutputURL {
             CaptureSourceWav.removeTake(at: outURL)
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".cursor.json"))
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".markers.json"))
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".keys.json"))
         }
         lastOutputURL = nil
         elapsedSeconds = 0
@@ -2194,9 +2291,11 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
 
     static func deleteTake(_ session: CapturedSessionResult) {
         CaptureSourceWav.removeTake(at: session.videoURL)
-        for file in [session.cursorURL, session.webcamURL].compactMap({ $0 }) {
+        for file in [session.cursorURL, session.markersURL, session.keystrokesURL, session.webcamURL].compactMap({ $0 }) {
             try? FileManager.default.removeItem(at: file)
         }
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: session.videoURL.path + ".markers.json"))
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: session.videoURL.path + ".keys.json"))
     }
 
     public func stopRecording() async -> URL? {
@@ -2216,6 +2315,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private func finishTake() async -> CapturedSessionResult? {
         guard isRecording else { return nil }
         stopTimersAndCursorSampling()
+        LiveKeystrokeOverlayController.shared.hide()
         DesktopIconsOverlayController.shared.hide()
         isRecording = false
         isPaused = false
@@ -2275,9 +2375,19 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         }
 
         let cursorURL = persistCursorSidecar(videoURL: outURL)
+        let capturedMarkers = recordingMarkers
+        let markersURL = persistMarkersSidecar(videoURL: outURL, entries: capturedMarkers)
+        let capturedKeystrokes = keystrokeEvents
+        let keystrokesURL = persistKeystrokesSidecar(videoURL: outURL, events: capturedKeystrokes)
+        recordingMarkers = []
+        keystrokeEvents = []
+        heldPhysicalKeyCodes.removeAll()
+
         return CapturedSessionResult(
             videoURL: outURL,
             cursorURL: cursorURL,
+            markersURL: markersURL,
+            keystrokesURL: keystrokesURL,
             webcamURL: webcamOutURL,
             webcamWidth: resolvedWebcamDims.width,
             webcamHeight: resolvedWebcamDims.height,
@@ -2286,6 +2396,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             height: probedHeight,
             fps: probed.fps ?? 60.0,
             cursorSamples: cursorSamples,
+            markers: capturedMarkers,
             sourceTitle: selectedSource?.title ?? "Screen Recording",
             appendToCurrentProject: appendFlag
         )
@@ -2335,6 +2446,10 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 }
             }
         }
+
+        if captureKeystrokes {
+            startKeystrokeMonitoring()
+        }
     }
 
     private func stopTimersAndCursorSampling() {
@@ -2345,6 +2460,216 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         if let clickMonitor {
             NSEvent.removeMonitor(clickMonitor)
             self.clickMonitor = nil
+        }
+        stopKeystrokeMonitoring()
+    }
+
+    private func startKeystrokeMonitoring() {
+        stopKeystrokeMonitoring()
+        heldPhysicalKeyCodes.removeAll()
+        keyDownGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            let chars = event.charactersIgnoringModifiers
+            let mods = event.modifierFlags
+            let isRepeat = event.isARepeat
+            let ts = event.timestamp
+            Task { @MainActor [weak self] in
+                self?.handleCapturedKeyDown(
+                    keyCode: keyCode,
+                    charactersIgnoringModifiers: chars,
+                    modifierFlags: mods,
+                    isARepeat: isRepeat,
+                    eventTimestamp: ts
+                )
+            }
+        }
+        keyUpGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyUp) { [weak self] event in
+            let keyCode = event.keyCode
+            Task { @MainActor [weak self] in
+                self?.heldPhysicalKeyCodes.remove(keyCode)
+            }
+        }
+        keyDownLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            let chars = event.charactersIgnoringModifiers
+            let mods = event.modifierFlags
+            let isRepeat = event.isARepeat
+            let ts = event.timestamp
+            MainActor.assumeIsolated {
+                self?.handleCapturedKeyDown(
+                    keyCode: keyCode,
+                    charactersIgnoringModifiers: chars,
+                    modifierFlags: mods,
+                    isARepeat: isRepeat,
+                    eventTimestamp: ts
+                )
+            }
+            return event
+        }
+        keyUpLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
+            let keyCode = event.keyCode
+            MainActor.assumeIsolated {
+                self?.heldPhysicalKeyCodes.remove(keyCode)
+            }
+            return event
+        }
+    }
+
+    private func stopKeystrokeMonitoring() {
+        if let keyDownGlobalMonitor {
+            NSEvent.removeMonitor(keyDownGlobalMonitor)
+            self.keyDownGlobalMonitor = nil
+        }
+        if let keyUpGlobalMonitor {
+            NSEvent.removeMonitor(keyUpGlobalMonitor)
+            self.keyUpGlobalMonitor = nil
+        }
+        if let keyDownLocalMonitor {
+            NSEvent.removeMonitor(keyDownLocalMonitor)
+            self.keyDownLocalMonitor = nil
+        }
+        if let keyUpLocalMonitor {
+            NSEvent.removeMonitor(keyUpLocalMonitor)
+            self.keyUpLocalMonitor = nil
+        }
+        heldPhysicalKeyCodes.removeAll()
+    }
+
+    public nonisolated static func mapNSEventModifiers(_ flags: NSEvent.ModifierFlags) -> UInt8 {
+        var mask: UInt8 = 0
+        if flags.contains(.control) { mask |= KeystrokeModifiers.ctrl }
+        if flags.contains(.shift) { mask |= KeystrokeModifiers.shift }
+        if flags.contains(.option) { mask |= KeystrokeModifiers.alt }
+        if flags.contains(.command) { mask |= KeystrokeModifiers.meta }
+        return mask
+    }
+
+    public nonisolated static func mapNSEventToVirtualKey(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?
+    ) -> UInt16 {
+        switch Int(keyCode) {
+        case kVK_Space: return 0x20
+        case kVK_Delete: return 0x08
+        case kVK_Tab: return 0x09
+        case kVK_Return, kVK_ANSI_KeypadEnter: return 0x0D
+        case kVK_Escape: return 0x1B
+        case kVK_PageUp: return 0x21
+        case kVK_PageDown: return 0x22
+        case kVK_End: return 0x23
+        case kVK_Home: return 0x24
+        case kVK_LeftArrow: return 0x25
+        case kVK_UpArrow: return 0x26
+        case kVK_RightArrow: return 0x27
+        case kVK_DownArrow: return 0x28
+        case kVK_ForwardDelete: return 0x2E
+        case kVK_F1: return 0x70
+        case kVK_F2: return 0x71
+        case kVK_F3: return 0x72
+        case kVK_F4: return 0x73
+        case kVK_F5: return 0x74
+        case kVK_F6: return 0x75
+        case kVK_F7: return 0x76
+        case kVK_F8: return 0x77
+        case kVK_F9: return 0x78
+        case kVK_F10: return 0x79
+        case kVK_F11: return 0x7A
+        case kVK_F12: return 0x7B
+        case kVK_F13: return 0x7C
+        case kVK_F14: return 0x7D
+        case kVK_F15: return 0x7E
+        case kVK_F16: return 0x7F
+        case kVK_F17: return 0x80
+        case kVK_F18: return 0x81
+        case kVK_F19: return 0x82
+        case kVK_F20: return 0x83
+        case kVK_ANSI_Semicolon: return 0xBA
+        case kVK_ANSI_Equal: return 0xBB
+        case kVK_ANSI_Comma: return 0xBC
+        case kVK_ANSI_Minus: return 0xBD
+        case kVK_ANSI_Period: return 0xBE
+        case kVK_ANSI_Slash: return 0xBF
+        case kVK_ANSI_Grave: return 0xC0
+        case kVK_ANSI_LeftBracket: return 0xDB
+        case kVK_ANSI_Backslash: return 0xDC
+        case kVK_ANSI_RightBracket: return 0xDD
+        case kVK_ANSI_Quote: return 0xDE
+        default:
+            if let ch = charactersIgnoringModifiers?.uppercased().unicodeScalars.first {
+                let v = ch.value
+                if (0x30...0x39).contains(v) || (0x41...0x5A).contains(v) {
+                    return UInt16(v)
+                }
+            }
+            return 0
+        }
+    }
+
+    private func handleCapturedKeyDown(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        isARepeat: Bool,
+        eventTimestamp: TimeInterval
+    ) {
+        guard captureKeystrokes, isRecording, !isPaused, !isSaving else { return }
+        // Privacy guard (PR #1633): never log or mutate repeat state when OS Secure Event Input
+        // is active (password fields, Keychain prompts, sudo, 1Password, etc.).
+        let isSecureInput = IsSecureEventInputEnabled()
+        guard !isSecureInput else { return }
+
+        // Drop stale events queued at or before the last Resume boundary.
+        if lastResumedUptimeSec > 0 && eventTimestamp <= lastResumedUptimeSec {
+            return
+        }
+        guard !isARepeat, heldPhysicalKeyCodes.insert(keyCode).inserted else { return }
+
+        let rawVk = Self.mapNSEventToVirtualKey(
+            keyCode: keyCode,
+            charactersIgnoringModifiers: charactersIgnoringModifiers
+        )
+        guard rawVk != 0 else { return }
+        let mods = Self.mapNSEventModifiers(modifierFlags)
+        let tMs = UInt64(max(0.0, (currentRecordingElapsedSec() * 1000.0).rounded()))
+
+        guard let sanitized = try? OpenScreenAppServices.sanitizeKeystroke(
+            tMs: tMs,
+            rawVk: rawVk,
+            modifiers: mods,
+            isSecureInput: isSecureInput,
+            isPaused: isPaused,
+            isMacos: true
+        ) else {
+            return
+        }
+
+        keystrokeEvents.append(sanitized)
+        LiveKeystrokeOverlayController.shared.show(
+            label: sanitized.label,
+            durationMs: sanitized.durationMs
+        )
+    }
+
+    private func persistMarkersSidecar(videoURL: URL, entries: [SidecarMarkerEntryDTO]) -> URL? {
+        guard !entries.isEmpty else { return nil }
+        do {
+            try OpenScreenAppServices.writeMarkers(videoPath: videoURL.path, entries: entries)
+            return URL(fileURLWithPath: videoURL.path + ".markers.json")
+        } catch {
+            logCaptureWarning("Could not write markers sidecar: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func persistKeystrokesSidecar(videoURL: URL, events: [KeystrokeEventDTO]) -> URL? {
+        guard !events.isEmpty else { return nil }
+        let track = KeystrokeTrackDTO(version: 1, platform: "macos", events: events)
+        do {
+            try OpenScreenAppServices.writeKeystrokes(videoPath: videoURL.path, track: track)
+            return URL(fileURLWithPath: videoURL.path + ".keys.json")
+        } catch {
+            logCaptureWarning("Could not write keystrokes sidecar: \(error.localizedDescription)")
+            return nil
         }
     }
 

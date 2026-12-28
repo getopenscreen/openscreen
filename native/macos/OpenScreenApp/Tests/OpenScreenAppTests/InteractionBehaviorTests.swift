@@ -2308,7 +2308,7 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(ringBounds.minY, 16.0, "Top ring margin must be >= 16pt")
         XCTAssertGreaterThanOrEqual(panelBounds.maxY - ringBounds.maxY, 16.0, "Bottom ring margin must be >= 16pt")
 
-        // 3) Live panel verification: transparent borderless click-through NSPanel centered on display
+        // 3) Live panel verification: full target-display transparent click-through NSPanel + marquee ring (PR #1632)
         let countdown = CountdownOverlayController.shared
         var completed = false
         countdown.startCountdown(seconds: 3) {
@@ -2323,19 +2323,31 @@ final class InteractionBehaviorTests: XCTestCase {
         XCTAssertEqual(livePanel.backgroundColor, .clear, "Countdown panel background must be clear")
         XCTAssertFalse(livePanel.hasShadow, "Countdown panel must disable rectangular window shadow")
         XCTAssertTrue(livePanel.ignoresMouseEvents, "Countdown panel must remain click-through")
-        XCTAssertEqual(livePanel.frame.size, CountdownOverlayGeometry.panelSize)
+        XCTAssertEqual(countdown.currentPhase, .counting(remaining: 3))
 
-        let expectedDisplay = CountdownOverlayGeometry.resolveTargetScreen(
-            displayID: NativeScreenCaptureManager.shared.selectedSource?.displayID,
+        let expectedDisplay = CountdownOverlayGeometry.resolveTargetOverlayFrame(
+            targetDisplayID: nil,
+            selectedSource: NativeScreenCaptureManager.shared.selectedSource,
             hudScreen: FloatingHUDController.shared.panel?.screen
-        )?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        )
+        XCTAssertEqual(livePanel.frame.width, expectedDisplay.width, accuracy: 2.0)
+        XCTAssertEqual(livePanel.frame.height, expectedDisplay.height, accuracy: 2.0)
         XCTAssertEqual(livePanel.frame.midX, expectedDisplay.midX, accuracy: 2.0)
         XCTAssertEqual(livePanel.frame.midY, expectedDisplay.midY, accuracy: 2.0)
-        XCTAssertNotEqual(livePanel.frame.origin, expectedDisplay.origin)
         XCTAssertEqual(livePanel.contentView?.layer?.isOpaque, false)
+
+        let marqueeStart = CountdownOverlayController.sampleMarquee(elapsedMs: 0)
+        XCTAssertFalse(marqueeStart.finished)
+        XCTAssertEqual(marqueeStart.borderPx, 6.0, accuracy: 0.01)
+        XCTAssertEqual(marqueeStart.cornerRadiusPx, 24.0, accuracy: 0.01)
+        let marqueeEnd = CountdownOverlayController.sampleMarquee(
+            elapsedMs: CountdownOverlayGeometry.recordingMarqueeTotalMs
+        )
+        XCTAssertTrue(marqueeEnd.finished)
 
         countdown.cancel()
         XCTAssertNil(countdown.panel)
+        XCTAssertEqual(countdown.currentPhase, .hidden)
         XCTAssertFalse(completed)
     }
 

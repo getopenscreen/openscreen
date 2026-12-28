@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Combine
 import Foundation
+import OpenScreenCoreBridge
 import SwiftUI
 
 public struct SourceSelectorView: View {
@@ -193,7 +194,7 @@ public final class SourceSelectorWindowController {
     }
 }
 
-/// Pure geometry helper for the centered, transparent, click-through `3 -> 2 -> 1` countdown panel.
+/// Pure geometry helper for the target-display / target-window countdown & marquee ring overlay (PR #1632).
 public enum CountdownOverlayGeometry {
     public static let ringDiameter: CGFloat = 164
     public static let ringLineWidth: CGFloat = 5
@@ -201,8 +202,10 @@ public enum CountdownOverlayGeometry {
     public static let hintSpacing: CGFloat = 14
     public static let hintHeight: CGFloat = 30
     public static let panelSize = CGSize(width: 260, height: 272)
+    /// Total marquee wait gate matching Rust `RECORDING_MARQUEE_TOTAL_MS` (PR #1632: 1400ms).
+    public static let recordingMarqueeTotalMs: UInt64 = 1_400
 
-    /// Centers the countdown panel strictly on the target display's exact midpoint (`midX`, `midY`).
+    /// Centers the countdown badge rect strictly on the target display's exact midpoint (`midX`, `midY`).
     public static func centeredPanelFrame(
         on displayFrame: CGRect,
         panelSize: CGSize = Self.panelSize
@@ -215,7 +218,7 @@ public enum CountdownOverlayGeometry {
         )
     }
 
-    /// Ring bounds (in panel-local top-left coordinates), guaranteed strictly inside panel bounds
+    /// Ring bounds (in badge-local top-left coordinates), guaranteed strictly inside badge bounds
     /// with generous margin (`>= 16pt` on all 4 sides) so stroke & shadow never clip.
     public static func ringBoundsInPanel(panelSize: CGSize = Self.panelSize) -> CGRect {
         let halfStroke = ringLineWidth * 0.5
@@ -224,6 +227,20 @@ public enum CountdownOverlayGeometry {
             y: outerMargin - halfStroke,
             width: ringDiameter + ringLineWidth,
             height: ringDiameter + ringLineWidth
+        )
+    }
+
+    /// Converts a top-down CoreGraphics rect (origin at primary display top-left) into AppKit
+    /// screen coordinates (origin at primary display bottom-left).
+    public static func cocoaFrame(
+        fromTopDownCGRect cgRect: CGRect,
+        primaryScreenHeight: CGFloat
+    ) -> CGRect {
+        CGRect(
+            x: cgRect.origin.x,
+            y: primaryScreenHeight - (cgRect.origin.y + cgRect.size.height),
+            width: cgRect.size.width,
+            height: cgRect.size.height
         )
     }
 
@@ -242,16 +259,77 @@ public enum CountdownOverlayGeometry {
         }
         return hudScreen ?? NSScreen.main ?? NSScreen.screens.first
     }
+
+    /// Resolves the FULL AppKit screen-coordinate frame of the selected target window or display
+    /// so both the `3->2->1` digit and the perimeter marquee ring land on the recorded surface (PR #1632).
+    @MainActor
+    public static func resolveTargetOverlayFrame(
+        targetDisplayID: CGDirectDisplayID? = nil,
+        selectedSource: CaptureSourceDescriptor? = nil,
+        hudScreen: NSScreen? = nil
+    ) -> CGRect {
+        let primaryHeight = NSScreen.screens.first?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 900
+
+        if let source = selectedSource, source.kind == .window, let wid = source.windowID,
+           let cgRect = NativeScreenCaptureManager.windowBoundsInTopDownPoints(windowID: wid),
+           cgRect.width > 1, cgRect.height > 1 {
+            return cocoaFrame(fromTopDownCGRect: cgRect, primaryScreenHeight: primaryHeight)
+        }
+
+        if let pickerTopDown = NativeScreenCaptureManager.shared.pendingPickerTopDownFrame,
+           pickerTopDown.width > 1, pickerTopDown.height > 1 {
+            return cocoaFrame(fromTopDownCGRect: pickerTopDown, primaryScreenHeight: primaryHeight)
+        }
+
+        let screen = resolveTargetScreen(
+            displayID: targetDisplayID ?? selectedSource?.displayID,
+            hudScreen: hudScreen
+        )
+        return screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
 }
 
-/// Floating click-through 3 -> 2 -> 1 countdown overlay (`Escape` cancels; excluded via SCContentFilter, never sharingType=.none).
+/// Custom borderless overlay panel that allows spanning the full display frame (including above
+/// the macOS menu bar) without AppKit constraining `y` downward (PR #1632).
+private final class CountdownOverlayPanel: NSPanel {
+    override init(
+        contentRect: NSRect,
+        styleMask style: NSWindow.StyleMask,
+        backing backingStoreType: NSWindow.BackingStoreType,
+        defer flag: Bool
+    ) {
+        super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        self.allowsToolTipsWhenApplicationIsInactive = true
+    }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+public enum CountdownOverlayPhase: Equatable, Sendable {
+    case hidden
+    case counting(remaining: Int)
+    case marquee(sample: MarqueeRingSampleDTO)
+}
+
+/// Full target-display/window click-through `3 -> 2 -> 1` countdown + ~1.3s animated marquee ring
+/// overlay (`RECORDING_MARQUEE_TOTAL_MS = 1400ms`), driven by Rust SSOT `marqueeRingSample`,
+/// clearing atomically & ordering out BEFORE arming SCStream capture (PR #1632).
 @MainActor
 public final class CountdownOverlayController {
     public static let shared = CountdownOverlayController()
     public private(set) var panel: NSPanel?
-    private var timer: Timer?
+    public private(set) var currentPhase: CountdownOverlayPhase = .hidden
+    private var runId: UInt64 = 0
+    private var countdownTimer: Timer?
+    private var marqueeTimer: Timer?
+    private var marqueeStartedAt: Date?
     private var globalEscapeMonitor: Any?
     private var localEscapeMonitor: Any?
+    private var activeModel: CountdownModel?
 
     public var excludedWindowNumber: UInt32? {
         guard let num = panel?.windowNumber, num > 0 else { return nil }
@@ -261,30 +339,40 @@ public final class CountdownOverlayController {
     public func startCountdown(
         seconds: Int = 3,
         targetDisplayID: CGDirectDisplayID? = nil,
+        targetFrame: CGRect? = nil,
+        playMarqueeWhenZero: Bool = false,
         onComplete: @escaping () -> Void
     ) {
         cancel()
-        guard seconds > 0 else {
+        guard seconds > 0 || playMarqueeWhenZero else {
             onComplete()
             return
         }
 
-        let state = CountdownModel(total: seconds, remaining: seconds)
+        runId &+= 1
+        let activeRunId = runId
+
+        let initialPhase: CountdownOverlayPhase = seconds > 0
+            ? .counting(remaining: seconds)
+            : .marquee(sample: Self.sampleMarquee(elapsedMs: 0))
+        let state = CountdownModel(total: max(1, seconds), phase: initialPhase)
+        self.activeModel = state
+        self.currentPhase = initialPhase
+
         let cancelHint = LocalizationManager.shared.pick(
             en: "Press Esc to cancel",
             fr: "Échap pour annuler",
             fa: "برای لغو، Esc را بزنید"
         )
 
-        let targetScreen = CountdownOverlayGeometry.resolveTargetScreen(
-            displayID: targetDisplayID ?? NativeScreenCaptureManager.shared.selectedSource?.displayID,
+        let overlayFrame = targetFrame ?? CountdownOverlayGeometry.resolveTargetOverlayFrame(
+            targetDisplayID: targetDisplayID,
+            selectedSource: NativeScreenCaptureManager.shared.selectedSource,
             hudScreen: FloatingHUDController.shared.panel?.screen
         )
-        let displayFrame = targetScreen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let panelFrame = CountdownOverlayGeometry.centeredPanelFrame(on: displayFrame)
 
-        let countdownPanel = NSPanel(
-            contentRect: panelFrame,
+        let countdownPanel = CountdownOverlayPanel(
+            contentRect: overlayFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -302,16 +390,74 @@ public final class CountdownOverlayController {
             rootView: CountdownOverlayView(model: state, cancelHint: cancelHint)
         )
         hosting.sizingOptions = []
-        hosting.frame = NSRect(origin: .zero, size: panelFrame.size)
+        hosting.frame = NSRect(origin: .zero, size: overlayFrame.size)
         hosting.autoresizingMask = [.width, .height]
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.layer?.isOpaque = false
         countdownPanel.contentView = hosting
-        countdownPanel.setFrame(panelFrame, display: true)
+        countdownPanel.setFrame(overlayFrame, display: true)
         countdownPanel.orderFrontRegardless()
         self.panel = countdownPanel
 
+        installEscapeMonitors()
+
+        if seconds > 0 {
+            countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.runId == activeRunId else { return }
+                    if case let .counting(rem) = state.phase, rem > 1 {
+                        let nextPhase: CountdownOverlayPhase = .counting(remaining: rem - 1)
+                        state.phase = nextPhase
+                        self.currentPhase = nextPhase
+                    } else {
+                        self.countdownTimer?.invalidate()
+                        self.countdownTimer = nil
+                        self.beginMarqueePhase(runId: activeRunId, state: state, onComplete: onComplete)
+                    }
+                }
+            }
+        } else {
+            beginMarqueePhase(runId: activeRunId, state: state, onComplete: onComplete)
+        }
+    }
+
+    private func beginMarqueePhase(
+        runId activeRunId: UInt64,
+        state: CountdownModel,
+        onComplete: @escaping () -> Void
+    ) {
+        guard self.runId == activeRunId else { return }
+        let start = Date()
+        marqueeStartedAt = start
+        let initialSample = Self.sampleMarquee(elapsedMs: 0)
+        state.phase = .marquee(sample: initialSample)
+        currentPhase = .marquee(sample: initialSample)
+
+        marqueeTimer?.invalidate()
+        marqueeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.runId == activeRunId else { return }
+                let elapsedMs = UInt64(max(0.0, Date().timeIntervalSince(start) * 1000.0).rounded())
+                let sample = Self.sampleMarquee(elapsedMs: elapsedMs)
+                if sample.finished || elapsedMs >= CountdownOverlayGeometry.recordingMarqueeTotalMs {
+                    // Atomically clear both digit and marquee ring, flush presentation, and orderOut
+                    // BEFORE arming SCStream capture so zero overlay frames leak into the video.
+                    self.clearAndHideAtomically()
+                    DispatchQueue.main.async {
+                        guard self.runId == activeRunId else { return }
+                        onComplete()
+                    }
+                } else {
+                    let phase: CountdownOverlayPhase = .marquee(sample: sample)
+                    state.phase = phase
+                    self.currentPhase = phase
+                }
+            }
+        }
+    }
+
+    private func installEscapeMonitors() {
         if AXIsProcessTrusted() {
             globalEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] ev in
                 if ev.keyCode == 53 { // Escape
@@ -330,23 +476,14 @@ public final class CountdownOverlayController {
             }
             return ev
         }
-
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if state.remaining > 1 {
-                    state.remaining -= 1
-                } else {
-                    self.cancel()
-                    onComplete()
-                }
-            }
-        }
     }
 
-    public func cancel() {
-        timer?.invalidate()
-        timer = nil
+    private func clearAndHideAtomically() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        marqueeTimer?.invalidate()
+        marqueeTimer = nil
+        marqueeStartedAt = nil
         if let globalEscapeMonitor {
             NSEvent.removeMonitor(globalEscapeMonitor)
             self.globalEscapeMonitor = nil
@@ -355,18 +492,48 @@ public final class CountdownOverlayController {
             NSEvent.removeMonitor(localEscapeMonitor)
             self.localEscapeMonitor = nil
         }
-        panel?.orderOut(nil)
+        activeModel?.phase = .hidden
+        currentPhase = .hidden
+        if let panel {
+            panel.contentView?.displayIfNeeded()
+            panel.orderOut(nil)
+        }
         panel = nil
+        activeModel = nil
+    }
+
+    public func cancel() {
+        runId &+= 1
+        clearAndHideAtomically()
+    }
+
+    public static func sampleMarquee(elapsedMs: UInt64) -> MarqueeRingSampleDTO {
+        if let sample = try? OpenScreenAppServices.marqueeRingSample(elapsedMs: elapsedMs) {
+            return sample
+        }
+        let finished = elapsedMs >= CountdownOverlayGeometry.recordingMarqueeTotalMs
+        let sweepT = min(1.0, max(0.0, Float(elapsedMs) / 1200.0))
+        let turns = 1.5 * sweepT
+        let fadeT = min(1.0, max(0.0, Float(elapsedMs) / 1300.0))
+        let opacity: Float = fadeT <= 0.75 ? 1.0 : max(0.0, 1.0 - (fadeT - 0.75) / 0.25)
+        return MarqueeRingSampleDTO(
+            sweepTurns: turns,
+            sweepRadians: turns * Float.pi * 2.0,
+            opacity: opacity,
+            borderPx: 6.0,
+            cornerRadiusPx: 24.0,
+            finished: finished
+        )
     }
 }
 
 @MainActor
 private final class CountdownModel: ObservableObject {
     let total: Int
-    @Published var remaining: Int
-    init(total: Int, remaining: Int) {
+    @Published var phase: CountdownOverlayPhase
+    init(total: Int, phase: CountdownOverlayPhase) {
         self.total = max(1, total)
-        self.remaining = remaining
+        self.phase = phase
     }
 }
 
@@ -380,50 +547,85 @@ private struct CountdownOverlayView: View {
         let lineWidth = CountdownOverlayGeometry.ringLineWidth
         let pad = CountdownOverlayGeometry.outerMargin
 
-        VStack(spacing: CountdownOverlayGeometry.hintSpacing) {
-            ZStack {
-                Circle()
-                    .fill(Color(hex: "#10141b").opacity(0.86))
-                Circle()
-                    .stroke(Color.white.opacity(0.14), lineWidth: lineWidth)
-                Circle()
-                    .trim(from: 0, to: ringProgress)
-                    .stroke(
-                        Color(hex: "#10b981"),
-                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                Text("\(model.remaining)")
-                    .font(.system(size: 82, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-            }
-            .frame(width: diameter, height: diameter)
-            .shadow(color: .black.opacity(0.45), radius: 14, y: 4)
+        ZStack {
+            switch model.phase {
+            case .hidden:
+                Color.clear
 
-            Text(cancelHint)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.92))
-                .padding(.horizontal, 12)
-                .frame(height: CountdownOverlayGeometry.hintHeight)
-                .background(Color(hex: "#10141b").opacity(0.84), in: Capsule(style: .continuous))
-                .overlay(Capsule(style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
-                .shadow(color: .black.opacity(0.32), radius: 8, y: 2)
+            case let .counting(remaining):
+                VStack(spacing: CountdownOverlayGeometry.hintSpacing) {
+                    ZStack {
+                        Circle()
+                            .fill(Color(hex: "#10141b").opacity(0.86))
+                        Circle()
+                            .stroke(Color.white.opacity(0.14), lineWidth: lineWidth)
+                        Circle()
+                            .trim(from: 0, to: ringProgress)
+                            .stroke(
+                                Color(hex: "#10b981"),
+                                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
+                        Text("\(remaining)")
+                            .font(.system(size: 82, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: diameter, height: diameter)
+                    .shadow(color: .black.opacity(0.45), radius: 14, y: 4)
+
+                    Text(cancelHint)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 12)
+                        .frame(height: CountdownOverlayGeometry.hintHeight)
+                        .background(Color(hex: "#10141b").opacity(0.84), in: Capsule(style: .continuous))
+                        .overlay(Capsule(style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.32), radius: 8, y: 2)
+                }
+                .padding(.vertical, pad)
+                .padding(.horizontal, pad)
+                .onAppear {
+                    animateTickRing()
+                }
+                .onChange(of: remaining) { _ in
+                    animateTickRing()
+                }
+
+            case let .marquee(sample):
+                GeometryReader { geo in
+                    let cornerRadius = CGFloat(sample.cornerRadiusPx)
+                    let borderWidth = CGFloat(sample.borderPx)
+                    let diagonal = hypot(geo.size.width, geo.size.height) * 1.4
+                    ZStack {
+                        AngularGradient(
+                            gradient: Gradient(stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: Color(hex: "#38bdf8"), location: 0.25),
+                                .init(color: Color(hex: "#a5f3fc"), location: 160.0 / 360.0),
+                                .init(color: Color(hex: "#38bdf8"), location: 230.0 / 360.0),
+                                .init(color: .clear, location: 320.0 / 360.0),
+                                .init(color: .clear, location: 1.0),
+                            ]),
+                            center: .center
+                        )
+                        .frame(width: diagonal, height: diagonal)
+                        .rotationEffect(.radians(Double(sample.sweepRadians)))
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .mask(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(Color.white, lineWidth: borderWidth)
+                    )
+                    .opacity(Double(sample.opacity))
+                }
+                .ignoresSafeArea()
+            }
         }
-        .padding(.vertical, pad)
-        .padding(.horizontal, pad)
-        .frame(
-            width: CountdownOverlayGeometry.panelSize.width,
-            height: CountdownOverlayGeometry.panelSize.height
-        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.clear)
         .preferredColorScheme(.dark)
-        .onAppear {
-            animateTickRing()
-        }
-        .onChange(of: model.remaining) { _ in
-            animateTickRing()
-        }
     }
 
     private func animateTickRing() {
@@ -431,6 +633,247 @@ private struct CountdownOverlayView: View {
         withAnimation(.linear(duration: 0.96)) {
             ringProgress = 0.0
         }
+    }
+}
+
+/// Non-focusable `1.8s` floating status toast pill triggered by global recording hotkeys (PR #1809).
+/// Backed strictly by Rust SSOT `os_app_hotkey_notice_json` and excluded from recordings via `SCContentFilter`.
+@MainActor
+public final class HotkeyNotificationOverlayController {
+    public static let shared = HotkeyNotificationOverlayController()
+
+    public private(set) var panel: NSPanel?
+    public private(set) var lastPayload: HotkeyNoticePayloadDTO?
+    private var dismissTimer: Timer?
+
+    public var excludedWindowNumber: UInt32? {
+        guard let num = panel?.windowNumber, num > 0 else { return nil }
+        return UInt32(num)
+    }
+
+    public func show(
+        kind: HotkeyNoticeKindDTO,
+        shortcutLabel: String? = nil,
+        locale: String? = nil
+    ) {
+        let resolvedLocale = locale ?? LocalizationManager.shared.currentLocale
+        let payload: HotkeyNoticePayloadDTO
+        if let rustPayload = try? OpenScreenAppServices.hotkeyNotice(
+            kind: kind,
+            shortcut: shortcutLabel,
+            locale: resolvedLocale
+        ) {
+            payload = rustPayload
+        } else {
+            payload = HotkeyNoticePayloadDTO(
+                kind: kind,
+                message: "OpenScreen",
+                shortcutLabel: shortcutLabel,
+                durationMs: 1_800,
+                accent: "mint"
+            )
+        }
+        present(payload: payload)
+    }
+
+    public func present(payload: HotkeyNoticePayloadDTO) {
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+        lastPayload = payload
+
+        let hosting = NSHostingView(rootView: HotkeyNoticePillView(payload: payload))
+        hosting.sizingOptions = [.intrinsicContentSize]
+        hosting.layoutSubtreeIfNeeded()
+        let fit = hosting.fittingSize
+        let size = CGSize(width: max(180, ceil(fit.width) + 4), height: max(38, ceil(fit.height) + 4))
+
+        let targetScreen = HUDPanelGeometry.resolveCursorScreen()
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let vis = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = NSRect(
+            x: round(vis.midX - size.width * 0.5),
+            y: round(vis.maxY - size.height - 24),
+            width: size.width,
+            height: size.height
+        )
+
+        if let existing = panel {
+            existing.contentView = hosting
+            existing.setFrame(frame, display: true)
+            existing.orderFrontRegardless()
+        } else {
+            let p = NSPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            p.level = .statusBar
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.ignoresMouseEvents = true
+            p.hidesOnDeactivate = false
+            p.appearance = NSAppearance(named: .darkAqua)
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            p.contentView = hosting
+            p.setFrame(frame, display: true)
+            p.orderFrontRegardless()
+            self.panel = p
+        }
+
+        let delaySec = max(0.4, Double(payload.durationMs) / 1000.0)
+        dismissTimer = Timer.scheduledTimer(withTimeInterval: delaySec, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.hide()
+            }
+        }
+    }
+
+    public func hide() {
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+        panel?.orderOut(nil)
+        panel = nil
+    }
+}
+
+private struct HotkeyNoticePillView: View {
+    let payload: HotkeyNoticePayloadDTO
+
+    private var accentColor: Color {
+        switch payload.accent.lowercased() {
+        case "red": return Color(hex: "#f87171")
+        case "amber": return Color(hex: "#fbbf24")
+        case "neutral": return Color.white.opacity(0.65)
+        default: return Color(hex: "#10b981")
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Circle()
+                .fill(accentColor)
+                .frame(width: 8, height: 8)
+            Text(payload.message)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            if let shortcut = payload.shortcutLabel, !shortcut.isEmpty {
+                Text(shortcut)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color.white.opacity(0.82))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color(hex: "#10141b").opacity(0.92), in: Capsule(style: .continuous))
+        .overlay(Capsule(style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 1))
+        .fixedSize()
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// Non-focusable live keystroke pill shown while recording when opt-in keystroke capture is enabled (PR #1633).
+/// Excluded from SCStream capture via `SCContentFilter(excludingWindows:)` so keystrokes remain non-destructive
+/// and are composited identically in Metal Preview and Export via `crates/compositor`.
+@MainActor
+public final class LiveKeystrokeOverlayController {
+    public static let shared = LiveKeystrokeOverlayController()
+
+    public private(set) var panel: NSPanel?
+    public private(set) var currentLabel: String?
+    private var dismissTimer: Timer?
+
+    public var excludedWindowNumber: UInt32? {
+        guard let num = panel?.windowNumber, num > 0 else { return nil }
+        return UInt32(num)
+    }
+
+    public func show(label: String, durationMs: UInt64 = 1_300) {
+        let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+        currentLabel = clean
+
+        let hosting = NSHostingView(rootView: LiveKeystrokePillView(label: clean))
+        hosting.sizingOptions = [.intrinsicContentSize]
+        hosting.layoutSubtreeIfNeeded()
+        let fit = hosting.fittingSize
+        let size = CGSize(width: max(84, ceil(fit.width) + 4), height: max(40, ceil(fit.height) + 4))
+
+        let targetScreen = CountdownOverlayGeometry.resolveTargetScreen(
+            displayID: NativeScreenCaptureManager.shared.selectedSource?.displayID,
+            hudScreen: FloatingHUDController.shared.panel?.screen
+        )
+        let vis = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = NSRect(
+            x: round(vis.midX - size.width * 0.5),
+            y: round(vis.minY + 96),
+            width: size.width,
+            height: size.height
+        )
+
+        if let existing = panel {
+            existing.contentView = hosting
+            existing.setFrame(frame, display: true)
+            existing.orderFrontRegardless()
+        } else {
+            let p = NSPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            p.level = .floating
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.ignoresMouseEvents = true
+            p.hidesOnDeactivate = false
+            p.appearance = NSAppearance(named: .darkAqua)
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            p.contentView = hosting
+            p.setFrame(frame, display: true)
+            p.orderFrontRegardless()
+            self.panel = p
+        }
+
+        let delaySec = max(0.3, Double(durationMs) / 1000.0)
+        dismissTimer = Timer.scheduledTimer(withTimeInterval: delaySec, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.hide()
+            }
+        }
+    }
+
+    public func hide() {
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+        currentLabel = nil
+        panel?.orderOut(nil)
+        panel = nil
+    }
+}
+
+private struct LiveKeystrokePillView: View {
+    let label: String
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 16, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(Color(hex: "#10141b").opacity(0.90), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
+            .fixedSize()
+            .preferredColorScheme(.dark)
     }
 }
 

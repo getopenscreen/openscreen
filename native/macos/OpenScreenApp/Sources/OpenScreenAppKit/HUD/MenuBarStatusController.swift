@@ -135,12 +135,20 @@ public final class MenuBarStatusController: NSObject {
         return menu
     }
 
+    public func openAppOnCursorDisplay() {
+        if let onOpenApp {
+            onOpenApp()
+        } else {
+            FloatingHUDController.shared.show(moveToCursorDisplay: true)
+        }
+    }
+
     @objc private func handleStatusClick(_ sender: Any?) {
-        onOpenApp?()
+        openAppOnCursorDisplay()
     }
 
     @objc private func handleOpenApp() {
-        onOpenApp?()
+        openAppOnCursorDisplay()
     }
 
     @objc private func handleToggleRecording() {

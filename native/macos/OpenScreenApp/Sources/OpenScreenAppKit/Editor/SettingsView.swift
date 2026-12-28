@@ -8,6 +8,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Equatable, Sendable
     case acpHarness
     case transcription
     case voiceLipSync
+    case hotkeys
 
     public var id: String { rawValue }
 }
@@ -514,6 +515,10 @@ public struct SettingsView: View {
     @State private var showAcpRegistry: Bool = false
     @State private var acpRegistrySearch: String = ""
     @State private var copiedAcpTag: String?
+    @State private var capturingHotkeyAction: ShortcutActionIdDTO?
+    @State private var hotkeyKeyMonitor: Any?
+    @State private var hotkeyErrorMessage: String?
+    @State private var hotkeySwapNotice: String?
     @Environment(\.dismiss) private var dismiss
     public let controller: AppDocumentController?
     public var hostSize: CGSize?
@@ -544,6 +549,7 @@ public struct SettingsView: View {
         case .acpHarness: return i18n.string("settings.tab.acpHarness")
         case .transcription: return i18n.string("settings.tab.transcription")
         case .voiceLipSync: return i18n.string("settings.tab.voiceLipSync")
+        case .hotkeys: return i18n.string("settings.tab.hotkeys")
         }
     }
 
@@ -553,6 +559,7 @@ public struct SettingsView: View {
         case .acpHarness: return ("sparkles", "sparkles")
         case .transcription: return ("file-text", "captions.bubble")
         case .voiceLipSync: return ("audio-lines", "waveform")
+        case .hotkeys: return ("keyboard", "keyboard")
         }
     }
 
@@ -631,6 +638,8 @@ public struct SettingsView: View {
                         transcriptionSection(palette: p)
                     case .voiceLipSync:
                         voiceLipSyncSection(palette: p)
+                    case .hotkeys:
+                        hotkeysSection(palette: p)
                     }
                 }
                 .padding(.horizontal, 24)
@@ -662,6 +671,14 @@ public struct SettingsView: View {
             vm.refreshInstalledWhisperModels()
             services.refreshSttProbe()
             services.refreshAcpDetection()
+        }
+        .onChange(of: selectedTab) { newTab in
+            if newTab != .hotkeys {
+                stopCapturingGlobalHotkey()
+            }
+        }
+        .onDisappear {
+            stopCapturingGlobalHotkey()
         }
     }
 
@@ -1793,6 +1810,253 @@ public struct SettingsView: View {
                 }
             }
             .padding(8)
+        }
+    }
+
+    // MARK: - Tab 5: Global Recording Hotkeys (`dlg.settings.hotkeys`, PR #1809)
+
+    private func hotkeysSection(palette p: ResolvedThemePalette) -> some View {
+        let isFr = i18n.currentLocale.hasPrefix("fr")
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    HStack(spacing: 8) {
+                        LucideIconView("keyboard", size: 16, strokeWidth: 2.0, fallback: "keyboard")
+                            .foregroundStyle(p.brand)
+                        Text(i18n.string("shortcuts.recordingGlobal"))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                    }
+                    Spacer()
+                    Button {
+                        resetGlobalHotkeysToDefaults()
+                    } label: {
+                        HStack(spacing: 5) {
+                            LucideIconView("rotate-ccw", size: 12, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                            Text(i18n.string("shortcuts.resetDefaults"))
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(.osBordered)
+                    .controlSize(.small)
+                }
+                Text(
+                    isFr
+                        ? "Ces raccourcis fonctionnent dans n’importe quelle application. Ils doivent inclure au moins un modificateur (Cmd, Option ou Shift) ou une touche de fonction (F1–F24)."
+                        : "These shortcuts work from any app. Global hotkeys require at least one modifier (Cmd, Option, or Shift) or a function key (F1–F24)."
+                )
+                .font(.system(size: 12))
+                .foregroundStyle(p.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let errorMsg = hotkeyErrorMessage {
+                HStack(spacing: 8) {
+                    LucideIconView("alert-circle", size: 14, strokeWidth: 2.0, fallback: "exclamationmark.circle")
+                        .foregroundStyle(p.danger)
+                    Text(errorMsg)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button {
+                        hotkeyErrorMessage = nil
+                    } label: {
+                        LucideIconView("close", size: 12, strokeWidth: 2.0, fallback: "xmark")
+                            .foregroundStyle(p.muted)
+                    }
+                    .buttonStyle(.osPlain)
+                }
+                .padding(10)
+                .background(p.dangerSoft, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.danger.opacity(0.45), lineWidth: 1))
+            } else if let swapMsg = hotkeySwapNotice {
+                HStack(spacing: 8) {
+                    LucideIconView("check-circle-2", size: 14, strokeWidth: 2.0, fallback: "checkmark.circle")
+                        .foregroundStyle(p.brand)
+                    Text(swapMsg)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.fgEmphasis)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button {
+                        hotkeySwapNotice = nil
+                    } label: {
+                        LucideIconView("close", size: 12, strokeWidth: 2.0, fallback: "xmark")
+                            .foregroundStyle(p.muted)
+                    }
+                    .buttonStyle(.osPlain)
+                }
+                .padding(10)
+                .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.brand.opacity(0.4), lineWidth: 1))
+            }
+
+            VStack(spacing: 8) {
+                ForEach(ShortcutActionIdDTO.globalActions) { action in
+                    let current = ShortcutsModalView.binding(in: services.shortcuts, for: action)
+                        ?? ShortcutsModalView.defaultBinding(for: action)
+                    let defaultVal = ShortcutsModalView.defaultBinding(for: action)
+                    let isCustomized = current != defaultVal
+                    let isCapturing = capturingHotkeyAction == action
+
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ShortcutsModalView.localizedActionLabel(action, isFr: isFr))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(p.fg)
+                            Text(globalHotkeyDescription(action, isFr: isFr))
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.muted)
+                        }
+                        Spacer()
+
+                        Button {
+                            if isCapturing {
+                                stopCapturingGlobalHotkey()
+                            } else {
+                                startCapturingGlobalHotkey(action)
+                            }
+                        } label: {
+                            Text(isCapturing ? i18n.string("shortcuts.pressKey") : current.macOSKeycap)
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(isCapturing ? p.brand : p.fg2)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(isCapturing ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .stroke(isCapturing ? p.brand : p.border, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.osPlain)
+
+                        Button {
+                            stopCapturingGlobalHotkey()
+                            applyValidatedGlobalRebind(action: action, binding: defaultVal)
+                        } label: {
+                            LucideIconView("rotate-ccw", size: 12, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                                .foregroundStyle(isCustomized ? p.fg2 : p.muted.opacity(0.3))
+                                .frame(width: 26, height: 26)
+                                .background(isCustomized ? p.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.osPlain)
+                        .disabled(!isCustomized)
+                        .help(osNative: isFr ? "Réinitialiser (\(defaultVal.macOSKeycap))" : "Reset to default (\(defaultVal.macOSKeycap))")
+                    }
+                    .padding(12)
+                    .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(isCapturing ? p.brand : p.border, lineWidth: 1))
+                }
+            }
+        }
+        .accessibilityIdentifier("dlg.settings.hotkeys")
+    }
+
+    private func globalHotkeyDescription(_ action: ShortcutActionIdDTO, isFr: Bool) -> String {
+        switch action {
+        case .startRecording:
+            return isFr ? "Lance la capture immédiatement (ou ouvre le sélecteur de source)." : "Starts capture immediately (or opens source picker)."
+        case .pauseResumeRecording:
+            return isFr ? "Met en pause ou reprend l’enregistrement en cours." : "Pauses or resumes an active recording."
+        case .stopRecording:
+            return isFr ? "Termine l’enregistrement et ouvre le Studio." : "Stops the active recording and opens Studio."
+        case .addMarker:
+            return isFr ? "Place un repère sur la timeline pendant la capture." : "Drops a timeline bookmark while recording."
+        case .toggleRecording:
+            return isFr ? "Affiche ou masque la barre d’enregistrement flottante." : "Shows or hides the floating recording bar."
+        default:
+            return ""
+        }
+    }
+
+    private func startCapturingGlobalHotkey(_ action: ShortcutActionIdDTO) {
+        stopCapturingGlobalHotkey()
+        hotkeyErrorMessage = nil
+        hotkeySwapNotice = nil
+        capturingHotkeyAction = action
+        services.isCapturingShortcut = true
+        hotkeyKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated {
+                if event.keyCode == 53 {
+                    stopCapturingGlobalHotkey()
+                    return
+                }
+                let vk = ShortcutsModalView.mapKeyEventToVirtualKey(
+                    keyCode: event.keyCode,
+                    character: event.charactersIgnoringModifiers
+                )
+                guard vk != 0 else { return }
+                let mods = event.modifierFlags
+                let binding = ShortcutBindingDTO(
+                    vk: vk,
+                    ctrl: mods.contains(.command) || mods.contains(.control),
+                    shift: mods.contains(.shift),
+                    alt: mods.contains(.option)
+                )
+                stopCapturingGlobalHotkey()
+                applyValidatedGlobalRebind(action: action, binding: binding)
+            }
+            return nil
+        }
+    }
+
+    private func stopCapturingGlobalHotkey() {
+        capturingHotkeyAction = nil
+        services.isCapturingShortcut = false
+        if let hotkeyKeyMonitor {
+            NSEvent.removeMonitor(hotkeyKeyMonitor)
+            self.hotkeyKeyMonitor = nil
+        }
+    }
+
+    private func applyValidatedGlobalRebind(action: ShortcutActionIdDTO, binding: ShortcutBindingDTO) {
+        let isFr = i18n.currentLocale.hasPrefix("fr")
+        guard let result = services.validateAndRebindShortcut(action: action, binding: binding) else {
+            hotkeySwapNotice = nil
+            hotkeyErrorMessage = services.lastStatusMessage
+            return
+        }
+        if result.ok {
+            hotkeyErrorMessage = nil
+            if let swapped = result.swapped {
+                let swappedLabel = ShortcutsModalView.localizedActionLabel(swapped, isFr: isFr)
+                hotkeySwapNotice = isFr
+                    ? "Raccourci mis à jour et échangé avec « \(swappedLabel) »."
+                    : "Shortcut updated and swapped with \"\(swappedLabel)\"."
+            } else {
+                hotkeySwapNotice = nil
+            }
+        } else {
+            hotkeySwapNotice = nil
+            switch result.error {
+            case .modifierRequiredForGlobal:
+                hotkeyErrorMessage = isFr
+                    ? "Les raccourcis globaux nécessitent au moins un modificateur (Cmd, Option ou Shift) ou une touche de fonction (F1–F24)."
+                    : "Global hotkeys require at least one modifier (Cmd, Option, or Shift) or a function key (F1–F24)."
+            case let .unsafeGlobalSwap(conflicting):
+                let name = ShortcutsModalView.localizedActionLabel(conflicting, isFr: isFr)
+                hotkeyErrorMessage = isFr
+                    ? "Impossible d’échanger avec « \(name) » : le raccourci résultant serait sans modificateur."
+                    : "Cannot swap with \"\(name)\" because the resulting global hotkey would lack a modifier."
+            case let .fixedConflict(label):
+                let macLabel = label.replacingOccurrences(of: "Ctrl + ", with: "Cmd + ")
+                hotkeyErrorMessage = isFr
+                    ? "Impossible d’utiliser « \(binding.macOSKeycap) » : réservé pour \(macLabel)."
+                    : "Cannot bind \"\(binding.macOSKeycap)\" — reserved by \(macLabel)."
+            case nil:
+                hotkeyErrorMessage = services.lastStatusMessage
+            }
+        }
+    }
+
+    private func resetGlobalHotkeysToDefaults() {
+        stopCapturingGlobalHotkey()
+        hotkeyErrorMessage = nil
+        hotkeySwapNotice = nil
+        for action in ShortcutActionIdDTO.globalActions {
+            let def = ShortcutsModalView.defaultBinding(for: action)
+            _ = services.validateAndRebindShortcut(action: action, binding: def)
         }
     }
 }

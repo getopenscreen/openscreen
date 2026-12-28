@@ -337,7 +337,7 @@ final class BridgeContractTests: XCTestCase {
 
         // Chantier E C-ABI contracts: Made with OpenScreen URL, transport clock, silence count, credit clone, raw copy, latest recording, zoom-aware waves
         let shareURL = try OpenScreenEngine.madeWithShareURL()
-        XCTAssertTrue(shareURL.hasPrefix("https://x.com/intent/tweet"))
+        XCTAssertTrue(shareURL.hasPrefix("https://x.com/intent/post?text="))
 
         let sampleRec = tmpDir.appendingPathComponent("latest_rec.mp4")
         try Data([0x00, 0x00, 0x00, 0x18]).write(to: sampleRec)

@@ -622,7 +622,7 @@ fn main() -> glib::ExitCode {
                     }
                 }
                 latest_refresh_ticks = latest_refresh_ticks.wrapping_add(1);
-                if latest_refresh_ticks % 30 == 0 {
+                if latest_refresh_ticks.is_multiple_of(30) {
                     let s = load_persisted_settings(&cfg_dir);
                     let rec_dir = resolve_effective_recordings_dir(
                         &cfg_dir,

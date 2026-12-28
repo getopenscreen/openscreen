@@ -248,6 +248,15 @@ void os_voice_enhance_process_planar_stereo(
     float *right,
     size_t frame_count);
 void os_voice_enhance_destroy(struct OsVoiceEnhanceHandle *handle);
+struct OsStatus os_audio_process_echo_cancellation(
+    const char *voice_ptr,
+    size_t voice_len,
+    const char *system_ptr,
+    size_t system_len,
+    const char *out_ptr,
+    size_t out_len,
+    struct OsOwnedStr *out_report_json);
+bool os_document_has_aec_reference(const struct OsDocument *doc);
 struct OsStatus os_style_one_color_gradient(
     const char *hex_ptr,
     size_t hex_len,

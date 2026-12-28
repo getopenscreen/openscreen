@@ -557,6 +557,9 @@ pub fn transcribe_clip(
         .iter()
         .find(|a| a.id == clip.asset_id)
         .context("Missing clip asset")?;
+    if crate::take_sounds::echo_cancellation_enabled(doc) {
+        let _ = crate::aec_cache::ensure_aec_ready_for_doc(doc, || false);
+    }
     let duration = recording_duration(Path::new(&asset.original_path))?;
     let (detected, segments) = recognize_segments(
         config_dir,

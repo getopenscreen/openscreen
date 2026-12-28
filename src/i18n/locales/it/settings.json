@@ -406,7 +406,11 @@
 		"resetAudio": "Reimposta",
 		"systemSound": "Audio di sistema",
 		"clipSound": "Audio della clip",
-		"mixHelp": "Regola i volumi della clip selezionata e migliora la voce."
+		"mixHelp": "Regola i volumi della clip selezionata e migliora la voce.",
+		"echoCancellation": "Cancellazione eco altoparlanti",
+		"echoCancellationHint": "Rimuove il rientro degli altoparlanti dal microfono senza abbassare l’audio di sistema",
+		"echoCancellationNoRef": "Nessun riferimento audio di sistema in questa registrazione",
+		"echoCancellationProcessing": "Rimozione eco in corso…"
 	},
 	"language": {
 		"title": "Lingua"

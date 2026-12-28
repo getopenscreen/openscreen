@@ -2375,6 +2375,67 @@ pub unsafe extern "C" fn os_app_acp_disconnect(acp: *mut OsAcpController) {
     }
 }
 
+/// Non-blocking poll/trigger of pure-Rust AEC3 computation for `doc`.
+/// Returns serialized [`crate::aec_cache::AecDocStatus`] JSON (`ready`, `computing`,
+/// `anyApplicable`, `lastReport`, `lastError`).
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_aec_poll_doc_json(
+    doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_app_aec_poll_doc_json",
+        );
+    }
+    let d = unsafe { &*doc }.doc();
+    let status = crate::aec_cache::poll_aec_for_doc(d);
+    write_json_out(&status, out_json)
+}
+
+/// Synchronous AEC3 barrier ensuring every applicable clip in `doc` has a fresh
+/// `<stem>-voice-aec.wav` on disk before Whisper STT or export.
+/// Returns serialized JSON array of `{ path, report }` objects in `out_json`.
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_aec_ensure_doc_json(
+    doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_app_aec_ensure_doc_json",
+        );
+    }
+    let d = unsafe { &*doc }.doc();
+    match crate::aec_cache::ensure_aec_ready_for_doc(d, || false) {
+        Ok(reports) => {
+            #[derive(serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct AecReadyEntry {
+                path: String,
+                report: openscreen_core::audio_aec::AecReport,
+            }
+            let payload: Vec<AecReadyEntry> = reports
+                .into_iter()
+                .map(|(p, r)| AecReadyEntry {
+                    path: p.to_string_lossy().into_owned(),
+                    report: r,
+                })
+                .collect();
+            write_json_out(&payload, out_json)
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

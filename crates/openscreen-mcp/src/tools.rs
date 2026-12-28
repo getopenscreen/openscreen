@@ -2288,6 +2288,10 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 "voiceEnhance": {
                     "supported": true,
                     "presets": ["studio", "podcast", "clear-voice"]
+                },
+                "echoCancellation": {
+                    "supported": true,
+                    "engine": "sonora-aec3"
                 }
             }))
         }
@@ -2297,7 +2301,12 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let mute_rec = args.get("muteRecording").and_then(Value::as_bool);
             let gain_db = args.get("outputGainDb").and_then(Value::as_f64);
             let voice_enhance = args.get("voiceEnhance").cloned();
-            if mute_rec.is_none() && gain_db.is_none() && voice_enhance.is_none() {
+            let echo_cancellation = args.get("echoCancellation").and_then(Value::as_bool);
+            if mute_rec.is_none()
+                && gain_db.is_none()
+                && voice_enhance.is_none()
+                && echo_cancellation.is_none()
+            {
                 bail!("at least one audio setting field must be specified");
             }
             apply_project_mutation(ctx, name, &project_id, true, |doc| {
@@ -2318,6 +2327,9 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 }
                 if let Some(ve) = voice_enhance {
                     obj.insert("voiceEnhance".into(), ve);
+                }
+                if let Some(aec) = echo_cancellation {
+                    obj.insert("echoCancellation".into(), Value::Bool(aec));
                 }
                 Ok(json!({
                     "projectId": doc.project.id,

@@ -406,7 +406,11 @@
 		"resetAudio": "Zurücksetzen",
 		"systemSound": "Systemton",
 		"clipSound": "Clip-Ton",
-		"mixHelp": "Lautstärken des ausgewählten Clips anpassen und die Stimme verbessern."
+		"mixHelp": "Lautstärken des ausgewählten Clips anpassen und die Stimme verbessern.",
+		"echoCancellation": "Lautsprecher-Echounterdrückung",
+		"echoCancellationHint": "Entfernt Lautsprecher-Übersprechen aus dem Mikrofon ohne Systemaudio abzudämpfen",
+		"echoCancellationNoRef": "Keine Systemaudio-Referenz in dieser Aufnahme",
+		"echoCancellationProcessing": "Lautsprecher-Echo wird entfernt…"
 	},
 	"language": {
 		"title": "Sprache"

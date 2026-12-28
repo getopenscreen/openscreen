@@ -406,7 +406,11 @@
 		"resetAudio": "재설정",
 		"systemSound": "시스템 소리",
 		"clipSound": "클립 소리",
-		"mixHelp": "선택한 클립의 볼륨을 조절하고 음성을 개선하세요."
+		"mixHelp": "선택한 클립의 볼륨을 조절하고 음성을 개선하세요.",
+		"echoCancellation": "스피커 에코 제거",
+		"echoCancellationHint": "시스템 오디오를 줄이지 않고 마이크의 스피커 울림을 제거합니다",
+		"echoCancellationNoRef": "이 녹화에는 시스템 오디오 기준 트랙이 없습니다",
+		"echoCancellationProcessing": "스피커 에코 제거 중…"
 	},
 	"language": {
 		"title": "언어"

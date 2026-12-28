@@ -62,6 +62,30 @@ pub type PlanarPcm = Vec<Vec<f32>>;
 ///
 /// The bound mirrors `AUDIO_GAIN_DB_LIMIT` in editorSettings.ts. The result stays the same
 /// length so video and following clips cannot drift.
+/// Apply Studio Neural Voice Enhance (`VoiceEnhanceDsp`) in place on a planar PCM buffer.
+pub(crate) fn apply_voice_enhance_planar(pcm: &mut PlanarPcm) {
+    if pcm.first().map_or(0, Vec::len) == 0 {
+        return;
+    }
+    let mut dsp =
+        openscreen_core::audio_dsp::VoiceEnhanceDsp::new(AUDIO_OUTPUT_SAMPLE_RATE as f32);
+    if pcm.len() >= 2 {
+        dsp.warm_up_stereo();
+        let (first, rest) = pcm.split_at_mut(1);
+        dsp.process_planar_stereo(&mut first[0], &mut rest[0]);
+        for ch in &mut rest[1..] {
+            dsp.reset();
+            dsp.process_mono(ch);
+        }
+    } else {
+        dsp.warm_up_mono();
+        for channel in pcm.iter_mut() {
+            dsp.reset();
+            dsp.process_mono(channel);
+        }
+    }
+}
+
 pub fn finish_audio(mut pcm: PlanarPcm, settings: SceneAudio) -> PlanarPcm {
     let samples = pcm.first().map(Vec::len).unwrap_or(0);
     if samples == 0 {
@@ -74,23 +98,7 @@ pub fn finish_audio(mut pcm: PlanarPcm, settings: SceneAudio) -> PlanarPcm {
     if settings.voice_enhance {
         // Studio Neural Voice Enhance DSP — shared SSOT (`openscreen_core::audio_dsp`) so live
         // preview and export run the exact same DeepFilterNet3 + Vocal Clarity chain.
-        let mut dsp =
-            openscreen_core::audio_dsp::VoiceEnhanceDsp::new(AUDIO_OUTPUT_SAMPLE_RATE as f32);
-        if pcm.len() >= 2 {
-            dsp.warm_up_stereo();
-            let (first, rest) = pcm.split_at_mut(1);
-            dsp.process_planar_stereo(&mut first[0], &mut rest[0]);
-            for ch in &mut rest[1..] {
-                dsp.reset();
-                dsp.process_mono(ch);
-            }
-        } else {
-            dsp.warm_up_mono();
-            for channel in pcm.iter_mut() {
-                dsp.reset();
-                dsp.process_mono(channel);
-            }
-        }
+        apply_voice_enhance_planar(&mut pcm);
     }
 
     let trim = 10.0f32.powf(settings.gain_db.clamp(-12.0, 12.0) / 20.0);
@@ -2075,7 +2083,19 @@ pub(crate) fn assemble_export_audio(
     };
     mute_recording(&mut recording, &scene.primary_mutes);
     let with_tracks = mix_external_tracks(recording, &scene.audio_tracks);
-    finish_audio(mix_click_hits(with_tracks, &scene.click_sound), scene.audio)
+    // When any clip carries separated voice/system stems (`is_voice == true`), `decode_clip_sounds`
+    // has already run `VoiceEnhanceDsp` cleanly on the voice stem alone so stereo system audio
+    // stays untouched; skip the post-mix bus pass to avoid double-processing or mangling system audio.
+    let separated_voice_enhanced = scene.audio.voice_enhance
+        && scene
+            .clips
+            .iter()
+            .any(|c| c.sounds.iter().any(|s| s.is_voice));
+    let mut finish_settings = scene.audio;
+    if separated_voice_enhanced {
+        finish_settings.voice_enhance = false;
+    }
+    finish_audio(mix_click_hits(with_tracks, &scene.click_sound), finish_settings)
 }
 
 /// Follow a level line drawn in the timeline: `[second, level]` points, straight from one
@@ -3944,6 +3964,7 @@ mod tests {
             SceneAudio {
                 gain_db: 0.0,
                 voice_enhance: false,
+                ..Default::default()
             },
         );
         let enhanced = finish_audio(
@@ -3951,6 +3972,7 @@ mod tests {
             SceneAudio {
                 gain_db: 0.0,
                 voice_enhance: true,
+                ..Default::default()
             },
         );
         // Inspect steady-state tail (second half of the 2 s clip, well past HPF settling).

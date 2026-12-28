@@ -406,7 +406,11 @@
 		"resetAudio": "Obnovit",
 		"systemSound": "Zvuk systému",
 		"clipSound": "Zvuk klipu",
-		"mixHelp": "Upravte hlasitosti vybraného klipu a vylepšete svůj hlas."
+		"mixHelp": "Upravte hlasitosti vybraného klipu a vylepšete svůj hlas.",
+		"echoCancellation": "Potlačení ozvěny reproduktorů",
+		"echoCancellationHint": "Odstraní přeslech reproduktorů z mikrofonu bez ztlumení systémového zvuku",
+		"echoCancellationNoRef": "Tato nahrávka neobsahuje referenční systémový zvuk",
+		"echoCancellationProcessing": "Odstraňování ozvěny reproduktorů…"
 	},
 	"language": {
 		"title": "Jazyk"

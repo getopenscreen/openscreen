@@ -406,7 +406,11 @@
 		"resetAudio": "إعادة ضبط",
 		"systemSound": "صوت النظام",
 		"clipSound": "صوت المقطع",
-		"mixHelp": "اضبط مستويات صوت المقطع المحدد وحسّن صوتك."
+		"mixHelp": "اضبط مستويات صوت المقطع المحدد وحسّن صوتك.",
+		"echoCancellation": "إلغاء صدى مكبرات الصوت",
+		"echoCancellationHint": "يزيل تسرب صوت السماعات من الميكروفون دون خفض صوت النظام",
+		"echoCancellationNoRef": "لا يوجد مرجع لصوت النظام في هذا التسجيل",
+		"echoCancellationProcessing": "جارٍ إزالة صدى السماعات…"
 	},
 	"language": {
 		"title": "اللغة"

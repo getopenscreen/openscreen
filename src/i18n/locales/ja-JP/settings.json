@@ -406,7 +406,11 @@
 		"resetAudio": "リセット",
 		"systemSound": "システム音",
 		"clipSound": "クリップの音",
-		"mixHelp": "選択中のクリップの音量を調整し、声を改善します。"
+		"mixHelp": "選択中のクリップの音量を調整し、声を改善します。",
+		"echoCancellation": "スピーカーエコー除去",
+		"echoCancellationHint": "システム音声を下げずにマイクへのスピーカー音漏れを除去します",
+		"echoCancellationNoRef": "この録画にはシステム音声リファレンスがありません",
+		"echoCancellationProcessing": "スピーカーエコーを除去中…"
 	},
 	"language": {
 		"title": "言語"

@@ -406,7 +406,11 @@
 		"resetAudio": "重置",
 		"systemSound": "系统声音",
 		"clipSound": "片段声音",
-		"mixHelp": "调整所选片段的音量并增强人声。"
+		"mixHelp": "调整所选片段的音量并增强人声。",
+		"echoCancellation": "扬声器回声消除",
+		"echoCancellationHint": "从麦克风中消除扬声器串音，且不压低系统音频",
+		"echoCancellationNoRef": "此录制没有系统音频参考轨道",
+		"echoCancellationProcessing": "正在消除扬声器回声…"
 	},
 	"language": {
 		"title": "语言"

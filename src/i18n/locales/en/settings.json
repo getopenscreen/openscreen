@@ -406,7 +406,11 @@
 		"resetAudio": "Reset audio",
 		"systemSound": "System sound",
 		"clipSound": "Clip sound",
-		"mixHelp": "Adjust the volumes of the selected clip and enhance your voice."
+		"mixHelp": "Adjust the volumes of the selected clip and enhance your voice.",
+		"echoCancellation": "Speaker echo cancellation",
+		"echoCancellationHint": "Remove speaker bleed from your microphone without ducking system audio",
+		"echoCancellationNoRef": "No system audio reference in this recording",
+		"echoCancellationProcessing": "Removing speaker echo…"
 	},
 	"language": {
 		"title": "Language"

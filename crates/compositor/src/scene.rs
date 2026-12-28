@@ -30,6 +30,8 @@ pub struct SceneClip {
 pub struct SceneClipSound {
     pub path: String,
     pub line: Vec<[f64; 2]>,
+    #[serde(default)]
+    pub is_voice: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -870,6 +872,8 @@ pub struct SceneAudio {
     pub gain_db: f32,
     #[serde(default)]
     pub voice_enhance: bool,
+    #[serde(default)]
+    pub echo_cancellation: bool,
 }
 
 /// One imported audio track (issue #350) mixed over the assembled programme —

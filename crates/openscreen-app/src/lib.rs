@@ -17,6 +17,7 @@
 //! - [`ffi`]: Pure C-ABI (`openscreen_app.h`) for macOS SwiftUI and external native consumers
 
 pub mod acp_runtime;
+pub mod aec_cache;
 pub mod app_channel;
 pub mod audio_report;
 pub mod auto_zoom;

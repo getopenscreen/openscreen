@@ -1986,6 +1986,10 @@ unsafe fn run_multi_inner(
                 let path = clip.screen.clone();
                 let sounds = scene.as_ref().and_then(|s| s.clips.get(clip_index))
                     .map(|c| c.sounds.clone()).unwrap_or_default();
+                let voice_enhance_per_clip = scene.as_ref().is_some_and(|s| {
+                    s.audio.voice_enhance
+                        && s.clips.iter().any(|c| c.sounds.iter().any(|cs| cs.is_voice))
+                });
                 let source_start_sec = clip.source_start_sec;
                 let segments = speed_segments.to_vec();
                 let audio_control = control.clone();
@@ -1998,6 +2002,7 @@ unsafe fn run_multi_inner(
                         source_end_sec,
                         &segments,
                         out_fps as f64,
+                        voice_enhance_per_clip,
                         &audio_control,
                     )
                 });

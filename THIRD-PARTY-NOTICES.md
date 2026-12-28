@@ -264,10 +264,23 @@ generated at build time and shipped beside this file.
 - **ISC** (2): libloading 0.8.9, libloading 0.9.0.
 - **BSD-3-Clause OR Apache-2.0** (2): moxcms 0.8.1, pxfm 0.1.30.
 - **0BSD OR MIT OR Apache-2.0** (1): adler2 2.0.1.
-- **BSD-3-Clause** (1): bindgen 0.70.1.
+- **BSD-3-Clause** (8): bindgen 0.70.1, sonora 0.3.0, sonora-aec3 0.3.0,
+  sonora-agc2 0.3.0, sonora-common-audio 0.3.0, sonora-fft 0.3.0,
+  sonora-ns 0.3.0, sonora-simd 0.3.0.
 - **CC0-1.0** (1): hexf-parse 0.2.1.
 - **Apache-2.0 OR GPL-2.0-only** (1): self_cell 1.3.0.
 - **(MIT OR Apache-2.0) AND Unicode-3.0** (1): unicode-ident 1.0.24.
+
+## sonora — pure-Rust WebRTC APM M145 AEC3
+
+- **Components**: `sonora`, `sonora-aec3`, `sonora-agc2`, `sonora-common-audio`,
+  `sonora-fft`, `sonora-ns`, `sonora-simd` (`0.3.0`), statically linked into
+  `openscreen-core`.
+- **Used by**: cross-platform Speaker Echo Cancellation (`audio_aec.rs`),
+  running offline/cached on separated 48 kHz capture stems (`-voice.wav` and
+  `-system.wav`) without invoking OS communication audio modes.
+- **License**: **BSD-3-Clause** — <https://github.com/dignifiedquire/sonora>
+  (pure-Rust port of WebRTC Audio Processing Module, BSD-3-Clause).
 
 ## Kenney UI Audio — click sounds
 

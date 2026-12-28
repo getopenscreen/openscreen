@@ -840,12 +840,12 @@ pub fn resolve_audio_mix(
         }
     }
 
-    // A take that keeps its two sounds apart plays both files, each on its own line. They
-    // carry speech like the recording did, so music ducks under them the same way. Where the
-    // voice was erased or replaced, the system sound plays on alone.
+    // A take that keeps its two sounds apart (or has Speaker Echo Cancellation active) plays both
+    // files, each on its own line. They carry speech like the recording did, so music ducks under
+    // them the same way. Where the voice was erased or replaced, the system sound plays on alone.
     let mut primary_muted = silent || voice_muted;
     if let Some(p) = pos.as_ref().filter(|_| !silent) {
-        let apart = p.clip.sound.as_ref().is_some_and(|s| s.apart);
+        let apart = crate::take_sounds::use_apart_for_clip(doc, &p.clip);
         primary_muted |= apart;
         for (source, gain) in [(crate::take_sounds::VOICE, voice_gain), (crate::take_sounds::SYSTEM, others_gain)] {
             let id = format!("{}{source}", p.clip.asset_id);

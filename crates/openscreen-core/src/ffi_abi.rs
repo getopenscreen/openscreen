@@ -1618,6 +1618,64 @@ pub unsafe extern "C" fn os_document_timeline_pills_json(
     }
 }
 
+/// Run pure-Rust WebRTC AEC3 on `voice_wav` against `system_wav`, writing 48 kHz mono PCM16 to
+/// `out_wav` atomically and returning the serialized `AecReport` JSON in `out_report_json`.
+///
+/// # Safety
+/// Path slices must be valid UTF-8 for their respective lengths; `out_report_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_audio_process_echo_cancellation(
+    voice_ptr: *const c_char,
+    voice_len: usize,
+    system_ptr: *const c_char,
+    system_len: usize,
+    out_ptr: *const c_char,
+    out_len: usize,
+    out_report_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_report_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_report_json in os_audio_process_echo_cancellation",
+        );
+    }
+    let Some(voice) = (unsafe { slice_to_utf8(voice_ptr, voice_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid voice path UTF-8");
+    };
+    let Some(system) = (unsafe { slice_to_utf8(system_ptr, system_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid system path UTF-8");
+    };
+    let Some(out) = (unsafe { slice_to_utf8(out_ptr, out_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid output path UTF-8");
+    };
+    match crate::audio_aec::process_echo_cancellation(
+        std::path::Path::new(voice),
+        std::path::Path::new(system),
+        std::path::Path::new(out),
+    ) {
+        Ok(report) => match serde_json::to_string(&report) {
+            Ok(json) => {
+                unsafe { *out_report_json = OsOwnedStr::from_string(json) };
+                OsStatus::ok()
+            }
+            Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+        },
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Returns `true` if any clip in `doc` has both a `-voice.wav` and a `-system.wav` AEC reference.
+///
+/// # Safety
+/// `doc` must be null or a valid pointer returned by `os_document_*`.
+#[no_mangle]
+pub unsafe extern "C" fn os_document_has_aec_reference(doc: *const OsDocument) -> bool {
+    let Some(d) = (unsafe { doc.as_ref() }) else {
+        return false;
+    };
+    crate::take_sounds::doc_has_aec_reference(&d.doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

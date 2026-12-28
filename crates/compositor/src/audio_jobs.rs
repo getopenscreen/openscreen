@@ -22,8 +22,9 @@
 //! sur le même chemin, en lecture seule lui aussi.
 
 use crate::audio::{
-    apply_gain_db, apply_line, conform_owned_clip_pcm, decode_clip_audio_cancellable,
-    loudness_gain_db_cancellable, PlanarPcm, AUDIO_OUTPUT_CHANNELS, AUDIO_OUTPUT_SAMPLE_RATE,
+    apply_gain_db, apply_line, apply_voice_enhance_planar, conform_owned_clip_pcm,
+    decode_clip_audio_cancellable, loudness_gain_db_cancellable, PlanarPcm, AUDIO_OUTPUT_CHANNELS,
+    AUDIO_OUTPUT_SAMPLE_RATE,
 };
 use crate::export_control::{ExportCancelled, ExportControl};
 use crate::regions::SpeedSegment;
@@ -47,6 +48,7 @@ const MAX_INFLIGHT_AUDIO_JOBS: usize = 4;
 /// décodage échoue — dans les deux cas l'export continue et le clip sort muet, comme avant
 /// que ce travail passe sur un thread. Les deux messages sont les mêmes qu'alors ; ils
 /// sortent seulement d'un autre thread.
+#[allow(clippy::too_many_arguments)]
 pub fn decode_and_stretch_clip_audio(
     clip_index: usize,
     screen_path: &str,
@@ -55,12 +57,20 @@ pub fn decode_and_stretch_clip_audio(
     source_end_sec: f64,
     speed_segments: &[SpeedSegment],
     out_fps: f64,
+    voice_enhance_per_clip: bool,
     control: &ExportControl,
 ) -> Option<PlanarPcm> {
     if control.check().is_err() {
         return None;
     }
-    match decode_clip_sounds(screen_path, sounds, source_start_sec, source_end_sec, control) {
+    match decode_clip_sounds(
+        screen_path,
+        sounds,
+        source_start_sec,
+        source_end_sec,
+        voice_enhance_per_clip,
+        control,
+    ) {
         Ok(Some(pcm)) => {
             if control.check().is_err() {
                 return None;
@@ -94,25 +104,42 @@ pub fn decode_and_stretch_clip_audio(
 }
 
 /// Le mixage du clip, ou la somme de ses sons quand leur volume a été réglé : chacun suit sa
-/// ligne de niveau en temps source, donc avant l'étirement.
+/// ligne de niveau en temps source, donc avant l'étirement. Quand `voice_enhance_per_clip` est
+/// actif sur un clip à pistes séparées (`is_voice == true`), DeepFilterNet3 s'applique uniquement
+/// à la piste voix sans altérer le son système stéréo.
 fn decode_clip_sounds(
     screen_path: &str,
     sounds: &[SceneClipSound],
     source_start_sec: f64,
     source_end_sec: f64,
+    voice_enhance_per_clip: bool,
     control: &ExportControl,
 ) -> anyhow::Result<Option<PlanarPcm>> {
     if sounds.is_empty() {
-        return decode_clip_audio_cancellable(screen_path, source_start_sec, source_end_sec, control);
+        let mut decoded =
+            decode_clip_audio_cancellable(screen_path, source_start_sec, source_end_sec, control)?;
+        if voice_enhance_per_clip {
+            if let Some(ref mut pcm) = decoded {
+                apply_voice_enhance_planar(pcm);
+            }
+        }
+        return Ok(decoded);
     }
+    let has_separated_voice = sounds.iter().any(|s| s.is_voice);
     let mut mixed: Option<PlanarPcm> = None;
     // Un chemin vide est une source qui n'a rien enregistré.
-    for sound in sounds.iter().filter(|s| !s.path.is_empty() && s.line.iter().any(|p| p[1] > 0.0)) {
+    for sound in sounds
+        .iter()
+        .filter(|s| !s.path.is_empty() && s.line.iter().any(|p| p[1] > 0.0))
+    {
         let Some(mut pcm) =
             decode_clip_audio_cancellable(&sound.path, source_start_sec, source_end_sec, control)?
         else {
             continue;
         };
+        if voice_enhance_per_clip && (!has_separated_voice || sound.is_voice) {
+            apply_voice_enhance_planar(&mut pcm);
+        }
         apply_line(&mut pcm, &sound.line, source_start_sec);
         let Some(sum) = &mut mixed else {
             mixed = Some(pcm);
@@ -332,6 +359,7 @@ mod tests {
             60.0,
             &[],
             60.0,
+            false,
             &control,
         );
         assert!(pcm.is_none());
@@ -363,21 +391,30 @@ mod tests {
     #[test]
     fn each_sound_of_a_clip_follows_its_own_line() {
         let (voice, system) = (wav("voice", 0.1), wav("system", 0.2));
-        let sound = |path: &str, line: Vec<[f64; 2]>| SceneClipSound { path: path.to_owned(), line };
+        let sound = |path: &str, line: Vec<[f64; 2]>, is_voice: bool| SceneClipSound {
+            path: path.to_owned(),
+            line,
+            is_voice,
+        };
         let decode = |sounds: &[SceneClipSound]| {
-            decode_clip_sounds(&voice, sounds, 0.0, 1.0, &ExportControl::default()).unwrap().unwrap()
+            decode_clip_sounds(&voice, sounds, 0.0, 1.0, false, &ExportControl::default())
+                .unwrap()
+                .unwrap()
         };
         // La voix descend jusqu'au silence au milieu, le son système reste tel quel.
         let mixed = decode(&[
-            sound(&voice, vec![[0.0, 0.5], [0.5, 0.0], [1.0, 0.5]]),
-            sound(&system, vec![[0.0, 0.5], [1.0, 0.5]]),
+            sound(&voice, vec![[0.0, 0.5], [0.5, 0.0], [1.0, 0.5]], true),
+            sound(&system, vec![[0.0, 0.5], [1.0, 0.5]], false),
         ]);
         let at = |sec: f64| mixed[1][(sec * AUDIO_OUTPUT_SAMPLE_RATE as f64) as usize];
         assert!((at(0.02) - 0.292).abs() < 0.003, "{}", at(0.02));
         assert!((at(0.25) - 0.225).abs() < 0.003, "{}", at(0.25));
         assert!((at(0.5) - 0.2).abs() < 0.003, "{}", at(0.5));
 
-        let silent = decode(&[sound(&voice, vec![[0.0, 0.0], [1.0, 0.0]]), sound("", vec![[0.0, 0.5]])]);
+        let silent = decode(&[
+            sound(&voice, vec![[0.0, 0.0], [1.0, 0.0]], true),
+            sound("", vec![[0.0, 0.5]], false),
+        ]);
         assert_eq!(silent[0].len(), AUDIO_OUTPUT_SAMPLE_RATE as usize);
         assert!(silent[0].iter().all(|s| *s == 0.0));
         for path in [voice, system] {

@@ -3,8 +3,9 @@
 // ffmpeg libraries. That directory is gitignored and shipped by electron-builder's
 // extraResources, so this runs at build time rather than committing a 15-38 MB binary.
 //
-// WHY IT SHIPS: the native compositor segments the webcam subject on the CPU
-// execution provider (crates/compositor/src/segmentation.rs), and `ort` is linked
+// WHY IT SHIPS: the native compositor segments the webcam subject with ONNX Runtime
+// (crates/compositor/src/segmentation.rs — CPU EP on Windows/Linux, and CoreML EP
+// with automatic silent CPU fallback on Apple Silicon), and `ort` is linked
 // with `load-dynamic` — nothing is needed to BUILD, but at runtime
 // `ensureOnnxRuntimeOnPath` (electron/native-bridge/services/compositorViewService.ts)
 // walks this exact directory looking for the library and sets ORT_DYLIB_PATH to it.
@@ -23,10 +24,10 @@
 //   - SHA-256 verified before the archive is opened. The digests below are the ones
 //     GitHub publishes per asset (`digest` in the releases API), independently
 //     re-verified by downloading and hashing.
-//   - Only the plain CPU assets. The `gpu_cuda*` variants are 200-320 MB and pull
-//     NVIDIA runtime dependencies we neither need nor may redistribute; the measured
-//     decision to use the CPU EP is in
-//     technical-documentation/engineering/webcam-segmentation.md.
+//   - No third-party GPU redistributables (`gpu_cuda*`, TensorRT, QNN). Those are
+//     200-320 MB and pull vendor runtime dependencies we neither need nor may
+//     redistribute. Windows and Linux use the plain CPU assets; macOS arm64 builds
+//     in Apple's system CoreML EP alongside CPU EP (zero extra runtime deps).
 //
 // LICENSING: ONNX Runtime is MIT, which is compatible with this MIT app — but the
 // archive is checked rather than trusted, the same way fetch-ffmpeg.mjs verifies
@@ -137,9 +138,13 @@ const PINNED = {
 	// `minos 14.0`, and every one before it is at least 13.3.
 	//
 	// This one is built by `.github/workflows/build-onnxruntime-macos.yml` from the
-	// commit above, with the deployment target pinned, and published under a
-	// `v0.0.0-*` tag — the marker this repo already uses for a binary that needs a
-	// permanent URL but is not a product version. Its provenance is attested:
+	// commit above, with `-Donnxruntime_USE_COREML=ON` and the deployment target
+	// pinned to 13.0, and published under a `v0.0.0-*` immutable release tag — the
+	// marker this repo already uses for a binary that needs a permanent URL but is
+	// not a product version. Enabling CoreML EP lets our bundled portrait matting
+	// model run on Apple Silicon's Apple Neural Engine with automatic CPU fallback
+	// while preserving `v0.0.0-onnxruntime-1.27.1` untouched for older commits.
+	// Its provenance is attested:
 	//
 	//     gh attestation verify onnxruntime-osx-arm64-1.27.1.tgz --repo getopenscreen/openscreen
 	//
@@ -149,11 +154,11 @@ const PINNED = {
 	"darwin-arm64": {
 		slug: "osx-arm64",
 		ext: "tgz",
-		sha256: "b8b7e62786eea42fc867bdbc2d3f573655a4b0e602c6938c4cea151a9ef71623",
+		sha256: "c4ed262926f5597c4fc7ca217084d5d0b62c9b4dbdb6e37c254c61e6b4ece0a1",
 		member: `libonnxruntime.${VERSION}.dylib`,
 		out: "libonnxruntime.dylib",
 		baseUrl:
-			"https://github.com/getopenscreen/openscreen/releases/download/v0.0.0-onnxruntime-1.27.1",
+			"https://github.com/getopenscreen/openscreen/releases/download/v0.0.0-onnxruntime-1.27.1-coreml",
 	},
 	// Linux is wired into `build:linux` since its back-end gained the capture half
 	// (`capture_webcam_rgb` + `set_webcam_mask` in `compositor_linux.rs`). Until
@@ -265,6 +270,18 @@ function verify(libPath, licensePath, targetPlatform) {
 		throw new Error(
 			`${path.basename(libPath)} does not carry the version string ${VERSION}.\n` +
 				"Either the pin and the digest disagree, or the wrong member was extracted.",
+		);
+	}
+
+	// macOS arm64 builds include Apple's CoreML EP alongside CPU EP so portrait
+	// matting can run on the Apple Neural Engine. Refuse a CPU-only macOS dylib.
+	if (
+		targetPlatform === "darwin" &&
+		!buf.includes(Buffer.from("OrtSessionOptionsAppendExecutionProvider_CoreML", "latin1"))
+	) {
+		throw new Error(
+			`${path.basename(libPath)} does not export OrtSessionOptionsAppendExecutionProvider_CoreML.\n` +
+				"macOS arm64 must pin the CoreML-enabled minos 13.0 build from build-onnxruntime-macos.yml.",
 		);
 	}
 

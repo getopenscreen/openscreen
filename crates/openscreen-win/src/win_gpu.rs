@@ -218,7 +218,7 @@ pub(crate) enum FontFamilyKind {
     Mono,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum TextAlignKind {
     Natural,
     Center,

@@ -5,9 +5,15 @@ sidebar_label: 用代理程式製作示範
 description: "在 OpenScreen 中與 AI 代理程式一起撰寫腳本、編輯旁白、加入虛擬人像並匯出 MP4。"
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # 與 AI 代理程式一起製作產品示範
 
 選一項觀眾能跟著做的操作。首頁影片示範如何從相片擷取配色並分享。你也可以[自行錄製示範](./product-demo-video.md)，直接進入剪輯階段。
+
+將提示詞貼到開發應用程式時使用的對話中。代理程式必須能在本機執行指令並操作應用程式。經你同意後，它可以安裝 OpenScreen、錄製一個視窗，並將 MP4 儲存在本機。
+
+<DemoPrompt source="guide" />
 
 ## 交代示範內容 {#give-your-agent-a-brief}
 
@@ -15,19 +21,19 @@ description: "在 OpenScreen 中與 AI 代理程式一起撰寫腳本、編輯�
 
 ## 連接 OpenScreen {#connect-openscreen}
 
-在代理程式的 MCP 設定中，將執行檔 `openscreen-mcp`（Windows 為 `openscreen-mcp.exe`）新增為本機 stdio 伺服器。請將範例路徑換成專案資料夾的絕對路徑。若只需讀取，請省略 `--allow-edits`。
+如需手動連線，請開啟 OpenScreen，將隨附的 `openscreen-mcp` 新增為本機 stdio 伺服器。必要時請指定完整路徑（Windows 為 `openscreen-mcp.exe`）。只授予可信任的代理程式寫入權限。
 
 ```sh
-openscreen-mcp --projects-dir "/path/to/projects" --allow-edits
+openscreen-mcp --allow-edits
 ```
 
-代理程式需要其他工具才能操作應用程式和錄製螢幕，也可以直接匯入現有錄影。請先在編輯器中關閉專案，並將原始檔案留在原處。
+代理程式操作應用程式，OpenScreen 錄製視窗。先用 `listSources` 指定唯一的視窗，再呼叫 `startRecording`。除非明確要求，否則請關閉攝影機、麥克風和系統音訊。
 
 傳送付費要求時，獨立的 stdio 伺服器會讀取啟動環境中的 `FAL_KEY` 或 `FAL_API_KEY`。桌面應用程式可以使用已儲存的金鑰。請勿把金鑰放入提示詞或工具引數。重新連線後，請先建立新的檢查點再編輯。
 
 ## 從錄製到匯出 MP4 {#from-recording-to-mp4}
 
-1. **準備剪輯。** 請代理程式用 `createProject` 建立專案，用 `createCheckpoint` 儲存還原點，再用 `importRecording` 匯入錄影。若錄有人聲，`transcribeClip` 可使用已安裝的 Whisper 模型在本機轉錄。
+1. **準備剪輯。** 使用 `stopRecording` 傳回的 `projectId`。如果已有錄影，請將絕對路徑當成 `videoPath` 傳給 `createProject`。編輯前用 `createCheckpoint` 建立檢查點。`transcribeClip` 使用本機 Whisper 模型轉錄語音。
 
 2. **修改講稿。** 讀取 `getNarration` 的結果，將 `revision` 當作 `expectedRevision` 傳給 `editNarration`。`write` 的 `overtype` 模式使用現有時長。若要定格畫面，請使用 `insert`。用目前的專案 ID 和修訂版本預覽開頭的第一句話。
 

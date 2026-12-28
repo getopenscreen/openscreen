@@ -11,9 +11,15 @@ keywords:
   - edit youtube videos with claude
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # Edit a video with Claude and OpenScreen
 
 Use your own agent to edit a recording, generate narration and export a product demo.
+
+Paste the prompt into the conversation where you built your app. Your agent needs local tools to run commands and operate the app. With your permission it can install OpenScreen, record one window and deliver a local MP4.
+
+<DemoPrompt source="feature" />
 
 ## At a glance
 
@@ -28,15 +34,15 @@ Use your own agent to edit a recording, generate narration and export a product 
 
 ## Connect your agent {#connect-your-agent}
 
-With Claude Code, use the following command and replace the example folder with the absolute path to your projects. To make changes, close the project in the editor, add `--allow-edits` and ask the agent to create a checkpoint first.
+For manual setup in Claude Code, open OpenScreen and run this command in your project. Use the full path to `openscreen-mcp` if needed. Grant edit access only to an agent you trust.
 
 ```sh
-claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
+claude mcp add --transport stdio --scope local openscreen -- openscreen-mcp --allow-edits
 ```
 
 Your agent can inspect a closed project with `listProjects` and `getProjectSummary`. For edits, start the server with `--allow-edits` and create a checkpoint with `createCheckpoint`. Use `restoreCheckpoint` to go back.
 
-Your agent needs separate tools to operate and record the app. It can also import an existing take. Close the project in the editor and keep the original files in place.
+Your agent operates the app. OpenScreen records the window. Use `listSources` to identify a unique window before calling `startRecording`. Disable the camera, microphone and system audio unless requested.
 
 [Connect your agent](/docs/guides/agent-demo/#connect-openscreen)
 
@@ -44,7 +50,7 @@ Your agent needs separate tools to operate and record the app. It can also impor
 
 > Zoom in when I click Share. Return to the full window when the link appears. Leave the audio alone.
 
-Have your agent write the script and record the app with its own tools, or give it a take to import. Ask it to show the planned cuts and review the voice and avatar with `reviewNarration` before any paid generation.
+Ask for a script and a shot list. For an existing video, supply a local file. Review the cuts and use `reviewNarration` before approving any paid voice or avatar generation.
 
 [Demo with an agent](/docs/guides/agent-demo/) · [Voice and avatar](/docs/voice-and-avatar/)
 

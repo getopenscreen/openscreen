@@ -953,5 +953,14 @@
   },
   "home.download.thanks": {
     "message": "Obrigado!"
+  },
+  "demoPrompt.copy": {
+    "message": "Copiar o prompt para seu agente"
+  },
+  "demoPrompt.copied": {
+    "message": "Copiado! Cole no seu agente"
+  },
+  "demoPrompt.manual": {
+    "message": "Copie este prompt e cole no seu agente."
   }
 }

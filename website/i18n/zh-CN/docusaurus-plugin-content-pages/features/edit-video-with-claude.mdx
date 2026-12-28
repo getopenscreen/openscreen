@@ -11,9 +11,15 @@ keywords:
   - 用 Claude 剪辑 YouTube 视频
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # 用 Claude 和 OpenScreen 编辑视频
 
 让智能体编辑录屏、生成旁白并导出产品演示。
+
+把提示词粘贴到开发应用时使用的对话中。智能体需要能在本机运行命令并操作应用。经你同意，它可以安装 OpenScreen，录制一个窗口并在本机保存 MP4。
+
+<DemoPrompt source="feature" />
 
 ## 一览 {#at-a-glance}
 
@@ -28,15 +34,15 @@ keywords:
 
 ## 连接智能体 {#connect-your-agent}
 
-在 Claude Code 中运行以下命令，把示例路径替换为项目文件夹的绝对路径。要编辑，请在编辑器中关闭项目，添加 `--allow-edits`，并先让智能体创建检查点。
+如需手动配置 Claude Code，请打开 OpenScreen，在项目中运行以下命令。必要时请指定 `openscreen-mcp` 的完整路径。只向可信的智能体授予写入权限。
 
 ```sh
-claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
+claude mcp add --transport stdio --scope local openscreen -- openscreen-mcp --allow-edits
 ```
 
 智能体可通过 `listProjects` 和 `getProjectSummary` 查看已关闭的项目。编辑时用 `--allow-edits` 启动服务器，再用 `createCheckpoint` 创建检查点。用 `restoreCheckpoint` 恢复。
 
-智能体需要其他工具来操作应用和录制屏幕，也可以直接导入已有录像。请在编辑器中关闭项目，并将原始文件保留在原处。
+智能体操作应用，OpenScreen 录制窗口。先用 `listSources` 确定唯一的窗口，再调用 `startRecording`。除非明确要求，否则请关闭摄像头、麦克风和系统音频。
 
 [连接智能体](/docs/guides/agent-demo/#connect-openscreen)
 
@@ -44,7 +50,7 @@ claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
 
 > 当我点击“分享”时放大按钮，链接出现后恢复整个窗口。保留原声。
 
-让智能体撰写脚本并用自己的工具录制应用，或提供已有视频供其导入。付费生成前，请它展示剪辑方案并使用 `reviewNarration` 核对配音和数字人设置。
+请智能体撰写脚本和分镜。如果已有录像，请提供本地文件。检查剪辑结果，并在批准付费生成语音或虚拟形象前调用 `reviewNarration`。
 
 [用智能体制作演示](/docs/guides/agent-demo/) · [配音和数字人](/docs/voice-and-avatar/)
 

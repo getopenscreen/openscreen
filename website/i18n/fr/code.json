@@ -953,5 +953,14 @@
   },
   "home.download.thanks": {
     "message": "Merci !"
+  },
+  "demoPrompt.copy": {
+    "message": "Copier le prompt pour votre agent"
+  },
+  "demoPrompt.copied": {
+    "message": "Copié ! Collez-le dans le chat"
+  },
+  "demoPrompt.manual": {
+    "message": "Copiez ce prompt et collez-le dans la conversation avec votre agent."
   }
 }

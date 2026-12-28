@@ -5,9 +5,15 @@ sidebar_label: Démo avec un agent
 description: "Préparez le scénario, la voix et l’avatar avec votre agent dans OpenScreen, puis exportez la démo en MP4."
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # Créer une démo produit avec son agent
 
 Choisissez une action que le public pourra reproduire. Dans le film d’accueil, on crée une palette à partir d’une photo, puis on la partage. Vous pouvez aussi [filmer la démo vous-même](./product-demo-video.md) et passer directement au montage.
+
+Collez le prompt dans la conversation où vous avez créé votre application. Votre agent doit pouvoir lancer des commandes sur votre ordinateur et piloter l’application. Avec votre accord, il peut installer OpenScreen, filmer une fenêtre et enregistrer le MP4 sur votre ordinateur.
+
+<DemoPrompt source="guide" />
 
 ## Donner une consigne à l’agent {#give-your-agent-a-brief}
 
@@ -15,19 +21,19 @@ Choisissez une action que le public pourra reproduire. Dans le film d’accueil,
 
 ## Connecter OpenScreen {#connect-openscreen}
 
-Dans les réglages MCP de votre agent, ajoutez l’exécutable `openscreen-mcp` (`openscreen-mcp.exe` sous Windows) comme serveur local en mode stdio. Remplacez le chemin de l’exemple par le chemin absolu du dossier de vos projets. Pour un accès en lecture seule, retirez `--allow-edits`.
+Si votre agent a besoin d’une configuration manuelle, ouvrez OpenScreen et ajoutez le programme fourni `openscreen-mcp` comme serveur local en mode stdio. Indiquez son chemin complet si nécessaire (`openscreen-mcp.exe` sous Windows). Réservez l’accès en écriture à un agent de confiance.
 
 ```sh
-openscreen-mcp --projects-dir "/path/to/projects" --allow-edits
+openscreen-mcp --allow-edits
 ```
 
-L’agent a besoin d’outils distincts pour piloter l’application et filmer l’écran. Il peut aussi importer une prise existante. Fermez le projet dans l’éditeur et gardez les fichiers d’origine à leur emplacement.
+Votre agent pilote l’application. OpenScreen filme la fenêtre. Repérez une fenêtre unique avec `listSources` avant de lancer `startRecording`. Laissez la caméra, le micro et le son système désactivés sauf demande explicite.
 
 Pour les demandes payantes, le serveur stdio autonome lit `FAL_KEY` ou `FAL_API_KEY` dans son environnement de lancement. L’application peut utiliser la clé enregistrée dans ses réglages. Ne placez aucune clé dans le prompt ou les paramètres des outils. Après une reconnexion, créez un nouveau point de reprise avant de modifier le projet.
 
 ## De la prise au MP4 {#from-recording-to-mp4}
 
-1. **Préparer le montage.** Demandez à l’agent de créer un projet avec `createProject`, de créer un point de reprise avec `createCheckpoint`, puis d’importer la prise avec `importRecording`. Si vous avez parlé, `transcribeClip` peut transcrire votre voix en local avec un modèle Whisper installé.
+1. **Préparer le montage.** Reprenez le `projectId` renvoyé par `stopRecording`. Pour une prise existante, passez son chemin absolu dans le champ `videoPath` de `createProject`. Avant le montage, enregistrez un point de reprise avec `createCheckpoint`. Pour la voix, `transcribeClip` utilise un modèle Whisper local.
 
 2. **Ajuster le texte.** Récupérez le champ `revision` de `getNarration` et transmettez-le à `editNarration` dans `expectedRevision`. L’opération `write` en mode `overtype` utilise le temps disponible. Utilisez `insert` pour figer l’image. Simulez l’ajout de la première phrase avec l’identifiant et la révision du projet en cours.
 

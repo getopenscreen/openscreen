@@ -11,9 +11,15 @@ keywords:
   - editar videos de youtube con claude
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # Editar vídeos con Claude y OpenScreen
 
 Pide a tu agente que edite una toma, genere la narración y exporte una demo de producto.
+
+Pega el prompt en la conversación donde creaste tu aplicación. Tu agente necesita ejecutar comandos locales y manejar la aplicación. Con tu permiso puede instalar OpenScreen, grabar una ventana y guardar el MP4 en tu equipo.
+
+<DemoPrompt source="feature" />
 
 ## De un vistazo {#at-a-glance}
 
@@ -28,15 +34,15 @@ Pide a tu agente que edite una toma, genere la narración y exporte una demo de 
 
 ## Conectar tu agente {#connect-your-agent}
 
-En Claude Code, sustituye la carpeta de ejemplo por la ruta absoluta de la carpeta de proyectos. Para editar, cierra el proyecto en el editor, añade `--allow-edits` y pide al agente que cree primero un punto de restauración.
+Para configurar Claude Code manualmente, abre OpenScreen y ejecuta este comando en tu proyecto. Indica la ruta completa de `openscreen-mcp` si hace falta. Concede permisos de escritura solo a un agente de confianza.
 
 ```sh
-claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
+claude mcp add --transport stdio --scope local openscreen -- openscreen-mcp --allow-edits
 ```
 
 Tu agente puede examinar un proyecto cerrado con `listProjects` y `getProjectSummary`. Para editar, inicia el servidor con `--allow-edits` y crea un punto de restauración con `createCheckpoint`. Para recuperarlo usa `restoreCheckpoint`.
 
-El agente necesita herramientas adicionales para manejar la aplicación y grabar la pantalla. También puede importar una toma existente. Cierra el proyecto en el editor y conserva los originales en su ubicación.
+Tu agente maneja la aplicación. OpenScreen graba la ventana. Identifica una única ventana con `listSources` antes de llamar a `startRecording`. Deja la cámara, el micrófono y el audio del sistema desactivados salvo que se soliciten.
 
 [Conectar tu agente](/docs/guides/agent-demo/#connect-openscreen)
 
@@ -44,7 +50,7 @@ El agente necesita herramientas adicionales para manejar la aplicación y grabar
 
 > Acerca la imagen cuando haga clic en Compartir. Vuelve a mostrar toda la ventana cuando aparezca el enlace. Deja el audio intacto.
 
-Pide al agente que escriba el guion y grabe la aplicación con sus herramientas o dale una toma para importar. Pídele los cortes previstos y una revisión de voz y avatar con `reviewNarration` antes de cualquier generación de pago.
+Pide un guion y una lista de planos. Si ya tienes una grabación, proporciona el archivo local. Revisa los cortes y usa `reviewNarration` antes de autorizar la generación de voz o avatar de pago.
 
 [Demo con un agente](/docs/guides/agent-demo/) · [Voz y avatar](/docs/voice-and-avatar/)
 

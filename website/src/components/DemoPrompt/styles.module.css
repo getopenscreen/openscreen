@@ -1,0 +1,78 @@
+.prompt {
+	display: grid;
+	min-width: 0;
+	max-width: 100%;
+	justify-items: start;
+}
+
+.agentBadge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	padding: 10px 20px;
+	min-height: 54px;
+	border: 1px solid var(--os-border-hi);
+	border-radius: 12px;
+	background: transparent;
+	color: var(--os-fg-emphasis);
+	font: 550 16px/1.3 var(--ifm-font-family-base);
+	letter-spacing: -0.016em;
+	cursor: pointer;
+}
+
+.agentBadge:hover {
+	background: var(--os-surface-2);
+}
+
+.agentBadge:focus-visible,
+.manual textarea:focus-visible {
+	outline: 2px solid var(--os-accent);
+	outline-offset: 4px;
+}
+
+.agentBadge svg {
+	flex-shrink: 0;
+}
+
+.labels {
+	display: grid;
+	align-items: center;
+}
+
+.labels > span {
+	grid-area: 1 / 1;
+}
+
+.labels [aria-hidden="true"] {
+	visibility: hidden;
+}
+
+.manual {
+	display: grid;
+	gap: 8px;
+	width: min(100%, 32rem);
+	margin-block-start: 12px;
+	color: var(--os-fg-emphasis);
+	font-size: 14px;
+	text-align: start;
+}
+
+.manual textarea {
+	width: 100%;
+	background: var(--os-surface-2);
+	color: inherit;
+	padding: 12px;
+	border: 1px solid var(--os-border-hi);
+	border-radius: 8px;
+	font: inherit;
+}
+
+@media (max-width: 700px) {
+	.agentBadge {
+		width: 100%;
+		padding-inline: 12px;
+		min-height: 50px;
+		font-size: 14px;
+	}
+}

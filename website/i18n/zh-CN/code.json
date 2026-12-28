@@ -953,5 +953,14 @@
   },
   "home.download.thanks": {
     "message": "谢谢！"
+  },
+  "demoPrompt.copy": {
+    "message": "复制给智能体的提示词"
+  },
+  "demoPrompt.copied": {
+    "message": "已复制，请粘贴到智能体对话中"
+  },
+  "demoPrompt.manual": {
+    "message": "复制这段提示词并粘贴到智能体对话中。"
   }
 }

@@ -5,9 +5,15 @@ sidebar_label: エージェントでデモを作成
 description: "OpenScreen でエージェントと台本を作り、音声とアバターを加えて MP4 に書き出す方法を紹介します。"
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # エージェントと製品デモを作成する
 
 視聴者が自分で試せる操作を 1 つ選びましょう。トップページの動画では、写真からカラーパレットを作って共有します。[自分でデモを録画](./product-demo-video.md)して編集から始めることもできます。
+
+アプリを作成したチャットにプロンプトを貼り付けます。ローカルでコマンドを実行し、アプリを操作できるエージェントが必要です。許可すると、エージェントが OpenScreen をインストールし、ウィンドウを 1 つ録画して MP4 をパソコンに保存できます。
+
+<DemoPrompt source="guide" />
 
 ## エージェントに依頼する {#give-your-agent-a-brief}
 
@@ -15,19 +21,19 @@ description: "OpenScreen でエージェントと台本を作り、音声とア�
 
 ## OpenScreen に接続する {#connect-openscreen}
 
-エージェントの MCP 設定で、実行ファイル `openscreen-mcp`（Windows では `openscreen-mcp.exe`）をローカルの stdio サーバーとして追加します。例のパスはプロジェクトフォルダーの絶対パスに置き換えてください。読み取り専用にするには `--allow-edits` を省きます。
+手動で接続するには、OpenScreen を開き、付属の `openscreen-mcp` をローカルの stdio サーバーとして追加します。必要に応じてフルパスを指定します（Windows では `openscreen-mcp.exe`）。書き込みは信頼できるエージェントにのみ許可してください。
 
 ```sh
-openscreen-mcp --projects-dir "/path/to/projects" --allow-edits
+openscreen-mcp --allow-edits
 ```
 
-アプリの操作と画面録画には、エージェント側に別途ツールが必要です。録画済みの動画も取り込めます。エディターでプロジェクトを閉じ、元のファイルは移動せずに残してください。
+エージェントがアプリを操作し、OpenScreen がウィンドウを録画します。`listSources` で対象を 1 つに絞り、`startRecording` を呼び出します。明示的な指定がなければカメラ、マイク、システム音声はオフにします。
 
 有料のリクエストには、単独で起動した stdio サーバーが起動環境から `FAL_KEY` または `FAL_API_KEY` を読み込みます。デスクトップアプリは保存済みのキーを使えます。キーはプロンプトやツールの引数に含めないでください。再接続後は編集前にチェックポイントを作り直します。
 
 ## 録画から MP4 の書き出しまで {#from-recording-to-mp4}
 
-1. **編集の準備。** エージェントに `createProject` でプロジェクトを作成し、`createCheckpoint` で復元ポイントを保存してから、`importRecording` で録画を取り込むよう依頼します。音声がある場合、`transcribeClip` でインストール済みの Whisper モデルを使い、ローカルで文字起こしできます。
+1. **編集の準備。** `stopRecording` が返す `projectId` を使います。既存の録画の場合は絶対パスを `videoPath` として `createProject` に渡します。編集前に `createCheckpoint` で復元ポイントを作成します。音声の文字起こしには `transcribeClip` がローカルの Whisper モデルを使います。
 
 2. **台本を編集する。** `getNarration` で得た `revision` を `editNarration` の `expectedRevision` に渡します。`write` の `overtype` は既存の時間を使い、`insert` は映像を静止させます。現在のプロジェクト ID とリビジョンで冒頭の一文をプレビューします。
 

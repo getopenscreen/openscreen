@@ -11,9 +11,15 @@ keywords:
   - claude YouTube 動画 編集
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # Claude と OpenScreen で動画を編集する
 
 録画の編集、ナレーションの生成、製品デモの書き出しをエージェントに依頼します。
+
+アプリを作成したチャットにプロンプトを貼り付けます。ローカルでコマンドを実行し、アプリを操作できるエージェントが必要です。許可すると、エージェントが OpenScreen をインストールし、ウィンドウを 1 つ録画して MP4 をパソコンに保存できます。
+
+<DemoPrompt source="feature" />
 
 ## 概要 {#at-a-glance}
 
@@ -28,15 +34,15 @@ keywords:
 
 ## エージェントを接続する {#connect-your-agent}
 
-Claude Code では次のコマンドのパスをプロジェクトフォルダーの絶対パスに置き換えます。編集する場合はエディターでプロジェクトを閉じ、`--allow-edits` を追加し、先に復元点を作るよう依頼します。
+Claude Code で手動設定する場合は、OpenScreen を開き、プロジェクト内で次のコマンドを実行します。必要に応じて `openscreen-mcp` のフルパスを指定します。書き込みは信頼できるエージェントにのみ許可してください。
 
 ```sh
-claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
+claude mcp add --transport stdio --scope local openscreen -- openscreen-mcp --allow-edits
 ```
 
 閉じたプロジェクトを `listProjects` と `getProjectSummary` で確認できます。編集するには `--allow-edits` 付きでサーバーを起動し、`createCheckpoint` で復元点を作ります。戻すには `restoreCheckpoint` を使います。
 
-アプリの操作と画面録画には、エージェント側に別途ツールが必要です。録画済みの動画も取り込めます。エディターでプロジェクトを閉じ、元のファイルは移動せずに残してください。
+エージェントがアプリを操作し、OpenScreen がウィンドウを録画します。`listSources` で対象を 1 つに絞り、`startRecording` を呼び出します。明示的な指定がなければカメラ、マイク、システム音声はオフにします。
 
 [エージェントを接続する](/docs/guides/agent-demo/#connect-openscreen)
 
@@ -44,7 +50,7 @@ claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
 
 > 「共有」をクリックしたらボタンにズームし、リンクが表示されたらウィンドウ全体に戻して。音声はそのままにして。
 
-エージェントに台本を依頼し、手持ちのツールでアプリを録画してもらうか、録画済みの素材を渡します。有料の生成前に、カット案と `reviewNarration` による音声およびアバターの確認結果を見せてもらいます。
+台本とカット割りを依頼します。既存の録画がある場合はローカルファイルを指定します。カットを確認し、有料の音声やアバターの生成を許可する前に `reviewNarration` を実行します。
 
 [エージェントでデモを作成](/docs/guides/agent-demo/) · [音声とアバター](/docs/voice-and-avatar/)
 

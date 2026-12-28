@@ -20,6 +20,13 @@ if (typeof window !== "undefined" && window.location.hostname === "getopenscreen
 			// true in code, whatever the project's remote settings say.
 			disable_session_recording: true,
 		});
+		// Count confirmed writes separately from clicks. Never read the clipboard.
+		document.addEventListener("openscreen:prompt-copied", (event) => {
+			const source = event instanceof CustomEvent ? event.detail : null;
+			if (source === "home" || source === "guide" || source === "feature") {
+				posthog.capture("demo_prompt_copied", { source });
+			}
+		});
 		// One listener for every download link on the site: the landing page's
 		// button, /download/'s cards and any page that links a release asset.
 		document.addEventListener("click", (event) => {

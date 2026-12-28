@@ -5,9 +5,15 @@ sidebar_label: Demonstração com agente
 description: "Prepare o roteiro, a voz e o avatar com seu agente no OpenScreen e exporte o vídeo em MP4."
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # Crie uma demonstração de produto com seu agente
 
 Escolha uma tarefa que o público possa repetir. No vídeo da página inicial, criamos uma paleta a partir de uma foto e a compartilhamos. Você também pode [gravar a demonstração por conta própria](./product-demo-video.md) e ir direto para a edição.
+
+Cole o prompt na conversa em que você criou o aplicativo. Seu agente precisa executar comandos locais e controlar o aplicativo. Com sua autorização, ele pode instalar o OpenScreen, gravar uma janela e salvar o MP4 no seu computador.
+
+<DemoPrompt source="guide" />
 
 ## Dê instruções ao agente {#give-your-agent-a-brief}
 
@@ -15,19 +21,19 @@ Escolha uma tarefa que o público possa repetir. No vídeo da página inicial, c
 
 ## Conecte o OpenScreen {#connect-openscreen}
 
-Nas configurações de MCP do agente, adicione o executável `openscreen-mcp` (`openscreen-mcp.exe` no Windows) como servidor local via stdio. Substitua o caminho de exemplo pelo caminho absoluto da pasta de projetos. Para acesso somente leitura, remova `--allow-edits`.
+Para configurar manualmente, abra o OpenScreen e adicione o executável incluído `openscreen-mcp` como servidor stdio local. Se necessário, informe o caminho completo (`openscreen-mcp.exe` no Windows). Dê acesso de escrita apenas a um agente de confiança.
 
 ```sh
-openscreen-mcp --projects-dir "/path/to/projects" --allow-edits
+openscreen-mcp --allow-edits
 ```
 
-O agente precisa de ferramentas separadas para operar o aplicativo e gravar a tela. Ele também pode importar uma gravação existente. Feche o projeto no editor e mantenha os arquivos originais no lugar.
+Seu agente controla o aplicativo. O OpenScreen grava a janela. Use `listSources` para identificar uma única janela antes de chamar `startRecording`. Mantenha a câmera, o microfone e o áudio do sistema desligados, salvo solicitação explícita.
 
 Para solicitações pagas, o servidor stdio independente lê `FAL_KEY` ou `FAL_API_KEY` do ambiente de inicialização. O aplicativo pode usar a chave salva. Mantenha as chaves fora dos prompts e dos argumentos das ferramentas. Ao se reconectar, crie outro ponto de restauração antes de editar.
 
 ## Da gravação ao MP4 {#from-recording-to-mp4}
 
-1. **Prepare a edição.** Peça ao agente que crie um projeto com `createProject`, salve um ponto de restauração com `createCheckpoint` e importe a gravação com `importRecording`. Se houver fala, `transcribeClip` usa um modelo Whisper instalado localmente.
+1. **Prepare a edição.** Use o `projectId` retornado por `stopRecording`. Se já tiver uma gravação, passe o caminho absoluto como `videoPath` para `createProject`. Salve um ponto de restauração com `createCheckpoint` antes da edição. Para a fala, `transcribeClip` usa um modelo Whisper local.
 
 2. **Ajustar o roteiro.** Leia o resultado de `getNarration` e passe a `revision` como `expectedRevision` para `editNarration`. A operação `write` no modo `overtype` usa o tempo disponível. Use `insert` para congelar a imagem. Simule a primeira frase com o identificador e a revisão atuais do projeto.
 

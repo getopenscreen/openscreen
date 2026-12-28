@@ -11,9 +11,15 @@ keywords:
   - youtube videos mit claude bearbeiten
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # Videos mit Claude und OpenScreen bearbeiten
 
 Lass deinen Agenten eine Aufnahme bearbeiten, einen Kommentar erzeugen und eine Produktdemo exportieren.
+
+Füge den Prompt in den Chat ein, in dem du deine App entwickelt hast. Dein Agent muss lokale Befehle ausführen und die App bedienen können. Mit deiner Erlaubnis kann er OpenScreen installieren, ein Fenster aufnehmen und die MP4-Datei lokal speichern.
+
+<DemoPrompt source="feature" />
 
 ## Auf einen Blick {#at-a-glance}
 
@@ -28,15 +34,15 @@ Lass deinen Agenten eine Aufnahme bearbeiten, einen Kommentar erzeugen und eine 
 
 ## Deinen Agenten verbinden {#connect-your-agent}
 
-Ersetze im folgenden Claude-Code-Befehl den Beispielpfad durch den absoluten Pfad zu deinem Projektordner. Zum Bearbeiten schließe das Projekt im Editor, ergänze `--allow-edits` und bitte den Agenten zuerst um einen Sicherungspunkt.
+Für die manuelle Einrichtung in Claude Code öffne OpenScreen und führe diesen Befehl im Projekt aus. Gib bei Bedarf den vollständigen Pfad zu `openscreen-mcp` an. Gewähre nur einem vertrauenswürdigen Agenten Schreibzugriff.
 
 ```sh
-claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
+claude mcp add --transport stdio --scope local openscreen -- openscreen-mcp --allow-edits
 ```
 
 Mit `listProjects` und `getProjectSummary` kann dein Agent ein geschlossenes Projekt prüfen. Für Änderungen starte den Server mit `--allow-edits` und setze mit `createCheckpoint` einen Sicherungspunkt. Mit `restoreCheckpoint` stellst du diesen Stand wieder her.
 
-Um die App zu bedienen und den Bildschirm aufzunehmen, braucht der Agent eigene Werkzeuge. Er kann auch eine vorhandene Aufnahme importieren. Schließe das Projekt im Editor und lass die Originaldateien an ihrem Speicherort.
+Dein Agent bedient die App. OpenScreen nimmt das Fenster auf. Wähle mit `listSources` ein eindeutiges Fenster für `startRecording`. Lasse Kamera, Mikrofon und Systemton ohne ausdrücklichen Wunsch ausgeschaltet.
 
 [Deinen Agenten verbinden](/docs/guides/agent-demo/#connect-openscreen)
 
@@ -44,7 +50,7 @@ Um die App zu bedienen und den Bildschirm aufzunehmen, braucht der Agent eigene 
 
 > Zoome auf die Schaltfläche, wenn ich auf Teilen klicke. Zeige wieder das ganze Fenster, sobald der Link erscheint. Lass den Ton unverändert.
 
-Lass den Agenten das Skript schreiben und die App mit eigenen Werkzeugen aufnehmen oder gib ihm eine Aufnahme zum Import. Lass dir die Schnitte zeigen und Stimme und Avatar mit `reviewNarration` prüfen, bevor Kosten entstehen.
+Bitte um ein Skript und eine Liste der Szenen. Vorhandene Aufnahmen kannst du als lokale Datei übergeben. Prüfe die Schnitte und rufe `reviewNarration` auf, bevor du die kostenpflichtige Sprach- oder Avatarerstellung freigibst.
 
 [Demo mit Agent](/docs/guides/agent-demo/) · [Stimme und Avatar](/docs/voice-and-avatar/)
 

@@ -7,6 +7,7 @@ import Layout from "@theme/Layout";
 import { Star } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import DemoPrompt from "../components/DemoPrompt";
 import Films from "../components/Films";
 import LaunchFilm from "../components/LaunchFilm";
 import { OpenNews } from "../components/LaunchFilm/NewsLink";
@@ -93,10 +94,13 @@ export default function Home() {
 									<Translate id="home.open">Free and open source.</Translate>
 								</span>
 							</p>
-							<PlatformDownload
-								className={styles.primaryCta}
-								onDownload={() => setDownloadRequested(true)}
-							/>
+							<div className={styles.actions}>
+								<PlatformDownload
+									className={styles.primaryCta}
+									onDownload={() => setDownloadRequested(true)}
+								/>
+								<DemoPrompt source="home" />
+							</div>
 							<div className={styles.afterDownload} role="status" aria-atomic="true">
 								<div className={styles.invitation} data-visible={downloadRequested}>
 									<Translate id="home.download.thanks">Thank you!</Translate>

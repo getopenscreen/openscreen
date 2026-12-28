@@ -5,9 +5,15 @@ sidebar_label: 用智能体制作演示
 description: "在 OpenScreen 中与智能体一起编写脚本、编辑旁白、添加数字人并导出 MP4。"
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # 与智能体一起制作产品演示
 
 选择一项观众能跟着做的操作。首页视频演示了如何从照片中提取配色并分享。你也可以[自己录制演示](./product-demo-video.md)，然后直接开始剪辑。
+
+把提示词粘贴到开发应用时使用的对话中。智能体需要能在本机运行命令并操作应用。经你同意，它可以安装 OpenScreen，录制一个窗口并在本机保存 MP4。
+
+<DemoPrompt source="guide" />
 
 ## 给智能体下达任务 {#give-your-agent-a-brief}
 
@@ -15,19 +21,19 @@ description: "在 OpenScreen 中与智能体一起编写脚本、编辑旁白、
 
 ## 连接 OpenScreen {#connect-openscreen}
 
-在智能体的 MCP 设置中，将可执行文件 `openscreen-mcp`（Windows 上为 `openscreen-mcp.exe`）添加为本地 stdio 服务器。把示例路径替换为项目文件夹的绝对路径。只需读取时，请省略 `--allow-edits`。
+如需手动连接，请打开 OpenScreen，将随附的 `openscreen-mcp` 添加为本地 stdio 服务器。必要时请指定完整路径（Windows 下为 `openscreen-mcp.exe`）。只向可信的智能体授予写入权限。
 
 ```sh
-openscreen-mcp --projects-dir "/path/to/projects" --allow-edits
+openscreen-mcp --allow-edits
 ```
 
-智能体需要其他工具来操作应用和录制屏幕，也可以直接导入已有录像。请在编辑器中关闭项目，并将原始文件保留在原处。
+智能体操作应用，OpenScreen 录制窗口。先用 `listSources` 确定唯一的窗口，再调用 `startRecording`。除非明确要求，否则请关闭摄像头、麦克风和系统音频。
 
 发送付费请求时，独立的 stdio 服务器会读取启动环境中的 `FAL_KEY` 或 `FAL_API_KEY`。桌面应用可以使用已保存的密钥。不要把密钥放进提示词或工具参数。重新连接后，请先创建新的检查点再编辑。
 
 ## 从录制到导出 MP4 {#from-recording-to-mp4}
 
-1. **准备剪辑。** 请智能体用 `createProject` 创建项目，用 `createCheckpoint` 保存还原点，再用 `importRecording` 导入录像。如果录制了人声，可用 `transcribeClip` 调用已安装的 Whisper 模型在本地转写。
+1. **准备剪辑。** 使用 `stopRecording` 返回的 `projectId`。如果已有录像，将绝对路径作为 `videoPath` 传给 `createProject`。编辑前用 `createCheckpoint` 创建检查点。`transcribeClip` 使用本地 Whisper 模型转录语音。
 
 2. **修改文稿。** 读取 `getNarration` 的结果，将 `revision` 作为 `expectedRevision` 传给 `editNarration`。`write` 的 `overtype` 模式使用现有时长。需要定格画面时使用 `insert`。用当前项目 ID 和修订号预览开头的第一句话。
 

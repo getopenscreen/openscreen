@@ -5,9 +5,15 @@ sidebar_label: Demo with an agent
 description: "Use OpenScreen to plan a demo, edit narration, add an avatar and export an MP4 with your agent."
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # Make a product demo with your agent
 
 Start with one task a viewer can repeat. In the homepage film, that’s turning a photo into a palette and sharing it. You can also [record the demo yourself](./product-demo-video.md) and skip straight to editing.
+
+Paste the prompt into the conversation where you built your app. Your agent needs local tools to run commands and operate the app. With your permission it can install OpenScreen, record one window and deliver a local MP4.
+
+<DemoPrompt source="guide" />
 
 ## Give your agent a brief
 
@@ -15,19 +21,19 @@ Start with one task a viewer can repeat. In the homepage film, that’s turning 
 
 ## Connect OpenScreen
 
-In your agent’s MCP settings, add the executable `openscreen-mcp` (`openscreen-mcp.exe` on Windows) as a local stdio server. Replace the example path with the absolute path to your projects folder. Omit `--allow-edits` for read-only access.
+If your agent needs a manual connection, open OpenScreen and add its bundled `openscreen-mcp` as a local stdio server. Use the full path if needed (`openscreen-mcp.exe` on Windows). Grant edit access only to an agent you trust.
 
 ```sh
-openscreen-mcp --projects-dir "/path/to/projects" --allow-edits
+openscreen-mcp --allow-edits
 ```
 
-Your agent needs separate tools to operate and record the app. It can also import an existing take. Close the project in the editor and keep the original files in place.
+Your agent operates the app. OpenScreen records the window. Use `listSources` to identify a unique window before calling `startRecording`. Disable the camera, microphone and system audio unless requested.
 
 For paid requests, the standalone stdio server reads `FAL_KEY` or `FAL_API_KEY` from its launch environment. The desktop app can use its saved key. Keep keys out of prompts and tool arguments. After reconnecting, create a new checkpoint before editing.
 
 ## From recording to MP4
 
-1. **Prepare the cut.** Ask the agent to create a project with `createProject`, save a checkpoint with `createCheckpoint` and import the capture with `importRecording`. For spoken footage, `transcribeClip` uses an installed Whisper model locally.
+1. **Prepare the cut.** Use the `projectId` returned by `stopRecording`. For an existing take, pass its absolute `videoPath` to `createProject`. Save a checkpoint with `createCheckpoint` before editing. For speech, `transcribeClip` uses a local Whisper model.
 
 2. **Edit the script.** Read `getNarration` and pass its `revision` as `expectedRevision` to `editNarration`. A `write` in `overtype` mode uses existing time. Use `insert` to hold the frame. Preview the first line with the current project ID and revision.
 

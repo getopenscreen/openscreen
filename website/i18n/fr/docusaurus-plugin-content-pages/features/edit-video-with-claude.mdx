@@ -11,9 +11,15 @@ keywords:
   - monter des vidéos youtube avec claude
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # Monter une vidéo avec Claude et OpenScreen
 
 Confiez à votre agent le montage d’une prise, la génération de la narration et l’export de la démo produit.
+
+Collez le prompt dans la conversation où vous avez créé votre application. Votre agent doit pouvoir lancer des commandes sur votre ordinateur et piloter l’application. Avec votre accord, il peut installer OpenScreen, filmer une fenêtre et enregistrer le MP4 sur votre ordinateur.
+
+<DemoPrompt source="feature" />
 
 ## En un coup d'œil {#at-a-glance}
 
@@ -28,15 +34,15 @@ Confiez à votre agent le montage d’une prise, la génération de la narration
 
 ## Connecter votre agent {#connect-your-agent}
 
-Avec Claude Code, utilisez la commande suivante en remplaçant le chemin de l’exemple par le chemin absolu de votre dossier de projets. Pour modifier un projet, fermez-le dans l’éditeur, ajoutez `--allow-edits` et demandez à l’agent de créer d’abord un point de restauration.
+Pour configurer Claude Code manuellement, ouvrez OpenScreen et lancez cette commande depuis votre projet. Précisez le chemin complet de `openscreen-mcp` si besoin. Réservez l’accès en écriture à un agent de confiance.
 
 ```sh
-claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
+claude mcp add --transport stdio --scope local openscreen -- openscreen-mcp --allow-edits
 ```
 
 Votre agent peut examiner un projet fermé avec `listProjects` et `getProjectSummary`. Pour autoriser les modifications, lancez le serveur avec `--allow-edits` et créez un point de restauration avec `createCheckpoint`. Utilisez `restoreCheckpoint` pour revenir à cet état.
 
-L’agent a besoin d’outils distincts pour piloter l’application et filmer l’écran. Il peut aussi importer une prise existante. Fermez le projet dans l’éditeur et gardez les fichiers d’origine à leur emplacement.
+Votre agent pilote l’application. OpenScreen filme la fenêtre. Repérez une fenêtre unique avec `listSources` avant de lancer `startRecording`. Laissez la caméra, le micro et le son système désactivés sauf demande explicite.
 
 [Connecter votre agent](/docs/guides/agent-demo/#connect-openscreen)
 
@@ -44,7 +50,7 @@ L’agent a besoin d’outils distincts pour piloter l’application et filmer l
 
 > Quand je clique sur Partager, zoome sur le bouton. Reviens à la fenêtre entière dès que le lien apparaît. Garde le son tel quel.
 
-Demandez à l’agent d’écrire le script et de filmer l’application avec ses propres outils ou donnez-lui une prise à importer. Faites-lui présenter les coupes prévues et vérifier la voix et l’avatar avec `reviewNarration` avant toute génération payante.
+Demandez un scénario et un découpage en plans. Si vous avez déjà filmé la scène, fournissez le fichier local. Vérifiez le montage et appelez `reviewNarration` avant d’autoriser toute génération payante de voix ou d’avatar.
 
 [Démo avec un agent](/docs/guides/agent-demo/) · [Voix et avatar](/docs/voice-and-avatar/)
 

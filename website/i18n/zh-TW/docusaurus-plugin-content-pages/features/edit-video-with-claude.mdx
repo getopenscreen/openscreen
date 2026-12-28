@@ -11,9 +11,15 @@ keywords:
   - 用 Claude 剪輯 YouTube 影片
 ---
 
+import DemoPrompt from "@site/src/components/DemoPrompt";
+
 # 用 Claude 和 OpenScreen 編輯影片
 
 請代理程式剪輯錄影、生成旁白並匯出產品示範。
+
+將提示詞貼到開發應用程式時使用的對話中。代理程式必須能在本機執行指令並操作應用程式。經你同意後，它可以安裝 OpenScreen、錄製一個視窗，並將 MP4 儲存在本機。
+
+<DemoPrompt source="feature" />
 
 ## 概覽 {#at-a-glance}
 
@@ -28,15 +34,15 @@ keywords:
 
 ## 連接代理程式 {#connect-your-agent}
 
-在 Claude Code 使用以下指令，把範例路徑換成專案資料夾的絕對路徑。若要編輯，請在編輯器關閉專案，加入 `--allow-edits`，先請代理程式建立檢查點。
+如需手動設定 Claude Code，請開啟 OpenScreen，在專案中執行下列指令。必要時請指定 `openscreen-mcp` 的完整路徑。只授予可信任的代理程式寫入權限。
 
 ```sh
-claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
+claude mcp add --transport stdio --scope local openscreen -- openscreen-mcp --allow-edits
 ```
 
 代理程式可透過 `listProjects` 和 `getProjectSummary` 查看已關閉的專案。編輯時用 `--allow-edits` 啟動伺服器，再用 `createCheckpoint` 建立檢查點。用 `restoreCheckpoint` 復原。
 
-代理程式需要其他工具才能操作應用程式和錄製螢幕，也可以直接匯入現有錄影。請先在編輯器中關閉專案，並將原始檔案留在原處。
+代理程式操作應用程式，OpenScreen 錄製視窗。先用 `listSources` 指定唯一的視窗，再呼叫 `startRecording`。除非明確要求，否則請關閉攝影機、麥克風和系統音訊。
 
 [連接代理程式](/docs/guides/agent-demo/#connect-openscreen)
 
@@ -44,7 +50,7 @@ claude mcp add openscreen -- openscreen-mcp --projects-dir "/path/to/projects"
 
 > 當我按一下「分享」時放大按鈕，連結出現後恢復整個視窗。保留原音。
 
-讓代理程式撰寫腳本並用自己的工具錄製應用程式，或提供現有影片供它匯入。付費生成前，請它列出剪輯計畫並用 `reviewNarration` 核對配音和虛擬人像設定。
+請代理程式撰寫腳本及分鏡。如果已有錄影，請提供本機檔案。檢查剪輯結果，並在核准付費生成語音或虛擬人像之前呼叫 `reviewNarration`。
 
 [用代理程式製作示範](/docs/guides/agent-demo/) · [配音和虛擬人像](/docs/voice-and-avatar/)
 

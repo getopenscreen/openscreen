@@ -953,5 +953,14 @@
   },
   "home.download.thanks": {
     "message": "謝謝！"
+  },
+  "demoPrompt.copy": {
+    "message": "複製給代理程式的提示詞"
+  },
+  "demoPrompt.copied": {
+    "message": "已複製，請貼到代理程式的對話中"
+  },
+  "demoPrompt.manual": {
+    "message": "請複製這段提示詞並貼到代理程式的對話中。"
   }
 }

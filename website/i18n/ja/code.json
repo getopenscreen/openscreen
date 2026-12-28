@@ -953,5 +953,14 @@
   },
   "home.download.thanks": {
     "message": "ありがとうございます！"
+  },
+  "demoPrompt.copy": {
+    "message": "エージェント用のプロンプトをコピー"
+  },
+  "demoPrompt.copied": {
+    "message": "コピーしました。エージェントに貼り付けてください"
+  },
+  "demoPrompt.manual": {
+    "message": "このプロンプトをコピーしてエージェントに貼り付けてください。"
   }
 }

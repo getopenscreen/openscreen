@@ -3703,6 +3703,7 @@ private struct CustomGradientPopoverView: View {
         }
         .padding(14)
         .frame(width: 268)
+        .environment(\.layoutDirection, i18n.layoutDirection)
     }
 
     private func stopRow(label: String, hex: String, onPick: @escaping (String) -> Void) -> some View {

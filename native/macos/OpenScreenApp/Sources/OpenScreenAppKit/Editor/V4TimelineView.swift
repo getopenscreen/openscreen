@@ -218,8 +218,55 @@ public struct V4TimelineView: View {
         timelineDuration / max(1.0, activeZoomMultiplier)
     }
 
+    static func trackPointX(
+        timeSec: Double,
+        scrollOffsetPx: CGFloat,
+        pixelsPerSecond: Double,
+        usableTrackWidth: CGFloat,
+        isRTL: Bool = false
+    ) -> CGFloat {
+        let raw = CGFloat(timeSec * max(1e-6, pixelsPerSecond)) - scrollOffsetPx
+        return isRTL ? (usableTrackWidth - raw) : raw
+    }
+
+    static func trackSpanX(
+        startSec: Double,
+        width: CGFloat,
+        scrollOffsetPx: CGFloat,
+        pixelsPerSecond: Double,
+        usableTrackWidth: CGFloat,
+        isRTL: Bool = false
+    ) -> CGFloat {
+        let rawStart = CGFloat(startSec * max(1e-6, pixelsPerSecond)) - scrollOffsetPx
+        if isRTL {
+            return (usableTrackWidth - rawStart) - width
+        }
+        return rawStart
+    }
+
+    /// The timeline stays chronologically left-to-right (0:00 → duration) in all locales,
+    /// while text labels inside pills, empty hints, and tooltips follow `i18n.layoutDirection`.
+    private let timelineTracksAreRTL = false
+
     private func trackX(forSec sec: Double) -> CGFloat {
-        CGFloat(sec * pixelsPerSecond) - scrollOffsetPx
+        Self.trackPointX(
+            timeSec: sec,
+            scrollOffsetPx: scrollOffsetPx,
+            pixelsPerSecond: pixelsPerSecond,
+            usableTrackWidth: usableTrackWidth,
+            isRTL: timelineTracksAreRTL
+        )
+    }
+
+    private func pillX(forStartSec startSec: Double, width: CGFloat) -> CGFloat {
+        Self.trackSpanX(
+            startSec: startSec,
+            width: width,
+            scrollOffsetPx: scrollOffsetPx,
+            pixelsPerSecond: pixelsPerSecond,
+            usableTrackWidth: usableTrackWidth,
+            isRTL: timelineTracksAreRTL
+        )
     }
 
     private func playheadViewportAnchorFrac() -> Double {
@@ -361,7 +408,8 @@ public struct V4TimelineView: View {
                             trackInsetLeft: trackInsetLeft,
                             usableTrackWidth: usableTrackWidth,
                             lineHeight: max(24, geo.size.height - 28),
-                            color: p.playhead
+                            color: p.playhead,
+                            isRTL: timelineTracksAreRTL
                         )
                     }
                 }
@@ -419,6 +467,7 @@ public struct V4TimelineView: View {
                 viewport.revealTimeFractionIfOutside(frac)
             }
         }
+        .environment(\.layoutDirection, .leftToRight)
         .onDisappear {
             controller.playheadClock.activeLocalX = nil
             if controller.isScrubbing {
@@ -450,10 +499,17 @@ public struct V4TimelineView: View {
         scrollOffsetPx: CGFloat,
         pixelsPerSecond: Double,
         timelineDuration: Double,
+        usableTrackWidth: CGFloat? = nil,
         isRTL: Bool = false
     ) -> Double {
+        let pps = max(1e-6, pixelsPerSecond)
+        if isRTL, let width = usableTrackWidth {
+            let mirroredX = width - (viewportX - trackInsetLeft)
+            let contentX = mirroredX + scrollOffsetPx
+            return max(0, min(timelineDuration, Double(contentX / CGFloat(pps))))
+        }
         let contentX = (viewportX - trackInsetLeft) + scrollOffsetPx
-        let raw = Double(contentX / CGFloat(max(1.0, pixelsPerSecond)))
+        let raw = Double(contentX / CGFloat(pps))
         return isRTL
             ? max(0, min(timelineDuration, timelineDuration - raw))
             : max(0, min(timelineDuration, raw))
@@ -462,9 +518,17 @@ public struct V4TimelineView: View {
     static func scrubOverlayLocalX(
         timeSec: Double,
         scrollOffsetPx: CGFloat,
-        pixelsPerSecond: Double
+        pixelsPerSecond: Double,
+        usableTrackWidth: CGFloat = 0,
+        isRTL: Bool = false
     ) -> CGFloat {
-        CGFloat(timeSec * max(1.0, pixelsPerSecond)) - scrollOffsetPx
+        trackPointX(
+            timeSec: timeSec,
+            scrollOffsetPx: scrollOffsetPx,
+            pixelsPerSecond: pixelsPerSecond,
+            usableTrackWidth: usableTrackWidth,
+            isRTL: isRTL
+        )
     }
 
     private func scrubTimeline(atViewportX x: CGFloat, clearSelection: Bool) {
@@ -482,12 +546,15 @@ public struct V4TimelineView: View {
             scrollOffsetPx: scrollOffsetPx,
             pixelsPerSecond: pixelsPerSecond,
             timelineDuration: timelineDuration,
-            isRTL: i18n.isRTL
+            usableTrackWidth: usableTrackWidth,
+            isRTL: timelineTracksAreRTL
         )
         let nextLocalX = Self.scrubOverlayLocalX(
             timeSec: sec,
             scrollOffsetPx: scrollOffsetPx,
-            pixelsPerSecond: pixelsPerSecond
+            pixelsPerSecond: pixelsPerSecond,
+            usableTrackWidth: usableTrackWidth,
+            isRTL: timelineTracksAreRTL
         )
         if controller.playheadClock.activeLocalX != nextLocalX {
             controller.playheadClock.activeLocalX = nextLocalX
@@ -560,6 +627,7 @@ public struct V4TimelineView: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.muted)
             }
+            .environment(\.layoutDirection, i18n.layoutDirection)
             .frame(maxWidth: .infinity)
             .frame(height: 48)
         } else {
@@ -1067,7 +1135,8 @@ public struct V4TimelineView: View {
                 // 4 minor ticks per major interval
                 if sec + step <= timelineDuration + 0.001 {
                     for m in 1..<5 {
-                        let mx = x + CGFloat((Double(m) / 5.0) * step * pixelsPerSecond)
+                        let offset = CGFloat((Double(m) / 5.0) * step * pixelsPerSecond)
+                        let mx = timelineTracksAreRTL ? (x - offset) : (x + offset)
                         if mx >= minTickX && mx <= maxTickX {
                             var minorPath = Path()
                             minorPath.move(to: CGPoint(x: mx, y: 9))
@@ -1132,7 +1201,8 @@ public struct V4TimelineView: View {
             .onChanged { val in
                 let dx = val.translation.width
                 let moved = abs(dx) >= 3 || (pillDrag?.target == target && pillDrag?.didDrag == true)
-                let deltaSec = Double(dx) / max(1.0, pixelsPerSecond)
+                let signedDx = timelineTracksAreRTL ? -Double(dx) : Double(dx)
+                let deltaSec = signedDx / max(1e-6, pixelsPerSecond)
                 if pillDrag?.target != target || pillDrag?.mode != .move {
                     resignTextFocus()
                     pillDrag = TimelinePillDragState(
@@ -1200,7 +1270,8 @@ public struct V4TimelineView: View {
         onSelect: @escaping () -> Void,
         onCommit: @escaping (Double, Double) -> Void
     ) -> some View {
-        let mode: TimelinePillDragState.Mode = leading ? .resizeLeading : .resizeTrailing
+        let effectiveLeading = timelineTracksAreRTL ? !leading : leading
+        let mode: TimelinePillDragState.Mode = effectiveLeading ? .resizeLeading : .resizeTrailing
         return TimelineEdgeHandle(
             width: min(10, max(4, width * 0.28)),
             height: height,
@@ -1209,7 +1280,8 @@ public struct V4TimelineView: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { val in
-                    let deltaSec = Double(val.translation.width) / max(1.0, pixelsPerSecond)
+                    let signedDx = timelineTracksAreRTL ? -Double(val.translation.width) : Double(val.translation.width)
+                    let deltaSec = signedDx / max(1e-6, pixelsPerSecond)
                     if pillDrag?.target != target || pillDrag?.mode != mode {
                         resignTextFocus()
                         pillDrag = TimelinePillDragState(
@@ -1269,8 +1341,8 @@ public struct V4TimelineView: View {
                 let origStart = pill.startSec
                 let origEnd = max(origStart + 0.25, pill.endSec)
                 let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
-                let x = trackX(forSec: span.startSec)
                 let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
+                let x = pillX(forStartSec: span.startSec, width: w)
                 let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
                 candyPill(
@@ -1347,9 +1419,9 @@ public struct V4TimelineView: View {
                 let origStart = spd.startSec
                 let origEnd = max(origStart + 0.25, spd.endSec)
                 let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
-                let x = trackX(forSec: span.startSec)
                 let dur = max(0.1, span.endSec - span.startSec)
                 let w = max(32, CGFloat(dur * pixelsPerSecond))
+                let x = pillX(forStartSec: span.startSec, width: w)
                 let speed = spd.playbackSpeed
                 let label = "\(AxcutRangeModel.speedLabel(speed)) · \(formatDetailedTimecode(dur / speed))"
                 let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
@@ -1432,7 +1504,7 @@ public struct V4TimelineView: View {
                 )
                 let dur = max(0.02, span.endSec - span.startSec)
                 let w = max(3, CGFloat(dur * pixelsPerSecond))
-                let x = trackX(forSec: span.startSec)
+                let x = pillX(forStartSec: span.startSec, width: w)
                 let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
                 candyPill(
@@ -1517,8 +1589,8 @@ public struct V4TimelineView: View {
                 let origStart = pill.startSec
                 let origEnd = max(origStart + 0.25, pill.endSec)
                 let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
-                let x = trackX(forSec: span.startSec)
                 let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
+                let x = pillX(forStartSec: span.startSec, width: w)
                 let trailW = CGFloat(1.0 * pixelsPerSecond)
                 let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
 
@@ -1626,6 +1698,7 @@ public struct V4TimelineView: View {
                             .foregroundStyle(p.muted.opacity(0.6))
                             .padding(.horizontal, 10)
                             .frame(height: height)
+                            .environment(\.layoutDirection, i18n.layoutDirection)
                     }
                     .buttonStyle(.osPlain)
                     Spacer(minLength: 0)
@@ -1638,8 +1711,8 @@ public struct V4TimelineView: View {
                     let origStart = region.startMs / 1000.0
                     let origEnd = max(origStart + 0.25, region.endMs / 1000.0)
                     let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
-                    let x = trackX(forSec: span.startSec)
                     let w = max(32, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
+                    let x = pillX(forStartSec: span.startSec, width: w)
                     let selected = controller.selection == .layoutRegion(id: region.id)
                     let title = i18n.layoutPresetLabel(region.preset)
                     let isContiguous = (boundaryCtx?.hasAdjacentPrev ?? false) || (boundaryCtx?.hasAdjacentNext ?? false)
@@ -1780,6 +1853,7 @@ public struct V4TimelineView: View {
                 Text(i18n.string("timeline.audioEmpty"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.muted)
+                    .environment(\.layoutDirection, i18n.layoutDirection)
                     .frame(width: usableTrackWidth, height: height, alignment: .center)
                     .allowsHitTesting(false)
             } else {
@@ -1796,8 +1870,8 @@ public struct V4TimelineView: View {
                         return min(baseMax, origStart + max(0.25, assetDurSec - origOffsetSec))
                     }()
                     let span = resolvedPillSpan(target: target, startSec: origStart, endSec: origEnd)
-                    let x = trackX(forSec: span.startSec)
                     let w = max(36, CGFloat((span.endSec - span.startSec) * pixelsPerSecond))
+                    let x = pillX(forStartSec: span.startSec, width: w)
                     let topColor = track.muted ? p.muted : Color(hex: "#f9a8d4")
                     let bottomColor = track.muted ? p.muted : p.audioPill
                     let isDraggingMove = pillDrag?.target == target && pillDrag?.mode == .move && pillDrag?.didDrag == true
@@ -2042,7 +2116,7 @@ public struct V4TimelineView: View {
                 let w = max(2, rawWidth - min(6, rawWidth * 0.1))
                 let selected = controller.selection == .clip(id: clip.id)
                 let lifted = draggedClip == clip.id && clipDidDrag
-                let x = trackX(forSec: clip.timelineStartSec)
+                let x = pillX(forStartSec: clip.timelineStartSec, width: w)
                 let hold = clip.insertedSpeech != nil
                 let isEditing = controller.mode == .edit
                 let stripH = LevelLane.clipGrip(height)
@@ -2081,7 +2155,8 @@ public struct V4TimelineView: View {
                         clipShift = 0
                         clipDidDrag = false
                         if wasReorderDrag {
-                            let mid = clip.timelineStartSec + dur / 2 + Double(value.translation.width) / max(1.0, pixelsPerSecond)
+                            let signedDx = timelineTracksAreRTL ? -value.translation.width : value.translation.width
+                            let mid = clip.timelineStartSec + dur / 2 + Double(signedDx) / max(1e-6, pixelsPerSecond)
                             let destination = clips.filter { $0.id != clip.id && ($0.timelineStartSec + $0.timelineEndSec) / 2 <= mid }.count
                             if destination != idx {
                                 _ = controller.applyCoreCommand(["type": "reorderClip", "clipId": clip.id, "toIndex": destination])
@@ -2317,7 +2392,8 @@ public struct V4TimelineView: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { val in
-                            let targetFrac = Double(val.location.x / max(1, barW))
+                            let rawFrac = Double(val.location.x / max(1, barW))
+                            let targetFrac = timelineTracksAreRTL ? (1.0 - rawFrac) : rawFrac
                             viewport.jumpToCenterFraction(targetFrac)
                         }
                 )
@@ -2333,7 +2409,8 @@ public struct V4TimelineView: View {
                 barWidth: barW,
                 barHeight: barH,
                 timelineDuration: timelineDuration,
-                color: p.playhead
+                color: p.playhead,
+                isRTL: timelineTracksAreRTL
             )
 
             // Interactive viewport thumb: drag body to pan, drag left/right edges to zoom
@@ -2357,9 +2434,10 @@ public struct V4TimelineView: View {
                         .onChanged { val in
                             let base = navDragStart ?? viewport
                             if navDragStart == nil { navDragStart = base }
+                            let signedDx = timelineTracksAreRTL ? -val.translation.width : val.translation.width
                             viewport = TimelineViewportMath.draggingNavigatorThumb(
                                 initial: base,
-                                deltaPx: val.translation.width,
+                                deltaPx: signedDx,
                                 barWidth: barW,
                                 minThumbWidth: 36
                             )
@@ -2380,11 +2458,17 @@ public struct V4TimelineView: View {
                                 .onChanged { val in
                                     let base = navDragStart ?? viewport
                                     if navDragStart == nil { navDragStart = base }
-                                    viewport = TimelineViewportMath.draggingNavigatorLeadingEdge(
-                                        initial: base,
-                                        deltaPx: val.translation.width,
-                                        barWidth: barW
-                                    )
+                                    viewport = timelineTracksAreRTL
+                                        ? TimelineViewportMath.draggingNavigatorTrailingEdge(
+                                            initial: base,
+                                            deltaPx: -val.translation.width,
+                                            barWidth: barW
+                                        )
+                                        : TimelineViewportMath.draggingNavigatorLeadingEdge(
+                                            initial: base,
+                                            deltaPx: val.translation.width,
+                                            barWidth: barW
+                                        )
                                 }
                                 .onEnded { _ in
                                     navDragStart = nil
@@ -2398,18 +2482,24 @@ public struct V4TimelineView: View {
                                 .onChanged { val in
                                     let base = navDragStart ?? viewport
                                     if navDragStart == nil { navDragStart = base }
-                                    viewport = TimelineViewportMath.draggingNavigatorTrailingEdge(
-                                        initial: base,
-                                        deltaPx: val.translation.width,
-                                        barWidth: barW
-                                    )
+                                    viewport = timelineTracksAreRTL
+                                        ? TimelineViewportMath.draggingNavigatorLeadingEdge(
+                                            initial: base,
+                                            deltaPx: -val.translation.width,
+                                            barWidth: barW
+                                        )
+                                        : TimelineViewportMath.draggingNavigatorTrailingEdge(
+                                            initial: base,
+                                            deltaPx: val.translation.width,
+                                            barWidth: barW
+                                        )
                                 }
                                 .onEnded { _ in
                                     navDragStart = nil
                                 }
                         )
                 }
-                .offset(x: thumb.x)
+                .offset(x: timelineTracksAreRTL ? (barW - thumb.x - thumb.width) : thumb.x)
         }
         .frame(width: barW, height: barH, alignment: .leading)
     }
@@ -2435,6 +2525,7 @@ public struct V4TimelineView: View {
                     .lineLimit(1)
             }
         }
+        .environment(\.layoutDirection, i18n.layoutDirection)
         .padding(.horizontal, 8)
         .frame(width: width, height: height, alignment: .leading)
         .background(
@@ -2509,10 +2600,17 @@ private struct TimelinePlayheadOverlayView: View {
     let usableTrackWidth: CGFloat
     let lineHeight: CGFloat
     let color: Color
+    var isRTL: Bool = false
 
     var body: some View {
         let localX = playheadClock.activeLocalX
-            ?? (CGFloat(clock.timelineSec * pixelsPerSecond) - scrollOffsetPx)
+            ?? V4TimelineView.scrubOverlayLocalX(
+                timeSec: clock.timelineSec,
+                scrollOffsetPx: scrollOffsetPx,
+                pixelsPerSecond: pixelsPerSecond,
+                usableTrackWidth: usableTrackWidth,
+                isRTL: isRTL
+            )
         if localX >= -2 && localX <= usableTrackWidth + 2 {
             let x = trackInsetLeft + localX
             VStack(spacing: 0) {
@@ -2539,9 +2637,11 @@ private struct TimelineNavigatorPlayheadTickView: View {
     let barHeight: CGFloat
     let timelineDuration: Double
     let color: Color
+    var isRTL: Bool = false
 
     var body: some View {
-        let playheadX = max(1, min(barWidth - 2, CGFloat(clock.timelineSec / max(0.001, timelineDuration)) * barWidth))
+        let rawX = max(1, min(barWidth - 2, CGFloat(clock.timelineSec / max(0.001, timelineDuration)) * barWidth))
+        let playheadX = isRTL ? max(1, min(barWidth - 2, barWidth - rawX)) : rawX
         RoundedRectangle(cornerRadius: 1)
             .fill(color.opacity(0.85))
             .frame(width: 2, height: barHeight - 2)

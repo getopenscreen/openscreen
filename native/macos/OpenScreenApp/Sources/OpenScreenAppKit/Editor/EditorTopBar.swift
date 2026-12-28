@@ -30,6 +30,12 @@ public struct EditorTopBarLayout: Equatable, Sendable {
     public let estimatedCenterMaxX: CGFloat
     public let estimatedRightStartX: CGFloat
 
+    /// Maps logical SwiftUI `.leading`/`.trailing` padding so window traffic-light clearance
+    /// (`leadingInset`) stays on the physical left edge even under RTL locales.
+    public func horizontalInsets(isRTL: Bool) -> (leading: CGFloat, trailing: CGFloat) {
+        isRTL ? (trailingInset, leadingInset) : (leadingInset, trailingInset)
+    }
+
     public static func compute(
         availableWidth: CGFloat,
         baseTabWidth: CGFloat,
@@ -336,6 +342,8 @@ private struct EditorTopBarContentView: View, Equatable {
                 trailingInset: snapshot.trailingInset
             )
 
+            let insets = layout.horizontalInsets(isRTL: i18n.isRTL)
+
             OpenScreenGlassContainer(spacing: 12) {
                 if layout.useBalancedHStack {
                     HStack(spacing: 8) {
@@ -361,8 +369,8 @@ private struct EditorTopBarContentView: View, Equatable {
                             capsuleDivider: capsuleDivider
                         )
                     }
-                    .padding(.leading, layout.leadingInset)
-                    .padding(.trailing, layout.trailingInset)
+                    .padding(.leading, insets.leading)
+                    .padding(.trailing, insets.trailing)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ZStack {
@@ -388,8 +396,8 @@ private struct EditorTopBarContentView: View, Equatable {
                                 capsuleDivider: capsuleDivider
                             )
                         }
-                        .padding(.leading, layout.leadingInset)
-                        .padding(.trailing, layout.trailingInset)
+                        .padding(.leading, insets.leading)
+                        .padding(.trailing, insets.trailing)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

@@ -384,6 +384,120 @@ mod tests {
         assert!(summary.rtl_hit_test.layout_width > 20.0);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_persian_rtl_directwrite_alignment_tooltip_and_empty_caret() {
+        use crate::ui_model::{EditorTooltipSpec, RectF, TooltipSide};
+        use crate::win_gpu::{TextAlignKind, ZeroCopyGpuPipeline};
+
+        let pipeline = ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite + DirectComposition init failed");
+
+        // DirectWrite reading direction RTL already maps LEADING -> right edge.
+        // A short Persian label inside a 280px layout must hit-test inside near the right edge,
+        // NOT double-flipped to the left edge.
+        let fa_right = pipeline
+            .measure_and_hittest_text("خروجی", "fa", 270.0, 8.0)
+            .expect("fa right hit-test failed");
+        let fa_left = pipeline
+            .measure_and_hittest_text("خروجی", "fa", 4.0, 8.0)
+            .expect("fa left hit-test failed");
+        assert!(fa_right.rtl);
+        assert!(fa_right.layout_width > 12.0 && fa_right.layout_width < 160.0);
+        assert!(
+            fa_right.is_inside,
+            "Persian Natural RTL text must align to right edge (metrics={fa_right:?})"
+        );
+        assert!(
+            !fa_left.is_inside,
+            "Short Persian Natural RTL text must not align to left edge (metrics={fa_left:?})"
+        );
+
+        let en_left = pipeline
+            .measure_and_hittest_text("Export", "en", 10.0, 8.0)
+            .expect("en left hit-test failed");
+        let en_right = pipeline
+            .measure_and_hittest_text("Export", "en", 270.0, 8.0)
+            .expect("en right hit-test failed");
+        assert!(!en_left.rtl);
+        assert!(en_left.is_inside);
+        assert!(!en_right.is_inside);
+
+        // Caption physical anchors preserve physical left/right in RTL locales.
+        assert_eq!(
+            ZeroCopyGpuPipeline::caption_anchor_text_align("left", "fa"),
+            TextAlignKind::Trailing
+        );
+        assert_eq!(
+            ZeroCopyGpuPipeline::caption_anchor_text_align("right", "fa"),
+            TextAlignKind::Natural
+        );
+        assert_eq!(
+            ZeroCopyGpuPipeline::caption_anchor_text_align("left", "en"),
+            TextAlignKind::Natural
+        );
+        assert_eq!(
+            ZeroCopyGpuPipeline::caption_anchor_text_align("right", "en"),
+            TextAlignKind::Trailing
+        );
+        assert_eq!(
+            ZeroCopyGpuPipeline::caption_anchor_text_align("center", "fa"),
+            TextAlignKind::Center
+        );
+
+        // Empty-input caret starts at right reading edge in RTL and left edge in LTR.
+        let inner = RectF {
+            x: 20.0,
+            y: 10.0,
+            width: 240.0,
+            height: 28.0,
+        };
+        assert!((ZeroCopyGpuPipeline::empty_text_box_caret_x(inner, "en") - 20.5).abs() < 0.01);
+        assert!((ZeroCopyGpuPipeline::empty_text_box_caret_x(inner, "fa") - 259.0).abs() < 0.01);
+
+        // Offscreen hover tooltip in Persian must render bright glyph pixels inside its shrunk
+        // tooltip pill rather than drawing right-aligned outside into clipped space.
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fa");
+        state.timeline_sec = 2.0;
+        let anchor = RectF {
+            x: 600.0,
+            y: 300.0,
+            width: 40.0,
+            height: 28.0,
+        };
+        let (baseline, _) = pipeline
+            .render_to_bgra_pixels(1280, 720, 96.0, &state)
+            .expect("baseline fa render failed");
+        state.hover_tooltip_visible = true;
+        state.hover_tooltip_target = Some(EditorTooltipSpec {
+            id: "test.fa.tooltip".into(),
+            text: "ذخیره".into(),
+            shortcut: None,
+            anchor,
+            preferred_side: TooltipSide::Bottom,
+        });
+        let (with_tip, _) = pipeline
+            .render_to_bgra_pixels(1280, 720, 96.0, &state)
+            .expect("tooltip fa render failed");
+        // Tooltip renders below anchor around y in [336..372], x in [560..680].
+        // Count bright foreground glyph pixels (#f4f4f5) that were not present in baseline.
+        let mut bright_glyph_px = 0usize;
+        for y in 332..376usize {
+            for x in 550..690usize {
+                let idx = (y * 1280 + x) * 4;
+                let (b, g, r) = (with_tip[idx], with_tip[idx + 1], with_tip[idx + 2]);
+                let (bb, bg, br) = (baseline[idx], baseline[idx + 1], baseline[idx + 2]);
+                if r > 160 && g > 160 && b > 160 && (r != br || g != bg || b != bb) {
+                    bright_glyph_px += 1;
+                }
+            }
+        }
+        assert!(
+            bright_glyph_px >= 12,
+            "Expected visible unclipped Persian tooltip glyphs inside shrunk tooltip box, got {bright_glyph_px}"
+        );
+    }
+
     #[test]
     fn electron_legacy_editor_units_and_wallpaper_controls_parity() {
         use crate::ui_model::{BgTabKind, InspectorControlAction};

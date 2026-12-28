@@ -300,7 +300,7 @@ mod tests {
         );
         assert_eq!(play_hit, Some(UiControlHit::PlayPause));
 
-        // Scrub bar hit in RTL reverses fraction cleanly
+        // Scrub bar stays strictly chronological LTR even in RTL locales (`I18N-RTL-FA`)
         let scrub_hit = hit_test_editor_ui(
             &state,
             &layout,
@@ -308,7 +308,7 @@ mod tests {
             layout.scrub_track.y + 8.0,
         );
         match scrub_hit {
-            Some(UiControlHit::ScrubToSec(sec)) => assert!((sec - 15.0).abs() < 0.1),
+            Some(UiControlHit::ScrubToSec(sec)) => assert!((sec - 5.0).abs() < 0.1),
             other => panic!("expected ScrubToSec, got {other:?}"),
         }
 
@@ -496,6 +496,210 @@ mod tests {
             bright_glyph_px >= 12,
             "Expected visible unclipped Persian tooltip glyphs inside shrunk tooltip box, got {bright_glyph_px}"
         );
+    }
+
+    #[test]
+    fn persian_rtl_timeline_chronological_ltr_visible_ruler_ticks_and_unclipped_opencode_card() {
+        let mut doc = pilot_sample_doc();
+        // Two sequential clips: [0..4s] and [4..10s] to verify strict chronological LTR order!
+        doc.timeline.clips = vec![
+            openscreen_core::document::AxcutClip {
+                id: "clip_a".into(),
+                asset_id: "asset_1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(4.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 4.0,
+                word_refs: Vec::new(),
+                origin: openscreen_core::document::RegionOrigin::User,
+                reason: "first".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+                sound: None,
+            },
+            openscreen_core::document::AxcutClip {
+                id: "clip_b".into(),
+                asset_id: "asset_1".into(),
+                source_start_sec: 4.0,
+                source_end_sec: Some(10.0),
+                timeline_start_sec: 4.0,
+                timeline_end_sec: 10.0,
+                word_refs: Vec::new(),
+                origin: openscreen_core::document::RegionOrigin::User,
+                reason: "second".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+                sound: None,
+            },
+        ];
+        doc.markers.push(openscreen_core::markers::AxcutTimelineMarker {
+            id: "mk_2s".into(),
+            asset_id: "asset_1".into(),
+            t_ms: 2000.0,
+            label: Some("intro".into()),
+            color: None,
+        });
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "fa");
+        state.mode = EditorWorkspaceMode::Edit;
+        state.chat_open = true;
+        state.timeline_sec = 2.0;
+
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay.rtl, "Persian UI chrome must be RTL");
+        assert!(
+            lay.inspector.x < lay.stage.x,
+            "Inspector flips to left in RTL while timeline tracks stay chronological LTR"
+        );
+
+        // Clips stay strictly chronological LTR (`clip_a` on left, `clip_b` on right).
+        let clip_a = lay
+            .pills
+            .iter()
+            .find(|p| p.id == "clip_a" && p.kind == TimelinePillKind::Clip)
+            .expect("clip_a pill");
+        let clip_b = lay
+            .pills
+            .iter()
+            .find(|p| p.id == "clip_b" && p.kind == TimelinePillKind::Clip)
+            .expect("clip_b pill");
+        assert!(
+            clip_a.rect.x < clip_b.rect.x,
+            "clip_a ({:?}) must sit LEFT of clip_b ({:?}) in Persian RTL",
+            clip_a.rect,
+            clip_b.rect
+        );
+        assert!(
+            (clip_a.rect.x - lay.scrub_track.x).abs() < 1.5,
+            "clip_a must anchor at 0:00 on the left edge of scrub_track"
+        );
+
+        // Playhead & marker at t=2.0s/10.0s sit at 20% from the LEFT, and scrub hit-testing matches.
+        let expected_2s_x = lay.scrub_track.x + lay.scrub_track.width * 0.20;
+        assert!(
+            (lay.playhead_x - expected_2s_x).abs() < 1.5,
+            "2s playhead must sit at 20% LTR x={expected_2s_x}, got {}",
+            lay.playhead_x
+        );
+        let mk = lay.timeline_markers.first().expect("marker at 2s");
+        assert!(
+            (mk.x - expected_2s_x).abs() < 1.5,
+            "2s marker must sit at 20% LTR x={expected_2s_x}, got {}",
+            mk.x
+        );
+        let scrubbed = crate::ui_model::scrub_sec_from_x(
+            &state,
+            &lay,
+            lay.scrub_track.x + lay.scrub_track.width * 0.25,
+        );
+        assert!(
+            (scrubbed - 2.5).abs() < 0.05,
+            "25% from left must scrub to 2.5s (not 7.5s), got {scrubbed}"
+        );
+
+        // Offscreen GPU render under Persian MUST draw visible ruler tick labels across the full ruler
+        // (not just 0:00 on the far right!).
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("D3D11 pipeline");
+        let (bgra, _) = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Persian RTL render");
+        let label_y0 = (lay.scrub_track.y + 24.0).round() as usize;
+        let label_y1 = (lay.scrub_track.y + 40.0).round() as usize;
+        let mut quarters_with_ticks = 0usize;
+        for q in 0..4usize {
+            let x0 = (lay.scrub_track.x + (q as f32) * lay.scrub_track.width * 0.25 + 16.0) as usize;
+            let x1 = (lay.scrub_track.x + ((q + 1) as f32) * lay.scrub_track.width * 0.25 - 16.0) as usize;
+            let mut lit_px = 0usize;
+            for y in label_y0..label_y1.min(900) {
+                for x in x0..x1.min(1440) {
+                    let idx = (y * 1440 + x) * 4;
+                    let (b, g, r) = (bgra[idx], bgra[idx + 1], bgra[idx + 2]);
+                    if r > 60 || g > 60 || b > 70 {
+                        lit_px += 1;
+                    }
+                }
+            }
+            if lit_px >= 10 {
+                quarters_with_ticks += 1;
+            }
+        }
+        assert_eq!(
+            quarters_with_ticks, 4,
+            "All 4 quarters of the Persian timeline ruler must render visible tick labels 0:00..0:10"
+        );
+
+        // OpenCode ACP card tagline fits cleanly without left-edge clipping in RTL.
+        let tagline = "Zero-Node native ACP agent with 1-click fal.ai key support";
+        let oc_card = lay
+            .chat_controls
+            .iter()
+            .find(|c| c.id.ends_with(".card.opencode"))
+            .expect("OpenCode ACP card present in chat setup");
+        let avail_w = (oc_card.rect.width - 24.0).max(40.0);
+        let measured_w = pipeline.measure_text_width(
+            tagline,
+            10.5,
+            windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL,
+            crate::win_gpu::FontFamilyKind::Ui,
+            "en",
+        );
+        assert!(
+            measured_w <= avail_w + 1.0,
+            "OpenCode tagline ({measured_w:.1}px) must fit inside full card inner width ({avail_w:.1}px) with zero clipping"
+        );
+    }
+
+    #[test]
+    fn aec_legacy_noref_hint_wraps_unclipped_across_en_fr_fa_and_compact_widths() {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("D3D11 pipeline");
+        for locale in ["en", "fr", "fa"] {
+            for (w, h) in [(1440.0_f32, 900.0_f32), (1024.0_f32, 720.0_f32)] {
+                let mut st = EditorPilotState::new(
+                    crate::ui_model::create_demo_project_document(),
+                    ThemeMode::Dark,
+                    locale,
+                );
+                st.mode = EditorWorkspaceMode::Edit;
+                st.facet = InspectorFacet::Audio;
+                let lay = compute_editor_layout(&st, w, h);
+                let hint = lay
+                    .inspector_controls
+                    .iter()
+                    .find(|c| c.id == "insp.audio.echo_cancellation.hint")
+                    .unwrap_or_else(|| {
+                        panic!("missing insp.audio.echo_cancellation.hint for {locale} @ {w}x{h}")
+                    });
+                assert!(
+                    hint.rect.height >= 28.0,
+                    "AEC hint ({locale} @ {w}x{h}) must use wrapped height >= 28px, got {}",
+                    hint.rect.height
+                );
+                let tl = pipeline
+                    .create_text_layout(
+                        &hint.label,
+                        locale,
+                        11.5,
+                        hint.rect.width,
+                        hint.rect.height,
+                    )
+                    .expect("create_text_layout for AEC hint");
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                unsafe { tl.GetMetrics(&mut metrics) }.expect("GetMetrics");
+                assert!(
+                    metrics.width <= hint.rect.width + 0.5
+                        && metrics.height <= hint.rect.height + 0.5,
+                    "AEC hint clipped for {locale} @ {w}x{h}: text={:?}, rect={}x{}, metrics={}x{} (lines={})",
+                    hint.label,
+                    hint.rect.width,
+                    hint.rect.height,
+                    metrics.width,
+                    metrics.height,
+                    metrics.lineCount
+                );
+            }
+        }
     }
 
     #[test]
@@ -2254,8 +2458,8 @@ mod tests {
                     .find(|it| it.id == "hud.pop.cam.0")
                     .expect("first camera row");
                 assert!(
-                    cam0.rect.y >= mr.y + 64.0,
-                    "Camera heading (mr.y+45..63) must never overlap first camera row (y={})",
+                    cam0.rect.y >= mr.y + 52.0,
+                    "Camera heading (mr.y+36..52) must never overlap first camera row (y={})",
                     cam0.rect.y
                 );
             }
@@ -4043,7 +4247,20 @@ mod tests {
             },
         );
         assert_eq!(state.tr_zoom_hint(), "Press Q to add zoom");
-        assert!(state.tr_audio_hint().contains("Press B to import music or sound effects"));
+        assert_eq!(
+            state.tr_audio_hint(),
+            "Press B to import music or sound effects"
+        );
+        // Switching to Persian localizes all 5 lane hints via LocaleBundle (zero English leaks!)
+        state.set_locale("fa");
+        assert!(
+            state.tr_audio_hint().contains("موسیقی یا یک فایل صوتی وارد کنید")
+                && state.tr_audio_hint().contains('B')
+                && !state.tr_audio_hint().contains("Press "),
+            "audio hint must localize to Persian, got {:?}",
+            state.tr_audio_hint()
+        );
+        state.set_locale("en");
 
         // 3. Global Editor Hover Tooltips (`#198.2`, `tooltips.md` parity)
         let tip_lay = compute_editor_layout(&state, 1440.0, 900.0);

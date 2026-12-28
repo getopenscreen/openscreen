@@ -359,9 +359,9 @@ impl ZeroCopyGpuPipeline {
         let iw = panel.width - 56.0;
         let is_gif = state.export_format == "gif";
         // Match exact vertical cursor in `dialogs_layout.rs` via shared anchor helper:
-        // MP4: 91 + 64 + 23 + 67 + 23 + 45 = 313
-        // GIF: 91 + 64 + 23 + 45 + 23 + 116 + 36 + 26 = 424
-        let mut y = panel.y + crate::dialogs_layout::export_status_anchor_y(is_gif) - scroll_y;
+        // MP4: 91 + 64 + 23 + 67 + 23 + 45 + 42 (credit) = 355
+        // GIF (2 size rows): 91 + 64 + 23 + 45 + 23 + 116 + 36 + 26 + 42 (credit) = 466
+        let mut y = panel.y + crate::dialogs_layout::export_status_anchor_y_for_state(state) - scroll_y;
 
         if state.export_used_cpu_compositor && state.export_phase != ExportPhase::Done {
             let banner_r = RectF { x: ix, y, width: iw, height: 30.0 };
@@ -536,9 +536,43 @@ impl ZeroCopyGpuPipeline {
                     format!("{recap_str} · {size_str}")
                 };
 
+                let rtl = crate::theme::is_rtl_locale(&state.locale);
+                let title_w = (card.width * 0.34 - 16.0).max(120.0);
+                let meta_w = (card.width - title_w - 40.0).max(120.0);
+                let (title_r, meta_r) = if rtl {
+                    (
+                        RectF {
+                            x: card.x + card.width - 16.0 - title_w,
+                            y: card.y + 10.0,
+                            width: title_w,
+                            height: 18.0,
+                        },
+                        RectF {
+                            x: card.x + 16.0,
+                            y: card.y + 11.0,
+                            width: meta_w,
+                            height: 16.0,
+                        },
+                    )
+                } else {
+                    (
+                        RectF {
+                            x: card.x + 16.0,
+                            y: card.y + 10.0,
+                            width: title_w,
+                            height: 18.0,
+                        },
+                        RectF {
+                            x: card.x + card.width - 16.0 - meta_w,
+                            y: card.y + 11.0,
+                            width: meta_w,
+                            height: 16.0,
+                        },
+                    )
+                };
                 self.draw_text(
                     if is_gif {state.tr("editor.exportDialog.exportedGif","GIF exported")} else {state.tr("editor.exportDialog.exportedVideo","Video exported")},
-                    RectF { x: card.x + 16.0, y: card.y + 10.0, width: card.width * 0.36, height: 18.0 },
+                    title_r,
                     13.0,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     FontFamilyKind::Ui,
@@ -548,7 +582,7 @@ impl ZeroCopyGpuPipeline {
                 )?;
                 self.draw_text(
                     &meta_str,
-                    RectF { x: card.x + card.width * 0.34, y: card.y + 11.0, width: card.width * 0.66 - 16.0, height: 16.0 },
+                    meta_r,
                     11.5,
                     DWRITE_FONT_WEIGHT_MEDIUM,
                     FontFamilyKind::UiTabular,

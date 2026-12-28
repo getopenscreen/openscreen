@@ -621,11 +621,9 @@ impl ZeroCopyGpuPipeline {
                 continue;
             }
             let f = ((t - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
-            let tx = if layout.rtl {
-                layout.scrub_track.x + (1.0 - f) * layout.scrub_track.width
-            } else {
-                layout.scrub_track.x + f * layout.scrub_track.width
-            };
+            // Timeline ruler stays strictly chronological LTR (`0:00 -> duration`) in all locales
+            // (matching macOS `V4TimelineView` and `I18N-RTL-FA`).
+            let tx = layout.scrub_track.x + f * layout.scrub_track.width;
             let is_major = step % MINOR_PER_MAJOR == 0;
             let tick_h = if is_major { 9.0 } else { 5.0 };
             self.d2d_context.DrawLine(
@@ -648,7 +646,7 @@ impl ZeroCopyGpuPipeline {
                     11.0,
                     DWRITE_FONT_WEIGHT_NORMAL,
                     FontFamilyKind::UiTabular,
-                    &state.locale,
+                    "en",
                 );
                 let lbl_w = (text_w + 4.0).max(26.0);
                 let min_lx = layout.scrub_track.x - 10.0;
@@ -669,7 +667,7 @@ impl ZeroCopyGpuPipeline {
                         FontFamilyKind::UiTabular,
                         TextAlignKind::Center,
                         tokens.meta,
-                        &state.locale,
+                        "en",
                     )?;
                 }
             }
@@ -1044,7 +1042,7 @@ impl ZeroCopyGpuPipeline {
             viewport: layout.scrub_track,
             start: scroll_s,
             duration: vis_span,
-            rtl: layout.rtl,
+            rtl: false,
         };
         let lane_of = |pill: &TimelinePillRect| levels.iter().find(|l| level_pill(&l.target) == (&pill.id, pill.kind));
         for pill in pills {
@@ -1453,7 +1451,7 @@ impl ZeroCopyGpuPipeline {
             // Always derive playhead X directly from live `state.timeline_sec` in O(1) so
             // cached layouts during live playback and scrubbing never lag behind the playhead!
             let ph_x =
-                crate::ui_model::compute_playhead_x(state, layout.scrub_track, layout.rtl).round();
+                crate::ui_model::compute_playhead_x(state, layout.scrub_track, false).round();
             let head_w = 16.0_f32;
             let head_h = 18.0_f32;
             // Overshoots toolbar bottom border (`timeline_dock.y + 48.0`) upward by 4px (`y = 550..568`)
@@ -1905,10 +1903,14 @@ mod tests {
             "violet playhead stem must NOT stay frozen at old t=1.0s x={start_x}!"
         );
 
-        // Also verify RTL coordinate math cleanly.
+        // Verify timeline playhead stays strictly chronological LTR even under Persian/RTL locales!
+        state.timeline_sec = 4.0;
         let rtl_x =
             crate::ui_model::compute_playhead_x(&state, cached_layout.scrub_track, true);
-        let expected_rtl = cached_layout.scrub_track.x + cached_layout.scrub_track.width * 0.5;
-        assert!((rtl_x - expected_rtl).abs() < 1.0);
+        let expected_ltr = cached_layout.scrub_track.x + cached_layout.scrub_track.width * 0.2;
+        assert!(
+            (rtl_x - expected_ltr).abs() < 1.0,
+            "RTL locale playhead must stay chronological LTR: got {rtl_x}, expected {expected_ltr}"
+        );
     }
 }

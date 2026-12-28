@@ -45,7 +45,8 @@ impl ClipReorder {
         let scroll = (state.timeline_scroll_x as f64).clamp(0., (total - span).max(0.));
         let position = |sec: f64| {
             let frac = ((sec - scroll) / span) as f32;
-            track.x + track.width * if layout.rtl { 1. - frac } else { frac }
+            // Timeline tracks stay strictly chronological LTR (`0:00 -> duration`) in all locales.
+            track.x + track.width * frac
         };
         let clips = &state.doc.timeline.clips;
         let slots = clips
@@ -64,7 +65,7 @@ impl ClipReorder {
             anchor,
             dx: 0.,
             moving: false,
-            rtl: layout.rtl,
+            rtl: false,
             slots,
             transition: None,
         }

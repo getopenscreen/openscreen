@@ -7113,17 +7113,46 @@ impl ZeroCopyGpuPipeline {
                         );
                         let badge_w =
                             (measured_bw + 18.0).clamp(64.0, (ctrl.rect.width * 0.46).max(68.0));
-                        let compact_card = ctrl.rect.height <= 52.0;
-                        let title_y = if compact_card { 7.0 } else { 11.0 };
-                        let sub_y = if compact_card { 26.0 } else { 33.0 };
-                        self.draw_text(
+                        let rtl = is_rtl_locale(&state.locale);
+                        let compact_card = ctrl.rect.height <= 56.0;
+                        let title_y = if compact_card { 6.0 } else { 9.0 };
+                        let sub_y = if compact_card { 29.0 } else { 35.0 };
+                        let badge_h = 20.0;
+                        let title_w = (ctrl.rect.width - badge_w - 30.0).max(40.0);
+                        let (title_r, badge_r) = if rtl {
+                            (
+                                RectF {
+                                    x: ctrl.rect.x + badge_w + 18.0,
+                                    y: ctrl.rect.y + title_y,
+                                    width: title_w,
+                                    height: badge_h,
+                                },
+                                RectF {
+                                    x: ctrl.rect.x + 10.0,
+                                    y: ctrl.rect.y + title_y,
+                                    width: badge_w,
+                                    height: badge_h,
+                                },
+                            )
+                        } else {
+                            (
+                                RectF {
+                                    x: ctrl.rect.x + 12.0,
+                                    y: ctrl.rect.y + title_y,
+                                    width: title_w,
+                                    height: badge_h,
+                                },
+                                RectF {
+                                    x: ctrl.rect.x + ctrl.rect.width - badge_w - 10.0,
+                                    y: ctrl.rect.y + title_y,
+                                    width: badge_w,
+                                    height: badge_h,
+                                },
+                            )
+                        };
+                        self.draw_text_ellipsized(
                             &ctrl.label,
-                            RectF {
-                                x: ctrl.rect.x + 12.0,
-                                y: ctrl.rect.y + title_y,
-                                width: (ctrl.rect.width - badge_w - 24.0).max(40.0),
-                                height: 19.0,
-                            },
+                            title_r,
                             if compact_card { 12.5 } else { 13.5 },
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
@@ -7131,29 +7160,33 @@ impl ZeroCopyGpuPipeline {
                             tokens.fg_emphasis,
                             &state.locale,
                         )?;
-                        self.draw_text(
+                        // Full-width tagline below title+badge row so English/LTR taglines
+                        // never left-clip in RTL locales (`I18N-RTL-FA`).
+                        let has_rtl_script = tagline
+                            .chars()
+                            .any(|c| ('\u{0590}'..='\u{08FF}').contains(&c));
+                        let (sub_locale, sub_align) = if rtl && !has_rtl_script {
+                            ("en", TextAlignKind::Trailing)
+                        } else {
+                            (state.locale.as_str(), TextAlignKind::Natural)
+                        };
+                        self.draw_text_ellipsized(
                             tagline,
                             RectF {
                                 x: ctrl.rect.x + 12.0,
                                 y: ctrl.rect.y + sub_y,
-                                width: (ctrl.rect.width - badge_w - 24.0).max(40.0),
-                                height: 17.0,
+                                width: (ctrl.rect.width - 24.0).max(40.0),
+                                height: (ctrl.rect.height - sub_y - 4.0).max(17.0),
                             },
-                            if compact_card { 10.5 } else { 11.2 },
+                            if compact_card { 10.5 } else { 11.0 },
                             DWRITE_FONT_WEIGHT_NORMAL,
                             FontFamilyKind::Ui,
-                            TextAlignKind::Natural,
+                            sub_align,
                             tokens.muted,
-                            &state.locale,
+                            sub_locale,
                         )?;
-                        let badge_r = RectF {
-                            x: ctrl.rect.x + ctrl.rect.width - badge_w - 10.0,
-                            y: ctrl.rect.y + (ctrl.rect.height - 22.0) * 0.5,
-                            width: badge_w,
-                            height: 22.0,
-                        };
-                        self.fill_round(badge_r, 11.0, &bf_b);
-                        self.stroke_round(badge_r, 11.0, &bb_b, 1.0);
+                        self.fill_round(badge_r, 10.0, &bf_b);
+                        self.stroke_round(badge_r, 10.0, &bb_b, 1.0);
                         self.draw_text(
                             badge_label,
                             badge_r,

@@ -163,6 +163,38 @@ pub(crate) fn estimate_wrapped_notice_height(text: &str, width_px: f32, font_px:
     (lines * (font_px * 1.40) + 16.0).clamp(34.0, 126.0)
 }
 
+/// Compute multi-line wrapped height (`>= 28.0` so `win_gpu.rs` renders muted wrapped 11.5px text
+/// instead of clipped single-line header text) for Inspector helper hints across EN/FR/FA widths.
+fn estimate_wrapped_hint_height(text: &str, width: f32, font_px: f32) -> f32 {
+    let usable_w = width.max(80.0);
+    let avg_char_w = (font_px * 0.58).max(5.5);
+    let max_cols = (usable_w / avg_char_w).max(12.0);
+    let mut lines = 0.0_f32;
+    for para in text.split('\n') {
+        let mut cur = 0.0_f32;
+        let mut para_lines = 1.0_f32;
+        for word in para.split_whitespace() {
+            let wlen = word.chars().count() as f32;
+            if cur > 0.0 && cur + 1.0 + wlen > max_cols {
+                para_lines += 1.0;
+                cur = wlen;
+            } else if cur > 0.0 {
+                cur += 1.0 + wlen;
+            } else {
+                cur = wlen;
+            }
+            while cur > max_cols {
+                para_lines += 1.0;
+                cur -= max_cols;
+            }
+        }
+        lines += para_lines;
+    }
+    let lines = lines.clamp(1.0, 5.0);
+    // Keep >= 30.0 so `win_gpu.rs` enters the wrapped muted-hint branch (`height >= 28.0`).
+    (lines * (font_px * 1.48) + 6.0).clamp(32.0, 96.0)
+}
+
 /// Clean, human-readable, never-clipped error / actionable warning banner above the transcript prose (`#295`).
 /// Routine success messages are NEVER shown here (transient status bar + inline purple text suffice).
 fn push_inline_transcript_banner(
@@ -3846,17 +3878,19 @@ pub(crate) fn build_inspector_controls(
             });
             y += if compact { 32.0 } else { 36.0 };
             if !has_aec_ref {
+                let hint_text = state
+                    .tr_bi(
+                        "settings.audio.echoCancellationNoRef",
+                        "No system audio reference in this recording",
+                        "Aucune référence audio système dans cet enregistrement",
+                    )
+                    .to_string();
+                let hint_h = estimate_wrapped_hint_height(&hint_text, iw, 11.5);
                 controls.push(PanelControl {
                     id: "insp.audio.echo_cancellation.hint".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    rect: RectF { x: ix, y, width: iw, height: hint_h },
                     kind: PanelControlKind::SectionHeader,
-                    label: state
-                        .tr_bi(
-                            "settings.audio.echoCancellationNoRef",
-                            "No system audio reference in this recording",
-                            "Aucune référence audio système dans cet enregistrement",
-                        )
-                        .to_string(),
+                    label: hint_text,
                     value_label: String::new(),
                     active: false,
                     slider_frac: 0.0,
@@ -3864,19 +3898,21 @@ pub(crate) fn build_inspector_controls(
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::None,
                 });
-                y += 22.0;
+                y += hint_h + 6.0;
             } else if state.aec_computing {
+                let status_text = state
+                    .tr_bi(
+                        "settings.audio.echoCancellationProcessing",
+                        "Removing speaker echo…",
+                        "Suppression de l’écho…",
+                    )
+                    .to_string();
+                let status_h = estimate_wrapped_hint_height(&status_text, iw, 11.5);
                 controls.push(PanelControl {
                     id: "insp.audio.echo_cancellation.status".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    rect: RectF { x: ix, y, width: iw, height: status_h },
                     kind: PanelControlKind::SectionHeader,
-                    label: state
-                        .tr_bi(
-                            "settings.audio.echoCancellationProcessing",
-                            "Removing speaker echo…",
-                            "Suppression de l’écho…",
-                        )
-                        .to_string(),
+                    label: status_text,
                     value_label: String::new(),
                     active: false,
                     slider_frac: 0.0,
@@ -3884,7 +3920,7 @@ pub(crate) fn build_inspector_controls(
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::None,
                 });
-                y += 22.0;
+                y += status_h + 6.0;
             }
             // An older project can still mute its whole recording. The switch only shows there,
             // to be turned off, and then it is gone.

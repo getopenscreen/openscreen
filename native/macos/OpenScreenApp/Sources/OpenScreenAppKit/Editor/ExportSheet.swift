@@ -1032,12 +1032,14 @@ public struct ExportSheetView: View {
             }
             .font(.system(size: 12, weight: .medium))
         }
+        .fixedSize(horizontal: true, vertical: false)
         .buttonStyle(.osBordered)
 
         Button(i18n.string("recordings.open")) {
             NSWorkspace.shared.open(url)
         }
         .font(.system(size: 12, weight: .medium))
+        .fixedSize(horizontal: true, vertical: false)
         .buttonStyle(.osBordered)
 
         Button {
@@ -1050,6 +1052,7 @@ public struct ExportSheetView: View {
             }
             .font(.system(size: 12, weight: .medium))
         }
+        .fixedSize(horizontal: true, vertical: false)
         .buttonStyle(.osBordered)
     }
 
@@ -1064,6 +1067,7 @@ public struct ExportSheetView: View {
             }
             .font(.system(size: 12, weight: .semibold))
         }
+        .fixedSize(horizontal: true, vertical: false)
         .buttonStyle(.osBordered)
     }
 

@@ -328,6 +328,60 @@
 					"min": 1
 				}
 			}
+		},
+		{
+			"id": "i18n-rtl-direction",
+			"commandId": "menu.lang_submenu",
+			"states": ["I18N-RTL-FA"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/src/win_gpu.rs"],
+					"pattern": "TextAlignKind::Natural => DWRITE_TEXT_ALIGNMENT_LEADING",
+					"min": 1,
+					"max": 1,
+					"forbid": ["TextAlignKind::Natural => \\{\\s*if rtl \\{\\s*DWRITE_TEXT_ALIGNMENT_TRAILING"]
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/FloatingHUDController.swift"
+					],
+					"pattern": "\\.environment\\(\\\\\\.layoutDirection, i18n\\.layoutDirection\\)",
+					"min": 2
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/app.rs"],
+					"pattern": "let next = LocaleCatalog::load_default\\(&code\\);\\s*apply_gtk_locale_direction\\(&next\\);",
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "i18n-persian-fa-coverage",
+			"catalogId": "hud.lang_menu",
+			"states": ["I18N-RTL-FA"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/src/lib.rs"],
+					"pattern": "fn windows_persian_rtl_directwrite_alignment_tooltip_and_empty_caret",
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/I18n/LocalizationManager.swift"
+					],
+					"pattern": "\"fa\":\\s*\\[[\\s\\S]*\"recording\\.quitTitle\":[\\s\\S]*\"stt\\.downloadNow\":",
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/timeline.rs"],
+					"pattern": "lower\\.starts_with\\(\"fa\"\\)",
+					"min": 1,
+					"max": 1
+				}
+			}
 		}
 	],
 	"interactions": [],

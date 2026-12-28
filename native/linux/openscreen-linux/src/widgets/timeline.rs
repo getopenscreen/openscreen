@@ -8,10 +8,13 @@
 //! - Interactive bottom Navigator bar (`DrawingArea` + `GestureDrag`) to pan & resize viewport zoom.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
+use openscreen_core::audio_live::{transport_clock_readout, TransportClockMode};
+use openscreen_core::clip_wave::WaveViewport;
 use openscreen_core::commands::DocumentCommand;
 use openscreen_core::document::AxcutDocument;
 use openscreen_core::level_lane::{LevelDrag, LevelEdit, LevelSound, LevelStretch, LevelTarget};
@@ -33,7 +36,7 @@ mod tools;
 mod volume;
 pub use edit::TimelineEdit;
 pub(super) use tools::attach_audio;
-pub use tools::{tool_callback, Tool, ToolCallback};
+pub use tools::{tool_callback, tool_callback_with_context, Tool, ToolCallback};
 
 const ZOOM_MIN: f64 = 1.0;
 const ZOOM_MAX: f64 = 12.0;
@@ -111,6 +114,9 @@ pub struct TimelineCallbacks {
     pub on_add_zoom: Rc<dyn Fn(f64)>,
     pub on_add_annotation: Rc<dyn Fn(f64)>,
     pub on_open_audio: Rc<dyn Fn()>,
+    pub initial_transport_clock: TransportClockMode,
+    pub on_toggle_transport_clock: Rc<dyn Fn(TransportClockMode)>,
+    pub on_toast: Rc<dyn Fn(&str)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +302,8 @@ struct StaticBackdropKey {
     model_key: TimelineModelCacheKey,
     is_light: bool,
     scale_factor: i32,
+    shown_x_px: i32,
+    shown_w_px: i32,
 }
 
 struct StaticTimelineBackdrop {
@@ -308,7 +316,10 @@ pub struct V4TimelineWidget {
     pub timeline_scroll: gtk4::ScrolledWindow,
     pub drawing_area: gtk4::DrawingArea,
     pub navigator_area: gtk4::DrawingArea,
+    pub timecode_btn: gtk4::Button,
     pub timecode_label: gtk4::Label,
+    pub clock_output_badge: gtk4::Label,
+    pub transport_clock: Rc<Cell<TransportClockMode>>,
     pub play_btn: gtk4::Button,
     pub mute_btn: gtk4::ToggleButton,
     /// The level line being dragged. Emptied, the line stays as it was.
@@ -319,7 +330,10 @@ pub struct V4TimelineWidget {
     pub selected_marker: Rc<RefCell<Option<String>>>,
     pub auto_enhance_btn: gtk4::MenuButton,
     pub auto_zoom_item: gtk4::Button,
+    pub cut_silences_item: gtk4::Button,
     pub smart_cuts_item: gtk4::Button,
+    cut_silences_title_lbl: gtk4::Label,
+    cut_silences_sub_lbl: gtk4::Label,
     pub add_audio_btn: gtk4::Button,
     pub split_btn: gtk4::Button,
     pub trim_btn: gtk4::Button,
@@ -343,7 +357,7 @@ pub struct V4TimelineWidget {
     doc_rev: Rc<Cell<u64>>,
     model_cache: Rc<RefCell<TimelineModelCache>>,
     backdrop_cache: Rc<RefCell<Option<StaticTimelineBackdrop>>>,
-    last_timecode: RefCell<String>,
+    last_timecode: Rc<RefCell<(String, TransportClockMode, String)>>,
 }
 
 impl V4TimelineWidget {
@@ -399,6 +413,9 @@ impl V4TimelineWidget {
         let on_add_zoom = callbacks.on_add_zoom;
         let on_add_annotation = callbacks.on_add_annotation;
         let on_open_audio = callbacks.on_open_audio;
+        let initial_transport_clock = callbacks.initial_transport_clock;
+        let on_toggle_transport_clock = callbacks.on_toggle_transport_clock;
+        let on_toast = callbacks.on_toast;
 
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.add_css_class("openscreen-timeline");
@@ -510,7 +527,54 @@ impl V4TimelineWidget {
                 dispatch(Tool::SmartCuts, *sec_ref.borrow());
             });
         }
+
+        // #1721: Pure-audio "Cut silences" (works WITHOUT Whisper transcript!)
+        let cut_silences_cat = catalog();
+        let cut_silences_title_lbl = gtk4::Label::new(Some(
+            &cut_silences_cat.t_or("timeline.toolbar.cutSilences", "Cut silences"),
+        ));
+        cut_silences_title_lbl.set_xalign(0.0);
+        cut_silences_title_lbl.add_css_class("heading");
+        let cut_silences_sub_lbl = gtk4::Label::new(Some(
+            &cut_silences_cat.t_or("timeline.toolbar.cutSilencesHint", "From recorded audio"),
+        ));
+        cut_silences_sub_lbl.set_xalign(0.0);
+        cut_silences_sub_lbl.add_css_class("caption");
+        cut_silences_sub_lbl.add_css_class("openscreen-muted");
+        let cut_silences_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        cut_silences_row.set_margin_top(4);
+        cut_silences_row.set_margin_bottom(4);
+        cut_silences_row.set_margin_start(4);
+        cut_silences_row.set_margin_end(4);
+        cut_silences_row.append(&lucide_image(
+            VectorIcon::VolumeX,
+            15,
+            "#8b95a3",
+            "audio-volume-muted-symbolic",
+        ));
+        let cut_silences_col = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
+        cut_silences_col.append(&cut_silences_title_lbl);
+        cut_silences_col.append(&cut_silences_sub_lbl);
+        cut_silences_row.append(&cut_silences_col);
+        let cut_silences_item = gtk4::Button::new();
+        cut_silences_item.add_css_class("flat");
+        cut_silences_item.set_widget_name("timeline-cut-audio-silences");
+        cut_silences_item.set_child(Some(&cut_silences_row));
+        set_interactive_cursor(&cut_silences_item);
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let dispatch = Rc::clone(&callbacks.on_tool);
+            let pop = auto_enhance_popover.downgrade();
+            cut_silences_item.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+                dispatch(Tool::CutAudioSilences, *sec_ref.borrow());
+            });
+        }
+
         auto_enhance_list.append(&auto_zoom_item);
+        auto_enhance_list.append(&cut_silences_item);
         auto_enhance_list.append(&smart_cuts_item);
         auto_enhance_popover.set_child(Some(&auto_enhance_list));
         auto_enhance_btn.set_popover(Some(&auto_enhance_popover));
@@ -664,7 +728,7 @@ impl V4TimelineWidget {
         left_tools.append(&mute_btn);
         transport.set_start_widget(Some(&left_tools));
 
-        // Center: circular Play/Pause + Timecode / Duration
+        // Center: circular Play/Pause + clickable Timecode / Output duration toggle (#1806)
         let center_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         center_box.set_valign(gtk4::Align::Center);
         let play_btn = gtk4::Button::new();
@@ -681,11 +745,67 @@ impl V4TimelineWidget {
             let cb = Rc::clone(&on_toggle_play);
             play_btn.connect_clicked(move |_| cb());
         }
-        let timecode_label = gtk4::Label::new(Some(&playback_label(&doc.borrow(), 0.)));
+        let transport_clock = Rc::new(Cell::new(initial_transport_clock));
+        let init_cat = catalog();
+        let (init_tc_text, init_tc_tip) =
+            format_transport_clock_display(&doc.borrow(), 0.0, initial_transport_clock, &init_cat);
+        let timecode_label = gtk4::Label::new(Some(&init_tc_text));
         timecode_label.add_css_class("monospace");
         timecode_label.add_css_class("openscreen-timecode");
+
+        let clock_output_badge = gtk4::Label::new(Some(
+            &init_cat.t_or("editor.transport.output", "Output"),
+        ));
+        clock_output_badge.add_css_class("caption");
+        clock_output_badge.add_css_class("openscreen-badge-accent");
+        clock_output_badge.set_visible(initial_transport_clock.is_output());
+
+        let timecode_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        timecode_box.set_valign(gtk4::Align::Center);
+        timecode_box.append(&timecode_label);
+        timecode_box.append(&clock_output_badge);
+
+        let timecode_btn = gtk4::Button::new();
+        timecode_btn.set_widget_name("timeline-transport-clock");
+        timecode_btn.add_css_class("flat");
+        timecode_btn.add_css_class("openscreen-timecode-btn");
+        timecode_btn.set_focus_on_click(false);
+        timecode_btn.set_tooltip_text(Some(&init_tc_tip));
+        timecode_btn.set_child(Some(&timecode_box));
+        set_interactive_cursor(&timecode_btn);
+
+        let last_timecode = Rc::new(RefCell::new((
+            init_tc_text,
+            initial_transport_clock,
+            init_tc_tip,
+        )));
+        {
+            let clock_ref = Rc::clone(&transport_clock);
+            let doc_ref = Rc::clone(&doc);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let lbl_ref = timecode_label.clone();
+            let badge_ref = clock_output_badge.clone();
+            let last_tc = Rc::clone(&last_timecode);
+            let persist_cb = Rc::clone(&on_toggle_transport_clock);
+            timecode_btn.connect_clicked(move |btn| {
+                let next_mode = clock_ref.get().toggled();
+                clock_ref.set(next_mode);
+                let cat = catalog();
+                let (next_text, next_tip) = format_transport_clock_display(
+                    &doc_ref.borrow(),
+                    *sec_ref.borrow(),
+                    next_mode,
+                    &cat,
+                );
+                lbl_ref.set_text(&next_text);
+                badge_ref.set_visible(next_mode.is_output());
+                btn.set_tooltip_text(Some(&next_tip));
+                *last_tc.borrow_mut() = (next_text, next_mode, next_tip);
+                persist_cb(next_mode);
+            });
+        }
         center_box.append(&play_btn);
-        center_box.append(&timecode_label);
+        center_box.append(&timecode_btn);
         transport.set_center_widget(Some(&center_box));
 
         // 5. Right: Interactive timeline zoom controls (`-` / slider / `+` / scale / Fit)
@@ -1120,18 +1240,28 @@ impl V4TimelineWidget {
         };
 
         {
-            let (doc, cache, backdrop) = (
+            let (doc, cache, backdrop, rtl_ref) = (
                 Rc::clone(&doc),
                 Rc::clone(&model_cache),
                 Rc::clone(&backdrop_cache),
+                Rc::clone(&rtl),
             );
+            let hadj_ref = timeline_scroll.hadjustment();
             let area = drawing_area.downgrade();
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
                 let Some(area) = area.upgrade() else {
                     return gtk4::glib::ControlFlow::Break;
                 };
                 if let (Ok(doc), Ok(mut cache)) = (doc.try_borrow(), cache.try_borrow_mut()) {
-                    if cache.waves.poll(&doc) {
+                    let canvas_w = f64::from(area.width().max(area.content_width()).max(320));
+                    let viewport = compute_wave_viewport(
+                        timeline_span_duration_sec(&doc),
+                        canvas_w,
+                        hadj_ref.value(),
+                        hadj_ref.page_size(),
+                        *rtl_ref.borrow(),
+                    );
+                    if cache.waves.poll_viewport(&doc, viewport) {
                         cache.invalidate();
                         backdrop.replace(None);
                         area.queue_draw();
@@ -1189,6 +1319,8 @@ impl V4TimelineWidget {
                         model_key,
                         is_light,
                         scale_factor: scale,
+                        shown_x_px: view.0.round() as i32,
+                        shown_w_px: view.1.round() as i32,
                     };
                     let mut bg_slot = bg_cache_ref.borrow_mut();
                     let need_rebuild = bg_slot.as_ref().is_none_or(|b| b.key != bg_key);
@@ -1531,6 +1663,7 @@ impl V4TimelineWidget {
             let edit_clip_ctx = Rc::clone(&on_edit_clip);
             let seek_ctx = Rc::clone(&on_seek);
             let select_ctx = Rc::clone(&on_select);
+            let toast_ctx = Rc::clone(&on_toast);
             let doc = Rc::clone(&doc);
             let rev_ref = Rc::clone(&doc_rev);
             let cache_ref = Rc::clone(&model_cache);
@@ -1561,7 +1694,13 @@ impl V4TimelineWidget {
                     let hit = model
                         .hit_test_pill(x, y)
                         .filter(|p| matches!(p.lane, TimelineTrackLane::Clip | TimelineTrackLane::AudioTrack))
-                        .map(|p| (p.id.clone(), p.lane == TimelineTrackLane::Clip));
+                        .map(|p| {
+                            (
+                                p.id.clone(),
+                                p.lane == TimelineTrackLane::Clip,
+                                is_in_clip_grip_strip(p, y),
+                            )
+                        });
                     (marker_hit, lane, hit)
                 };
                 if let Some(marker) = marker_hit {
@@ -1624,12 +1763,13 @@ impl V4TimelineWidget {
                     menu.popup();
                     return;
                 }
+                // CRITICAL (J5): Volume curve right-click ALWAYS opens the Volume menu first!
                 if lane.is_some_and(|lane| {
                     volume::menu(&area, lane, (x, y), &doc, &stretch_ref, &menu_ref, &edit)
                 }) {
                     return;
                 }
-                let Some((clip_id, is_clip)) = hit else {
+                let Some((clip_id, is_clip, in_grip_strip)) = hit else {
                     return;
                 };
                 let at = *sec_ref.borrow();
@@ -1638,13 +1778,14 @@ impl V4TimelineWidget {
                 if !is_clip && !can_split {
                     return;
                 }
+                let cat = catalog();
                 let menu = gtk4::Popover::new();
                 crate::theme::set_default_cursor(&menu);
                 menu.set_parent(&area);
                 menu.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 let buttons = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
                 if is_clip {
-                    let edit_btn = gtk4::Button::with_label(&catalog().t_or("editor.editClipDialog.title", "Edit clip"));
+                    let edit_btn = gtk4::Button::with_label(&cat.t_or("editor.editClipDialog.title", "Edit clip"));
                     edit_btn.add_css_class("flat");
                     set_interactive_cursor(&edit_btn);
                     let id = clip_id.clone();
@@ -1659,7 +1800,7 @@ impl V4TimelineWidget {
                     buttons.append(&edit_btn);
                 }
                 if can_split {
-                    let title = catalog().t_or("timeline.toolbar.splitAtPlayhead", "Split at playhead");
+                    let title = cat.t_or("timeline.toolbar.splitAtPlayhead", "Split at playhead");
                     let b = gtk4::Button::with_label(&title);
                     b.add_css_class("flat");
                     set_interactive_cursor(&b);
@@ -1675,8 +1816,8 @@ impl V4TimelineWidget {
                     buttons.append(&b);
                 }
                 for (title, keys, duplicate) in [
-                    (catalog().t_or("common.actions.duplicate", "Duplicate"), "Ctrl+D", true),
-                    (catalog().t_or("common.actions.delete", "Delete"), "Del", false),
+                    (cat.t_or("common.actions.duplicate", "Duplicate"), "Ctrl+D", true),
+                    (cat.t_or("common.actions.delete", "Delete"), "Del", false),
                 ].into_iter().filter(|_| is_clip) {
                     let b = gtk4::Button::with_label(&format!("{title}   {keys}"));
                     b.add_css_class("flat");
@@ -1695,6 +1836,199 @@ impl V4TimelineWidget {
                         });
                     });
                     buttons.append(&b);
+                }
+
+                // #1817: File actions ONLY in the clip header/grip strip context menu (NEVER in volume curve zone).
+                if is_clip && in_grip_strip {
+                    let clip_paths = {
+                        let d = doc.borrow();
+                        d.timeline.clips.iter().find(|c| c.id == clip_id).and_then(|clip| {
+                            let asset = d.assets.iter().find(|a| a.id == clip.asset_id)?;
+                            let orig = openscreen_app::settings_store::resolve_bundled_asset_path(
+                                &asset.original_path,
+                            );
+                            let cam = openscreen_core::scene::clip_camera(asset, clip)
+                                .map(|c| c.path.to_owned())
+                                .or_else(|| {
+                                    asset
+                                        .camera_track
+                                        .as_ref()
+                                        .map(|c| c.source_path.clone())
+                                })
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|p| {
+                                    openscreen_app::settings_store::resolve_bundled_asset_path(&p)
+                                });
+                            (!orig.trim().is_empty()).then_some((orig, cam))
+                        })
+                    };
+                    if let Some((orig_path, cam_path)) = clip_paths {
+                        buttons.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+                        let reveal_btn = gtk4::Button::with_label(
+                            &cat.t_or("editor.contextMenu.showInFolder", "Show in Folder"),
+                        );
+                        reveal_btn.add_css_class("flat");
+                        set_interactive_cursor(&reveal_btn);
+                        {
+                            let p = PathBuf::from(&orig_path);
+                            let fail_msg = cat.t_or(
+                                "editor.contextMenu.revealFailed",
+                                "Could not show the file",
+                            );
+                            let toast_c = Rc::clone(&toast_ctx);
+                            let weak = menu.downgrade();
+                            reveal_btn.connect_clicked(move |_| {
+                                if let Some(menu) = weak.upgrade() {
+                                    menu.popdown();
+                                }
+                                let p_run = p.clone();
+                                let fail_c = fail_msg.clone();
+                                let toast_done = Rc::clone(&toast_c);
+                                gtk4::glib::spawn_future_local(async move {
+                                    let res = gtk4::gio::spawn_blocking(move || {
+                                        openscreen_app::file_actions::reveal_in_folder(&p_run)
+                                    })
+                                    .await;
+                                    if !matches!(res, Ok(Ok(()))) {
+                                        toast_done(&fail_c);
+                                    }
+                                });
+                            });
+                        }
+                        buttons.append(&reveal_btn);
+
+                        if let Some(cam_file) = cam_path {
+                            let cam_btn = gtk4::Button::with_label(&cat.t_or(
+                                "editor.contextMenu.showWebcamInFolder",
+                                "Show webcam file in folder",
+                            ));
+                            cam_btn.add_css_class("flat");
+                            set_interactive_cursor(&cam_btn);
+                            let p = PathBuf::from(&cam_file);
+                            let fail_msg = cat.t_or(
+                                "editor.contextMenu.revealFailed",
+                                "Could not show the file",
+                            );
+                            let toast_c = Rc::clone(&toast_ctx);
+                            let weak = menu.downgrade();
+                            cam_btn.connect_clicked(move |_| {
+                                if let Some(menu) = weak.upgrade() {
+                                    menu.popdown();
+                                }
+                                let p_run = p.clone();
+                                let fail_c = fail_msg.clone();
+                                let toast_done = Rc::clone(&toast_c);
+                                gtk4::glib::spawn_future_local(async move {
+                                    let res = gtk4::gio::spawn_blocking(move || {
+                                        openscreen_app::file_actions::reveal_in_folder(&p_run)
+                                    })
+                                    .await;
+                                    if !matches!(res, Ok(Ok(()))) {
+                                        toast_done(&fail_c);
+                                    }
+                                });
+                            });
+                            buttons.append(&cam_btn);
+                        }
+
+                        let copy_btn = gtk4::Button::with_label(
+                            &cat.t_or("editor.contextMenu.copyFilePath", "Copy file path"),
+                        );
+                        copy_btn.add_css_class("flat");
+                        set_interactive_cursor(&copy_btn);
+                        {
+                            let p = orig_path.clone();
+                            let ok_msg =
+                                cat.t_or("editor.contextMenu.pathCopied", "Path copied");
+                            let err_msg = cat.t_or(
+                                "editor.contextMenu.copyFailed",
+                                "Could not copy the path",
+                            );
+                            let toast_c = Rc::clone(&toast_ctx);
+                            let weak = menu.downgrade();
+                            copy_btn.connect_clicked(move |_| {
+                                if let Some(menu) = weak.upgrade() {
+                                    menu.popdown();
+                                }
+                                if let Some(display) = gtk4::gdk::Display::default() {
+                                    display.clipboard().set_text(&p);
+                                    toast_c(&ok_msg);
+                                } else {
+                                    toast_c(&err_msg);
+                                }
+                            });
+                        }
+                        buttons.append(&copy_btn);
+
+                        let save_copy_btn = gtk4::Button::with_label(&cat.t_or(
+                            "editor.contextMenu.saveRawCopy",
+                            "Save a copy of the original…",
+                        ));
+                        save_copy_btn.add_css_class("flat");
+                        set_interactive_cursor(&save_copy_btn);
+                        {
+                            let src = PathBuf::from(&orig_path);
+                            let dlg_title = cat.t_or(
+                                "dialogs.fileDialogs.saveRawCopy",
+                                "Save a copy of the original",
+                            );
+                            let ok_msg =
+                                cat.t_or("editor.contextMenu.rawCopySaved", "Copy saved");
+                            let err_msg = cat.t_or(
+                                "editor.contextMenu.rawCopyFailed",
+                                "Could not save the copy",
+                            );
+                            let toast_c = Rc::clone(&toast_ctx);
+                            let area_w = area.downgrade();
+                            let weak = menu.downgrade();
+                            save_copy_btn.connect_clicked(move |_| {
+                                if let Some(menu) = weak.upgrade() {
+                                    menu.popdown();
+                                }
+                                let initial_name =
+                                    openscreen_app::file_actions::suggested_raw_copy_filename(&src);
+                                let saver = gtk4::FileDialog::builder()
+                                    .title(&dlg_title)
+                                    .initial_name(&initial_name)
+                                    .build();
+                                let parent = area_w
+                                    .upgrade()
+                                    .and_then(|a| a.root())
+                                    .and_then(|r| r.downcast::<gtk4::Window>().ok());
+                                let src_c = src.clone();
+                                let ok_c = ok_msg.clone();
+                                let err_c = err_msg.clone();
+                                let toast_done = Rc::clone(&toast_c);
+                                saver.save(
+                                    parent.as_ref(),
+                                    gtk4::gio::Cancellable::NONE,
+                                    move |res| {
+                                        let Ok(file) = res else { return };
+                                        let Some(dst) = file.path() else { return };
+                                        let src_run = src_c.clone();
+                                        let ok_run = ok_c.clone();
+                                        let err_run = err_c.clone();
+                                        let toast_run = Rc::clone(&toast_done);
+                                        gtk4::glib::spawn_future_local(async move {
+                                            let copy_res = gtk4::gio::spawn_blocking(move || {
+                                                openscreen_app::file_actions::save_raw_copy(
+                                                    &src_run, &dst,
+                                                )
+                                            })
+                                            .await;
+                                            match copy_res {
+                                                Ok(Ok(_)) => toast_run(&ok_run),
+                                                Ok(Err(e)) => toast_run(&format!("{err_run}: {e}")),
+                                                Err(_) => toast_run(&err_run),
+                                            }
+                                        });
+                                    },
+                                );
+                            });
+                        }
+                        buttons.append(&save_copy_btn);
+                    }
                 }
                 menu.set_child(Some(&buttons));
                 menu.connect_closed(|menu| menu.unparent());
@@ -2241,13 +2575,15 @@ impl V4TimelineWidget {
         root.append(&navigator_area);
         apply_interactive_cursors(&root);
 
-        let initial_tc = timecode_label.text().to_string();
         Self {
             root,
             timeline_scroll,
             drawing_area,
             navigator_area,
+            timecode_btn,
             timecode_label,
+            clock_output_badge,
+            transport_clock,
             play_btn,
             mute_btn,
             level_drag,
@@ -2255,7 +2591,10 @@ impl V4TimelineWidget {
             selected_marker,
             auto_enhance_btn,
             auto_zoom_item,
+            cut_silences_item,
             smart_cuts_item,
+            cut_silences_title_lbl,
+            cut_silences_sub_lbl,
             add_audio_btn,
             split_btn,
             trim_btn,
@@ -2279,7 +2618,7 @@ impl V4TimelineWidget {
             doc_rev,
             model_cache,
             backdrop_cache,
-            last_timecode: RefCell::new(initial_tc),
+            last_timecode,
         }
     }
 
@@ -2322,6 +2661,13 @@ impl V4TimelineWidget {
         let (label, tip) = fit_button_strings(&catalog.locale);
         self.zoom_fit_btn.set_label(label);
         self.zoom_fit_btn.set_tooltip_text(Some(tip));
+        self.clock_output_badge
+            .set_text(&catalog.t_or("editor.transport.output", "Output"));
+        self.cut_silences_title_lbl
+            .set_text(&catalog.t_or("timeline.toolbar.cutSilences", "Cut silences"));
+        self.cut_silences_sub_lbl
+            .set_text(&catalog.t_or("timeline.toolbar.cutSilencesHint", "From recorded audio"));
+        self.last_timecode.borrow_mut().2.clear();
         *self.backdrop_cache.borrow_mut() = None;
         self.drawing_area.queue_draw();
     }
@@ -2345,11 +2691,15 @@ impl V4TimelineWidget {
     }
 
     fn update_timecode_if_changed(&self, doc: &AxcutDocument, sec: f64) {
-        let next = playback_label(doc, sec);
+        let mode = self.transport_clock.get();
+        let cat = catalog();
+        let (next_text, next_tip) = format_transport_clock_display(doc, sec, mode, &cat);
         let mut prev = self.last_timecode.borrow_mut();
-        if *prev != next {
-            self.timecode_label.set_text(&next);
-            *prev = next;
+        if prev.0 != next_text || prev.1 != mode || prev.2 != next_tip {
+            self.timecode_label.set_text(&next_text);
+            self.clock_output_badge.set_visible(mode.is_output());
+            self.timecode_btn.set_tooltip_text(Some(&next_tip));
+            *prev = (next_text, mode, next_tip);
         }
     }
 
@@ -3371,11 +3721,85 @@ pub fn snapshot_timeline(
     snapshot
 }
 
+/// True when `y` lies inside the top header/grip strip of a clip card (and strictly above the
+/// J5 volume curve lanes). Clip file context-menu actions are scoped exclusively to this zone (#1817).
+pub fn is_in_clip_grip_strip(pill: &TimelinePill, y: f64) -> bool {
+    pill.lane == TimelineTrackLane::Clip
+        && y >= pill.y
+        && y < pill.y + openscreen_core::level_lane::clip_grip(pill.height)
+}
+
+/// Compute the live [`WaveViewport`] matching the current timeline zoom & horizontal scroll (#1715).
+pub fn compute_wave_viewport(
+    duration_sec: f64,
+    canvas_width_px: f64,
+    view_left_px: f64,
+    view_width_px: f64,
+    rtl: bool,
+) -> WaveViewport {
+    let dur = duration_sec.max(1.0);
+    let margin_x = 20.0;
+    let usable_w = (canvas_width_px - margin_x * 2.0).max(120.0);
+    let px_per_sec = usable_w / dur;
+    if !view_width_px.is_finite() || view_width_px <= 1.0 {
+        return WaveViewport {
+            px_per_sec,
+            visible_start_sec: 0.0,
+            visible_end_sec: dur,
+        };
+    }
+    let frac_left = ((view_left_px - margin_x) / usable_w).clamp(0.0, 1.0);
+    let frac_right = ((view_left_px + view_width_px - margin_x) / usable_w).clamp(0.0, 1.0);
+    let (visible_start_sec, visible_end_sec) = if rtl {
+        ((1.0 - frac_right) * dur, (1.0 - frac_left) * dur)
+    } else {
+        (frac_left * dur, frac_right * dur)
+    };
+    WaveViewport {
+        px_per_sec,
+        visible_start_sec,
+        visible_end_sec,
+    }
+}
+
+/// Format the clickable timeline header timecode + localized hover tooltip for `mode` (#1806).
+pub fn format_transport_clock_display(
+    doc: &AxcutDocument,
+    raw_sec: f64,
+    mode: TransportClockMode,
+    cat: &LocaleCatalog,
+) -> (String, String) {
+    let readout = transport_clock_readout(doc, raw_sec, mode);
+    let text = format!(
+        "{} / {}",
+        format_timecode(readout.shown_current_sec),
+        format_timecode(readout.shown_total_sec)
+    );
+    let tooltip = match mode {
+        TransportClockMode::Timeline => cat
+            .t_or(
+                "editor.transport.outputClockHint",
+                "In the exported video: {{position}} / {{length}}. Click to show this time instead",
+            )
+            .replace("{{position}}", &format_timecode(readout.output_current_sec))
+            .replace("{{length}}", &format_timecode(readout.output_total_sec)),
+        TransportClockMode::Output => cat.t_or(
+            "editor.transport.timelineClockHint",
+            "Time in the exported video, after cuts and speed changes. Click to show timeline time",
+        ),
+    };
+    (text, tooltip)
+}
+
 // Keep the raw ruler for cut handles, while the transport and Transcript
 // both display the length and position of the final edited programme.
 fn playback_label(doc: &AxcutDocument, raw_sec: f64) -> String {
-    let (at, total) = openscreen_core::audio_live::transport_times(doc, raw_sec);
-    format!("{} / {}", format_timecode(at), format_timecode(total))
+    let readout = transport_clock_readout(doc, raw_sec, TransportClockMode::Output);
+    format!(
+        "{} / {}",
+        format_timecode(readout.shown_current_sec),
+        format_timecode(readout.shown_total_sec)
+    )
 }
 
 fn format_timecode(sec: f64) -> String {

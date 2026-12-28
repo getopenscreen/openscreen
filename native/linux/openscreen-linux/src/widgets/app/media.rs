@@ -11,7 +11,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -36,7 +35,7 @@ use openscreen_core::{
 use super::{timeline_span_duration_sec, TimelineEdit};
 use crate::i18n::{LocaleCatalog, LocaleRegistry};
 use crate::icons::lucide_image;
-use crate::theme::{apply_interactive_cursors, mark_custom_cursor};
+use crate::theme::{apply_interactive_cursors, mark_custom_cursor, set_default_cursor};
 use crate::widgets::timeline::attach_audio;
 
 pub struct MediaTabDeps {
@@ -49,6 +48,7 @@ pub struct MediaTabDeps {
     pub on_doc_changed: Rc<dyn Fn()>,
     pub on_import_media: Rc<dyn Fn()>,
     pub on_new_recording: Rc<dyn Fn()>,
+    pub on_toast: Rc<dyn Fn(&str)>,
 }
 
 pub struct MediaTabWidget {
@@ -164,21 +164,32 @@ fn stt_language_label(code: &str) -> &'static str {
     }
 }
 
-fn reveal_asset_in_folder(original_path: &str) {
-    let p = Path::new(original_path);
-    let target = if p.is_dir() {
-        p
-    } else {
-        p.parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-    };
-    let _ = Command::new("xdg-open")
-        .arg(target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+/// Canonical action IDs exposed by the Media Library card right-click context menu (`#1817`).
+pub fn media_card_context_menu_items(has_camera: bool) -> Vec<&'static str> {
+    let mut items = vec!["add_to_timeline", "show_in_folder"];
+    if has_camera {
+        items.push("show_webcam_in_folder");
+    }
+    items.push("copy_file_path");
+    items.push("save_raw_copy");
+    items
+}
+
+fn reveal_asset_in_folder(
+    original_path: &str,
+    on_toast: Rc<dyn Fn(&str)>,
+    reveal_failed_msg: String,
+) {
+    let path = PathBuf::from(original_path);
+    glib::MainContext::default().spawn_local(async move {
+        let res = gtk4::gio::spawn_blocking(move || {
+            openscreen_app::file_actions::reveal_in_folder(&path)
+        })
+        .await;
+        if !matches!(res, Ok(Ok(()))) {
+            on_toast(&reveal_failed_msg);
+        }
+    });
 }
 
 pub(super) fn add_asset_to_timeline(
@@ -676,6 +687,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         on_doc_changed,
         on_import_media,
         on_new_recording,
+        on_toast,
     } = deps;
 
     let cat_init = catalog.borrow().clone();
@@ -1394,6 +1406,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
         let canvas = arrange_canvas.clone();
         let win_weak = window.downgrade();
         let changed_cb = Rc::clone(&on_doc_changed);
+        let toast_cb = Rc::clone(&on_toast);
         let drawer_fn = Rc::clone(&refresh_drawer);
         let cat_ref = Rc::clone(&catalog);
         Rc::new(move || {
@@ -1572,6 +1585,263 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 card.append(&info);
 
                 bind_card(&card, &asset.id);
+
+                // Right-click context menu on every Media Library card (`media.card_context_menu`, `#1817`)
+                {
+                    let rclick = gtk4::GestureClick::new();
+                    rclick.set_button(gdk::BUTTON_SECONDARY);
+                    let card_w = card.downgrade();
+                    let aid = asset.id.clone();
+                    let orig_path = asset.original_path.clone();
+                    let cam_path = asset
+                        .camera_track
+                        .as_ref()
+                        .map(|c| c.source_path.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let d_ref = Rc::clone(&doc_ref);
+                    let h_ref = Rc::clone(&hist_ref);
+                    let ch = Rc::clone(&changed_cb);
+                    let toast = Rc::clone(&toast_cb);
+                    let parent_w = win_weak.clone();
+                    let c_ref = Rc::clone(&cat_ref);
+                    rclick.connect_pressed(move |g, _, x, y| {
+                        g.set_state(gtk4::EventSequenceState::Claimed);
+                        let Some(card_obj) = card_w.upgrade() else {
+                            return;
+                        };
+                        let (
+                            add_lbl,
+                            show_lbl,
+                            show_cam_lbl,
+                            copy_lbl,
+                            save_raw_lbl,
+                            save_raw_title,
+                            path_copied_msg,
+                            copy_failed_msg,
+                            reveal_failed_msg,
+                            raw_saved_msg,
+                            raw_failed_msg,
+                        ) = {
+                            let cat = c_ref.borrow();
+                            (
+                                cat.t_or("editor.mediaStage.addToTimeline", "Add to timeline"),
+                                cat.t_or("editor.contextMenu.showInFolder", "Show in Folder"),
+                                cat.t_or(
+                                    "editor.contextMenu.showWebcamInFolder",
+                                    "Show webcam file in folder",
+                                ),
+                                cat.t_or("editor.contextMenu.copyFilePath", "Copy file path"),
+                                cat.t_or(
+                                    "editor.contextMenu.saveRawCopy",
+                                    "Save a copy of the original…",
+                                ),
+                                cat.t_or(
+                                    "dialogs.fileDialogs.saveRawCopy",
+                                    "Save Original Recording",
+                                ),
+                                cat.t_or(
+                                    "editor.contextMenu.pathCopied",
+                                    "File path copied to clipboard",
+                                ),
+                                cat.t_or(
+                                    "editor.contextMenu.copyFailed",
+                                    "Couldn't copy file path",
+                                ),
+                                cat.t_or(
+                                    "editor.contextMenu.revealFailed",
+                                    "Couldn't open file location",
+                                ),
+                                cat.t_or(
+                                    "editor.contextMenu.rawCopySaved",
+                                    "Original copy saved",
+                                ),
+                                cat.t_or(
+                                    "editor.contextMenu.rawCopyFailed",
+                                    "Couldn't save a copy of the original file",
+                                ),
+                            )
+                        };
+
+                        let menu = gtk4::Popover::new();
+                        menu.set_has_arrow(false);
+                        menu.set_autohide(true);
+                        set_default_cursor(&menu);
+                        menu.set_parent(&card_obj);
+                        menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                        menu.connect_closed(|p| {
+                            if p.parent().is_some() {
+                                p.unparent();
+                            }
+                        });
+
+                        let buttons = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                        buttons.set_margin_top(4);
+                        buttons.set_margin_bottom(4);
+                        buttons.set_margin_start(4);
+                        buttons.set_margin_end(4);
+
+                        let make_btn = |label: &str| {
+                            let b = gtk4::Button::with_label(label);
+                            b.add_css_class("flat");
+                            if let Some(lbl) = b.child().and_then(|w| w.downcast::<gtk4::Label>().ok()) {
+                                lbl.set_xalign(0.0);
+                            }
+                            b
+                        };
+
+                        // 1. Add to timeline
+                        let add_btn = make_btn(&add_lbl);
+                        {
+                            let d_r = Rc::clone(&d_ref);
+                            let h_r = Rc::clone(&h_ref);
+                            let ch_r = Rc::clone(&ch);
+                            let pw = parent_w.clone();
+                            let id_c = aid.clone();
+                            let pop_w = menu.downgrade();
+                            add_btn.connect_clicked(move |_| {
+                                if let Some(p) = pop_w.upgrade() {
+                                    p.popdown();
+                                    if p.parent().is_some() {
+                                        p.unparent();
+                                    }
+                                }
+                                match add_asset_to_timeline(
+                                    &mut d_r.borrow_mut(),
+                                    &mut h_r.borrow_mut(),
+                                    &id_c,
+                                ) {
+                                    Ok(true) => ch_r(),
+                                    Ok(false) => {}
+                                    Err(err) => {
+                                        gtk4::AlertDialog::builder()
+                                            .message(err.to_string())
+                                            .build()
+                                            .show(pw.upgrade().as_ref());
+                                    }
+                                }
+                            });
+                        }
+                        buttons.append(&add_btn);
+                        buttons.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+                        // 2. Show in Folder
+                        let show_btn = make_btn(&show_lbl);
+                        {
+                            let path_c = orig_path.clone();
+                            let t_r = Rc::clone(&toast);
+                            let fail_c = reveal_failed_msg.clone();
+                            let pop_w = menu.downgrade();
+                            show_btn.connect_clicked(move |_| {
+                                if let Some(p) = pop_w.upgrade() {
+                                    p.popdown();
+                                }
+                                reveal_asset_in_folder(&path_c, Rc::clone(&t_r), fail_c.clone());
+                            });
+                        }
+                        buttons.append(&show_btn);
+
+                        // 3. Show webcam file in folder (only when a camera track exists)
+                        if let Some(ref cam) = cam_path {
+                            let show_cam_btn = make_btn(&show_cam_lbl);
+                            let cam_c = cam.clone();
+                            let t_r = Rc::clone(&toast);
+                            let fail_c = reveal_failed_msg.clone();
+                            let pop_w = menu.downgrade();
+                            show_cam_btn.connect_clicked(move |_| {
+                                if let Some(p) = pop_w.upgrade() {
+                                    p.popdown();
+                                }
+                                reveal_asset_in_folder(&cam_c, Rc::clone(&t_r), fail_c.clone());
+                            });
+                            buttons.append(&show_cam_btn);
+                        }
+
+                        // 4. Copy file path
+                        let copy_btn = make_btn(&copy_lbl);
+                        {
+                            let path_c = orig_path.clone();
+                            let t_r = Rc::clone(&toast);
+                            let ok_msg = path_copied_msg.clone();
+                            let fail_msg = copy_failed_msg.clone();
+                            let pop_w = menu.downgrade();
+                            copy_btn.connect_clicked(move |_| {
+                                if let Some(p) = pop_w.upgrade() {
+                                    p.popdown();
+                                }
+                                if let Some(display) = gdk::Display::default() {
+                                    display.clipboard().set_text(&path_c);
+                                    t_r(&ok_msg);
+                                } else {
+                                    t_r(&fail_msg);
+                                }
+                            });
+                        }
+                        buttons.append(&copy_btn);
+
+                        // 5. Save a copy of the original…
+                        let save_raw_btn = make_btn(&save_raw_lbl);
+                        {
+                            let path_c = orig_path.clone();
+                            let title_c = save_raw_title.clone();
+                            let ok_msg = raw_saved_msg.clone();
+                            let fail_msg = raw_failed_msg.clone();
+                            let t_r = Rc::clone(&toast);
+                            let pw = parent_w.clone();
+                            let pop_w = menu.downgrade();
+                            save_raw_btn.connect_clicked(move |_| {
+                                if let Some(p) = pop_w.upgrade() {
+                                    p.popdown();
+                                }
+                                let src = PathBuf::from(&path_c);
+                                let suggested =
+                                    openscreen_app::file_actions::suggested_raw_copy_filename(&src);
+                                let saver = gtk4::FileDialog::builder()
+                                    .title(&title_c)
+                                    .initial_name(&suggested)
+                                    .build();
+                                let parent = pw.upgrade();
+                                let t_done = Rc::clone(&t_r);
+                                let ok_c = ok_msg.clone();
+                                let fail_c = fail_msg.clone();
+                                saver.save(
+                                    parent.as_ref(),
+                                    gtk4::gio::Cancellable::NONE,
+                                    move |res| {
+                                        let Some(dest) = res.ok().and_then(|f| f.path()) else {
+                                            return;
+                                        };
+                                        let src_run = src.clone();
+                                        let t_fin = Rc::clone(&t_done);
+                                        let ok_fin = ok_c.clone();
+                                        let fail_fin = fail_c.clone();
+                                        glib::MainContext::default().spawn_local(async move {
+                                            let copy_res = gtk4::gio::spawn_blocking(move || {
+                                                openscreen_app::file_actions::save_raw_copy(
+                                                    &src_run, &dest,
+                                                )
+                                            })
+                                            .await;
+                                            match copy_res {
+                                                Ok(Ok(_)) => t_fin(&ok_fin),
+                                                Ok(Err(err)) => {
+                                                    t_fin(&format!("{fail_fin}: {err}"))
+                                                }
+                                                Err(_) => t_fin(&fail_fin),
+                                            }
+                                        });
+                                    },
+                                );
+                            });
+                        }
+                        buttons.append(&save_raw_btn);
+
+                        apply_interactive_cursors(&buttons);
+                        menu.set_child(Some(&buttons));
+                        menu.popup();
+                    });
+                    card.add_controller(rclick);
+                }
+
                 flow.insert(&card, -1);
             }
             apply_interactive_cursors(&flow);
@@ -1718,6 +1988,8 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     {
         let sel_ref = Rc::clone(&selected_asset_id);
         let doc_ref = Rc::clone(&doc);
+        let toast_r = Rc::clone(&on_toast);
+        let cat_r = Rc::clone(&catalog);
         detail_reveal_btn.connect_clicked(move |_| {
             let path = {
                 let sel = sel_ref.borrow();
@@ -1730,7 +2002,10 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
                 })
             };
             if let Some(p) = path {
-                reveal_asset_in_folder(&p);
+                let fail_msg = cat_r
+                    .borrow()
+                    .t_or("editor.contextMenu.revealFailed", "Couldn't open file location");
+                reveal_asset_in_folder(&p, Rc::clone(&toast_r), fail_msg);
             }
         });
     }
@@ -2099,6 +2374,25 @@ mod tests {
         assert_eq!(
             format_asset_transcript_preview(&doc, "v1").as_deref(),
             Some("[1:05] Hello world")
+        );
+        assert_eq!(
+            media_card_context_menu_items(false),
+            vec![
+                "add_to_timeline",
+                "show_in_folder",
+                "copy_file_path",
+                "save_raw_copy"
+            ]
+        );
+        assert_eq!(
+            media_card_context_menu_items(true),
+            vec![
+                "add_to_timeline",
+                "show_in_folder",
+                "show_webcam_in_folder",
+                "copy_file_path",
+                "save_raw_copy"
+            ]
         );
         Ok(())
     }

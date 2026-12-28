@@ -290,15 +290,28 @@ pub fn build_preview_scene_and_cfg(
     height: u32,
     fps: f64,
 ) -> Result<(Scene, Cfg, u32)> {
+    build_preview_scene_and_cfg_with_credit(doc, width, height, fps, false)
+}
+
+/// Build the canonical `Scene` and `Cfg` for Linux Live Preview, optionally augmenting a clone
+/// with the "Made with OpenScreen" end credit without mutating `doc` (`#1702`).
+pub fn build_preview_scene_and_cfg_with_credit(
+    doc: &AxcutDocument,
+    width: u32,
+    height: u32,
+    fps: f64,
+    export_credit: bool,
+) -> Result<(Scene, Cfg, u32)> {
+    let effective_doc = crate::ui_state::effective_export_doc(doc, export_credit);
     let mut scene_desc = build_scene_description(
-        doc,
+        effective_doc.as_ref(),
         SceneOutput {
             width,
             height,
             fps: Some(fps.max(1.0)),
         },
     );
-    resolve_scene_assets_for_document(doc, &mut scene_desc);
+    resolve_scene_assets_for_document(effective_doc.as_ref(), &mut scene_desc);
     let json = serde_json::to_string(&scene_desc)?;
     let scene = Scene::from_json(&json)?;
     let mut cfg = Cfg::c8();
@@ -580,6 +593,20 @@ impl LatestTargetMailbox {
         }
     }
 
+    fn wake_for_scene_rebuild(&self, scene_gen: u64) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(req) = g.req.as_mut() {
+            req.scene_gen = scene_gen;
+            g.gen = g.gen.saturating_add(1);
+            let gen_now = g.gen;
+            self.submitted_gen.store(gen_now, Ordering::Release);
+            drop(g);
+            if !self.paused.load(Ordering::Acquire) {
+                self.cvar.notify_one();
+            }
+        }
+    }
+
     fn submitted_gen(&self) -> u64 {
         self.submitted_gen.load(Ordering::Acquire)
     }
@@ -838,6 +865,7 @@ struct WorkerState {
     cfg: Cfg,
     full_mblur_n: u32,
     synced_scene_gen: u64,
+    synced_export_credit: bool,
     synced_size: (u32, u32),
     synced_clip_idx: Option<usize>,
     synced_clip_turned: bool,
@@ -862,6 +890,7 @@ impl WorkerState {
             cfg: Cfg::c8(),
             full_mblur_n: 1,
             synced_scene_gen: 0,
+            synced_export_credit: false,
             synced_size: (0, 0),
             synced_clip_idx: None,
             synced_clip_turned: false,
@@ -879,6 +908,7 @@ impl WorkerState {
         self.active_doc = None;
         self.full_scene = None;
         self.synced_scene_gen = 0;
+        self.synced_export_credit = false;
         self.synced_clip_idx = None;
         self.synced_clip_turned = false;
         self.last_screen_decoded = None;
@@ -962,6 +992,7 @@ impl WorkerState {
         mailbox: &Arc<LatestTargetMailbox>,
         available: &Arc<AtomicBool>,
         dmabuf_disabled: &Arc<AtomicBool>,
+        export_credit: &Arc<AtomicBool>,
         perf: &PerfTelemetry,
     ) -> Result<Option<CompositedFrame>> {
         let t_start = Instant::now();
@@ -1053,11 +1084,13 @@ impl WorkerState {
         let has_webcam = !wf.is_null();
 
         let comp = self.comp.as_ref().expect("compositor initialized");
-        let need_scene_sync =
-            self.synced_scene_gen != req.scene_gen || self.synced_size != (norm_w, norm_h);
+        let credit_now = export_credit.load(Ordering::Acquire);
+        let need_scene_sync = self.synced_scene_gen != req.scene_gen
+            || self.synced_size != (norm_w, norm_h)
+            || self.synced_export_credit != credit_now;
         if need_scene_sync {
             let (scene, cfg, full_mblur_n) =
-                build_preview_scene_and_cfg(&doc, norm_w, norm_h, fps)?;
+                build_preview_scene_and_cfg_with_credit(&doc, norm_w, norm_h, fps, credit_now)?;
             let mut lp = live_params_from_scene(&scene);
             lp.has_webcam = has_webcam;
             comp.set_live_params(lp);
@@ -1070,6 +1103,7 @@ impl WorkerState {
             self.full_mblur_n = full_mblur_n;
             self.full_scene = Some(scene);
             self.synced_scene_gen = req.scene_gen;
+            self.synced_export_credit = credit_now;
             self.synced_size = (norm_w, norm_h);
             self.synced_clip_idx = None;
         }
@@ -1218,6 +1252,7 @@ pub struct AsyncCompositorWorker {
     scene_gen: AtomicU64,
     has_doc: AtomicBool,
     dmabuf_disabled: Arc<AtomicBool>,
+    export_credit: Arc<AtomicBool>,
     available: Arc<AtomicBool>,
     on_frame_ready: Arc<Mutex<Option<FrameReadyCallback>>>,
     join: Option<JoinHandle<()>>,
@@ -1230,6 +1265,7 @@ impl AsyncCompositorWorker {
         let has_unread = Arc::new(AtomicBool::new(false));
         let completed_gen = Arc::new(AtomicU64::new(0));
         let dmabuf_disabled = Arc::new(AtomicBool::new(false));
+        let export_credit = Arc::new(AtomicBool::new(false));
         let available = Arc::new(AtomicBool::new(true));
         let on_frame_ready: Arc<Mutex<Option<FrameReadyCallback>>> = Arc::new(Mutex::new(None));
 
@@ -1238,6 +1274,7 @@ impl AsyncCompositorWorker {
         let unread_w = Arc::clone(&has_unread);
         let done_w = Arc::clone(&completed_gen);
         let dmabuf_w = Arc::clone(&dmabuf_disabled);
+        let credit_w = Arc::clone(&export_credit);
         let avail_w = Arc::clone(&available);
         let ready_cb_w = Arc::clone(&on_frame_ready);
 
@@ -1245,7 +1282,7 @@ impl AsyncCompositorWorker {
             .name("openscreen-linux-compositor".to_string())
             .spawn(move || {
                 worker_loop(
-                    mb_w, lf_w, unread_w, done_w, dmabuf_w, avail_w, ready_cb_w, perf,
+                    mb_w, lf_w, unread_w, done_w, dmabuf_w, credit_w, avail_w, ready_cb_w, perf,
                 );
             })
             .ok();
@@ -1258,10 +1295,25 @@ impl AsyncCompositorWorker {
             scene_gen: AtomicU64::new(1),
             has_doc: AtomicBool::new(false),
             dmabuf_disabled,
+            export_credit,
             available,
             on_frame_ready,
             join,
         }
+    }
+
+    /// Enable or disable the optional "Made with OpenScreen" end-credit overlay in live preview
+    /// without mutating the underlying `AxcutDocument` (`#1702`, Preview == Export SSOT).
+    pub fn set_export_credit(&self, enabled: bool) {
+        let prev = self.export_credit.swap(enabled, Ordering::AcqRel);
+        if prev != enabled {
+            let sgen = self.scene_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            self.mailbox.wake_for_scene_rebuild(sgen);
+        }
+    }
+
+    pub fn export_credit(&self) -> bool {
+        self.export_credit.load(Ordering::Acquire)
     }
 
     /// Register a `Send + Sync` wakeup callback invoked whenever the worker publishes a new frame
@@ -1440,6 +1492,7 @@ fn worker_loop(
     has_unread: Arc<AtomicBool>,
     completed_gen: Arc<AtomicU64>,
     dmabuf_disabled: Arc<AtomicBool>,
+    export_credit: Arc<AtomicBool>,
     available: Arc<AtomicBool>,
     on_frame_ready: Arc<Mutex<Option<FrameReadyCallback>>>,
     perf: PerfTelemetry,
@@ -1502,6 +1555,7 @@ fn worker_loop(
                     &mailbox,
                     &available,
                     &dmabuf_disabled,
+                    &export_credit,
                     &perf,
                 ) {
                     Ok(Some(frame)) => publish_frame(frame),
@@ -1523,6 +1577,7 @@ fn worker_loop(
                             &mailbox,
                             &available,
                             &dmabuf_disabled,
+                            &export_credit,
                             &perf,
                         ) {
                             Ok(Some(frame)) => publish_frame(frame),
@@ -1542,6 +1597,7 @@ fn worker_loop(
                             &mailbox,
                             &available,
                             &dmabuf_disabled,
+                            &export_credit,
                             &perf,
                         ) {
                             Ok(Some(frame)) => publish_frame(frame),
@@ -1711,6 +1767,19 @@ mod tests {
         assert_eq!(full_mblur_n, 8);
         assert!(!cfg.cursor);
         assert_eq!(scene.shader_effects.len(), 1);
+
+        // #1702: Live preview honors export_credit via with_made_with_credit without mutating doc.
+        let (scene_with_credit, _, _) =
+            build_preview_scene_and_cfg_with_credit(&doc, 640, 360, 30.0, true)
+                .expect("scene with credit");
+        assert!(
+            scene_with_credit.annotations.len() > scene.annotations.len(),
+            "preview scene with export_credit=true must include synthetic credit annotation"
+        );
+        assert!(
+            doc.annotations.is_empty(),
+            "preview export_credit must never mutate the underlying document"
+        );
     }
 
     #[test]

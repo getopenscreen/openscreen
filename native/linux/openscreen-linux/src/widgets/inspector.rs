@@ -121,6 +121,14 @@ const WEBCAM_BG_COLOR_PRESETS: &[&str] = &[
     "#10b981", "#0f172a", "#1e293b", "#3b82f6", "#6366f1", "#ec4899", "#f97316", "#ffffff",
 ];
 
+const CHROMA_KEY_COLOR_PRESETS: &[(&str, &str)] = &[
+    ("#00FF00", "Green"),
+    ("#0000FF", "Blue"),
+    ("#FF00FF", "Magenta"),
+];
+const CHROMA_KEY_DEFAULT_SMOOTHNESS: f64 = 0.15;
+const CHROMA_KEY_DEFAULT_SPILL: f64 = 0.50;
+
 const WEBCAM_MIN_CROP_SIZE: f64 = WEBCAM_FREE_MIN_CROP_SIZE;
 
 const CANONICAL_CURSOR_TYPES: &[&str] = &[
@@ -485,6 +493,12 @@ struct LayoutControls {
     anchor_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     size_scale: gtk4::Scale,
     bg_mode_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
+    bg_keying_box: gtk4::Box,
+    bg_keying_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
+    bg_onnx_hint: gtk4::Label,
+    bg_chroma_box: gtk4::Box,
+    bg_chroma_color_buttons: Vec<(&'static str, gtk4::Button)>,
+    bg_chroma_sensitivity_scale: gtk4::Scale,
     bg_blur_box: gtk4::Box,
     bg_blur_scale: gtk4::Scale,
     bg_custom_box: gtk4::Box,
@@ -520,7 +534,13 @@ struct CursorControls {
     show_sw: gtk4::Switch,
     cursor_body: gtk4::Box,
     auto_hide_sw: gtk4::Switch,
+    model3d_row: gtk4::Box,
     model3d_sw: gtk4::Switch,
+    touch_trail_row: gtk4::Box,
+    touch_trail_sw: gtk4::Switch,
+    blur_row: gtk4::Box,
+    bounce_lbl: gtk4::Label,
+    bounce_row: gtk4::Box,
     impact_sw: gtk4::Switch,
     click_sound_box: gtk4::Box,
     click_sound_sw: gtk4::Switch,
@@ -583,10 +603,15 @@ pub struct FloatingInspectorWidget {
     pub cursor_click_sound_sw: gtk4::Switch,
     pub cursor_keystrokes_section: gtk4::Box,
     pub cursor_keystrokes_sw: gtk4::Switch,
+    pub cursor_touch_trail_sw: gtk4::Switch,
+    pub cursor_theme_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     pub voice_enhance_sw: gtk4::Switch,
     pub echo_cancellation_sw: gtk4::Switch,
     pub webcam_crop_reset_btn: gtk4::Button,
     pub webcam_bg_mode_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
+    pub webcam_keying_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
+    pub webcam_chroma_color_buttons: Vec<(&'static str, gtk4::Button)>,
+    pub webcam_chroma_sensitivity_scale: gtk4::Scale,
     effects_controls: EffectsControls,
     layout_controls: LayoutControls,
     audio_controls: AudioControls,
@@ -973,10 +998,15 @@ impl FloatingInspectorWidget {
         let cursor_click_sound_sw = cursor_controls.click_sound_sw.clone();
         let cursor_keystrokes_section = cursor_controls.keystrokes_section.clone();
         let cursor_keystrokes_sw = cursor_controls.keystrokes_show_sw.clone();
+        let cursor_touch_trail_sw = cursor_controls.touch_trail_sw.clone();
+        let cursor_theme_buttons = cursor_controls.theme_buttons.clone();
         let voice_enhance_sw = audio_controls.voice_enhance_sw.clone();
         let echo_cancellation_sw = audio_controls.echo_cancellation_sw.clone();
         let webcam_crop_reset_btn = layout_controls.crop_reset_btn.clone();
         let webcam_bg_mode_buttons = layout_controls.bg_mode_buttons.clone();
+        let webcam_keying_buttons = layout_controls.bg_keying_buttons.clone();
+        let webcam_chroma_color_buttons = layout_controls.bg_chroma_color_buttons.clone();
+        let webcam_chroma_sensitivity_scale = layout_controls.bg_chroma_sensitivity_scale.clone();
 
         let widget = Self {
             root,
@@ -999,10 +1029,15 @@ impl FloatingInspectorWidget {
             cursor_click_sound_sw,
             cursor_keystrokes_section,
             cursor_keystrokes_sw,
+            cursor_touch_trail_sw,
+            cursor_theme_buttons,
             voice_enhance_sw,
             echo_cancellation_sw,
             webcam_crop_reset_btn,
             webcam_bg_mode_buttons,
+            webcam_keying_buttons,
+            webcam_chroma_color_buttons,
+            webcam_chroma_sensitivity_scale,
             effects_controls,
             layout_controls,
             audio_controls,
@@ -1592,12 +1627,40 @@ impl FloatingInspectorWidget {
             .no_webcam_notice
             .set_visible(!doc_has_camera_track(doc));
 
-        // Sync ONNX AI Webcam Background mode, blur intensity, and custom color/image
+        // Sync Webcam Background mode, keying method (AI / Green screen), chroma key, blur, and custom color/image
         let bg_mode = read_webcam_bg_mode(doc);
+        let keying = read_webcam_keying_method(doc);
+        let bg_active = bg_mode != "none";
         for &(val, ref btn) in &self.layout_controls.bg_mode_buttons {
             if val == bg_mode && !btn.is_active() {
                 btn.set_active(true);
             }
+        }
+        self.layout_controls.bg_keying_box.set_visible(bg_active);
+        for &(val, ref btn) in &self.layout_controls.bg_keying_buttons {
+            if val == keying && !btn.is_active() {
+                btn.set_active(true);
+            }
+        }
+        self.layout_controls
+            .bg_onnx_hint
+            .set_visible(bg_active && keying == "ai" && !onnx_segmentation_ready());
+        self.layout_controls
+            .bg_chroma_box
+            .set_visible(bg_active && keying == "chromakey");
+        let chroma_color = read_webcam_chroma_key_color(doc);
+        for &(hex, ref btn) in &self.layout_controls.bg_chroma_color_buttons {
+            if hex.eq_ignore_ascii_case(&chroma_color) {
+                btn.add_css_class("openscreen-swatch-active");
+            } else {
+                btn.remove_css_class("openscreen-swatch-active");
+            }
+        }
+        let chroma_sim_pct = read_webcam_chroma_key_similarity_pct(doc);
+        if (self.layout_controls.bg_chroma_sensitivity_scale.value() - chroma_sim_pct).abs() > 0.5 {
+            self.layout_controls
+                .bg_chroma_sensitivity_scale
+                .set_value(chroma_sim_pct);
         }
         self.layout_controls
             .bg_blur_box
@@ -1711,6 +1774,16 @@ impl FloatingInspectorWidget {
                 .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let touch_trail = le
+                .and_then(|m| {
+                    m.get("cursorTouchTrail").or_else(|| {
+                        m.get("cursor")
+                            .and_then(|c| c.as_object())
+                            .and_then(|c| c.get("touchTrail"))
+                    })
+                })
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let impact = le
                 .and_then(|m| m.get("cursorClickImpact"))
                 .and_then(|v| v.as_bool())
@@ -1761,6 +1834,9 @@ impl FloatingInspectorWidget {
             if self.cursor_controls.model3d_sw.is_active() != model3d {
                 self.cursor_controls.model3d_sw.set_active(model3d);
             }
+            if self.cursor_controls.touch_trail_sw.is_active() != touch_trail {
+                self.cursor_controls.touch_trail_sw.set_active(touch_trail);
+            }
             if self.cursor_controls.impact_sw.is_active() != impact {
                 self.cursor_controls.impact_sw.set_active(impact);
             }
@@ -1782,6 +1858,12 @@ impl FloatingInspectorWidget {
                 .find(|(id, _)| *id == theme)
                 .map(|(id, _)| *id)
                 .unwrap_or("default");
+            let is_touch = norm_theme == "touch";
+            self.cursor_controls.model3d_row.set_visible(!is_touch);
+            self.cursor_controls.touch_trail_row.set_visible(is_touch);
+            self.cursor_controls.blur_row.set_visible(!is_touch);
+            self.cursor_controls.bounce_lbl.set_visible(!is_touch);
+            self.cursor_controls.bounce_row.set_visible(!is_touch);
             for &(id, ref btn) in &self.cursor_controls.theme_buttons {
                 if id == norm_theme && !btn.is_active() {
                     btn.set_active(true);
@@ -1802,8 +1884,10 @@ impl FloatingInspectorWidget {
                 self.cursor_controls.blur_scale.set_value(blur * 100.0);
             }
 
-            // Per-cursor-type override grid (canonical `cursorAsArrow`)
-            self.cursor_controls.cursor_types_section.set_visible(show);
+            // Per-cursor-type override grid (canonical `cursorAsArrow`; hidden for Touch style)
+            self.cursor_controls
+                .cursor_types_section
+                .set_visible(show && !is_touch);
             let all_types = effective_cursor_types(doc);
             *self.cursor_controls.cursor_types_state.borrow_mut() = all_types.clone();
             let as_arrow = read_cursor_as_arrow(doc, &all_types);
@@ -4109,11 +4193,91 @@ fn read_webcam_bg_mode(doc: &AxcutDocument) -> &'static str {
         .and_then(|v| v.as_str())
         .unwrap_or("none");
     match raw.trim().to_ascii_lowercase().as_str() {
-        "transparent" | "cutout" => "transparent",
+        "transparent" | "cutout" | "chromakey" => "transparent",
         "blur" => "blur",
         "custom" => "custom",
         _ => "none",
     }
+}
+
+fn read_webcam_keying_method(doc: &AxcutDocument) -> &'static str {
+    let le = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    let raw_mode = le
+        .and_then(|m| {
+            m.get("webcamBackgroundMode")
+                .or_else(|| m.get("webcamBgMode"))
+        })
+        .and_then(|v| v.as_str())
+        .unwrap_or("none");
+    if raw_mode.eq_ignore_ascii_case("chromakey") {
+        return "chromakey";
+    }
+    if let Some(method) = le
+        .and_then(|m| m.get("webcamKeyingMethod"))
+        .and_then(|v| v.as_str())
+    {
+        if method.eq_ignore_ascii_case("chromakey") || method.eq_ignore_ascii_case("greenscreen") {
+            return "chromakey";
+        }
+        if method.eq_ignore_ascii_case("ai") {
+            return "ai";
+        }
+    }
+    if onnx_segmentation_ready() {
+        "ai"
+    } else {
+        "chromakey"
+    }
+}
+
+fn read_webcam_chroma_key_color(doc: &AxcutDocument) -> String {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("webcamChromaKeyColor"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or(openscreen_core::scene::DEFAULT_WEBCAM_CHROMA_KEY_COLOR)
+        .to_ascii_uppercase()
+}
+
+fn read_webcam_chroma_key_similarity_pct(doc: &AxcutDocument) -> f64 {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get("webcamChromaKeySimilarity"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(f64::from(
+            openscreen_core::scene::DEFAULT_WEBCAM_CHROMA_KEY_SIMILARITY,
+        ))
+        .clamp(0.05, 0.95)
+        * 100.0
+}
+
+fn write_chroma_key_fields(
+    d: &mut AxcutDocument,
+    color: Option<&str>,
+    similarity: Option<f64>,
+) {
+    let cur_color = color
+        .map(str::to_ascii_uppercase)
+        .unwrap_or_else(|| read_webcam_chroma_key_color(d));
+    let cur_sim = similarity
+        .unwrap_or_else(|| (read_webcam_chroma_key_similarity_pct(d) / 100.0).clamp(0.01, 0.95));
+    set_legacy_editor_field(d, "webcamKeyingMethod", serde_json::json!("chromakey"));
+    set_legacy_editor_field(d, "webcamChromaKeyColor", serde_json::json!(cur_color));
+    set_legacy_editor_field(d, "webcamChromaKeySimilarity", serde_json::json!(cur_sim));
+    set_legacy_editor_field(
+        d,
+        "webcamChromaKeySmoothness",
+        serde_json::json!(CHROMA_KEY_DEFAULT_SMOOTHNESS),
+    );
+    set_legacy_editor_field(
+        d,
+        "webcamChromaKeySpill",
+        serde_json::json!(CHROMA_KEY_DEFAULT_SPILL),
+    );
 }
 
 fn read_webcam_blur_pct(doc: &AxcutDocument) -> f64 {
@@ -6352,6 +6516,18 @@ fn draw_cursor_theme_preview(cr: &gtk4::cairo::Context, w: f64, h: f64, theme_id
             cr.set_line_width(1.4);
             let _ = cr.stroke();
         }
+        "touch" => {
+            // Frosted touchscreen fingertip disk matching `cursors/touch/disk.png` (#1417)
+            let tx = w * 0.5;
+            let ty = h * 0.5;
+            let r = (w.min(h) * 0.34).max(5.0);
+            cr.arc(tx, ty, r, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(0.95, 0.97, 1.0, 0.42);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+            cr.set_line_width(1.6);
+            let _ = cr.stroke();
+        }
         _ => {
             // Classic white arrow with dark outline ("default")
             draw_arrow(cr, 0.0, 0.0);
@@ -6794,10 +6970,21 @@ fn build_layout_page(
     );
     webcam_all_box.append(&bg_hdr);
 
-    let (init_bg_mode, init_bg_blur, init_bg_wp, init_crop) = {
+    let (
+        init_bg_mode,
+        init_keying,
+        init_chroma_color,
+        init_chroma_sim,
+        init_bg_blur,
+        init_bg_wp,
+        init_crop,
+    ) = {
         let d = session.doc.borrow();
         (
             read_webcam_bg_mode(&d),
+            read_webcam_keying_method(&d),
+            read_webcam_chroma_key_color(&d),
+            read_webcam_chroma_key_similarity_pct(&d),
             read_webcam_blur_pct(&d),
             read_webcam_wallpaper(&d),
             read_webcam_crop(&d),
@@ -7258,6 +7445,174 @@ fn build_layout_page(
     bg_custom_box.append(&bg_custom_stack);
     bg_custom_box.set_visible(init_bg_mode == "custom");
 
+    // Minimal Green Screen / AI keying controls inside the SAME Background section (#1321)
+    let bg_keying_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    bg_keying_box.set_visible(init_bg_mode != "none");
+
+    let bg_keying_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let bg_keying_lbl =
+        gtk4::Label::new(Some(&cat.t_or("settings.layout.keyingMethod", "Keying")));
+    bg_keying_lbl.add_css_class("heading");
+    bg_keying_lbl.set_xalign(0.0);
+    bg_keying_lbl.set_hexpand(true);
+    reg.bind_label(&bg_keying_lbl, "settings.layout.keyingMethod", "Keying");
+    bg_keying_row.append(&bg_keying_lbl);
+
+    let bg_keying_pill = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+    bg_keying_pill.add_css_class("openscreen-mode-pill");
+    bg_keying_row.append(&bg_keying_pill);
+
+    let bg_onnx_hint = gtk4::Label::new(Some(if cat.locale.starts_with("fr") {
+        "Modèle ONNX non installé localement : choisissez Fond vert ou installez ONNX."
+    } else {
+        "ONNX segmentation model not staged locally — use Green screen or stage ONNX."
+    }));
+    bg_onnx_hint.add_css_class("caption");
+    bg_onnx_hint.add_css_class("openscreen-muted");
+    bg_onnx_hint.set_xalign(0.0);
+    bg_onnx_hint.set_wrap(true);
+    bg_onnx_hint.set_visible(
+        init_bg_mode != "none" && init_keying == "ai" && !onnx_segmentation_ready(),
+    );
+    {
+        let hint_w = bg_onnx_hint.downgrade();
+        reg.bind_custom(move |c| {
+            if let Some(l) = hint_w.upgrade() {
+                l.set_text(if c.locale.starts_with("fr") {
+                    "Modèle ONNX non installé localement : choisissez Fond vert ou installez ONNX."
+                } else {
+                    "ONNX segmentation model not staged locally — use Green screen or stage ONNX."
+                });
+            }
+        });
+    }
+
+    let bg_chroma_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    bg_chroma_box.set_visible(init_bg_mode != "none" && init_keying == "chromakey");
+
+    let chroma_color_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let chroma_color_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.layout.webcamChromaKeyColor", "Key color"),
+    ));
+    chroma_color_lbl.add_css_class("heading");
+    chroma_color_lbl.set_xalign(0.0);
+    chroma_color_lbl.set_hexpand(true);
+    reg.bind_label(
+        &chroma_color_lbl,
+        "settings.layout.webcamChromaKeyColor",
+        "Key color",
+    );
+    chroma_color_row.append(&chroma_color_lbl);
+
+    let mut bg_chroma_color_buttons = Vec::new();
+    let chroma_col_btns_rc: Rc<RefCell<Vec<(&'static str, gtk4::Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    for &(hex, name) in CHROMA_KEY_COLOR_PRESETS {
+        let btn = gtk4::Button::new();
+        btn.add_css_class("openscreen-swatch");
+        btn.set_tooltip_text(Some(&format!("{name} ({hex})")));
+        if init_chroma_color.eq_ignore_ascii_case(hex) {
+            btn.add_css_class("openscreen-swatch-active");
+        }
+        let area = gtk4::DrawingArea::new();
+        area.set_content_width(24);
+        area.set_content_height(18);
+        let rgb = parse_hex_rgb(hex).unwrap_or((0.0, 1.0, 0.0));
+        area.set_draw_func(move |_, cr, w, h| {
+            cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
+            cr.rectangle(0.0, 0.0, w as f64, h as f64);
+            let _ = cr.fill();
+        });
+        btn.set_child(Some(&area));
+        let sess = session.clone();
+        let all_ref = Rc::clone(&chroma_col_btns_rc);
+        btn.connect_clicked(move |_| {
+            for &(h, ref b) in all_ref.borrow().iter() {
+                if h.eq_ignore_ascii_case(hex) {
+                    b.add_css_class("openscreen-swatch-active");
+                } else {
+                    b.remove_css_class("openscreen-swatch-active");
+                }
+            }
+            sess.commit("Green screen key color", |d| {
+                write_chroma_key_fields(d, Some(hex), None);
+                true
+            });
+        });
+        chroma_color_row.append(&btn);
+        chroma_col_btns_rc.borrow_mut().push((hex, btn.clone()));
+        bg_chroma_color_buttons.push((hex, btn));
+    }
+    bg_chroma_box.append(&chroma_color_row);
+
+    let (chroma_sens_row, bg_chroma_sensitivity_scale) = make_labeled_scale_loc(
+        "settings.layout.webcamChromaKeySensitivity",
+        "Sensitivity",
+        cat,
+        reg,
+        5.0,
+        95.0,
+        init_chroma_sim,
+        "%",
+    );
+    {
+        let sess = session.clone();
+        bg_chroma_sensitivity_scale.connect_value_changed(move |s| {
+            let norm = (s.value() / 100.0).clamp(0.01, 0.95);
+            sess.commit_slider("Green screen sensitivity", |d| {
+                write_chroma_key_fields(d, None, Some(norm));
+                true
+            });
+        });
+    }
+    bg_chroma_box.append(&chroma_sens_row);
+
+    let mut first_keying: Option<gtk4::ToggleButton> = None;
+    let mut bg_keying_buttons = Vec::new();
+    for (val, key, fb) in [
+        ("ai", "settings.layout.keyingAi", "AI"),
+        (
+            "chromakey",
+            "settings.layout.keyingGreenScreen",
+            "Green screen",
+        ),
+    ] {
+        let b = gtk4::ToggleButton::with_label(&cat.t_or(key, fb));
+        reg.bind_toggle(&b, key, fb);
+        if let Some(f) = &first_keying {
+            b.set_group(Some(f));
+        } else {
+            first_keying = Some(b.clone());
+        }
+        if val == init_keying {
+            b.set_active(true);
+        }
+        let sess = session.clone();
+        let chroma_b = bg_chroma_box.clone();
+        let onnx_h = bg_onnx_hint.clone();
+        b.connect_toggled(move |btn| {
+            if !btn.is_active() || sess.syncing.get() {
+                return;
+            }
+            chroma_b.set_visible(val == "chromakey");
+            onnx_h.set_visible(val == "ai" && !onnx_segmentation_ready());
+            sess.commit("Camera background keying", |d| {
+                if val == "chromakey" {
+                    write_chroma_key_fields(d, None, None);
+                } else {
+                    set_legacy_editor_field(d, "webcamKeyingMethod", serde_json::json!("ai"));
+                }
+                true
+            });
+        });
+        bg_keying_pill.append(&b);
+        bg_keying_buttons.push((val, b));
+    }
+
+    bg_keying_box.append(&bg_keying_row);
+    bg_keying_box.append(&bg_onnx_hint);
+    bg_keying_box.append(&bg_chroma_box);
+
     let bg_mode_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     bg_mode_row.set_homogeneous(true);
     let mut first_bg_mode: Option<gtk4::ToggleButton> = None;
@@ -7284,16 +7639,37 @@ fn build_layout_page(
             b.set_active(true);
         }
         let sess = session.clone();
+        let keying_b = bg_keying_box.clone();
+        let keying_btns = bg_keying_buttons.clone();
+        let chroma_b = bg_chroma_box.clone();
+        let onnx_h = bg_onnx_hint.clone();
         let blur_b = bg_blur_box.clone();
         let custom_b = bg_custom_box.clone();
         b.connect_toggled(move |btn| {
             if !btn.is_active() {
                 return;
             }
+            let bg_active = val != "none";
+            let eff_keying = read_webcam_keying_method(&sess.doc.borrow());
+            keying_b.set_visible(bg_active);
+            chroma_b.set_visible(bg_active && eff_keying == "chromakey");
+            onnx_h.set_visible(bg_active && eff_keying == "ai" && !onnx_segmentation_ready());
+            if bg_active {
+                sess.with_sync_guard(|| {
+                    for &(kv, ref kb) in &keying_btns {
+                        if kv == eff_keying && !kb.is_active() {
+                            kb.set_active(true);
+                        }
+                    }
+                });
+            }
             blur_b.set_visible(val == "blur");
             custom_b.set_visible(val == "custom");
             sess.commit("Camera background mode", |d| {
                 set_legacy_editor_field(d, "webcamBackgroundMode", serde_json::json!(val));
+                if val != "none" && read_webcam_keying_method(d) == "chromakey" {
+                    write_chroma_key_fields(d, None, None);
+                }
                 if val == "custom" {
                     let has_wp = d
                         .legacy_editor
@@ -7314,28 +7690,7 @@ fn build_layout_page(
         bg_mode_buttons.push((val, b));
     }
     webcam_all_box.append(&bg_mode_row);
-    if !onnx_segmentation_ready() {
-        let onnx_hint = gtk4::Label::new(Some(if cat.locale.starts_with("fr") {
-            "Modèle ONNX non installé localement : le réglage est enregistré pour l'export."
-        } else {
-            "ONNX segmentation model not staged locally — saved to project for export."
-        }));
-        onnx_hint.add_css_class("caption");
-        onnx_hint.add_css_class("openscreen-muted");
-        onnx_hint.set_xalign(0.0);
-        onnx_hint.set_wrap(true);
-        let hint_w = onnx_hint.downgrade();
-        reg.bind_custom(move |c| {
-            if let Some(l) = hint_w.upgrade() {
-                l.set_text(if c.locale.starts_with("fr") {
-                    "Modèle ONNX non installé localement : le réglage est enregistré pour l'export."
-                } else {
-                    "ONNX segmentation model not staged locally — saved to project for export."
-                });
-            }
-        });
-        webcam_all_box.append(&onnx_hint);
-    }
+    webcam_all_box.append(&bg_keying_box);
     webcam_all_box.append(&bg_blur_box);
     webcam_all_box.append(&bg_custom_box);
 
@@ -7756,6 +8111,12 @@ fn build_layout_page(
             anchor_buttons,
             size_scale,
             bg_mode_buttons,
+            bg_keying_box,
+            bg_keying_buttons,
+            bg_onnx_hint,
+            bg_chroma_box,
+            bg_chroma_color_buttons,
+            bg_chroma_sensitivity_scale,
             bg_blur_box,
             bg_blur_scale,
             bg_custom_box,
@@ -7955,6 +8316,16 @@ fn build_cursor_page(
         .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let init_touch_trail = le
+        .and_then(|m| {
+            m.get("cursorTouchTrail").or_else(|| {
+                m.get("cursor")
+                    .and_then(|c| c.as_object())
+                    .and_then(|c| c.get("touchTrail"))
+            })
+        })
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let init_size = le
         .and_then(|m| m.get("cursorSize"))
         .and_then(|v| v.as_f64())
@@ -7998,6 +8369,7 @@ fn build_cursor_page(
         .find(|(id, _)| *id == init_theme.as_str())
         .map(|(id, _)| *id)
         .unwrap_or("default");
+    let init_is_touch = active_theme == "touch";
 
     let make_cursor_switch =
         |key: &'static str, fb: &'static str, init: bool, field: &'static str| {
@@ -8088,9 +8460,9 @@ fn build_cursor_page(
     click_sound_box.append(&click_sound_row);
     click_sound_box.append(&click_sound_vol_row);
 
-    // Per-cursor-type override grid (canonical `cursorAsArrow`, replacing single Always-arrow switch)
+    // Per-cursor-type override grid (canonical `cursorAsArrow`, hidden for Touch style)
     let cursor_types_section = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    cursor_types_section.set_visible(init_show);
+    cursor_types_section.set_visible(init_show && !init_is_touch);
     let types_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.types", "Cursor types")));
     types_lbl.add_css_class("heading");
     types_lbl.set_xalign(0.0);
@@ -8154,10 +8526,19 @@ fn build_cursor_page(
         let cs_vol = click_sound_vol_row.clone();
         let ct_sec = cursor_types_section.clone();
         show_sw.connect_state_set(move |_, active| {
+            let is_touch = sess
+                .doc
+                .borrow()
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.as_object())
+                .and_then(|m| m.get("cursorTheme"))
+                .and_then(|v| v.as_str())
+                == Some("touch");
             body_ref.set_visible(active);
             cs_box.set_visible(active);
             cs_vol.set_visible(active && cs_sw.is_active());
-            ct_sec.set_visible(active);
+            ct_sec.set_visible(active && !is_touch);
             sess.commit("Show cursor", |d| {
                 set_legacy_editor_field(d, "cursorShow", serde_json::json!(active));
                 true
@@ -8185,6 +8566,86 @@ fn build_cursor_page(
     reg.bind_label(&cs_lbl, "settings.cursor.theme", "Cursor style");
     cursor_body.append(&cs_lbl);
 
+    let (c3_row, c3_sw) = make_cursor_switch(
+        "settings.cursor.model3d",
+        "3D cursor",
+        init_3d,
+        "cursorModel3d",
+    );
+    c3_row.set_visible(!init_is_touch);
+
+    let (touch_trail_row, touch_trail_sw) = make_cursor_switch(
+        "settings.cursor.touchTrail",
+        "Drag trail",
+        init_touch_trail,
+        "cursorTouchTrail",
+    );
+    touch_trail_row.set_visible(init_is_touch);
+
+    let (blur_row, blur_scale) = make_labeled_scale_loc(
+        "settings.cursor.motionBlur",
+        "Motion blur",
+        cat,
+        reg,
+        0.0,
+        100.0,
+        init_blur * 100.0,
+        "%",
+    );
+    blur_row.set_visible(!init_is_touch);
+    {
+        let sess = session.clone();
+        blur_scale.connect_value_changed(move |s| {
+            let v = (s.value() / 100.0).clamp(0.0, 1.0);
+            sess.commit_slider("Cursor motion blur", |d| {
+                set_legacy_editor_field(d, "cursorMotionBlur", serde_json::json!(v));
+                true
+            });
+        });
+    }
+
+    let bounce_lbl = gtk4::Label::new(Some(
+        &cat.t_or("settings.cursor.clickBounce", "Click bounce"),
+    ));
+    bounce_lbl.add_css_class("heading");
+    bounce_lbl.set_xalign(0.0);
+    reg.bind_label(&bounce_lbl, "settings.cursor.clickBounce", "Click bounce");
+    bounce_lbl.set_visible(!init_is_touch);
+    let bounce_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    bounce_row.set_homogeneous(true);
+    bounce_row.set_visible(!init_is_touch);
+    let mut first_bounce: Option<gtk4::ToggleButton> = None;
+    let mut bounce_buttons = Vec::new();
+    for (lvl, key, fb) in [
+        (0.0, "settings.cursor.bounceNone", "None"),
+        (1.0, "settings.cursor.bounceLight", "Light"),
+        (2.0, "settings.cursor.bounceStrong", "Strong"),
+    ] {
+        let b = gtk4::ToggleButton::with_label(&cat.t_or(key, fb));
+        b.add_css_class("openscreen-seg-btn");
+        reg.bind_toggle(&b, key, fb);
+        if let Some(f) = &first_bounce {
+            b.set_group(Some(f));
+        } else {
+            first_bounce = Some(b.clone());
+        }
+        if (init_bounce - lvl).abs() < 0.05 {
+            b.set_active(true);
+        }
+        let sess = session.clone();
+        b.connect_toggled(move |btn| {
+            if !btn.is_active() {
+                return;
+            }
+            sess.commit("Cursor click bounce", |d| {
+                set_legacy_editor_field(d, "cursorClickBounce", serde_json::json!(lvl));
+                true
+            });
+        });
+        bounce_row.append(&b);
+        bounce_buttons.push((lvl, b));
+    }
+
     let theme_grid = gtk4::Grid::new();
     theme_grid.set_row_spacing(6);
     theme_grid.set_column_spacing(6);
@@ -8208,7 +8669,17 @@ fn build_cursor_page(
             });
             b.set_child(Some(&preview));
         }
-        b.set_tooltip_text(Some(lbl));
+        if id == "touch" {
+            let touch_tip = cat.t_or("settings.cursor.themeTouch", "Touch");
+            b.set_tooltip_text(Some(&touch_tip));
+            reg.bind_tooltip(&b, "settings.cursor.themeTouch", "Touch");
+        } else if id == "default" {
+            let def_tip = cat.t_or("settings.cursor.themeDefault", "Default");
+            b.set_tooltip_text(Some(&def_tip));
+            reg.bind_tooltip(&b, "settings.cursor.themeDefault", "Default");
+        } else {
+            b.set_tooltip_text(Some(lbl));
+        }
         if let Some(f) = &first_ct {
             b.set_group(Some(f));
         } else {
@@ -8218,27 +8689,35 @@ fn build_cursor_page(
             b.set_active(true);
         }
         let sess = session.clone();
+        let show_ref = show_sw.clone();
+        let c3_r = c3_row.clone();
+        let tt_r = touch_trail_row.clone();
+        let bl_r = blur_row.clone();
+        let bn_l = bounce_lbl.clone();
+        let bn_r = bounce_row.clone();
+        let ct_s = cursor_types_section.clone();
         b.connect_toggled(move |btn| {
             if !btn.is_active() {
                 return;
             }
+            let is_touch = id == "touch";
+            c3_r.set_visible(!is_touch);
+            tt_r.set_visible(is_touch);
+            bl_r.set_visible(!is_touch);
+            bn_l.set_visible(!is_touch);
+            bn_r.set_visible(!is_touch);
+            ct_s.set_visible(show_ref.is_active() && !is_touch);
             sess.commit("Cursor style", |d| {
                 set_legacy_editor_field(d, "cursorTheme", serde_json::json!(id));
                 true
             });
         });
-        theme_grid.attach(&b, (idx % 5) as i32, (idx / 5) as i32, 1, 1);
+        theme_grid.attach(&b, (idx % 4) as i32, (idx / 4) as i32, 1, 1);
         theme_buttons.push((id, b));
     }
     cursor_body.append(&theme_grid);
-
-    let (c3_row, c3_sw) = make_cursor_switch(
-        "settings.cursor.model3d",
-        "3D cursor",
-        init_3d,
-        "cursorModel3d",
-    );
     cursor_body.append(&c3_row);
+    cursor_body.append(&touch_trail_row);
 
     let (size_row, size_scale) = make_labeled_scale_decimal_loc(
         "settings.cursor.size",
@@ -8284,69 +8763,8 @@ fn build_cursor_page(
         });
     }
     cursor_body.append(&smooth_row);
-
-    let (blur_row, blur_scale) = make_labeled_scale_loc(
-        "settings.cursor.motionBlur",
-        "Motion blur",
-        cat,
-        reg,
-        0.0,
-        100.0,
-        init_blur * 100.0,
-        "%",
-    );
-    {
-        let sess = session.clone();
-        blur_scale.connect_value_changed(move |s| {
-            let v = (s.value() / 100.0).clamp(0.0, 1.0);
-            sess.commit_slider("Cursor motion blur", |d| {
-                set_legacy_editor_field(d, "cursorMotionBlur", serde_json::json!(v));
-                true
-            });
-        });
-    }
     cursor_body.append(&blur_row);
-
-    let bounce_lbl = gtk4::Label::new(Some(
-        &cat.t_or("settings.cursor.clickBounce", "Click bounce"),
-    ));
-    bounce_lbl.add_css_class("heading");
-    bounce_lbl.set_xalign(0.0);
-    reg.bind_label(&bounce_lbl, "settings.cursor.clickBounce", "Click bounce");
     cursor_body.append(&bounce_lbl);
-    let bounce_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    bounce_row.set_homogeneous(true);
-    let mut first_bounce: Option<gtk4::ToggleButton> = None;
-    let mut bounce_buttons = Vec::new();
-    for (lvl, key, fb) in [
-        (0.0, "settings.cursor.bounceNone", "None"),
-        (1.0, "settings.cursor.bounceLight", "Light"),
-        (2.0, "settings.cursor.bounceStrong", "Strong"),
-    ] {
-        let b = gtk4::ToggleButton::with_label(&cat.t_or(key, fb));
-        b.add_css_class("openscreen-seg-btn");
-        reg.bind_toggle(&b, key, fb);
-        if let Some(f) = &first_bounce {
-            b.set_group(Some(f));
-        } else {
-            first_bounce = Some(b.clone());
-        }
-        if (init_bounce - lvl).abs() < 0.05 {
-            b.set_active(true);
-        }
-        let sess = session.clone();
-        b.connect_toggled(move |btn| {
-            if !btn.is_active() {
-                return;
-            }
-            sess.commit("Cursor click bounce", |d| {
-                set_legacy_editor_field(d, "cursorClickBounce", serde_json::json!(lvl));
-                true
-            });
-        });
-        bounce_row.append(&b);
-        bounce_buttons.push((lvl, b));
-    }
     cursor_body.append(&bounce_row);
 
     let (impact_row, impact_sw) = make_cursor_switch(
@@ -8554,7 +8972,13 @@ fn build_cursor_page(
             show_sw,
             cursor_body,
             auto_hide_sw: ah_sw,
+            model3d_row: c3_row,
             model3d_sw: c3_sw,
+            touch_trail_row,
+            touch_trail_sw,
+            blur_row,
+            bounce_lbl,
+            bounce_row,
             impact_sw,
             click_sound_box,
             click_sound_sw,

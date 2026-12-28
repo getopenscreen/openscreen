@@ -151,6 +151,7 @@ struct Pane {
     mic_label: gtk4::Label,
     generate: gtk4::Button,
     transcribe: gtk4::Button,
+    remove_silences: gtk4::Button,
     more: gtk4::MenuButton,
     restore: gtk4::Button,
     programmatic: Cell<bool>,
@@ -231,6 +232,13 @@ impl TranscriptPaneWidget {
         transcribe.add_css_class("openscreen-seg-btn");
         transcribe.set_margin_start(12);
         transcribe.set_margin_end(12);
+        let remove_silences = button("");
+        remove_silences.set_widget_name("transcript-remove-silences");
+        remove_silences.remove_css_class("flat");
+        remove_silences.add_css_class("openscreen-seg-btn");
+        remove_silences.set_margin_start(12);
+        remove_silences.set_margin_end(12);
+        remove_silences.set_visible(false);
         let (help_tip, help_title, help_body) =
             transcript_help_strings(catalog.borrow().locale.starts_with("fr"));
         let help = build_help_popover_button(help_tip, help_title, help_body);
@@ -258,6 +266,7 @@ impl TranscriptPaneWidget {
         options.append(&voices);
         root.append(&header);
         root.append(&transcribe);
+        root.append(&remove_silences);
         let overlay = gtk4::Overlay::new();
         overlay.set_vexpand(true);
         let view = writing::surface();
@@ -401,6 +410,7 @@ impl TranscriptPaneWidget {
             mic_label,
             generate,
             transcribe,
+            remove_silences,
             more,
             restore,
             programmatic: Cell::new(false),
@@ -479,6 +489,26 @@ impl TranscriptPaneWidget {
                 transcribe::start(&p)
             }
         });
+        let weak = Rc::downgrade(&pane);
+        pane.remove_silences.connect_clicked(move |_| {
+            let Some(p) = weak.upgrade() else {
+                return;
+            };
+            if p.locked() {
+                return;
+            }
+            let outcome = p.history.borrow_mut().apply(
+                &mut p.doc.borrow_mut(),
+                DocumentCommand::RemoveAllTranscriptSilences,
+            );
+            match outcome {
+                Ok(_) => {
+                    p.cursor.borrow_mut().after_history();
+                    p.commit();
+                }
+                Err(err) => p.message(&err.to_string()),
+            }
+        });
         review::install(&pane);
         pane.connect_input();
         let weak = Rc::downgrade(&pane);
@@ -553,6 +583,10 @@ impl TranscriptPaneWidget {
 
     pub fn cut_button(&self) -> &gtk4::Button {
         &self.ui.cut
+    }
+
+    pub fn remove_silences_button(&self) -> &gtk4::Button {
+        &self.ui.remove_silences
     }
 
     pub fn is_menu_active(&self) -> bool {
@@ -654,6 +688,7 @@ impl TranscriptPaneWidget {
             button.set_tooltip_text(Some(choose(french, english)));
         }
         p.ink.queue_draw();
+        p.update_silence_button();
         p.show_menu();
     }
     pub(super) fn bind_captions(&self, switch: &gtk4::Switch) {
@@ -801,6 +836,27 @@ impl Pane {
     fn offer_transcription(&self) {
         let offered = self.snapshot().untranscribed(&self.doc.borrow()).is_some();
         self.transcribe.set_visible(offered && !self.locked());
+        self.update_silence_button();
+    }
+    fn update_silence_button(&self) {
+        let count = openscreen_core::transcript_ops::count_transcript_silences(&self.doc.borrow());
+        let visible = count > 0 && !self.locked();
+        if visible {
+            let cat = self.catalog.borrow();
+            let label = cat
+                .t_or(
+                    "settings.transcript.removeAllSilences",
+                    "Remove all silences ({{n}})",
+                )
+                .replace("{{n}}", &count.to_string());
+            let hint = cat.t_or(
+                "settings.transcript.removeAllSilencesHint",
+                "Cut every [silence] pill out of the film in one step. Ctrl+Z brings them back.",
+            );
+            self.remove_silences.set_label(&label);
+            self.remove_silences.set_tooltip_text(Some(&hint));
+        }
+        self.remove_silences.set_visible(visible);
     }
     fn update_controls(&self) {
         let (busy, transcribing) = (self.locked(), self.transcribing());

@@ -432,10 +432,27 @@ pub(super) fn waves(
         };
         let Some(wave) = wave else { continue };
         let peaks = if system { &wave.others } else { &wave.levels };
-        let scaled = lane.wave(peaks);
+        if peaks.is_empty() {
+            continue;
+        }
+        let [edge_from, edge_to] = lane.edges;
+        let edge_span = (edge_to - edge_from).max(1e-9);
+        let sf = f64::from(wave.start_frac).clamp(0.0, 1.0);
+        let ef = f64::from(wave.end_frac).clamp(sf, 1.0);
+        let wave_from = edge_from + sf * edge_span;
+        let wave_to = (edge_from + ef * edge_span).max(wave_from + 1e-9);
+        let draw_from = wave_from.max(lane.seen[0]);
+        let draw_to = wave_to.min(lane.seen[1]);
+        if draw_to <= draw_from {
+            continue;
+        }
+        let scaled = lane.wave_span(peaks, wave.start_frac, wave.end_frac);
+        let x0 = lane.x_of(draw_from);
+        let x1 = lane.x_of(draw_to);
+        let (draw_x, draw_w) = (x0.min(x1), (x1 - x0).abs());
         super::speech::curve(
             cr,
-            (r.x, r.width),
+            (draw_x, draw_w),
             &scaled,
             (floor, lane.y_of(1.) - floor),
             color,

@@ -16,7 +16,8 @@ use openscreen_core::ai::{
     DEFAULT_BUDGET_TOKENS,
 };
 use openscreen_core::audio_live::{
-    edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
+    edited_timeline_duration_sec, resolve_audio_mix, transport_clock_readout, AudioMixerPlan,
+    MasterAvClock, TransportClockMode, TransportClockReadout,
 };
 use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
@@ -1223,6 +1224,8 @@ pub struct ExportDialogState {
     pub gif_size: UiGifSize,
     #[serde(default = "default_gif_loop")]
     pub gif_loop: bool,
+    #[serde(default)]
+    pub export_credit: bool,
     pub output_path: String,
     pub progress_pct: u8,
     pub exporting: bool,
@@ -1246,10 +1249,24 @@ impl Default for ExportDialogState {
             gif_fps: 20,
             gif_size: UiGifSize::Medium,
             gif_loop: true,
+            export_credit: false,
             output_path: "export.mp4".to_string(),
             progress_pct: 0,
             exporting: false,
         }
+    }
+}
+
+/// Return `doc` augmented with the optional "Made with OpenScreen" end credit when `export_credit`
+/// is enabled, without ever mutating or saving the synthetic credit in the project document (`#1702`).
+pub fn effective_export_doc(
+    doc: &AxcutDocument,
+    export_credit: bool,
+) -> std::borrow::Cow<'_, AxcutDocument> {
+    if export_credit {
+        std::borrow::Cow::Owned(openscreen_core::export::with_made_with_credit(doc))
+    } else {
+        std::borrow::Cow::Borrowed(doc)
     }
 }
 
@@ -1263,13 +1280,14 @@ impl ExportDialogState {
     }
 
     pub fn build_scene_for_export(&self, doc: &AxcutDocument) -> SceneDescription {
+        let effective = effective_export_doc(doc, self.export_credit);
         let (w, h) = self.target_dimensions();
         let output = SceneOutput {
             width: w,
             height: h,
             fps: Some(self.fps as f64),
         };
-        build_scene_description(doc, output)
+        build_scene_description(effective.as_ref(), output)
     }
 }
 
@@ -1450,6 +1468,7 @@ pub struct LinuxEditorState {
     pub active_facet: InspectorFacet,
     pub selection: Option<TimelineSelection>,
     pub clock: MasterAvClock,
+    pub transport_clock: TransportClockMode,
     pub timeline_zoom: f64,
     pub chat_messages: Vec<ChatMessage>,
     pub layout_preset: LayoutPreset,
@@ -1471,6 +1490,7 @@ impl LinuxEditorState {
             active_facet: InspectorFacet::Effects,
             selection: None,
             clock: MasterAvClock::default(),
+            transport_clock: TransportClockMode::Timeline,
             timeline_zoom: 1.0,
             chat_messages: Vec::new(),
             layout_preset: LayoutPreset::PictureInPicture,
@@ -1515,6 +1535,15 @@ impl LinuxEditorState {
             self.locale.rtl,
             self.timeline_zoom,
         )
+    }
+
+    pub fn toggle_transport_clock(&mut self) -> TransportClockMode {
+        self.transport_clock = self.transport_clock.toggled();
+        self.transport_clock
+    }
+
+    pub fn transport_clock_readout(&self) -> TransportClockReadout {
+        transport_clock_readout(&self.doc, self.clock.timeline_sec, self.transport_clock)
     }
 
     pub fn audio_plan(&self) -> AudioMixerPlan {

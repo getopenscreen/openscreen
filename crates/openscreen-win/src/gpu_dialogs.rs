@@ -501,7 +501,7 @@ impl ZeroCopyGpuPipeline {
             }
             ExportPhase::Done => {
                 let card = RectF { x: ix, y: card_y, width: iw, height: 92.0 };
-                let bg = self.make_brush(RgbaColor::from_hex(0x10b981, 0.11))?;
+                let bg = self.make_brush(tokens.brand.with_alpha(0.11))?;
                 let brd = self.make_brush(tokens.brand.with_alpha(0.55))?;
                 self.fill_round(card, 10.0, &bg);
                 self.stroke_round(card, 10.0, &brd, 1.0);
@@ -833,8 +833,8 @@ impl ZeroCopyGpuPipeline {
             if let Some(lg) = self.make_linear_gradient_brush(
                 D2D_POINT_2F { x: kept_r.x, y: kept_r.y },
                 D2D_POINT_2F { x: kept_r.x, y: kept_r.y + kept_r.height },
-                RgbaColor::from_hex(0x64c99c, 1.0),
-                RgbaColor::from_hex(0x1db982, 1.0),
+                tokens.mode.clip_highlight(),
+                tokens.brand,
             ) {
                 self.d2d_context.FillRoundedRectangle(
                     &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {

@@ -758,7 +758,7 @@ impl HudWindowWidget {
             },
             16,
             if runtime.borrow().system_audio {
-                "#10b981"
+                crate::theme::BRAND_HEX
             } else {
                 "#828c99"
             },
@@ -781,7 +781,7 @@ impl HudWindowWidget {
             },
             16,
             if runtime.borrow().mic_enabled {
-                "#10b981"
+                crate::theme::BRAND_HEX
             } else {
                 "#828c99"
             },
@@ -808,7 +808,7 @@ impl HudWindowWidget {
         cam_eye_btn.set_child(Some(&lucide_image(
             VectorIcon::Eye,
             16,
-            "#10b981",
+            crate::theme::BRAND_HEX,
             "view-reveal-symbolic",
         )));
         cam_eye_btn.set_tooltip_text(Some("Show / hide floating camera preview"));
@@ -959,7 +959,7 @@ impl HudWindowWidget {
         vu_row.append(&lucide_image(
             VectorIcon::AudioLines,
             14,
-            "#10b981",
+            crate::theme::BRAND_HEX,
             "audio-input-microphone-symbolic",
         ));
         let mic_vu_area = gtk4::DrawingArea::new();
@@ -2547,7 +2547,7 @@ impl HudWindowWidget {
                         VectorIcon::VolumeX
                     },
                     16,
-                    if on { "#10b981" } else { "#828c99" },
+                    if on { crate::theme::BRAND_HEX } else { "#828c99" },
                     "audio-volume-high-symbolic",
                 )));
             });
@@ -2566,7 +2566,7 @@ impl HudWindowWidget {
                         VectorIcon::MicOff
                     },
                     16,
-                    if on { "#10b981" } else { "#828c99" },
+                    if on { crate::theme::BRAND_HEX } else { "#828c99" },
                     "audio-input-microphone-symbolic",
                 )));
             });
@@ -2614,7 +2614,7 @@ impl HudWindowWidget {
                         VectorIcon::CameraOff
                     },
                     16,
-                    if active { "#10b981" } else { "#828c99" },
+                    if active { crate::theme::BRAND_HEX } else { "#828c99" },
                     "camera-web-symbolic",
                 )));
                 // Keep floating camera-preview toggle hidden on Linux (preview stays inside Device Settings).
@@ -2659,7 +2659,7 @@ impl HudWindowWidget {
                         VectorIcon::EyeOff
                     },
                     16,
-                    if show { "#10b981" } else { "#828c99" },
+                    if show { crate::theme::BRAND_HEX } else { "#828c99" },
                     "view-reveal-symbolic",
                 )));
                 let (pw, ph) = {
@@ -4810,7 +4810,7 @@ fn draw_countdown_progress_ring(
     if frac > 0.005 {
         let start = -std::f64::consts::FRAC_PI_2;
         let end = start + std::f64::consts::TAU * frac;
-        cr.set_source_rgba(0.063, 0.725, 0.506, 0.98);
+        crate::theme::set_brand_source(cr, 0.98);
         cr.set_line_width(geom.ring_line_width);
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
         cr.arc(cx, cy, r - geom.ring_line_width * 0.5, start, end);
@@ -5043,7 +5043,7 @@ fn draw_hud_mic_equalizer(cr: &gtk4::cairo::Context, w: f64, h: f64, level: f32)
             } else if i >= 8 {
                 cr.set_source_rgba(0.961, 0.620, 0.043, 0.95);
             } else {
-                cr.set_source_rgba(0.063, 0.725, 0.506, 0.95);
+                crate::theme::set_brand_source(cr, 0.95);
             }
         } else {
             cr.set_source_rgba(0.55, 0.60, 0.68, 0.26);

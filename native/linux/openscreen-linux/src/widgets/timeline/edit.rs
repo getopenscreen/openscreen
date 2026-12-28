@@ -477,7 +477,7 @@ impl Drag {
         let _ = cr.set_source(&g);
         let _ = cr.fill_preserve();
         if p.lane == Lane::Layout {
-            cr.set_source_rgba(0.20, 0.83, 0.60, if is_light { 0.65 } else { 0.55 });
+            crate::theme::set_brand_source(cr, if is_light { 0.65 } else { 0.55 });
         } else {
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
         }

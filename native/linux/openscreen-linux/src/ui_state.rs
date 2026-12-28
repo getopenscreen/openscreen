@@ -1058,7 +1058,9 @@ pub fn transcript_to_pango_markup(words: &[TranscriptWordItem]) -> String {
             out.push_str(&escaped);
             out.push_str("</span>");
         } else if w.is_corrected {
-            out.push_str("<span underline=\"single\" foreground=\"#10b981\">");
+            out.push_str("<span underline=\"single\" foreground=\"");
+            out.push_str(crate::theme::BRAND_HEX);
+            out.push_str("\">");
             out.push_str(&escaped);
             out.push_str("</span>");
         } else {

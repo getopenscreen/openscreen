@@ -433,7 +433,7 @@ public struct PermissionsView: View {
                 HStack(alignment: .center, spacing: 12) {
                     Image(systemName: row.icon)
                         .font(.title3)
-                        .foregroundStyle(Color(red: 0x10 / 255.0, green: 0xb9 / 255.0, blue: 0x81 / 255.0))
+                        .foregroundStyle(ResolvedThemePalette.brandGreen)
                         .frame(width: 28)
 
                     VStack(alignment: .leading, spacing: 3) {

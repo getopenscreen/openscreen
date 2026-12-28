@@ -2362,14 +2362,14 @@ public struct MetalPreviewContainerView: View {
 
         return ZStack {
             RoundedRectangle(cornerRadius: 6)
-                .fill(Color(hex: "#34B27B").opacity(0.20))
+                .fill(ResolvedThemePalette.brandGreen.opacity(0.20))
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color(hex: "#34B27B").opacity(0.90), lineWidth: 1.75)
+                        .stroke(ResolvedThemePalette.brandGreen.opacity(0.90), lineWidth: 1.75)
                 )
             Circle()
-                .stroke(Color(hex: "#34B27B"), lineWidth: 1.5)
-                .background(Circle().fill(Color(hex: "#34B27B").opacity(0.22)))
+                .stroke(ResolvedThemePalette.brandGreen, lineWidth: 1.5)
+                .background(Circle().fill(ResolvedThemePalette.brandGreen.opacity(0.22)))
                 .frame(width: 24, height: 24)
             Image(systemName: "plus")
                 .font(.system(size: 10, weight: .bold))
@@ -2378,7 +2378,7 @@ public struct MetalPreviewContainerView: View {
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(Color(hex: "#34B27B"), in: Capsule())
+                .background(ResolvedThemePalette.brandGreen, in: Capsule())
                 .foregroundStyle(Color(hex: "#08090d"))
                 .offset(y: min(boxH * 0.5 - 12, 22))
         }

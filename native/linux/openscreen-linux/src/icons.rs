@@ -15,7 +15,7 @@ use openscreen_core::document::Rotation3DPreset;
 const OFFICIAL_BRAND_MARK_PNG: &[u8] = include_bytes!("../../../../src/assets/openscreen-mark.png");
 
 /// Build a standalone 24×24 Lucide SVG document for `icon` with stroke color `color_hex`
-/// (e.g. `"#828c99"`, `"#10b981"`, `"#ffffff"`) and pixel size `size_px`.
+/// (e.g. `"#828c99"`, `"#009c65"`, `"#ffffff"`) and pixel size `size_px`.
 pub fn lucide_icon_svg(icon: VectorIcon, size_px: u32, color_hex: &str, stroke_width: f32) -> String {
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size_px}" height="{size_px}" viewBox="0 0 24 24" fill="none" stroke="{color_hex}" stroke-width="{stroke_width}" stroke-linecap="round" stroke-linejoin="round">"#
@@ -81,14 +81,10 @@ pub fn lucide_icon_svg(icon: VectorIcon, size_px: u32, color_hex: &str, stroke_w
 
 /// Build the iconic OpenScreen green aperture brand emblem SVG.
 pub fn openscreen_brand_svg(size_px: u32) -> String {
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size_px}" height="{size_px}" viewBox="0 0 24 24" fill="none">
-<circle cx="12" cy="12" r="10" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-width="2"/>
-<circle cx="12" cy="12" r="4" fill="#10b981"/>
-<line x1="14.31" y1="8" x2="20.05" y2="17.94" stroke="#10b981" stroke-width="1.6"/>
-<line x1="9.69" y1="8" x2="21.17" y2="8" stroke="#10b981" stroke-width="1.6"/>
-<line x1="7.38" y1="12" x2="13.12" y2="2.06" stroke="#10b981" stroke-width="1.6"/>
-</svg>"##
+    include_str!("../../../../src/assets/openscreen-mark.svg").replacen(
+        "<svg ",
+        &format!(r#"<svg width="{size_px}" height="{size_px}" "#),
+        1,
     )
 }
 
@@ -265,5 +261,21 @@ mod tests {
 
         let right = zoom_camera_preset_svg(Some(Rotation3DPreset::Right), "#cbd5e1");
         assert!(right.contains(r#"points="6.1,4.7 25.9,6.2 24.8,15.1 7.3,17.3""#));
+    }
+
+    #[test]
+    fn openscreen_brand_svg_embeds_six_blade_009c65_mark() {
+        let svg = openscreen_brand_svg(24);
+        assert!(svg.contains(r#"width="24" height="24""#));
+        assert!(svg.contains(r##"fill="#009C65""##));
+        assert_eq!(svg.matches(" Z").count(), 6, "brand SVG must have 6 aperture blades");
+        assert_eq!(
+            svg.matches("A14 14").count(),
+            18,
+            "6 blades x 3 corners must preserve 1.4% rounding"
+        );
+        let pkg_svg = include_str!("../../packaging/com.getopenscreen.OpenScreen.svg");
+        assert!(pkg_svg.contains(r##"fill="#009C65""##));
+        assert_eq!(pkg_svg.matches(" Z").count(), 6);
     }
 }

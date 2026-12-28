@@ -224,7 +224,7 @@ pub fn build_new_project_dialog(
     hdr.append(&lucide_image(
         VectorIcon::FolderPlus,
         18,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "folder-new-symbolic",
     ));
     let title_lbl = gtk4::Label::new(Some(&title));
@@ -287,7 +287,7 @@ pub fn build_new_project_dialog(
         vb.set_halign(gtk4::Align::Center);
         let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         top.set_halign(gtk4::Align::Center);
-        top.append(&lucide_image(icon, 16, "#10b981", "video-x-generic-symbolic"));
+        top.append(&lucide_image(icon, 16, crate::theme::BRAND_HEX, "video-x-generic-symbolic"));
         let h = gtk4::Label::new(Some(heading));
         h.add_css_class("heading");
         top.append(&h);
@@ -418,7 +418,7 @@ pub fn build_open_project_dialog(
     hdr.append(&lucide_image(
         VectorIcon::FolderOpen,
         18,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "folder-open-symbolic",
     ));
     let title_lbl = gtk4::Label::new(Some(&title));

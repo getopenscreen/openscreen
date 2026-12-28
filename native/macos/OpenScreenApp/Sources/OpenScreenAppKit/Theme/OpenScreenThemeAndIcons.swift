@@ -16,6 +16,11 @@ public extension Color {
 
 /// Canonical `v4.css` palette & layout constants sourced directly from Rust `os_app_theme_tokens_json`.
 public struct ResolvedThemePalette: Equatable, Sendable {
+    /// Used when the Rust theme is unavailable or the HUD has no editor palette.
+    static let brandGreen = Color(hex: "#009c65")
+    private static let brandHover = Color(hex: "#27aa76")
+    var clipHighlight: Color { Color(hex: isDark ? "#69c998" : "#73e0a9") }
+
     public let isDark: Bool
     public let bg: Color
     public let bgGlow: Color
@@ -150,11 +155,11 @@ public struct ResolvedThemePalette: Equatable, Sendable {
         fgEmphasis: .white,
         muted: Color(hex: "#8b95a3"),
         meta: Color(hex: "#7a8491"),
-        brand: Color(hex: "#10b981"),
-        brandLo: Color(hex: "#34d399"),
+        brand: brandGreen,
+        brandLo: brandHover,
         accentOn: Color(hex: "#0a0d12"),
-        accentSoft: Color(hex: "#10b981").opacity(0.14),
-        accentBorder: Color(hex: "#10b981").opacity(0.30),
+        accentSoft: brandGreen.opacity(0.14),
+        accentBorder: brandGreen.opacity(0.30),
         playhead: Color(hex: "#6c55ff"),
         zoom: Color(hex: "#3b82f6"),
         annotation: Color(hex: "#fbbf24"),
@@ -192,11 +197,11 @@ public struct ResolvedThemePalette: Equatable, Sendable {
         fgEmphasis: Color(hex: "#020617"),
         muted: Color(hex: "#64748b"),
         meta: Color(hex: "#6b7a90"),
-        brand: Color(hex: "#10b981"),
-        brandLo: Color(hex: "#059669"),
-        accentOn: Color(hex: "#04221a"),
-        accentSoft: Color(hex: "#10b981").opacity(0.12),
-        accentBorder: Color(hex: "#10b981").opacity(0.28),
+        brand: brandGreen,
+        brandLo: brandHover,
+        accentOn: Color(hex: "#0a0d12"),
+        accentSoft: brandGreen.opacity(0.12),
+        accentBorder: brandGreen.opacity(0.28),
         playhead: Color(hex: "#6c55ff"),
         zoom: Color(hex: "#3b82f6"),
         annotation: Color(hex: "#eab308"),
@@ -907,7 +912,7 @@ public final class BundledAssetLoader: @unchecked Sendable {
         if let hit = cache.object(forKey: "brand:openscreen-mark") {
             return hit
         }
-        guard let url = resolveFile(named: "openscreen-mark.png"),
+        guard let url = resolveFile(named: "openscreen-mark.png") ?? resolveFile(named: "openscreen.png"),
               let img = NSImage(contentsOf: url) else {
             return nil
         }

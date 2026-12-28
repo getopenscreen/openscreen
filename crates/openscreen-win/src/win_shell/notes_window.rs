@@ -185,7 +185,7 @@ impl NotesPalette {
                 btn_bg: 0x0032_2924,      // #242932
                 btn_pressed: 0x0041_362e, // #2e3641
                 btn_border: 0x0048_3d35,  // #353d48
-                active_bg: 0x0081_b910,   // #10b981
+                active_bg: 0x0065_9c00,   // #009c65 (BGR)
                 active_fg: 0x000d_0908,   // #08090d
                 fg: 0x00ef_e9e6,          // #e6e9ef
                 muted: 0x00a8_9e94,       // #949ea8
@@ -197,8 +197,8 @@ impl NotesPalette {
                 btn_bg: 0x00ff_ffff,      // #ffffff
                 btn_pressed: 0x00e8_e2dc, // #dce2e8
                 btn_border: 0x00dd_d3c9,  // #c9d3dd
-                active_bg: 0x0081_b910,   // #10b981
-                active_fg: 0x00ff_ffff,   // #ffffff
+                active_bg: 0x0065_9c00,   // #009c65 (BGR)
+                active_fg: 0x000d_0908,   // #08090d
                 fg: 0x002a_170f,          // #0f172a
                 muted: 0x0074_6455,       // #556474
                 danger_fg: 0x0026_26dc,   // #dc2626

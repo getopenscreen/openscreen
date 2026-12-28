@@ -44,10 +44,17 @@ struct ClipWaveform: View {
             guard let wave, size.width > 36 else { return }
             let below = wave.others.isEmpty ? 0 : size.height * 0.36
             let base = size.height - below
+            let sFrac = min(1.0, max(0.0, wave.startFrac))
+            let eFrac = min(1.0, max(sFrac + 1e-6, wave.endFrac))
+            let drawX = size.width * CGFloat(sFrac)
+            let drawWidth = max(1.0, Double(size.width) * (eFrac - sFrac))
+            var shifted = context
+            shifted.clip(to: Path(CGRect(origin: .zero, size: size)))
+            shifted.translateBy(x: drawX, y: 0)
             // A floor keeps a silent card readable as sound.
-            Self.draw(wave.levels.map { max(0.08, $0) }, in: context, width: size.width,
+            Self.draw(wave.levels.map { max(0.08, $0) }, in: shifted, width: drawWidth,
                  base: base, height: -base, ink: Color(hex: "#0b1220"), area: 0.16, line: 0.5)
-            Self.draw(wave.others, in: context, width: size.width,
+            Self.draw(wave.others, in: shifted, width: drawWidth,
                  base: base + 1, height: below - 1, ink: .white, area: 0.38, line: 0.7)
         }
     }

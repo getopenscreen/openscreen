@@ -1455,17 +1455,29 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertNotNil(recTray, "rec-button.png must resolve cleanly")
         XCTAssertEqual(recTray?.isTemplate, false)
 
-        // 2. Canonical 7 cursor themes come from Rust CURSOR_THEME_IDS with real PNG sprites
+        // 2. Canonical 8 cursor themes come from Rust CURSOR_THEME_IDS with real PNG sprites
         let catalog = CursorAssetCatalog.shared
-        let expectedIds = ["default", "studio-ink", "prism-glow", "pop-coral", "pixel-candy", "star-sprout", "glass-lens"]
+        let expectedIds = [
+            "default", "studio-ink", "prism-glow", "pop-coral",
+            "pixel-candy", "star-sprout", "glass-lens", "touch",
+        ]
         XCTAssertEqual(catalog.themes.map(\.id), expectedIds)
         for id in expectedIds {
             let sprite = catalog.sprite(theme: id, state: "arrow")
-            XCTAssertNotNil(sprite, "Missing arrow sprite for canonical cursor theme \(id)")
-            XCTAssertTrue(sprite!.path.hasSuffix("arrow.png"))
+            XCTAssertNotNil(sprite, "Missing sprite for canonical cursor theme \(id)")
+            let expectedSuffix = (id == "touch") ? "disk.png" : "arrow.png"
+            XCTAssertTrue(
+                sprite!.path.hasSuffix(expectedSuffix),
+                "Expected \(id) sprite to end with \(expectedSuffix), got \(sprite!.path)"
+            )
+            if id == "touch" {
+                XCTAssertEqual(sprite!.hotspotX, 0.5, accuracy: 0.001)
+                XCTAssertEqual(sprite!.hotspotY, 0.5, accuracy: 0.001)
+            }
         }
         XCTAssertEqual(catalog.normalizedThemeId("macos"), "default")
         XCTAssertEqual(catalog.normalizedThemeId("studio-ink"), "studio-ink")
+        XCTAssertEqual(catalog.normalizedThemeId("touch"), "touch")
 
         // 3. Composition, cursor & audio mute changes persist to legacyEditor -> save -> reopen & buildSceneJSON
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("os_persist_\(UUID().uuidString)", isDirectory: true)
@@ -1563,5 +1575,121 @@ final class OpenScreenAppTests: XCTestCase {
             environment: ["FAL_KEY": "fal-env-key-5678"]
         )
         XCTAssertTrue(envServices.hasFalApiKey)
+    }
+
+    @MainActor
+    func testChantierEChromaKeyTouchTrailTransportClockSilencesAndExportCredit() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_chantier_e_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // 1. Chroma key (#1321) + Touch cursor drag trail (#1417) roundtrip through save/load & Scene JSON
+        let controller = AppDocumentController(
+            document: AppDocumentController.makeSampleDemoDocument(),
+            projectsDirectory: tmpDir
+        )
+        let projectURL = tmpDir.appendingPathComponent("chantier_e.openscreen")
+        controller.currentProjectURL = projectURL
+
+        controller.mutateComposition { comp in
+            comp.webcamBackgroundMode = "Transparent"
+            comp.webcamKeyingMethod = "chromakey"
+            comp.webcamChromaKeyColor = "#0000FF"
+            comp.webcamChromaKeySimilarity = 0.52
+            comp.cursorTheme = "touch"
+            comp.cursorTouchTrail = true
+        }
+        controller.saveProject()
+
+        let reopened = AppDocumentController(projectsDirectory: tmpDir)
+        XCTAssertTrue(reopened.loadProjectFile(url: projectURL))
+        XCTAssertEqual(reopened.composition.webcamBackgroundMode, "Transparent")
+        XCTAssertEqual(reopened.composition.webcamKeyingMethod, "chromakey")
+        XCTAssertEqual(reopened.composition.webcamChromaKeyColor, "#0000FF")
+        XCTAssertEqual(reopened.composition.webcamChromaKeySimilarity, 0.52, accuracy: 0.005)
+        XCTAssertEqual(reopened.composition.cursorTheme, "touch")
+        XCTAssertTrue(reopened.composition.cursorTouchTrail)
+
+        let sceneJSON = try XCTUnwrap(reopened.buildSceneJSON())
+        XCTAssertTrue(sceneJSON.contains("\"touch\""))
+        XCTAssertTrue(sceneJSON.contains("\"touchTrail\":true"))
+
+        // 2. Transport clock toggle (#1806) persists & shifts readout when trim cuts shorten output time
+        let services = AppServicesStore(configDir: tmpDir, secretStore: InMemorySecretStore(), environment: [:])
+        XCTAssertEqual(services.transportClockMode, .timeline)
+        reopened.addTrimRange(startSec: 1.0, endSec: 3.0)
+        let rawReadout = reopened.transportClockReadout(rawSec: 4.0, mode: .timeline)
+        let outReadout = reopened.transportClockReadout(rawSec: 4.0, mode: .output)
+        XCTAssertEqual(rawReadout.shownCurrentSec, 4.0, accuracy: 0.05)
+        XCTAssertEqual(outReadout.shownCurrentSec, 2.0, accuracy: 0.05)
+        XCTAssertLessThan(outReadout.shownTotalSec, rawReadout.shownTotalSec)
+
+        services.toggleTransportClockMode()
+        XCTAssertEqual(services.transportClockMode, .output)
+        let reloadedSettings = try OpenScreenAppServices.loadSettings(configDir: tmpDir)
+        XCTAssertEqual(reloadedSettings.transportClock, .output)
+
+        // 3. Remove all transcript silences in 1 atomic Undo step (#1807)
+        let transcriptJSON = """
+        {
+          "schemaVersion": 9,
+          "project": { "id": "p_sil", "title": "Silences", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" },
+          "assets": [{ "id": "a1", "kind": "video", "label": "Screen", "originalPath": "/tmp/s.mp4", "durationSec": 10.0 }],
+          "transcripts": [{
+            "assetId": "a1",
+            "language": "en",
+            "segments": [
+              { "id": "s1", "kind": "speech", "startSec": 0.0, "endSec": 1.0, "text": "hello", "wordIds": ["w1"] },
+              { "id": "s2", "kind": "silence", "startSec": 1.0, "endSec": 3.5, "text": "", "wordIds": [] },
+              { "id": "s3", "kind": "speech", "startSec": 3.5, "endSec": 4.5, "text": "world", "wordIds": ["w2"] },
+              { "id": "s4", "kind": "silence", "startSec": 4.5, "endSec": 7.0, "text": "", "wordIds": [] },
+              { "id": "s5", "kind": "speech", "startSec": 7.0, "endSec": 8.0, "text": "done", "wordIds": ["w3"] }
+            ],
+            "words": [
+              { "id": "w1", "segmentId": "s1", "startSec": 0.1, "endSec": 0.9, "text": "hello", "source": "asr" },
+              { "id": "w2", "segmentId": "s3", "startSec": 3.6, "endSec": 4.4, "text": "world", "source": "asr" },
+              { "id": "w3", "segmentId": "s5", "startSec": 7.1, "endSec": 7.9, "text": "done", "source": "asr" }
+            ]
+          }],
+          "timeline": {
+            "clips": [{ "id": "c1", "assetId": "a1", "sourceStartSec": 0.0, "sourceEndSec": 10.0, "timelineStartSec": 0.0, "timelineEndSec": 10.0, "origin": "system", "reason": "Screen" }],
+            "gaps": [], "trimRanges": [], "muteRanges": [], "speedRanges": [], "captionRanges": []
+          },
+          "annotations": [], "zoomRanges": [], "audioTracks": []
+        }
+        """
+        let decodedTr = try JSONDecoder().decode(AxcutDocumentModel.self, from: Data(transcriptJSON.utf8))
+        let trController = AppDocumentController(document: decodedTr, projectsDirectory: tmpDir)
+        let initialSilenceCount = trController.transcriptSilenceCount
+        XCTAssertGreaterThanOrEqual(initialSilenceCount, 2)
+        let removedCount = trController.removeAllTranscriptSilences()
+        XCTAssertEqual(removedCount, initialSilenceCount)
+        XCTAssertEqual(trController.transcriptSilenceCount, 0)
+        XCTAssertGreaterThanOrEqual(trController.document.timeline.trimRanges.count, 2)
+        trController.undo()
+        XCTAssertEqual(trController.document.timeline.trimRanges.count, 0)
+        XCTAssertEqual(trController.transcriptSilenceCount, initialSilenceCount)
+
+        // 4. Made with OpenScreen credit (#1702) NEVER mutates controller.document
+        let annsBefore = reopened.document.annotations.count
+        let creditClone = try XCTUnwrap(reopened.currentCoreDocument).clonedWithMadeWithCredit()
+        let creditScene = try creditClone.buildSceneJSON(width: 1920, height: 1080, fps: 60)
+        XCTAssertTrue(creditScene.contains("OpenScreen"))
+        XCTAssertEqual(reopened.document.annotations.count, annsBefore)
+
+        // 5. File actions (#1817): copy path to custom pasteboard + saveRawCopy + latestRecordingPath
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        XCTAssertTrue(NativeFileActions.copyFilePath("/tmp/recording.mp4", pasteboard: pb, services: services))
+        XCTAssertEqual(pb.string(forType: .string), "/tmp/recording.mp4")
+
+        let srcFile = tmpDir.appendingPathComponent("orig.mp4")
+        let dstFile = tmpDir.appendingPathComponent("copy.mp4")
+        try Data([1, 2, 3, 4, 5]).write(to: srcFile)
+        try OpenScreenAppServices.saveRawCopy(from: srcFile.path, to: dstFile.path)
+        XCTAssertEqual(try Data(contentsOf: dstFile), Data([1, 2, 3, 4, 5]))
+        let latest = try OpenScreenAppServices.latestRecordingPath(in: tmpDir)
+        XCTAssertNotNil(latest)
     }
 }

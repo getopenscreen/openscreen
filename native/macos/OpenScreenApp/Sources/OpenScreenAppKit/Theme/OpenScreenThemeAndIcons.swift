@@ -971,6 +971,7 @@ public final class CursorAssetCatalog: @unchecked Sendable {
         ("pixel-candy", "Pixel Candy"),
         ("star-sprout", "Star Sprout"),
         ("glass-lens", "Glass Lens"),
+        ("touch", "Touch"),
     ]
 
     private init() {
@@ -978,6 +979,13 @@ public final class CursorAssetCatalog: @unchecked Sendable {
             self.themes = fromRust
         } else {
             self.themes = Self.fallbackThemes.map { id, label in
+                if id == "touch" {
+                    let diskPath = BundledAssetLoader.shared.resolveFile(named: "cursors/touch/disk.png")?.path ?? ""
+                    let sprites = diskPath.isEmpty ? [] : [
+                        ResolvedCursorSpriteDTO(state: "arrow", path: diskPath, hotspotX: 0.5, hotspotY: 0.5)
+                    ]
+                    return CursorThemeCatalogEntryDTO(id: id, label: label, sprites: sprites)
+                }
                 let arrowPath = BundledAssetLoader.shared.resolveFile(named: "cursors/\(id)/arrow.png")?.path
                     ?? BundledAssetLoader.shared.resolveFile(named: "cursors/default/arrow.png")?.path
                     ?? ""

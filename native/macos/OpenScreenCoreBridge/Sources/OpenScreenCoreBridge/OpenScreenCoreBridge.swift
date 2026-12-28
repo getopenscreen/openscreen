@@ -321,6 +321,13 @@ public final class OpenScreenEngine {
             }
         }
     }
+
+    /// Prefilled X share intent URL for exports rendered with the "Made with OpenScreen" credit (`#1702`).
+    public static func madeWithShareURL() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_export_made_with_share_url(&owned))
+        return consumeOwnedString(owned)
+    }
 }
 
 public final class OpenScreenDocument {
@@ -481,6 +488,33 @@ public final class OpenScreenDocument {
             ))
         }
         return out
+    }
+
+    /// Computes both raw timeline and exported output clock readouts (`#1806`).
+    public func transportClockReadout(rawSec: Double, outputMode: Bool) throws -> TransportClockReadoutDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_document_transport_clock_json(handle, rawSec, outputMode, &owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(TransportClockReadoutDTO.self, from: data)
+    }
+
+    /// Returns the number of remaining uncut `[silence]` pills in the transcript (`#1807`).
+    public func transcriptSilenceCount() -> Int {
+        Int(os_document_transcript_silence_count(handle))
+    }
+
+    /// Returns a cloned document with the optional "Made with OpenScreen" end-credit annotation
+    /// appended over the final 3 exported seconds (`#1702`). Never mutates `self`.
+    public func clonedWithMadeWithCredit() throws -> OpenScreenDocument {
+        var outPtr: OpaquePointer?
+        try checkStatus(os_document_clone_with_made_with_credit(handle, &outPtr))
+        guard let valid = outPtr else {
+            throw OpenScreenCoreError.status(code: Internal, message: "null OsDocument pointer")
+        }
+        return OpenScreenDocument(handle: valid)
     }
 }
 

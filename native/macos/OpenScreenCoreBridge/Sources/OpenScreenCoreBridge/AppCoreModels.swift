@@ -679,6 +679,8 @@ public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
     public var recordingPrefs: RecordingPrefsDTO
     public var successfulExports: UInt32
     public var starPromptDismissed: Bool
+    public var transportClock: TransportClockModeDTO
+    public var exportCredit: Bool
 
     public init(
         llmConfig: LlmConfigDTO = LlmConfigDTO(provider: "google", model: "gemini-3-flash-preview", allowAgentEdits: true),
@@ -689,7 +691,9 @@ public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
         recCountdownSec: UInt8 = 3,
         recordingPrefs: RecordingPrefsDTO = RecordingPrefsDTO(),
         successfulExports: UInt32 = 0,
-        starPromptDismissed: Bool = false
+        starPromptDismissed: Bool = false,
+        transportClock: TransportClockModeDTO = .timeline,
+        exportCredit: Bool = false
     ) {
         self.llmConfig = llmConfig
         self.mcpSettings = mcpSettings
@@ -700,6 +704,8 @@ public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
         self.recordingPrefs = recordingPrefs
         self.successfulExports = successfulExports
         self.starPromptDismissed = starPromptDismissed
+        self.transportClock = transportClock
+        self.exportCredit = exportCredit
     }
 
     public init(from decoder: Decoder) throws {
@@ -714,6 +720,8 @@ public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
         self.recordingPrefs = try c.decodeIfPresent(RecordingPrefsDTO.self, forKey: .recordingPrefs) ?? RecordingPrefsDTO()
         self.successfulExports = try c.decodeIfPresent(UInt32.self, forKey: .successfulExports) ?? 0
         self.starPromptDismissed = try c.decodeIfPresent(Bool.self, forKey: .starPromptDismissed) ?? false
+        self.transportClock = try c.decodeIfPresent(TransportClockModeDTO.self, forKey: .transportClock) ?? .timeline
+        self.exportCredit = try c.decodeIfPresent(Bool.self, forKey: .exportCredit) ?? false
     }
 }
 

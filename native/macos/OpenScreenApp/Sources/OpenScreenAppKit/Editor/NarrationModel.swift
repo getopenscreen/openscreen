@@ -400,26 +400,129 @@ final class NarrationModel: ObservableObject {
     private var holds: Task<Void, Never>?
 
     /// Real sound of each clip card, decoded away from the main thread.
-    struct ClipWave: Decodable, Equatable {
+    struct ClipWave: Decodable, Equatable, Sendable {
         let clipId: String
         /// The voice, then every other sound. `others` is empty when there are none.
         let levels: [Double]
         let others: [Double]
+        /// Start fraction of the clip card covered by `levels` (`0.0` when unwindowed, #1715).
+        let startFrac: Double
+        /// End fraction of the clip card covered by `levels` (`1.0` when unwindowed, #1715).
+        let endFrac: Double
+        /// Effective peak density (samples per second) used to build `levels` (#1715).
+        let samplesPerSec: Double
+
+        enum CodingKeys: String, CodingKey {
+            case clipId, levels, others, startFrac, endFrac, samplesPerSec
+        }
+
+        init(
+            clipId: String,
+            levels: [Double],
+            others: [Double] = [],
+            startFrac: Double = 0.0,
+            endFrac: Double = 1.0,
+            samplesPerSec: Double = 0.0
+        ) {
+            self.clipId = clipId
+            self.levels = levels
+            self.others = others
+            self.startFrac = startFrac
+            self.endFrac = endFrac
+            self.samplesPerSec = samplesPerSec
+        }
+
+        init(dto: ClipWaveDTO) {
+            self.clipId = dto.clipId
+            self.levels = dto.levels
+            self.others = dto.others
+            self.startFrac = dto.startFrac
+            self.endFrac = dto.endFrac
+            self.samplesPerSec = dto.samplesPerSec
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.clipId = try c.decode(String.self, forKey: .clipId)
+            self.levels = try c.decode([Double].self, forKey: .levels)
+            self.others = try c.decodeIfPresent([Double].self, forKey: .others) ?? []
+            self.startFrac = try c.decodeIfPresent(Double.self, forKey: .startFrac) ?? 0.0
+            self.endFrac = try c.decodeIfPresent(Double.self, forKey: .endFrac) ?? 1.0
+            self.samplesPerSec = try c.decodeIfPresent(Double.self, forKey: .samplesPerSec) ?? 0.0
+        }
     }
+
+    struct WaveViewport: Equatable, Sendable {
+        let pxPerSec: Double
+        let visibleStartSec: Double
+        let visibleEndSec: Double
+
+        func materiallyDiffers(from other: WaveViewport) -> Bool {
+            if other.pxPerSec <= 0 || pxPerSec <= 0 {
+                return abs(pxPerSec - other.pxPerSec) > 0.5
+            }
+            let ratio = max(pxPerSec / other.pxPerSec, other.pxPerSec / pxPerSec)
+            if ratio >= 1.08 {
+                return true
+            }
+            let span = max(0.25, visibleEndSec - visibleStartSec)
+            let startShift = abs(visibleStartSec - other.visibleStartSec)
+            let endShift = abs(visibleEndSec - other.visibleEndSec)
+            return max(startShift, endShift) >= span * 0.15
+        }
+    }
+
     @Published private(set) var waves: [ClipWave] = []
     private var heard: AxcutDocumentModel?
+    private var waveViewport: WaveViewport?
     private var listening: Task<Void, Never>?
 
-    private func refreshWaves(_ owner: AppDocumentController) {
-        guard heard != owner.document else { return }
+    /// Updates the zoom-aware waveform viewport (`#1715`) and triggers a debounced Rust peak resample
+    /// whenever zoom density (`pxPerSec`) or visible timeline span changes materially.
+    func updateWaveViewport(
+        owner: AppDocumentController,
+        pxPerSec: Double,
+        visibleStartSec: Double,
+        visibleEndSec: Double
+    ) {
+        guard pxPerSec.isFinite, pxPerSec > 0,
+              visibleStartSec.isFinite, visibleEndSec.isFinite,
+              visibleEndSec > visibleStartSec else {
+            return
+        }
+        let next = WaveViewport(
+            pxPerSec: pxPerSec,
+            visibleStartSec: max(0.0, visibleStartSec),
+            visibleEndSec: visibleEndSec
+        )
+        let viewportChanged = waveViewport.map { next.materiallyDiffers(from: $0) } ?? true
+        if !viewportChanged && heard == owner.document {
+            return
+        }
+        waveViewport = next
+        refreshWaves(owner, force: true)
+    }
+
+    private func refreshWaves(_ owner: AppDocumentController, force: Bool = false) {
+        guard force || heard != owner.document else { return }
         heard = owner.document
+        let vp = waveViewport
         listening?.cancel()
         listening = Task { [weak self] in
-            // Typing changes the document on every key.
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            // Typing or zooming updates rapidly; coalesce before invoking Rust peak extraction.
+            try? await Task.sleep(nanoseconds: vp != nil ? 45_000_000 : 120_000_000)
             guard !Task.isCancelled, let snapshot = try? owner.makeSnapshot() else { return }
-            let next = try? await Task.detached(priority: .utility) {
+            let next: [ClipWave]? = try? await Task.detached(priority: .utility) {
                 let doc = try OpenScreenDocument(json: snapshot)
+                if let vp {
+                    let dtos = try doc.clipWavesViewport(
+                        pxPerSec: vp.pxPerSec,
+                        visibleStartSec: vp.visibleStartSec,
+                        visibleEndSec: vp.visibleEndSec,
+                        includeAdded: true
+                    )
+                    return dtos.map(ClipWave.init(dto:))
+                }
                 let raw = try NarrationCursor().step(document: doc, request: ["waves": true])
                 return try JSONDecoder().decode([ClipWave].self, from: Data(raw.utf8))
             }.value

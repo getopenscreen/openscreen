@@ -454,6 +454,7 @@ public struct V4TimelineView: View {
             controller.narration.reload(controller)
             syncPlayheadBoundaryFlags(at: controller.timelineSec)
             rulerMarkers = controller.projectedMarkers()
+            syncWaveViewport()
         }
         .onChange(of: controller.document) { _ in
             controller.narration.reload(controller)
@@ -465,6 +466,16 @@ public struct V4TimelineView: View {
             if let edit = editingMarkerId, !rulerMarkers.contains(where: { $0.id == edit }) {
                 editingMarkerId = nil
             }
+            syncWaveViewport()
+        }
+        .onChange(of: viewport) { _ in
+            syncWaveViewport()
+        }
+        .onChange(of: viewportWidth) { _ in
+            syncWaveViewport()
+        }
+        .onChange(of: controller.mode) { _ in
+            syncWaveViewport()
         }
         // After the key event: the import panel runs its own event loop.
         .onReceive(controller.timelineToolRequest.receive(on: DispatchQueue.main)) { tool in
@@ -486,6 +497,18 @@ public struct V4TimelineView: View {
                 controller.isScrubbing = false
             }
         }
+    }
+
+    private func syncWaveViewport() {
+        let startSec = max(0.0, scrollOffsetSec)
+        let endSec = min(timelineDuration, startSec + max(0.5, visibleDurationSec))
+        guard endSec > startSec else { return }
+        controller.narration.updateWaveViewport(
+            owner: controller,
+            pxPerSec: pixelsPerSecond,
+            visibleStartSec: startSec,
+            visibleEndSec: endSec
+        )
     }
 
     private func syncPlayheadBoundaryFlags(at sec: Double) {
@@ -699,6 +722,8 @@ public struct V4TimelineView: View {
             TimelineTimecodeReadoutView(
                 controller: controller,
                 clock: controller.clockStore,
+                services: services,
+                i18n: i18n,
                 programmeDuration: controller.programmeTime(timelineDuration),
                 palette: p
             )
@@ -743,6 +768,28 @@ public struct V4TimelineView: View {
                     .buttonStyle(.osPlain)
 
                     Button {
+                        showAutoEnhancePopover = false
+                        controller.cutAudioSilencesFromAudio(i18n: i18n) { message in
+                            autoEnhanceNotice = message
+                            services.lastStatusMessage = message
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            LucideIconView("audio-lines", size: 14, strokeWidth: 2.0, fallback: "waveform")
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(i18n.string("timeline.toolbar.cutSilences", fallback: "Cut silences"))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(p.fg)
+                                Text(i18n.string("timeline.toolbar.cutSilencesHint", fallback: "From recorded audio"))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(p.muted)
+                            }
+                        }
+                    }
+                    .buttonStyle(.osPlain)
+                    .disabled(controller.isScanningAudioSilences || controller.isEmptyProject)
+
+                    Button {
                         let fillers = controller.cutTranscriptFillersCore()
                         let silences = controller.cutTranscriptSilencesCore(minGapSec: 0.8)
                         autoEnhanceNotice = "Cut \(fillers) filler(s), \(silences) silence(s)"
@@ -758,7 +805,7 @@ public struct V4TimelineView: View {
                     .buttonStyle(.osPlain)
                 }
                 .padding(12)
-                .frame(width: 210)
+                .frame(width: 224)
                 .openScreenNativePopoverBackground(solidFill: p.surface1)
             }
 
@@ -2177,6 +2224,7 @@ public struct V4TimelineView: View {
 
     @ViewBuilder
     private func clipContextMenuItems(clip: AxcutClipModel, hold: Bool, fr: Bool) -> some View {
+        let asset = hold ? nil : controller.document.assets.first(where: { $0.id == clip.assetId })
         Button(i18n.pick(en: "Edit clip…", fr: "Modifier le clip…", fa: "ویرایش کلیپ…")) {
             resignTextFocus()
             controller.selection = .clip(id: clip.id)
@@ -2194,6 +2242,24 @@ public struct V4TimelineView: View {
         Button(i18n.pick(en: "Duplicate", fr: "Dupliquer", fa: "تکثیر")) {
             _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
         }
+        if let asset, !asset.originalPath.isEmpty {
+            Divider()
+            Button(i18n.string("editor.contextMenu.revealInFinder", fallback: "Reveal in Finder")) {
+                NativeFileActions.revealInFinder(path: asset.originalPath, i18n: i18n, services: services)
+            }
+            if let camPath = asset.cameraTrack?.sourcePath, !camPath.isEmpty {
+                Button(i18n.string("editor.contextMenu.showWebcamInFolder", fallback: "Show webcam file in folder")) {
+                    NativeFileActions.revealInFinder(path: camPath, i18n: i18n, services: services)
+                }
+            }
+            Button(i18n.string("editor.contextMenu.copyFilePath", fallback: "Copy file path")) {
+                NativeFileActions.copyFilePath(asset.originalPath, i18n: i18n, services: services)
+            }
+            Button(i18n.string("editor.contextMenu.saveRawCopy", fallback: "Save a copy of the original…")) {
+                NativeFileActions.saveRawCopyWithPanel(sourcePath: asset.originalPath, i18n: i18n, services: services)
+            }
+            Divider()
+        }
         Button(i18n.pick(en: "Remove clip", fr: "Supprimer le clip", fa: "حذف کلیپ"), role: .destructive) {
             _ = controller.applyCoreCommand(["type": "deleteClip", "clipId": clip.id])
             if controller.selection == .clip(id: clip.id) {
@@ -2204,6 +2270,7 @@ public struct V4TimelineView: View {
 
     @MainActor
     private func buildClipFallbackContextMenu(clip: AxcutClipModel, hold: Bool, fr: Bool) -> NSMenu {
+        let asset = hold ? nil : controller.document.assets.first(where: { $0.id == clip.assetId })
         var items: [LevelNativeMenuItem] = [
             LevelNativeMenuItem(
                 title: i18n.pick(en: "Edit clip…", fr: "Modifier le clip…", fa: "ویرایش کلیپ…"),
@@ -2225,6 +2292,30 @@ public struct V4TimelineView: View {
         items.append(LevelNativeMenuItem(title: i18n.pick(en: "Duplicate", fr: "Dupliquer", fa: "تکثیر")) {
             _ = controller.applyCoreCommand(["type": "editNarration", "edit": ["op": "duplicate", "clipId": clip.id]])
         })
+        if let asset, !asset.originalPath.isEmpty {
+            items.append(LevelNativeMenuItem(
+                title: i18n.string("editor.contextMenu.revealInFinder", fallback: "Reveal in Finder")
+            ) {
+                NativeFileActions.revealInFinder(path: asset.originalPath, i18n: i18n, services: services)
+            })
+            if let camPath = asset.cameraTrack?.sourcePath, !camPath.isEmpty {
+                items.append(LevelNativeMenuItem(
+                    title: i18n.string("editor.contextMenu.showWebcamInFolder", fallback: "Show webcam file in folder")
+                ) {
+                    NativeFileActions.revealInFinder(path: camPath, i18n: i18n, services: services)
+                })
+            }
+            items.append(LevelNativeMenuItem(
+                title: i18n.string("editor.contextMenu.copyFilePath", fallback: "Copy file path")
+            ) {
+                NativeFileActions.copyFilePath(asset.originalPath, i18n: i18n, services: services)
+            })
+            items.append(LevelNativeMenuItem(
+                title: i18n.string("editor.contextMenu.saveRawCopy", fallback: "Save a copy of the original…")
+            ) {
+                NativeFileActions.saveRawCopyWithPanel(sourcePath: asset.originalPath, i18n: i18n, services: services)
+            })
+        }
         items.append(LevelNativeMenuItem(
             title: i18n.pick(en: "Remove clip", fr: "Supprimer le clip", fa: "حذف کلیپ"),
             isDestructive: true
@@ -2693,28 +2784,76 @@ public struct V4TimelineView: View {
     }
 }
 
-/// Isolated timecode readout observing ONLY `PlaybackClockStore` (`MAC-P0-1`).
+/// Isolated clickable timecode readout observing `PlaybackClockStore` (`MAC-P0-1`)
+/// and toggling between raw timeline time and exported output time (`#1806`).
 /// `programmeDuration` is passed by value from `V4TimelineView` so trim/cut restores
 /// immediately update the total duration even when the playhead does not move (TS-10).
 @MainActor
 private struct TimelineTimecodeReadoutView: View {
     let controller: AppDocumentController
     @ObservedObject var clock: PlaybackClockStore
+    @ObservedObject var services: AppServicesStore
+    @ObservedObject var i18n: LocalizationManager
     let programmeDuration: Double
     let palette: ResolvedThemePalette
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text(V4TimelineView.formatTimecode(controller.programmeTime(clock.timelineSec)))
-                .foregroundStyle(palette.fg)
-            Text("/")
-                .foregroundStyle(palette.meta)
-            Text(V4TimelineView.formatTimecode(programmeDuration))
-                .foregroundStyle(palette.muted)
+        let _ = programmeDuration
+        let mode = services.transportClockMode
+        let readout = controller.transportClockReadout(rawSec: clock.timelineSec, mode: mode)
+        let shownCurrent = V4TimelineView.formatTimecode(readout.shownCurrentSec)
+        let shownTotal = V4TimelineView.formatTimecode(readout.shownTotalSec)
+        let tooltip: String = {
+            if mode.isOutput {
+                return i18n.string(
+                    "editor.transport.timelineClockHint",
+                    fallback: "Time in the exported video, after cuts and speed changes. Click to show timeline time"
+                )
+            }
+            let outPos = V4TimelineView.formatTimecode(readout.outputCurrentSec)
+            let outLen = V4TimelineView.formatTimecode(readout.outputTotalSec)
+            return i18n.string(
+                "editor.transport.outputClockHint",
+                fallback: "In the exported video: {{position}} / {{length}}. Click to show this time instead"
+            )
+            .replacingOccurrences(of: "{{position}}", with: outPos)
+            .replacingOccurrences(of: "{{length}}", with: outLen)
+        }()
+
+        Button {
+            services.toggleTransportClockMode()
+        } label: {
+            HStack(spacing: 4) {
+                Text(shownCurrent)
+                    .foregroundStyle(palette.fg)
+                Text("/")
+                    .foregroundStyle(palette.meta)
+                Text(shownTotal)
+                    .foregroundStyle(palette.muted)
+                if mode.isOutput {
+                    Text(i18n.string("editor.transport.output", fallback: "Output"))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(palette.brand)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(palette.accentSoft, in: Capsule())
+                }
+            }
+            .font(.system(size: 13.5, weight: .medium))
+            .monospacedDigit()
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .contentShape(RoundedRectangle(cornerRadius: 6))
         }
-        .font(.system(size: 13.5, weight: .medium))
-        .monospacedDigit()
-        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(.osPlain)
+        .osInteractiveCursor()
+        .help(osNative: tooltip)
+        .accessibilityLabel(
+            mode.isOutput
+                ? i18n.string("editor.transport.outputClock", fallback: "Exported video time")
+                : "\(shownCurrent) / \(shownTotal)"
+        )
     }
 }
 

@@ -1,9 +1,10 @@
 import AppKit
 import Combine
 import Foundation
+import OpenScreenCoreBridge
 
 @MainActor
-public final class MenuBarStatusController: NSObject {
+public final class MenuBarStatusController: NSObject, NSMenuDelegate {
     public static let shared = MenuBarStatusController()
 
     private var statusItem: NSStatusItem?
@@ -11,6 +12,7 @@ public final class MenuBarStatusController: NSObject {
     private var updateCancellable: AnyCancellable?
     private var lastIsRecording: Bool = false
     private var lastSourceTitle: String?
+    private var activeRecordingsDirectory: URL?
 
     public var onOpenApp: (() -> Void)?
     public var onToggleRecording: (() -> Void)?
@@ -64,20 +66,51 @@ public final class MenuBarStatusController: NSObject {
                 statusItem.button?.toolTip = "OpenScreen"
             }
         }
-        statusItem.menu = buildContextMenu(isRecording: isRecording, i18n: .shared)
+        let menu = buildContextMenu(isRecording: isRecording, i18n: .shared)
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        populateContextMenu(
+            menu,
+            isRecording: lastIsRecording,
+            i18n: .shared,
+            isManagedChannel: NativeUpdateController.isManagedChannel,
+            recordingsDirectory: nil
+        )
     }
 
     public func buildContextMenu(
         isRecording: Bool,
         i18n: LocalizationManager = .shared,
-        isManagedChannel: Bool = NativeUpdateController.isManagedChannel
+        isManagedChannel: Bool = NativeUpdateController.isManagedChannel,
+        recordingsDirectory: URL? = nil
     ) -> NSMenu {
         let menu = NSMenu()
+        populateContextMenu(
+            menu,
+            isRecording: isRecording,
+            i18n: i18n,
+            isManagedChannel: isManagedChannel,
+            recordingsDirectory: recordingsDirectory
+        )
+        return menu
+    }
+
+    private func populateContextMenu(
+        _ menu: NSMenu,
+        isRecording: Bool,
+        i18n: LocalizationManager,
+        isManagedChannel: Bool,
+        recordingsDirectory: URL?
+    ) {
+        menu.removeAllItems()
         if isRecording {
             let stopItem = NSMenuItem(title: i18n.string("tray.stopRecording"), action: #selector(handleToggleRecording), keyEquivalent: "")
             stopItem.target = self
             menu.addItem(stopItem)
-            return menu
+            return
         }
 
         let openItem = NSMenuItem(title: i18n.string("tray.open"), action: #selector(handleOpenApp), keyEquivalent: "o")
@@ -88,6 +121,30 @@ public final class MenuBarStatusController: NSObject {
         let recItem = NSMenuItem(title: i18n.string("tray.startRecording"), action: #selector(handleToggleRecording), keyEquivalent: "")
         recItem.target = self
         menu.addItem(recItem)
+
+        menu.addItem(.separator())
+
+        // Recordings folder & latest recording quick actions (#1817)
+        let dir = recordingsDirectory ?? AppServicesStore.shared.recordingsDirectory
+        activeRecordingsDirectory = dir
+        let openFolderItem = NSMenuItem(
+            title: i18n.string("common.actions.openRecordingsFolder", fallback: "Open Recordings Folder"),
+            action: #selector(handleOpenRecordingsFolder),
+            keyEquivalent: ""
+        )
+        openFolderItem.target = self
+        menu.addItem(openFolderItem)
+
+        if let latest = try? OpenScreenAppServices.latestRecordingPath(in: dir) {
+            let revealLatestItem = NSMenuItem(
+                title: i18n.string("common.actions.revealLatestRecording", fallback: "Reveal Latest Recording"),
+                action: #selector(handleRevealLatestRecording(_:)),
+                keyEquivalent: ""
+            )
+            revealLatestItem.representedObject = latest
+            revealLatestItem.target = self
+            menu.addItem(revealLatestItem)
+        }
 
         menu.addItem(.separator())
 
@@ -131,8 +188,6 @@ public final class MenuBarStatusController: NSObject {
         let quitItem = NSMenuItem(title: i18n.string("menu.quit"), action: #selector(handleQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
-
-        return menu
     }
 
     public func openAppOnCursorDisplay() {
@@ -153,6 +208,23 @@ public final class MenuBarStatusController: NSObject {
 
     @objc private func handleToggleRecording() {
         onToggleRecording?()
+    }
+
+    @objc private func handleOpenRecordingsFolder() {
+        let dir = activeRecordingsDirectory ?? AppServicesStore.shared.recordingsDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    @objc private func handleRevealLatestRecording(_ sender: NSMenuItem) {
+        if let url = sender.representedObject as? URL {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        let dir = activeRecordingsDirectory ?? AppServicesStore.shared.recordingsDirectory
+        if let latest = try? OpenScreenAppServices.latestRecordingPath(in: dir) {
+            NSWorkspace.shared.activateFileViewerSelecting([latest])
+        }
     }
 
     @objc private func handlePermissions() {

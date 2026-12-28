@@ -5,6 +5,7 @@ import Foundation
 import OpenScreenCoreBridge
 import Security
 import SwiftUI
+import UniformTypeIdentifiers
 
 public enum AppVersion {
     public static let current = label(in: Bundle.main.infoDictionary ?? [:])
@@ -707,6 +708,38 @@ public final class AppServicesStore: ObservableObject {
         settings.recordingPrefs.keystrokeOverlayEnabled = enabled
         NativeScreenCaptureManager.shared.captureKeystrokes = enabled
         saveSettings()
+    }
+
+    /// Persisted timeline transport clock display mode (`timeline` vs exported `output`, #1806).
+    public var transportClockMode: TransportClockModeDTO {
+        get { settings.transportClock }
+        set {
+            guard settings.transportClock != newValue else { return }
+            settings.transportClock = newValue
+            do {
+                try OpenScreenAppServices.saveSettings(configDir: configDir, settings: settings)
+            } catch {
+                lastStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func toggleTransportClockMode() {
+        transportClockMode = transportClockMode.toggled
+    }
+
+    /// Persisted opt-in `"Made with OpenScreen"` export credit toggle (#1702).
+    public var exportCreditEnabled: Bool {
+        get { settings.exportCredit }
+        set {
+            guard settings.exportCredit != newValue else { return }
+            settings.exportCredit = newValue
+            do {
+                try OpenScreenAppServices.saveSettings(configDir: configDir, settings: settings)
+            } catch {
+                lastStatusMessage = error.localizedDescription
+            }
+        }
     }
 
     public func curatedModels(for providerId: String) -> [String] {
@@ -1676,5 +1709,108 @@ public final class AppServicesStore: ObservableObject {
             captionsEnabled: controller?.previewPlan?.style.enabled ?? false
         )
         return try OpenScreenAppServices.buildDiagnosticsZip(snapshot: snap)
+    }
+}
+
+// MARK: - Native File Actions (Reveal, Copy Path, Save Raw Copy — #1817)
+
+@MainActor
+public enum NativeFileActions {
+    @discardableResult
+    public static func revealInFinder(
+        path: String,
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore? = nil
+    ) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) else {
+            services?.lastStatusMessage = i18n.string(
+                "editor.contextMenu.revealFailed",
+                fallback: "Couldn't open the file's folder"
+            )
+            return false
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: trimmed)])
+        return true
+    }
+
+    @discardableResult
+    public static func copyFilePath(
+        _ path: String,
+        pasteboard: NSPasteboard = .general,
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore? = nil
+    ) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            services?.lastStatusMessage = i18n.string(
+                "editor.contextMenu.copyFailed",
+                fallback: "Couldn't copy path"
+            )
+            return false
+        }
+        pasteboard.clearContents()
+        let ok = pasteboard.setString(trimmed, forType: .string)
+        services?.lastStatusMessage = ok
+            ? i18n.string("editor.contextMenu.pathCopied", fallback: "Path copied")
+            : i18n.string("editor.contextMenu.copyFailed", fallback: "Couldn't copy path")
+        return ok
+    }
+
+    public static func saveRawCopyWithPanel(
+        sourcePath: String,
+        i18n: LocalizationManager = .shared,
+        services: AppServicesStore? = nil,
+        onStatus: ((String) -> Void)? = nil
+    ) {
+        let trimmed = sourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) else {
+            let msg = i18n.string(
+                "editor.contextMenu.rawCopyFailed",
+                fallback: "Could not save the copy"
+            )
+            services?.lastStatusMessage = msg
+            onStatus?(msg)
+            return
+        }
+        let sourceURL = URL(fileURLWithPath: trimmed)
+        let panel = NSSavePanel()
+        panel.title = i18n.string(
+            "dialogs.fileDialogs.saveRawCopy",
+            fallback: "Save Copy of Original"
+        )
+        panel.nameFieldStringValue = sourceURL.lastPathComponent
+        panel.canCreateDirectories = true
+        let ext = sourceURL.pathExtension
+        if !ext.isEmpty, let contentType = UTType(filenameExtension: ext) {
+            panel.allowedContentTypes = [contentType]
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let destURL = panel.url else {
+            return
+        }
+        let destPath = destURL.path
+        Task { @MainActor in
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try OpenScreenAppServices.saveRawCopy(from: trimmed, to: destPath)
+                }
+            }.value
+            let msg: String
+            switch result {
+            case .success:
+                msg = i18n.string(
+                    "editor.contextMenu.rawCopySaved",
+                    fallback: "Copy saved"
+                )
+            case .failure:
+                msg = i18n.string(
+                    "editor.contextMenu.rawCopyFailed",
+                    fallback: "Could not save the copy"
+                )
+            }
+            services?.lastStatusMessage = msg
+            onStatus?(msg)
+        }
     }
 }

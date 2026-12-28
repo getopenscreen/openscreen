@@ -327,9 +327,26 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertFalse(NativeTtsAudioConfigDTO().autoTranscribeImport)
         var settings = try OpenScreenAppServices.loadSettings(configDir: tmpDir)
         settings.recCountdownSec = 3
+        settings.transportClock = .output
+        settings.exportCredit = true
         try OpenScreenAppServices.saveSettings(configDir: tmpDir, settings: settings)
         let reloadedSettings = try OpenScreenAppServices.loadSettings(configDir: tmpDir)
         XCTAssertEqual(reloadedSettings.recCountdownSec, 3)
+        XCTAssertEqual(reloadedSettings.transportClock, .output)
+        XCTAssertTrue(reloadedSettings.exportCredit)
+
+        // Chantier E C-ABI contracts: Made with OpenScreen URL, transport clock, silence count, credit clone, raw copy, latest recording, zoom-aware waves
+        let shareURL = try OpenScreenEngine.madeWithShareURL()
+        XCTAssertTrue(shareURL.hasPrefix("https://x.com/intent/tweet"))
+
+        let sampleRec = tmpDir.appendingPathComponent("latest_rec.mp4")
+        try Data([0x00, 0x00, 0x00, 0x18]).write(to: sampleRec)
+        let latestRec = try OpenScreenAppServices.latestRecordingPath(in: tmpDir)
+        XCTAssertEqual(latestRec?.lastPathComponent, "latest_rec.mp4")
+
+        let copiedRec = tmpDir.appendingPathComponent("copied_rec.mp4")
+        try OpenScreenAppServices.saveRawCopy(from: sampleRec.path, to: copiedRec.path)
+        XCTAssertEqual(try Data(contentsOf: copiedRec), Data([0x00, 0x00, 0x00, 0x18]))
 
         let sttProbe = try OpenScreenAppServices.probeStt(modelsDir: tmpDir)
         XCTAssertFalse(sttProbe.summary.isEmpty)
@@ -388,6 +405,19 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(fillersAdded, 1)
         let silencesAdded = try trDoc.cutTranscriptSilences(minGapSec: 1.0)
         XCTAssertGreaterThanOrEqual(silencesAdded, 1)
+
+        // Chantier E document C-ABI contracts: transport clock, silence count, credit clone, audio silence scan, viewport waves
+        let readout = try trDoc.transportClockReadout(rawSec: 2.0, outputMode: true)
+        XCTAssertEqual(readout.mode, .output)
+        XCTAssertGreaterThan(readout.rawTotalSec, 0)
+        XCTAssertGreaterThanOrEqual(trDoc.transcriptSilenceCount(), 0)
+        let creditClone = try trDoc.clonedWithMadeWithCredit()
+        let creditScene = try creditClone.buildSceneJSON(width: 1920, height: 1080, fps: 60)
+        XCTAssertTrue(creditScene.contains("OpenScreen"))
+        let silenceScan = try trDoc.detectAudioSilences()
+        XCTAssertNotNil(silenceScan.skippedReason)
+        let vpWaves = try trDoc.clipWavesViewport(pxPerSec: 120.0, visibleStartSec: 0.0, visibleEndSec: 5.0)
+        XCTAssertGreaterThanOrEqual(vpWaves.count, 0)
 
         // MCP Runtime
         let mcp = OpenScreenMcpRuntime(projectsDirectory: tmpDir)

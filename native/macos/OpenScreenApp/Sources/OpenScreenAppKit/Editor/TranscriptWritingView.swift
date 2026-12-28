@@ -31,6 +31,28 @@ struct TranscriptWritingView: View {
                 .osInteractiveCursor()
                 .padding(.horizontal, 11)
             }
+            let silenceCount = controller.transcriptSilenceCount
+            if silenceCount > 0, !narration.busy, !narration.recording {
+                let buttonLabel = i18n.string(
+                    "settings.transcript.removeAllSilences",
+                    fallback: "Remove all silences ({{n}})"
+                ).replacingOccurrences(of: "{{n}}", with: "\(silenceCount)")
+                let hint = i18n.string(
+                    "settings.transcript.removeAllSilencesHint",
+                    fallback: "Cut every [silence] pill out of the film in one step. Cmd+Z brings them all back."
+                )
+                Button {
+                    controller.removeAllTranscriptSilences()
+                } label: {
+                    Label(buttonLabel, systemImage: "scissors")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.osBordered)
+                .osInteractiveCursor()
+                .help(osNative: hint)
+                .padding(.horizontal, 11)
+            }
             NarrationCanvas(model: narration, locale: i18n.currentLocale, palette: p)
                 .frame(minHeight: 140, maxHeight: .infinity)
                 .layoutPriority(1)

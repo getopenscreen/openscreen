@@ -1196,3 +1196,129 @@ public enum PersistedChatEntryDTO: Codable, Equatable, Sendable {
         }
     }
 }
+
+// MARK: - Transport Clock, Audio Silence Detection & Viewport Waveforms (`#1806`, `#1721`, `#1715`)
+
+public enum TransportClockModeDTO: String, Codable, Equatable, Sendable {
+    case timeline
+    case output
+
+    public var toggled: TransportClockModeDTO {
+        self == .timeline ? .output : .timeline
+    }
+
+    public var isOutput: Bool {
+        self == .output
+    }
+}
+
+public struct TransportClockReadoutDTO: Codable, Equatable, Sendable {
+    public let mode: TransportClockModeDTO
+    public let shownCurrentSec: Double
+    public let shownTotalSec: Double
+    public let rawCurrentSec: Double
+    public let rawTotalSec: Double
+    public let outputCurrentSec: Double
+    public let outputTotalSec: Double
+
+    public init(
+        mode: TransportClockModeDTO,
+        shownCurrentSec: Double,
+        shownTotalSec: Double,
+        rawCurrentSec: Double,
+        rawTotalSec: Double,
+        outputCurrentSec: Double,
+        outputTotalSec: Double
+    ) {
+        self.mode = mode
+        self.shownCurrentSec = shownCurrentSec
+        self.shownTotalSec = shownTotalSec
+        self.rawCurrentSec = rawCurrentSec
+        self.rawTotalSec = rawTotalSec
+        self.outputCurrentSec = outputCurrentSec
+        self.outputTotalSec = outputTotalSec
+    }
+}
+
+public struct AudioSilenceCutDTO: Codable, Equatable, Sendable {
+    public let assetId: String
+    public let clipId: String?
+    public let startSec: Double
+    public let endSec: Double
+    public let reason: String
+
+    public init(
+        assetId: String,
+        clipId: String?,
+        startSec: Double,
+        endSec: Double,
+        reason: String = "silence"
+    ) {
+        self.assetId = assetId
+        self.clipId = clipId
+        self.startSec = startSec
+        self.endSec = endSec
+        self.reason = reason
+    }
+}
+
+public struct AudioSilenceScanResultDTO: Codable, Equatable, Sendable {
+    public let cuts: [AudioSilenceCutDTO]
+    public let totalCutSec: Double
+    public let scannedAssets: Int
+    public let audioAssetsFound: Int
+    public let skippedReason: String?
+
+    public init(
+        cuts: [AudioSilenceCutDTO] = [],
+        totalCutSec: Double = 0,
+        scannedAssets: Int = 0,
+        audioAssetsFound: Int = 0,
+        skippedReason: String? = nil
+    ) {
+        self.cuts = cuts
+        self.totalCutSec = totalCutSec
+        self.scannedAssets = scannedAssets
+        self.audioAssetsFound = audioAssetsFound
+        self.skippedReason = skippedReason
+    }
+}
+
+public struct ClipWaveDTO: Codable, Equatable, Sendable {
+    public let clipId: String
+    public let levels: [Double]
+    public let others: [Double]
+    public let startFrac: Double
+    public let endFrac: Double
+    public let samplesPerSec: Double
+
+    enum CodingKeys: String, CodingKey {
+        case clipId, levels, others, startFrac, endFrac, samplesPerSec
+    }
+
+    public init(
+        clipId: String,
+        levels: [Double],
+        others: [Double] = [],
+        startFrac: Double = 0.0,
+        endFrac: Double = 1.0,
+        samplesPerSec: Double = 0.0
+    ) {
+        self.clipId = clipId
+        self.levels = levels
+        self.others = others
+        self.startFrac = startFrac
+        self.endFrac = endFrac
+        self.samplesPerSec = samplesPerSec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.clipId = try c.decode(String.self, forKey: .clipId)
+        self.levels = try c.decode([Double].self, forKey: .levels)
+        self.others = try c.decodeIfPresent([Double].self, forKey: .others) ?? []
+        self.startFrac = try c.decodeIfPresent(Double.self, forKey: .startFrac) ?? 0.0
+        self.endFrac = try c.decodeIfPresent(Double.self, forKey: .endFrac) ?? 1.0
+        self.samplesPerSec = try c.decodeIfPresent(Double.self, forKey: .samplesPerSec) ?? 0.0
+    }
+}

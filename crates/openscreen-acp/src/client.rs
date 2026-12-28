@@ -294,7 +294,16 @@ enum PendingRequest {
 
 struct PendingPermission {
     rpc_id: JsonRpcId,
+    session_id: Option<String>,
     options: Vec<PermissionOption>,
+}
+
+#[derive(Default)]
+struct PermissionState {
+    pending: HashMap<String, PendingPermission>,
+    /// Sessions whose turn was cancelled, until their next prompt: a permission
+    /// request the agent sent before it read the cancel can still arrive.
+    cancelled_sessions: HashSet<String>,
 }
 
 struct ProcessState {
@@ -308,7 +317,7 @@ struct ClientInner {
     stdin: Mutex<Option<ChildStdin>>,
     next_id: AtomicI64,
     pending_requests: Mutex<HashMap<String, PendingRequest>>,
-    pending_permissions: Mutex<HashMap<String, PendingPermission>>,
+    permissions: Mutex<PermissionState>,
     stderr_tail: Mutex<VecDeque<String>>,
     secrets: Mutex<Vec<String>>,
     init_state: Mutex<Option<InitializeResult>>,
@@ -401,6 +410,10 @@ impl ClientInner {
             .context("failed to write newline to ACP stdin")?;
         stdin.flush().context("failed to flush ACP stdin")?;
         Ok(())
+    }
+
+    fn reply_permission(&self, rpc_id: JsonRpcId, outcome: Value) -> Result<()> {
+        self.write_json_line(&JsonRpcResponse::ok(rpc_id, json!({ "outcome": outcome })))
     }
 
     fn send_rpc_sync(
@@ -553,7 +566,7 @@ impl AcpClientHandle {
             stdin: Mutex::new(Some(stdin)),
             next_id: AtomicI64::new(1),
             pending_requests: Mutex::new(HashMap::new()),
-            pending_permissions: Mutex::new(HashMap::new()),
+            permissions: Mutex::new(PermissionState::default()),
             stderr_tail: Mutex::new(VecDeque::with_capacity(MAX_STDERR_TAIL_LINES)),
             secrets: Mutex::new(initial_secrets),
             init_state: Mutex::new(None),
@@ -877,6 +890,10 @@ impl AcpClientHandle {
             });
         let final_text = compose_prompt_text(text, first_turn_context, should_inject);
 
+        if let Ok(mut permissions) = self.inner.permissions.lock() {
+            permissions.cancelled_sessions.remove(session_id);
+        }
+
         let id = JsonRpcId::Number(self.inner.next_id.fetch_add(1, Ordering::Relaxed));
         let key = id.map_key();
         {
@@ -905,6 +922,9 @@ impl AcpClientHandle {
     }
 
     /// Immediately send an ACP `session/cancel` notification for an active turn.
+    ///
+    /// ACP requires the client to answer every permission request still pending on
+    /// that turn with `cancelled`: the agent may be waiting for one to end the turn.
     pub fn cancel(&self, session_id: &str) -> Result<()> {
         let notif = JsonRpcNotification::new(
             "session/cancel",
@@ -912,7 +932,31 @@ impl AcpClientHandle {
                 session_id: session_id.to_string(),
             })?),
         );
-        self.inner.write_json_line(&notif)
+        self.inner.write_json_line(&notif)?;
+
+        let mut unanswered = Vec::new();
+        {
+            let mut permissions = self
+                .inner
+                .permissions
+                .lock()
+                .map_err(|_| anyhow!("ACP permissions mutex poisoned"))?;
+            permissions
+                .cancelled_sessions
+                .insert(session_id.to_string());
+            permissions.pending.retain(|_, p| {
+                let keep = p.session_id.as_deref().is_some_and(|s| s != session_id);
+                if !keep {
+                    unanswered.push(p.rpc_id.clone());
+                }
+                keep
+            });
+        }
+        for rpc_id in unanswered {
+            self.inner
+                .reply_permission(rpc_id, json!({ "outcome": "cancelled" }))?;
+        }
+        Ok(())
     }
 
     /// Reply to a pending agent `session/request_permission` request.
@@ -923,12 +967,14 @@ impl AcpClientHandle {
         allow: bool,
     ) -> Result<()> {
         let pending = {
-            let mut map = self
+            let mut permissions = self
                 .inner
-                .pending_permissions
+                .permissions
                 .lock()
-                .map_err(|_| anyhow!("ACP pending_permissions mutex poisoned"))?;
-            map.remove(request_id)
+                .map_err(|_| anyhow!("ACP permissions mutex poisoned"))?;
+            permissions
+                .pending
+                .remove(request_id)
                 .ok_or_else(|| anyhow!("no pending permission request `{request_id}`"))?
         };
 
@@ -960,8 +1006,7 @@ impl AcpClientHandle {
             })
         };
 
-        let resp = JsonRpcResponse::ok(pending.rpc_id, json!({ "outcome": outcome }));
-        self.inner.write_json_line(&resp)
+        self.inner.reply_permission(pending.rpc_id, outcome)
     }
 
     /// Convenience wrapper accepting a [`PermissionResponse`] struct directly.
@@ -1213,11 +1258,24 @@ fn handle_agent_request(inner: &ClientInner, req: JsonRpcRequest) {
         let params = req.params.unwrap_or(Value::Null);
         let (event, options) = parse_permission_request(&req.id, &params);
         let request_id = req.id.to_string();
-        if let Ok(mut map) = inner.pending_permissions.lock() {
-            map.insert(
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if let Ok(mut permissions) = inner.permissions.lock() {
+            if session_id
+                .as_ref()
+                .is_some_and(|s| permissions.cancelled_sessions.contains(s))
+            {
+                drop(permissions);
+                let _ = inner.reply_permission(req.id, json!({ "outcome": "cancelled" }));
+                return;
+            }
+            permissions.pending.insert(
                 request_id,
                 PendingPermission {
                     rpc_id: req.id,
+                    session_id,
                     options,
                 },
             );

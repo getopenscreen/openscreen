@@ -340,6 +340,18 @@
           "notes": "PR #1633 opt-in sanitized shortcut keystroke capture (off by default)"
         },
         {
+          "id": "hud.device.echo_cancellation",
+          "group": "Device Settings",
+          "label": "Speaker echo cancellation",
+          "i18nKey": "settings.audio.echoCancellation",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_mic_enabled"
+          ],
+          "notes": "Pre-enables pure-Rust AEC3 and captures silent system loopback reference when Mic is ON and System audio is OFF"
+        },
+        {
           "id": "hud.dev.check_updates_btn",
           "group": "Device Settings",
           "label": "Check for updates",
@@ -1388,6 +1400,18 @@
           "visibility": [
             "when_edit_mode"
           ]
+        },
+        {
+          "id": "insp.audio.echo_cancellation",
+          "group": "Audio",
+          "label": "Speaker echo cancellation",
+          "i18nKey": "settings.audio.echoCancellation",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "notes": "Pure-Rust WebRTC AEC3 on separated 48 kHz stems; shows subtle hint when clip has no system-audio reference"
         },
         {
           "id": "cur.controls",

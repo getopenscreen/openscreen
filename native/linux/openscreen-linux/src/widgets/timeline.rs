@@ -3791,6 +3791,16 @@ pub fn format_transport_clock_display(
     (text, tooltip)
 }
 
+#[cfg(test)]
+fn playback_label(doc: &AxcutDocument, raw_sec: f64) -> String {
+    let readout = transport_clock_readout(doc, raw_sec, TransportClockMode::Output);
+    format!(
+        "{} / {}",
+        format_timecode(readout.shown_current_sec),
+        format_timecode(readout.shown_total_sec)
+    )
+}
+
 fn format_timecode(sec: f64) -> String {
     let s = sec.max(0.0);
     let mins = (s / 60.0).floor() as u64;

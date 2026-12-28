@@ -6,9 +6,8 @@
 //
 // The directory restricts local MCP servers to Verified organizations. Until
 // getopenscreen is one, the mirror carries the text-only "directory" edition:
-// the skills alone, without the server's
-// launcher (.mcp.json, scripts/) or the headless capture script. The "full" edition
-// is plugin/ as it is, less evals/.
+// the skills alone, without the server launcher, scripts, or icon.
+// The "full" edition is plugin/ as it is, less evals/.
 //
 // Text that differs between the two editions is marked in the Markdown files:
 //
@@ -32,7 +31,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { argv } from "node:process";
 
 const FULL = /<!-- full-plugin -->([\s\S]*?)<!-- \/full-plugin -->\n?/g;
@@ -44,6 +43,10 @@ const MARKER = /<!-- \/?(full-plugin|directory-plugin)\b/;
 // a skill mentions an image filename, including examples of GIF exports.
 const ALLOWED = /\.(md|txt|json|ya?ml)$/i;
 const ALLOWED_NAMES = new Set(["LICENSE", ".gitignore"]);
+// Paths the directory edition leaves out: the server's launcher and every script, the
+// Codex manifest, which Claude does not read, and the icon. The directory refuses any
+// image it can't check in a new plugin from an unverified organization, the icon
+// included; the listing's icon is uploaded in the directory itself.
 const DIRECTORY_DROPS = [".mcp.json", "scripts", ".codex-plugin", ".claude-plugin/icon.png"];
 // Manifest fields the directory refuses from an unverified organization. Claude Code
 // reads `network` (the hosts the plugin reaches), but the directory does not list it.
@@ -125,7 +128,9 @@ export function proseBlocks(markdown) {
 function walk(dir, root = dir) {
 	return readdirSync(dir).flatMap((name) => {
 		const path = join(dir, name);
-		return statSync(path).isDirectory() ? walk(path, root) : [relative(root, path)];
+		return statSync(path).isDirectory()
+			? walk(path, root)
+			: [relative(root, path).split(sep).join("/")];
 	});
 }
 

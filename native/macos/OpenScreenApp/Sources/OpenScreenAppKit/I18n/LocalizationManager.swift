@@ -141,6 +141,10 @@ public final class LocalizationManager: ObservableObject {
         }
     }
 
+    static func builtInTranslations(for locale: String) -> [String: String] {
+        translations[locale] ?? [:]
+    }
+
     private static let translations: [String: [String: String]] = [
         "en": [
             "mode.media": "Media",

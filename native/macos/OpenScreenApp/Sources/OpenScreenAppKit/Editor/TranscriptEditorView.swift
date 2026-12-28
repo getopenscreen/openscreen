@@ -138,7 +138,7 @@ public struct TranscriptEditorView: View {
                         ("classic", i18n.pick(en: "Classic", fr: "Classique", fa: "کلاسیک")),
                         ("bold", i18n.pick(en: "Bold", fr: "Gras", fa: "ضخیم")),
                         ("minimal", "Minimal"),
-                        ("light", i18n.pick(en: "Light", fr: "Clair", fa: "نازک")),
+                        ("light", i18n.pick(en: "Light", fr: "Clair", fa: "روشن")),
                     ], id: \.0) { styleId, styleLabel in
                         let active = activeStyleId == styleId
                         Button {
@@ -454,7 +454,7 @@ public struct TranscriptEditorView: View {
                 }
 
                 captionSliderRow(
-                    i18n.string("settings.captions.backgroundOpacity", fallback: i18n.pick(en: "Plate opacity", fr: "Opacité du fond", fa: "شفافیت کادر")),
+                    i18n.string("settings.captions.backgroundOpacity", fallback: i18n.pick(en: "Plate opacity", fr: "Opacité du fond", fa: "کدری کادر")),
                     value: Binding(
                         get: { cap.backgroundOpacity },
                         set: { val in

@@ -512,6 +512,13 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertEqual(fa.string("export.exportMp4"), "خروجی MP4")
         XCTAssertEqual(fa.string("settings.mcpTitle"), "سرور MCP")
         XCTAssertEqual(fa.string("inspector.customColor"), "رنگ سفارشی")
+        let englishCatalog = LocalizationManager.builtInTranslations(for: "en")
+        let persianCatalog = LocalizationManager.builtInTranslations(for: "fa")
+        XCTAssertFalse(englishCatalog.isEmpty)
+        for key in englishCatalog.keys.sorted() {
+            let value = persianCatalog[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            XCTAssertFalse(value.isEmpty, "Missing or empty Persian translation for key: \(key)")
+        }
         for key in [
             "rec.source", "rec.chooseSource", "rec.picker.share", "topbar.presets",
             "empty.title", "menu.newProject", "presets.title", "inspector.editClip",

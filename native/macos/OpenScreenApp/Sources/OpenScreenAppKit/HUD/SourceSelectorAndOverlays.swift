@@ -1251,6 +1251,7 @@ private struct TeleprompterTextView: NSViewRepresentable {
 
 private struct NotesTeleprompterView: View {
     @ObservedObject var controller: NotesWindowController
+    @ObservedObject private var i18n = LocalizationManager.shared
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
     private let mint = Color(hex: "#10b981")

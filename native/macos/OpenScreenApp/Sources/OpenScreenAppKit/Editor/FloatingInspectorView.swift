@@ -688,10 +688,10 @@ public struct FloatingInspectorView: View {
                     .osInteractiveCursor()
                     .popover(isPresented: $showCustomGradientPopover, arrowEdge: .leading) {
                         CustomGradientPopoverView(
+                            i18n: i18n,
                             startHex: displayStart,
                             endHex: displayEnd,
                             angleDeg: displayAngle,
-                            isFrench: i18n.currentLocale.hasPrefix("fr"),
                             p: p,
                             onChange: { newStart, newEnd, newAngle in
                                 let css = "linear-gradient(\(Int(newAngle.rounded()))deg, \(newStart) 0%, \(newEnd) 100%)"
@@ -3606,11 +3606,10 @@ private extension FloatingInspectorView {
 }
 
 private struct CustomGradientPopoverView: View {
-    @ObservedObject private var i18n = LocalizationManager.shared
+    @ObservedObject var i18n: LocalizationManager
     let startHex: String
     let endHex: String
     let angleDeg: Double
-    let isFrench: Bool
     let p: ResolvedThemePalette
     let onChange: (String, String, Double) -> Void
 

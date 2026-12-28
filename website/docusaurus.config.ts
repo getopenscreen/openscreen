@@ -323,7 +323,7 @@ export default async function createConfig(): Promise<Config> {
 	return {
 		title: "OpenScreen",
 		tagline: "A free, open-source screen recorder and editor.",
-		favicon: "img/logo-icon.png",
+		favicon: "img/openscreen.svg",
 
 		// Served from the custom domain's root, so baseUrl has to be "/": a
 		// project baseUrl would prefix every asset URL with a path the server has
@@ -609,10 +609,8 @@ export default async function createConfig(): Promise<Config> {
 			navbar: {
 				title: "OpenScreen",
 				logo: {
-					// Explicit intrinsic size: without it the navbar reserves no space
-					// for the mark and the whole bar reflows once the PNG decodes.
 					alt: "OpenScreen logo",
-					src: "img/logo-icon.png",
+					src: "img/openscreen.svg",
 					width: 32,
 					height: 32,
 				},
@@ -652,13 +650,6 @@ export default async function createConfig(): Promise<Config> {
 								position: "left",
 								className: "navbar-link-strong",
 							},
-					{
-						href: `${REPO_URL}/blob/main/ROADMAP.md`,
-						// No noreferrer on links to our own repo: GitHub then credits the visit to the site.
-						rel: "noopener",
-						label: "Roadmap",
-						position: "left",
-					},
 					{ type: "localeDropdown", position: "right" },
 					{
 						// A community link, so it sits with GitHub's and in the same style, not

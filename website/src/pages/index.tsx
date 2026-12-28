@@ -4,7 +4,6 @@ import Translate, { translate } from "@docusaurus/Translate";
 import useDocusaurusContext from "@docusaurus/useDocusaurusContext";
 import Heading from "@theme/Heading";
 import Layout from "@theme/Layout";
-import { Star } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import DemoPrompt from "../components/DemoPrompt";
@@ -12,29 +11,17 @@ import Films from "../components/Films";
 import LaunchFilm from "../components/LaunchFilm";
 import { OpenNews } from "../components/LaunchFilm/NewsLink";
 import PlatformDownload from "../components/PlatformDownload";
+import { StarInvitation, StarLink } from "../components/StarInvitation";
 import type { AppLanguage } from "../lib/release";
 import { jsonLd, softwareApplicationLd } from "../lib/structured-data";
 import styles from "./index.module.css";
-
-function StarLink({ className }: { className: string }) {
-	return (
-		<a
-			className={className}
-			href="https://github.com/getopenscreen/openscreen"
-			target="_blank"
-			rel="noopener"
-		>
-			<Star size="1.1em" aria-hidden="true" />
-			<Translate id="home.github.star">Star on GitHub</Translate>
-		</a>
-	);
-}
 
 export default function Home() {
 	const { siteConfig } = useDocusaurusContext();
 	const languages = (siteConfig.customFields?.appLanguages ?? []) as AppLanguage[];
 	const [newsOpen, setNewsOpen] = useState(false);
-	const [downloadRequested, setDownloadRequested] = useState(false);
+	const [showStar, setShowStar] = useState(false);
+	const inviteToStar = () => setShowStar(true);
 	const [pastTitle, setPastTitle] = useState(false);
 
 	useEffect(() => {
@@ -95,17 +82,11 @@ export default function Home() {
 								</span>
 							</p>
 							<div className={styles.actions}>
-								<PlatformDownload
-									className={styles.primaryCta}
-									onDownload={() => setDownloadRequested(true)}
-								/>
-								<DemoPrompt source="home" />
+								<PlatformDownload className={styles.primaryCta} onDownload={inviteToStar} />
+								<DemoPrompt source="home" onCopied={inviteToStar} />
 							</div>
-							<div className={styles.afterDownload} role="status" aria-atomic="true">
-								<div className={styles.invitation} data-visible={downloadRequested}>
-									<Translate id="home.download.thanks">Thank you!</Translate>
-									<StarLink className={styles.starLink} />
-								</div>
+							<div className={styles.afterAction}>
+								<StarInvitation visible={showStar} />
 							</div>
 						</header>
 						<LaunchFilm newsOpen={newsOpen} closeNews={() => setNewsOpen(false)} />

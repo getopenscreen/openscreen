@@ -43,7 +43,7 @@ const sidebars: SidebarsConfig = {
 				{
 					type: "link",
 					label: "Roadmap",
-					href: "https://github.com/getopenscreen/openscreen/blob/main/ROADMAP.md",
+					href: `https://github.com/getopenscreen/openscreen/blob/${process.env.OPENSCREEN_ROADMAP_REF || "main"}/ROADMAP.md`,
 				},
 			],
 		},

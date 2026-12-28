@@ -1,0 +1,43 @@
+.invitation,
+.starLink {
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+}
+
+.invitation {
+	flex-wrap: wrap;
+	column-gap: 10px;
+	font-size: 14px;
+	line-height: 1.4;
+	padding-block: 0.3em;
+}
+
+/* Preserve the space even when a translation wraps to a second line. */
+.invitation[data-visible="false"] {
+	visibility: hidden;
+	opacity: 0;
+}
+
+.starLink {
+	min-height: 32px;
+	gap: 6px;
+	color: var(--os-accent);
+	font-weight: 560;
+}
+
+.starLink:hover {
+	color: var(--os-accent);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.starLink svg {
+	flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.invitation {
+		transition: opacity 180ms ease-out;
+	}
+}

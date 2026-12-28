@@ -475,7 +475,7 @@
 	bottom: 0;
 	width: 62%;
 	border-radius: 999px;
-	background: var(--os-accent);
+	background: var(--os-brand);
 }
 
 .trackFoot {

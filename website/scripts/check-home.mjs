@@ -23,6 +23,7 @@ async function checkLocale(locale) {
 	const response = await page.goto(path);
 	expect(response.status()).toBe(200);
 	await expect(page.locator("h1")).toHaveText("OpenScreen");
+	await expect(page.locator('a[href$="/ROADMAP.md"]')).toHaveCount(0);
 	await expect(page.locator(".navbar__inner .navbar__title")).toHaveCSS("opacity", "0");
 	await expect(page.locator("#demo a")).toHaveAttribute("href", filmPath);
 	await expect(page.locator("#demo track")).toHaveAttribute("srclang", "en");
@@ -76,6 +77,7 @@ async function checkLocale(locale) {
 	).toBe(true);
 	const menu = page.locator(".navbar__toggle");
 	await menu.press("Enter");
+	await expect(page.locator('.navbar-sidebar a[href$="/ROADMAP.md"]')).toHaveCount(0);
 	await page.locator(".navbar-sidebar .home-news-link").press("Enter");
 	await expect(page.getByRole("dialog")).toBeVisible();
 	await page.keyboard.press("Escape");
@@ -191,6 +193,54 @@ async function checkAgent(viewport) {
 	);
 }
 
+async function checkPrompt() {
+	for (const [path, source] of [
+		["/", "home"],
+		["/docs/guides/agent-demo/", "guide"],
+		["/features/edit-video-with-claude/", "feature"],
+	]) {
+		const page = await browser.newPage({ baseURL, viewport: desktop, reducedMotion: "reduce" });
+		await page.addInitScript(() => {
+			Object.defineProperty(navigator, "clipboard", {
+				value: {
+					async writeText(text) {
+						if (window.denyWrite) throw new Error("Permission denied");
+						window.promptText = text;
+					},
+				},
+			});
+		});
+		await page.goto(path);
+		await expect(page.locator("html")).toHaveAttribute("data-has-hydrated", "true");
+		await page.evaluate(() => document.fonts.ready);
+		const root = page.locator(source === "home" ? "[data-home-hero]" : "main");
+		const button = root.locator(`[data-demo-prompt="${source}"]`);
+		const star = root.getByRole("link", { name: "Star on GitHub", exact: true });
+		await expect(star).toBeHidden();
+		const before = source === "home" ? await page.locator("#demo").boundingBox() : null;
+		await button.press("Enter");
+		await expect(star).toBeVisible();
+		await expect(star).toHaveAttribute("href", "https://github.com/getopenscreen/openscreen");
+		expect(await page.evaluate(() => window.promptText)).toContain("openscreen-mcp");
+		await button.click();
+		await expect(star).toHaveCount(1);
+		if (before) expect((await page.locator("#demo").boundingBox()).y).toBe(before.y);
+		await page.reload();
+		await expect(page.locator("html")).toHaveAttribute("data-has-hydrated", "true");
+		await page.evaluate(() => {
+			window.denyWrite = true;
+		});
+		await button.click();
+		const manual = root.locator("textarea");
+		await expect(manual).toBeFocused();
+		await expect(star).toBeHidden();
+		await manual.dispatchEvent("copy");
+		await expect(star).toBeVisible();
+		await page.close();
+	}
+	console.log("Prompt copy, fallback and single GitHub invitation OK");
+}
+
 async function checkBrand() {
 	const page = await browser.newPage({ baseURL, viewport: desktop, colorScheme: "dark" });
 	await page.goto("/fr/");
@@ -225,6 +275,32 @@ async function checkBrand() {
 	await expect(wordmark).toHaveCSS("transition-duration", "0s");
 	await page.goto("/fr/docs/intro/");
 	await expect(wordmark).toHaveCSS("opacity", "1");
+	const roadmap = page.locator('aside a[href$="/ROADMAP.md"]');
+	await page.locator(".navbar__toggle").click();
+	await expect(page.locator('.navbar-sidebar a[href$="/ROADMAP.md"]')).toBeVisible();
+	await page.keyboard.press("Escape");
+	await page.setViewportSize(desktop);
+	await expect(roadmap).toBeVisible();
+	for (const route of ["/fr/docs/intro/", "/fr/"]) {
+		await page.goto(route);
+		await expect(page.locator("html")).toHaveAttribute("data-has-hydrated", "true");
+		const cta = page.locator(
+			route === "/fr/"
+				? "[data-home-hero] [data-platform-download]"
+				: ".navbar__inner .navbar-download-cta",
+		);
+		for (const colorScheme of ["dark", "light"]) {
+			await page.emulateMedia({ colorScheme });
+			await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+			await expect(logo.locator("img").first()).toHaveAttribute("src", "/fr/img/openscreen.svg");
+			await expect(page.locator("footer img").first()).toHaveAttribute(
+				"src",
+				"/fr/img/openscreen.svg",
+			);
+			await expect(cta).toHaveCSS("background-color", "rgb(0, 156, 101)");
+			await expect(cta).toHaveCSS("color", "rgb(10, 13, 18)");
+		}
+	}
 	await page.close();
 	console.log("Brand reveal on scroll, stable logo, reduced motion and docs OK");
 }
@@ -370,6 +446,7 @@ try {
 	await checkAgent(desktop);
 	await checkAgent({ width: 375, height: 812 });
 	await checkBrand();
+	await checkPrompt();
 	await checkDownloads();
 	await checkFilm();
 } finally {

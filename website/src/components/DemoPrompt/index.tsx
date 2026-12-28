@@ -3,12 +3,17 @@ import { Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { copyDemoPrompt, DEMO_PROMPT } from "../../lib/demo-prompt";
+import { StarInvitation } from "../StarInvitation";
 import styles from "./styles.module.css";
 
-type Props = { source: "home" | "guide" | "feature" };
+type Props =
+	| { source: "home"; onCopied: () => void }
+	| { source: "guide" | "feature"; onCopied?: never };
 
-export default function DemoPrompt({ source }: Props) {
+export default function DemoPrompt({ source, onCopied }: Props) {
 	const [state, setState] = useState<"idle" | "copied" | "manual">("idle");
+	const [showStar, setShowStar] = useState(false);
+	const inviteToStar = onCopied ?? (() => setShowStar(true));
 	const fallback = useRef<HTMLTextAreaElement>(null);
 	const timer = useRef<number | undefined>(undefined);
 
@@ -25,6 +30,7 @@ export default function DemoPrompt({ source }: Props) {
 			return;
 		}
 		setState("copied");
+		inviteToStar();
 		document.dispatchEvent(new CustomEvent("openscreen:prompt-copied", { detail: source }));
 		timer.current = window.setTimeout(() => setState("idle"), 4000);
 	}
@@ -54,9 +60,14 @@ export default function DemoPrompt({ source }: Props) {
 						rows={5}
 						value={DEMO_PROMPT}
 						onFocus={(event) => event.currentTarget.select()}
+						onCopy={(event) => {
+							const { selectionStart, selectionEnd } = event.currentTarget;
+							if (selectionStart === 0 && selectionEnd === DEMO_PROMPT.length) inviteToStar();
+						}}
 					/>
 				</label>
 			)}
+			{showStar && <StarInvitation visible />}
 		</div>
 	);
 }

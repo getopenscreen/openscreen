@@ -28,7 +28,7 @@ const EN_ONLY = "Links to an English-only page.";
  * translated build.
  */
 export default function Footer(): ReactNode {
-	const logoSrc = useBaseUrl("img/logo-icon.png");
+	const logoSrc = useBaseUrl("img/openscreen.svg");
 	const { pathname } = useLocation();
 	const isHome = pathname === useBaseUrl("/");
 

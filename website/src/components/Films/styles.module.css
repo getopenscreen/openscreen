@@ -108,7 +108,7 @@
 	bottom: 0;
 	height: 2px;
 	border-radius: 2px;
-	background: var(--os-accent);
+	background: var(--os-brand);
 }
 
 @media (prefers-reduced-motion: no-preference) {

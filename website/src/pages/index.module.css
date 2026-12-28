@@ -13,7 +13,6 @@
 	--os-nav-bg: #090c0eec;
 	--os-fg-emphasis: #f7fbfb;
 	--os-fg: #ced5d6;
-	--os-accent: #27d399;
 	--ifm-heading-font-family: inherit;
 	--ifm-font-family-base: Geist, system-ui, sans-serif;
 	font-family: var(--ifm-font-family-base);
@@ -25,7 +24,6 @@
 	--os-nav-bg: #ffffffec;
 	--os-fg-emphasis: #101515;
 	--os-fg: #303939;
-	--os-accent: #057355;
 }
 
 /* The body itself is one viewport tall in Docusaurus. Paint its full-height
@@ -81,7 +79,7 @@
 	content: "";
 	width: 7px;
 	height: 7px;
-	background: var(--os-accent);
+	background: var(--os-brand);
 	border-radius: 50%;
 	margin-right: 8px;
 	display: inline-block;
@@ -90,13 +88,13 @@
 
 :global(.navbar__inner .home-news-link) {
 	color: var(--os-accent);
-	background: color-mix(in srgb, var(--os-accent) 9%, transparent);
+	background: color-mix(in srgb, var(--os-brand) 9%, transparent);
 	border-radius: 999px;
 	white-space: nowrap;
 }
 
 :global(.navbar__inner .home-news-link:hover) {
-	background: color-mix(in srgb, var(--os-accent) 16%, transparent);
+	background: color-mix(in srgb, var(--os-brand) 16%, transparent);
 }
 
 :global(.menu__link.home-news-link) {
@@ -188,54 +186,10 @@
 }
 
 /* Reserve the original gap above the film so the invitation doesn't move it. */
-.afterDownload {
+.afterAction {
 	display: grid;
 	place-items: center;
 	min-height: clamp(36px, 3.75vw, 57px);
-}
-
-.invitation,
-.starLink {
-	display: inline-flex;
-	justify-content: center;
-	align-items: center;
-}
-
-.invitation {
-	flex-wrap: wrap;
-	column-gap: 10px;
-	font-size: 14px;
-	line-height: 1.4;
-	padding-block: 0.3em;
-}
-
-/* Preserve the space even when a translation wraps to a second line. */
-.invitation[data-visible="false"] {
-	visibility: hidden;
-	opacity: 0;
-}
-
-.starLink {
-	min-height: 32px;
-	gap: 6px;
-	color: var(--os-accent);
-	font-weight: 560;
-}
-
-.starLink:hover {
-	color: var(--os-accent);
-	text-decoration: underline;
-	text-underline-offset: 3px;
-}
-
-.starLink svg {
-	flex-shrink: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-	.invitation {
-		transition: opacity 180ms ease-out;
-	}
 }
 
 .hero .title {
@@ -296,13 +250,13 @@
 }
 
 .primaryCta {
-	background: var(--os-accent);
-	color: var(--os-bg);
+	background: var(--os-brand);
+	color: var(--os-on-brand);
 }
 
 .primaryCta:hover {
-	background: color-mix(in srgb, var(--os-accent) 87%, var(--os-fg-emphasis));
-	color: var(--os-bg);
+	background: var(--os-brand-hover);
+	color: var(--os-on-brand);
 	text-decoration: none;
 }
 

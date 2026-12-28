@@ -1,13 +1,15 @@
 /**
  * OpenScreen docs site — global theme.
  *
- * Tokens and light/dark values are lifted verbatim from the OpenScreen
- * Design System ("OpenScreen Docs Site.dc.html", claude.ai/design) —
- * same --os-* names, same values, including its light-theme token swap.
- * Infima's variables are retargeted at --os-* instead of layering a
- * separate override on top, so the whole site — navbar, sidebar, TOC,
- * footer, code blocks — inherits the exact design palette in both modes.
+ * The mark, solid buttons and hover state match the native app in both modes.
+ * Links and small labels need more contrast on light and tinted backgrounds.
  */
+
+:root {
+	--os-brand: #009c65;
+	--os-brand-hover: #27aa76;
+	--os-on-brand: #0a0d12;
+}
 
 :root,
 [data-theme="dark"] {
@@ -25,12 +27,11 @@
 	--os-fg: #e9edf3;
 	--os-muted: #828c99;
 	--os-meta: #565f6b;
-	--os-accent: #10b981;
-	--os-brand-lo: #0d986a;
-	--os-accent-soft: rgba(16, 185, 129, 0.14);
-	--os-accent-wash: rgba(16, 185, 129, 0.07);
-	--os-accent-border: rgba(16, 185, 129, 0.26);
-	--os-accent-ring: rgba(16, 185, 129, 0.32);
+	--os-accent: var(--os-brand-hover);
+	--os-accent-soft: color-mix(in srgb, var(--os-brand) 14%, transparent);
+	--os-accent-wash: color-mix(in srgb, var(--os-brand) 7%, transparent);
+	--os-accent-border: color-mix(in srgb, var(--os-brand) 26%, transparent);
+	--os-accent-ring: color-mix(in srgb, var(--os-brand) 32%, transparent);
 	--os-danger: #f87171;
 	--os-danger-soft: rgba(248, 113, 113, 0.14);
 	--os-annotation: #fbbf24;
@@ -57,17 +58,11 @@
 	--os-fg: #3a3f47;
 	--os-muted: #6b7280;
 	--os-meta: #98a0aa;
-	/* Darkened from #0d9668. The design system's light accent measures 3.63:1
-	   against --os-bg, which is a Level AA failure twice over: as inline 12.5px
-	   text (`xattr`, `sudo` in the install panes), and — it being the same pair
-	   of colours either way round — as the fill under the --os-bg label of both
-	   Download buttons. #0a7d57 measures 4.96:1, at the same hue. */
-	--os-accent: #0a7d57;
-	--os-brand-lo: #086b4a;
-	--os-accent-soft: rgba(10, 125, 87, 0.11);
-	--os-accent-wash: rgba(10, 125, 87, 0.06);
-	--os-accent-border: rgba(10, 125, 87, 0.25);
-	--os-accent-ring: rgba(10, 125, 87, 0.28);
+	--os-accent: color-mix(in srgb, var(--os-brand) 72%, black);
+	--os-accent-soft: color-mix(in srgb, var(--os-brand) 11%, transparent);
+	--os-accent-wash: color-mix(in srgb, var(--os-brand) 6%, transparent);
+	--os-accent-border: color-mix(in srgb, var(--os-brand) 25%, transparent);
+	--os-accent-ring: color-mix(in srgb, var(--os-brand) 28%, transparent);
 	--os-danger: #dc2626;
 	--os-danger-soft: rgba(220, 38, 38, 0.11);
 	--os-annotation: #b45309;
@@ -81,7 +76,7 @@
 
 :root {
 	--ifm-color-primary: var(--os-accent);
-	--ifm-color-primary-dark: var(--os-brand-lo);
+	--ifm-color-primary-dark: color-mix(in srgb, var(--os-accent) 90%, black);
 	--ifm-color-primary-darker: color-mix(in srgb, var(--os-accent) 80%, black);
 	--ifm-color-primary-darkest: color-mix(in srgb, var(--os-accent) 65%, black);
 	--ifm-color-primary-light: color-mix(in srgb, var(--os-accent) 85%, white);
@@ -312,8 +307,8 @@ body {
 	gap: 6px;
 	padding: 7px 14px !important;
 	border-radius: 9px;
-	background: var(--os-accent);
-	color: var(--os-bg) !important;
+	background: var(--os-brand);
+	color: var(--os-on-brand) !important;
 	font-size: 12.5px;
 	font-weight: 600;
 }
@@ -332,7 +327,7 @@ body {
 }
 
 .navbar-download-cta:hover {
-	background: var(--os-brand-lo);
+	background: var(--os-brand-hover);
 }
 
 .navbar__items--right {

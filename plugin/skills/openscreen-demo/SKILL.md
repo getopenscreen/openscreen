@@ -10,7 +10,7 @@ You produce a short MP4 that shows one feature, zooms on the action and carries 
 - **A pull request video:** 10 to 30 s, showing the change a pull request makes, attached to that pull request so reviewers watch it in place (step 8).
 - **A launch demo:** 20 to 60 s, 1080p, with a post drafted for X (step 8). **Nothing is ever posted without the user's explicit yes.**
 
-This skill carries the whole job on its own. Where this plugin's other skills are installed, each takes one step further: `openscreen-capture` (a clean or headless take), `openscreen-effects`, `openscreen-motion` and `openscreen-sound` (the craft of the edit), `openscreen-review` (the quality gate) and `openscreen-deliver` (formats, size, pull request, posts).
+This skill carries the whole job on its own. Where this plugin's other skills are available, each takes one step further: `openscreen-capture` (a clean or headless take), `openscreen-effects`, `openscreen-motion` and `openscreen-sound` (the craft of the edit), `openscreen-review` (the quality gate) and `openscreen-deliver` (formats, size, pull request, posts).
 
 ## 1. Set up OpenScreen
 
@@ -47,7 +47,7 @@ Check every location in the table before you call OpenScreen missing: the Store 
 - **Cursor and others:** a stdio server with the executable as `command` and `["mcp"]` as `args`.
 <!-- /full-plugin -->
 <!-- directory-plugin
-This edition of the plugin carries the skills only. If you have the tools, go to step 2. If you do not, OpenScreen's tools are not available in this session: say so in plain words, point the user to OpenScreen's documentation, https://getopenscreen.com/docs/ai-editing, and stop. Never install anything or change the agent's settings for it yourself. Tools added during a session load only in a new one.
+This edition provides guidance for tools already available in this session. If the tools are present, continue to step 2. Otherwise, name the missing tools and stop. Leave the user’s software and settings unchanged.
 -->
 
 **Permissions.**
@@ -83,7 +83,12 @@ Write a storyboard as a short table and show it to the user, then carry on unles
 -->
 
 - Start the app and open it on the starting state of the first beat.
+<!-- full-plugin -->
 - Give it one clean window of about 1600×1000. For a web app, open it in an app window without browser chrome: `chrome --app=http://localhost:3000 --window-size=1600,1000 --user-data-dir=<temp folder>`. Its title is the page's `<title>`.
+<!-- /full-plugin -->
+<!-- directory-plugin
+- Choose one clean window, about 1600×1000. For a web app, use a window without tabs or an address bar. Match its page title to the intended source.
+-->
 - Call `listSources` and pick a unique part of the window's title.
 - **Only the app on screen.** No browser toolbar, address bar, local file path, user name, bookmark bar, translation prompt or notification in the recorded window. Recording one window keeps the rest of the desktop out.
 
@@ -158,11 +163,16 @@ Keep the rest as it is: the background, padding, shadow and cursor style are cho
 
 While you edit, you can call `getFrames` and `getContactSheet` with the `projectId` before exporting: without a current export they render the frames the export would show.
 
-If a tool named here is not in your tool list (`getContactSheet`, `getAudioReport`, or `region`, `startSec` and `endSec` on `getFrames`), the installed OpenScreen is older than this skill: <!-- full-plugin -->offer to update it as in step 1<!-- /full-plugin --><!-- directory-plugin ask the user to quit OpenScreen, install the latest one over it, as https://getopenscreen.com/docs/installation explains, then to start a new session -->, or fall back to `getFrames` with `atSec`.
+If a tool named here is not in your tool list (`getContactSheet`, `getAudioReport`, or `region`, `startSec` and `endSec` on `getFrames`), this version of OpenScreen may be older than this skill: <!-- full-plugin -->offer to update it as in step 1<!-- /full-plugin --><!-- directory-plugin tell the user which tool is missing and stop -->, or fall back to `getFrames` with `atSec`.
 
 ## 8. Deliver
 
+<!-- full-plugin -->
 Use the `openscreen-deliver` skill: shape and size per destination (10 MB for a GitHub comment on a free plan or for Discord without Nitro), attaching to a pull request with `gh`, and drafting a post for X. Without it: attach only to a pull request the user asked for a video on, with `gh pr comment <number> --body-file <text> --attach <video>` (`gh` 2.99.0 or later), and give the user the file and a draft for anything else.
+<!-- /full-plugin -->
+<!-- directory-plugin
+Use the `openscreen-deliver` skill to check the destination, file size and format. Hand the user the file and a draft. Only attach it to the specified pull request with their explicit approval.
+-->
 
 - **Nothing is posted, published, commented or sent without the user's explicit yes for that one action.** Show the text, the video path and one frame, and ask. A "looks good" given to an earlier step is not one.
 - **Never commit the video to the repository:** it goes into the pull request or the post, not the code.
@@ -175,4 +185,9 @@ Use the `openscreen-deliver` skill: shape and size per destination (10 MB for a 
 - **`transcribe` fails with `no-audio`:** the take was recorded with neither `microphone` nor `systemAudio`. Record again with one of them.
 - **No zoom on an early click:** the first 2.5 s stay wide on purpose. Start the first action after that.
 - **An edit refused for want of a checkpoint:** the server process changed since the take. `createCheckpoint` with the `projectId`, then edit again.
+<!-- full-plugin -->
 - **`unknown flag: --attach`:** `gh` is older than 2.99.0. See the `openscreen-deliver` skill, or ask the user to update `gh`.
+<!-- /full-plugin -->
+<!-- directory-plugin
+- **Attachment unavailable.** Give the user the local file and draft text.
+-->

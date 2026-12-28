@@ -72,6 +72,11 @@ const DANGLING = [
 	/\bicon\.png\b/i,
 ];
 
+// The directory checks prose too, including harmless setup examples. Keep
+// prerequisites in the README and use only already available tools in skills.
+const SETUP_OR_COMMAND =
+	/\b(?:install(?:s|ed|ing|ation|er)?|download(?:s|ed|ing)?|npm|npx|winget|brew|curl|wget)\b|\b(?:gh pr|git add|chrome --app|ffmpeg -i)\b|\.mcp\.json\b/i;
+
 // The directory refuses plugins that generate music from a prompt. These are
 // checked on each prose block, so a sentence that wraps still counts but two
 // list items or paragraphs never join. "Composite" is not music.
@@ -197,6 +202,11 @@ export function buildPluginMirror(pluginDir, outDir, { edition = "directory", li
 				if (MUSIC_MAKING.some((rule) => rule.test(block)))
 					problems.push(`${file}: describes making music, which the directory refuses: ${block}`);
 			}
+		}
+		const command = text.match(SETUP_OR_COMMAND);
+		if (command) problems.push(`${file}: setup or command in directory text: ${command[0]}`);
+		if (file.startsWith("skills/") && /https?:\/\//i.test(text)) {
+			problems.push(`${file}: move web addresses to the top-level README`);
 		}
 	}
 	if (problems.length)

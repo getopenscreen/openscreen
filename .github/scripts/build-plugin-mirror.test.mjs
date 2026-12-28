@@ -81,6 +81,28 @@ describe("buildPluginMirror", () => {
 		);
 	});
 
+	it.each([
+		["README.md", "Install this package."],
+		["skills/demo/references/actions.md", "Download a newer version."],
+		["skills/demo/SKILL.md", "Run `gh pr comment`."],
+		[".claude-plugin/plugin.json", '{"name":"demo","description":"Run npm"}'],
+	])("rejects setup steps and shell commands in %s", (file, text) => {
+		write(file, text);
+		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
+			/setup or command/,
+		);
+	});
+
+	it("allows README links and full-only commands, but rejects links inside skills", () => {
+		write("README.md", "[Guide](https://getopenscreen.com/docs/)");
+		write("skills/demo/SKILL.md", "<!-- full-plugin -->Run gh pr view<!-- /full-plugin -->");
+		buildPluginMirror(join(dir, "plugin"), join(dir, "out"));
+		write("skills/demo/SKILL.md", "Read https://getopenscreen.com/docs/");
+		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
+			/top-level README/,
+		);
+	});
+
 	it("refuses a file the directory does not accept", () => {
 		write("skills/demo/tool.py", "print(1)\n");
 		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(/tool\.py/);

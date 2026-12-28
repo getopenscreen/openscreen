@@ -4,9 +4,9 @@
 //
 //   node .github/scripts/build-plugin-mirror.mjs <plugin dir> <out dir> [--edition full|directory]
 //
-// The directory accepts a local MCP server and any file that is not text, JSON, YAML
-// or an image only from Verified organizations. Until getopenscreen is one, the
-// mirror carries the "directory" edition: the skills alone, without the server's
+// The directory restricts local MCP servers to Verified organizations. Until
+// getopenscreen is one, the mirror carries the text-only "directory" edition:
+// the skills alone, without the server's
 // launcher (.mcp.json, scripts/) or the headless capture script. The "full" edition
 // is plugin/ as it is, less evals/.
 //
@@ -40,13 +40,11 @@ const FULL = /<!-- full-plugin -->([\s\S]*?)<!-- \/full-plugin -->\n?/g;
 const DIRECTORY = /<!-- directory-plugin(?:\n([\s\S]*?)-->\n?| (.*?) -->)/g;
 const MARKER = /<!-- \/?(full-plugin|directory-plugin)\b/;
 
-// What the directory accepts from an organization that is not Verified.
-const ALLOWED = /\.(md|txt|json|ya?ml|png|jpe?g|gif|webp|ico)$/i;
+// Keep the directory edition text-only. Even a single icon can fail review when
+// a skill mentions an image filename, including examples of GIF exports.
+const ALLOWED = /\.(md|txt|json|ya?ml)$/i;
 const ALLOWED_NAMES = new Set(["LICENSE", ".gitignore"]);
-// Paths the directory edition leaves out: the server's launcher and every script, and
-// the Codex manifest, which Claude does not read. It points at the icon, and the
-// directory refuses an icon that any text points to.
-const DIRECTORY_DROPS = [".mcp.json", "scripts", ".codex-plugin"];
+const DIRECTORY_DROPS = [".mcp.json", "scripts", ".codex-plugin", ".claude-plugin/icon.png"];
 // Manifest fields the directory refuses from an unverified organization. Claude Code
 // reads `network` (the hosts the plugin reaches), but the directory does not list it.
 const DIRECTORY_MANIFEST_DROPS = ["network"];
@@ -178,10 +176,9 @@ export function buildPluginMirror(pluginDir, outDir, { edition = "directory", li
 		const path = join(outDir, file);
 		const name = file.split(/[\\/]/).pop();
 		if (!ALLOWED.test(name) && !ALLOWED_NAMES.has(name)) {
-			problems.push(`${file}: not a file the directory accepts from an unverified organization`);
+			problems.push(`${file}: unsupported file in the text-only directory edition`);
 			continue;
 		}
-		if (!/\.(md|txt|json|ya?ml)$/i.test(name) && !ALLOWED_NAMES.has(name)) continue;
 		let text = readFileSync(path, "utf8");
 		if (text.startsWith("#!")) problems.push(`${file}: starts with #!`);
 		if (name.endsWith(".md")) {

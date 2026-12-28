@@ -69,6 +69,7 @@ describe("portable OpenScreen 3 preview", () => {
 			"wgc-capture.exe",
 			"whisper-stt-server.exe",
 		]);
+		expect(names).toContain("public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx");
 		expect(names).toContain(
 			"public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
 		);

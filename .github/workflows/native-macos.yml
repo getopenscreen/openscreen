@@ -114,6 +114,7 @@ jobs:
           test -f "$RESOURCES/fonts/Inter-Regular.ttf"
           test -f "$RESOURCES/cursors/default/arrow.png"
           test -f "$RESOURCES/sounds/click-down.wav"
+          test -f "$RESOURCES/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx"
           test -f "$RESOURCES/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx"
           if [ "${{ runner.arch }}" = "ARM64" ]; then
             test -f "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/Frameworks/libonnxruntime.dylib"

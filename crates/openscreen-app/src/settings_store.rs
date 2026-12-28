@@ -5637,13 +5637,22 @@ pub fn ensure_onnx_runtime_env() -> Option<PathBuf> {
         .clone()
 }
 
-/// Resolve the MediaPipe selfie segmentation ONNX model shipped under `public/mediapipe/`.
+/// Resolve the bundled webcam segmentation ONNX model shipped under `public/mediapipe/`.
+///
+/// Prefers the bundled Apache-2.0 Pro model (`pp_humansegv2_lite_320x192.onnx`), falling back
+/// cleanly to the legacy `selfie_segmentation_landscape.onnx` if an older staging dir is used.
 pub fn resolve_selfie_segmentation_model() -> Option<PathBuf> {
-    let resolved = resolve_bundled_asset_path(
+    for rel in [
+        "mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx",
         "mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
-    );
-    let p = PathBuf::from(&resolved);
-    p.is_file().then_some(p)
+    ] {
+        let resolved = resolve_bundled_asset_path(rel);
+        let p = PathBuf::from(&resolved);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Whether both ONNX Runtime shared library and selfie segmentation model are present on disk.

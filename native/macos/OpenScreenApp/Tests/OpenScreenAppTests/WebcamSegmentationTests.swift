@@ -81,6 +81,28 @@ final class WebcamSegmentationTests: XCTestCase {
         )
     }
 
+    func testOnnxProbePrefersBundledPpHumanSegModelOverLegacy() throws {
+        let (root, bundle) = try makeTemporaryAppBundle(
+            runtimeRelPath: "Frameworks/libonnxruntime.dylib",
+            modelRelPath: "mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx"
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let resourcesDir = try XCTUnwrap(bundle.resourceURL)
+        let proModel = resourcesDir.appendingPathComponent(
+            "mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx"
+        )
+        try Data("onnx-pro".utf8).write(to: proModel)
+
+        let modelPath = try XCTUnwrap(
+            OnnxSegmentationProbe.resolveModelPath(configDir: nil, bundle: bundle, environment: [:])
+        )
+        XCTAssertTrue(
+            modelPath.hasSuffix("mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx"),
+            "Expected pro PP-HumanSegV2-Lite model to be preferred, got: \(modelPath)"
+        )
+    }
+
     func testOnnxProbeSupportsMacOsDirDylibEnvVarAndDevPublicModel() throws {
         let (root, bundle) = try makeTemporaryAppBundle(
             runtimeRelPath: "MacOS/libonnxruntime.dylib",

@@ -100,6 +100,7 @@ export function previewInputs(exe, runtime) {
 	]) {
 		asset(`cursors/default/${shape}.png`);
 	}
+	asset("mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx");
 	asset("mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx");
 	asset("sounds/click-down.wav");
 	asset("sounds/click-up.wav");

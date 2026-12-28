@@ -85,7 +85,22 @@ generated at build time and shipped beside this file.
   path for the mask yet.
 - The segmentation model it runs is a separate component, immediately below.
 
-## MediaPipe Selfie Segmentation — model weights
+## PaddleSeg PP-HumanSegV2-Lite — primary webcam segmentation model
+
+- **Component**: `pp_humansegv2_lite_320x192.onnx` (5.78 MB, SHA-256
+  `e81e3965c0fcc89f68a232fc2687dffb2ad4150962ac117bbea9cd203874229b`), shipped under
+  `resources/mediapipe/selfie_segmentation/` (Electron) and
+  `public/mediapipe/selfie_segmentation/` (native Windows/macOS/Linux bundles).
+- **License**: Apache-2.0 — <https://github.com/PaddlePaddle/PaddleSeg> (`release/2.10`).
+  Copyright PaddlePaddle Authors.
+- **Provenance**: derived from PaddleSeg's official Apache-2.0 archive
+  `human_pp_humansegv2_lite_192x192_inference_model_with_softmax.zip` (SHA-256
+  `9d86bc9c86c282cc2e92eaa089b96e18d30776c6ca745be18e6251a4e2a00110`) via
+  `scripts/convert-pphumanseg-to-onnx.py`, which fixes the static input extent to
+  16:9 `320x192`, repairs SPPM pooling kernels for static ONNX Runtime execution,
+  swaps the input convolution from BGR to RGB, and compresses weight storage to FP16.
+
+## MediaPipe Selfie Segmentation — legacy model weights
 
 - **Components**: `selfie_segmentation.tflite`,
   `selfie_segmentation_landscape.tflite` and the `selfie_segmentation_landscape.onnx`

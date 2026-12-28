@@ -78,6 +78,10 @@ public enum NativeUpdateChecker {
 
 public enum OnnxSegmentationProbe {
     private static let modelRelativePaths: [String] = [
+        "mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx",
+        "public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx",
+        "models/pp_humansegv2_lite_320x192.onnx",
+        "pp_humansegv2_lite_320x192.onnx",
         "mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
         "public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
         "models/selfie_segmentation_landscape.onnx",
@@ -162,8 +166,9 @@ public enum OnnxSegmentationProbe {
         return nil
     }
 
-    /// Resolves the bundled MediaPipe selfie segmentation `.onnx` model from `Bundle.main.resourceURL`
-    /// (`mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx`), `configDir`, or dev `public/`.
+    /// Resolves the bundled webcam segmentation `.onnx` model from `Bundle.main.resourceURL`
+    /// (`mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx`, falling back to
+    /// `selfie_segmentation_landscape.onnx`), `configDir`, or dev `public/`.
     public static func resolveModelPath(
         configDir: URL? = nil,
         bundle: Bundle = .main,
@@ -194,11 +199,14 @@ public enum OnnxSegmentationProbe {
             }
         }
         for anc in ancestorDirectories(from: bundle) {
-            let devModel = anc.appendingPathComponent(
-                "public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx"
-            )
-            if isRegularFile(devModel, fileManager: fm) {
-                return devModel.path
+            for rel in [
+                "public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx",
+                "public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
+            ] {
+                let devModel = anc.appendingPathComponent(rel)
+                if isRegularFile(devModel, fileManager: fm) {
+                    return devModel.path
+                }
             }
         }
         return nil

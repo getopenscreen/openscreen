@@ -45,6 +45,9 @@ const WINDOWS_SRC_DIR = "crates/openscreen-win/src";
 const WINDOWS_TESTS_DIR = "crates/openscreen-win/tests";
 const WINDOWS_BRIDGE_REL = "crates/openscreen-win/src/compositor_bridge.rs";
 const WINDOWS_PACKAGE_PS1_REL = "crates/openscreen-win/scripts/package-windows-native.ps1";
+const LINUX_PACKAGE_SH_REL = "native/linux/scripts/package-linux-native.sh";
+const BUNDLED_CUTOUT_MODEL_REL =
+	"public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx";
 
 // Non-rendering project metadata keys legitimately stored inside `doc.legacy_editor`
 // (STT vocabulary, TTS voice/provider preferences). Every rendering/effect key MUST
@@ -1454,6 +1457,22 @@ function checkLinuxInvariants(root, scannedSet, findings) {
 		const { lineIdx, tokens, matchPair, parentOpen, testMask } = getParsedRust(full);
 		checkLinuxBlurUnitWrites(rel, tokens, matchPair, parentOpen, testMask, lineIdx, report);
 	}
+
+	// 6. Verify `package-linux-native.sh` stages the bundled pro webcam cutout model
+	const linuxPkgFull = join(root, LINUX_PACKAGE_SH_REL);
+	if (existsSync(linuxPkgFull)) {
+		scannedSet.add(LINUX_PACKAGE_SH_REL);
+		const raw = readCached(linuxPkgFull);
+		const lineIdx = buildLineIndex(raw);
+		if (!raw.includes("pp_humansegv2_lite_320x192.onnx")) {
+			report(
+				LINUX_PACKAGE_SH_REL,
+				1,
+				"`package-linux-native.sh` must stage `public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx` so packaged Linux builds ship bundled offline webcam cutout.",
+				lineIdx,
+			);
+		}
+	}
 }
 
 /**
@@ -1802,6 +1821,21 @@ function checkWindowsInvariants(root, scannedSet, findings) {
 				1,
 				`\`package-windows-native.ps1\` omits required \`public/\` asset directories: ${missingSubdirs.join(", ")}.`,
 				lineIdx,
+			);
+		}
+		if (!copiesWholePublicDir && !stripped.includes("pp_humansegv2_lite_320x192.onnx")) {
+			report(
+				WINDOWS_PACKAGE_PS1_REL,
+				1,
+				"`package-windows-native.ps1` must stage `public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx` so packaged Windows builds ship bundled offline webcam cutout.",
+				lineIdx,
+			);
+		}
+		if (!existsSync(join(root, BUNDLED_CUTOUT_MODEL_REL))) {
+			report(
+				BUNDLED_CUTOUT_MODEL_REL,
+				1,
+				`Missing bundled Apache-2.0 webcam cutout model: ${BUNDLED_CUTOUT_MODEL_REL}`,
 			);
 		}
 	}

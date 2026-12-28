@@ -74,10 +74,13 @@ cp -a "$RUNTIMES"/lib{ggml*,whisper,parakeet,gomp}.so* "$STAGE_DIR/usr/bin/"
   fi
 )
 mkdir -p "$STAGE_DIR/usr/share/openscreen/public/mediapipe/selfie_segmentation"
-install -m 0644 "$ROOT_DIR/public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx" \
+install -m 0644 \
+  "$ROOT_DIR/public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx" \
+  "$ROOT_DIR/public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx" \
   "$STAGE_DIR/usr/share/openscreen/public/mediapipe/selfie_segmentation/"
 cp -R "$ROOT_DIR/public/"{wallpapers,cursors,sounds,fonts} "$STAGE_DIR/usr/share/openscreen/public/"
 cp -R "$ROOT_DIR/src/i18n/locales" "$STAGE_DIR/usr/share/openscreen/"
+test -r "$STAGE_DIR/usr/share/openscreen/public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx"
 test -r "$STAGE_DIR/usr/share/openscreen/public/wallpapers/wallpaper9.jpg"
 test -r "$STAGE_DIR/usr/share/openscreen/public/wallpapers/wallpaper11.jpg"
 test -r "$STAGE_DIR/usr/share/openscreen/public/cursors/default/arrow.png"

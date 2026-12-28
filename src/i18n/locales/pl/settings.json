@@ -406,7 +406,11 @@
 		"resetAudio": "Resetuj",
 		"systemSound": "Dźwięk systemu",
 		"clipSound": "Dźwięk klipu",
-		"mixHelp": "Dostosuj głośność wybranego klipu i popraw swój głos."
+		"mixHelp": "Dostosuj głośność wybranego klipu i popraw swój głos.",
+		"echoCancellation": "Redukcja echa głośników",
+		"echoCancellationHint": "Usuwa przesłuch głośników z mikrofonu bez ściszania dźwięku systemu",
+		"echoCancellationNoRef": "Brak ścieżki referencyjnej dźwięku systemu w tym nagraniu",
+		"echoCancellationProcessing": "Usuwanie echa głośników…"
 	},
 	"language": {
 		"title": "Język"

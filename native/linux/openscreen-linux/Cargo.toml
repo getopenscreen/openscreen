@@ -39,3 +39,21 @@ opt-level = 3
 
 [profile.dev.package.tract-onnx]
 opt-level = 3
+
+[profile.dev.package.sonora]
+opt-level = 3
+
+[profile.dev.package.sonora-aec3]
+opt-level = 3
+
+[profile.dev.package.sonora-common-audio]
+opt-level = 3
+
+[profile.dev.package.sonora-fft]
+opt-level = 3
+
+[profile.dev.package.sonora-simd]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3

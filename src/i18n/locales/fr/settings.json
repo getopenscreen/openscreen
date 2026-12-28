@@ -406,7 +406,11 @@
 		"resetAudio": "Réinitialiser",
 		"systemSound": "Son du système",
 		"clipSound": "Son du clip",
-		"mixHelp": "Réglez les volumes du clip sélectionné et améliorez la voix."
+		"mixHelp": "Réglez les volumes du clip sélectionné et améliorez la voix.",
+		"echoCancellation": "Annulation d’écho haut-parleur",
+		"echoCancellationHint": "Supprime l’écho des haut-parleurs du micro sans baisser le son système",
+		"echoCancellationNoRef": "Aucune référence audio système dans cet enregistrement",
+		"echoCancellationProcessing": "Suppression de l’écho…"
 	},
 	"language": {
 		"title": "Langue"

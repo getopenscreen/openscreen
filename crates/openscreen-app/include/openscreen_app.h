@@ -376,6 +376,12 @@ struct OsStatus os_app_acp_poll_events_json(
     struct OsAcpController *acp,
     struct OsOwnedStr *out_json);
 void os_app_acp_disconnect(struct OsAcpController *acp);
+struct OsStatus os_app_aec_poll_doc_json(
+    const struct OsDocument *doc,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_aec_ensure_doc_json(
+    const struct OsDocument *doc,
+    struct OsOwnedStr *out_json);
 
 #ifdef __cplusplus
 }

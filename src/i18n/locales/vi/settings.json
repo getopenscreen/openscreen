@@ -406,7 +406,11 @@
 		"resetAudio": "Đặt lại",
 		"systemSound": "Âm thanh hệ thống",
 		"clipSound": "Âm thanh clip",
-		"mixHelp": "Điều chỉnh âm lượng của clip đã chọn và cải thiện giọng nói."
+		"mixHelp": "Điều chỉnh âm lượng của clip đã chọn và cải thiện giọng nói.",
+		"echoCancellation": "Khử tiếng vang loa",
+		"echoCancellationHint": "Loại bỏ tiếng loa lọt vào micro mà không làm giảm âm thanh hệ thống",
+		"echoCancellationNoRef": "Bản ghi này không có âm thanh hệ thống tham chiếu",
+		"echoCancellationProcessing": "Đang khử tiếng vang loa…"
 	},
 	"language": {
 		"title": "Ngôn ngữ"

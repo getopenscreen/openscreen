@@ -406,7 +406,11 @@
 		"resetAudio": "Herstellen",
 		"systemSound": "Systeemgeluid",
 		"clipSound": "Clipgeluid",
-		"mixHelp": "Pas de volumes van de geselecteerde clip aan en verbeter je stem."
+		"mixHelp": "Pas de volumes van de geselecteerde clip aan en verbeter je stem.",
+		"echoCancellation": "Luidsprekerecho-onderdrukking",
+		"echoCancellationHint": "Verwijdert luidsprekerecho uit je microfoon zonder systeemaudio te dempen",
+		"echoCancellationNoRef": "Geen systeemaudioreferentie in deze opname",
+		"echoCancellationProcessing": "Luidsprekerecho verwijderen…"
 	},
 	"language": {
 		"title": "Taal"

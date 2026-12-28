@@ -278,6 +278,7 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
                 ctrl("hud.dev.countdown_toggle", "Device Settings", "3s Countdown", Some("editor.rec.countdown"), Toggle, All, &[Always], &[], None),
                 ctrl("hud.dev.auto_zoom_toggle", "Device Settings", "Auto-zoom on clicks", None, Toggle, All, &[WhenEditableCursorEnabled], &[], None),
                 ctrl("hud.dev.keystrokes_toggle", "Device Settings", "Show keystrokes", Some("editor.rec.keystrokeOverlay"), Toggle, All, &[Always], &[], Some("PR #1633 opt-in sanitized shortcut keystroke capture (off by default)")),
+                ctrl("hud.device.echo_cancellation", "Device Settings", "Speaker echo cancellation", Some("settings.audio.echoCancellation"), Toggle, All, &[WhenMicEnabled], &[], Some("Pre-enables pure-Rust AEC3 and captures silent system loopback reference when Mic is ON and System audio is OFF")),
                 ctrl("hud.dev.check_updates_btn", "Device Settings", "Check for updates", None, Button, All, &[WhenIdle, NotManagedChannel], &[], None),
                 // Camera Bubble & Notes
                 ctrl("hud.cam_bubble.controls", "Camera Bubble", "Floating camera hover controls (resize/close/drag)", None, Button, All, &[WhenHasCamera], &[], None),
@@ -406,6 +407,7 @@ pub fn canonical_ui_spec() -> UiSpecDocument {
                 ctrl("lay.onnx_bg_mode", "Camera / Layout", "Webcam AI background mode (Original / Cutout / Blur / Custom)", None, Tab, All, &[WhenEditMode, WhenOnnxAvailable], &["Original", "Cutout", "Blur", "Custom"], None),
                 ctrl("lay.framing_crop_interactive", "Camera / Layout", "Interactive webcam crop framing box + Reset", None, Canvas, All, &[WhenEditMode], &[], None),
                 ctrl("aud.controls", "Audio", "Volume and mute of each sound of the selected clip", None, Slider, All, &[WhenEditMode], &[], None),
+                ctrl("insp.audio.echo_cancellation", "Audio", "Speaker echo cancellation", Some("settings.audio.echoCancellation"), Toggle, All, &[WhenEditMode], &[], Some("Pure-Rust WebRTC AEC3 on separated 48 kHz stems; shows subtle hint when clip has no system-audio reference")),
                 ctrl("cur.controls", "Cursor", "Show, Auto-hide, Style grid, Size, Smoothing, Motion blur, Click bounce, Impact", None, Slider, All, &[WhenEditMode, WhenHasCursor], &[], None),
                 ctrl("cur.click_sound", "Cursor", "Click sound toggle + volume gain", None, Toggle, All, &[WhenEditMode, WhenHasCursor], &[], None),
                 ctrl("cur.types_override", "Cursor", "Per-cursor-type override grid", None, List, All, &[WhenEditMode, WhenHasCursor], &[], None),

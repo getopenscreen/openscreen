@@ -83,6 +83,11 @@ pub struct SceneClipSound {
     pub path: String,
     /// `[source second, level]`, straight from one point to the next.
     pub line: Vec<[f64; 2]>,
+    /// True when this stem carries the microphone voice (`-voice.wav` / `-voice-aec.wav`)
+    /// separated from system audio so `VoiceEnhanceDsp` chains on voice without mangling
+    /// stereo system audio.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_voice: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -510,6 +515,8 @@ pub struct SceneAudio {
     pub gain_db: f32,
     #[serde(default)]
     pub voice_enhance: bool,
+    #[serde(default)]
+    pub echo_cancellation: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -758,15 +765,35 @@ pub fn audio_gain_linear(doc: &AxcutDocument) -> f32 {
     }
 }
 
-fn clip_sounds(sound: &ClipSound, mix: &str, window: [f64; 2]) -> Vec<SceneClipSound> {
-    let line = |curve| clip_sound::points(sound.line(curve), window).into_iter().map(|(t, l)| [t, l]).collect();
-    if !sound.apart {
-        return vec![SceneClipSound { path: mix.to_owned(), line: line(Curve::Voice) }];
+fn clip_sounds(
+    sound: &ClipSound,
+    mix: &str,
+    window: [f64; 2],
+    echo_cancellation: bool,
+) -> Vec<SceneClipSound> {
+    let line = |curve| {
+        clip_sound::points(sound.line(curve), window)
+            .into_iter()
+            .map(|(t, l)| [t, l])
+            .collect()
+    };
+    let aec_ready = echo_cancellation && crate::take_sounds::aec_voice_ready(std::path::Path::new(mix));
+    if !sound.apart && !aec_ready {
+        return vec![SceneClipSound {
+            path: mix.to_owned(),
+            line: line(Curve::Voice),
+            is_voice: false,
+        }];
     }
-    let [voice, system] = crate::take_sounds::played_apart(mix);
-    [(voice, Curve::Voice), (system, Curve::Others)].into_iter()
+    let [voice, system] = crate::take_sounds::played_apart_with_aec(mix, echo_cancellation);
+    [(voice, Curve::Voice, true), (system, Curve::Others, false)]
+        .into_iter()
         // An empty path is a source that recorded nothing: the clip keeps its silence.
-        .map(|(path, curve)| SceneClipSound { path: path.unwrap_or_default(), line: line(curve) })
+        .map(|(path, curve, is_voice)| SceneClipSound {
+            path: path.unwrap_or_default(),
+            line: line(curve),
+            is_voice,
+        })
         .collect()
 }
 
@@ -805,6 +832,13 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
     let assets: HashMap<&str, &AxcutAsset> =
         doc.assets.iter().map(|a| (a.id.as_str(), a)).collect();
     let has_audio = !recording_muted(doc);
+    let echo_cancellation = crate::take_sounds::echo_cancellation_enabled(doc);
+    let voice_enhance = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|m| m.get("voiceEnhance"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     resolve_visible_clips(doc)
         .into_iter()
@@ -832,6 +866,45 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
                 .source_end_sec
                 .or(asset.duration_sec)
                 .unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec));
+            let sounds = if let Some(s) = clip.sound.as_ref() {
+                clip_sounds(
+                    s,
+                    &asset.original_path,
+                    [clip.source_start_sec, source_end_sec],
+                    echo_cancellation,
+                )
+            } else if echo_cancellation
+                && crate::take_sounds::aec_voice_ready(std::path::Path::new(&asset.original_path))
+            {
+                let default_apart = ClipSound {
+                    apart: true,
+                    ..Default::default()
+                };
+                clip_sounds(
+                    &default_apart,
+                    &asset.original_path,
+                    [clip.source_start_sec, source_end_sec],
+                    true,
+                )
+            } else if voice_enhance
+                && crate::take_sounds::has_aec_reference(std::path::Path::new(&asset.original_path))
+            {
+                // When Voice Enhance is active on a take with separated mic + system stems,
+                // keep them apart so DeepFilterNet3 processes voice only and leaves stereo
+                // system audio untouched.
+                let default_apart = ClipSound {
+                    apart: true,
+                    ..Default::default()
+                };
+                clip_sounds(
+                    &default_apart,
+                    &asset.original_path,
+                    [clip.source_start_sec, source_end_sec],
+                    false,
+                )
+            } else {
+                Vec::new()
+            };
             Some(SceneClip {
                 screen_path: asset.original_path.clone(),
                 webcam_path,
@@ -839,9 +912,7 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
                 source_end_sec,
                 webcam_offset_sec,
                 has_audio: clip_has_audio,
-                sounds: clip.sound.as_ref().map(|s| {
-                    clip_sounds(s, &asset.original_path, [clip.source_start_sec, source_end_sec])
-                }).unwrap_or_default(),
+                sounds,
             })
         })
         .collect()
@@ -1584,6 +1655,10 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .and_then(|m| m.get("voiceEnhance"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let echo_cancellation = legacy
+        .and_then(|m| m.get("echoCancellation"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // The clips already omit the recording when muted. Applying that switch
     // to the master gain would also silence narration, music and clicks.
     let output_gain_db = legacy
@@ -2161,6 +2236,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         audio: SceneAudio {
             gain_db: output_gain_db,
             voice_enhance,
+            echo_cancellation,
         },
         audio_tracks,
         primary_mutes,

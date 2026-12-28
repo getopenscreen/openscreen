@@ -543,6 +543,8 @@ pub struct RecordingPrefs {
     #[serde(default)]
     pub keystroke_overlay_enabled: bool,
     #[serde(default)]
+    pub echo_cancellation: bool,
+    #[serde(default)]
     pub countdown_sec: u8,
     #[serde(default)]
     pub recordings_dir: Option<String>,
@@ -637,6 +639,7 @@ impl Default for RecordingPrefs {
             auto_zoom: true,
             hide_desktop_icons: false,
             keystroke_overlay_enabled: false,
+            echo_cancellation: false,
             countdown_sec: 0,
             recordings_dir: None,
             ui_locale: None,
@@ -702,6 +705,8 @@ struct PersistedRecordingSettings {
     hide_desktop_icons: bool,
     #[serde(default)]
     keystroke_overlay_enabled: bool,
+    #[serde(default)]
+    echo_cancellation: bool,
     #[serde(default)]
     successful_exports: u32,
     #[serde(default)]
@@ -905,6 +910,7 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
                 auto_zoom: parsed.auto_zoom.unwrap_or(true),
                 hide_desktop_icons: parsed.hide_desktop_icons,
                 keystroke_overlay_enabled: parsed.keystroke_overlay_enabled,
+                echo_cancellation: parsed.echo_cancellation,
                 countdown_sec: parsed.rec_countdown_sec,
                 recordings_dir: parsed.recordings_dir,
                 ui_locale: parsed.ui_locale,
@@ -980,6 +986,7 @@ pub fn save_persisted_settings(
             auto_zoom: Some(settings.recording_prefs.auto_zoom),
             hide_desktop_icons: settings.recording_prefs.hide_desktop_icons,
             keystroke_overlay_enabled: settings.recording_prefs.keystroke_overlay_enabled,
+            echo_cancellation: settings.recording_prefs.echo_cancellation,
             successful_exports: settings.successful_exports,
             star_prompt_dismissed: settings.star_prompt_dismissed,
             ui_locale: settings.recording_prefs.ui_locale.clone(),
@@ -5909,6 +5916,7 @@ mod tests {
                 auto_zoom: false,
                 hide_desktop_icons: true,
                 keystroke_overlay_enabled: true,
+                echo_cancellation: true,
                 countdown_sec: 3,
                 recordings_dir: Some("D:\\Captures".into()),
                 ui_locale: Some("fr".into()),

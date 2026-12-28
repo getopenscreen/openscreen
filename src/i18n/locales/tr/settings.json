@@ -406,7 +406,11 @@
 		"resetAudio": "Sıfırla",
 		"systemSound": "Sistem sesi",
 		"clipSound": "Klip sesi",
-		"mixHelp": "Seçili klibin ses düzeylerini ayarlayın ve sesinizi iyileştirin."
+		"mixHelp": "Seçili klibin ses düzeylerini ayarlayın ve sesinizi iyileştirin.",
+		"echoCancellation": "Hoparlör yankı engelleme",
+		"echoCancellationHint": "Sistem sesini kısmadan hoparlör yankısını mikrofondan temizler",
+		"echoCancellationNoRef": "Bu kayıtta sistem sesi referansı yok",
+		"echoCancellationProcessing": "Hoparlör yankısı temizleniyor…"
 	},
 	"language": {
 		"title": "Dil"

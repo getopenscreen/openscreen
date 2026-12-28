@@ -304,6 +304,15 @@ pub fn export_project_native_cancellable(
             job.render()?;
         }
     }
+    // Synchronous cancellable AEC3 barrier: ensures `<stem>-voice-aec.wav` is freshly written on
+    // disk before `build_scene_description` resolves clip stems -> 100% Preview == Export parity.
+    if openscreen_core::take_sounds::echo_cancellation_enabled(req.doc) {
+        let cancel_aec = cancel_flag.clone();
+        let ctrl_aec = export_ctrl.clone();
+        crate::aec_cache::ensure_aec_ready_for_doc(req.doc, move || {
+            cancel_aec.load(Ordering::Relaxed) || ctrl_aec.check().is_err()
+        })?;
+    }
     let mut scene_desc = build_scene_description(
         req.doc,
         SceneOutput {

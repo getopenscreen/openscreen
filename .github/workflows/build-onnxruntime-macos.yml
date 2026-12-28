@@ -62,8 +62,11 @@ jobs:
   build:
     name: macOS arm64, deployment target 13.0
     # arm64 runner: the only macOS target upstream ships, and the only one the
-    # app packages. There is no Intel build to match.
-    runs-on: macos-latest
+    # app packages. There is no Intel build to match. Pinned to `macos-15`
+    # (Apple Silicon) because `macos-latest` (`macos-26`) periodically fails to
+    # acquire a hosted runner under capacity constraints (and Xcode 16 on
+    # macOS 15 cleanly builds with `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0`).
+    runs-on: macos-15
     # The default is 6 h. This build takes ~10 min on an 8-core M1 with `--parallel 4`
     # and well over an hour on the runner; a cap turns "pathologically slow" into a
     # failure somebody sees rather than six hours of quietly burnt minutes.

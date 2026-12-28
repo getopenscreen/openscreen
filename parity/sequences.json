@@ -260,7 +260,11 @@
 				"crates/openscreen-win/src/mac_bridge.rs",
 				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift"
 			],
-			"platforms": ["macos", "windows", "linux"],
+			"platforms": [
+				"macos",
+				"windows",
+				"linux"
+			],
 			"preconditions": {
 				"editMode": true,
 				"hasWebcamTrack": true
@@ -291,7 +295,11 @@
 					"expect": "Motion-adaptive temporal EMA prevents static edge boiling without motion ghosting, reset_segmentation_temporal keeps seek/clip switches deterministic, and Preview == Export matches bit-for-bit across all 3 OSes"
 				}
 			],
-			"rubric": ["webcam-cutout-pro-parity", "export-ffprobe-parity", "smooth-scrub-no-freeze"],
+			"rubric": [
+				"webcam-cutout-pro-parity",
+				"export-ffprobe-parity",
+				"smooth-scrub-no-freeze"
+			],
 			"assertions": {
 				"minDurationSec": 3,
 				"maxFrozenFrameRun": 2
@@ -1904,6 +1912,103 @@
 			"assertions": {
 				"minDurationSec": 4,
 				"requireMonotonicTimecode": true
+			}
+		},
+		{
+			"id": "AUDIO-AEC",
+			"group": "Capture & Audio",
+			"surface": "AUDIO-AEC · Pure-Rust Multi-OS Speaker Echo Cancellation (AEC3 SSOT, Preview == Export, STT & Zero Ducking)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/audio_aec.rs",
+				"crates/openscreen-core/src/take_sounds.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-app/src/aec_cache.rs",
+				"crates/openscreen-app/src/native_export.rs",
+				"crates/openscreen-app/src/local_stt.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/compositor/src/audio.rs",
+				"crates/compositor/src/audio_jobs.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/audio_wasapi.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"electron/native/wgc-capture/src/audio_sample_utils.cpp",
+				"electron/native/wgc-capture/src/main.cpp",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Capture/NativeScreenCaptureManager.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Audio/LiveAudioEngine.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/FloatingHUDController.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppDocumentController.swift",
+				"electron/native/pipewire-capture/src/capture.rs",
+				"electron/native/pipewire-capture/src/main.rs",
+				"native/linux/openscreen-linux/src/audio.rs",
+				"native/linux/openscreen-linux/src/capture.rs",
+				"native/linux/openscreen-linux/src/widgets/inspector.rs",
+				"native/linux/openscreen-linux/src/widgets/hud.rs",
+				"native/linux/openscreen-linux/src/widgets/app.rs"
+			],
+			"platforms": [
+				"macos",
+				"windows",
+				"linux"
+			],
+			"preconditions": {
+				"launchMode": "hud",
+				"microphoneAttached": true
+			},
+			"actions": [
+				{
+					"id": "aec-hud-preenable",
+					"type": "click",
+					"description": "Enable Microphone in HUD, open Device Settings popover, toggle Speaker echo cancellation ON while System audio is OFF, and verify zero OS volume ducking or Bluetooth A2DP profile downgrade",
+					"expect": "hud.device.echo_cancellation toggle activates; system playback volume remains at 100% with stereo A2DP intact (no VoiceProcessingIO / AudioCategory_Communications / PipeWire virtual sink)"
+				},
+				{
+					"id": "aec-record-48khz-stems",
+					"type": "record",
+					"description": "Play speaker reference audio while speaking into microphone during a 5s take, then stop capture",
+					"expect": "Separated 48 kHz mono -voice.wav and 48 kHz stereo -system.wav are written alongside take MP4; clip imports with sound.others.muted=true so system audio stays silent in output while AEC3 retains full-band reference"
+				},
+				{
+					"id": "aec-inspector-ab-toggle",
+					"type": "click",
+					"description": "Open Audio Inspector, toggle insp.audio.echo_cancellation OFF then ON during playback, and also open a legacy single-track clip without -system.wav",
+					"expect": "Toggling OFF/ON switches non-destructively between untouched -voice.wav and cached -voice-aec.wav with >= 18-25 dB speaker bleed reduction; clip lacking -system.wav displays subtle no-reference hint"
+				},
+				{
+					"id": "aec-voice-enhance-synergy",
+					"type": "click",
+					"description": "Enable both Speaker echo cancellation and AI voice enhancement on a take with audible stereo system audio",
+					"expect": "DeepFilterNet3 processes only the cleaned voice stem while stereo -system.wav playback and export remain crisp and unmangled"
+				},
+				{
+					"id": "aec-stt-clean-voice",
+					"type": "click",
+					"description": "Trigger Whisper transcription in Transcript panel with Speaker echo cancellation active",
+					"expect": "take_sounds::speech_source resolves <stem>-voice-aec.wav so Whisper transcribes only near-end speech without hallucinating speaker audio"
+				},
+				{
+					"id": "aec-export-preview-parity",
+					"type": "export",
+					"description": "Export MP4 with Speaker echo cancellation ON and probe audio RMS / ERLE against Editor preview",
+					"expect": "native_export synchronous ensure_aec_ready_for_doc barrier produces exported audio matching preview with verified ERLE and zero NaN/clipping artifacts"
+				}
+			],
+			"rubric": [
+				"os-capture-api",
+				"real-capture-audio-sync",
+				"export-ffprobe-parity",
+				"aec-ssot-zero-ducking"
+			],
+			"assertions": {
+				"minDurationSec": 4,
+				"requireAudioTrack": true,
+				"minSpeechErleDb": 25,
+				"minMusicErleDb": 18,
+				"requirePreviewExportParity": true,
+				"forbidOsNativeAecDucking": true
 			}
 		}
 	]

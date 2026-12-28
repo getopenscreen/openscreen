@@ -379,6 +379,57 @@
 				"webcam-cutout-pro-parity",
 				"export-ffprobe-parity"
 			]
+		},
+		{
+			"id": "AudioAec",
+			"group": "Capture & Audio",
+			"surface": "AudioAec · Pure-Rust Multi-OS Speaker Echo Cancellation (AEC3 SSOT)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/audio_aec.rs",
+				"crates/openscreen-core/src/take_sounds.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-app/src/aec_cache.rs",
+				"crates/openscreen-app/src/native_export.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/tests/ui_spec_parity.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Capture/NativeScreenCaptureManager.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppDocumentController.swift",
+				"native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift",
+				"native/linux/openscreen-linux/src/widgets/inspector.rs",
+				"native/linux/openscreen-linux/src/widgets/app.rs",
+				"native/linux/openscreen-linux/src/widgets/hud.rs",
+				"native/linux/openscreen-linux/src/ui_parity.rs"
+			],
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "insp.audio.echo_cancellation",
+					"cardinality": 1,
+					"labels": {
+						"en": "Speaker echo cancellation"
+					}
+				},
+				{
+					"id": "hud.device.echo_cancellation",
+					"cardinality": 1,
+					"labels": {
+						"en": "Speaker echo cancellation"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": [
+				"aec-ssot-zero-ducking"
+			]
 		}
 	]
 }

@@ -734,6 +734,85 @@
 					"min": 1
 				}
 			}
+		},
+		{
+			"id": "audio-aec-engine",
+			"commandId": "insp.audio.echo_cancellation",
+			"states": ["AudioAec"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/src/win_shell.rs"],
+					"pattern": "aec_cache::poll_aec_for_doc",
+					"min": 1,
+					"forbid": ["AudioCategory_Communications", "VoiceProcessingIO"]
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppDocumentController.swift"
+					],
+					"pattern": "pollAecStatus\\(\\)",
+					"min": 1,
+					"forbid": ["kAudioUnitSubType_VoiceProcessingIO", "setVoiceProcessingEnabled"]
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/app.rs"],
+					"pattern": "aec_cache::poll_aec_for_doc",
+					"min": 1,
+					"forbid": ["module-echo-cancel", "echo-cancel-sink"]
+				}
+			}
+		},
+		{
+			"id": "audio-aec-control-spec",
+			"catalogId": "insp.audio.echo_cancellation",
+			"states": ["AudioAec"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/tests/ui_spec_parity.rs"],
+					"pattern": "\"hud\\.device\\.echo_cancellation\"[\\s\\S]*\"insp\\.audio\\.echo_cancellation\"",
+					"min": 1,
+					"max": 1
+				},
+				"macos": {
+					"files": ["native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift"],
+					"pattern": "\"hud\\.device\\.echo_cancellation\"[\\s\\S]*\"insp\\.audio\\.echo_cancellation\"",
+					"min": 1,
+					"max": 1
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/ui_parity.rs"],
+					"pattern": "\"hud\\.device\\.echo_cancellation\"[\\s\\S]*\"insp\\.audio\\.echo_cancellation\"",
+					"min": 1,
+					"max": 1
+				}
+			}
+		},
+		{
+			"id": "audio-aec-48khz-stems",
+			"commandId": "hud.device.echo_cancellation",
+			"states": ["AudioAec"],
+			"platforms": {
+				"windows": {
+					"files": ["electron/native/wgc-capture/src/main.cpp"],
+					"pattern": "captureAecReference",
+					"min": 1,
+					"forbid": ["AudioCategory_Communications"]
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Capture/NativeScreenCaptureManager.swift"
+					],
+					"pattern": "captureAecReference",
+					"min": 1,
+					"forbid": ["kAudioUnitSubType_VoiceProcessingIO"]
+				},
+				"linux": {
+					"files": ["electron/native/pipewire-capture/src/main.rs"],
+					"pattern": "capture_aec_reference",
+					"min": 1,
+					"forbid": ["module-echo-cancel"]
+				}
+			}
 		}
 	],
 	"interactions": [],

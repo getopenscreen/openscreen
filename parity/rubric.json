@@ -89,6 +89,10 @@
 		{
 			"id": "webcam-cutout-pro-parity",
 			"description": "Bundled Apache-2.0 PP-HumanSegV2-Lite 320x192 segmentation + RGBA16Float Color Guided Filter + in-shader edge color decontamination + mask-weighted background blur + motion-adaptive temporal EMA + async ping-pong capture must run identically in preview and export across Windows, macOS, and Linux with zero opt-in popups and zero foreground blur bleed."
+		},
+		{
+			"id": "aec-ssot-zero-ducking",
+			"description": "Speaker Echo Cancellation must run purely in Rust (`sonora` AEC3 via Refract SSOT `audio_aec.rs` + `aec_cache.rs`) on separated 48 kHz stems with zero OS-native AEC traps (no VoiceProcessingIO, no AudioCategory_Communications, no PipeWire echo-cancel sink), zero Bluetooth A2DP degradation or system audio ducking, non-destructive ON/OFF A/B switching, 100% Preview == Export parity, clean Whisper STT on `-voice-aec.wav`, and untouched stereo system audio when combined with Voice Enhance."
 		}
 	]
 }

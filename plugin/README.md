@@ -24,11 +24,16 @@ This edition of the plugin carries the skills. The recording and editing tools c
 - **Explains instead of failing when the app is missing.** If OpenScreen is not installed, is older than 2.1.0 or cannot start, the script serves one tool, `openscreenSetup`, that tells Claude what it checked and how to set OpenScreen up.
 <!-- /full-plugin -->
 <!-- directory-plugin
-- **Uses OpenScreen's tools when the agent already has them.** The skills install nothing and change no settings: if the tools are missing, Claude says so and links to OpenScreen's documentation. Nothing needs an account.
+- **Uses the OpenScreen tools already available in the session.** Claude tells you when a tool is missing and leaves your settings unchanged.
 -->
 <!-- full-plugin -->- **Installs OpenScreen, only after you agree.** If the app is missing, a skill offers to download the latest installer from [the project's GitHub releases](https://github.com/getopenscreen/openscreen/releases/latest), or the Microsoft Store on Windows, and install it.<!-- /full-plugin -->
 - **Records the window you choose.** The recording and the project stay on your machine. The exported video leaves it only when you share it, as below.
+<!-- full-plugin -->
 - **Attaches the video to a pull request** with `gh`, on the repository you work in, when you ask for a pull request video.
+<!-- /full-plugin -->
+<!-- directory-plugin
+- **Prepares a video for a pull request.** Claude asks for your approval before sharing it.
+-->
 - **Drafts a post on X** for a launch demo, and posts it only after your explicit yes.
 
 ## Use it
@@ -47,7 +52,7 @@ The server needs Node.js on the PATH. Without it, or in an agent without plugin 
 
 <!-- /full-plugin -->
 <!-- directory-plugin
-Install it from Claude's plugin directory. With OpenScreen's tools available to Claude, ask Claude for a demo, for example: *make a 30-second demo of the new export dialog and add it to my PR*.
+With OpenScreen's tools available to Claude, ask Claude for a demo, for example: *make a 30-second demo of the new export dialog and add it to my PR*.
 
 -->
 Documentation: [Letting an agent make the whole video](https://getopenscreen.com/docs/ai-editing/#letting-an-agent-make-the-whole-video).

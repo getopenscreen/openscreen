@@ -194,20 +194,26 @@ pub fn compute_preview_render_size(
 
 /// Resolve the cursor telemetry sidecar path for a screen recording, checking all 3 canonical
 /// naming conventions (`<video>.cursor.json`, `<stem>.cursor.json` via `with_extension`, and
-/// `<parent>/<stem>.cursor.json`) matching `openscreen_app::scene_assets`.
+/// `<parent>/<stem>.cursor.json`) matching `openscreen_app::scene_assets`, plus a fallback when
+/// only `<video>.pointer.json` exists (Hyprland painted-in system-cursor takes) by returning
+/// `<video>.cursor.json` so `CursorTrack::load` loads `.pointer.json` with `painted_in = true`.
 pub(crate) fn resolve_cursor_sidecar_path(screen_file: &str) -> Option<String> {
     let p = Path::new(screen_file);
+    let direct_cursor = format!("{screen_file}.cursor.json");
     let mut candidates = vec![
-        PathBuf::from(format!("{screen_file}.cursor.json")),
+        PathBuf::from(&direct_cursor),
         p.with_extension("cursor.json"),
     ];
     if let (Some(parent), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) {
         candidates.push(parent.join(format!("{stem}.cursor.json")));
     }
-    candidates
-        .into_iter()
-        .find(|cand| cand.is_file())
-        .map(|cand| cand.to_string_lossy().into_owned())
+    if let Some(found) = candidates.into_iter().find(|cand| cand.is_file()) {
+        return Some(found.to_string_lossy().into_owned());
+    }
+    if Path::new(&format!("{screen_file}.pointer.json")).is_file() {
+        return Some(direct_cursor);
+    }
+    None
 }
 
 /// Shared SSOT cursor telemetry loader & smoother mirroring Export
@@ -1721,6 +1727,22 @@ mod tests {
 
         let found = resolve_cursor_sidecar_path(&vid.to_string_lossy());
         assert_eq!(found.as_deref(), Some(sidecar.to_string_lossy().as_ref()));
+
+        // Painted-in `.pointer.json` fallback resolves to `<video>.cursor.json` so
+        // `CursorTrack::load` loads `.pointer.json` with `painted_in() == true`.
+        let painted_vid = dir.join("take2.mp4");
+        let painted_ptr = dir.join("take2.mp4.pointer.json");
+        std::fs::write(&painted_vid, b"").expect("write painted video stub");
+        std::fs::write(
+            &painted_ptr,
+            r#"{"samples":[{"timeMs":0,"cx":0.3,"cy":0.4},{"timeMs":500,"cx":0.6,"cy":0.7,"interactionType":"click"}]}"#,
+        )
+        .expect("write pointer sidecar");
+        let ptr_path = resolve_cursor_sidecar_path(&painted_vid.to_string_lossy())
+            .expect("resolve painted pointer sidecar");
+        let track = CursorTrack::load(&ptr_path, 0.0, 2.0).expect("load painted track");
+        assert!(track.painted_in());
+        assert!(track.at(0.5).is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

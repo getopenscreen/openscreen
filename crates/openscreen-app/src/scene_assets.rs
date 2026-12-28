@@ -41,6 +41,7 @@ fn load_cursor_points_for_media(media_path: &str) -> Vec<RawCursorPoint> {
     if let (Some(parent), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) {
         candidates.push(parent.join(format!("{stem}.cursor.json")));
     }
+    candidates.push(Path::new(&format!("{resolved}.pointer.json")).to_path_buf());
     for cand in candidates {
         if let Ok(raw) = std::fs::read_to_string(&cand) {
             if let Ok(env) = serde_json::from_str::<RawCursorEnvelope>(&raw) {

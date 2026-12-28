@@ -501,6 +501,7 @@ pub fn run<W: Write>(request: &Request, emitter: &mut Emitter<W>) -> Result<(), 
         source_kind: Some(desktop.kind()),
         position_x: Some(origin.0),
         position_y: Some(origin.1),
+        restore_token: None,
     })?;
     emit(&Event::StreamStarted {
         timestamp_ms: timestamp_ms(),

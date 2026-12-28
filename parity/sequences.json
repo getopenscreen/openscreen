@@ -1369,6 +1369,77 @@
 				}
 			],
 			"rubric": ["os-updater-package", "os-capture-api"]
+		},
+		{
+			"id": "LINUX-PERF-HYPR",
+			"group": "Capture & Audio",
+			"surface": "Linux 4K60 PipeWire DMA-BUF/VA-API Performance, Device Settings Release & Hyprland IPC Support",
+			"priority": "P0",
+			"gate": "core",
+			"watchPaths": [
+				"electron/native/pipewire-capture/csrc/pw_shim.c",
+				"electron/native/pipewire-capture/csrc/pw_shim.h",
+				"electron/native/pipewire-capture/src/capture.rs",
+				"electron/native/pipewire-capture/src/dmabuf_import.rs",
+				"electron/native/pipewire-capture/src/encoder.rs",
+				"electron/native/pipewire-capture/src/hyprland.rs",
+				"electron/native/pipewire-capture/src/input.rs",
+				"electron/native/pipewire-capture/src/main.rs",
+				"electron/native/pipewire-capture/src/portal.rs",
+				"electron/native/pipewire-capture/src/shim.rs",
+				"crates/compositor/src/cursor.rs",
+				"crates/compositor/src/frame_geometry.rs",
+				"crates/openscreen-app/src/cursor_track.rs",
+				"crates/openscreen-app/src/scene_assets.rs",
+				"native/linux/openscreen-linux/src/capture.rs",
+				"native/linux/openscreen-linux/src/compositor_bridge.rs",
+				"native/linux/openscreen-linux/src/hyprland.rs",
+				"native/linux/openscreen-linux/src/theme.rs",
+				"native/linux/openscreen-linux/src/webcam.rs",
+				"native/linux/openscreen-linux/src/widgets/hud.rs"
+			],
+			"platforms": ["linux"],
+			"preconditions": {
+				"launchMode": "hud"
+			},
+			"actions": [
+				{
+					"id": "linux-perf-4k60-dmabuf",
+					"type": "record",
+					"description": "Record a 4K60 Linux PipeWire take exercising LINEAR DMA-BUF real lseek sizing to VA-API import, threaded sws_scale_frame, SSE4.1 streaming copy fallback, and arrival-slot frame timestamping",
+					"expect": "Captured 4K60 stream maintains steady 60 Hz pacing without 33 ms cadence gaps and passes ffprobe with monotonic PTS and zero encoder drop stalls"
+				},
+				{
+					"id": "linux-device-settings-release",
+					"type": "click",
+					"description": "Open HUD Device Settings (camera preview + live microphone VU meter), then close/dismiss Device Settings on GNOME, KDE, X11, and Hyprland",
+					"expect": "Closing Device Settings immediately stops ffmpeg/v4l2 camera capture and pw-record mic meter so /dev/video* and PipeWire capture streams are released cleanly (LED off, zero orphan helpers)"
+				},
+				{
+					"id": "linux-hyprland-ipc-cursor",
+					"type": "record",
+					"description": "Under Hyprland (HYPRLAND_INSTANCE_SIGNATURE set), record an editable-cursor take and a system-cursor take, plus verify Restart press guard and one-shot portal restore_token reuse",
+					"expect": "Editable cursor negotiates HIDDEN mode via Hyprland IPC j/cursorpos + j/monitors (or falls back cleanly to EMBEDDED when IPC is unavailable); system-cursor takes write .pointer.json with painted_in=true so auto-zoom/click sounds work without drawing a double cursor; Restart guards double presses and skips the 25s portal re-prompt via restore_token"
+				},
+				{
+					"id": "linux-hyprland-hud-chrome",
+					"type": "verify",
+					"description": "Verify Hyprland-gated GTK4 HUD placement (bottom-center pinned, square openscreen-hud-framed chrome, standalone settings panel next to bar, undecorated transparent countdown) and confirm zero regression when HYPRLAND_INSTANCE_SIGNATURE is unset",
+					"expect": "Hyprland rules apply only when HYPRLAND_INSTANCE_SIGNATURE is set; GNOME, KDE, and X11 retain standard popover and window behavior with zero IPC calls"
+				}
+			],
+			"platformExceptions": [
+				{
+					"platform": "linux",
+					"reason": "Hyprland IPC cursor telemetry, window rules, and restore_token persistence are strictly gated on HYPRLAND_INSTANCE_SIGNATURE; 4K60 DMA-BUF/VA-API, sws_scale_frame, SSE4.1 copy, arrival-slot pacing, and Device Settings release apply to all Linux desktops."
+				}
+			],
+			"rubric": ["os-capture-api", "os-chrome", "hud-no-clip-teleport", "real-capture-audio-sync"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 1,
+				"requireMonotonicTimecode": true
+			}
 		}
 	]
 }

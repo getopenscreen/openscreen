@@ -813,6 +813,253 @@
 					"forbid": ["module-echo-cancel"]
 				}
 			}
+		},
+		{
+			"id": "chroma-key-simple-toggle",
+			"commandId": "lay.bg_keying_method",
+			"states": ["EDChromaTouchCtxCredit"],
+			"platforms": {
+				"windows": {
+					"files": [
+						"crates/openscreen-win/src/inspector_layout.rs",
+						"crates/openscreen-win/src/ui_model.rs"
+					],
+					"pattern": "lay\\.bg\\.keying\\.chromakey|webcamKeyingMethod",
+					"min": 2
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift"
+					],
+					"pattern": "webcamKeyingMethod",
+					"min": 2
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/inspector.rs"],
+					"pattern": "webcamKeyingMethod",
+					"min": 2
+				}
+			}
+		},
+		{
+			"id": "touch-cursor-style",
+			"commandId": "cur.touch_trail",
+			"states": ["EDChromaTouchCtxCredit"],
+			"platforms": {
+				"windows": {
+					"files": [
+						"crates/openscreen-win/src/inspector_layout.rs",
+						"crates/openscreen-win/src/ui_model.rs"
+					],
+					"pattern": "cursorTouchTrail|cur\\.touchTrail",
+					"min": 2
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift"
+					],
+					"pattern": "cursorTouchTrail",
+					"min": 1
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/inspector.rs"],
+					"pattern": "cursorTouchTrail",
+					"min": 2
+				}
+			}
+		},
+		{
+			"id": "transcript-remove-all-silences",
+			"commandId": "tr.remove_all_silences",
+			"states": ["EDSilencesWaveTc"],
+			"platforms": {
+				"windows": {
+					"files": [
+						"crates/openscreen-win/src/narration_view.rs",
+						"crates/openscreen-win/src/ui_model.rs"
+					],
+					"pattern": "RemoveAllTranscriptSilences",
+					"min": 2
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/TranscriptWritingView.swift"
+					],
+					"pattern": "removeAllTranscriptSilences",
+					"min": 1
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/transcript.rs"],
+					"pattern": "RemoveAllTranscriptSilences",
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "audio-cut-silences",
+			"commandId": "tl.auto_enhance.cut_audio_silences",
+			"states": ["EDSilencesWaveTc"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/src/win_shell.rs"],
+					"pattern": "detect_document_audio_silences[\\s\\S]*ApplyAudioSilenceCuts|ApplyAudioSilenceCuts[\\s\\S]*detect_document_audio_silences",
+					"min": 1
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift"
+					],
+					"pattern": "cutAudioSilencesFromAudio",
+					"min": 1
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/timeline/tools.rs"],
+					"pattern": "detect_document_audio_silences[\\s\\S]*ApplyAudioSilenceCuts",
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "zoom-aware-waveform",
+			"commandId": "tl.lane.clips",
+			"states": ["EDSilencesWaveTc"],
+			"platforms": {
+				"windows": {
+					"files": [
+						"crates/openscreen-win/src/win_shell.rs",
+						"crates/openscreen-win/src/gpu_timeline/level_lines.rs"
+					],
+					"pattern": "poll_viewport|wave_span",
+					"min": 2
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/LevelLines.swift"
+					],
+					"pattern": "waveSpan",
+					"min": 2
+				},
+				"linux": {
+					"files": [
+						"native/linux/openscreen-linux/src/widgets/timeline.rs",
+						"native/linux/openscreen-linux/src/widgets/timeline/volume.rs"
+					],
+					"pattern": "poll_viewport|wave_span",
+					"min": 2
+				}
+			}
+		},
+		{
+			"id": "clickable-export-timecode",
+			"commandId": "tl.transport_clock_toggle",
+			"states": ["EDSilencesWaveTc"],
+			"platforms": {
+				"windows": {
+					"files": [
+						"crates/openscreen-win/src/gpu_timeline.rs",
+						"crates/openscreen-win/src/ui_model.rs"
+					],
+					"pattern": "transport_clock_readout|TransportClockToggle",
+					"min": 3
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift"
+					],
+					"pattern": "transportClockReadout[\\s\\S]*toggleTransportClockMode",
+					"min": 1
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/timeline.rs"],
+					"pattern": "transport_clock_readout",
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "context-menus-raw-copy",
+			"commandId": "tl.clip_context_menu",
+			"states": ["EDChromaTouchCtxCredit"],
+			"platforms": {
+				"windows": {
+					"files": [
+						"crates/openscreen-win/src/win_shell.rs",
+						"crates/openscreen-win/src/ui_model.rs"
+					],
+					"pattern": "save_raw_copy|ContextSaveRawCopy|latest_recording_path",
+					"min": 4
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift",
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/MenuBarStatusController.swift"
+					],
+					"pattern": "saveRawCopyWithPanel|handleOpenRecordingsFolder",
+					"min": 2
+				},
+				"linux": {
+					"files": [
+						"native/linux/openscreen-linux/src/widgets/timeline.rs",
+						"native/linux/openscreen-linux/src/widgets/app/media.rs",
+						"native/linux/openscreen-linux/src/desktop.rs"
+					],
+					"pattern": "save_raw_copy|latest_recording_path",
+					"min": 3
+				}
+			}
+		},
+		{
+			"id": "export-credit-share-x",
+			"commandId": "dlg.export.made_with_credit",
+			"states": ["EDChromaTouchCtxCredit"],
+			"platforms": {
+				"windows": {
+					"files": [
+						"crates/openscreen-win/src/win_shell.rs",
+						"crates/openscreen-win/src/dialogs_layout.rs"
+					],
+					"pattern": "with_made_with_credit|made_with_share_url|dlg\\.exportShareX",
+					"min": 3
+				},
+				"macos": {
+					"files": [
+						"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/ExportSheet.swift"
+					],
+					"pattern": "clonedWithMadeWithCredit[\\s\\S]*exportDoneShareOnXButton",
+					"min": 1
+				},
+				"linux": {
+					"files": [
+						"native/linux/openscreen-linux/src/widgets/dialogs.rs",
+						"native/linux/openscreen-linux/src/ui_state.rs",
+						"native/linux/openscreen-linux/src/exporter.rs"
+					],
+					"pattern": "made_with_share_url|with_made_with_credit|effective_export_doc",
+					"min": 3
+				}
+			}
+		},
+		{
+			"id": "chantier-e-ui-spec",
+			"catalogId": "lay.bg_keying_method",
+			"states": ["EDSilencesWaveTc", "EDChromaTouchCtxCredit"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/openscreen-win/tests/ui_spec_parity.rs"],
+					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.share_on_x\"|\"tray\\.recordings_folder\"",
+					"min": 10
+				},
+				"macos": {
+					"files": ["native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift"],
+					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.share_on_x\"|\"tray\\.recordings_folder\"",
+					"min": 10
+				},
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/ui_parity.rs"],
+					"pattern": "\"lay\\.bg_keying_method\"|\"cur\\.touch_trail\"|\"tr\\.remove_all_silences\"|\"tl\\.auto_enhance\\.cut_audio_silences\"|\"tl\\.transport_clock_toggle\"|\"media\\.card_context_menu\"|\"tl\\.clip_context_menu\"|\"dlg\\.export\\.made_with_credit\"|\"dlg\\.export\\.share_on_x\"|\"tray\\.recordings_folder\"",
+					"min": 10
+				}
+			}
 		}
 	],
 	"interactions": [],

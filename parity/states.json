@@ -430,6 +430,139 @@
 			"rubric": [
 				"aec-ssot-zero-ducking"
 			]
+		},
+		{
+			"id": "EDSilencesWaveTc",
+			"group": "Timeline & Preview",
+			"surface": "EDSilencesWaveTc · Remove All Silences, Audio Silence Cuts, Zoom Waveform & Exported Timecode",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/silence_detect.rs",
+				"crates/openscreen-core/src/transcript_ops.rs",
+				"crates/openscreen-core/src/clip_wave.rs",
+				"crates/openscreen-core/src/audio_live.rs",
+				"crates/openscreen-app/src/silence_detect.rs",
+				"crates/openscreen-app/src/clip_wave.rs",
+				"crates/openscreen-win/src/narration_view.rs",
+				"crates/openscreen-win/src/gpu_timeline.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/**",
+				"native/linux/openscreen-linux/src/widgets/timeline.rs",
+				"native/linux/openscreen-linux/src/widgets/transcript.rs"
+			],
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "tr.remove_all_silences",
+					"cardinality": 1,
+					"labels": {
+						"en": "Remove all silences"
+					}
+				},
+				{
+					"id": "tl.auto_enhance.cut_audio_silences",
+					"cardinality": 1,
+					"labels": {
+						"en": "Cut silences"
+					}
+				},
+				{
+					"id": "tl.transport_clock_toggle",
+					"cardinality": 1,
+					"labels": {
+						"en": "Output"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": [
+				"smooth-scrub-no-freeze",
+				"pills-clips-no-regression"
+			]
+		},
+		{
+			"id": "EDChromaTouchCtxCredit",
+			"group": "Timeline & Preview",
+			"surface": "EDChromaTouchCtxCredit · Green Screen Toggle, Touch Cursor, Context Menus & Export Credit",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/compositor/src/scene.rs",
+				"crates/compositor/src/shaders.hlsl",
+				"crates/compositor/src/shaders.metal",
+				"crates/compositor/src/vk_shaders/layer.wgsl",
+				"crates/compositor/src/cursor.rs",
+				"crates/openscreen-core/src/export.rs",
+				"crates/openscreen-app/src/file_actions.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/**",
+				"native/linux/openscreen-linux/src/**"
+			],
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "lay.bg_keying_method",
+					"cardinality": 1,
+					"labels": {
+						"en": "Green screen"
+					}
+				},
+				{
+					"id": "cur.touch_trail",
+					"cardinality": 1,
+					"labels": {
+						"en": "Drag trail"
+					}
+				},
+				{
+					"id": "media.card_context_menu",
+					"cardinality": 1,
+					"labels": {
+						"en": "Save a copy of the original…"
+					}
+				},
+				{
+					"id": "tl.clip_context_menu",
+					"cardinality": 1,
+					"labels": {
+						"en": "Save a copy of the original…"
+					}
+				},
+				{
+					"id": "dlg.export.made_with_credit",
+					"cardinality": 1,
+					"labels": {
+						"en": "“Made with OpenScreen” credit"
+					}
+				},
+				{
+					"id": "dlg.export.share_on_x",
+					"cardinality": 1,
+					"labels": {
+						"en": "Share on X"
+					}
+				},
+				{
+					"id": "tray.recordings_folder",
+					"cardinality": 1,
+					"labels": {
+						"en": "Open Recordings Folder"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": [
+				"pills-clips-no-regression",
+				"export-ffprobe-parity",
+				"os-chrome"
+			]
 		}
 	]
 }

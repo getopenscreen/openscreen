@@ -108,7 +108,7 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
             if fr {
                 "Annuler"
             } else if fa {
-                "انصراف"
+                "لغو"
             } else {
                 "Cancel"
             }
@@ -548,7 +548,7 @@ mod tests {
     fn persian_locale_is_rtl_and_covers_builtin_dialog_fallbacks() {
         let fa = LocaleCatalog::load("fa", None);
         assert!(fa.rtl);
-        assert_eq!(fa.t("common.actions.cancel"), "انصراف");
+        assert_eq!(fa.t("common.actions.cancel"), "لغو");
         assert_eq!(fa.t("dialogs.recording.saveAndQuit"), "ذخیره و خروج");
         assert_eq!(fa.t("dialogs.recording.discardAndQuit"), "صرف‌نظر و خروج");
         assert!(fa.t("dialogs.sttDownload.body").contains("Whisper"));

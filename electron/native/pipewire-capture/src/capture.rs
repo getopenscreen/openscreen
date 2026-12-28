@@ -1649,7 +1649,7 @@ mod tests {
             30,
             Some(1_000_000),
             Some(Backend::Software),
-            vec![AudioSource { label: "system", ring: ring.clone(), gain: 1.0, bitrate: 128_000 }],
+            vec![AudioSource { label: "system", ring: ring.clone(), gain: 1.0, bitrate: 128_000, mix_into_output: true }],
             None,
         )
         .expect("start");
@@ -1686,7 +1686,7 @@ mod tests {
             30,
             Some(1_000_000),
             Some(Backend::Software),
-            vec![AudioSource { label: "system", ring: ring.clone(), gain: 1.0, bitrate: 128_000 }],
+            vec![AudioSource { label: "system", ring: ring.clone(), gain: 1.0, bitrate: 128_000, mix_into_output: true }],
             None,
         )
         .expect("start");
@@ -1727,7 +1727,7 @@ mod tests {
             30,
             Some(1_000_000),
             Some(Backend::Software),
-            vec![AudioSource { label: "system", ring: ring.clone(), gain: 1.0, bitrate: 128_000 }],
+            vec![AudioSource { label: "system", ring: ring.clone(), gain: 1.0, bitrate: 128_000, mix_into_output: true }],
             None,
         )
         .expect("start");
@@ -1758,7 +1758,7 @@ mod tests {
             30,
             Some(1_000_000),
             Some(Backend::Software),
-            vec![AudioSource { label: "microphone", ring, gain: 4.0, bitrate: 128_000 }],
+            vec![AudioSource { label: "microphone", ring, gain: 4.0, bitrate: 128_000, mix_into_output: true }],
             None,
         )
         .expect("start");
@@ -1796,8 +1796,8 @@ mod tests {
             Some(1_000_000),
             Some(Backend::Software),
             vec![
-                AudioSource { label: "system", ring: system.clone(), gain: 1.0, bitrate: 128_000 },
-                AudioSource { label: "microphone", ring: mic.clone(), gain: 1.0, bitrate: 128_000 },
+                AudioSource { label: "system", ring: system.clone(), gain: 1.0, bitrate: 128_000, mix_into_output: true },
+                AudioSource { label: "microphone", ring: mic.clone(), gain: 1.0, bitrate: 128_000, mix_into_output: true },
             ],
             None,
         )
@@ -1846,8 +1846,8 @@ mod tests {
             Some(1_000_000),
             Some(Backend::Software),
             vec![
-                AudioSource { label: "system", ring: system.clone(), gain: 1.0, bitrate: 128_000 },
-                AudioSource { label: "microphone", ring: dead, gain: 1.0, bitrate: 128_000 },
+                AudioSource { label: "system", ring: system.clone(), gain: 1.0, bitrate: 128_000, mix_into_output: true },
+                AudioSource { label: "microphone", ring: dead, gain: 1.0, bitrate: 128_000, mix_into_output: true },
             ],
             None,
         )

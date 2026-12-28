@@ -80,15 +80,26 @@ describe("fetch-onnxruntime pins", () => {
 	});
 
 	// The gpu_cuda variants are 200-320 MB and carry NVIDIA runtime redistribution
-	// terms. Nothing in this app uses a GPU execution provider — the CPU EP was the
-	// measured choice (webcam-segmentation.md), and it is what makes ONNX Runtime
-	// shippable at all.
-	it("pins only the plain CPU assets", () => {
+	// terms. Windows/Linux use plain CPU assets, and macOS arm64 uses our attested
+	// minos 13.0 build with Apple's system CoreML EP + CPU EP (zero third-party
+	// GPU runtime dependencies).
+	it("pins only the plain CPU/CoreML assets (no CUDA/TensorRT/QNN/training)", () => {
 		for (const slug of slugs) {
-			expect(slug, `${slug} is not a plain CPU asset`).not.toMatch(
+			expect(slug, `${slug} is not an allowed runtime asset`).not.toMatch(
 				/gpu|cuda|tensorrt|qnn|training/,
 			);
 		}
+	});
+
+	// macOS arm64 must point at the dedicated CoreML-enabled immutable release
+	// (built with `-Donnxruntime_USE_COREML=ON` and `minos 13.0`) rather than the
+	// legacy CPU-only release `v0.0.0-onnxruntime-${version}`.
+	it("pins darwin-arm64 to the immutable CoreML-enabled release tag", () => {
+		const darwinBlock = source.match(/^\t"darwin-arm64":\s*\{[\s\S]*?^\t\},/m)?.[0] ?? "";
+		expect(darwinBlock, "darwin-arm64 entry not found in PINNED").not.toBe("");
+		expect(darwinBlock).toContain(
+			`https://github.com/getopenscreen/openscreen/releases/download/v0.0.0-onnxruntime-${version}-coreml`,
+		);
 	});
 
 	it("pins a full sha-256 for every asset", () => {

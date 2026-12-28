@@ -97,3 +97,21 @@ invariants:
     checks:
       - { kind: contract, id: i18n-rtl-direction }
       - { kind: contract, id: i18n-persian-fa-coverage }
+
+  - id: webcam-cutout-pro
+    domain: capture
+    description: All 3 desktops ship bundled Apache-2.0 PP-HumanSegV2-Lite 320x192 with RGBA16Float Color Guided Filter, in-shader edge color decontamination, mask-weighted background blur, motion-adaptive temporal EMA, and non-blocking async ping-pong capture.
+    states: [CamCutoutPro]
+    files:
+      - public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx
+      - crates/compositor/src/segmentation.rs
+      - crates/compositor/src/shaders.hlsl
+      - crates/compositor/src/shaders.metal
+      - crates/compositor/src/vk_shaders/layer.wgsl
+      - crates/compositor/src/compositor_windows.rs
+      - crates/compositor/src/compositor_macos.rs
+      - crates/compositor/src/compositor_linux.rs
+      - crates/compositor/src/timeline_walk.rs
+    checks:
+      - { kind: contract, id: webcam-cutout-pro-shaders }
+      - { kind: contract, id: webcam-cutout-pro-pipeline }

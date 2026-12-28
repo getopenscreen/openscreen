@@ -940,11 +940,31 @@ pub(crate) fn bgra_to_model_rgb(
     bytes_per_row: usize,
     dst_rgb: &mut [u8],
 ) -> Result<()> {
-    let dst_w = SEGMENTATION_MASK_WIDTH as usize;
-    let dst_h = SEGMENTATION_MASK_HEIGHT as usize;
+    bgra_to_rgb_sized(
+        bgra,
+        width,
+        height,
+        bytes_per_row,
+        SEGMENTATION_MASK_WIDTH as usize,
+        SEGMENTATION_MASK_HEIGHT as usize,
+        dst_rgb,
+    )
+}
+
+#[cfg(any(feature = "compositor-bridge", test))]
+pub(crate) fn bgra_to_rgb_sized(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    bytes_per_row: usize,
+    dst_w: usize,
+    dst_h: usize,
+    dst_rgb: &mut [u8],
+) -> Result<()> {
     let src_w = width as usize;
     let src_h = height as usize;
     ensure!(src_w > 0 && src_h > 0, "Invalid webcam frame dimensions");
+    ensure!(dst_w > 0 && dst_h > 0, "Invalid model RGB dimensions");
     let min_row = src_w
         .checked_mul(4)
         .context("Webcam frame row stride overflow")?;
@@ -960,9 +980,9 @@ pub(crate) fn bgra_to_model_rgb(
         "Destination RGB scratch size mismatch"
     );
 
-    let mut x0s = [0usize; SEGMENTATION_MASK_WIDTH as usize];
-    let mut x1s = [0usize; SEGMENTATION_MASK_WIDTH as usize];
-    let mut wxs = [0u32; SEGMENTATION_MASK_WIDTH as usize];
+    let mut x0s = vec![0usize; dst_w];
+    let mut x1s = vec![0usize; dst_w];
+    let mut wxs = vec![0u32; dst_w];
     let max_x = (src_w - 1) as f32;
     for dx in 0..dst_w {
         let sx = (((dx as f32 + 0.5) * src_w as f32 / dst_w as f32) - 0.5).clamp(0.0, max_x);
@@ -1107,8 +1127,10 @@ pub unsafe extern "C" fn os_mac_segmenter_create(
             };
 
             let segmenter = openscreen_compositor::segmentation::Segmenter::load(&model)?;
-            let rgb_scratch =
-                vec![0u8; (SEGMENTATION_MASK_WIDTH * SEGMENTATION_MASK_HEIGHT * 3) as usize];
+            let rgb_scratch = vec![
+                0u8;
+                (segmenter.input_width() * segmenter.input_height() * 3) as usize
+            ];
             *out_slot = Box::into_raw(Box::new(MacSegmenter {
                 inner: std::sync::Mutex::new(MacSegmenterState {
                     segmenter,
@@ -1185,14 +1207,46 @@ pub unsafe extern "C" fn os_mac_segmenter_segment_bgra(
                 segmenter,
                 rgb_scratch,
             } = &mut *state;
-            bgra_to_model_rgb(bgra_slice, width, height, bytes_per_row, rgb_scratch)?;
+            let mw = segmenter.input_width() as usize;
+            let mh = segmenter.input_height() as usize;
+            bgra_to_rgb_sized(bgra_slice, width, height, bytes_per_row, mw, mh, rgb_scratch)?;
             let mask = segmenter.run(rgb_scratch)?;
             ensure!(
-                mask.len() == expected_mask,
-                "Unexpected mask length {}",
-                mask.len()
+                mask.len() == mw * mh,
+                "Unexpected mask length {} (expected {})",
+                mask.len(),
+                mw * mh
             );
-            mask_out.copy_from_slice(mask);
+            let out_w = SEGMENTATION_MASK_WIDTH as usize;
+            let out_h = SEGMENTATION_MASK_HEIGHT as usize;
+            if mw == out_w && mh == out_h {
+                mask_out.copy_from_slice(mask);
+            } else {
+                // Bilinear resample model matte (e.g. 320x192) -> 256x144 Swift ABI mask buffer.
+                let max_x = (mw - 1) as f32;
+                let max_y = (mh - 1) as f32;
+                for dy in 0..out_h {
+                    let sy = (((dy as f32 + 0.5) * mh as f32 / out_h as f32) - 0.5)
+                        .clamp(0.0, max_y);
+                    let y0 = sy.floor() as usize;
+                    let y1 = (y0 + 1).min(mh - 1);
+                    let ty = sy - y0 as f32;
+                    for dx in 0..out_w {
+                        let sx = (((dx as f32 + 0.5) * mw as f32 / out_w as f32) - 0.5)
+                            .clamp(0.0, max_x);
+                        let x0 = sx.floor() as usize;
+                        let x1 = (x0 + 1).min(mw - 1);
+                        let tx = sx - x0 as f32;
+                        let m00 = mask[y0 * mw + x0] as f32;
+                        let m10 = mask[y0 * mw + x1] as f32;
+                        let m01 = mask[y1 * mw + x0] as f32;
+                        let m11 = mask[y1 * mw + x1] as f32;
+                        let m0 = m00 + (m10 - m00) * tx;
+                        let m1 = m01 + (m11 - m01) * tx;
+                        mask_out[dy * out_w + dx] = (m0 + (m1 - m0) * ty).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
             Ok(())
         }
 

@@ -58,10 +58,10 @@ cbuffer Source : register(b1)
 Texture2D<float>  texY  : register(t0);
 Texture2D<float2> texUV : register(t1);
 Texture2D<float4> texImg : register(t2); // wallpaper image RGBA (fond, mode 6) ; mode 18 : l'écran cadré isolé
-// Masque de segmentation du sujet, 0 = fond, 1 = sujet. Produit par `segmentation.rs` a la
-// resolution du modele (256x144) ; l'upscale vers la resolution webcam est fait par le sampler
-// lineaire, ce qui est exactement le filtrage qu'on veut sur un masque.
-Texture2D<float> texMask : register(t3);
+// Coefficients Color Guided Filter (a_r, a_g, a_b, b) en RGBA16F produits par `segmentation.rs`.
+// L'upscale vers la resolution webcam est fait par le sampler lineaire, puis le shader evalue
+// `saturate(dot(gf.rgb, rgb) + gf.a)` contre le RGB pleine resolution.
+Texture2D<float4> texMask : register(t3);
 // Champ de distance signé du sprite de curseur (mode 15 seulement), R16F, cf. `cursor_sdf.rs`.
 // Le sprite lui-même est en t2 (texImg), comme aux modes 7 et 13.
 Texture2D<float> texSdf : register(t4);
@@ -100,6 +100,63 @@ float3 sample_yuv(float2 uv)
         cbcr = (cbcr - 128.0 / 255.0) * (224.0 / 255.0) + 128.0 / 255.0;
     }
     return yuv709_limited(y, cbcr);
+}
+
+// Version MIP 0 explicite : utilisable sans avertissement de dérivée dans les branches/boucles
+// non uniformes (décontamination de bordure, flou d'arrière-plan pondéré par le masque).
+float3 sample_yuv_level(float2 uv)
+{
+    float y = texY.SampleLevel(samp, uv, 0.0);
+    float2 cbcr = texUV.SampleLevel(samp, uv, 0.0);
+    [branch] if (full_range > 0.5)
+    {
+        y = y * (219.0 / 255.0) + 16.0 / 255.0;
+        cbcr = (cbcr - 128.0 / 255.0) * (224.0 / 255.0) + 128.0 / 255.0;
+    }
+    return yuv709_limited(y, cbcr);
+}
+
+// Évalue le Color Guided Filter (RGBA16F en t3) sur le RGB pleine résolution de la webcam.
+// Le resserrement linéaire `(raw - 0.06) / 0.88` coupe la traîne résiduelle <6% de la fenêtre
+// boîte tout en préservant l'alpha semi-transparent naturel dans les cheveux et les bords doux.
+float eval_webcam_mask(float2 uv, float2 valid_uv, float3 rgb)
+{
+    float2 mask_uv = saturate(uv / valid_uv);
+    float4 gf = texMask.SampleLevel(samp, mask_uv, 0.0);
+    float raw_m = dot(gf.rgb, rgb) + gf.a;
+    return saturate((raw_m - 0.06) / 0.88);
+}
+
+// Décontamination couleur en bordure (cheveux / épaules) : regroupe les voisins solides (α > 0.80)
+// sur 8 taps autour du pixel de frange pour retirer la teinte de l'ancien fond.
+static const float2 DECONTAM_OFFSETS[8] = {
+    float2(-2.0,  0.0), float2( 2.0,  0.0),
+    float2( 0.0, -2.0), float2( 0.0,  2.0),
+    float2(-4.0, -3.0), float2( 4.0, -3.0),
+    float2(-4.0,  3.0), float2( 4.0,  3.0)
+};
+
+float3 decontaminate_webcam_edge(float2 uv, float2 valid_uv, float2 texel_uv, float3 rgb, float person)
+{
+    float2 max_uv = max(valid_uv - texel_uv, float2(0.0, 0.0));
+    float3 fg_sum = 0.0;
+    float w_sum = 0.0;
+    [unroll] for (int k = 0; k < 8; k++)
+    {
+        float2 tap_uv = clamp(uv + DECONTAM_OFFSETS[k] * texel_uv, float2(0.0, 0.0), max_uv);
+        float3 nb_rgb = sample_yuv_level(tap_uv);
+        float nb_alpha = eval_webcam_mask(tap_uv, valid_uv, nb_rgb);
+        float w = saturate((nb_alpha - 0.80) * 5.0);
+        fg_sum += nb_rgb * w;
+        w_sum += w;
+    }
+    if (w_sum > 1e-4)
+    {
+        float3 fg_est = fg_sum / w_sum;
+        float mix_t = saturate((0.96 - person) / 0.65);
+        return lerp(rgb, fg_est, mix_t);
+    }
+    return rgb;
 }
 
 // La même, au niveau 0 : lisible dans une boucle ou une branche (le cristal du mode 15).
@@ -516,10 +573,12 @@ static const float3 VOGEL_TAPS[21] = {
     float3(-0.633036, -0.758588, 0.087119)
 };
 
-float3 blur_webcam_bg(float2 uv, float intensity, float2 qpx, float2 local_px)
+float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2 qpx, float2 local_px)
 {
     float max_r_px = max(intensity, 0.0) * 22.0 + 1.5;
-    float2 step = max_r_px / max(qpx, 1.0);
+    float2 texel_uv = valid_uv / max(qpx, 1.0);
+    float2 max_uv = max(valid_uv - texel_uv, float2(0.0, 0.0));
+    float2 step = max_r_px * texel_uv;
     // Interleaved Gradient Noise pour rotation aléatoire par pixel
     float noise = frac(52.9829189 * frac(0.06711056 * local_px.x + 0.00583715 * local_px.y));
     float angle = noise * 6.2831853;
@@ -527,15 +586,25 @@ float3 blur_webcam_bg(float2 uv, float intensity, float2 qpx, float2 local_px)
     sincos(angle, s, c);
     float3 sum = 0.0;
     float total = 0.0;
+    float3 raw_sum = 0.0;
+    float raw_total = 0.0;
     [unroll] for (int k = 0; k < 21; k++)
     {
         float2 p = VOGEL_TAPS[k].xy;
         float w = VOGEL_TAPS[k].z;
         float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
-        sum += sample_yuv(saturate(uv + rot_p * step)) * w;
-        total += w;
+        float2 tap_uv = clamp(uv + rot_p * step, float2(0.0, 0.0), max_uv);
+        float3 tap_rgb = sample_yuv_level(tap_uv);
+        float tap_mask = eval_webcam_mask(tap_uv, valid_uv, tap_rgb);
+        float bg_w = w * (1.0 - tap_mask);
+        sum += tap_rgb * bg_w;
+        total += bg_w;
+        raw_sum += tap_rgb * w;
+        raw_total += w;
     }
-    return sum / max(total, 1e-4);
+    float3 fallback = raw_sum / max(raw_total, 1e-4);
+    float3 masked = sum / max(total, 1e-4);
+    return lerp(fallback, masked, smoothstep(0.0, 0.15, total));
 }
 
 // ============ Curseur MODÉLISÉ (mode 15) ============
@@ -4297,18 +4366,28 @@ float4 ps_main(VSOut i) : SV_Target
         float effect = fx.z;
         if (effect > 0.5)
         {
-            float2 mask_uv = uv_now / max(fx.xy, 1e-6);
-            float person = saturate(texMask.Sample(samp, mask_uv));
+            float2 valid_uv = max(fx.xy, 1e-6);
+            float person = eval_webcam_mask(uv_now, valid_uv, rgb);
             if (effect > 2.5)
             {
+                if (person > 0.02 && person < 0.96)
+                {
+                    float2 texel_uv = abs(src.zw - src.xy) / max(quad_px, 1.0);
+                    rgb = decontaminate_webcam_edge(uv_now, valid_uv, texel_uv, rgb, person);
+                }
                 rgb = lerp(color.rgb, rgb, person);
             }
             else if (effect > 1.5)
             {
-                rgb = lerp(blur_webcam_bg(uv_now, fx.w, quad_px, i.local), rgb, person);
+                rgb = lerp(blur_webcam_bg(uv_now, valid_uv, fx.w, quad_px, i.local), rgb, person);
             }
             else
             {
+                if (person > 0.02 && person < 0.96)
+                {
+                    float2 texel_uv = abs(src.zw - src.xy) / max(quad_px, 1.0);
+                    rgb = decontaminate_webcam_edge(uv_now, valid_uv, texel_uv, rgb, person);
+                }
                 alpha_mask = person;
             }
         }

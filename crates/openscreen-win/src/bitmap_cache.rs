@@ -175,8 +175,8 @@ pub fn build_webcam_sidebar_assets(cam_path: &str, sample_sec: f64) -> Option<We
             crate::settings_store::resolve_selfie_segmentation_model().and_then(|model_path| {
                 let mut seg =
                     openscreen_compositor::segmentation::Segmenter::load(&model_path).ok()?;
-                let mw = openscreen_compositor::segmentation::MODEL_WIDTH as usize;
-                let mh = openscreen_compositor::segmentation::MODEL_HEIGHT as usize;
+                let mw = seg.input_width() as usize;
+                let mh = seg.input_height() as usize;
                 let mut rgb = Vec::with_capacity(mw * mh * 3);
                 let sw = w as usize;
                 let sh = h as usize;

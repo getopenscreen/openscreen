@@ -793,6 +793,7 @@ impl Player {
         }
         self.has_current_frame = true;
         self.use_current_on_next_step = false;
+        comp.reset_segmentation_temporal();
         // At `target_sec`, not at the held frame's pts: the cursor and zooms show where the
         // playhead is, and the published position matches the app's.
         self.sync_time_at(comp, target_sec.max(self.sdec.cur_time_sec()));

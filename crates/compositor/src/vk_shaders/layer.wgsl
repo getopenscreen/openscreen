@@ -560,23 +560,81 @@ const VOGEL_TAPS = array<vec3<f32>, 21>(
     vec3<f32>(-0.633036, -0.758588, 0.087119)
 );
 
-fn blur_webcam_bg(uv: vec2<f32>, intensity: f32, qpx: vec2<f32>, local_px: vec2<f32>) -> vec3<f32> {
+fn eval_webcam_mask(uv: vec2<f32>, valid_uv: vec2<f32>, rgb: vec3<f32>) -> f32 {
+    let mask_uv = clamp(uv / valid_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let gf = textureSampleLevel(texMask, samp, mask_uv, 0.0);
+    let raw_m = dot(gf.rgb, rgb) + gf.a;
+    return clamp((raw_m - 0.06) / 0.88, 0.0, 1.0);
+}
+
+const DECONTAM_OFFSETS = array<vec2<f32>, 8>(
+    vec2<f32>(-2.0,  0.0), vec2<f32>( 2.0,  0.0),
+    vec2<f32>( 0.0, -2.0), vec2<f32>( 0.0,  2.0),
+    vec2<f32>(-4.0, -3.0), vec2<f32>( 4.0, -3.0),
+    vec2<f32>(-4.0,  3.0), vec2<f32>( 4.0,  3.0)
+);
+
+fn decontaminate_webcam_edge(
+    uv: vec2<f32>,
+    valid_uv: vec2<f32>,
+    texel_uv: vec2<f32>,
+    rgb: vec3<f32>,
+    person: f32,
+) -> vec3<f32> {
+    let max_uv = max(valid_uv - texel_uv, vec2<f32>(0.0));
+    var fg_sum = vec3<f32>(0.0);
+    var w_sum = 0.0;
+    for (var k: i32 = 0; k < 8; k = k + 1) {
+        let tap_uv = clamp(uv + DECONTAM_OFFSETS[k] * texel_uv, vec2<f32>(0.0), max_uv);
+        let nb_rgb = sample_yuv_level(tap_uv);
+        let nb_alpha = eval_webcam_mask(tap_uv, valid_uv, nb_rgb);
+        let w = clamp((nb_alpha - 0.80) * 5.0, 0.0, 1.0);
+        fg_sum = fg_sum + nb_rgb * w;
+        w_sum = w_sum + w;
+    }
+    if w_sum > 1e-4 {
+        let fg_est = fg_sum / w_sum;
+        let mix_t = clamp((0.96 - person) / 0.65, 0.0, 1.0);
+        return mix(rgb, fg_est, mix_t);
+    }
+    return rgb;
+}
+
+fn blur_webcam_bg(
+    uv: vec2<f32>,
+    valid_uv: vec2<f32>,
+    intensity: f32,
+    qpx: vec2<f32>,
+    local_px: vec2<f32>,
+) -> vec3<f32> {
     let max_r_px = max(intensity, 0.0) * 22.0 + 1.5;
-    let step = max_r_px / max(qpx, vec2<f32>(1.0));
+    let texel_uv = valid_uv / max(qpx, vec2<f32>(1.0));
+    let max_uv = max(valid_uv - texel_uv, vec2<f32>(0.0));
+    let step = max_r_px * texel_uv;
     let noise = fract(52.9829189 * fract(0.06711056 * local_px.x + 0.00583715 * local_px.y));
     let angle = noise * 6.2831853;
     let s = sin(angle);
     let c = cos(angle);
     var sum = vec3<f32>(0.0);
     var total = 0.0;
+    var raw_sum = vec3<f32>(0.0);
+    var raw_total = 0.0;
     for (var k: i32 = 0; k < 21; k = k + 1) {
         let p = VOGEL_TAPS[k].xy;
         let w = VOGEL_TAPS[k].z;
         let rot_p = vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
-        sum = sum + sample_yuv(clamp(uv + rot_p * step, vec2<f32>(0.0), vec2<f32>(1.0))) * w;
-        total = total + w;
+        let tap_uv = clamp(uv + rot_p * step, vec2<f32>(0.0), max_uv);
+        let tap_rgb = sample_yuv_level(tap_uv);
+        let tap_mask = eval_webcam_mask(tap_uv, valid_uv, tap_rgb);
+        let bg_w = w * (1.0 - tap_mask);
+        sum = sum + tap_rgb * bg_w;
+        total = total + bg_w;
+        raw_sum = raw_sum + tap_rgb * w;
+        raw_total = raw_total + w;
     }
-    return sum / max(total, 1e-4);
+    let fallback = raw_sum / max(raw_total, 1e-4);
+    let masked = sum / max(total, 1e-4);
+    return mix(fallback, masked, smoothstep(0.0, 0.15, total));
 }
 
 // ---- Curseur MODELISE (mode 15) ----
@@ -2487,13 +2545,21 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         // l'etendue valide de la texture webcam pour ramener uv dans l'espace du masque.
         let effect = layer.fx.z;
         if effect > 0.5 {
-            let mask_uv = i.uv / max(layer.fx.xy, vec2<f32>(1e-6));
-            let person = clamp(textureSample(texMask, samp, mask_uv).r, 0.0, 1.0);
+            let valid_uv = max(layer.fx.xy, vec2<f32>(1e-6));
+            let person = eval_webcam_mask(i.uv, valid_uv, rgb);
             if effect > 2.5 {
+                if person > 0.02 && person < 0.96 {
+                    let texel_uv = abs(layer.src.zw - layer.src.xy) / max(layer.quad_px, vec2<f32>(1.0));
+                    rgb = decontaminate_webcam_edge(i.uv, valid_uv, texel_uv, rgb, person);
+                }
                 rgb = mix(layer.color.rgb, rgb, person);
             } else if effect > 1.5 {
-                rgb = mix(blur_webcam_bg(i.uv, layer.fx.w, layer.quad_px, i.local), rgb, person);
+                rgb = mix(blur_webcam_bg(i.uv, valid_uv, layer.fx.w, layer.quad_px, i.local), rgb, person);
             } else {
+                if person > 0.02 && person < 0.96 {
+                    let texel_uv = abs(layer.src.zw - layer.src.xy) / max(layer.quad_px, vec2<f32>(1.0));
+                    rgb = decontaminate_webcam_edge(i.uv, valid_uv, texel_uv, rgb, person);
+                }
                 alpha_mask = person;
             }
         }

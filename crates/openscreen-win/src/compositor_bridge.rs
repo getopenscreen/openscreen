@@ -308,6 +308,9 @@ impl CompositorLiveSession {
 
     pub fn seek(&mut self, doc: &AxcutDocument, timeline_sec: f64) {
         self.clock.seek(timeline_sec, doc);
+        if let Some(comp) = self.compositor.as_ref() {
+            comp.reset_segmentation_temporal();
+        }
         self.apply_clock_to_compositor(doc);
     }
 
@@ -366,6 +369,7 @@ impl CompositorLiveSession {
                 let clip_scene = full.for_clip_window(clip_idx, win_s0, win_s1);
                 self.synced_clip_turned = clip_scene.screen_turned();
                 comp.set_scene(Some(clip_scene));
+                comp.reset_segmentation_temporal();
                 self.synced_clip_idx = Some(clip_idx);
             }
         }
@@ -3028,9 +3032,10 @@ mod tests {
         let fx = desc.webcam_effect.as_ref().expect("webcam_effect present");
         assert_eq!(fx.mode, "transparent");
         assert!(
-            fx.model_path
-                .as_deref()
-                .is_some_and(|p| p.ends_with("selfie_segmentation_landscape.onnx")),
+            fx.model_path.as_deref().is_some_and(|p| {
+                p.ends_with("pp_humansegv2_lite_320x192.onnx")
+                    || p.ends_with("selfie_segmentation_landscape.onnx")
+            }),
             "expected resolved selfie segmentation onnx path, got {:?}",
             fx.model_path
         );
@@ -3060,8 +3065,8 @@ mod tests {
         assert!(ort_path.is_file());
         let mut seg = openscreen_compositor::segmentation::Segmenter::load(&model)
             .expect("Segmenter::load with ORT_DYLIB_PATH");
-        let w = openscreen_compositor::segmentation::MODEL_WIDTH as usize;
-        let h = openscreen_compositor::segmentation::MODEL_HEIGHT as usize;
+        let w = seg.input_width() as usize;
+        let h = seg.input_height() as usize;
         // Synthetic portrait frame (bright center oval on dark background)
         let mut rgb = vec![16_u8; w * h * 3];
         for y in (h / 4)..(h * 3 / 4) {

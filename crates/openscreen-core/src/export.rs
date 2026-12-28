@@ -361,13 +361,18 @@ pub fn with_made_with_credit(doc: &AxcutDocument) -> AxcutDocument {
     let Some(last) = visible.last() else {
         return doc.clone();
     };
-    let raw_clip = doc.timeline.clips.iter().find(|c| {
-        c.id == last.id
-            || last.id.starts_with(&format!("{}_seg", c.id))
-            || (c.asset_id == last.asset_id
-                && last.source_start_sec >= c.source_start_sec - 1e-4
-                && last.resolved_source_end_sec() <= c.resolved_source_end_sec() + 1e-4)
-    });
+    let raw_clip = doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| c.id == last.id || last.id.starts_with(&format!("{}_seg", c.id)))
+        .or_else(|| {
+            doc.timeline.clips.iter().rev().find(|c| {
+                c.asset_id == last.asset_id
+                    && last.source_start_sec >= c.source_start_sec - 1e-4
+                    && last.resolved_source_end_sec() <= c.resolved_source_end_sec() + 1e-4
+            })
+        });
     let Some(raw_clip) = raw_clip else {
         return doc.clone();
     };
@@ -994,5 +999,71 @@ mod tests {
         assert!(url.starts_with("https://x.com/intent/post?text="));
         assert!(url.contains("ref%3Dmade-with"));
         assert!(url.contains("utm_source%3Dapp-x"));
+    }
+
+    #[test]
+    fn made_with_credit_targets_last_clip_when_multiple_clips_share_same_asset() {
+        let mut doc = crate::document::create_empty_document("cr2", "Dup", "2026-12-28T00:00:00Z");
+        doc.assets.push(crate::document::AxcutAsset {
+            id: "a1".into(),
+            kind: crate::document::AssetKind::Video,
+            label: "take.mp4".into(),
+            original_path: "/tmp/take.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(8.0),
+            size_bytes: None,
+            video: Some(crate::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(crate::document::AxcutClip {
+            id: "clip_1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(8.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 8.0,
+            word_refs: Vec::new(),
+            origin: crate::document::RegionOrigin::User,
+            reason: String::new(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        doc.timeline.clips.push(crate::document::AxcutClip {
+            id: "clip_2".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(3.0),
+            timeline_start_sec: 8.0,
+            timeline_end_sec: 11.0,
+            word_refs: Vec::new(),
+            origin: crate::document::RegionOrigin::User,
+            reason: String::new(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+
+        let credited = with_made_with_credit(&doc);
+        let ann = credited
+            .annotations
+            .iter()
+            .find(|a| a.id == MADE_WITH_CREDIT_ID)
+            .expect("credit annotation");
+        assert_eq!(ann.clip_id.as_deref(), Some("clip_2"));
+        assert!((ann.source_start_sec.unwrap() - 0.0).abs() < 1e-6);
+        assert!((ann.source_end_sec.unwrap() - 3.0).abs() < 1e-6);
+        assert!((ann.start_ms - 8_000.0).abs() < 1e-3);
+        assert!((ann.end_ms - 11_000.0).abs() < 1e-3);
     }
 }

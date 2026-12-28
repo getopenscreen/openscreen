@@ -750,7 +750,7 @@ public struct V4TimelineView: View {
             }
             .buttonStyle(.osPlain)
             .help(osNative: i18n.string("timeline.autoEnhance"))
-            .popover(isPresented: $showAutoEnhancePopover, arrowEdge: .top) {
+            .popover(isPresented: $showAutoEnhancePopover, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(i18n.string("timeline.autoEnhance")).font(.caption.weight(.semibold)).foregroundStyle(p.muted)
                     Button {

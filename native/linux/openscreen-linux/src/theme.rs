@@ -1298,6 +1298,18 @@ window.osd.openscreen-camera-bubble,
     font-weight: 600;
     color: {fg_emph};
 }}
+.openscreen-timecode-btn {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: {r_control}px;
+    box-shadow: none;
+    padding: 2px 8px;
+    min-height: 28px;
+}}
+.openscreen-timecode-btn:hover {{
+    background-color: {surface_2};
+}}
 .openscreen-help-btn,
 .openscreen-help-btn > button.toggle {{
     background-color: transparent;

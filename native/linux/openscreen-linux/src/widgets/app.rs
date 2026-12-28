@@ -63,7 +63,7 @@ use crate::ui_state::{
 use crate::video_player::AsyncVideoDecodeWorker;
 use crate::widgets::chat_panel::{ChatPanelDeps, ChatStripPanelWidget};
 use crate::widgets::dialogs::{
-    build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_export_hook,
+    build_ai_settings_dialog, build_edit_clip_dialog, build_export_dialog_with_options,
     build_recordings_manager_dialog, build_shortcuts_dialog, build_whisper_download_opt_in_dialog,
     gdk_key_to_keycode, AiSettingsDialogDeps, AiSettingsTab, EditClipDialogDeps,
     RecordingsDialogDeps,
@@ -75,15 +75,15 @@ use crate::widgets::project_dialogs::{
     NewProjectStartMode, OpenProjectDialogDeps,
 };
 use crate::widgets::timeline::{
-    OnSplitAt,
-    tool_callback, TimelineCallbacks, TimelineEdit, Tool, V4TimelineWidget,
+    tool_callback_with_context, OnSplitAt, TimelineCallbacks, TimelineEdit, Tool,
+    V4TimelineWidget,
 };
 use crate::widgets::transcript::TranscriptPaneWidget;
 
 mod media;
 mod record;
 
-pub use media::MediaTabWidget;
+pub use media::{media_card_context_menu_items, MediaTabWidget};
 pub use record::RecordTabWidget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -754,7 +754,10 @@ impl OpenScreenAppWindow {
             let _ = mcp_runtime.borrow_mut().apply_settings(&mcp_cfg, &token);
         }
 
-        let export_state = Rc::new(RefCell::new(ExportDialogState::default()));
+        let export_state = Rc::new(RefCell::new(ExportDialogState {
+            export_credit: settings.borrow().export_credit,
+            ..ExportDialogState::default()
+        }));
         let store = Rc::new(ProjectStore::new(projects_root.clone()));
         let timeline_sec = Rc::new(RefCell::new(0.0_f64));
         let scrubbing = Rc::new(RefCell::new(false));
@@ -770,6 +773,7 @@ impl OpenScreenAppWindow {
         let use_real_audio = !cfg!(test) && std::env::var("OPENSCREEN_HEADLESS_AUDIO").is_err();
         let audio_worker = Rc::new(LiveAudioWorker::spawn(doc.borrow().clone(), use_real_audio));
         let compositor_worker = Rc::new(AsyncCompositorWorker::spawn(perf.clone()));
+        compositor_worker.set_export_credit(settings.borrow().export_credit);
         let video_worker = Rc::new(AsyncVideoDecodeWorker::spawn(perf.clone()));
         {
             let doc_b = doc.borrow();
@@ -2351,7 +2355,13 @@ impl OpenScreenAppWindow {
                 }
             })
         };
-        let on_tool = tool_callback(&window, Rc::clone(&on_timeline_edit));
+        let on_tool = tool_callback_with_context(
+            &window,
+            Rc::clone(&doc),
+            Rc::clone(&catalog),
+            Rc::clone(&show_error_toast),
+            Rc::clone(&on_timeline_edit),
+        );
 
         let stage = Rc::new(InteractivePreviewStage::new(
             Rc::clone(&doc),
@@ -2601,6 +2611,16 @@ impl OpenScreenAppWindow {
                         }
                     })
                 },
+                initial_transport_clock: settings.borrow().transport_clock,
+                on_toggle_transport_clock: {
+                    let s_ref = Rc::clone(&settings);
+                    let cfg_dir = config_dir.clone();
+                    Rc::new(move |mode| {
+                        s_ref.borrow_mut().transport_clock = mode;
+                        let _ = save_persisted_settings(&cfg_dir, &s_ref.borrow());
+                    })
+                },
+                on_toast: Rc::clone(&show_error_toast),
             },
         ));
         *timeline_slot.borrow_mut() = Some(Rc::clone(&timeline));
@@ -2805,6 +2825,7 @@ impl OpenScreenAppWindow {
                     }
                 })
             },
+            on_toast: Rc::clone(&show_error_toast),
         }));
         *media_tab_slot.borrow_mut() = Some(Rc::clone(&media_tab));
         mode_stack.add_named(&media_tab.root, Some("media"));
@@ -3109,6 +3130,10 @@ impl OpenScreenAppWindow {
                 on_export: {
                     let doc_ref = Rc::clone(&doc);
                     let exp_ref = Rc::clone(&export_state);
+                    let settings_ref = Rc::clone(&settings);
+                    let cfg_dir = config_dir.clone();
+                    let comp_ref = Rc::clone(&compositor_worker);
+                    let start_clk = Rc::clone(&ensure_frame_clock);
                     let cat_ref = Rc::clone(&catalog);
                     let ad_ref = Rc::clone(&active_dialog);
                     let export_hook = Rc::clone(&on_set_export_active);
@@ -3120,11 +3145,23 @@ impl OpenScreenAppWindow {
                         if let Some(prev) = ad_ref.borrow_mut().take() {
                             prev.close();
                         }
-                        let dlg = build_export_dialog_with_export_hook(
+                        exp_ref.borrow_mut().export_credit = settings_ref.borrow().export_credit;
+                        let dlg = build_export_dialog_with_options(
                             Rc::clone(&doc_ref),
                             Rc::clone(&exp_ref),
                             &cat_ref.borrow(),
                             Some(Rc::clone(&export_hook)),
+                            Some({
+                                let s_cb = Rc::clone(&settings_ref);
+                                let comp_cb = Rc::clone(&comp_ref);
+                                let clk_cb = Rc::clone(&start_clk);
+                                Rc::new(move |enabled| {
+                                    s_cb.borrow_mut().export_credit = enabled;
+                                    comp_cb.set_export_credit(enabled);
+                                    clk_cb();
+                                })
+                            }),
+                            cfg_dir.clone(),
                         );
                         present_responsive_dialog(&dlg, &parent);
                         *ad_ref.borrow_mut() = Some(dlg);

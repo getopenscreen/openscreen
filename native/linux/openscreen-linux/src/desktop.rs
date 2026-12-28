@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -183,6 +184,8 @@ pub enum HudWindowCommand {
 pub enum TrayAction {
     Activate,
     Open,
+    OpenRecordingsFolder,
+    RevealLatestRecording,
     StopRecording,
     UpdateNow,
     CheckUpdates,
@@ -202,6 +205,8 @@ pub const MENU_ID_ABOUT: i32 = 6;
 pub const MENU_ID_SAVE_DIAGNOSTICS: i32 = 7;
 pub const MENU_ID_SEP_2: i32 = 8;
 pub const MENU_ID_QUIT: i32 = 9;
+pub const MENU_ID_OPEN_RECORDINGS_FOLDER: i32 = 10;
+pub const MENU_ID_REVEAL_LATEST_RECORDING: i32 = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayMenuItemKind {
@@ -226,6 +231,7 @@ pub struct TrayState {
     pub icon_name: String,
     pub managed_channel: bool,
     pub update_version: Option<String>,
+    pub latest_recording_path: Option<PathBuf>,
     pub menu_revision: u32,
 }
 
@@ -237,6 +243,7 @@ impl Default for TrayState {
             icon_name: "camera-video-symbolic".to_string(),
             managed_channel: false,
             update_version: None,
+            latest_recording_path: None,
             menu_revision: 1,
         }
     }
@@ -269,11 +276,21 @@ impl TrayState {
         self.menu_revision = self.menu_revision.saturating_add(1);
         true
     }
+
+    pub fn set_latest_recording_path(&mut self, path: Option<PathBuf>) -> bool {
+        if self.latest_recording_path == path {
+            return false;
+        }
+        self.latest_recording_path = path;
+        self.menu_revision = self.menu_revision.saturating_add(1);
+        true
+    }
 }
 
 /// Build the canonical tray menu matching `openscreen_app::ui_spec::canonical_ui_spec()`.
 /// - Recording: ONLY `Stop Recording`.
-/// - Idle: `Open OpenScreen`, optional `Update to vX.Y.Z` (when ready & not managed),
+/// - Idle: `Open OpenScreen`, `Open Recordings Folder`, optional `Reveal Latest Recording`
+///   (when `latest_recording_path` is `Some`), optional `Update to vX.Y.Z` (when ready & not managed),
 ///   optional `Check for Updates` (when not managed), separator, `About OpenScreen`,
 ///   `Save Diagnostics`, separator, `Quit`.
 pub fn build_tray_menu_items(state: &TrayState) -> Vec<TrayMenuItem> {
@@ -288,14 +305,35 @@ pub fn build_tray_menu_items(state: &TrayState) -> Vec<TrayMenuItem> {
         }];
     }
 
-    let mut items = vec![TrayMenuItem {
-        id: MENU_ID_OPEN,
-        kind: TrayMenuItemKind::Standard,
-        label: "Open OpenScreen".to_string(),
-        enabled: true,
-        visible: true,
-        action: Some(TrayAction::Open),
-    }];
+    let mut items = vec![
+        TrayMenuItem {
+            id: MENU_ID_OPEN,
+            kind: TrayMenuItemKind::Standard,
+            label: "Open OpenScreen".to_string(),
+            enabled: true,
+            visible: true,
+            action: Some(TrayAction::Open),
+        },
+        TrayMenuItem {
+            id: MENU_ID_OPEN_RECORDINGS_FOLDER,
+            kind: TrayMenuItemKind::Standard,
+            label: "Open Recordings Folder".to_string(),
+            enabled: true,
+            visible: true,
+            action: Some(TrayAction::OpenRecordingsFolder),
+        },
+    ];
+
+    if state.latest_recording_path.is_some() {
+        items.push(TrayMenuItem {
+            id: MENU_ID_REVEAL_LATEST_RECORDING,
+            kind: TrayMenuItemKind::Standard,
+            label: "Reveal Latest Recording".to_string(),
+            enabled: true,
+            visible: true,
+            action: Some(TrayAction::RevealLatestRecording),
+        });
+    }
 
     if !state.managed_channel {
         if let Some(ver) = state
@@ -2478,7 +2516,7 @@ mod tests {
 
     #[test]
     fn dbusmenu_layout_and_actions_match_canonical_ui_spec_states() {
-        // 1. Idle (unmanaged channel, no update ready)
+        // 1. Idle (unmanaged channel, no update ready, no latest recording yet)
         let mut st = TrayState::default();
         let idle = build_tray_menu_items(&st);
         let idle_ids: Vec<i32> = idle.iter().map(|i| i.id).collect();
@@ -2486,6 +2524,7 @@ mod tests {
             idle_ids,
             vec![
                 MENU_ID_OPEN,
+                MENU_ID_OPEN_RECORDINGS_FOLDER,
                 MENU_ID_CHECK_UPDATES,
                 MENU_ID_SEP_1,
                 MENU_ID_ABOUT,
@@ -2499,6 +2538,7 @@ mod tests {
             idle_labels,
             vec![
                 "Open OpenScreen",
+                "Open Recordings Folder",
                 "Check for Updates",
                 "",
                 "About OpenScreen",
@@ -2510,6 +2550,14 @@ mod tests {
         assert_eq!(
             tray_menu_action_for_id(&st, MENU_ID_OPEN),
             Some(TrayAction::Open)
+        );
+        assert_eq!(
+            tray_menu_action_for_id(&st, MENU_ID_OPEN_RECORDINGS_FOLDER),
+            Some(TrayAction::OpenRecordingsFolder)
+        );
+        assert_eq!(
+            tray_menu_action_for_id(&st, MENU_ID_REVEAL_LATEST_RECORDING),
+            None
         );
         assert_eq!(tray_menu_action_for_id(&st, MENU_ID_UPDATE_NOW), None);
         assert_eq!(
@@ -2530,15 +2578,19 @@ mod tests {
         );
         assert_eq!(tray_menu_action_for_id(&st, MENU_ID_STOP_RECORDING), None);
 
-        // 2. Idle + update ready
-        assert!(st.set_update_version(Some("v3.1.0".to_string())));
+        // 2. Idle + update ready + latest recording present
+        assert!(st.set_latest_recording_path(Some(PathBuf::from("/tmp/take-1.mp4"))));
         assert_eq!(st.menu_revision, 2);
+        assert!(st.set_update_version(Some("v3.1.0".to_string())));
+        assert_eq!(st.menu_revision, 3);
         let upd = build_tray_menu_items(&st);
         let upd_ids: Vec<i32> = upd.iter().map(|i| i.id).collect();
         assert_eq!(
             upd_ids,
             vec![
                 MENU_ID_OPEN,
+                MENU_ID_OPEN_RECORDINGS_FOLDER,
+                MENU_ID_REVEAL_LATEST_RECORDING,
                 MENU_ID_UPDATE_NOW,
                 MENU_ID_CHECK_UPDATES,
                 MENU_ID_SEP_1,
@@ -2548,16 +2600,21 @@ mod tests {
                 MENU_ID_QUIT,
             ]
         );
-        assert_eq!(upd[1].label, "Update to v3.1.0");
+        assert_eq!(upd[2].label, "Reveal Latest Recording");
+        assert_eq!(upd[3].label, "Update to v3.1.0");
+        assert_eq!(
+            tray_menu_action_for_id(&st, MENU_ID_REVEAL_LATEST_RECORDING),
+            Some(TrayAction::RevealLatestRecording)
+        );
         assert_eq!(
             tray_menu_action_for_id(&st, MENU_ID_UPDATE_NOW),
             Some(TrayAction::UpdateNow)
         );
         // Verify child encoding produces a valid zvariant OwnedValue matching `(ia{sv}av)`
-        let child_val = encode_dbusmenu_child(upd[1].id, item_menu_props(&upd[1], &[]));
+        let child_val = encode_dbusmenu_child(upd[3].id, item_menu_props(&upd[3], &[]));
         assert!(matches!(&*child_val, Value::Structure(_)));
         assert_eq!(child_val.value_signature().as_str(), "(ia{sv}av)");
-        let label_only = item_menu_props(&upd[1], &["label".to_string()]);
+        let label_only = item_menu_props(&upd[3], &["label".to_string()]);
         assert_eq!(label_only.len(), 1);
         assert!(label_only.contains_key("label"));
         let root_props = root_menu_props(&[]);
@@ -2571,6 +2628,8 @@ mod tests {
             managed_ids,
             vec![
                 MENU_ID_OPEN,
+                MENU_ID_OPEN_RECORDINGS_FOLDER,
+                MENU_ID_REVEAL_LATEST_RECORDING,
                 MENU_ID_SEP_1,
                 MENU_ID_ABOUT,
                 MENU_ID_SAVE_DIAGNOSTICS,
@@ -2584,7 +2643,7 @@ mod tests {
         // 4. Recording state: ONLY Stop Recording
         st.managed_channel = false;
         assert!(st.set_recording(true));
-        assert_eq!(st.menu_revision, 3);
+        assert_eq!(st.menu_revision, 4);
         let rec_items = build_tray_menu_items(&st);
         assert_eq!(rec_items.len(), 1);
         assert_eq!(rec_items[0].id, MENU_ID_STOP_RECORDING);
@@ -2594,6 +2653,7 @@ mod tests {
             Some(TrayAction::StopRecording)
         );
         assert_eq!(tray_menu_action_for_id(&st, MENU_ID_OPEN), None);
+        assert_eq!(tray_menu_action_for_id(&st, MENU_ID_OPEN_RECORDINGS_FOLDER), None);
         assert_eq!(tray_menu_action_for_id(&st, MENU_ID_QUIT), None);
     }
 }

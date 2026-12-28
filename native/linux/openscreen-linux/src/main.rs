@@ -334,8 +334,19 @@ fn main() -> glib::ExitCode {
         let editor_slot: Rc<RefCell<Option<Rc<OpenScreenAppWindow>>>> = Rc::new(RefCell::new(None));
         let hud_slot: Rc<RefCell<Option<Rc<HudWindowWidget>>>> = Rc::new(RefCell::new(None));
         let install_channel = openscreen_app::updater::probe_install_channel();
+        let init_settings = load_persisted_settings(&config_dir);
+        let init_rec_dir = resolve_effective_recordings_dir(
+            &config_dir,
+            init_settings
+                .recordings_dir
+                .as_deref()
+                .or(init_settings.recording_prefs.recordings_dir.as_deref()),
+        );
         let tray_state = Arc::new(Mutex::new(TrayState {
             managed_channel: install_channel.platform_owns_updates(),
+            latest_recording_path: openscreen_app::file_actions::latest_recording_path(
+                &init_rec_dir,
+            ),
             ..TrayState::default()
         }));
 
@@ -485,7 +496,25 @@ fn main() -> glib::ExitCode {
                     let h_slot = Rc::clone(&hud_slot);
                     let open_fn = Rc::clone(&open_studio);
                     let root_ref = projects_root.clone();
+                    let ts_rec = Arc::clone(&tray_state);
+                    let cfg_rec = config_dir.clone();
                     Rc::new(move |rec, add_to_current| {
+                        {
+                            let s = load_persisted_settings(&cfg_rec);
+                            let rec_dir = resolve_effective_recordings_dir(
+                                &cfg_rec,
+                                s.recordings_dir
+                                    .as_deref()
+                                    .or(s.recording_prefs.recordings_dir.as_deref()),
+                            );
+                            let latest =
+                                openscreen_app::file_actions::latest_recording_path(&rec_dir)
+                                    .or_else(|| rec.screen_path.is_file().then(|| rec.screen_path.clone()));
+                            ts_rec
+                                .lock()
+                                .expect("tray state")
+                                .set_latest_recording_path(latest);
+                        }
                         let quitting = h_slot
                             .borrow()
                             .as_ref()
@@ -581,6 +610,7 @@ fn main() -> glib::ExitCode {
             let app_ref = app.clone();
             let cfg_dir = config_dir;
             let ts_poll = Arc::clone(&tray_state);
+            let mut latest_refresh_ticks: u32 = 0;
             glib::timeout_add_local(Duration::from_millis(100), move || {
                 // Keep tray update state synced if editor header bar discovered an update first.
                 if let Some(ed) = ed_slot.borrow().as_ref() {
@@ -591,6 +621,21 @@ fn main() -> glib::ExitCode {
                             .set_update_version(Some(prep.version.clone()));
                     }
                 }
+                latest_refresh_ticks = latest_refresh_ticks.wrapping_add(1);
+                if latest_refresh_ticks % 30 == 0 {
+                    let s = load_persisted_settings(&cfg_dir);
+                    let rec_dir = resolve_effective_recordings_dir(
+                        &cfg_dir,
+                        s.recordings_dir
+                            .as_deref()
+                            .or(s.recording_prefs.recordings_dir.as_deref()),
+                    );
+                    let latest = openscreen_app::file_actions::latest_recording_path(&rec_dir);
+                    ts_poll
+                        .lock()
+                        .expect("tray state")
+                        .set_latest_recording_path(latest);
+                }
                 while let Ok(act) = tray_rx.try_recv() {
                     let ed_opt = ed_slot.borrow().clone().filter(|ed| ed.is_open());
                     let hud_opt = h_slot.borrow().clone();
@@ -600,6 +645,42 @@ fn main() -> glib::ExitCode {
                                 ed.window.present();
                             } else if let Some(h) = hud_opt {
                                 h.restore_wayland_safe_on_cursor_display();
+                            }
+                        }
+                        TrayAction::OpenRecordingsFolder => {
+                            let s = load_persisted_settings(&cfg_dir);
+                            let rec_dir = resolve_effective_recordings_dir(
+                                &cfg_dir,
+                                s.recordings_dir
+                                    .as_deref()
+                                    .or(s.recording_prefs.recordings_dir.as_deref()),
+                            );
+                            std::thread::spawn(move || {
+                                let _ = std::fs::create_dir_all(&rec_dir);
+                                let _ = openscreen_app::file_actions::reveal_in_folder(&rec_dir);
+                            });
+                        }
+                        TrayAction::RevealLatestRecording => {
+                            let latest = ts_poll
+                                .lock()
+                                .expect("tray state")
+                                .latest_recording_path
+                                .clone()
+                                .or_else(|| {
+                                    let s = load_persisted_settings(&cfg_dir);
+                                    let rec_dir = resolve_effective_recordings_dir(
+                                        &cfg_dir,
+                                        s.recordings_dir.as_deref().or(s
+                                            .recording_prefs
+                                            .recordings_dir
+                                            .as_deref()),
+                                    );
+                                    openscreen_app::file_actions::latest_recording_path(&rec_dir)
+                                });
+                            if let Some(target) = latest {
+                                std::thread::spawn(move || {
+                                    let _ = openscreen_app::file_actions::reveal_in_folder(&target);
+                                });
                             }
                         }
                         TrayAction::StopRecording => {

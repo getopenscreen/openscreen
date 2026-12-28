@@ -15,7 +15,8 @@ pub use openscreen_core::export::{
 };
 
 use crate::ui_state::{
-    is_recording_muted, ExportDialogState, UiExportQuality, UiGifSize, UiVideoCodec,
+    effective_export_doc, is_recording_muted, ExportDialogState, UiExportQuality, UiGifSize,
+    UiVideoCodec,
 };
 
 static ACTIVE_EXPORT_SESSIONS: AtomicUsize = AtomicUsize::new(0);
@@ -157,6 +158,8 @@ pub fn execute_native_export_with_stats(
         export_project_native_cancellable, new_export_control, NativeExportRequest,
     };
     let _export_guard = ExportSessionGuard::begin();
+    let effective_doc = effective_export_doc(doc, settings.export_credit);
+    let doc = effective_doc.as_ref();
     let config = settings.to_core_export_config(doc);
     if let Some(parent) = config
         .output_path
@@ -236,8 +239,9 @@ impl ExportDialogState {
     }
 
     pub fn build_core_export_plan(&self, doc: &AxcutDocument) -> Result<ExportPlan> {
-        let cfg = self.to_core_export_config(doc);
-        let mut plan = build_export_plan(doc, &cfg)?;
+        let effective_doc = effective_export_doc(doc, self.export_credit);
+        let cfg = self.to_core_export_config(effective_doc.as_ref());
+        let mut plan = build_export_plan(effective_doc.as_ref(), &cfg)?;
         openscreen_app::scene_assets::resolve_scene_assets_in_place(&mut plan.scene);
         Ok(plan)
     }
@@ -335,12 +339,28 @@ mod tests {
             gif_fps: 20,
             gif_size: UiGifSize::Medium,
             gif_loop: true,
+            export_credit: false,
             output_path: "demo.gif".into(),
             progress_pct: 0,
             exporting: false,
         };
         let gif_plan = gif_state.build_core_export_plan(&doc).unwrap();
         assert!(gif_plan.ffmpeg_args.contains(&"gif".to_string()));
+
+        // #1702: Optional "Made with OpenScreen" credit augments export scene without mutating doc.
+        let credit_state = ExportDialogState {
+            export_credit: true,
+            ..ExportDialogState::default()
+        };
+        let credit_plan = credit_state.build_core_export_plan(&doc).unwrap();
+        assert!(credit_plan.scene.annotations.iter().any(|a| {
+            a.text.as_ref().map(|t| t.content.as_str())
+                == Some(openscreen_core::export::MADE_WITH_CREDIT_TEXT)
+        }));
+        assert!(
+            doc.annotations.is_empty(),
+            "export_credit must never mutate the saved project document"
+        );
 
         let cancel = AtomicBool::new(true);
         let progress = execute_core_export(&mp4_plan, &cancel, |_| {}).unwrap();

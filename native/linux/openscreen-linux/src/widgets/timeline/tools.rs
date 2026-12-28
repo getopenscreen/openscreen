@@ -1,5 +1,10 @@
 //! Both toolbar clicks and keyboard shortcuts feed the same undoable edits.
-use std::{fs, path::Path, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    path::Path,
+    rc::Rc,
+};
 
 use anyhow::{ensure, Context, Result};
 use gtk4::{gdk, gio, glib, prelude::*};
@@ -22,6 +27,7 @@ use openscreen_core::{
 
 use super::TimelineEdit;
 use crate::capture::cursor_sidecar_path_for;
+use crate::i18n::LocaleCatalog;
 use crate::theme::apply_interactive_cursors;
 
 #[derive(Clone, Copy)]
@@ -31,6 +37,7 @@ pub enum Tool {
     Layout,
     AutoZoom,
     SmartCuts,
+    CutAudioSilences,
     AutoFocus,
     ClearTimeline,
 }
@@ -42,6 +49,25 @@ pub fn tool_callback(
     edit: Rc<dyn Fn(TimelineEdit)>,
 ) -> ToolCallback {
     let parent = parent.as_ref().clone();
+    let noop_doc = Rc::new(RefCell::new(openscreen_core::document::create_empty_document(
+        "",
+        "",
+        "",
+    )));
+    let noop_cat = Rc::new(RefCell::new(LocaleCatalog::load_default("en")));
+    let noop_toast: Rc<dyn Fn(&str)> = Rc::new(|_| {});
+    tool_callback_with_context(&parent, noop_doc, noop_cat, noop_toast, edit)
+}
+
+pub fn tool_callback_with_context(
+    parent: &impl IsA<gtk4::Window>,
+    doc: Rc<RefCell<AxcutDocument>>,
+    catalog: Rc<RefCell<LocaleCatalog>>,
+    on_toast: Rc<dyn Fn(&str)>,
+    edit: Rc<dyn Fn(TimelineEdit)>,
+) -> ToolCallback {
+    let parent = parent.as_ref().clone();
+    let silence_scan_busy = Rc::new(Cell::new(false));
     Rc::new(move |tool, sec| match tool {
         Tool::Audio => {
             let parent = parent.clone();
@@ -167,6 +193,99 @@ pub fn tool_callback(
         Tool::Speed => edit(TimelineEdit::Speed(sec)),
         Tool::AutoZoom => edit(TimelineEdit::AutoZoom),
         Tool::SmartCuts => edit(TimelineEdit::SmartCuts),
+        Tool::CutAudioSilences => {
+            if silence_scan_busy.get() {
+                return;
+            }
+            let doc_snap = doc.borrow().clone();
+            let clip_count_before = doc_snap.timeline.clips.len();
+            if clip_count_before == 0 {
+                let msg = catalog.borrow().t_or(
+                    "timeline.toolbar.noRecordedSound",
+                    "No recorded sound to cut silences from",
+                );
+                on_toast(&msg);
+                return;
+            }
+            let project_id = doc_snap.project.id.clone();
+            let had_voiceover = openscreen_core::transcript_ops::has_voiceover_lane(&doc_snap);
+            silence_scan_busy.set(true);
+            let busy_flag = Rc::clone(&silence_scan_busy);
+            let doc_live = Rc::clone(&doc);
+            let cat_live = Rc::clone(&catalog);
+            let toast_cb = Rc::clone(&on_toast);
+            let edit_cb = Rc::clone(&edit);
+            glib::spawn_future_local(async move {
+                let outcome = gio::spawn_blocking(move || {
+                    openscreen_app::silence_detect::detect_document_audio_silences(&doc_snap)
+                })
+                .await;
+                busy_flag.set(false);
+                let cat = cat_live.borrow().clone();
+                let scan = match outcome {
+                    Ok(s) => s,
+                    Err(_) => {
+                        toast_cb(&cat.t_or(
+                            "timeline.toolbar.silenceDetectionFailed",
+                            "Silence detection failed",
+                        ));
+                        return;
+                    }
+                };
+                // Stale-scan guards: abort cleanly if the project changed, a voiceover was added,
+                // or clip count changed while background analysis was running (#1721).
+                {
+                    let live = doc_live.borrow();
+                    if live.project.id != project_id {
+                        return;
+                    }
+                    if !had_voiceover && openscreen_core::transcript_ops::has_voiceover_lane(&live) {
+                        toast_cb(&cat.t_or(
+                            "timeline.toolbar.silenceCutsVoiceover",
+                            "No silences cut: the timeline now has a voiceover",
+                        ));
+                        return;
+                    }
+                    if live.timeline.clips.len() != clip_count_before {
+                        toast_cb(&cat.t_or(
+                            "timeline.toolbar.silenceCutsNewRecording",
+                            "No silences cut: a recording was added during the analysis. Run Cut silences again",
+                        ));
+                        return;
+                    }
+                }
+                if scan.cuts.is_empty() {
+                    let msg = match scan.skipped_reason.as_deref() {
+                        Some("no_audio") | Some("no_clips") => cat.t_or(
+                            "timeline.toolbar.noRecordedSound",
+                            "No recorded sound to cut silences from",
+                        ),
+                        _ => cat.t_or("timeline.toolbar.noSilences", "No silences to cut"),
+                    };
+                    toast_cb(&msg);
+                    return;
+                }
+                let count = scan.cuts.len();
+                let dur = format!("{:.1}", scan.total_cut_sec);
+                edit_cb(TimelineEdit::Command(Box::new(
+                    DocumentCommand::ApplyAudioSilenceCuts { cuts: scan.cuts },
+                )));
+                let msg = if count == 1 {
+                    cat.t_or(
+                        "timeline.toolbar.cutSilence",
+                        "Cut {{count}} silence ({{duration}} s)",
+                    )
+                } else {
+                    cat.t_or(
+                        "timeline.toolbar.cutSilencePlural",
+                        "Cut {{count}} silences ({{duration}} s)",
+                    )
+                }
+                .replace("{{count}}", &count.to_string())
+                .replace("{{duration}}", &dur);
+                toast_cb(&msg);
+            });
+        }
         Tool::AutoFocus => edit(TimelineEdit::AutoFocus),
     })
 }

@@ -5,14 +5,36 @@
 //! real constructed `OpenScreenAppWindow` and `HudWindowWidget` trees are checked
 //! directly alongside the `verify_platform_contract(UiPlatform::Linux, ...)` ratchet.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use gtk4::prelude::*;
+use libadwaita::prelude::AdwDialogExt;
 use openscreen_app::ui_spec::{verify_platform_contract, UiPlatform};
+use openscreen_core::audio_live::TransportClockMode;
 
 use crate::desktop::{build_tray_menu_items, TrayAction, TrayState};
-use crate::widgets::app::OpenScreenAppWindow;
+use crate::ui_state::{ExportDialogState, TimelinePill, TimelineTrackLane};
+use crate::widgets::app::{media_card_context_menu_items, OpenScreenAppWindow};
+use crate::widgets::dialogs::build_export_dialog_with_options;
 use crate::widgets::hud::HudWindowWidget;
+use crate::widgets::timeline::is_in_clip_grip_strip;
+
+fn find_widget_by_name(root: &gtk4::Widget, target: &str) -> Option<gtk4::Widget> {
+    if root.widget_name().as_str() == target {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(w) = child {
+        if let Some(found) = find_widget_by_name(&w, target) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
 
 /// Verify live GTK4 widget bindings and enforce the Linux UI spec ratchet.
 pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWidget) {
@@ -162,12 +184,20 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.media_tab.detail_lang_dropdown;
     let _ = &win.media_tab.detail_regen_btn;
     let _ = &win.media_tab.detail_transcript_view;
+    let media_menu_no_cam = media_card_context_menu_items(false);
+    assert!(media_menu_no_cam.contains(&"add_to_timeline"));
+    assert!(media_menu_no_cam.contains(&"show_in_folder"));
+    assert!(media_menu_no_cam.contains(&"copy_file_path"));
+    assert!(media_menu_no_cam.contains(&"save_raw_copy"));
+    assert!(!media_menu_no_cam.contains(&"show_webcam_in_folder"));
+    assert!(media_card_context_menu_items(true).contains(&"show_webcam_in_folder"));
     for id in [
         "media.search_input",
         "media.import_btn",
         "media.record_cta",
         "media.card_grid",
         "media.card_add",
+        "media.card_context_menu",
         "media.empty_state",
         "media.drawer.detail",
         "media.drawer.vocab_and_regen",
@@ -215,9 +245,51 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     }
 
     // 5. Live Stage & Timeline widgets (Auto-enhance, Trim, Add Audio, Clear, Zoom + Navigator)
+    let initial_clock = win.timeline.transport_clock.get();
+    assert_eq!(
+        win.timeline.timecode_btn.widget_name().as_str(),
+        "timeline-transport-clock"
+    );
+    win.timeline.timecode_btn.emit_clicked();
+    assert_ne!(
+        win.timeline.transport_clock.get(),
+        initial_clock,
+        "Clicking timeline timecode must toggle Timeline / Output mode"
+    );
+    assert_eq!(
+        win.timeline.clock_output_badge.property::<bool>("visible"),
+        win.timeline.transport_clock.get() == TransportClockMode::Output
+    );
+    win.timeline.timecode_btn.emit_clicked();
+    assert_eq!(win.timeline.transport_clock.get(), initial_clock);
+
     let _ = &win.timeline.auto_enhance_btn;
     let _ = &win.timeline.auto_zoom_item;
+    assert_eq!(
+        win.timeline.cut_silences_item.widget_name().as_str(),
+        "timeline-cut-audio-silences"
+    );
     let _ = &win.timeline.smart_cuts_item;
+    let sample_clip_pill = TimelinePill {
+        id: "c1".to_string(),
+        lane: TimelineTrackLane::Clip,
+        inserted: false,
+        label: "Clip 1".to_string(),
+        start_sec: 0.0,
+        end_sec: 5.0,
+        x: 10.0,
+        y: 20.0,
+        width: 200.0,
+        height: 44.0,
+    };
+    assert!(
+        is_in_clip_grip_strip(&sample_clip_pill, 24.0),
+        "Clip header/grip strip must trigger clip context menu"
+    );
+    assert!(
+        !is_in_clip_grip_strip(&sample_clip_pill, 52.0),
+        "Volume curve zone below grip strip must stay exclusively J5 volume menu"
+    );
     let _ = &win.timeline.trim_btn;
     assert_eq!(
         win.timeline.add_audio_btn.tooltip_text().as_deref(),
@@ -239,7 +311,9 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "stage.canvas",
         "stage.empty_state",
         "stage.play_pause",
+        "tl.transport_clock_toggle",
         "tl.auto_enhance_menu",
+        "tl.auto_enhance.cut_audio_silences",
         "tl.add_trim",
         "tl.add_annotation",
         "tl.import_audio",
@@ -251,6 +325,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "tl.clear_timeline",
         "tl.markers",
         "tl.lane.clips",
+        "tl.clip_context_menu",
         "tl.lane.layout",
         "tl.lane.zoom",
         "tl.lane.trim",
@@ -272,13 +347,40 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.inspector.transcript_sub_btn;
     let _ = &win.inspector.captions_sub_btn;
     assert_eq!(win.inspector.webcam_bg_mode_buttons.len(), 4);
+    assert_eq!(
+        win.inspector.webcam_keying_buttons.len(),
+        2,
+        "Background keying toggle must expose AI and Green screen"
+    );
+    assert_eq!(
+        win.inspector.webcam_chroma_color_buttons.len(),
+        3,
+        "Green screen keying must expose 3 preset color swatches"
+    );
+    let _ = &win.inspector.webcam_chroma_sensitivity_scale;
     let _ = &win.inspector.webcam_crop_reset_btn;
+    assert!(
+        win.inspector
+            .cursor_theme_buttons
+            .iter()
+            .any(|(id, _)| *id == "touch"),
+        "Cursor style picker must include Touch theme"
+    );
+    let _ = &win.inspector.cursor_touch_trail_sw;
     let _ = &win.inspector.cursor_click_sound_sw;
     assert_eq!(
         win.inspector.cursor_keystrokes_section.widget_name().as_str(),
         "cur.keystrokes"
     );
     let _ = &win.inspector.cursor_keystrokes_sw;
+    assert_eq!(
+        win.inspector
+            .transcript_pane
+            .remove_silences_button()
+            .widget_name()
+            .as_str(),
+        "transcript-remove-silences"
+    );
     let _ = &win.inspector.export_srt_btn;
     let _ = &win.inspector.export_vtt_btn;
     let _ = &win.chat.composer;
@@ -311,16 +413,19 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "fx.frame_and_polish",
         "lay.presets_and_transform",
         "lay.onnx_bg_mode",
+        "lay.bg_keying_method",
         "lay.framing_crop_interactive",
         "aud.controls",
         "insp.audio.echo_cancellation",
         "cur.controls",
+        "cur.touch_trail",
         "cur.click_sound",
         "cur.types_override",
         "cur.keystrokes",
         "sel.zoom_full",
         "sel.audio_full",
         "tr.continuous_editor",
+        "tr.remove_all_silences",
         "cap.style_and_position",
         "cap.translate_and_export",
         "chat.composer_and_controls",
@@ -333,10 +438,40 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     }
 
     // 7. Modals & Secondary Windows
+    let export_dlg = build_export_dialog_with_options(
+        Rc::clone(&win.doc),
+        Rc::new(RefCell::new(ExportDialogState::default())),
+        &win.catalog.borrow(),
+        None,
+        None,
+        win.config_dir.clone(),
+    );
+    let export_root = export_dlg
+        .child()
+        .expect("Export dialog must have root child widget");
+    let credit_sw = find_widget_by_name(&export_root, "export-made-with-credit-switch")
+        .and_then(|w| w.downcast::<gtk4::Switch>().ok())
+        .expect("Export dialog must include opt-in Made with OpenScreen credit switch");
+    assert!(
+        !credit_sw.is_active(),
+        "Made with OpenScreen export credit must default OFF"
+    );
+    assert!(
+        find_widget_by_name(&export_root, "export-copy-path-btn").is_some(),
+        "Export Done card must include Copy file path button"
+    );
+    let share_x_btn = find_widget_by_name(&export_root, "export-share-on-x-btn")
+        .expect("Export Done card must include Share on X button");
+    assert!(
+        !share_x_btn.property::<bool>("visible"),
+        "Share on X button must stay hidden until an export completes with credit enabled"
+    );
     for id in [
         "dlg.export.mp4_options",
         "dlg.export.gif_options",
+        "dlg.export.made_with_credit",
         "dlg.export.post_actions",
+        "dlg.export.share_on_x",
         "dlg.settings.mcp",
         "dlg.settings.acp_harness",
         "dlg.settings.stt",
@@ -354,9 +489,17 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     // 8. Live System Tray DBusMenu contract (Recording + Idle unmanaged + Managed channel gating)
     let rec_tray = TrayState {
         recording: true,
+        latest_recording_path: Some(PathBuf::from("/tmp/latest.mp4")),
         ..TrayState::default()
     };
     let rec_items = build_tray_menu_items(&rec_tray);
+    assert!(
+        !rec_items.iter().any(|it| matches!(
+            it.action,
+            Some(TrayAction::OpenRecordingsFolder | TrayAction::RevealLatestRecording)
+        )),
+        "Recording tray menu must show ONLY Stop Recording"
+    );
     if rec_items
         .iter()
         .any(|it| it.action == Some(TrayAction::StopRecording))
@@ -368,9 +511,22 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         recording: false,
         managed_channel: false,
         update_version: Some("3.1.0".to_string()),
+        latest_recording_path: Some(PathBuf::from("/tmp/latest.mp4")),
         ..TrayState::default()
     };
-    for it in build_tray_menu_items(&idle_tray) {
+    let idle_items = build_tray_menu_items(&idle_tray);
+    let has_open_folder = idle_items
+        .iter()
+        .any(|it| it.action == Some(TrayAction::OpenRecordingsFolder));
+    let has_reveal_latest = idle_items
+        .iter()
+        .any(|it| it.action == Some(TrayAction::RevealLatestRecording));
+    assert!(
+        has_open_folder && has_reveal_latest,
+        "Idle tray menu must expose Open Recordings Folder and Reveal Latest Recording"
+    );
+    wired.insert("tray.recordings_folder".to_string());
+    for it in idle_items {
         let id = match it.action {
             Some(TrayAction::Open) => Some("tray.open"),
             Some(TrayAction::UpdateNow) => Some("tray.update_now"),

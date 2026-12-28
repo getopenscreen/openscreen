@@ -195,40 +195,11 @@ fn open_external_url_xdg(url: &str) {
         .spawn();
 }
 
-/// Reveal an exported file inside its containing folder using `org.freedesktop.FileManager1.ShowItems`
-/// when available, falling back cleanly to `xdg-open <parent_dir>`.
+/// Reveal an exported file inside its containing folder via the shared SSOT helper (`#1817`).
 fn reveal_file_in_folder(path: &Path) {
-    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let fallback_target = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(path)
-        .to_path_buf();
-    let uri_opt = gtk4::glib::filename_to_uri(&abs, None).ok();
+    let target = path.to_path_buf();
     std::thread::spawn(move || {
-        if let Some(uri) = uri_opt {
-            let status = Command::new("gdbus")
-                .args([
-                    "call",
-                    "--session",
-                    "--dest",
-                    "org.freedesktop.FileManager1",
-                    "--object-path",
-                    "/org/freedesktop/FileManager1",
-                    "--method",
-                    "org.freedesktop.FileManager1.ShowItems",
-                    &format!("['{uri}']"),
-                    "",
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if status.is_ok_and(|s| s.success()) {
-                return;
-            }
-        }
-        open_path_with_xdg(&fallback_target);
+        let _ = openscreen_app::file_actions::reveal_in_folder(&target);
     });
 }
 
@@ -529,14 +500,25 @@ pub fn save_custom_vocabulary(doc: &mut AxcutDocument, config_dir: &Path, raw: &
 /// when it finishes, cancels, or errors (`EXP-P0-1` live preview pause).
 pub type ExportActiveCallback = Rc<dyn Fn(bool)>;
 
+/// Optional callback invoked when the user toggles the opt-in "Made with OpenScreen" end credit
+/// (`#1702`) so live preview updates without mutating the open project document.
+pub type ExportCreditChangedCallback = Rc<dyn Fn(bool)>;
+
 /// Build the Export dialog (`MP4` & `GIF` tabs with distinct format-specific controls and
-/// post-export **Reveal in Folder** + **Open File** actions).
+/// post-export **Reveal in Folder** + **Copy file path** + **Open File** + **Share on X** actions).
 pub fn build_export_dialog(
     doc: Rc<RefCell<AxcutDocument>>,
     export_state: Rc<RefCell<ExportDialogState>>,
     catalog: &LocaleCatalog,
 ) -> adw::Dialog {
-    build_export_dialog_with_export_hook(doc, export_state, catalog, None)
+    build_export_dialog_with_options(
+        doc,
+        export_state,
+        catalog,
+        None,
+        None,
+        default_app_config_dir(),
+    )
 }
 
 /// Build the Export dialog with an optional live-preview pause hook (`EXP-P0-1`).
@@ -545,6 +527,25 @@ pub fn build_export_dialog_with_export_hook(
     export_state: Rc<RefCell<ExportDialogState>>,
     catalog: &LocaleCatalog,
     on_export_active: Option<ExportActiveCallback>,
+) -> adw::Dialog {
+    build_export_dialog_with_options(
+        doc,
+        export_state,
+        catalog,
+        on_export_active,
+        None,
+        default_app_config_dir(),
+    )
+}
+
+/// Build the Export dialog with full live-preview hooks and explicit settings `config_dir`.
+pub fn build_export_dialog_with_options(
+    doc: Rc<RefCell<AxcutDocument>>,
+    export_state: Rc<RefCell<ExportDialogState>>,
+    catalog: &LocaleCatalog,
+    on_export_active: Option<ExportActiveCallback>,
+    on_export_credit_changed: Option<ExportCreditChangedCallback>,
+    config_dir: PathBuf,
 ) -> adw::Dialog {
     let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
@@ -869,6 +870,39 @@ pub fn build_export_dialog_with_export_hook(
     options_stack.set_visible_child_name(if gif_btn.is_active() { "gif" } else { "mp4" });
     body_box.append(&options_stack);
 
+    // Opt-in "Made with OpenScreen" end credit (`dlg.export.made_with_credit`, `#1702`):
+    // OFF by default, persisted to `PersistedNativeSettings.export_credit`, never saved into the project file.
+    let credit_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let credit_lbl = gtk4::Label::new(Some(&catalog.t_or(
+        "editor.exportDialog.madeWithCredit",
+        "“Made with OpenScreen” credit",
+    )));
+    credit_lbl.add_css_class("heading");
+    credit_lbl.set_hexpand(true);
+    credit_lbl.set_xalign(0.0);
+    let made_with_credit_sw = gtk4::Switch::new();
+    made_with_credit_sw.set_widget_name("export-made-with-credit-switch");
+    made_with_credit_sw.set_valign(gtk4::Align::Center);
+    made_with_credit_sw.set_active(export_state.borrow().export_credit);
+    {
+        let st_c = Rc::clone(&export_state);
+        let cfg_c = config_dir.clone();
+        let cb_c = on_export_credit_changed.clone();
+        made_with_credit_sw.connect_active_notify(move |sw| {
+            let active = sw.is_active();
+            st_c.borrow_mut().export_credit = active;
+            let mut persisted = load_persisted_settings(&cfg_c);
+            persisted.export_credit = active;
+            let _ = save_persisted_settings(&cfg_c, &persisted);
+            if let Some(ref cb) = cb_c {
+                cb(active);
+            }
+        });
+    }
+    credit_row.append(&credit_lbl);
+    credit_row.append(&made_with_credit_sw);
+    body_box.append(&credit_row);
+
     // Output path + Browse button
     let dest_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let destination = gtk4::Entry::new();
@@ -1050,6 +1084,59 @@ pub fn build_export_dialog_with_export_hook(
         });
     }
 
+    let copy_path_label_default = catalog.t_or(
+        "editor.contextMenu.copyFilePath",
+        if fr {
+            "Copier le chemin"
+        } else {
+            "Copy file path"
+        },
+    );
+    let copy_path_label_copied = catalog.t_or(
+        "editor.contextMenu.pathCopied",
+        if fr {
+            "Chemin copié"
+        } else {
+            "File path copied to clipboard"
+        },
+    );
+    let copy_path_btn = gtk4::Button::new();
+    copy_path_btn.set_widget_name("export-copy-path-btn");
+    copy_path_btn.add_css_class("openscreen-seg-btn");
+    copy_path_btn.set_tooltip_text(Some(&copy_path_label_default));
+    let copy_path_lbl = gtk4::Label::new(Some(&copy_path_label_default));
+    let copy_path_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    copy_path_box.append(&lucide_image(
+        VectorIcon::FileText,
+        14,
+        "#10b981",
+        "edit-copy-symbolic",
+    ));
+    copy_path_box.append(&copy_path_lbl);
+    copy_path_btn.set_child(Some(&copy_path_box));
+    {
+        let lp = Rc::clone(&last_exported_path);
+        let lbl_w = copy_path_lbl.downgrade();
+        let def_s = copy_path_label_default.clone();
+        let copied_s = copy_path_label_copied.clone();
+        copy_path_btn.connect_clicked(move |_| {
+            if let Some(ref p) = *lp.borrow() {
+                if copy_to_clipboard(&p.to_string_lossy()) {
+                    if let Some(l) = lbl_w.upgrade() {
+                        l.set_text(&copied_s);
+                    }
+                    let lbl_reset = lbl_w.clone();
+                    let def_reset = def_s.clone();
+                    gtk4::glib::timeout_add_local_once(Duration::from_millis(1800), move || {
+                        if let Some(l) = lbl_reset.upgrade() {
+                            l.set_text(&def_reset);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     let open_file_btn = gtk4::Button::new();
     open_file_btn.add_css_class("openscreen-export-btn");
     let open_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -1074,11 +1161,49 @@ pub fn build_export_dialog_with_export_hook(
     }
 
     post_actions_row.append(&reveal_btn);
+    post_actions_row.append(&copy_path_btn);
     post_actions_row.append(&open_file_btn);
     done_card.append(&post_actions_row);
 
+    // Optional "Share on X" action (`dlg.export.share_on_x`, `#1702`):
+    // Shown ONLY when the completed export actually included the "Made with OpenScreen" credit.
+    let share_x_label = catalog.t_or(
+        "editor.exportDialog.shareOnX",
+        if fr { "Partager sur X" } else { "Share on X" },
+    );
+    let share_x_btn = gtk4::Button::new();
+    share_x_btn.set_widget_name("export-share-on-x-btn");
+    share_x_btn.add_css_class("openscreen-seg-btn");
+    share_x_btn.set_halign(gtk4::Align::Start);
+    share_x_btn.set_tooltip_text(Some(&share_x_label));
+    let share_x_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    share_x_box.append(&lucide_image(
+        VectorIcon::Send,
+        14,
+        "#10b981",
+        "mail-send-symbolic",
+    ));
+    share_x_box.append(&gtk4::Label::new(Some(&share_x_label)));
+    share_x_btn.set_child(Some(&share_x_box));
+    share_x_btn.set_visible(false);
+    share_x_btn.connect_clicked(|btn| {
+        let url = openscreen_core::export::made_with_share_url();
+        let url_fb = url.clone();
+        let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+        gtk4::UriLauncher::new(&url).launch(
+            parent.as_ref(),
+            gtk4::gio::Cancellable::NONE,
+            move |res| {
+                if res.is_err() {
+                    open_external_url_xdg(&url_fb);
+                }
+            },
+        );
+    });
+    done_card.append(&share_x_btn);
+
     // First-export GitHub Star prompt (`electron/star-prompt.ts` + `ExportDialog.tsx:886-929`)
-    let star_cfg_dir = default_app_config_dir();
+    let star_cfg_dir = config_dir;
     let star_prompt_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     star_prompt_box.add_css_class("openscreen-star-prompt-card");
     star_prompt_box.set_visible(false);
@@ -1263,6 +1388,8 @@ pub fn build_export_dialog_with_export_hook(
         let export_again_ref = export_again_label_str.clone();
         let star_box_ref = star_prompt_box.clone();
         let star_cfg_ref = star_cfg_dir.clone();
+        let credit_sw_ref = made_with_credit_sw.clone();
+        let share_x_ref = share_x_btn.clone();
         let last_path_ref = Rc::clone(&last_exported_path);
         let start_ref = start_btn.clone();
         let cancel_ref = cancel_btn.clone();
@@ -1295,6 +1422,7 @@ pub fn build_export_dialog_with_export_hook(
             if done_view_ref.replace(false) {
                 body_stack_ref.set_visible_child_name("form");
                 done_card_ref.set_visible(false);
+                share_x_ref.set_visible(false);
                 star_box_ref.set_visible(false);
                 prog_box_ref.set_visible(false);
                 sum_ref.set_visible(false);
@@ -1307,9 +1435,10 @@ pub fn build_export_dialog_with_export_hook(
                 return;
             }
             done_card_ref.set_visible(false);
+            share_x_ref.set_visible(false);
             star_box_ref.set_visible(false);
             *last_path_ref.borrow_mut() = None;
-            let plan = {
+            let (plan, saved_with_credit) = {
                 let mut st = st_ref.borrow_mut();
                 st.format = if gif_ref.is_active() {
                     ExportFormat::Gif
@@ -1354,6 +1483,7 @@ pub fn build_export_dialog_with_export_hook(
                     UiGifSize::Medium
                 };
                 st.gif_loop = gif_loop_sw.is_active();
+                st.export_credit = credit_sw_ref.is_active();
                 let out = PathBuf::from(destination.text().trim())
                     .with_extension(if gif_ref.is_active() { "gif" } else { "mp4" });
                 if out.as_os_str().is_empty() {
@@ -1379,7 +1509,8 @@ pub fn build_export_dialog_with_export_hook(
                 st.output_path = out.to_string_lossy().to_string();
                 st.exporting = true;
                 st.progress_pct = 0;
-                st.build_core_export_plan(&doc_ref.borrow())
+                let credit_snapshot = st.export_credit;
+                (st.build_core_export_plan(&doc_ref.borrow()), credit_snapshot)
             };
             sum_ref.set_visible(true);
             prog_box_ref.set_visible(false);
@@ -1463,6 +1594,7 @@ pub fn build_export_dialog_with_export_hook(
             let export_again_poll = export_again_ref.clone();
             let star_poll = star_box_ref.clone();
             let star_cfg_poll = star_cfg_ref.clone();
+            let share_x_poll = share_x_ref.clone();
             let last_p_poll = Rc::clone(&last_path_ref);
             let start_poll = start_ref.clone();
             let hook_poll = export_hook.clone();
@@ -1513,6 +1645,7 @@ pub fn build_export_dialog_with_export_hook(
                                 done_recap_poll.set_text(&recap);
                                 done_path_poll.set_text(&format!("{saved_to_c} {out_str}"));
                                 *last_p_poll.borrow_mut() = Some(out_path);
+                                share_x_poll.set_visible(saved_with_credit);
                                 star_poll.set_visible(
                                     record_successful_export_and_check_star_prompt(&star_cfg_poll),
                                 );

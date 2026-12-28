@@ -408,32 +408,32 @@ public struct ShortcutsModalView: View {
         draftShortcuts != initialShortcuts
     }
 
-    public nonisolated static func localizedActionLabel(_ action: ShortcutActionIdDTO, isFr: Bool) -> String {
+    public nonisolated static func localizedActionLabel(_ action: ShortcutActionIdDTO, isFr: Bool, isFa: Bool = false) -> String {
         switch action {
         case .toggleRecording:
-            return isFr ? "Afficher / Masquer le HUD" : "Toggle HUD / Open App"
+            return isFa ? "نمایش / پنهان کردن نوار ضبط" : (isFr ? "Afficher / Masquer le HUD" : "Toggle HUD / Open App")
         case .startRecording:
-            return isFr ? "Démarrer l’enregistrement" : "Start Recording"
+            return isFa ? "شروع ضبط" : (isFr ? "Démarrer l’enregistrement" : "Start Recording")
         case .pauseResumeRecording:
-            return isFr ? "Pause / Reprendre l’enregistrement" : "Pause / Resume Recording"
+            return isFa ? "توقف موقت / ادامهٔ ضبط" : (isFr ? "Pause / Reprendre l’enregistrement" : "Pause / Resume Recording")
         case .stopRecording:
-            return isFr ? "Arrêter l’enregistrement" : "Stop Recording"
+            return isFa ? "پایان ضبط" : (isFr ? "Arrêter l’enregistrement" : "Stop Recording")
         case .addMarker:
-            return isFr ? "Ajouter un marqueur d’enregistrement" : "Add Recording Marker"
+            return isFa ? "افزودن نشانگر ضبط" : (isFr ? "Ajouter un marqueur d’enregistrement" : "Add Recording Marker")
         case .addAudio:
-            return i18n.pick(en: "Import music or sound effects", fr: "Importer musique ou effets sonores", fa: "وارد کردن موسیقی یا افکت صوتی")
+            return isFa ? "وارد کردن موسیقی یا افکت صوتی" : (isFr ? "Importer musique ou effets sonores" : "Import music or sound effects")
         case .recordVoiceover:
-            return i18n.pick(en: "Record voice in Transcript", fr: "Enregistrer une voix dans la transcription", fa: "ضبط صدا در بخش متن گفتار")
+            return isFa ? "ضبط صدا در بخش متن گفتار" : (isFr ? "Enregistrer une voix dans la transcription" : "Record voice in Transcript")
         case .duplicate:
-            return i18n.pick(en: "Duplicate Selected", fr: "Dupliquer la sélection", fa: "تکثیر مورد انتخاب‌شده")
+            return isFa ? "تکثیر مورد انتخاب‌شده" : (isFr ? "Dupliquer la sélection" : "Duplicate Selected")
         case .splitClip:
-            return i18n.pick(en: "Change Layout Here", fr: "Changer la disposition ici", fa: "تغییر چیدمان در این نقطه")
+            return isFa ? "تغییر چیدمان در این نقطه" : (isFr ? "Changer la disposition ici" : "Change Layout Here")
         case .playPause:
-            return i18n.pick(en: "Play / Pause", fr: "Lecture / Pause", fa: "پخش / مکث")
+            return isFa ? "پخش / مکث" : (isFr ? "Lecture / Pause" : "Play / Pause")
         case .copy:
-            return isFr ? "Copier" : "Copy"
+            return isFa ? "کپی" : (isFr ? "Copier" : "Copy")
         case .paste:
-            return isFr ? "Coller" : "Paste"
+            return isFa ? "چسباندن" : (isFr ? "Coller" : "Paste")
         default:
             return action.displayLabel
         }
@@ -446,7 +446,7 @@ public struct ShortcutsModalView: View {
         case .paste:
             return i18n.string("menu.paste")
         default:
-            return Self.localizedActionLabel(action, isFr: isFr)
+            return Self.localizedActionLabel(action, isFr: isFr, isFa: i18n.currentLocale.hasPrefix("fa"))
         }
     }
 

@@ -5651,7 +5651,7 @@ mod tests {
         surf.flush();
         let painted_alpha = {
             let data = surf.data().unwrap();
-            data.chunks_exact(4).filter(|px| px[3] > 0).count()
+            data.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count()
         };
         assert!(
             painted_alpha > 200,
@@ -5673,7 +5673,7 @@ mod tests {
         surf.flush();
         let remaining_alpha = {
             let data = surf.data().unwrap();
-            data.chunks_exact(4).filter(|px| px[3] > 0).count()
+            data.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count()
         };
         assert_eq!(
             remaining_alpha, 0,

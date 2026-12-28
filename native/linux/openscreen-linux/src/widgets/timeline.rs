@@ -2435,12 +2435,12 @@ pub fn clip_trash_badge_hit(pill: &TimelinePill, x: f64, y: f64) -> bool {
 }
 
 /// Hit-test a projected timeline ruler marker flag (`tl.markers`, PR #1575).
-pub fn hit_test_timeline_marker<'a>(
-    model: &'a V4TimelineModel,
+pub fn hit_test_timeline_marker(
+    model: &V4TimelineModel,
     width: f64,
     x: f64,
     y: f64,
-) -> Option<&'a ProjectedTimelineMarker> {
+) -> Option<&ProjectedTimelineMarker> {
     if !(0.0..=34.0).contains(&y) || model.markers.is_empty() {
         return None;
     }

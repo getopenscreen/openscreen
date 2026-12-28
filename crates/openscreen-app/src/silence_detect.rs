@@ -134,7 +134,7 @@ fn scan_with_compositor_decoder(
         .filter(|d| d.is_finite() && *d > 0.0)
         .unwrap_or(CHUNK_SEC)
         .min(MAX_SCAN_SEC);
-    let mut detector = SilenceDetector::new(AUDIO_OUTPUT_SAMPLE_RATE);
+    let mut detector = SilenceDetector::new(AUDIO_OUTPUT_SAMPLE_RATE as u32);
     let mut start = 0.0_f64;
     let mut decoded_any = false;
 

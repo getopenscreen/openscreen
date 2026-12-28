@@ -248,7 +248,20 @@
 		"effectTierHeavy": "Ciężki",
 		"effectTierVeryHeavy": "Bardzo ciężki",
 		"effectCode": "Kod",
-		"copyEffectCode": "Kopiuj kod"
+		"copyEffectCode": "Kopiuj kod",
+		"keystrokes": {
+			"title": "Skróty klawiszowe",
+			"show": "Pokaż klawisze",
+			"position": "Pozycja",
+			"size": "Rozmiar",
+			"theme": "Motyw",
+			"small": "Mały",
+			"medium": "Średni",
+			"large": "Duży",
+			"dark": "Ciemny",
+			"light": "Jasny",
+			"glass": "Szkło"
+		}
 	},
 	"chat": {
 		"changeProvider": "Zmień dostawcę",

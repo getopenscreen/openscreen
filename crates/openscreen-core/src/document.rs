@@ -59,6 +59,9 @@ pub struct AxcutDocument {
     /// The words of a voice listed here already have these times.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub spoken_voices: BTreeMap<String, crate::narration::recording::Spoken>,
+    /// Mid-recording and user-authored timeline markers (PR #1575).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<crate::markers::AxcutTimelineMarker>,
 }
 
 impl AxcutDocument {
@@ -1358,6 +1361,7 @@ pub fn create_empty_document(
         original_narration: None,
         voice_spans: BTreeMap::new(),
         spoken_voices: BTreeMap::new(),
+        markers: Vec::new(),
     }
 }
 

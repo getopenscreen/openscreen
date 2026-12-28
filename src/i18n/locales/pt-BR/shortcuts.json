@@ -27,7 +27,13 @@
 		"deleteSelected": "Excluir Selecionado",
 		"playPause": "Reproduzir / Pausar",
 		"copySelected": "Copiar seleção",
-		"paste": "Colar"
+		"paste": "Colar",
+		"startRecording": "Iniciar gravação",
+		"pauseRecording": "Pausar gravação",
+		"resumeRecording": "Retomar gravação",
+		"stopRecording": "Parar gravação",
+		"addMarker": "Adicionar marcador de gravação",
+		"pauseResumeRecording": "Pausar / Retomar gravação"
 	},
 	"fixedActions": {
 		"undo": "Desfazer",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Zoom na Linha do Tempo",
 		"frameBack": "Quadro Anterior",
 		"frameForward": "Próximo Quadro"
+	},
+	"globalSection": "Gravação e globais",
+	"globalHelpText": "Funcionam mesmo quando o OpenScreen não está em foco. Exigem Ctrl, Alt ou Shift (ou uma tecla de função).",
+	"globalUnavailable": "Atalhos globais não são suportados nesta sessão da área de trabalho.",
+	"globalModifierRequired": "Atalhos globais devem incluir Ctrl, Alt ou Shift (ou usar uma tecla de função).",
+	"editorSection": "Editor",
+	"resetShortcut": "Restaurar padrão",
+	"registrationFailedFor": "Falha ao registrar atalho para {{actions}}. Ele pode estar em uso por outro aplicativo. Tente outra tecla.",
+	"saveFailed": "Falha ao salvar os atalhos de teclado. Tente novamente.",
+	"notifications": {
+		"started": "Gravação iniciada",
+		"paused": "Gravação pausada",
+		"resumed": "Gravação retomada",
+		"stopped": "Gravação encerrada",
+		"selectSource": "Escolha uma tela ou janela para gravar",
+		"markerAdded": "Marcador adicionado (#{{count}})"
 	}
 }

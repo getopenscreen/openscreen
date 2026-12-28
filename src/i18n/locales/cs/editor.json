@@ -248,7 +248,20 @@
 		"effectTierHeavy": "Těžký",
 		"effectTierVeryHeavy": "Velmi těžký",
 		"effectCode": "Kód",
-		"copyEffectCode": "Kopírovat kód"
+		"copyEffectCode": "Kopírovat kód",
+		"keystrokes": {
+			"title": "Stisky kláves",
+			"show": "Zobrazit klávesy",
+			"position": "Pozice",
+			"size": "Velikost",
+			"theme": "Vzhled",
+			"small": "Malá",
+			"medium": "Střední",
+			"large": "Velká",
+			"dark": "Tmavý",
+			"light": "Světlý",
+			"glass": "Sklo"
+		}
 	},
 	"chat": {
 		"changeProvider": "Změnit poskytovatele",

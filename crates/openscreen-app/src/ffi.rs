@@ -541,6 +541,269 @@ pub unsafe extern "C" fn os_app_shortcuts_reset_json(
     write_json_out(&map, out_json)
 }
 
+/// Validate and rebind one [`ShortcutActionId`] using PR #1809 global modifier / safe-swap
+/// rules. Persists and returns `{"ok": true, "swapped": <action|null>, "map": <ShortcutMap>}`
+/// or returns `{"ok": false, "error": <ShortcutRebindError>}`.
+///
+/// # Safety
+/// All pointers must be valid UTF-8 / non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_shortcuts_validate_rebind_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    action_json_ptr: *const c_char,
+    action_json_len: usize,
+    binding_json_ptr: *const c_char,
+    binding_json_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let (Some(dir), Some(action_raw), Some(binding_raw)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(action_json_ptr, action_json_len) },
+        unsafe { optional_utf8(binding_json_ptr, binding_json_len) },
+    ) else {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid arguments to os_app_shortcuts_validate_rebind_json",
+        );
+    };
+    let action: ShortcutActionId = match serde_json::from_str(action_raw) {
+        Ok(a) => a,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid action JSON: {err}"))
+        }
+    };
+    let binding: ShortcutBinding = match serde_json::from_str(binding_raw) {
+        Ok(b) => b,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid binding JSON: {err}"))
+        }
+    };
+    let mut map = ShortcutMap::load(Path::new(dir));
+    match map.rebind_validated(action, binding) {
+        Ok(swapped) => {
+            if let Err(err) = map.save(Path::new(dir)) {
+                return OsStatus::err(OsStatusCode::IoError, format!("{err:#}"));
+            }
+            write_json_out(
+                &serde_json::json!({ "ok": true, "swapped": swapped, "map": map }),
+                out_json,
+            )
+        }
+        Err(err) => write_json_out(
+            &serde_json::json!({ "ok": false, "error": err }),
+            out_json,
+        ),
+    }
+}
+
+/// Compute macOS bottom-centered HUD bounds inside a screen's `visibleFrame` (PR #1820).
+///
+/// # Safety
+/// `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_hud_default_bounds_macos_json(
+    win_w: f32,
+    win_h: f32,
+    vis_x: f32,
+    vis_y: f32,
+    vis_w: f32,
+    vis_h: f32,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let rect = crate::hud_bounds::hud_default_bounds_for_macos_visible_frame(
+        win_w,
+        win_h,
+        crate::hud_bounds::DisplayWorkArea {
+            x: vis_x,
+            y: vis_y,
+            width: vis_w,
+            height: vis_h,
+        },
+        None,
+    );
+    write_json_out(&rect, out_json)
+}
+
+/// Evaluate the deterministic ~1.3s recording marquee ring animation sample at `elapsed_ms` (PR #1632).
+///
+/// # Safety
+/// `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_marquee_ring_sample_json(
+    elapsed_ms: u64,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let sample = crate::hud_bounds::marquee_ring_sweep_state(elapsed_ms);
+    write_json_out(&sample, out_json)
+}
+
+/// Read `<video>.markers.json` beside `video_path` (PR #1575).
+///
+/// # Safety
+/// `video_path_ptr` and `out_json` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_markers_read_json(
+    video_path_ptr: *const c_char,
+    video_path_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(path) = (unsafe { optional_utf8(video_path_ptr, video_path_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid video_path");
+    };
+    let entries = openscreen_core::markers::read_markers_sidecar(Path::new(path));
+    write_json_out(&entries, out_json)
+}
+
+/// Write `<video>.markers.json` atomically beside `video_path` (PR #1575).
+///
+/// # Safety
+/// `video_path_ptr` and `entries_json_ptr` must be valid UTF-8 slices.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_markers_write_json(
+    video_path_ptr: *const c_char,
+    video_path_len: usize,
+    entries_json_ptr: *const c_char,
+    entries_json_len: usize,
+) -> OsStatus {
+    let (Some(path), Some(raw)) = (
+        unsafe { optional_utf8(video_path_ptr, video_path_len) },
+        unsafe { optional_utf8(entries_json_ptr, entries_json_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid args to os_app_markers_write_json");
+    };
+    let entries: Vec<openscreen_core::markers::SidecarMarkerEntry> =
+        match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(err) => {
+                return OsStatus::err(OsStatusCode::ValidationError, format!("invalid markers JSON: {err}"))
+            }
+        };
+    match openscreen_core::markers::write_markers_sidecar(Path::new(path), &entries) {
+        Ok(_) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Project all markers of `doc` onto raw timeline seconds for ruler display (PR #1575).
+///
+/// # Safety
+/// `doc` and `out_json` must be valid pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_markers_project_json(
+    doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null doc or out_json");
+    }
+    let projected = openscreen_core::markers::project_timeline_markers(unsafe { (*doc).doc() });
+    write_json_out(&projected, out_json)
+}
+
+/// Sanitize a single keystroke press using SSOT privacy & shortcut rules (PR #1633).
+/// Returns JSON `null` when filtered (secure input, paused, or bare password typing) or a
+/// `KeystrokeEvent` JSON object when allowed.
+///
+/// # Safety
+/// `out_json` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_keystroke_sanitize_json(
+    t_ms: u64,
+    raw_vk: u16,
+    modifiers: u8,
+    is_secure_input: bool,
+    is_paused: bool,
+    is_macos: bool,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let event = openscreen_core::keystrokes::sanitize_keystroke_event(
+        t_ms,
+        raw_vk,
+        modifiers,
+        is_secure_input,
+        is_paused,
+        is_macos,
+    );
+    write_json_out(&event, out_json)
+}
+
+/// Write a sanitized [`openscreen_core::keystrokes::KeystrokeTrack`] JSON sidecar `<video>.keys.json`.
+///
+/// # Safety
+/// `video_path_ptr` and `track_json_ptr` must be valid UTF-8 slices.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_keystrokes_write_json(
+    video_path_ptr: *const c_char,
+    video_path_len: usize,
+    track_json_ptr: *const c_char,
+    track_json_len: usize,
+) -> OsStatus {
+    let (Some(path), Some(raw)) = (
+        unsafe { optional_utf8(video_path_ptr, video_path_len) },
+        unsafe { optional_utf8(track_json_ptr, track_json_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid args to os_app_keystrokes_write_json");
+    };
+    let track: openscreen_core::keystrokes::KeystrokeTrack = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid keystrokes JSON: {err}"))
+        }
+    };
+    match openscreen_core::keystrokes::write_keystrokes_sidecar(Path::new(path), &track) {
+        Ok(_) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Build localized non-focusable hotkey toast payload JSON (PR #1809).
+///
+/// # Safety
+/// `kind_json_ptr` and `out_json` must be valid; `shortcut_ptr` and `locale_ptr` may be null/0.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_hotkey_notice_json(
+    kind_json_ptr: *const c_char,
+    kind_json_len: usize,
+    shortcut_ptr: *const c_char,
+    shortcut_len: usize,
+    locale_ptr: *const c_char,
+    locale_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(kind_raw) = (unsafe { optional_utf8(kind_json_ptr, kind_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid kind_json");
+    };
+    let kind: crate::hud_bounds::HotkeyNoticeKind = match serde_json::from_str(kind_raw) {
+        Ok(k) => k,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid notice kind: {err}"))
+        }
+    };
+    let shortcut = unsafe { optional_utf8(shortcut_ptr, shortcut_len) };
+    let locale = unsafe { optional_utf8(locale_ptr, locale_len) }.unwrap_or("en");
+    let payload = crate::hud_bounds::build_hotkey_notice(kind, shortcut, locale);
+    write_json_out(&payload, out_json)
+}
+
 // ── Persisted Settings & Probes ─────────────────────────────────────────────────────────
 
 /// Load [`PersistedNativeSettings`] JSON from `config_dir`.

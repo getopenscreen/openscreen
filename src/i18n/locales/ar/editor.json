@@ -248,7 +248,20 @@
 		"effectTierHeavy": "ثقيل",
 		"effectTierVeryHeavy": "ثقيل جدًا",
 		"effectCode": "الشيفرة",
-		"copyEffectCode": "نسخ الشيفرة"
+		"copyEffectCode": "نسخ الشيفرة",
+		"keystrokes": {
+			"title": "ضغطات المفاتيح",
+			"show": "إظهار ضغطات المفاتيح",
+			"position": "الموضع",
+			"size": "الحجم",
+			"theme": "السمة",
+			"small": "صغير",
+			"medium": "متوسط",
+			"large": "كبير",
+			"dark": "داكن",
+			"light": "فاتح",
+			"glass": "زجاجي"
+		}
 	},
 	"chat": {
 		"changeProvider": "تغيير المزوّد",

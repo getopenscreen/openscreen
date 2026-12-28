@@ -248,7 +248,20 @@
 		"effectTierHeavy": "Schwer",
 		"effectTierVeryHeavy": "Sehr schwer",
 		"effectCode": "Code",
-		"copyEffectCode": "Code kopieren"
+		"copyEffectCode": "Code kopieren",
+		"keystrokes": {
+			"title": "Tastatureingaben",
+			"show": "Tastatureingaben anzeigen",
+			"position": "Position",
+			"size": "Größe",
+			"theme": "Design",
+			"small": "Klein",
+			"medium": "Mittel",
+			"large": "Groß",
+			"dark": "Dunkel",
+			"light": "Hell",
+			"glass": "Glas"
+		}
 	},
 	"chat": {
 		"changeProvider": "Anbieter wechseln",

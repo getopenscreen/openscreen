@@ -248,7 +248,20 @@
 		"effectTierHeavy": "Тяжёлый",
 		"effectTierVeryHeavy": "Очень тяжёлый",
 		"effectCode": "Код",
-		"copyEffectCode": "Копировать код"
+		"copyEffectCode": "Копировать код",
+		"keystrokes": {
+			"title": "Нажатия клавиш",
+			"show": "Показывать клавиши",
+			"position": "Позиция",
+			"size": "Размер",
+			"theme": "Тема",
+			"small": "Маленький",
+			"medium": "Средний",
+			"large": "Большой",
+			"dark": "Тёмная",
+			"light": "Светлая",
+			"glass": "Стекло"
+		}
 	},
 	"chat": {
 		"changeProvider": "Сменить провайдера",

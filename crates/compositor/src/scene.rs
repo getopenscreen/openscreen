@@ -1011,6 +1011,143 @@ impl SceneWebcamEffect {
     }
 }
 
+/// One time-ranged keystroke pill inside `Scene::keystrokes` (PR #1633).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneKeystrokeBadge {
+    #[serde(default)]
+    pub clip_index: Option<usize>,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub label: String,
+}
+
+/// Keystroke overlay description parsed from `SceneDescription.keystrokes` and compiled into
+/// frame-space pill overlays inside `crates/compositor` so Preview == Export bit-for-bit across
+/// Metal, D3D11, and Vulkan.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneKeystrokes {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_keystroke_position")]
+    pub position: String,
+    #[serde(default = "default_keystroke_size")]
+    pub size: String,
+    #[serde(default = "default_keystroke_theme")]
+    pub theme: String,
+    #[serde(default)]
+    pub badges: Vec<SceneKeystrokeBadge>,
+}
+
+fn default_keystroke_position() -> String {
+    "bottom-center".to_owned()
+}
+fn default_keystroke_size() -> String {
+    "medium".to_owned()
+}
+fn default_keystroke_theme() -> String {
+    "dark".to_owned()
+}
+
+pub const KEYSTROKE_Z_INDEX_BASE: i32 = 120_000;
+
+/// Compile `SceneKeystrokes` into frame-space `SceneAnnotation` pill entries rendered identically
+/// by Metal (`compositor_macos.rs`), D3D11 (`compositor_windows.rs`), and Vulkan
+/// (`compositor_linux.rs`). Returns an empty list when `ks.enabled` is false (non-destructive).
+pub fn compile_keystroke_annotations(
+    ks: &SceneKeystrokes,
+    output: SceneOutput,
+) -> Vec<SceneAnnotation> {
+    if !ks.enabled || ks.badges.is_empty() {
+        return Vec::new();
+    }
+    let out_h = (output.height.max(1)) as f32;
+    let out_w = (output.width.max(1)) as f32;
+    let aspect = (out_w / out_h).max(0.25);
+
+    // Reference font height at 1080p converted to frame-height fraction so 720p/1080p/4K match.
+    let font_px_1080: f32 = match ks.size.trim().to_ascii_lowercase().as_str() {
+        "small" => 28.0,
+        "large" => 48.0,
+        _ => 36.0,
+    };
+    let font_size_rel = font_px_1080 / 1080.0;
+
+    let (fg_color, bg_color) = match ks.theme.trim().to_ascii_lowercase().as_str() {
+        "light" => ("#0f172a", "rgba(248, 250, 252, 0.92)"),
+        "glass" => ("#ffffff", "rgba(15, 23, 42, 0.62)"),
+        _ => ("#f8fafc", "rgba(15, 23, 42, 0.88)"),
+    };
+
+    let pos = ks.position.trim().to_ascii_lowercase();
+    let is_top = pos.starts_with("top");
+    let text_align = if pos.ends_with("left") {
+        "left"
+    } else if pos.ends_with("right") {
+        "right"
+    } else {
+        "center"
+    };
+
+    let inset_x: f32 = 0.04;
+    let inset_y: f32 = 0.055;
+    let box_h = (font_size_rel * 2.15).clamp(0.05, 0.20);
+    let box_w = (0.56_f32 / aspect.sqrt().max(0.75)).clamp(0.28, 0.84);
+    let x = match text_align {
+        "left" => inset_x,
+        "right" => (1.0 - inset_x - box_w).max(0.0),
+        _ => ((1.0 - box_w) * 0.5).max(0.0),
+    };
+    let y = if is_top {
+        inset_y
+    } else {
+        (1.0 - inset_y - box_h).max(0.0)
+    };
+    let vertical_align = if is_top { "top" } else { "bottom" };
+
+    ks.badges
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            !b.label.trim().is_empty()
+                && b.start_sec.is_finite()
+                && b.end_sec.is_finite()
+                && b.end_sec > b.start_sec
+        })
+        .map(|(idx, badge)| SceneAnnotation {
+            id: format!("keystroke_badge_{idx}"),
+            clip_index: badge.clip_index,
+            start_sec: badge.start_sec,
+            end_sec: badge.end_sec,
+            kind: "text".to_owned(),
+            space: Some("frame".to_owned()),
+            x,
+            y,
+            w: box_w,
+            h: box_h,
+            z_index: KEYSTROKE_Z_INDEX_BASE + (idx as i32),
+            animation: Some("fade".to_owned()),
+            text: Some(SceneAnnotationText {
+                content: badge.label.clone(),
+                color: fg_color.to_owned(),
+                background_color: bg_color.to_owned(),
+                font_size_rel,
+                font_family: "Inter".to_owned(),
+                font_weight: "bold".to_owned(),
+                font_style: "normal".to_owned(),
+                text_decoration: "none".to_owned(),
+                text_align: text_align.to_owned(),
+                vertical_align: Some(vertical_align.to_owned()),
+                animation: Some("fade".to_owned()),
+            }),
+            image_path: None,
+            figure: None,
+            blur: None,
+        })
+        .collect()
+}
+
 /// Tout ce dont le natif a besoin pour composer la scène, sérialisé depuis un document.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1060,6 +1197,9 @@ pub struct Scene {
     /// Effets shader écrits par un agent (`shader_fx`). Absent = aucun.
     #[serde(default)]
     pub shader_effects: Vec<SceneShaderEffect>,
+    /// Keystroke overlay badges compiled into frame-space pill overlays inside `from_json`.
+    #[serde(default)]
+    pub keystrokes: Option<SceneKeystrokes>,
     /// État de rendu interne, positionné par `for_clip_window` (jamais envoyé par l'app).
     #[serde(skip)]
     pub(crate) active_clip_index: usize,
@@ -1191,9 +1331,19 @@ impl Scene {
         self.layout_regions.iter().find(|r| r.clip_index == self.active_clip_index
             && t >= r.start_sec && t < r.end_sec).map(|r| r.sample(t))
     }
-    /// Parse le JSON produit par `buildSceneDescription` (TS).
+    /// Parse le JSON produit par `buildSceneDescription` (TS / Core) et compile les
+    /// badges keystrokes actifs en calques `SceneAnnotation` rendus identiquement en preview
+    /// et export sur Metal, D3D11 et Vulkan.
     pub fn from_json(json: &str) -> anyhow::Result<Scene> {
-        Ok(serde_json::from_str(json)?)
+        let mut scene: Scene = serde_json::from_str(json)?;
+        if let Some(ks) = scene.keystrokes.as_ref() {
+            let compiled = compile_keystroke_annotations(ks, scene.output);
+            if !compiled.is_empty() {
+                scene.annotations.extend(compiled);
+                scene.annotations.sort_by_key(|a| a.z_index);
+            }
+        }
+        Ok(scene)
     }
 
     /// Normalized clockwise rotation in degrees (`0`, `90`, `180`, or `270`) of the active clip.
@@ -1752,5 +1902,48 @@ mod cursor_break_tests {
         assert_eq!((a.active_set(), b.active_set()), (&[0.0, 8.0][..], &[2.0][..]));
         assert_eq!(scene.cursor_breaks(2).unwrap().active_set(), &[0.0, 8.0][..]);
         assert_eq!(scene.cursor_breaks(3), None, "no such clip");
+    }
+
+    #[test]
+    fn keystroke_badges_compile_into_frame_space_annotations_only_when_enabled() {
+        let base_json = |enabled: bool, pos: &str, size: &str, theme: &str| {
+            format!(
+                r##"{{
+                    "clips": [{{"screenPath":"/s.mp4","webcamPath":"","sourceStartSec":0,"sourceEndSec":5,"webcamOffsetSec":0,"hasAudio":false}}],
+                    "layout": {{"preset":"no-webcam","webcamSize":0.2,"webcamShape":"square","webcamMirror":false,"webcamPosition":null,"webcamReactiveZoom":false}},
+                    "effects": {{"padding":0.0,"blur":0.0,"shadow":0.0,"roundnessFrac":0.0,"motionBlur":0.0}},
+                    "background": {{"kind":"color","color":"#000000"}},
+                    "zoomRegions": [],
+                    "annotations": [],
+                    "cursor": {{"show":false,"size":1,"smoothing":0,"motionBlur":0,"clickBounce":0,"clipToBounds":false,"theme":"default"}},
+                    "keystrokes": {{
+                        "enabled": {enabled},
+                        "position": "{pos}",
+                        "size": "{size}",
+                        "theme": "{theme}",
+                        "badges": [
+                            {{"clipIndex": 0, "startSec": 1.0, "endSec": 2.3, "label": "Ctrl + C"}}
+                        ]
+                    }},
+                    "output": {{"width":1920,"height":1080,"fps":30}}
+                }}"##
+            )
+        };
+
+        let on = Scene::from_json(&base_json(true, "bottom-center", "large", "light")).unwrap();
+        assert_eq!(on.annotations.len(), 1);
+        let ann = &on.annotations[0];
+        assert_eq!(ann.kind, "text");
+        assert_eq!(ann.space.as_deref(), Some("frame"));
+        assert!(ann.z_index >= KEYSTROKE_Z_INDEX_BASE);
+        let txt = ann.text.as_ref().expect("text payload");
+        assert_eq!(txt.content, "Ctrl + C");
+        assert_eq!(txt.color, "#0f172a");
+        assert!((txt.font_size_rel - (48.0 / 1080.0)).abs() < 1e-5);
+
+        // Non-destructive toggle OFF: badges remain in `scene.keystrokes` payload, zero rendered.
+        let off = Scene::from_json(&base_json(false, "bottom-center", "large", "light")).unwrap();
+        assert!(off.annotations.is_empty());
+        assert_eq!(off.keystrokes.as_ref().unwrap().badges.len(), 1);
     }
 }

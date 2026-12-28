@@ -27,7 +27,13 @@
 		"deleteSelected": "選択を削除",
 		"playPause": "再生 / 一時停止",
 		"copySelected": "選択をコピー",
-		"paste": "貼り付け"
+		"paste": "貼り付け",
+		"startRecording": "録画を開始",
+		"pauseRecording": "録画を一時停止",
+		"resumeRecording": "録画を再開",
+		"stopRecording": "録画を停止",
+		"addMarker": "録画マーカーを追加",
+		"pauseResumeRecording": "録画を一時停止 / 再開"
 	},
 	"fixedActions": {
 		"undo": "元に戻す",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "タイムラインをズーム",
 		"frameBack": "フレームを戻す",
 		"frameForward": "フレームを進める"
+	},
+	"globalSection": "録画とグローバル",
+	"globalHelpText": "OpenScreen が非アクティブでも動作します。Ctrl・Alt・Shift（またはファンクションキー）が必要です。",
+	"globalUnavailable": "このデスクトップセッションではグローバルショートカットがサポートされていません。",
+	"globalModifierRequired": "グローバルショートカットには Ctrl・Alt・Shift（またはファンクションキー）を含める必要があります。",
+	"editorSection": "エディター",
+	"resetShortcut": "デフォルトに戻す",
+	"registrationFailedFor": "{{actions}} のショートカットを登録できませんでした。他のアプリで使用されている可能性があります。",
+	"saveFailed": "キーボードショートカットを保存できませんでした。もう一度お試しください。",
+	"notifications": {
+		"started": "録画を開始しました",
+		"paused": "録画を一時停止しました",
+		"resumed": "録画を再開しました",
+		"stopped": "録画を停止しました",
+		"selectSource": "録画する画面またはウィンドウを選択してください",
+		"markerAdded": "マーカーを追加しました (#{{count}})"
 	}
 }

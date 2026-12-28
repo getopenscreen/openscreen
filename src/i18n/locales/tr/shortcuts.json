@@ -27,7 +27,13 @@
 		"deleteSelected": "Seçileni Sil",
 		"playPause": "Oynat / Duraklat",
 		"copySelected": "Seçileni Kopyala",
-		"paste": "Yapıştır"
+		"paste": "Yapıştır",
+		"startRecording": "Kaydı Başlat",
+		"pauseRecording": "Kaydı Duraklat",
+		"resumeRecording": "Kaydı Sürdür",
+		"stopRecording": "Kaydı Durdur",
+		"addMarker": "Kayıt İşaretçisi Ekle",
+		"pauseResumeRecording": "Kaydı Duraklat / Sürdür"
 	},
 	"fixedActions": {
 		"undo": "Geri Al",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Zaman Çizelgesini Yakınlaştır",
 		"frameBack": "Önceki Kare",
 		"frameForward": "Sonraki Kare"
+	},
+	"globalSection": "Kayıt ve Genel",
+	"globalHelpText": "OpenScreen odakta değilken bile çalışır. Ctrl, Alt veya Shift (ya da bir işlev tuşu) gerektirir.",
+	"globalUnavailable": "Genel kısayollar bu masaüstü oturumunda desteklenmiyor.",
+	"globalModifierRequired": "Genel kısayollar Ctrl, Alt veya Shift içermeli (ya da bir işlev tuşu kullanmalıdır).",
+	"editorSection": "Düzenleyici",
+	"resetShortcut": "Varsayılana sıfırla",
+	"registrationFailedFor": "{{actions}} için kısayol kaydedilemedi. Başka bir uygulama tarafından kullanılıyor olabilir.",
+	"saveFailed": "Klavye kısayolları kaydedilemedi. Lütfen tekrar deneyin.",
+	"notifications": {
+		"started": "Kayıt başladı",
+		"paused": "Kayıt duraklatıldı",
+		"resumed": "Kayıt devam ediyor",
+		"stopped": "Kayıt durduruldu",
+		"selectSource": "Kaydedilecek bir ekran veya pencere seçin",
+		"markerAdded": "İşaretçi eklendi (#{{count}})"
 	}
 }

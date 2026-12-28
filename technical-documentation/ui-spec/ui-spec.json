@@ -170,6 +170,18 @@
           ]
         },
         {
+          "id": "hud.marker_btn",
+          "group": "Bar",
+          "label": "Add timeline marker",
+          "i18nKey": "launch.tooltips.addTimelineMarker",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_recording"
+          ],
+          "notes": "PR #1575 mid-recording flag button with count badge"
+        },
+        {
           "id": "hud.studio_btn",
           "group": "Bar",
           "label": "Open Studio",
@@ -314,6 +326,18 @@
           "visibility": [
             "when_editable_cursor_enabled"
           ]
+        },
+        {
+          "id": "hud.dev.keystrokes_toggle",
+          "group": "Device Settings",
+          "label": "Show keystrokes",
+          "i18nKey": "editor.rec.keystrokeOverlay",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "notes": "PR #1633 opt-in sanitized shortcut keystroke capture (off by default)"
         },
         {
           "id": "hud.dev.check_updates_btn",
@@ -878,6 +902,18 @@
           ]
         },
         {
+          "id": "rec.keystrokes_toggle",
+          "group": "Settings",
+          "label": "Show keystrokes",
+          "i18nKey": "editor.rec.keystrokeOverlay",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "notes": "PR #1633 opt-in sanitized shortcut keystroke capture (off by default)"
+        },
+        {
           "id": "rec.folder_picker",
           "group": "Settings",
           "label": "Recordings folder picker",
@@ -1138,6 +1174,17 @@
           ]
         },
         {
+          "id": "tl.markers",
+          "group": "Tracks",
+          "label": "Timeline ruler markers (click to seek, edit/delete with Undo)",
+          "kind": "canvas",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "notes": "PR #1575 mid-recording flags rendered on timeline ruler"
+        },
+        {
           "id": "tl.zoom_and_navigator",
           "group": "Navigation",
           "label": "Interactive timeline zoom & navigator bar",
@@ -1293,6 +1340,17 @@
             "when_edit_mode",
             "when_has_cursor"
           ]
+        },
+        {
+          "id": "cur.keystrokes",
+          "group": "Cursor",
+          "label": "Keystroke overlay toggle + Position / Size / Theme (SSOT compositor)",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "notes": "PR #1633 non-destructive Preview==Export keystroke badge settings"
         },
         {
           "id": "sel.zoom_full",
@@ -1491,6 +1549,17 @@
             "720p",
             "1080p"
           ]
+        },
+        {
+          "id": "dlg.settings.hotkeys",
+          "group": "AI Settings",
+          "label": "Hotkeys / Shortcuts tab: Start, Pause/Resume, Stop, Add Marker, Toggle HUD + conflict detection & Reset to Defaults",
+          "kind": "list",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "notes": "PR #1809 unified global recording hotkeys settings section"
         },
         {
           "id": "dlg.edit_clip.full",

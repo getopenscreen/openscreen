@@ -248,7 +248,20 @@
 		"effectTierHeavy": "重い",
 		"effectTierVeryHeavy": "非常に重い",
 		"effectCode": "コード",
-		"copyEffectCode": "コードをコピー"
+		"copyEffectCode": "コードをコピー",
+		"keystrokes": {
+			"title": "キー入力",
+			"show": "キー入力を表示",
+			"position": "位置",
+			"size": "サイズ",
+			"theme": "テーマ",
+			"small": "小",
+			"medium": "中",
+			"large": "大",
+			"dark": "ダーク",
+			"light": "ライト",
+			"glass": "グラス"
+		}
 	},
 	"chat": {
 		"changeProvider": "プロバイダーを変更",

@@ -29,6 +29,7 @@ pub mod cursor_track;
 pub use openscreen_core::take_sounds;
 pub mod ffi;
 pub mod frame_extract;
+pub mod hud_bounds;
 pub mod live_mix;
 pub mod local_stt;
 pub mod lucide_data;

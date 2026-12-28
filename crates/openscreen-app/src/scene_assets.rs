@@ -5,6 +5,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use openscreen_core::document::AxcutDocument;
+use openscreen_core::keystrokes::{
+    project_keystrokes_for_visible_clips, read_keystrokes_sidecar, KeystrokeTrack,
+    SceneKeystrokeBadge,
+};
 use openscreen_core::scene::{
     SceneBackground, SceneClickHit, SceneClickSound, SceneCursorSprite, SceneDescription,
 };
@@ -190,6 +194,82 @@ pub fn click_sound_for_document(doc: &AxcutDocument) -> SceneClickSound {
     build_click_sound_for_document(doc, gain_db as f32)
 }
 
+/// Hydrate `scene_desc.keystrokes.badges` from `<clip.screen_path>.keys.json` sidecars (PR #1633).
+/// Runs for both Preview and Export so `crates/compositor` renders identical keystroke badges
+/// non-destructively (when `keystrokes.enabled` is false, badges are still omitted at compose time
+/// while leaving `<video>.keys.json` untouched on disk).
+pub fn hydrate_scene_keystroke_badges(scene_desc: &mut SceneDescription) {
+    let Some(ks) = scene_desc.keystrokes.as_mut() else {
+        return;
+    };
+    if !ks.badges.is_empty() {
+        return;
+    }
+    let mut loaded_tracks: Vec<(usize, KeystrokeTrack)> = Vec::new();
+    for (idx, clip) in scene_desc.clips.iter().enumerate() {
+        if clip.screen_path.trim().is_empty() {
+            continue;
+        }
+        let resolved = resolve_scene_asset_path(&clip.screen_path);
+        if let Some(track) = read_keystrokes_sidecar(Path::new(&resolved)) {
+            loaded_tracks.push((idx, track));
+        }
+    }
+    if loaded_tracks.is_empty() {
+        return;
+    }
+    let mut badges: Vec<SceneKeystrokeBadge> = Vec::new();
+    for (idx, track) in &loaded_tracks {
+        let clip = &scene_desc.clips[*idx];
+        let clip_start = clip.source_start_sec;
+        let clip_end = clip.source_end_sec;
+        if clip_end <= clip_start {
+            continue;
+        }
+        let mut clip_badges: Vec<SceneKeystrokeBadge> = Vec::new();
+        for ev in &track.events {
+            if ev.label.trim().is_empty() || ev.duration_ms == 0 {
+                continue;
+            }
+            let start_sec = (ev.t_ms as f64) / 1000.0;
+            let raw_end = ((ev.t_ms + ev.duration_ms) as f64) / 1000.0;
+            if raw_end <= clip_start || start_sec >= clip_end {
+                continue;
+            }
+            let clamped_start = start_sec.max(clip_start);
+            let clamped_end = raw_end.min(clip_end);
+            if clamped_end <= clamped_start + 1e-3 {
+                continue;
+            }
+            if let Some(prev) = clip_badges.last_mut() {
+                if prev.end_sec > clamped_start {
+                    prev.end_sec = clamped_start;
+                }
+            }
+            clip_badges.push(SceneKeystrokeBadge {
+                clip_index: Some(*idx),
+                start_sec: clamped_start,
+                end_sec: clamped_end,
+                label: ev.label.clone(),
+            });
+        }
+        clip_badges.retain(|b| b.end_sec > b.start_sec + 1e-3);
+        badges.extend(clip_badges);
+    }
+    ks.badges = badges;
+}
+
+/// Check whether any asset in `doc` has a recorded `<video>.keys.json` sidecar on disk.
+pub fn document_has_keystrokes_sidecar(doc: &AxcutDocument) -> bool {
+    let visible = openscreen_core::scene::resolve_visible_clips(doc);
+    let _ = project_keystrokes_for_visible_clips(&visible, &[]);
+    doc.assets.iter().any(|a| {
+        !a.original_path.trim().is_empty()
+            && read_keystrokes_sidecar(Path::new(&resolve_scene_asset_path(&a.original_path)))
+                .is_some()
+    })
+}
+
 /// Populate `scene_desc.click_sound` and apply `cursorAsArrow` / `cursorAlwaysArrow` overrides
 /// from `doc.legacy_editor` (including v2.5 nested `legacyEditor.cursor.*`) after resolving bundled
 /// scene assets (`CHK-3`).
@@ -310,6 +390,7 @@ pub fn resolve_scene_assets_in_place(scene_desc: &mut SceneDescription) {
             }
         }
     }
+    hydrate_scene_keystroke_badges(scene_desc);
 }
 
 #[cfg(test)]

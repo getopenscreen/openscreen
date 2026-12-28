@@ -27,7 +27,13 @@
 		"deleteSelected": "حذف المحدد",
 		"playPause": "تشغيل / إيقاف مؤقت",
 		"copySelected": "نسخ المحدد",
-		"paste": "لصق"
+		"paste": "لصق",
+		"startRecording": "بدء التسجيل",
+		"pauseRecording": "إيقاف التسجيل مؤقتاً",
+		"resumeRecording": "استئناف التسجيل",
+		"stopRecording": "إيقاف التسجيل",
+		"addMarker": "إضافة علامة تسجيل",
+		"pauseResumeRecording": "إيقاف مؤقت / استئناف التسجيل"
 	},
 	"fixedActions": {
 		"undo": "تراجع",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "تكبير المخطط الزمني",
 		"frameBack": "إطار للخلف",
 		"frameForward": "إطار للأمام"
+	},
+	"globalSection": "التسجيل والعامة",
+	"globalHelpText": "تعمل حتى عندما لا تكون نافذة OpenScreen نشطة. تتطلب Ctrl أو Alt أو Shift (أو مفتاح وظيفة).",
+	"globalUnavailable": "الاختصارات العامة غير مدعومة في جلسة سطح المكتب هذه.",
+	"globalModifierRequired": "يجب أن تتضمن الاختصارات العامة Ctrl أو Alt أو Shift (أو مفتاح وظيفة).",
+	"editorSection": "المحرر",
+	"resetShortcut": "إعادة للافتراضي",
+	"registrationFailedFor": "فشل تسجيل الاختصار لـ {{actions}}. قد يكون قيد الاستخدام بواسطة تطبيق آخر. جرّب مفتاحاً آخر.",
+	"saveFailed": "تعذر حفظ اختصارات لوحة المفاتيح. يُرجى المحاولة مرة أخرى.",
+	"notifications": {
+		"started": "بدأ التسجيل",
+		"paused": "تم إيقاف التسجيل مؤقتاً",
+		"resumed": "تم استئناف التسجيل",
+		"stopped": "توقف التسجيل",
+		"selectSource": "اختر شاشة أو نافذة للتسجيل",
+		"markerAdded": "تمت إضافة علامة (#{{count}})"
 	}
 }

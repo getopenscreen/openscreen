@@ -27,7 +27,13 @@
 		"deleteSelected": "حذف موارد انتخاب‌شده",
 		"playPause": "پخش / مکث",
 		"copySelected": "کپی موارد انتخاب‌شده",
-		"paste": "چسباندن"
+		"paste": "چسباندن",
+		"startRecording": "شروع ضبط",
+		"pauseRecording": "توقف موقت ضبط",
+		"resumeRecording": "ادامه ضبط",
+		"stopRecording": "پایان ضبط",
+		"addMarker": "افزودن نشانگر ضبط",
+		"pauseResumeRecording": "توقف موقت / ادامه ضبط"
 	},
 	"fixedActions": {
 		"undo": "واگرد",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "بزرگ‌نمایی تایم‌لاین",
 		"frameBack": "فریم قبلی",
 		"frameForward": "فریم بعدی"
+	},
+	"globalSection": "ضبط و سراسری",
+	"globalHelpText": "حتی زمانی که OpenScreen در کانون نیست کار می‌کنند. به Ctrl، Alt یا Shift (یا یک کلید تابعی) نیاز دارند.",
+	"globalUnavailable": "میانبرهای سراسری در این نشست دسکتاپ پشتیبانی نمی‌شوند.",
+	"globalModifierRequired": "میانبرهای سراسری باید شامل Ctrl، Alt یا Shift باشند (یا از کلید تابعی استفاده کنند).",
+	"editorSection": "ویرایشگر",
+	"resetShortcut": "بازنشانی به پیش‌فرض",
+	"registrationFailedFor": "ثبت میانبر برای {{actions}} ناموفق بود. ممکن است در برنامه دیگری استفاده شده باشد. کلید دیگری امتحان کنید.",
+	"saveFailed": "ذخیره میانبرهای صفحه‌کلید ناموفق بود. لطفاً دوباره تلاش کنید.",
+	"notifications": {
+		"started": "ضبط شروع شد",
+		"paused": "ضبط متوقف شد",
+		"resumed": "ضبط ادامه یافت",
+		"stopped": "ضبط پایان یافت",
+		"selectSource": "یک صفحه یا پنجره برای ضبط انتخاب کنید",
+		"markerAdded": "نشانگر افزوده شد (#{{count}})"
 	}
 }

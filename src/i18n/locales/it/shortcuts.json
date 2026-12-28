@@ -27,7 +27,13 @@
 		"deleteSelected": "Elimina selezionato",
 		"playPause": "Riproduci / Pausa",
 		"copySelected": "Copia selezione",
-		"paste": "Incolla"
+		"paste": "Incolla",
+		"startRecording": "Avvia registrazione",
+		"pauseRecording": "Metti in pausa registrazione",
+		"resumeRecording": "Riprendi registrazione",
+		"stopRecording": "Interrompi registrazione",
+		"addMarker": "Aggiungi marcatore di registrazione",
+		"pauseResumeRecording": "Metti in pausa / Riprendi registrazione"
 	},
 	"fixedActions": {
 		"undo": "Annulla",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Zoom timeline",
 		"frameBack": "Fotogramma indietro",
 		"frameForward": "Fotogramma avanti"
+	},
+	"globalSection": "Registrazione e globali",
+	"globalHelpText": "Funzionano anche quando OpenScreen non è in primo piano. Richiedono Ctrl, Alt o Maiusc (o un tasto funzione).",
+	"globalUnavailable": "Le scorciatoie globali non sono supportate in questa sessione desktop.",
+	"globalModifierRequired": "Le scorciatoie globali devono includere Ctrl, Alt o Maiusc (o un tasto funzione).",
+	"editorSection": "Editor",
+	"resetShortcut": "Ripristina predefinito",
+	"registrationFailedFor": "Impossibile registrare la scorciatoia per {{actions}}. Potrebbe essere in uso da un'altra app. Prova un altro tasto.",
+	"saveFailed": "Impossibile salvare le scorciatoie da tastiera. Riprova.",
+	"notifications": {
+		"started": "Registrazione avviata",
+		"paused": "Registrazione in pausa",
+		"resumed": "Registrazione ripresa",
+		"stopped": "Registrazione interrotta",
+		"selectSource": "Scegli uno schermo o una finestra da registrare",
+		"markerAdded": "Marcatore aggiunto (#{{count}})"
 	}
 }

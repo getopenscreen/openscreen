@@ -27,7 +27,13 @@
 		"deleteSelected": "Auswahl löschen",
 		"playPause": "Wiedergabe / Pause",
 		"copySelected": "Auswahl kopieren",
-		"paste": "Einfügen"
+		"paste": "Einfügen",
+		"startRecording": "Aufnahme starten",
+		"pauseRecording": "Aufnahme pausieren",
+		"resumeRecording": "Aufnahme fortsetzen",
+		"stopRecording": "Aufnahme stoppen",
+		"addMarker": "Aufnahme-Marker hinzufügen",
+		"pauseResumeRecording": "Aufnahme pausieren / fortsetzen"
 	},
 	"fixedActions": {
 		"undo": "Rückgängig",
@@ -39,5 +45,21 @@
 		"zoomTimeline": "Timeline zoomen",
 		"frameBack": "Ein Bild zurück",
 		"frameForward": "Ein Bild vor"
+	},
+	"globalSection": "Aufnahme & Global",
+	"globalHelpText": "Funktionieren auch, wenn OpenScreen nicht im Fokus ist. Erfordern Strg, Alt oder Umschalt (oder eine Funktionstaste).",
+	"globalUnavailable": "Globale Tastenkürzel werden in dieser Desktop-Sitzung nicht unterstützt.",
+	"globalModifierRequired": "Globale Tastenkürzel müssen Strg, Alt oder Umschalt (oder eine Funktionstaste) enthalten.",
+	"editorSection": "Editor",
+	"resetShortcut": "Auf Standard zurücksetzen",
+	"registrationFailedFor": "Tastenkürzel für {{actions}} konnte nicht registriert werden. Möglicherweise wird es von einer anderen App verwendet.",
+	"saveFailed": "Tastenkürzel konnten nicht gespeichert werden. Bitte versuche es erneut.",
+	"notifications": {
+		"started": "Aufnahme gestartet",
+		"paused": "Aufnahme pausiert",
+		"resumed": "Aufnahme fortgesetzt",
+		"stopped": "Aufnahme gestoppt",
+		"selectSource": "Bildschirm oder Fenster zum Aufnehmen wählen",
+		"markerAdded": "Marker hinzugefügt (#{{count}})"
 	}
 }

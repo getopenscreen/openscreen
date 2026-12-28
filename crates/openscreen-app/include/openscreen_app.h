@@ -273,6 +273,58 @@ struct OsStatus os_app_shortcuts_fixed_conflict_json(
     const char *binding_json_ptr,
     size_t binding_json_len,
     struct OsOwnedStr *out_label);
+struct OsStatus os_app_shortcuts_validate_rebind_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *action_json_ptr,
+    size_t action_json_len,
+    const char *binding_json_ptr,
+    size_t binding_json_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_hud_default_bounds_macos_json(
+    float win_w,
+    float win_h,
+    float vis_x,
+    float vis_y,
+    float vis_w,
+    float vis_h,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_marquee_ring_sample_json(
+    uint64_t elapsed_ms,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_markers_read_json(
+    const char *video_path_ptr,
+    size_t video_path_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_markers_write_json(
+    const char *video_path_ptr,
+    size_t video_path_len,
+    const char *entries_json_ptr,
+    size_t entries_json_len);
+struct OsStatus os_app_markers_project_json(
+    const struct OsDocument *doc,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_keystroke_sanitize_json(
+    uint64_t t_ms,
+    uint16_t raw_vk,
+    uint8_t modifiers,
+    bool is_secure_input,
+    bool is_paused,
+    bool is_macos,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_keystrokes_write_json(
+    const char *video_path_ptr,
+    size_t video_path_len,
+    const char *track_json_ptr,
+    size_t track_json_len);
+struct OsStatus os_app_hotkey_notice_json(
+    const char *kind_json_ptr,
+    size_t kind_json_len,
+    const char *shortcut_ptr,
+    size_t shortcut_len,
+    const char *locale_ptr,
+    size_t locale_len,
+    struct OsOwnedStr *out_json);
 
 struct OsStatus os_app_acp_detect_harnesses_json(
     const char *config_dir_ptr,

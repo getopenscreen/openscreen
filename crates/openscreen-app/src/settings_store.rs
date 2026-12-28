@@ -539,6 +539,9 @@ pub struct RecordingPrefs {
     pub auto_zoom: bool,
     #[serde(default)]
     pub hide_desktop_icons: bool,
+    /// Live / composited sanitized keystroke overlay opt-in (PR #1633, default false).
+    #[serde(default)]
+    pub keystroke_overlay_enabled: bool,
     #[serde(default)]
     pub countdown_sec: u8,
     #[serde(default)]
@@ -633,6 +636,7 @@ impl Default for RecordingPrefs {
             editable_cursor: true,
             auto_zoom: true,
             hide_desktop_icons: false,
+            keystroke_overlay_enabled: false,
             countdown_sec: 0,
             recordings_dir: None,
             ui_locale: None,
@@ -696,6 +700,8 @@ struct PersistedRecordingSettings {
     auto_zoom: Option<bool>,
     #[serde(default)]
     hide_desktop_icons: bool,
+    #[serde(default)]
+    keystroke_overlay_enabled: bool,
     #[serde(default)]
     successful_exports: u32,
     #[serde(default)]
@@ -898,6 +904,7 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
                 editable_cursor: parsed.editable_cursor.unwrap_or(true),
                 auto_zoom: parsed.auto_zoom.unwrap_or(true),
                 hide_desktop_icons: parsed.hide_desktop_icons,
+                keystroke_overlay_enabled: parsed.keystroke_overlay_enabled,
                 countdown_sec: parsed.rec_countdown_sec,
                 recordings_dir: parsed.recordings_dir,
                 ui_locale: parsed.ui_locale,
@@ -972,6 +979,7 @@ pub fn save_persisted_settings(
             editable_cursor: Some(settings.recording_prefs.editable_cursor),
             auto_zoom: Some(settings.recording_prefs.auto_zoom),
             hide_desktop_icons: settings.recording_prefs.hide_desktop_icons,
+            keystroke_overlay_enabled: settings.recording_prefs.keystroke_overlay_enabled,
             successful_exports: settings.successful_exports,
             star_prompt_dismissed: settings.star_prompt_dismissed,
             ui_locale: settings.recording_prefs.ui_locale.clone(),
@@ -989,6 +997,83 @@ pub fn save_persisted_settings(
         let _ = fs::remove_file(&loc_path);
     }
     Ok(())
+}
+
+/// SSOT global recording hotkey configuration facade in `settings_store` (PR #1809).
+///
+/// Persists through the canonical `ShortcutMap` (`shortcuts.json`) so Settings -> Hotkeys
+/// and the Keyboard Shortcuts modal share one single source of truth with conflict detection
+/// and Reset to Defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalRecordingHotkeys {
+    pub start_recording: crate::shortcuts_store::ShortcutBinding,
+    pub pause_resume_recording: crate::shortcuts_store::ShortcutBinding,
+    pub stop_recording: crate::shortcuts_store::ShortcutBinding,
+    pub add_marker: crate::shortcuts_store::ShortcutBinding,
+    pub toggle_hud: crate::shortcuts_store::ShortcutBinding,
+}
+
+impl Default for GlobalRecordingHotkeys {
+    fn default() -> Self {
+        Self::from_shortcut_map(&crate::shortcuts_store::ShortcutMap::default_bindings())
+    }
+}
+
+impl GlobalRecordingHotkeys {
+    pub fn from_shortcut_map(map: &crate::shortcuts_store::ShortcutMap) -> Self {
+        use crate::shortcuts_store::ShortcutActionId;
+        Self {
+            start_recording: map.binding_for(ShortcutActionId::StartRecording),
+            pause_resume_recording: map.binding_for(ShortcutActionId::PauseResumeRecording),
+            stop_recording: map.binding_for(ShortcutActionId::StopRecording),
+            add_marker: map.binding_for(ShortcutActionId::AddMarker),
+            toggle_hud: map.binding_for(ShortcutActionId::ToggleRecording),
+        }
+    }
+
+    pub fn apply_to_shortcut_map(
+        &self,
+        map: &mut crate::shortcuts_store::ShortcutMap,
+    ) -> std::result::Result<(), crate::shortcuts_store::ShortcutRebindError> {
+        use crate::shortcuts_store::ShortcutActionId;
+        for (action, binding) in [
+            (ShortcutActionId::StartRecording, self.start_recording),
+            (
+                ShortcutActionId::PauseResumeRecording,
+                self.pause_resume_recording,
+            ),
+            (ShortcutActionId::StopRecording, self.stop_recording),
+            (ShortcutActionId::AddMarker, self.add_marker),
+            (ShortcutActionId::ToggleRecording, self.toggle_hud),
+        ] {
+            map.rebind_validated(action, binding)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn load_global_recording_hotkeys(config_dir: &Path) -> GlobalRecordingHotkeys {
+    let map = crate::shortcuts_store::ShortcutMap::load(config_dir);
+    GlobalRecordingHotkeys::from_shortcut_map(&map)
+}
+
+pub fn save_global_recording_hotkeys(
+    config_dir: &Path,
+    hotkeys: &GlobalRecordingHotkeys,
+) -> Result<()> {
+    let mut map = crate::shortcuts_store::ShortcutMap::load(config_dir);
+    hotkeys
+        .apply_to_shortcut_map(&mut map)
+        .map_err(|err| anyhow::anyhow!("invalid global recording hotkey: {err:?}"))?;
+    map.save(config_dir)
+}
+
+pub fn reset_global_recording_hotkeys(config_dir: &Path) -> Result<GlobalRecordingHotkeys> {
+    let mut map = crate::shortcuts_store::ShortcutMap::load(config_dir);
+    map.reset_global_defaults();
+    map.save(config_dir)?;
+    Ok(GlobalRecordingHotkeys::from_shortcut_map(&map))
 }
 
 pub fn find_binary_candidate(names: &[&str]) -> Option<PathBuf> {
@@ -5814,6 +5899,7 @@ mod tests {
                 editable_cursor: false,
                 auto_zoom: false,
                 hide_desktop_icons: true,
+                keystroke_overlay_enabled: true,
                 countdown_sec: 3,
                 recordings_dir: Some("D:\\Captures".into()),
                 ui_locale: Some("fr".into()),

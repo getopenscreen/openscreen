@@ -246,6 +246,21 @@ pub fn append_recording(
         inserted_speech: None,
         sound: None,
     });
+    // Auto-import mid-recording markers (`<video>.markers.json`, PR #1575) onto the document.
+    openscreen_core::markers::import_markers_sidecar_into_document(doc, &asset_id, screen_path);
+    // If opt-in sanitized keystrokes were captured (`<video>.keys.json`, PR #1633) and the
+    // document hasn't explicitly configured `showKeystrokes`, default it ON (toggleable off
+    // non-destructively in the Inspector).
+    let has_explicit_show = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.get("showKeystrokes"))
+        .is_some();
+    if !has_explicit_show && openscreen_core::keystrokes::read_keystrokes_sidecar(screen_path).is_some() {
+        let mut ks = openscreen_core::keystrokes::read_keystroke_settings(doc);
+        ks.show_keystrokes = true;
+        openscreen_core::keystrokes::write_keystroke_settings(doc, &ks);
+    }
     (asset_id, clip_id)
 }
 

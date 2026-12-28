@@ -55,11 +55,12 @@ use openscreen_app::settings_store::{
     FAL_LIPSYNC_MODES, FAL_VIDEO_MODELS, FAL_VIDEO_RESOLUTIONS, FAL_VOICE_MODELS,
 };
 use openscreen_app::shortcuts_store::{
-    fixed_shortcut_conflict_label, KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap,
-    FIXED_SHORTCUTS,
+    KeyCode, ShortcutActionId, ShortcutBinding, ShortcutMap, ShortcutRebindError, FIXED_SHORTCUTS,
 };
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{AxcutClipCropRegion, AxcutDocument};
+use openscreen_core::keystrokes::keystrokes_sidecar_path;
+use openscreen_core::markers::markers_sidecar_path;
 use openscreen_core::secrets::{SecretStore, SecretString};
 use openscreen_core::stt::{
     resolve_model_paths, WhisperCatalogEntry, SILERO_VAD_MODEL, WHISPER_DOWNLOAD_CATALOG,
@@ -74,6 +75,7 @@ use crate::ai_client::has_fal_api_key;
 
 use crate::audio::LiveAudioWorker;
 use crate::capture::resolve_effective_recordings_dir;
+use crate::desktop::{notify_global_shortcuts_updated, set_global_shortcuts_suspended};
 use crate::exporter::{
     dimensions_for, execute_native_export_with_stats, gif_dimensions_for, ExportFormat,
     ExportSessionGuard,
@@ -2946,7 +2948,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
 // `dlg.settings.stt`, `dlg.settings.voice`)
 // =============================================================================
 
-/// Initial tab opened in the 4-Tab AI Settings dialog.
+/// Initial tab opened in the 5-Tab Settings dialog (`MCP` | `Chat AI` | `Transcription` | `Voice` | `Hotkeys`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiSettingsTab {
     Mcp,
@@ -2954,22 +2956,24 @@ pub enum AiSettingsTab {
     Chat,
     Transcription,
     Voice,
+    Hotkeys,
 }
 
-/// Dependencies for the 4-Tab AI Settings dialog.
+/// Dependencies for the Settings dialog (`dlg.settings.{mcp,chat_ai,stt,voice,hotkeys}`).
 pub struct AiSettingsDialogDeps {
     pub vault: Rc<LinuxSecretServiceStore>,
     pub settings: Rc<RefCell<PersistedNativeSettings>>,
     pub legacy_bundle: Rc<RefCell<LinuxPreferencesBundle>>,
     pub mcp_runtime: Rc<RefCell<McpRuntimeController>>,
     pub doc: Rc<RefCell<AxcutDocument>>,
+    pub shortcuts: Rc<RefCell<ShortcutMap>>,
     pub config_dir: PathBuf,
     pub on_doc_changed: Rc<dyn Fn()>,
     pub on_ai_settings_changed: Rc<dyn Fn()>,
     pub initial_tab: AiSettingsTab,
 }
 
-/// V3 4-Tab AI Settings Dialog (`MCP` | `Chat AI` | `Transcription` | `Voice & Lip-Sync`).
+/// Settings Dialog (`ACP Harness` | `MCP` | `Transcription` | `Voice, Lip-Sync & Translation` | `Hotkeys`).
 pub fn build_ai_settings_dialog(
     deps: AiSettingsDialogDeps,
     catalog: &LocaleCatalog,
@@ -2979,6 +2983,7 @@ pub fn build_ai_settings_dialog(
     let _legacy_bundle = deps.legacy_bundle;
     let mcp_runtime = deps.mcp_runtime;
     let doc = deps.doc;
+    let shortcuts = deps.shortcuts;
     let config_dir = deps.config_dir;
     let on_doc_changed = deps.on_doc_changed;
     let on_ai_settings_changed = deps.on_ai_settings_changed;
@@ -3034,7 +3039,7 @@ pub fn build_ai_settings_dialog(
     hdr_row.append(&close_ai);
     outer.append(&hdr_row);
 
-    // Canonical 4-tab bar: ACP Harness | MCP | Transcription | Voice, Lip-Sync & Translation
+    // Canonical 5-tab bar: ACP Harness | MCP | Transcription | Voice, Lip-Sync & Translation | Hotkeys
     let tabs_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     tabs_bar.add_css_class("openscreen-mode-pill");
     let tab_chat = gtk4::ToggleButton::with_label(if fr { "Agent ACP" } else { "ACP Harness" });
@@ -3047,22 +3052,29 @@ pub fn build_ai_settings_dialog(
     } else {
         "Voice, Lip-Sync & Translation"
     });
-    for b in [&tab_chat, &tab_mcp, &tab_trans, &tab_voice] {
+    let tab_hotkeys = gtk4::ToggleButton::with_label(&catalog.t_or(
+        "editor.providerSettings.hotkeysTab",
+        if fr { "Raccourcis" } else { "Hotkeys" },
+    ));
+    for b in [&tab_chat, &tab_mcp, &tab_trans, &tab_voice, &tab_hotkeys] {
         b.set_hexpand(true);
     }
     tab_mcp.set_group(Some(&tab_chat));
     tab_trans.set_group(Some(&tab_chat));
     tab_voice.set_group(Some(&tab_chat));
+    tab_hotkeys.set_group(Some(&tab_chat));
     match initial_tab {
         AiSettingsTab::Mcp => tab_mcp.set_active(true),
         AiSettingsTab::Chat => tab_chat.set_active(true),
         AiSettingsTab::Transcription => tab_trans.set_active(true),
         AiSettingsTab::Voice => tab_voice.set_active(true),
+        AiSettingsTab::Hotkeys => tab_hotkeys.set_active(true),
     }
     tabs_bar.append(&tab_chat);
     tabs_bar.append(&tab_mcp);
     tabs_bar.append(&tab_trans);
     tabs_bar.append(&tab_voice);
+    tabs_bar.append(&tab_hotkeys);
     outer.append(&tabs_bar);
 
     let tab_stack = gtk4::Stack::new();
@@ -5222,7 +5234,7 @@ pub fn build_ai_settings_dialog(
     {
         let s_ref = Rc::clone(&settings);
         let doc_ref = Rc::clone(&doc);
-        let dir_ref = config_dir;
+        let dir_ref = config_dir.clone();
         let ch_cb = on_doc_changed;
         let st_ref = fal_status_lbl;
         reset_clone_btn.connect_clicked(move |_| {
@@ -5250,11 +5262,20 @@ pub fn build_ai_settings_dialog(
     }
 
     tab_stack.add_named(&wrap_tab(&voice_box), Some("voice"));
+
+    // =========================================================================
+    // TAB 5: Hotkeys (`dlg.settings.hotkeys`, PR #1809)
+    // =========================================================================
+    let hotkeys_panel = build_shortcuts_editor_panel(shortcuts, config_dir, &dialog, catalog, true);
+    hotkeys_panel.root.set_widget_name("dlg.settings.hotkeys");
+    tab_stack.add_named(&hotkeys_panel.root, Some("hotkeys"));
+
     tab_stack.set_visible_child_name(match initial_tab {
         AiSettingsTab::Mcp => "mcp",
         AiSettingsTab::Chat => "chat",
         AiSettingsTab::Transcription => "transcription",
         AiSettingsTab::Voice => "voice",
+        AiSettingsTab::Hotkeys => "hotkeys",
     });
 
     for (tab_btn, name) in [
@@ -5262,10 +5283,15 @@ pub fn build_ai_settings_dialog(
         (&tab_chat, "chat"),
         (&tab_trans, "transcription"),
         (&tab_voice, "voice"),
+        (&tab_hotkeys, "hotkeys"),
     ] {
         let st = tab_stack.clone();
+        let cancel_cap = Rc::clone(&hotkeys_panel.cancel_capture);
         tab_btn.connect_toggled(move |b| {
             if b.is_active() {
+                if name != "hotkeys" {
+                    cancel_cap();
+                }
                 st.set_visible_child_name(name);
             }
         });
@@ -5278,23 +5304,530 @@ pub fn build_ai_settings_dialog(
 }
 
 // =============================================================================
+// Shared Shortcuts & Global Hotkeys Editor (`dlg.settings.hotkeys` & `dlg.shortcuts.full`)
+// =============================================================================
+
+fn is_modifier_keyval(keyval: gdk::Key) -> bool {
+    matches!(
+        keyval,
+        gdk::Key::Control_L
+            | gdk::Key::Control_R
+            | gdk::Key::Shift_L
+            | gdk::Key::Shift_R
+            | gdk::Key::Alt_L
+            | gdk::Key::Alt_R
+            | gdk::Key::Super_L
+            | gdk::Key::Super_R
+            | gdk::Key::Meta_L
+            | gdk::Key::Meta_R
+            | gdk::Key::ISO_Level3_Shift
+            | gdk::Key::Caps_Lock
+    )
+}
+
+struct ShortcutsEditorHandle {
+    root: gtk4::Box,
+    cancel_capture: Rc<dyn Fn()>,
+}
+
+fn build_shortcuts_editor_panel(
+    shortcuts: Rc<RefCell<ShortcutMap>>,
+    config_dir: PathBuf,
+    dialog: &adw::Dialog,
+    catalog: &LocaleCatalog,
+    instant_apply: bool,
+) -> ShortcutsEditorHandle {
+    let fr = catalog.locale.starts_with("fr");
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    root.set_vexpand(true);
+    if instant_apply {
+        root.set_margin_top(6);
+    }
+
+    // Validation / conflict error banner (modifierless global, unsafe swap, or fixed shortcut)
+    let err_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    err_banner.add_css_class("openscreen-card");
+    err_banner.set_visible(false);
+    let err_lbl = gtk4::Label::new(None);
+    err_lbl.add_css_class("caption");
+    err_lbl.set_wrap(true);
+    err_lbl.set_xalign(0.0);
+    err_lbl.set_hexpand(true);
+    err_banner.append(&err_lbl);
+    root.append(&err_banner);
+
+    // Conflict Swap banner (when a newly pressed combo collides safely with another action)
+    let swap_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    swap_banner.add_css_class("openscreen-card");
+    swap_banner.set_visible(false);
+    let swap_lbl = gtk4::Label::new(None);
+    swap_lbl.add_css_class("caption");
+    swap_lbl.set_wrap(true);
+    swap_lbl.set_xalign(0.0);
+    swap_lbl.set_hexpand(true);
+    let swap_ok_btn = gtk4::Button::with_label(if fr { "Échanger" } else { "Swap" });
+    swap_ok_btn.add_css_class("openscreen-export-btn");
+    let swap_no_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.cancel", "Cancel"));
+    swap_no_btn.add_css_class("openscreen-seg-btn");
+    swap_banner.append(&swap_lbl);
+    swap_banner.append(&swap_ok_btn);
+    swap_banner.append(&swap_no_btn);
+    root.append(&swap_banner);
+
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_min_content_height(0);
+    scroll.set_propagate_natural_height(false);
+    scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    scroll.set_vscrollbar_policy(gtk4::PolicyType::Automatic);
+    let rows_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    rows_box.set_margin_end(4);
+    scroll.set_child(Some(&rows_box));
+    root.append(&scroll);
+
+    let capturing: Rc<RefCell<Option<(ShortcutActionId, gtk4::Button)>>> =
+        Rc::new(RefCell::new(None));
+    let pending_swap: Rc<RefCell<Option<(ShortcutActionId, ShortcutActionId, ShortcutBinding)>>> =
+        Rc::new(RefCell::new(None));
+    let draft = Rc::new(RefCell::new(shortcuts.borrow().clone()));
+    let row_widgets: Rc<RefCell<Vec<(ShortcutActionId, gtk4::Button, gtk4::Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    let status_lbl = gtk4::Label::new(None);
+    status_lbl.add_css_class("caption");
+    status_lbl.add_css_class("openscreen-muted");
+    status_lbl.set_xalign(0.0);
+    status_lbl.set_hexpand(true);
+
+    let refresh_rows: Rc<dyn Fn()> = {
+        let draft_ref = Rc::clone(&draft);
+        let widgets_ref = Rc::clone(&row_widgets);
+        Rc::new(move || {
+            let d = draft_ref.borrow();
+            for (act, cap_btn, reset_row_btn) in widgets_ref.borrow().iter() {
+                cap_btn.set_label(&d.binding_for(*act).format_keycap());
+                reset_row_btn.set_visible(d.is_modified(*act));
+            }
+        })
+    };
+
+    let commit_draft: Rc<dyn Fn()> = {
+        let sc_ref = Rc::clone(&shortcuts);
+        let draft_ref = Rc::clone(&draft);
+        let dir_ref = config_dir.clone();
+        let st_ref = status_lbl.clone();
+        Rc::new(move || {
+            let updated = draft_ref.borrow().clone();
+            let _ = updated.save(&dir_ref);
+            *sc_ref.borrow_mut() = updated.clone();
+            notify_global_shortcuts_updated(&updated);
+            st_ref.set_text(if fr {
+                "Raccourcis enregistrés et appliqués."
+            } else {
+                "Saved — global hotkeys updated."
+            });
+        })
+    };
+
+    let cancel_capture: Rc<dyn Fn()> = {
+        let cap_ref = Rc::clone(&capturing);
+        let ref_rows = Rc::clone(&refresh_rows);
+        Rc::new(move || {
+            if cap_ref.borrow_mut().take().is_some() {
+                set_global_shortcuts_suspended(false);
+                ref_rows();
+            }
+        })
+    };
+
+    let append_action_rows = |actions: &[ShortcutActionId]| {
+        for &action in actions {
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            let lbl = gtk4::Label::new(Some(action.label()));
+            lbl.set_xalign(0.0);
+            lbl.set_hexpand(true);
+
+            let key_str = draft.borrow().binding_for(action).format_keycap();
+            let cap_btn = gtk4::Button::with_label(&key_str);
+            cap_btn.add_css_class("openscreen-keycap");
+            {
+                let cap_ref = Rc::clone(&capturing);
+                let b_ref = cap_btn.clone();
+                let err_b = err_banner.clone();
+                let sw_b = swap_banner.clone();
+                let pend = Rc::clone(&pending_swap);
+                let ref_rows = Rc::clone(&refresh_rows);
+                cap_btn.connect_clicked(move |_| {
+                    ref_rows();
+                    err_b.set_visible(false);
+                    sw_b.set_visible(false);
+                    *pend.borrow_mut() = None;
+                    b_ref.set_label(if fr { "Appuyez…" } else { "Press keys…" });
+                    set_global_shortcuts_suspended(true);
+                    *cap_ref.borrow_mut() = Some((action, b_ref.clone()));
+                });
+            }
+
+            // Per-row Reset button (visible whenever binding differs from canonical default)
+            let row_reset_btn = gtk4::Button::new();
+            row_reset_btn.add_css_class("flat");
+            row_reset_btn.set_tooltip_text(Some(if fr {
+                "Réinitialiser ce raccourci"
+            } else {
+                "Reset shortcut to default"
+            }));
+            row_reset_btn.set_child(Some(&lucide_image(
+                VectorIcon::RotateCcw,
+                13,
+                "#8b95a3",
+                "edit-undo-symbolic",
+            )));
+            row_reset_btn.set_visible(draft.borrow().is_modified(action));
+            {
+                let draft_ref = Rc::clone(&draft);
+                let cap_ref = Rc::clone(&capturing);
+                let pend = Rc::clone(&pending_swap);
+                let err_b = err_banner.clone();
+                let sw_b = swap_banner.clone();
+                let ref_rows = Rc::clone(&refresh_rows);
+                let commit = Rc::clone(&commit_draft);
+                row_reset_btn.connect_clicked(move |_| {
+                    if cap_ref.borrow_mut().take().is_some() {
+                        set_global_shortcuts_suspended(false);
+                    }
+                    *pend.borrow_mut() = None;
+                    err_b.set_visible(false);
+                    sw_b.set_visible(false);
+                    draft_ref.borrow_mut().reset_action(action);
+                    ref_rows();
+                    if instant_apply {
+                        commit();
+                    }
+                });
+            }
+
+            row_widgets
+                .borrow_mut()
+                .push((action, cap_btn.clone(), row_reset_btn.clone()));
+            row.append(&lbl);
+            row.append(&cap_btn);
+            row.append(&row_reset_btn);
+            rows_box.append(&row);
+        }
+    };
+
+    // Section 1: Recording & Global Hotkeys (`ShortcutActionId::global_actions()`)
+    let global_hdr = gtk4::Label::new(Some(if fr {
+        "Enregistrement et raccourcis globaux"
+    } else {
+        "Recording & Global"
+    }));
+    global_hdr.add_css_class("heading");
+    global_hdr.set_xalign(0.0);
+    rows_box.append(&global_hdr);
+
+    let global_hint = gtk4::Label::new(Some(if fr {
+        "Les raccourcis globaux fonctionnent en arrière-plan et requièrent Ctrl, Alt, Shift ou F1–F12."
+    } else {
+        "Global hotkeys work even when OpenScreen is in the background. Require Ctrl, Alt, Shift, or F1–F12."
+    }));
+    global_hint.add_css_class("caption");
+    global_hint.add_css_class("openscreen-muted");
+    global_hint.set_wrap(true);
+    global_hint.set_xalign(0.0);
+    global_hint.set_margin_bottom(4);
+    rows_box.append(&global_hint);
+    append_action_rows(ShortcutActionId::global_actions());
+
+    // Section 2: Editor shortcuts (`ShortcutActionId::editor_actions()`)
+    let editor_hdr = gtk4::Label::new(Some(if fr { "Éditeur" } else { "Editor" }));
+    editor_hdr.add_css_class("heading");
+    editor_hdr.set_xalign(0.0);
+    editor_hdr.set_margin_top(10);
+    rows_box.append(&editor_hdr);
+    append_action_rows(ShortcutActionId::editor_actions());
+
+    // Section 3: Fixed shortcuts (`FIXED_SHORTCUTS`)
+    let fixed_hdr = gtk4::Label::new(Some(if fr { "Fixes" } else { "Fixed" }));
+    fixed_hdr.add_css_class("heading");
+    fixed_hdr.set_xalign(0.0);
+    fixed_hdr.set_margin_top(10);
+    rows_box.append(&fixed_hdr);
+    for &(name, cap) in FIXED_SHORTCUTS {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let l = gtk4::Label::new(Some(name));
+        l.set_xalign(0.0);
+        l.set_hexpand(true);
+        let k = gtk4::Label::new(Some(cap));
+        k.add_css_class("openscreen-keycap");
+        row.append(&l);
+        row.append(&k);
+        rows_box.append(&row);
+    }
+
+    // Swap banner button handlers
+    {
+        let draft_ref = Rc::clone(&draft);
+        let pend = Rc::clone(&pending_swap);
+        let sw_b = swap_banner.clone();
+        let ref_rows = Rc::clone(&refresh_rows);
+        let commit = Rc::clone(&commit_draft);
+        swap_ok_btn.connect_clicked(move |_| {
+            if let Some((action, _other, binding)) = pend.borrow_mut().take() {
+                if draft_ref
+                    .borrow_mut()
+                    .rebind_validated(action, binding)
+                    .is_ok()
+                {
+                    ref_rows();
+                    if instant_apply {
+                        commit();
+                    }
+                }
+            }
+            sw_b.set_visible(false);
+        });
+    }
+    {
+        let pend = Rc::clone(&pending_swap);
+        let sw_b = swap_banner.clone();
+        let ref_rows = Rc::clone(&refresh_rows);
+        swap_no_btn.connect_clicked(move |_| {
+            *pend.borrow_mut() = None;
+            sw_b.set_visible(false);
+            ref_rows();
+        });
+    }
+
+    // Always unsuspend global hotkeys when the hosting dialog closes
+    {
+        let cap_ref = Rc::clone(&capturing);
+        dialog.connect_closed(move |_| {
+            if cap_ref.borrow_mut().take().is_some() {
+                set_global_shortcuts_suspended(false);
+            }
+        });
+    }
+
+    // Capture-phase key controller on the dialog so key capture intercepts Escape & combos cleanly
+    let key_ctrl = gtk4::EventControllerKey::new();
+    key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let cap_ref = Rc::clone(&capturing);
+        let draft_ref = Rc::clone(&draft);
+        let pend = Rc::clone(&pending_swap);
+        let err_b = err_banner.clone();
+        let err_l = err_lbl.clone();
+        let sw_b = swap_banner.clone();
+        let sw_l = swap_lbl.clone();
+        let ref_rows = Rc::clone(&refresh_rows);
+        let commit = Rc::clone(&commit_draft);
+        let d_weak = dialog.downgrade();
+        key_ctrl.connect_key_pressed(move |_ctrl, keyval, _keycode, state| {
+            if cap_ref.borrow().is_some() {
+                // Hold modifiers while waiting for the non-modifier key (e.g. Shift+Alt+R).
+                if is_modifier_keyval(keyval) {
+                    return gtk4::glib::Propagation::Stop;
+                }
+                let Some((action, btn)) = cap_ref.borrow_mut().take() else {
+                    return gtk4::glib::Propagation::Stop;
+                };
+                set_global_shortcuts_suspended(false);
+                if keyval != gdk::Key::Escape {
+                    if let Some(kc) = gdk_key_to_keycode(keyval) {
+                        let binding = ShortcutBinding::from_key_code(
+                            kc,
+                            state.contains(gdk::ModifierType::CONTROL_MASK),
+                            state.contains(gdk::ModifierType::SHIFT_MASK),
+                            state.contains(gdk::ModifierType::ALT_MASK),
+                        );
+                        match draft_ref.borrow().validate_rebind(action, binding) {
+                            Err(ShortcutRebindError::ModifierRequiredForGlobal) => {
+                                err_l.set_text(if fr {
+                                    "⚠ Les raccourcis globaux nécessitent Ctrl, Alt ou Shift (ou F1–F12)."
+                                } else {
+                                    "⚠ Global hotkeys require a modifier (Ctrl, Alt, or Shift) or a function key (F1–F12)."
+                                });
+                                err_b.set_visible(true);
+                                sw_b.set_visible(false);
+                                *pend.borrow_mut() = None;
+                                btn.set_label(
+                                    &draft_ref.borrow().binding_for(action).format_keycap(),
+                                );
+                                return gtk4::glib::Propagation::Stop;
+                            }
+                            Err(ShortcutRebindError::UnsafeGlobalSwap { conflicting_action }) => {
+                                err_l.set_text(&if fr {
+                                    format!(
+                                        "⚠ Échange impossible : {} est un raccourci global et nécessite un modificateur.",
+                                        conflicting_action.label()
+                                    )
+                                } else {
+                                    format!(
+                                        "⚠ Cannot swap: {} is a global hotkey and requires a modifier or function key.",
+                                        conflicting_action.label()
+                                    )
+                                });
+                                err_b.set_visible(true);
+                                sw_b.set_visible(false);
+                                *pend.borrow_mut() = None;
+                                btn.set_label(
+                                    &draft_ref.borrow().binding_for(action).format_keycap(),
+                                );
+                                return gtk4::glib::Propagation::Stop;
+                            }
+                            Err(ShortcutRebindError::FixedConflict { label }) => {
+                                err_l.set_text(&if fr {
+                                    format!(
+                                        "⚠ {} est réservé par le raccourci fixe {label}.",
+                                        binding.format_keycap()
+                                    )
+                                } else {
+                                    format!(
+                                        "⚠ {} is reserved by fixed shortcut {label}.",
+                                        binding.format_keycap()
+                                    )
+                                });
+                                err_b.set_visible(true);
+                                sw_b.set_visible(false);
+                                *pend.borrow_mut() = None;
+                                btn.set_label(
+                                    &draft_ref.borrow().binding_for(action).format_keycap(),
+                                );
+                                return gtk4::glib::Propagation::Stop;
+                            }
+                            Ok(Some(other)) => {
+                                err_b.set_visible(false);
+                                sw_l.set_text(&if fr {
+                                    format!(
+                                        "⚠ {} est déjà utilisé par {}",
+                                        binding.format_keycap(),
+                                        other.label()
+                                    )
+                                } else {
+                                    format!(
+                                        "⚠ {} is already used by {}",
+                                        binding.format_keycap(),
+                                        other.label()
+                                    )
+                                });
+                                sw_b.set_visible(true);
+                                *pend.borrow_mut() = Some((action, other, binding));
+                                btn.set_label(
+                                    &draft_ref.borrow().binding_for(action).format_keycap(),
+                                );
+                                return gtk4::glib::Propagation::Stop;
+                            }
+                            Ok(None) => {
+                                err_b.set_visible(false);
+                                sw_b.set_visible(false);
+                                *pend.borrow_mut() = None;
+                                let _ = draft_ref.borrow_mut().rebind_validated(action, binding);
+                                ref_rows();
+                                if instant_apply {
+                                    commit();
+                                }
+                                return gtk4::glib::Propagation::Stop;
+                            }
+                        }
+                    }
+                }
+                btn.set_label(&draft_ref.borrow().binding_for(action).format_keycap());
+                return gtk4::glib::Propagation::Stop;
+            }
+            if !instant_apply && keyval == gdk::Key::Escape {
+                if let Some(d) = d_weak.upgrade() {
+                    d.close();
+                }
+                return gtk4::glib::Propagation::Stop;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    dialog.add_controller(key_ctrl);
+
+    // Footer
+    let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let reset_btn = gtk4::Button::with_label(
+        &catalog.t_or("common.actions.resetToDefault", "Reset to defaults"),
+    );
+    reset_btn.add_css_class("flat");
+    {
+        let draft_ref = Rc::clone(&draft);
+        let cap_ref = Rc::clone(&capturing);
+        let pend = Rc::clone(&pending_swap);
+        let err_b = err_banner;
+        let sw_b = swap_banner;
+        let ref_rows = Rc::clone(&refresh_rows);
+        let commit = Rc::clone(&commit_draft);
+        reset_btn.connect_clicked(move |_| {
+            if cap_ref.borrow_mut().take().is_some() {
+                set_global_shortcuts_suspended(false);
+            }
+            *pend.borrow_mut() = None;
+            err_b.set_visible(false);
+            sw_b.set_visible(false);
+            *draft_ref.borrow_mut() = ShortcutMap::default();
+            ref_rows();
+            if instant_apply {
+                commit();
+            }
+        });
+    }
+
+    footer.append(&reset_btn);
+    if instant_apply {
+        footer.append(&status_lbl);
+    } else {
+        let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        let cancel_btn =
+            gtk4::Button::with_label(&catalog.t_or("common.actions.cancel", "Cancel"));
+        let save_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.save", "Save"));
+        save_btn.add_css_class("openscreen-export-btn");
+        {
+            let dlg = dialog.clone();
+            cancel_btn.connect_clicked(move |_| {
+                dlg.close();
+            });
+        }
+        {
+            let commit = Rc::clone(&commit_draft);
+            let dlg = dialog.clone();
+            save_btn.connect_clicked(move |_| {
+                commit();
+                dlg.close();
+            });
+        }
+        footer.append(&spacer);
+        footer.append(&cancel_btn);
+        footer.append(&save_btn);
+    }
+    root.append(&footer);
+
+    ShortcutsEditorHandle {
+        root,
+        cancel_capture,
+    }
+}
+
+// =============================================================================
 // Keyboard Shortcuts Dialog (`dlg.shortcuts.full`)
 // =============================================================================
 
 /// Keyboard Shortcuts Dialog backed directly by `openscreen_app::shortcuts_store::ShortcutMap`
-/// with draft Cancel/Save, fixed-shortcut conflict guard, configurable conflict Swap banner,
-/// per-row Reset button, and full `FIXED_SHORTCUTS` reference list.
+/// grouped into Recording & Global, Editor, and Fixed shortcuts with validated rebind/swap,
+/// global-hotkey suspension during capture, per-row Reset, and draft Cancel/Save.
 pub fn build_shortcuts_dialog(
     shortcuts: Rc<RefCell<ShortcutMap>>,
     config_dir: PathBuf,
     catalog: &LocaleCatalog,
 ) -> adw::Dialog {
-    let fr = catalog.locale.starts_with("fr");
     let dialog = adw::Dialog::new();
     let title = catalog.t_or("shortcuts.title", "Keyboard Shortcuts");
     dialog.set_title(&title);
-    dialog.set_content_width(480);
-    dialog.set_content_height(580);
+    dialog.set_content_width(520);
+    dialog.set_content_height(600);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     outer.set_margin_top(18);
@@ -5332,315 +5865,8 @@ pub fn build_shortcuts_dialog(
     sc_hdr.append(&close_sc);
     outer.append(&sc_hdr);
 
-    // Conflict error banner (fixed built-in shortcut collision)
-    let err_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    err_banner.add_css_class("openscreen-card");
-    err_banner.set_visible(false);
-    let err_lbl = gtk4::Label::new(None);
-    err_lbl.add_css_class("caption");
-    err_lbl.set_wrap(true);
-    err_lbl.set_xalign(0.0);
-    err_lbl.set_hexpand(true);
-    err_banner.append(&err_lbl);
-    outer.append(&err_banner);
-
-    // Conflict Swap banner (when a newly pressed combo collides with another configurable action)
-    let swap_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    swap_banner.add_css_class("openscreen-card");
-    swap_banner.set_visible(false);
-    let swap_lbl = gtk4::Label::new(None);
-    swap_lbl.add_css_class("caption");
-    swap_lbl.set_wrap(true);
-    swap_lbl.set_xalign(0.0);
-    swap_lbl.set_hexpand(true);
-    let swap_ok_btn = gtk4::Button::with_label(if fr { "Échanger" } else { "Swap" });
-    swap_ok_btn.add_css_class("openscreen-export-btn");
-    let swap_no_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.cancel", "Cancel"));
-    swap_no_btn.add_css_class("openscreen-seg-btn");
-    swap_banner.append(&swap_lbl);
-    swap_banner.append(&swap_ok_btn);
-    swap_banner.append(&swap_no_btn);
-    outer.append(&swap_banner);
-
-    let hint = gtk4::Label::new(Some(if fr { "Configurables" } else { "Configurable" }));
-    hint.add_css_class("caption");
-    hint.add_css_class("heading");
-    hint.set_xalign(0.0);
-    outer.append(&hint);
-
-    let scroll = gtk4::ScrolledWindow::new();
-    scroll.set_vexpand(true);
-    scroll.set_min_content_height(0);
-    scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
-    let rows_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    scroll.set_child(Some(&rows_box));
-    outer.append(&scroll);
-
-    let capturing: Rc<RefCell<Option<(ShortcutActionId, gtk4::Button)>>> =
-        Rc::new(RefCell::new(None));
-    let pending_swap: Rc<RefCell<Option<(ShortcutActionId, ShortcutActionId, ShortcutBinding)>>> =
-        Rc::new(RefCell::new(None));
-    let draft = Rc::new(RefCell::new(shortcuts.borrow().clone()));
-    let row_widgets: Rc<RefCell<Vec<(ShortcutActionId, gtk4::Button, gtk4::Button)>>> =
-        Rc::new(RefCell::new(Vec::new()));
-
-    let refresh_rows: Rc<dyn Fn()> = {
-        let draft_ref = Rc::clone(&draft);
-        let widgets_ref = Rc::clone(&row_widgets);
-        Rc::new(move || {
-            let d = draft_ref.borrow();
-            for (act, cap_btn, reset_row_btn) in widgets_ref.borrow().iter() {
-                cap_btn.set_label(&d.binding_for(*act).format_keycap());
-                reset_row_btn.set_visible(d.is_modified(*act));
-            }
-        })
-    };
-
-    for &action in ShortcutActionId::all() {
-        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let lbl = gtk4::Label::new(Some(action.label()));
-        lbl.set_xalign(0.0);
-        lbl.set_hexpand(true);
-
-        let key_str = draft.borrow().binding_for(action).format_keycap();
-        let cap_btn = gtk4::Button::with_label(&key_str);
-        cap_btn.add_css_class("openscreen-keycap");
-        {
-            let cap_ref = Rc::clone(&capturing);
-            let b_ref = cap_btn.clone();
-            let err_b = err_banner.clone();
-            let sw_b = swap_banner.clone();
-            let pend = Rc::clone(&pending_swap);
-            let ref_rows = Rc::clone(&refresh_rows);
-            cap_btn.connect_clicked(move |_| {
-                ref_rows();
-                err_b.set_visible(false);
-                sw_b.set_visible(false);
-                *pend.borrow_mut() = None;
-                b_ref.set_label(if fr { "Appuyez…" } else { "Press keys…" });
-                *cap_ref.borrow_mut() = Some((action, b_ref.clone()));
-            });
-        }
-
-        // Per-row Reset button (visible whenever binding differs from canonical default)
-        let row_reset_btn = gtk4::Button::new();
-        row_reset_btn.add_css_class("flat");
-        row_reset_btn.set_tooltip_text(Some(if fr {
-            "Réinitialiser ce raccourci"
-        } else {
-            "Reset shortcut to default"
-        }));
-        row_reset_btn.set_child(Some(&lucide_image(
-            VectorIcon::RotateCcw,
-            13,
-            "#8b95a3",
-            "edit-undo-symbolic",
-        )));
-        row_reset_btn.set_visible(draft.borrow().is_modified(action));
-        {
-            let draft_ref = Rc::clone(&draft);
-            let cap_ref = Rc::clone(&capturing);
-            let pend = Rc::clone(&pending_swap);
-            let err_b = err_banner.clone();
-            let sw_b = swap_banner.clone();
-            let ref_rows = Rc::clone(&refresh_rows);
-            row_reset_btn.connect_clicked(move |_| {
-                *cap_ref.borrow_mut() = None;
-                *pend.borrow_mut() = None;
-                err_b.set_visible(false);
-                sw_b.set_visible(false);
-                draft_ref.borrow_mut().reset_action(action);
-                ref_rows();
-            });
-        }
-
-        row_widgets
-            .borrow_mut()
-            .push((action, cap_btn.clone(), row_reset_btn.clone()));
-        row.append(&lbl);
-        row.append(&cap_btn);
-        row.append(&row_reset_btn);
-        rows_box.append(&row);
-    }
-
-    // Full Fixed shortcuts reference section (`openscreen_app::shortcuts_store::FIXED_SHORTCUTS`)
-    let fixed_hdr = gtk4::Label::new(Some(if fr { "Fixes" } else { "Fixed" }));
-    fixed_hdr.add_css_class("heading");
-    fixed_hdr.set_xalign(0.0);
-    fixed_hdr.set_margin_top(10);
-    rows_box.append(&fixed_hdr);
-    for &(name, cap) in FIXED_SHORTCUTS {
-        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let l = gtk4::Label::new(Some(name));
-        l.set_xalign(0.0);
-        l.set_hexpand(true);
-        let k = gtk4::Label::new(Some(cap));
-        k.add_css_class("openscreen-keycap");
-        row.append(&l);
-        row.append(&k);
-        rows_box.append(&row);
-    }
-
-    // Swap banner button handlers
-    {
-        let draft_ref = Rc::clone(&draft);
-        let pend = Rc::clone(&pending_swap);
-        let sw_b = swap_banner.clone();
-        let ref_rows = Rc::clone(&refresh_rows);
-        swap_ok_btn.connect_clicked(move |_| {
-            if let Some((action, _other, binding)) = pend.borrow_mut().take() {
-                draft_ref.borrow_mut().rebind(action, binding);
-                ref_rows();
-            }
-            sw_b.set_visible(false);
-        });
-    }
-    {
-        let pend = Rc::clone(&pending_swap);
-        let sw_b = swap_banner.clone();
-        let ref_rows = Rc::clone(&refresh_rows);
-        swap_no_btn.connect_clicked(move |_| {
-            *pend.borrow_mut() = None;
-            sw_b.set_visible(false);
-            ref_rows();
-        });
-    }
-
-    // Key capture controller on outer container (Escape cancels capture or closes modal)
-    let key_ctrl = gtk4::EventControllerKey::new();
-    {
-        let cap_ref = Rc::clone(&capturing);
-        let draft_ref = Rc::clone(&draft);
-        let pend = Rc::clone(&pending_swap);
-        let err_b = err_banner.clone();
-        let err_l = err_lbl.clone();
-        let sw_b = swap_banner.clone();
-        let sw_l = swap_lbl.clone();
-        let ref_rows = Rc::clone(&refresh_rows);
-        let d_weak = dialog.downgrade();
-        key_ctrl.connect_key_pressed(move |_ctrl, keyval, _keycode, state| {
-            let active = cap_ref.borrow_mut().take();
-            if let Some((action, btn)) = active {
-                if keyval != gdk::Key::Escape {
-                    if let Some(kc) = gdk_key_to_keycode(keyval) {
-                        let binding = ShortcutBinding::from_key_code(
-                            kc,
-                            state.contains(gdk::ModifierType::CONTROL_MASK),
-                            state.contains(gdk::ModifierType::SHIFT_MASK),
-                            state.contains(gdk::ModifierType::ALT_MASK),
-                        );
-                        if let Some(fixed_name) = fixed_shortcut_conflict_label(binding) {
-                            err_l.set_text(&if fr {
-                                format!(
-                                    "⚠ {} est réservé par le raccourci fixe {fixed_name}.",
-                                    binding.format_keycap()
-                                )
-                            } else {
-                                format!(
-                                    "⚠ {} is reserved by fixed shortcut {fixed_name}.",
-                                    binding.format_keycap()
-                                )
-                            });
-                            err_b.set_visible(true);
-                            sw_b.set_visible(false);
-                            *pend.borrow_mut() = None;
-                            btn.set_label(&draft_ref.borrow().binding_for(action).format_keycap());
-                            return gtk4::glib::Propagation::Stop;
-                        }
-                        if let Some(other) = draft_ref.borrow().find_conflict(action, binding) {
-                            err_b.set_visible(false);
-                            sw_l.set_text(&if fr {
-                                format!(
-                                    "⚠ {} est déjà utilisé par {}",
-                                    binding.format_keycap(),
-                                    other.label()
-                                )
-                            } else {
-                                format!(
-                                    "⚠ {} is already used by {}",
-                                    binding.format_keycap(),
-                                    other.label()
-                                )
-                            });
-                            sw_b.set_visible(true);
-                            *pend.borrow_mut() = Some((action, other, binding));
-                            btn.set_label(&draft_ref.borrow().binding_for(action).format_keycap());
-                            return gtk4::glib::Propagation::Stop;
-                        }
-                        err_b.set_visible(false);
-                        sw_b.set_visible(false);
-                        *pend.borrow_mut() = None;
-                        draft_ref.borrow_mut().rebind(action, binding);
-                        ref_rows();
-                        return gtk4::glib::Propagation::Stop;
-                    }
-                }
-                btn.set_label(&draft_ref.borrow().binding_for(action).format_keycap());
-                return gtk4::glib::Propagation::Stop;
-            }
-            if keyval == gdk::Key::Escape {
-                if let Some(d) = d_weak.upgrade() {
-                    d.close();
-                }
-                return gtk4::glib::Propagation::Stop;
-            }
-            gtk4::glib::Propagation::Proceed
-        });
-    }
-    outer.add_controller(key_ctrl);
-
-    // Footer: Reset to defaults | Cancel | Save
-    let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let reset_btn = gtk4::Button::with_label(
-        &catalog.t_or("common.actions.resetToDefault", "Reset to defaults"),
-    );
-    reset_btn.add_css_class("flat");
-    let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    let cancel_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.cancel", "Cancel"));
-    let save_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.save", "Save"));
-    save_btn.add_css_class("openscreen-export-btn");
-
-    {
-        let draft_ref = Rc::clone(&draft);
-        let cap_ref = Rc::clone(&capturing);
-        let pend = Rc::clone(&pending_swap);
-        let err_b = err_banner;
-        let sw_b = swap_banner;
-        let ref_rows = Rc::clone(&refresh_rows);
-        reset_btn.connect_clicked(move |_| {
-            *cap_ref.borrow_mut() = None;
-            *pend.borrow_mut() = None;
-            err_b.set_visible(false);
-            sw_b.set_visible(false);
-            *draft_ref.borrow_mut() = ShortcutMap::default();
-            ref_rows();
-        });
-    }
-    {
-        let dlg = dialog.clone();
-        cancel_btn.connect_clicked(move |_| {
-            dlg.close();
-        });
-    }
-    {
-        let sc_ref = Rc::clone(&shortcuts);
-        let draft_ref = Rc::clone(&draft);
-        let dir_ref = config_dir;
-        let dlg = dialog.clone();
-        save_btn.connect_clicked(move |_| {
-            let updated = draft_ref.borrow().clone();
-            let _ = updated.save(&dir_ref);
-            *sc_ref.borrow_mut() = updated;
-            dlg.close();
-        });
-    }
-
-    footer.append(&reset_btn);
-    footer.append(&spacer);
-    footer.append(&cancel_btn);
-    footer.append(&save_btn);
-    outer.append(&footer);
+    let panel = build_shortcuts_editor_panel(shortcuts, config_dir, &dialog, catalog, false);
+    outer.append(&panel.root);
 
     apply_interactive_cursors(&outer);
     dialog.set_child(Some(&outer));
@@ -5923,7 +6149,19 @@ pub fn build_recordings_manager_dialog(
                         let mut moved = 0usize;
                         let mut first_err: Option<String> = None;
                         for b in &targets {
-                            match move_to_trash(std::iter::once(&b.primary_path).chain(&b.sidecars)) {
+                            let mut trash_paths: Vec<PathBuf> =
+                                Vec::with_capacity(b.sidecars.len() + 3);
+                            trash_paths.push(b.primary_path.clone());
+                            trash_paths.extend(b.sidecars.iter().cloned());
+                            for extra in [
+                                markers_sidecar_path(&b.primary_path),
+                                keystrokes_sidecar_path(&b.primary_path),
+                            ] {
+                                if extra.exists() && !trash_paths.contains(&extra) {
+                                    trash_paths.push(extra);
+                                }
+                            }
+                            match move_to_trash(trash_paths.iter()) {
                                 Ok(()) => {
                                     moved += 1;
                                     sel_c.borrow_mut().remove(&b.primary_path);

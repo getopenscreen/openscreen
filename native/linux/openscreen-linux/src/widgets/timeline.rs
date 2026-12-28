@@ -12,8 +12,10 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
+use openscreen_core::commands::DocumentCommand;
 use openscreen_core::document::AxcutDocument;
 use openscreen_core::level_lane::{LevelDrag, LevelEdit, LevelSound, LevelStretch, LevelTarget};
+use openscreen_core::markers::{project_timeline_markers, ProjectedTimelineMarker};
 
 use crate::i18n::LocaleCatalog;
 use crate::icons::{lucide_image, svg_to_texture};
@@ -140,6 +142,10 @@ enum TimelineDragMode {
 pub enum TimelinePressTarget {
     OpenClipEditor(String),
     DeleteClip(String),
+    SelectMarker {
+        id: String,
+        raw_sec: f64,
+    },
     SelectPill {
         selection: TimelineSelection,
         clip_id: Option<String>,
@@ -190,6 +196,13 @@ fn doc_structural_sig(doc: &AxcutDocument) -> u64 {
         &mut h,
         doc.layout_regions.as_ref().map_or(0, Vec::len) as u64,
     );
+    mix(&mut h, doc.markers.len() as u64);
+    for m in &doc.markers {
+        mix(&mut h, m.t_ms.to_bits());
+        for b in m.id.as_bytes() {
+            mix(&mut h, u64::from(*b));
+        }
+    }
     mix(&mut h, timeline_span_duration_sec(doc).to_bits());
     for byte in doc.project.updated_at.as_bytes() {
         mix(&mut h, u64::from(*byte));
@@ -302,6 +315,8 @@ pub struct V4TimelineWidget {
     pub level_drag: Rc<RefCell<Option<LevelDrag>>>,
     /// The selected part of a level line.
     pub level_stretch: Rc<RefCell<Option<LevelStretch>>>,
+    /// Selected timeline ruler marker ID (`tl.markers`, PR #1575).
+    pub selected_marker: Rc<RefCell<Option<String>>>,
     pub auto_enhance_btn: gtk4::MenuButton,
     pub auto_zoom_item: gtk4::Button,
     pub smart_cuts_item: gtk4::Button,
@@ -344,11 +359,17 @@ impl V4TimelineWidget {
         let on_scrub_state = callbacks.on_scrub_state;
         let clip_selection = Rc::new(RefCell::new(None::<String>));
         let sound_selection = Rc::new(RefCell::new(None::<String>));
+        let selected_marker = Rc::new(RefCell::new(None::<String>));
         let on_select: Rc<dyn Fn(Option<TimelineSelection>)> = {
             let sound = Rc::clone(&sound_selection);
+            let marker_sel = Rc::clone(&selected_marker);
             Rc::new(move |selection| {
                 sound.replace(match &selection {
                     Some(TimelineSelection::AudioTrack(id)) => Some(id.clone()),
+                    _ => None,
+                });
+                marker_sel.replace(match &selection {
+                    Some(TimelineSelection::Marker(id)) => Some(id.clone()),
                     _ => None,
                 });
                 (callbacks.on_select)(selection);
@@ -1134,6 +1155,7 @@ impl V4TimelineWidget {
             let stretch_ref = Rc::clone(&level_stretch);
             let menu_ref = Rc::clone(&level_menu_target);
             let hover_ref = Rc::clone(&last_hover);
+            let marker_sel_ref = Rc::clone(&selected_marker);
             let shown_ref = timeline_scroll.hadjustment();
             drawing_area.set_draw_func(move |area, cr, width, height| {
                 let w = width as f64;
@@ -1214,6 +1236,14 @@ impl V4TimelineWidget {
                     pointer,
                     view,
                     &catalog,
+                );
+                draw_timeline_markers(
+                    cr,
+                    w,
+                    h,
+                    model,
+                    marker_sel_ref.borrow().as_deref(),
+                    pointer,
                 );
                 draw_timeline_playhead(cr, w, h, model, &tok);
                 if let Some(drag) = movement.borrow().as_ref() {
@@ -1402,6 +1432,16 @@ impl V4TimelineWidget {
                         area_ref.queue_draw();
                         nav_ref.queue_draw();
                     }
+                    TimelinePressTarget::SelectMarker { id, raw_sec } => {
+                        selected.replace(None);
+                        movement_ref.replace(None);
+                        mode_ref.set(TimelineDragMode::Ignored);
+                        *sec_ref.borrow_mut() = raw_sec;
+                        seek_cb(raw_sec);
+                        select_cb(Some(TimelineSelection::Marker(id)));
+                        area_ref.queue_draw();
+                        nav_ref.queue_draw();
+                    }
                     TimelinePressTarget::SelectPill {
                         selection,
                         clip_id,
@@ -1439,9 +1479,32 @@ impl V4TimelineWidget {
         let key = gtk4::EventControllerKey::new();
         {
             let selected = Rc::clone(&clip_selection);
+            let marker_sel = Rc::clone(&selected_marker);
+            let select_cb = Rc::clone(&on_select);
             let edit = Rc::clone(&callbacks.on_edit);
+            let area_key = drawing_area.clone();
             key.connect_key_pressed(move |_, key, _, mods| {
                 use gtk4::{gdk, glib::Propagation};
+                if let Some(marker_id) = marker_sel.borrow().clone() {
+                    match key {
+                        gdk::Key::Delete | gdk::Key::KP_Delete | gdk::Key::BackSpace => {
+                            marker_sel.replace(None);
+                            select_cb(None);
+                            edit(TimelineEdit::Command(Box::new(
+                                DocumentCommand::RemoveTimelineMarker { id: marker_id },
+                            )));
+                            area_key.queue_draw();
+                            return Propagation::Stop;
+                        }
+                        gdk::Key::Escape => {
+                            marker_sel.replace(None);
+                            select_cb(None);
+                            area_key.queue_draw();
+                            return Propagation::Stop;
+                        }
+                        _ => {}
+                    }
+                }
                 let Some(id) = selected.borrow().clone() else {
                     return Propagation::Proceed;
                 };
@@ -1466,6 +1529,8 @@ impl V4TimelineWidget {
             let area = drawing_area.clone();
             let edit = Rc::clone(&callbacks.on_edit);
             let edit_clip_ctx = Rc::clone(&on_edit_clip);
+            let seek_ctx = Rc::clone(&on_seek);
+            let select_ctx = Rc::clone(&on_select);
             let doc = Rc::clone(&doc);
             let rev_ref = Rc::clone(&doc_rev);
             let cache_ref = Rc::clone(&model_cache);
@@ -1474,9 +1539,12 @@ impl V4TimelineWidget {
             let zoom_ref = Rc::clone(&zoom_level);
             let stretch_ref = Rc::clone(&level_stretch);
             let menu_ref = Rc::clone(&level_menu_target);
+            let marker_sel_ctx = Rc::clone(&selected_marker);
             let shown_ref = timeline_scroll.hadjustment();
             context.connect_pressed(move |_, _, x, y| {
-                let (lane, hit) = {
+                let width = f64::from(area.width().max(1));
+                let height = f64::from(area.height().max(1));
+                let (marker_hit, lane, hit) = {
                     let doc_b = doc.borrow();
                     let mut cache = cache_ref.borrow_mut();
                     cache.shown = (shown_ref.value(), shown_ref.page_size());
@@ -1484,17 +1552,78 @@ impl V4TimelineWidget {
                         &doc_b,
                         rev_ref.get(),
                         *sec_ref.borrow(),
-                        (f64::from(area.width().max(1)), f64::from(area.height().max(1))),
+                        (width, height),
                         *rtl.borrow(),
                         zoom_ref.get(),
                     );
+                    let marker_hit = hit_test_timeline_marker(model, width, x, y).cloned();
                     let lane = volume::lane_at(model, x, y).cloned();
                     let hit = model
                         .hit_test_pill(x, y)
                         .filter(|p| matches!(p.lane, TimelineTrackLane::Clip | TimelineTrackLane::AudioTrack))
                         .map(|p| (p.id.clone(), p.lane == TimelineTrackLane::Clip));
-                    (lane, hit)
+                    (marker_hit, lane, hit)
                 };
+                if let Some(marker) = marker_hit {
+                    marker_sel_ctx.replace(Some(marker.id.clone()));
+                    select_ctx(Some(TimelineSelection::Marker(marker.id.clone())));
+                    let menu = gtk4::Popover::new();
+                    crate::theme::set_default_cursor(&menu);
+                    menu.set_parent(&area);
+                    menu.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                    let buttons = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                    let fr = ACTIVE_TIMELINE_LOCALE.with(|l| l.borrow().to_ascii_lowercase().starts_with("fr"));
+                    let jump_btn = gtk4::Button::with_label(&if fr {
+                        format!("Aller au repère ({})", marker.formatted_time)
+                    } else {
+                        format!("Jump to marker ({})", marker.formatted_time)
+                    });
+                    jump_btn.add_css_class("flat");
+                    set_interactive_cursor(&jump_btn);
+                    {
+                        let raw_sec = marker.raw_sec;
+                        let sec_r = Rc::clone(&sec_ref);
+                        let seek_r = Rc::clone(&seek_ctx);
+                        let weak = menu.downgrade();
+                        jump_btn.connect_clicked(move |_| {
+                            if let Some(m) = weak.upgrade() {
+                                m.popdown();
+                            }
+                            *sec_r.borrow_mut() = raw_sec;
+                            seek_r(raw_sec);
+                        });
+                    }
+                    let del_btn = gtk4::Button::with_label(if fr {
+                        "Supprimer le repère   Del"
+                    } else {
+                        "Delete marker   Del"
+                    });
+                    del_btn.add_css_class("flat");
+                    set_interactive_cursor(&del_btn);
+                    {
+                        let mid = marker.id.clone();
+                        let edit_r = Rc::clone(&edit);
+                        let sel_r = Rc::clone(&select_ctx);
+                        let msel_r = Rc::clone(&marker_sel_ctx);
+                        let weak = menu.downgrade();
+                        del_btn.connect_clicked(move |_| {
+                            if let Some(m) = weak.upgrade() {
+                                m.popdown();
+                            }
+                            msel_r.replace(None);
+                            sel_r(None);
+                            edit_r(TimelineEdit::Command(Box::new(
+                                DocumentCommand::RemoveTimelineMarker { id: mid.clone() },
+                            )));
+                        });
+                    }
+                    buttons.append(&jump_btn);
+                    buttons.append(&del_btn);
+                    menu.set_child(Some(&buttons));
+                    menu.connect_closed(|m| m.unparent());
+                    menu.popup();
+                    return;
+                }
                 if lane.is_some_and(|lane| {
                     volume::menu(&area, lane, (x, y), &doc, &stretch_ref, &menu_ref, &edit)
                 }) {
@@ -1623,7 +1752,8 @@ impl V4TimelineWidget {
                     };
                     match target {
                         TimelinePressTarget::OpenClipEditor(_)
-                        | TimelinePressTarget::DeleteClip(_) => {
+                        | TimelinePressTarget::DeleteClip(_)
+                        | TimelinePressTarget::SelectMarker { .. } => {
                             movement_ref.replace(None);
                             mode_ref.set(TimelineDragMode::Ignored);
                             return;
@@ -1872,6 +2002,26 @@ impl V4TimelineWidget {
                 });
                 let xf = f64::from(x);
                 let yf = f64::from(y);
+                if let Some(marker) = hit_test_timeline_marker(model, width, xf, yf) {
+                    let text = match marker.label.as_deref() {
+                        Some(lbl) if !lbl.is_empty() => {
+                            if fr {
+                                format!("Repère · {} — {lbl}", marker.formatted_time)
+                            } else {
+                                format!("Marker · {} — {lbl}", marker.formatted_time)
+                            }
+                        }
+                        _ => {
+                            if fr {
+                                format!("Repère · {}", marker.formatted_time)
+                            } else {
+                                format!("Marker · {}", marker.formatted_time)
+                            }
+                        }
+                    };
+                    tip.set_text(Some(&text));
+                    return true;
+                }
                 if volume::lane_at(model, xf, yf).is_some_and(|l| l.spot(xf, yf).is_some()) {
                     return false;
                 }
@@ -2102,6 +2252,7 @@ impl V4TimelineWidget {
             mute_btn,
             level_drag,
             level_stretch,
+            selected_marker,
             auto_enhance_btn,
             auto_zoom_item,
             smart_cuts_item,
@@ -2130,6 +2281,11 @@ impl V4TimelineWidget {
             backdrop_cache,
             last_timecode: RefCell::new(initial_tc),
         }
+    }
+
+    /// Return all projected ruler markers (`tl.markers`, PR #1575) for the current document.
+    pub fn projected_markers(&self) -> Vec<ProjectedTimelineMarker> {
+        project_timeline_markers(&self.doc.borrow())
     }
 
     /// Invalidate cached `V4TimelineModel` and static track-lane surface (on document/theme changes).
@@ -2278,6 +2434,28 @@ pub fn clip_trash_badge_hit(pill: &TimelinePill, x: f64, y: f64) -> bool {
     (rx..=rx + rw).contains(&x) && (ry..=ry + rh).contains(&y)
 }
 
+/// Hit-test a projected timeline ruler marker flag (`tl.markers`, PR #1575).
+pub fn hit_test_timeline_marker<'a>(
+    model: &'a V4TimelineModel,
+    width: f64,
+    x: f64,
+    y: f64,
+) -> Option<&'a ProjectedTimelineMarker> {
+    if !(0.0..=34.0).contains(&y) || model.markers.is_empty() {
+        return None;
+    }
+    model
+        .markers
+        .iter()
+        .filter_map(|m| {
+            let mx = model.marker_x(m.raw_sec, width);
+            let dx = (x - mx).abs();
+            (dx <= 9.0).then_some((dx, m))
+        })
+        .min_by(|(da, _), (db, _)| da.total_cmp(db))
+        .map(|(_, m)| m)
+}
+
 pub fn classify_timeline_press(
     model: &V4TimelineModel,
     width: f64,
@@ -2285,6 +2463,12 @@ pub fn classify_timeline_press(
     x: f64,
     y: f64,
 ) -> TimelinePressTarget {
+    if let Some(marker) = hit_test_timeline_marker(model, width, x, y) {
+        return TimelinePressTarget::SelectMarker {
+            id: marker.id.clone(),
+            raw_sec: marker.raw_sec,
+        };
+    }
     if let Some(pill) = model.hit_test_pill(x, y) {
         let selection = match pill.lane {
             TimelineTrackLane::Clip => {
@@ -2336,6 +2520,9 @@ fn timeline_hover_cursor_name_with(
     x: f64,
     y: f64,
 ) -> &'static str {
+    if hit_test_timeline_marker(model, width, x, y).is_some() {
+        return "pointer";
+    }
     if let Some(spot) = volume::lane_at(model, x, y).and_then(|l| l.spot_with(stretch, x, y)) {
         volume::cursor(spot)
     } else if let Some(pill) = model.hit_test_pill(x, y) {
@@ -2506,6 +2693,12 @@ fn draw_navigator_cairo(
         cr.rectangle(left, trough_y + 6.0, w, 3.0);
         let _ = cr.fill();
     }
+    for m in project_timeline_markers(doc) {
+        let mx = to_nav_x(m.raw_sec);
+        cr.set_source_rgba(0.961, 0.620, 0.043, 0.85);
+        cr.rectangle(mx - 1.0, trough_y + 1.0, 2.0, trough_h - 2.0);
+        let _ = cr.fill();
+    }
 
     // Interactive lilac viewport thumb with left/right resize grips
     let (thumb_x, thumb_w) = nav_thumb_rect(usable_w, zoom, scroll_frac);
@@ -2646,6 +2839,7 @@ pub fn draw_timeline_cairo(
             volume::draw_clip_strip(cr, pill, None, false);
         }
     }
+    draw_timeline_markers(cr, width, height, &fitted, None, None);
     draw_timeline_playhead(cr, width, height, &fitted, tok);
 }
 
@@ -2999,6 +3193,84 @@ fn draw_timeline_static_lanes_fitted(
             let _ = cr.show_text(&display_label);
             let _ = cr.restore();
         }
+    }
+}
+
+fn draw_timeline_markers(
+    cr: &gtk4::cairo::Context,
+    width: f64,
+    height: f64,
+    model: &V4TimelineModel,
+    selected_marker_id: Option<&str>,
+    pointer: Option<(f64, f64)>,
+) {
+    if model.markers.is_empty() {
+        return;
+    }
+    let hovered_id = pointer
+        .and_then(|(px, py)| hit_test_timeline_marker(model, width, px, py))
+        .map(|m| m.id.as_str());
+
+    for m in &model.markers {
+        let mx = model.marker_x(m.raw_sec, width);
+        let is_selected = selected_marker_id == Some(m.id.as_str());
+        let is_hovered = hovered_id == Some(m.id.as_str());
+
+        // Full-height subtle hairline down the timeline lanes (PR #1575)
+        let _ = cr.save();
+        cr.set_source_rgba(
+            0.961,
+            0.620,
+            0.043,
+            if is_selected {
+                0.85
+            } else if is_hovered {
+                0.65
+            } else {
+                0.42
+            },
+        );
+        cr.set_line_width(if is_selected { 1.8 } else { 1.2 });
+        if !is_selected {
+            cr.set_dash(&[4.0, 3.0], 0.0);
+        }
+        cr.move_to(mx, 18.0);
+        cr.line_to(mx, height - 4.0);
+        let _ = cr.stroke();
+        cr.set_dash(&[], 0.0);
+
+        // Crisp clickable ruler bookmark/flag badge (`tl.markers`)
+        let half_w = 5.5;
+        let top_y = 3.0;
+        let notch_y = 14.0;
+        let tip_y = 18.0;
+        cr.new_sub_path();
+        cr.move_to(mx - half_w, top_y);
+        cr.line_to(mx + half_w, top_y);
+        cr.line_to(mx + half_w, notch_y);
+        cr.line_to(mx, tip_y);
+        cr.line_to(mx - half_w, notch_y);
+        cr.close_path();
+
+        if is_selected {
+            cr.set_source_rgba(0.984, 0.749, 0.141, 1.0);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+            cr.set_line_width(1.4);
+            let _ = cr.stroke();
+        } else {
+            cr.set_source_rgba(
+                0.961,
+                0.620,
+                0.043,
+                if is_hovered { 1.0 } else { 0.92 },
+            );
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.10, 0.08, 0.04, 0.65);
+            cr.set_line_width(0.9);
+            let _ = cr.stroke();
+        }
+        let _ = cr.restore();
     }
 }
 
@@ -3448,5 +3720,70 @@ mod zoom_navigator_tests {
         let z_lane = volume::lane_at(zoomed, z_x, z_vol_y).expect("zoomed volume lane");
         assert!(z_lane.rect.x >= 600.0 && z_lane.rect.x + z_lane.rect.width <= 1500.0);
         assert!(!z_lane.menu(z_x, z_vol_y).is_empty());
+    }
+
+    #[test]
+    fn ruler_markers_project_hit_test_select_and_remove_with_undo_redo() {
+        use openscreen_core::commands::CommandHistory;
+        use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
+        use openscreen_core::markers::AxcutTimelineMarker;
+
+        let mut doc = create_empty_document("mkr_tl", "Markers", "2026-12-28T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "take".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+            sound: None,
+        });
+        doc.markers.push(AxcutTimelineMarker {
+            id: "m1".into(),
+            asset_id: "a1".into(),
+            t_ms: 4_000.0,
+            label: Some("Retake".into()),
+            color: None,
+        });
+
+        let width = 800.0;
+        let model = V4TimelineModel::build(&doc, 0.0, width, false, 1.0);
+        assert_eq!(model.markers.len(), 1);
+        let mx = model.marker_x(4.0, width);
+        assert_eq!(
+            hit_test_timeline_marker(&model, width, mx, 10.0).map(|m| m.id.as_str()),
+            Some("m1")
+        );
+        assert_eq!(
+            classify_timeline_press(&model, width, 1, mx, 10.0),
+            TimelinePressTarget::SelectMarker {
+                id: "m1".into(),
+                raw_sec: 4.0,
+            }
+        );
+        assert_eq!(timeline_hover_cursor_name(&model, width, mx, 10.0), "pointer");
+
+        // Remove marker via TimelineEdit::Command(RemoveTimelineMarker) with full Undo/Redo
+        let mut hist = CommandHistory::new(10);
+        TimelineEdit::Command(Box::new(DocumentCommand::RemoveTimelineMarker {
+            id: "m1".into(),
+        }))
+        .apply(&mut doc, &mut hist)
+        .unwrap();
+        assert!(doc.markers.is_empty());
+        assert!(V4TimelineModel::build(&doc, 0.0, width, false, 1.0)
+            .markers
+            .is_empty());
+
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.markers.len(), 1);
+        assert!(hist.redo(&mut doc).is_some());
+        assert!(doc.markers.is_empty());
     }
 }

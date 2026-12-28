@@ -482,6 +482,7 @@ fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
             legacy_bundle,
             mcp_runtime: mcp,
             doc: Rc::clone(&win.doc),
+            shortcuts: Rc::clone(&win.shortcuts),
             config_dir: cfg.clone(),
             on_doc_changed: Rc::new(|| {}),
             on_ai_settings_changed: Rc::new(|| {}),
@@ -498,6 +499,12 @@ fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
             .any(|w| w.widget_name() == "settings-acp-harness"),
         "AiSettingsDialog must expose `settings-acp-harness`"
     );
+    assert!(
+        dlg_widgets
+            .iter()
+            .any(|w| w.widget_name() == "dlg.settings.hotkeys"),
+        "AiSettingsDialog must expose `dlg.settings.hotkeys`"
+    );
     let tab_labels: Vec<String> = dlg_widgets
         .iter()
         .filter_map(|w| {
@@ -510,6 +517,7 @@ fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
         "MCP",
         "Transcription",
         "Voice, Lip-Sync & Translation",
+        "Hotkeys",
     ] {
         assert!(
             tab_labels.iter().any(|l| l == expected_tab),
@@ -993,6 +1001,7 @@ fn check_icon_buttons_carry_tooltips_and_help_buttons_open_real_popovers(app: &a
             legacy_bundle,
             mcp_runtime: mcp,
             doc: Rc::clone(&win.doc),
+            shortcuts: Rc::clone(&win.shortcuts),
             config_dir: cfg.clone(),
             on_doc_changed: Rc::new(|| {}),
             on_ai_settings_changed: Rc::new(|| {}),
@@ -1903,6 +1912,7 @@ fn check_responsive_window_resize_and_dialogs_across_resolutions(app: &adw::Appl
                     legacy_bundle,
                     mcp_runtime: mcp,
                     doc: Rc::clone(&win.doc),
+                    shortcuts: Rc::clone(&win.shortcuts),
                     config_dir: cfg.clone(),
                     on_doc_changed: Rc::new(|| {}),
                     on_ai_settings_changed: Rc::new(|| {}),

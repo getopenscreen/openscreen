@@ -410,6 +410,7 @@ struct CaptureSessionShared {
     source_selected: bool,
     negotiated_cursor_mode: Option<CursorCaptureMode>,
     restore_token: Option<String>,
+    source_position: Option<(i32, i32)>,
     capture_started_ms: Option<u64>,
     stream_width: i32,
     stream_height: i32,
@@ -756,6 +757,8 @@ impl PipeWireCaptureProcess {
                                 PipeWireHelperEvent::SourceSelected {
                                     source_kind,
                                     restore_token,
+                                    position_x,
+                                    position_y,
                                     ..
                                 } => {
                                     st.source_selected = true;
@@ -765,17 +768,25 @@ impl PipeWireCaptureProcess {
                                     if restore_token.is_some() {
                                         st.restore_token = restore_token.clone();
                                     }
+                                    if let (Some(px), Some(py)) = (position_x, position_y) {
+                                        st.source_position = Some((*px, *py));
+                                    }
                                 }
                                 PipeWireHelperEvent::StreamStarted {
                                     width,
                                     height,
                                     source_kind,
+                                    position_x,
+                                    position_y,
                                     ..
                                 } => {
                                     st.stream_width = *width;
                                     st.stream_height = *height;
                                     if source_kind.is_some() {
                                         st.source_kind = source_kind.clone();
+                                    }
+                                    if let (Some(px), Some(py)) = (position_x, position_y) {
+                                        st.source_position = Some((*px, *py));
                                     }
                                 }
                                 PipeWireHelperEvent::CaptureStarted {
@@ -1003,6 +1014,14 @@ impl PipeWireCaptureProcess {
             .negotiated_cursor_mode
     }
 
+    /// Reported target capture screen position & size `(x, y, width, height)` when provided by
+    /// `openscreen-pipewire-helper` (`SourceSelected` / `StreamStarted`, PR #1632).
+    pub fn source_monitor_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let st = self.shared.lock().expect("source rect mutex");
+        let (x, y) = st.source_position?;
+        Some((x, y, st.stream_width.max(0), st.stream_height.max(0)))
+    }
+
     pub fn last_error(&self) -> Option<String> {
         self.shared.lock().expect("err mutex").last_error.clone()
     }
@@ -1149,12 +1168,16 @@ impl Drop for PipeWireCaptureProcess {
     }
 }
 
-/// Removes a take's video and every file recorded next to it.
+/// Removes a take's video and every file recorded next to it (cursor, markers, keystrokes, sounds, webcam).
 pub fn delete_take(screen_path: &Path, webcam_path: Option<&Path>) {
     if !screen_path.as_os_str().is_empty() {
         let _ = std::fs::remove_file(screen_path);
         let _ = std::fs::remove_file(cursor_sidecar_path_for(screen_path));
         let _ = std::fs::remove_file(pointer_sidecar_path_for(screen_path));
+        let _ = std::fs::remove_file(openscreen_core::markers::markers_sidecar_path(screen_path));
+        let _ = std::fs::remove_file(openscreen_core::keystrokes::keystrokes_sidecar_path(
+            screen_path,
+        ));
         for sound in openscreen_app::take_sounds::files(screen_path) {
             let _ = std::fs::remove_file(sound);
         }
@@ -1356,6 +1379,28 @@ pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecor
                 }
             }
         }
+    }
+
+    // Auto-import mid-recording markers (`<video>.markers.json`, PR #1575) onto the document.
+    openscreen_core::markers::import_markers_sidecar_into_document(
+        doc,
+        &asset_id,
+        &rec.screen_path,
+    );
+    // If opt-in sanitized keystrokes were captured (`<video>.keys.json`, PR #1633) and the
+    // document hasn't explicitly configured `showKeystrokes`, default it ON (toggleable off
+    // non-destructively in the Inspector).
+    let has_explicit_show = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.get("showKeystrokes"))
+        .is_some();
+    if !has_explicit_show
+        && openscreen_core::keystrokes::read_keystrokes_sidecar(&rec.screen_path).is_some()
+    {
+        let mut ks = openscreen_core::keystrokes::read_keystroke_settings(doc);
+        ks.show_keystrokes = true;
+        openscreen_core::keystrokes::write_keystroke_settings(doc, &ks);
     }
 
     doc.project.updated_at = now_iso8601();
@@ -2162,5 +2207,72 @@ Source #52
         assert!(!vid.exists());
         assert!(!ptr.exists());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn append_recording_imports_markers_and_keystrokes_and_delete_take_cleans_sidecars() {
+        let dir = std::env::temp_dir().join(format!("os_linux_mkr_ks_{}", next_unique_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let screen = dir.join("take.mp4");
+        let webcam = dir.join("take-webcam.mp4");
+        std::fs::write(&screen, b"mp4").unwrap();
+        std::fs::write(&webcam, b"cam").unwrap();
+        let cursor = cursor_sidecar_path_for(&screen);
+        std::fs::write(&cursor, b"{}").unwrap();
+
+        let mut marker_session = openscreen_app::hud_bounds::RecordingMarkerSession::new();
+        marker_session.reset_for_new_take();
+        assert_eq!(
+            marker_session.stamp(2400.0, true, false, false, false, Some("Flag 1".into())),
+            Some(1)
+        );
+        assert_eq!(marker_session.flush_to_sidecar(&screen).unwrap(), 1);
+        let markers_path = openscreen_core::markers::markers_sidecar_path(&screen);
+        assert!(markers_path.is_file());
+
+        let mut ks_session = openscreen_app::hud_bounds::RecordingKeystrokeSession::new();
+        ks_session.reset_for_new_take();
+        assert!(ks_session
+            .on_key_down(
+                1500,
+                Some(100),
+                b'C' as u16,
+                openscreen_core::keystrokes::KEY_MOD_CTRL,
+                false,
+                false,
+                false,
+                false,
+            )
+            .is_some());
+        assert_eq!(ks_session.flush_to_sidecar(&screen, "linux").unwrap(), 1);
+        let keys_path = openscreen_core::keystrokes::keystrokes_sidecar_path(&screen);
+        assert!(keys_path.is_file());
+
+        let mut doc = create_empty_document("mkr_ks", "MkrKs", "2026-12-28T00:00:00Z");
+        let rec = FinishedRecording {
+            screen_path: screen.clone(),
+            webcam_path: Some(webcam.clone()),
+            cursor_sidecar_path: Some(cursor.clone()),
+            duration_sec: 8.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            source_label: "monitor".into(),
+            auto_zoom: false,
+        };
+        append_recording_to_document(&mut doc, &rec);
+        assert_eq!(doc.markers.len(), 1);
+        assert_eq!(doc.markers[0].t_ms, 2400.0);
+        assert_eq!(doc.markers[0].label.as_deref(), Some("Flag 1"));
+        assert!(openscreen_core::keystrokes::read_keystroke_settings(&doc).show_keystrokes);
+
+        delete_take(&screen, Some(&webcam));
+        assert!(!screen.exists());
+        assert!(!webcam.exists());
+        assert!(!cursor.exists());
+        assert!(!markers_path.exists());
+        assert!(!keys_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

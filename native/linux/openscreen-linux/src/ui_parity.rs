@@ -33,6 +33,8 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &hud.cursor_btn;
     let _ = &hud.record_btn;
     let _ = &hud.pause_btn;
+    assert_eq!(hud.marker_btn.widget_name().as_str(), "hud.marker_btn");
+    let _ = &hud.marker_badge_label;
     let _ = &hud.restart_btn;
     let _ = &hud.cancel_btn;
     let _ = &hud.studio_btn;
@@ -42,6 +44,10 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &hud.quit_btn;
     let _ = &hud.countdown_switch;
     let _ = &hud.auto_zoom_switch;
+    assert_eq!(
+        hud.keystrokes_switch.widget_name().as_str(),
+        "hud.dev.keystrokes_toggle"
+    );
     let _ = &hud.cam_bubble_controls;
     let _ = &hud.cam_bubble_smaller_btn;
     let _ = &hud.cam_bubble_larger_btn;
@@ -63,6 +69,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "hud.record_btn",
         "hud.stop_btn",
         "hud.pause_btn",
+        "hud.marker_btn",
         "hud.restart_btn",
         "hud.cancel_btn",
         "hud.studio_btn",
@@ -78,6 +85,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "hud.dev.cam_quality",
         "hud.dev.countdown_toggle",
         "hud.dev.auto_zoom_toggle",
+        "hud.dev.keystrokes_toggle",
         "hud.dev.check_updates_btn",
         "hud.cam_bubble.controls",
         "notes.toolbar",
@@ -176,6 +184,10 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.record_tab.editable_cursor_btn;
     let _ = &win.record_tab.auto_zoom_btn;
     let _ = &win.record_tab.countdown_btn;
+    assert_eq!(
+        win.record_tab.keystrokes_btn.widget_name().as_str(),
+        "rec.keystrokes_toggle"
+    );
     let _ = &win.record_tab.add_to_project_btn;
     for id in [
         "rec.preview_canvas",
@@ -191,6 +203,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "rec.editable_cursor_toggle",
         "rec.auto_zoom_toggle",
         "rec.countdown_toggle",
+        "rec.keystrokes_toggle",
         "rec.folder_picker",
         "rec.folder_reset",
         "rec.add_to_project_toggle",
@@ -218,6 +231,8 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     let _ = &win.timeline.zoom_scale;
     let _ = &win.timeline.zoom_in_btn;
     let _ = &win.timeline.zoom_fit_btn;
+    let _ = &win.timeline.selected_marker;
+    let _ = win.timeline.projected_markers();
     assert!((win.timeline.zoom_level.get() - 1.0).abs() < 1e-6);
     for id in [
         "stage.canvas",
@@ -233,6 +248,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "tl.change_layout_menu",
         "tl.split_clip",
         "tl.clear_timeline",
+        "tl.markers",
         "tl.lane.clips",
         "tl.lane.layout",
         "tl.lane.zoom",
@@ -257,6 +273,11 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
     assert_eq!(win.inspector.webcam_bg_mode_buttons.len(), 4);
     let _ = &win.inspector.webcam_crop_reset_btn;
     let _ = &win.inspector.cursor_click_sound_sw;
+    assert_eq!(
+        win.inspector.cursor_keystrokes_section.widget_name().as_str(),
+        "cur.keystrokes"
+    );
+    let _ = &win.inspector.cursor_keystrokes_sw;
     let _ = &win.inspector.export_srt_btn;
     let _ = &win.inspector.export_vtt_btn;
     let _ = &win.chat.composer;
@@ -294,6 +315,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "cur.controls",
         "cur.click_sound",
         "cur.types_override",
+        "cur.keystrokes",
         "sel.zoom_full",
         "sel.audio_full",
         "tr.continuous_editor",
@@ -317,6 +339,7 @@ pub fn assert_linux_ui_spec_parity(win: &OpenScreenAppWindow, hud: &HudWindowWid
         "dlg.settings.acp_harness",
         "dlg.settings.stt",
         "dlg.settings.voice",
+        "dlg.settings.hotkeys",
         "dlg.edit_clip.full",
         "dlg.recordings.full",
         "dlg.shortcuts.full",

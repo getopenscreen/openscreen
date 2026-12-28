@@ -26,7 +26,9 @@ use std::time::{Duration, Instant};
 use gtk4::prelude::*;
 use openscreen_app::catalogs::{DEFAULT_STYLE_RANGES, WALLPAPER_ORDER};
 use openscreen_app::lucide_data::VectorIcon;
-use openscreen_app::scene_assets::{collect_recorded_cursor_types, resolve_scene_asset_path};
+use openscreen_app::scene_assets::{
+    collect_recorded_cursor_types, document_has_keystrokes_sidecar, resolve_scene_asset_path,
+};
 use openscreen_app::settings_store::{
     onnx_segmentation_ready, PersistedNativeSettings, CURSOR_THEME_IDS, TRANSLATION_LANGUAGES,
 };
@@ -38,7 +40,7 @@ use openscreen_core::captions::{
     read_caption_settings, read_caption_translations, write_caption_settings,
     write_caption_translation, SubtitleFormat,
 };
-use openscreen_core::commands::{apply_command_raw, CommandHistory};
+use openscreen_core::commands::{apply_command_raw, CommandHistory, DocumentCommand};
 use openscreen_core::document::{
     AnnotationType, ArrowDirection, AudioTrackKind, AxcutClipCropRegion, AxcutDocument,
     AxcutTranscript, BlurData, BlurShape, BlurType, FigureData, LayoutPreset, Rotation3DPreset,
@@ -46,6 +48,10 @@ use openscreen_core::document::{
     TranscriptSegmentKind, ZoomFocusMode,
 };
 use openscreen_core::export::sanitize_export_filename;
+use openscreen_core::keystrokes::{
+    read_keystroke_settings, KeystrokePosition, KeystrokeSize, KeystrokeTheme,
+};
+use openscreen_core::markers::{collect_document_markers, format_marker_time};
 use openscreen_core::scene::effective_zoom_scale;
 use openscreen_core::store::write_file_atomic;
 use openscreen_core::style_math::{
@@ -198,6 +204,25 @@ impl EditSession {
             self.history.borrow_mut().push_snapshot(label, before);
             *self.last_slider_undo.borrow_mut() = None;
         }
+        let prev = self.in_commit.replace(true);
+        (self.on_doc_changed)();
+        self.in_commit.set(prev);
+        true
+    }
+
+    fn apply_command(&self, cmd: DocumentCommand) -> bool {
+        if self.syncing.get() {
+            return false;
+        }
+        let applied = {
+            let mut doc = self.doc.borrow_mut();
+            let mut hist = self.history.borrow_mut();
+            hist.apply(&mut doc, cmd).is_ok()
+        };
+        if !applied {
+            return false;
+        }
+        *self.last_slider_undo.borrow_mut() = None;
         let prev = self.in_commit.replace(true);
         (self.on_doc_changed)();
         self.in_commit.set(prev);
@@ -508,6 +533,12 @@ struct CursorControls {
     size_scale: gtk4::Scale,
     smooth_scale: gtk4::Scale,
     blur_scale: gtk4::Scale,
+    keystrokes_section: gtk4::Box,
+    keystrokes_show_sw: gtk4::Switch,
+    keystrokes_body: gtk4::Box,
+    keystrokes_position_buttons: Vec<(KeystrokePosition, gtk4::ToggleButton)>,
+    keystrokes_size_buttons: Vec<(KeystrokeSize, gtk4::ToggleButton)>,
+    keystrokes_theme_buttons: Vec<(KeystrokeTheme, gtk4::ToggleButton)>,
 }
 
 struct CaptionsControls {
@@ -547,6 +578,8 @@ pub struct FloatingInspectorWidget {
     pub export_srt_btn: gtk4::Button,
     pub export_vtt_btn: gtk4::Button,
     pub cursor_click_sound_sw: gtk4::Switch,
+    pub cursor_keystrokes_section: gtk4::Box,
+    pub cursor_keystrokes_sw: gtk4::Switch,
     pub voice_enhance_sw: gtk4::Switch,
     pub webcam_crop_reset_btn: gtk4::Button,
     pub webcam_bg_mode_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
@@ -932,6 +965,8 @@ impl FloatingInspectorWidget {
         let export_srt_btn = captions_controls.export_srt_btn.clone();
         let export_vtt_btn = captions_controls.export_vtt_btn.clone();
         let cursor_click_sound_sw = cursor_controls.click_sound_sw.clone();
+        let cursor_keystrokes_section = cursor_controls.keystrokes_section.clone();
+        let cursor_keystrokes_sw = cursor_controls.keystrokes_show_sw.clone();
         let voice_enhance_sw = audio_controls.voice_enhance_sw.clone();
         let webcam_crop_reset_btn = layout_controls.crop_reset_btn.clone();
         let webcam_bg_mode_buttons = layout_controls.bg_mode_buttons.clone();
@@ -955,6 +990,8 @@ impl FloatingInspectorWidget {
             export_srt_btn,
             export_vtt_btn,
             cursor_click_sound_sw,
+            cursor_keystrokes_section,
+            cursor_keystrokes_sw,
             voice_enhance_sw,
             webcam_crop_reset_btn,
             webcam_bg_mode_buttons,
@@ -1070,7 +1107,9 @@ impl FloatingInspectorWidget {
         self.session.with_sync_guard(|| {
             self.edit_clip_btn
                 .set_sensitive(!doc.timeline.clips.is_empty());
-            let has_cursor = doc_has_cursor(doc);
+            let has_cursor = doc_has_cursor(doc)
+                || document_has_keystrokes_sidecar(doc)
+                || read_keystroke_settings(doc).show_keystrokes;
             if let Some((_, cur_btn)) = self
                 .rail_facet_buttons
                 .iter()
@@ -1777,6 +1816,32 @@ impl FloatingInspectorWidget {
                     btn.set_tooltip_text(Some(&cursor_type_tooltip(&cat, shape, kept)));
                 }
             }
+
+            // Keystrokes overlay section (`cur.keystrokes`, PR #1633)
+            let ks = read_keystroke_settings(doc);
+            if self.cursor_controls.keystrokes_show_sw.is_active() != ks.show_keystrokes {
+                self.cursor_controls
+                    .keystrokes_show_sw
+                    .set_active(ks.show_keystrokes);
+            }
+            self.cursor_controls
+                .keystrokes_body
+                .set_visible(ks.show_keystrokes);
+            for &(pos, ref btn) in &self.cursor_controls.keystrokes_position_buttons {
+                if pos == ks.position && !btn.is_active() {
+                    btn.set_active(true);
+                }
+            }
+            for &(sz, ref btn) in &self.cursor_controls.keystrokes_size_buttons {
+                if sz == ks.size && !btn.is_active() {
+                    btn.set_active(true);
+                }
+            }
+            for &(th, ref btn) in &self.cursor_controls.keystrokes_theme_buttons {
+                if th == ks.theme && !btn.is_active() {
+                    btn.set_active(true);
+                }
+            }
         });
     }
 
@@ -1968,6 +2033,14 @@ impl FloatingInspectorWidget {
                     );
                     self.populate_shader_effect_controls(&cat, fx_range_id);
                 }
+                TimelineSelection::Marker(marker_id) => {
+                    self.set_selection_header(
+                        VectorIcon::Bookmark,
+                        "bookmark-new-symbolic",
+                        &cat.t_or("timeline.labels.marker", "Marker"),
+                    );
+                    self.populate_marker_controls(&cat, marker_id);
+                }
             }
             apply_interactive_cursors(&self.selection_body);
             self.stack.set_visible_child_name("selection");
@@ -1981,6 +2054,78 @@ impl FloatingInspectorWidget {
                 self.stack.set_visible_child_name(facet.id());
             }
         }
+    }
+
+    fn populate_marker_controls(&self, cat: &LocaleCatalog, marker_id: &str) {
+        let marker = {
+            let doc = self.session.doc.borrow();
+            collect_document_markers(&doc)
+                .into_iter()
+                .find(|m| m.id == marker_id)
+        };
+        let Some(marker) = marker else {
+            return;
+        };
+        let fr = cat.locale.starts_with("fr");
+
+        let time_lbl = gtk4::Label::new(Some(&format!(
+            "{}: {}",
+            if fr { "Horodatage" } else { "Timestamp" },
+            format_marker_time(marker.t_ms)
+        )));
+        time_lbl.add_css_class("caption");
+        time_lbl.add_css_class("monospace");
+        time_lbl.add_css_class("openscreen-muted");
+        time_lbl.set_xalign(0.0);
+        self.selection_body.append(&time_lbl);
+
+        let name_lbl = gtk4::Label::new(Some(if fr { "Libellé" } else { "Label" }));
+        name_lbl.add_css_class("heading");
+        name_lbl.set_xalign(0.0);
+        self.selection_body.append(&name_lbl);
+
+        let entry = gtk4::Entry::new();
+        entry.set_placeholder_text(Some(if fr {
+            "libellé optionnel…"
+        } else {
+            "Optional label…"
+        }));
+        if let Some(ref lbl) = marker.label {
+            entry.set_text(lbl);
+        }
+        {
+            let sess = self.session.clone();
+            let mid = marker.id.clone();
+            entry.connect_activate(move |e| {
+                let txt = e.text().trim().to_string();
+                let next_label = (!txt.is_empty()).then_some(txt);
+                sess.apply_command(DocumentCommand::UpdateTimelineMarker {
+                    id: mid.clone(),
+                    t_ms: None,
+                    label: Some(next_label),
+                    color: None,
+                });
+            });
+        }
+        self.selection_body.append(&entry);
+
+        let del_btn = gtk4::Button::with_label(if fr {
+            "Supprimer le repère"
+        } else {
+            "Delete marker"
+        });
+        del_btn.add_css_class("openscreen-danger-btn");
+        {
+            let sess = self.session.clone();
+            let mid = marker.id.clone();
+            let clear = Rc::clone(&self.on_clear_selection);
+            del_btn.connect_clicked(move |_| {
+                if sess.apply_command(DocumentCommand::RemoveTimelineMarker { id: mid.clone() }) {
+                    clear();
+                }
+            });
+        }
+        self.selection_body.append(&del_btn);
     }
 
     fn populate_edit_clip_controls(&self, cat: &LocaleCatalog, clip_id: &str) {
@@ -4606,6 +4751,7 @@ fn selection_exists_in_doc(doc: &AxcutDocument, sel: &TimelineSelection) -> bool
             .shader_effect_ranges
             .as_ref()
             .is_some_and(|v| v.iter().any(|r| r.id == *id)),
+        TimelineSelection::Marker(id) => collect_document_markers(doc).iter().any(|m| m.id == *id),
     }
 }
 
@@ -8150,6 +8296,181 @@ fn build_cursor_page(
     cursor_body.append(&auto_zoom_btn);
     page.append(&cursor_body);
 
+    // Keystrokes Overlay section (`cur.keystrokes`, PR #1633 — non-destructive SSOT compositor)
+    let init_ks = read_keystroke_settings(&session.doc.borrow());
+    let keystrokes_section = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    keystrokes_section.set_widget_name("cur.keystrokes");
+    keystrokes_section.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    let ks_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    ks_hdr.append(&lucide_image(
+        VectorIcon::Keyboard,
+        15,
+        "#8b95a3",
+        "input-keyboard-symbolic",
+    ));
+    let ks_lbl = gtk4::Label::new(Some(
+        &cat.t_or("editor.rec.keystrokeOverlay", "Show keystrokes"),
+    ));
+    ks_lbl.add_css_class("heading");
+    ks_lbl.set_hexpand(true);
+    ks_lbl.set_xalign(0.0);
+    reg.bind_label(&ks_lbl, "editor.rec.keystrokeOverlay", "Show keystrokes");
+    let keystrokes_show_sw = gtk4::Switch::new();
+    keystrokes_show_sw.set_active(init_ks.show_keystrokes);
+    ks_hdr.append(&ks_lbl);
+    ks_hdr.append(&keystrokes_show_sw);
+    keystrokes_section.append(&ks_hdr);
+
+    let keystrokes_body = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    keystrokes_body.set_visible(init_ks.show_keystrokes);
+    {
+        let sess = session.clone();
+        let body_ref = keystrokes_body.clone();
+        keystrokes_show_sw.connect_state_set(move |_, active| {
+            body_ref.set_visible(active);
+            let mut next = read_keystroke_settings(&sess.doc.borrow());
+            next.show_keystrokes = active;
+            sess.apply_command(DocumentCommand::SetKeystrokeSettings { settings: next });
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+
+    // Position (6-anchor 3x2 grid)
+    let ks_pos_lbl = gtk4::Label::new(Some(&cat.t_or("settings.captions.position", "Position")));
+    ks_pos_lbl.add_css_class("caption");
+    ks_pos_lbl.add_css_class("openscreen-muted");
+    ks_pos_lbl.set_xalign(0.0);
+    keystrokes_body.append(&ks_pos_lbl);
+
+    let ks_pos_grid = gtk4::Grid::new();
+    ks_pos_grid.set_row_spacing(4);
+    ks_pos_grid.set_column_spacing(4);
+    ks_pos_grid.set_column_homogeneous(true);
+    let mut first_ks_pos: Option<gtk4::ToggleButton> = None;
+    let mut keystrokes_position_buttons = Vec::new();
+    let pos_specs: &[(KeystrokePosition, &str, i32, i32)] = &[
+        (KeystrokePosition::TopLeft, "Top L", 0, 0),
+        (KeystrokePosition::TopCenter, "Top C", 1, 0),
+        (KeystrokePosition::TopRight, "Top R", 2, 0),
+        (KeystrokePosition::BottomLeft, "Bot L", 0, 1),
+        (KeystrokePosition::BottomCenter, "Bot C", 1, 1),
+        (KeystrokePosition::BottomRight, "Bot R", 2, 1),
+    ];
+    for &(pos, lbl, col, row) in pos_specs {
+        let b = gtk4::ToggleButton::with_label(lbl);
+        b.add_css_class("openscreen-seg-btn");
+        if let Some(f) = &first_ks_pos {
+            b.set_group(Some(f));
+        } else {
+            first_ks_pos = Some(b.clone());
+        }
+        if init_ks.position == pos {
+            b.set_active(true);
+        }
+        let sess = session.clone();
+        b.connect_toggled(move |btn| {
+            if !btn.is_active() {
+                return;
+            }
+            let mut next = read_keystroke_settings(&sess.doc.borrow());
+            if next.position != pos {
+                next.position = pos;
+                sess.apply_command(DocumentCommand::SetKeystrokeSettings { settings: next });
+            }
+        });
+        ks_pos_grid.attach(&b, col, row, 1, 1);
+        keystrokes_position_buttons.push((pos, b));
+    }
+    keystrokes_body.append(&ks_pos_grid);
+
+    // Size (Small / Medium / Large)
+    let ks_size_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.size", "Size")));
+    ks_size_lbl.add_css_class("caption");
+    ks_size_lbl.add_css_class("openscreen-muted");
+    ks_size_lbl.set_xalign(0.0);
+    keystrokes_body.append(&ks_size_lbl);
+
+    let ks_size_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    ks_size_row.set_homogeneous(true);
+    let mut first_ks_size: Option<gtk4::ToggleButton> = None;
+    let mut keystrokes_size_buttons = Vec::new();
+    for (sz, lbl) in [
+        (KeystrokeSize::Small, "Small"),
+        (KeystrokeSize::Medium, "Medium"),
+        (KeystrokeSize::Large, "Large"),
+    ] {
+        let b = gtk4::ToggleButton::with_label(lbl);
+        b.add_css_class("openscreen-seg-btn");
+        if let Some(f) = &first_ks_size {
+            b.set_group(Some(f));
+        } else {
+            first_ks_size = Some(b.clone());
+        }
+        if init_ks.size == sz {
+            b.set_active(true);
+        }
+        let sess = session.clone();
+        b.connect_toggled(move |btn| {
+            if !btn.is_active() {
+                return;
+            }
+            let mut next = read_keystroke_settings(&sess.doc.borrow());
+            if next.size != sz {
+                next.size = sz;
+                sess.apply_command(DocumentCommand::SetKeystrokeSettings { settings: next });
+            }
+        });
+        ks_size_row.append(&b);
+        keystrokes_size_buttons.push((sz, b));
+    }
+    keystrokes_body.append(&ks_size_row);
+
+    // Theme (Dark / Light / Glass)
+    let ks_theme_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.theme", "Theme")));
+    ks_theme_lbl.add_css_class("caption");
+    ks_theme_lbl.add_css_class("openscreen-muted");
+    ks_theme_lbl.set_xalign(0.0);
+    keystrokes_body.append(&ks_theme_lbl);
+
+    let ks_theme_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    ks_theme_row.set_homogeneous(true);
+    let mut first_ks_theme: Option<gtk4::ToggleButton> = None;
+    let mut keystrokes_theme_buttons = Vec::new();
+    for (th, lbl) in [
+        (KeystrokeTheme::Dark, "Dark"),
+        (KeystrokeTheme::Light, "Light"),
+        (KeystrokeTheme::Glass, "Glass"),
+    ] {
+        let b = gtk4::ToggleButton::with_label(lbl);
+        b.add_css_class("openscreen-seg-btn");
+        if let Some(f) = &first_ks_theme {
+            b.set_group(Some(f));
+        } else {
+            first_ks_theme = Some(b.clone());
+        }
+        if init_ks.theme == th {
+            b.set_active(true);
+        }
+        let sess = session.clone();
+        b.connect_toggled(move |btn| {
+            if !btn.is_active() {
+                return;
+            }
+            let mut next = read_keystroke_settings(&sess.doc.borrow());
+            if next.theme != th {
+                next.theme = th;
+                sess.apply_command(DocumentCommand::SetKeystrokeSettings { settings: next });
+            }
+        });
+        ks_theme_row.append(&b);
+        keystrokes_theme_buttons.push((th, b));
+    }
+    keystrokes_body.append(&ks_theme_row);
+
+    keystrokes_section.append(&keystrokes_body);
+    page.append(&keystrokes_section);
+
     (
         page,
         CursorControls {
@@ -8172,6 +8493,12 @@ fn build_cursor_page(
             size_scale,
             smooth_scale,
             blur_scale,
+            keystrokes_section,
+            keystrokes_show_sw,
+            keystrokes_body,
+            keystrokes_position_buttons,
+            keystrokes_size_buttons,
+            keystrokes_theme_buttons,
         },
     )
 }

@@ -72,25 +72,7 @@ pub fn finish_audio(mut pcm: PlanarPcm, settings: SceneAudio) -> PlanarPcm {
     }
 
     if settings.voice_enhance {
-        // Studio Neural Voice Enhance DSP — shared SSOT (`openscreen_core::audio_dsp`) so live
-        // preview and export run the exact same DeepFilterNet3 + Vocal Clarity chain.
-        let mut dsp =
-            openscreen_core::audio_dsp::VoiceEnhanceDsp::new(AUDIO_OUTPUT_SAMPLE_RATE as f32);
-        if pcm.len() >= 2 {
-            dsp.warm_up_stereo();
-            let (first, rest) = pcm.split_at_mut(1);
-            dsp.process_planar_stereo(&mut first[0], &mut rest[0]);
-            for ch in &mut rest[1..] {
-                dsp.reset();
-                dsp.process_mono(ch);
-            }
-        } else {
-            dsp.warm_up_mono();
-            for channel in pcm.iter_mut() {
-                dsp.reset();
-                dsp.process_mono(channel);
-            }
-        }
+        openscreen_core::audio_dsp::VoiceEnhanceDsp::process_export_48k(&mut pcm);
     }
 
     let trim = 10.0f32.powf(settings.gain_db.clamp(-12.0, 12.0) / 20.0);

@@ -399,7 +399,10 @@ impl Clone for NeuralEngine {
 impl NeuralEngine {
     fn new(channels: usize) -> Option<Self> {
         let ch = channels.clamp(1, 2);
-        let rp = RuntimeParams::default_with_ch(ch).with_post_filter(POST_FILTER_BETA);
+        // Match the official CLI thresholds so low-SNR speech is not gated prematurely.
+        let rp = RuntimeParams::default_with_ch(ch)
+            .with_post_filter(POST_FILTER_BETA)
+            .with_thresholds(-15.0, 35.0, 35.0);
         let df_params = DfParams::default();
         let df = match DfTract::new(df_params, &rp) {
             Ok(df) => df,
@@ -610,6 +613,54 @@ impl VoiceEnhanceDsp {
         }
     }
 
+    /// Enhance a complete 48 kHz export buffer, preserving its length and timeline origin.
+    /// The caller supplies equal-length planes. Live playback uses the streaming methods.
+    pub fn process_export_48k(pcm: &mut [Vec<f32>]) {
+        let Some(samples) = pcm.first().map(Vec::len).filter(|&n| n > 0) else {
+            return;
+        };
+
+        // Flush the model's lookahead and round up to a complete hop to recover the tail.
+        fn pad(planes: &mut [Vec<f32>], samples: usize, engine: Option<&NeuralEngine>) -> usize {
+            let Some(engine) = engine else {
+                return 0;
+            };
+            let delay = engine.df.delay();
+            let padded = (samples + delay).next_multiple_of(engine.df.hop_size);
+            for plane in planes {
+                plane.resize(padded, 0.0);
+            }
+            delay
+        }
+
+        fn align(planes: &mut [Vec<f32>], samples: usize, delay: usize) {
+            for plane in planes {
+                plane.copy_within(delay..delay + samples, 0);
+                plane.truncate(samples);
+            }
+        }
+
+        let mono = if pcm.len() >= 2 {
+            let mut dsp = Self::new(MODEL_SAMPLE_RATE_HZ);
+            dsp.warm_up_stereo();
+            let (stereo, mono) = pcm.split_at_mut(2);
+            let delay = pad(stereo, samples, dsp.stereo_nn.as_deref());
+            let (left, right) = stereo.split_at_mut(1);
+            dsp.process_planar_stereo(&mut left[0], &mut right[0]);
+            align(stereo, samples, delay);
+            mono
+        } else {
+            pcm
+        };
+        for channel in mono.chunks_mut(1) {
+            let mut dsp = Self::new(MODEL_SAMPLE_RATE_HZ);
+            dsp.warm_up_mono();
+            let delay = pad(channel, samples, dsp.mono_nn.as_deref());
+            dsp.process_mono(&mut channel[0]);
+            align(channel, samples, delay);
+        }
+    }
+
     /// Process a mono buffer in place through DeepFilterNet3 + Studio Vocal Clarity.
     pub fn process_mono(&mut self, buf: &mut [f32]) {
         if buf.is_empty() {
@@ -714,6 +765,31 @@ impl VoiceEnhanceDsp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_enhance_recovers_a_partial_final_hop_without_shifting_stereo() {
+        let samples = 48_001;
+        let signal: Vec<f32> = (0..samples)
+            .map(|i| 0.1 * (i as f32 * TAU * 220.0 / MODEL_SAMPLE_RATE_HZ).sin())
+            .collect();
+        let other: Vec<f32> = signal.iter().map(|sample| sample * 0.5).collect();
+        let mut offline = [signal.clone(), other.clone()];
+        VoiceEnhanceDsp::process_export_48k(&mut offline);
+
+        let mut stream = VoiceEnhanceDsp::new(MODEL_SAMPLE_RATE_HZ);
+        stream.warm_up_stereo();
+        let engine = stream.stereo_nn.as_ref().expect("DeepFilterNet3");
+        let delay = engine.df.delay();
+        let padded = (samples + delay).next_multiple_of(engine.df.hop_size);
+        let mut left = signal;
+        let mut right = other;
+        left.resize(padded, 0.0);
+        right.resize(padded, 0.0);
+        stream.process_planar_stereo(&mut left, &mut right);
+        assert!(stream.neural_hops_processed() > 0);
+        assert_eq!(offline[0], left[delay..delay + samples]);
+        assert_eq!(offline[1], right[delay..delay + samples]);
+    }
 
     fn rms(slice: &[f32]) -> f32 {
         if slice.is_empty() {

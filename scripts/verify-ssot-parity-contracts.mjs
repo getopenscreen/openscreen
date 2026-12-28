@@ -1007,13 +1007,20 @@ function checkVoiceEnhanceDsp(root, opts, rep) {
 		const bm = src.match(t.boostRe);
 		const hpf = hm ? Number(hm[1]) : null;
 		const boost = bm ? Number(bm[1]) : null;
+		const delegatesCoreSsot =
+			t.plat !== "core" && /openscreen_core::audio_dsp::VoiceEnhanceDsp/.test(src);
 		const ok =
-			hpf !== null &&
-			boost !== null &&
-			Math.abs(hpf - CANONICAL_VOICE_ENHANCE.hpfHz) < 1e-3 &&
-			Math.abs(boost - CANONICAL_VOICE_ENHANCE.boost) < 1e-3;
+			delegatesCoreSsot ||
+			(hpf !== null &&
+				boost !== null &&
+				Math.abs(hpf - CANONICAL_VOICE_ENHANCE.hpfHz) < 1e-3 &&
+				Math.abs(boost - CANONICAL_VOICE_ENHANCE.boost) < 1e-3);
 		if (ok) {
-			rep.setCell(contract, t.plat, `OK (${hpf}/${boost})`);
+			rep.setCell(
+				contract,
+				t.plat,
+				delegatesCoreSsot ? "OK (core SSOT)" : `OK (${hpf}/${boost})`,
+			);
 		} else {
 			rep.setCell(contract, t.plat, `DRIFT (${hpf ?? "?"}/${boost ?? "?"})`);
 			rep.emit(

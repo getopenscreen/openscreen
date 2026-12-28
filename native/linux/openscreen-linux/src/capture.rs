@@ -126,6 +126,8 @@ pub struct NativeLinuxRecordingRequest {
     pub persist_grant: bool,
     #[serde(default)]
     pub probe_only: bool,
+    #[serde(default)]
+    pub capture_aec_reference: bool,
     pub video: VideoCaptureConfig,
     pub audio: AudioCaptureConfig,
 }
@@ -172,6 +174,7 @@ impl Default for NativeLinuxRecordingRequest {
             restore_token: None,
             persist_grant: false,
             probe_only: false,
+            capture_aec_reference: false,
             video: VideoCaptureConfig {
                 fps: 60,
                 bitrate: None,
@@ -403,6 +406,8 @@ pub struct FinishedRecording {
     pub fps: f64,
     pub source_label: String,
     pub auto_zoom: bool,
+    pub aec_reference_only: bool,
+    pub echo_cancellation_pre_enabled: bool,
 }
 
 #[derive(Debug, Default)]
@@ -694,6 +699,8 @@ pub struct PipeWireCaptureProcess {
     total_paused: Duration,
     shared: Arc<Mutex<CaptureSessionShared>>,
     event_rx: mpsc::Receiver<PipeWireHelperEvent>,
+    aec_reference_only: bool,
+    echo_cancellation_pre_enabled: bool,
     _stdout_thread: Option<JoinHandle<()>>,
     _stderr_thread: Option<JoinHandle<()>>,
 }
@@ -896,9 +903,18 @@ impl PipeWireCaptureProcess {
             total_paused: Duration::ZERO,
             shared,
             event_rx,
+            aec_reference_only: request.capture_aec_reference
+                && request.audio.microphone.enabled
+                && !request.audio.system.enabled,
+            echo_cancellation_pre_enabled: request.capture_aec_reference
+                && request.audio.microphone.enabled,
             _stdout_thread: stdout_thread,
             _stderr_thread: stderr_thread,
         })
+    }
+
+    pub fn set_echo_cancellation_pre_enabled(&mut self, enabled: bool) {
+        self.echo_cancellation_pre_enabled = enabled;
     }
 
     pub fn poll_events(&self) -> Vec<PipeWireHelperEvent> {
@@ -1158,6 +1174,8 @@ impl PipeWireCaptureProcess {
             fps: final_fps,
             source_label: source_kind.unwrap_or_else(|| "Screen".to_string()),
             auto_zoom,
+            aec_reference_only: self.aec_reference_only,
+            echo_cancellation_pre_enabled: self.echo_cancellation_pre_enabled,
         })
     }
 }
@@ -1296,6 +1314,8 @@ impl FinishedRecording {
             fps: meta.map(|m| m.fps).unwrap_or(30.0),
             source_label: "Imported".to_string(),
             auto_zoom: false,
+            aec_reference_only: false,
+            echo_cancellation_pre_enabled: false,
         }
     }
 }
@@ -1358,6 +1378,12 @@ pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecor
     let clip = doc.timeline.clips.last_mut().expect("recording clip");
     clip.origin = RegionOrigin::System;
     clip.reason = format!("Recording ({})", rec.source_label);
+    if rec.aec_reference_only {
+        let mut sound = clip.sound.clone().unwrap_or_default();
+        sound.apart = true;
+        sound.others.muted = true;
+        clip.sound = sound.stored();
+    }
     let start_sec = clip.timeline_start_sec;
 
     if rec.auto_zoom {
@@ -1417,6 +1443,15 @@ pub fn create_and_save_project_from_recording(
     let title = format!("Recording {}", ts[..19.min(ts.len())].replace('T', " "));
     let mut doc = create_empty_document(&id, &title, &ts);
     append_recording_to_document(&mut doc, rec);
+    if rec.echo_cancellation_pre_enabled {
+        let mut legacy = doc
+            .legacy_editor
+            .take()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        legacy.insert("echoCancellation".into(), serde_json::json!(true));
+        doc.legacy_editor = Some(serde_json::Value::Object(legacy));
+    }
     let saved = store.save_project(doc)?;
     let path = store.file_for(&saved.project.id);
     Ok((saved, path))
@@ -1909,6 +1944,8 @@ mod tests {
                 fps: 10.,
                 source_label: "monitor".into(),
                 auto_zoom: false,
+                aec_reference_only: false,
+                echo_cancellation_pre_enabled: false,
             };
             let mut doc = create_empty_document("qa", "QA", "2026-01-01T00:00:00Z");
             let id = append_recording_to_document(&mut doc, &rec);
@@ -1997,6 +2034,8 @@ mod tests {
             fps: 60.0,
             source_label: "monitor".into(),
             auto_zoom: true,
+            aec_reference_only: false,
+            echo_cancellation_pre_enabled: false,
         };
         append_recording_to_document(&mut doc, &rec);
         assert_eq!(doc.timeline.clips.len(), 2);

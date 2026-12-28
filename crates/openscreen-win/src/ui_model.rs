@@ -1188,6 +1188,7 @@ pub enum InspectorControlAction {
     ToggleMuteRecording,
     SetOutputGain(f32),
     ToggleVoiceEnhance,
+    ToggleEchoCancellation,
     SelectTtsProvider(usize),
     ResetAudio,
     ToggleShowCursor,
@@ -1307,6 +1308,7 @@ pub enum InspectorControlAction {
     RecToggleCamera,
     RecToggleEditableCursor,
     RecToggleAutoZoom,
+    RecToggleEchoCancellation,
     RecToggleHideIcons,
     ApplyStudioPreset(usize),
     DialogSelectFormat(&'static str),
@@ -1773,6 +1775,7 @@ pub enum HudPopoverAction {
     ToggleCountdown,
     ToggleAutoZoom,
     ToggleKeystrokes,
+    ToggleEchoCancellation,
     CheckForUpdates,
     SelectLocale(String),
 }
@@ -1843,6 +1846,7 @@ pub struct HudPilotState {
     pub editable_cursor: bool,
     pub auto_zoom_enabled: bool,
     pub keystrokes_enabled: bool,
+    pub echo_cancellation_enabled: bool,
     pub managed_install_channel: bool,
     pub marker_count: usize,
     pub source_chosen: bool,
@@ -1950,6 +1954,7 @@ impl HudPilotState {
             editable_cursor: true,
             auto_zoom_enabled: true,
             keystrokes_enabled: false,
+            echo_cancellation_enabled: false,
             managed_install_channel: false,
             marker_count: 0,
             source_chosen: false,
@@ -2609,10 +2614,12 @@ impl HudPilotState {
                 let cam_rows = cams.len().max(1) as f32;
                 let preview_extra = if cams.is_empty() { 0.0 } else { 200.0 };
                 let show_auto_zoom = self.editable_cursor;
+                let show_aec = self.mic_enabled;
                 let show_check_updates =
                     !self.recording && !self.saving && !self.managed_install_channel;
                 let auto_zoom_extra = if show_auto_zoom { 38.0 } else { 0.0 };
                 let keystrokes_extra = 34.0;
+                let aec_extra = if show_aec { 34.0 } else { 0.0 };
                 let check_updates_extra = if show_check_updates { 30.0 } else { 0.0 };
                 let full_content_h = 206.0
                     + mic_rows * 30.0
@@ -2620,8 +2627,9 @@ impl HudPilotState {
                     + preview_extra
                     + auto_zoom_extra
                     + keystrokes_extra
+                    + aec_extra
                     + check_updates_extra;
-                let max_h = (self.bounds.height - 96.0).clamp(240.0, 568.0);
+                let max_h = (self.bounds.height - 96.0).clamp(240.0, 592.0);
                 let ph = full_content_h.min(max_h);
                 let pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
                 self.popover_rect = Some(pr);
@@ -2724,21 +2732,23 @@ impl HudPilotState {
                 } else {
                     y += 28.0;
                 }
-                if show_auto_zoom && y + 28.0 >= vis_top && y <= vis_bot {
-                    self.popover_items.push(HudPopoverItem {
-                        id: "hud.pop.autoZoom".into(),
-                        label: if self.active_locale.starts_with("fr") {
-                            "Zoom auto sur les clics".into()
-                        } else {
-                            "Auto-zoom on clicks".into()
-                        },
-                        sublabel: String::new(),
-                        rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
-                        active: self.auto_zoom_enabled,
-                        kind: HudPopoverItemKind::ToggleRow,
-                        action: HudPopoverAction::ToggleAutoZoom,
-                    });
-                    y += 32.0;
+                if show_auto_zoom {
+                    if y + 28.0 >= vis_top && y <= vis_bot {
+                        self.popover_items.push(HudPopoverItem {
+                            id: "hud.pop.autoZoom".into(),
+                            label: if self.active_locale.starts_with("fr") {
+                                "Zoom auto sur les clics".into()
+                            } else {
+                                "Auto-zoom on clicks".into()
+                            },
+                            sublabel: String::new(),
+                            rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                            active: self.auto_zoom_enabled,
+                            kind: HudPopoverItemKind::ToggleRow,
+                            action: HudPopoverAction::ToggleAutoZoom,
+                        });
+                    }
+                    y += 34.0;
                 }
                 if y + 28.0 >= vis_top && y <= vis_bot {
                     self.popover_items.push(HudPopoverItem {
@@ -2754,6 +2764,25 @@ impl HudPilotState {
                         kind: HudPopoverItemKind::ToggleRow,
                         action: HudPopoverAction::ToggleKeystrokes,
                     });
+                }
+                y += 34.0;
+                if show_aec {
+                    if y + 28.0 >= vis_top && y <= vis_bot {
+                        self.popover_items.push(HudPopoverItem {
+                            id: "hud.device.echo_cancellation".into(),
+                            label: if self.active_locale.starts_with("fr") {
+                                "Annulation d’écho haut-parleur".into()
+                            } else {
+                                "Speaker echo cancellation".into()
+                            },
+                            sublabel: String::new(),
+                            rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                            active: self.echo_cancellation_enabled,
+                            kind: HudPopoverItemKind::ToggleRow,
+                            action: HudPopoverAction::ToggleEchoCancellation,
+                        });
+                    }
+                    y += 34.0;
                 }
                 if show_check_updates {
                     self.popover_items.push(HudPopoverItem {
@@ -4191,6 +4220,8 @@ pub struct EditorPilotState {
     pub onnx_ready: bool,
     pub output_gain_pct: f32,
     pub voice_enhance_enabled: bool,
+    pub echo_cancellation_enabled: bool,
+    pub aec_computing: bool,
     pub tts_provider_idx: usize,
     pub status_banner: Option<String>,
     pub cursor_visible: bool,
@@ -4235,6 +4266,7 @@ pub struct EditorPilotState {
     pub rec_camera: bool,
     pub rec_editable_cursor: bool,
     pub rec_auto_zoom: bool,
+    pub rec_echo_cancellation: bool,
     pub rec_hide_icons: bool,
     pub rec_keystrokes_enabled: bool,
     pub keystroke_settings: openscreen_core::keystrokes::KeystrokeOverlaySettings,
@@ -4800,6 +4832,10 @@ impl EditorPilotState {
             .and_then(|m| m.get("voiceEnhance"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let echo_cancellation_enabled = legacy
+            .and_then(|m| m.get("echoCancellation"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let cursor_size_pct = legacy
             .and_then(|m| m.get("cursorSize"))
             .and_then(|v| v.as_f64())
@@ -4894,6 +4930,8 @@ impl EditorPilotState {
             onnx_ready,
             output_gain_pct,
             voice_enhance_enabled,
+            echo_cancellation_enabled,
+            aec_computing: false,
             tts_provider_idx: crate::settings_store::default_tts_provider_index(),
             status_banner: None,
             cursor_visible,
@@ -4941,6 +4979,7 @@ impl EditorPilotState {
             rec_camera: false,
             rec_editable_cursor: true,
             rec_auto_zoom: true,
+            rec_echo_cancellation: false,
             rec_hide_icons: false,
             rec_keystrokes_enabled: false,
             keystroke_settings: openscreen_core::keystrokes::KeystrokeOverlaySettings::default(),
@@ -6995,6 +7034,7 @@ impl EditorPilotState {
         self.rec_camera = loaded.recording_prefs.camera_enabled;
         self.rec_editable_cursor = loaded.recording_prefs.editable_cursor;
         self.rec_auto_zoom = loaded.recording_prefs.auto_zoom;
+        self.rec_echo_cancellation = loaded.recording_prefs.echo_cancellation;
         self.rec_hide_icons = loaded.recording_prefs.hide_desktop_icons;
         self.rec_keystrokes_enabled = loaded.recording_prefs.keystroke_overlay_enabled;
         if !loaded.recording_prefs.camera_quality.trim().is_empty() {
@@ -7196,6 +7236,7 @@ impl EditorPilotState {
                 auto_zoom: self.rec_auto_zoom,
                 hide_desktop_icons: self.rec_hide_icons,
                 keystroke_overlay_enabled: self.rec_keystrokes_enabled,
+                echo_cancellation: self.rec_echo_cancellation,
                 countdown_sec: self.rec_countdown_sec,
                 recordings_dir: self
                     .recordings_dir_override
@@ -7928,6 +7969,10 @@ impl EditorPilotState {
             .and_then(|m| m.get("voiceEnhance"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        self.echo_cancellation_enabled = legacy
+            .and_then(|m| m.get("echoCancellation"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         self.recorded_cursor_types = doc_recorded_cursor_types(&self.doc);
         self.has_recorded_cursor_data =
             doc_has_recorded_cursor_data(&self.doc, &self.recorded_cursor_types);
@@ -8392,6 +8437,7 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         InspectorControlAction::ToggleMuteRecording
         | InspectorControlAction::SetOutputGain(_)
         | InspectorControlAction::ToggleVoiceEnhance
+        | InspectorControlAction::ToggleEchoCancellation
         | InspectorControlAction::ResetAudio => Some("Update audio"),
         InspectorControlAction::ToggleShowCursor
         | InspectorControlAction::ToggleCursorAutoHide
@@ -8813,6 +8859,16 @@ impl EditorPilotState {
                 self.dirty = true;
                 self.scene_dirty = true;
             }
+            InspectorControlAction::ToggleEchoCancellation => {
+                self.echo_cancellation_enabled = !self.echo_cancellation_enabled;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "echoCancellation",
+                    serde_json::json!(self.echo_cancellation_enabled),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
             InspectorControlAction::SelectTtsProvider(idx) => {
                 let cand = idx % crate::settings_store::TTS_PROVIDER_SPECS.len();
                 let next = if crate::settings_store::is_tts_provider_enabled(
@@ -8846,9 +8902,11 @@ impl EditorPilotState {
                 self.output_gain_pct = 100.0;
                 self.mute_recording = false;
                 self.voice_enhance_enabled = false;
+                self.echo_cancellation_enabled = false;
                 set_legacy_editor_field(&mut self.doc, "recordingMuted", serde_json::json!(false));
                 set_legacy_editor_field(&mut self.doc, "audioGainDb", serde_json::json!(0.0));
                 set_legacy_editor_field(&mut self.doc, "voiceEnhance", serde_json::json!(false));
+                set_legacy_editor_field(&mut self.doc, "echoCancellation", serde_json::json!(false));
                 self.dirty = true;
                 self.scene_dirty = true;
                 self.status_banner = Some("Audio reset to 0.0 dB".into());
@@ -9872,6 +9930,9 @@ impl EditorPilotState {
             }
             InspectorControlAction::RecToggleAutoZoom => {
                 self.rec_auto_zoom = !self.rec_auto_zoom;
+            }
+            InspectorControlAction::RecToggleEchoCancellation => {
+                self.rec_echo_cancellation = !self.rec_echo_cancellation;
             }
             InspectorControlAction::RecToggleHideIcons => {
                 self.rec_hide_icons = !self.rec_hide_icons;
@@ -20782,7 +20843,18 @@ mod zoom_3d_parity_tests {
         assert!((volumes[0].gain_db + 6.0).abs() < 1e-6);
         let lay = compute_editor_layout(&st, 1440.0, 900.0);
         let panel: Vec<_> = lay.inspector_controls.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(panel, ["aud.clip", "aud.clip.voice", "aud.clip.voice.mute", "aud.clip.div", "aud.enhance"]);
+        assert_eq!(
+            panel,
+            [
+                "aud.clip",
+                "aud.clip.voice",
+                "aud.clip.voice.mute",
+                "aud.clip.div",
+                "aud.enhance",
+                "insp.audio.echo_cancellation",
+                "insp.audio.echo_cancellation.hint",
+            ]
+        );
         assert_eq!(lay.inspector_controls[1].value_label, "-6.0 dB");
     }
 

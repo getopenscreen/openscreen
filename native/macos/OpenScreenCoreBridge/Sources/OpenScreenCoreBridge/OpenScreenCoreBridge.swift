@@ -195,6 +195,31 @@ public final class OpenScreenEngine {
         return (hpf, boost)
     }
 
+    /// Run pure-Rust WebRTC AEC3 on `voicePath` against `systemPath`, writing 48 kHz mono PCM16
+    /// atomically to `outPath` and returning the serialized `AecReport` JSON.
+    public static func processEchoCancellationJSON(
+        voicePath: String,
+        systemPath: String,
+        outPath: String
+    ) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try voicePath.withCString { vp in
+            try systemPath.withCString { sp in
+                try outPath.withCString { op in
+                    try checkStatus(
+                        os_audio_process_echo_cancellation(
+                            vp, voicePath.utf8.count,
+                            sp, systemPath.utf8.count,
+                            op, outPath.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            }
+        }
+        return consumeOwnedString(owned)
+    }
+
     /// Thread-safe handle wrapping the shared Rust DeepFilterNet3 + Studio Vocal Clarity DSP.
     public final class VoiceEnhanceHandle: @unchecked Sendable {
         private var ptr: OpaquePointer?

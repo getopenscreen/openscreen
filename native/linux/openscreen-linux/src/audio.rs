@@ -53,6 +53,11 @@ pub fn doc_voice_enhance_enabled(doc: &AxcutDocument) -> bool {
         .unwrap_or(false)
 }
 
+/// Read `legacyEditor["echoCancellation"]` (defaults to `false`).
+pub fn doc_echo_cancellation_enabled(doc: &AxcutDocument) -> bool {
+    take_sounds::echo_cancellation_enabled(doc)
+}
+
 /// Real-time Studio Neural Voice Enhance DSP delegating to the canonical SSOT implementation in
 /// `openscreen_core::audio_dsp::VoiceEnhanceDsp` (DeepFilterNet3 48 kHz + Vocal Clarity Chain).
 #[derive(Debug, Clone)]
@@ -554,6 +559,9 @@ impl LiveAudioWorker {
     pub fn update_document(&self, doc: &AxcutDocument) {
         self.voice_enhance_flag
             .store(doc_voice_enhance_enabled(doc), Ordering::Release);
+        if doc_echo_cancellation_enabled(doc) {
+            let _ = openscreen_app::aec_cache::poll_aec_for_doc(doc);
+        }
         *self.doc_slot.lock().expect("audio doc update mutex") = Arc::new(doc.clone());
     }
 
@@ -998,8 +1006,19 @@ impl PcmCache {
         }
     }
 
-    fn mix_raw(&mut self, doc: &AxcutDocument, plan: &AudioMixerPlan, len: usize) -> Vec<f32> {
-        let mut mixed = vec![0.0_f32; len];
+    fn mix_raw_split(
+        &mut self,
+        doc: &AxcutDocument,
+        plan: &AudioMixerPlan,
+        len: usize,
+        split_voice_enhance: bool,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let mut voice_mixed = vec![0.0_f32; len];
+        let mut other_mixed = if split_voice_enhance {
+            vec![0.0_f32; len]
+        } else {
+            Vec::new()
+        };
         let channels = CHANNELS as usize;
         let mix_stream = |chunks: &mut std::collections::VecDeque<PcmChunk>,
                           stretcher: &mut TimeStretchState,
@@ -1052,7 +1071,7 @@ impl PcmCache {
                 mix_stream(
                     &mut self.chunks,
                     &mut self.primary_stretch,
-                    &mut mixed,
+                    &mut voice_mixed,
                     asset,
                     t,
                     plan.playback_rate,
@@ -1066,10 +1085,18 @@ impl PcmCache {
                     .track_stretches
                     .entry(track.track_id.clone())
                     .or_default();
+                let bypass = split_voice_enhance
+                    && (track.asset_id.ends_with(take_sounds::SYSTEM)
+                        || track.kind == openscreen_core::audio_live::AudioSourceKind::Music);
+                let dst = if bypass {
+                    &mut other_mixed
+                } else {
+                    &mut voice_mixed
+                };
                 mix_stream(
                     &mut self.chunks,
                     stretcher,
-                    &mut mixed,
+                    dst,
                     &track.asset_id,
                     track.source_time_sec,
                     track.playback_rate,
@@ -1077,7 +1104,7 @@ impl PcmCache {
                 );
             }
         }
-        mixed
+        (voice_mixed, other_mixed)
     }
 
     fn mix_clicks(&mut self, doc: &AxcutDocument, at: f64, mixed: &mut [f32]) {
@@ -1111,10 +1138,24 @@ impl PcmCache {
         voice_enhance: bool,
         voice_dsp: &mut VoiceEnhanceDsp,
     ) -> Vec<f32> {
-        let mut mixed = self.mix_raw(doc, plan, len);
-        self.mix_clicks(doc, plan.timeline_sec, &mut mixed);
-        if voice_enhance {
+        let split_voice_enhance = voice_enhance
+            && doc
+                .timeline
+                .clips
+                .iter()
+                .any(|c| !take_sounds::played_beside(doc, c).is_empty());
+        let (mut mixed, mut other) = self.mix_raw_split(doc, plan, len, split_voice_enhance);
+        if split_voice_enhance {
+            self.mix_clicks(doc, plan.timeline_sec, &mut other);
             voice_dsp.process_interleaved(&mut mixed, CHANNELS as usize);
+            for (dst, src) in mixed.iter_mut().zip(&other) {
+                *dst += *src;
+            }
+        } else {
+            self.mix_clicks(doc, plan.timeline_sec, &mut mixed);
+            if voice_enhance {
+                voice_dsp.process_interleaved(&mut mixed, CHANNELS as usize);
+            }
         }
         for value in &mut mixed {
             *value = value.clamp(-1., 1.);

@@ -305,6 +305,7 @@ fn document_mutating_panel_actions_always_set_scene_dirty() {
     let actions = [
         InspectorControlAction::SetOutputGain(140.0),
         InspectorControlAction::ToggleVoiceEnhance,
+        InspectorControlAction::ToggleEchoCancellation,
         InspectorControlAction::ToggleCaptions,
         InspectorControlAction::SelectCaptionStyle(1),
         InspectorControlAction::SelectCaptionDisplayLang(Some("fr".into())),

@@ -387,6 +387,7 @@ public final class AppDocumentController: ObservableObject {
     @Published public var chatOpen: Bool = false
     @Published public var selection: TimelineSelection?
     @Published public var livePillPreview: LiveTimelineSpanPreview?
+    @Published public private(set) var aecComputing: Bool = false
     @Published public var composition: EditorCompositionSettings = EditorCompositionSettings() {
         didSet {
             guard !isHydratingComposition, composition != oldValue else { return }
@@ -397,12 +398,48 @@ public final class AppDocumentController: ObservableObject {
             refitAnnotations(from: oldAspect)
             if composition.voiceEnhance != oldValue.voiceEnhance {
                 LiveAudioEngine.shared.setVoiceEnhanceEnabled(composition.voiceEnhance)
+                syncAudioAssetsToEngine()
+                refreshAudioMix(force: true)
+            }
+            if composition.echoCancellation != oldValue.echoCancellation {
+                pollEchoCancellationIfNeeded()
+                syncAudioAssetsToEngine()
+                refreshAudioMix(force: true)
             }
             if composition.backgroundMotion != oldValue.backgroundMotion
                 || composition.backgroundKind != oldValue.backgroundKind {
                 onTransportActivityChanged?()
             }
             onPreviewNeedsRender?()
+        }
+    }
+
+    public var hasAecReference: Bool {
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        return coreDocument?.hasAecReference() ?? false
+    }
+
+    public func pollEchoCancellationIfNeeded() {
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        guard let coreDocument else { return }
+        guard composition.echoCancellation else {
+            aecComputing = false
+            return
+        }
+        guard let status = try? coreDocument.pollAecStatus() else {
+            aecComputing = false
+            return
+        }
+        let wasComputing = aecComputing
+        aecComputing = status.computing
+        if status.computing {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                self?.pollEchoCancellationIfNeeded()
+            }
+        } else if wasComputing {
+            syncAudioAssetsToEngine()
+            refreshAudioMix(force: true)
         }
     }
     @Published public var activeStylePresetId: String? = "builtin_openscreen"
@@ -1108,6 +1145,7 @@ public final class AppDocumentController: ObservableObject {
 
         legacy["recordingMuted"] = .bool(muteRecording)
         legacy["voiceEnhance"] = .bool(comp.voiceEnhance)
+        legacy["echoCancellation"] = .bool(comp.echoCancellation)
         let rawGainDb = outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(outputGain))
         let clampedGainDb = outputGain <= 0.001 ? -60.0 : min(12.0, max(-12.0, rawGainDb))
         if abs(clampedGainDb) < 0.05 {
@@ -1308,8 +1346,16 @@ public final class AppDocumentController: ObservableObject {
         if case let .bool(ve) = legacy["voiceEnhance"] {
             next.voiceEnhance = ve
         }
+        if case let .bool(aec) = legacy["echoCancellation"] {
+            next.echoCancellation = aec
+        }
         composition = next
         LiveAudioEngine.shared.setVoiceEnhanceEnabled(next.voiceEnhance)
+        if next.echoCancellation {
+            pollEchoCancellationIfNeeded()
+        } else {
+            aecComputing = false
+        }
 
         if case let .bool(rm) = legacy["recordingMuted"] {
             muteRecording = rm
@@ -2321,21 +2367,30 @@ public final class AppDocumentController: ObservableObject {
                     }
                 )
             )
-            doc.timeline.clips.append(
-                AxcutClipModel(
-                    id: clipId,
-                    assetId: assetId,
-                    sourceStartSec: 0,
-                    sourceEndSec: session.durationSec,
-                    timelineStartSec: 0,
-                    timelineEndSec: session.durationSec,
-                    wordRefs: [],
-                    origin: .system,
-                    reason: session.sourceTitle,
-                    cropRegion: nil,
-                    rotation: nil
-                )
+            var newClip = AxcutClipModel(
+                id: clipId,
+                assetId: assetId,
+                sourceStartSec: 0,
+                sourceEndSec: session.durationSec,
+                timelineStartSec: 0,
+                timelineEndSec: session.durationSec,
+                wordRefs: [],
+                origin: .system,
+                reason: session.sourceTitle,
+                cropRegion: nil,
+                rotation: nil
             )
+            if session.aecReferenceOnly {
+                newClip.sound = .object([
+                    "apart": .bool(true),
+                    "voice": .object(["muted": .bool(false), "level": .double(0.5)]),
+                    "others": .object(["muted": .bool(true), "level": .double(0.5)]),
+                ])
+            }
+            doc.timeline.clips.append(newClip)
+        }
+        if session.echoCancellationPreEnabled {
+            mutateComposition { $0.echoCancellation = true }
         }
         if autoZoom {
             _ = planAndApplyAutoZooms(forClipId: clipId, cursorURLOverride: session.cursorURL)
@@ -2392,21 +2447,27 @@ public final class AppDocumentController: ObservableObject {
                     }
                 )
             )
-            doc.timeline.clips.append(
-                AxcutClipModel(
-                    id: clipId,
-                    assetId: assetId,
-                    sourceStartSec: 0,
-                    sourceEndSec: session.durationSec,
-                    timelineStartSec: startSec,
-                    timelineEndSec: startSec + session.durationSec,
-                    wordRefs: [],
-                    origin: .user,
-                    reason: session.sourceTitle,
-                    cropRegion: nil,
-                    rotation: nil
-                )
+            var newClip = AxcutClipModel(
+                id: clipId,
+                assetId: assetId,
+                sourceStartSec: 0,
+                sourceEndSec: session.durationSec,
+                timelineStartSec: startSec,
+                timelineEndSec: startSec + session.durationSec,
+                wordRefs: [],
+                origin: .user,
+                reason: session.sourceTitle,
+                cropRegion: nil,
+                rotation: nil
             )
+            if session.aecReferenceOnly {
+                newClip.sound = .object([
+                    "apart": .bool(true),
+                    "voice": .object(["muted": .bool(false), "level": .double(0.5)]),
+                    "others": .object(["muted": .bool(true), "level": .double(0.5)]),
+                ])
+            }
+            doc.timeline.clips.append(newClip)
         }
         if autoZoom {
             _ = planAndApplyAutoZooms(forClipId: clipId, cursorURLOverride: session.cursorURL)

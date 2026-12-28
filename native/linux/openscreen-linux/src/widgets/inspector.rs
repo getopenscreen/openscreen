@@ -60,7 +60,7 @@ use openscreen_core::style_math::{
 use openscreen_core::timeline::pills;
 
 use crate::ai_client::resolve_fal_api_key;
-use crate::audio::doc_voice_enhance_enabled;
+use crate::audio::{doc_echo_cancellation_enabled, doc_voice_enhance_enabled};
 use openscreen_core::{clip_sound::Curve, level_lane};
 use crate::gpu_surface::{
     image_surface_from_shared_bgra, paint_linear_gradient, parse_hex_rgb,
@@ -157,6 +157,7 @@ pub struct InspectorDeps {
     pub on_doc_changed: Rc<dyn Fn()>,
     pub on_toggle_mute: Rc<dyn Fn()>,
     pub on_voice_enhance: Rc<dyn Fn(bool)>,
+    pub on_echo_cancellation: Rc<dyn Fn(bool)>,
 }
 
 /// Safe document mutation session that guarantees:
@@ -511,6 +512,8 @@ struct AudioControls {
     /// Settings of an older project, empty without one.
     old_box: gtk4::Box,
     voice_enhance_sw: gtk4::Switch,
+    echo_cancellation_sw: gtk4::Switch,
+    echo_cancellation_hint: gtk4::Label,
 }
 
 struct CursorControls {
@@ -581,6 +584,7 @@ pub struct FloatingInspectorWidget {
     pub cursor_keystrokes_section: gtk4::Box,
     pub cursor_keystrokes_sw: gtk4::Switch,
     pub voice_enhance_sw: gtk4::Switch,
+    pub echo_cancellation_sw: gtk4::Switch,
     pub webcam_crop_reset_btn: gtk4::Button,
     pub webcam_bg_mode_buttons: Vec<(&'static str, gtk4::ToggleButton)>,
     effects_controls: EffectsControls,
@@ -617,6 +621,7 @@ impl FloatingInspectorWidget {
             on_doc_changed,
             on_toggle_mute,
             on_voice_enhance,
+            on_echo_cancellation,
         } = deps;
 
         let session = EditSession::new(
@@ -678,6 +683,7 @@ impl FloatingInspectorWidget {
             &locale_reg,
             session.clone(),
             Rc::clone(&on_voice_enhance),
+            Rc::clone(&on_echo_cancellation),
         );
         stack.add_named(&wrap_scroll(&audio_page), Some(InspectorFacet::Audio.id()));
 
@@ -968,6 +974,7 @@ impl FloatingInspectorWidget {
         let cursor_keystrokes_section = cursor_controls.keystrokes_section.clone();
         let cursor_keystrokes_sw = cursor_controls.keystrokes_show_sw.clone();
         let voice_enhance_sw = audio_controls.voice_enhance_sw.clone();
+        let echo_cancellation_sw = audio_controls.echo_cancellation_sw.clone();
         let webcam_crop_reset_btn = layout_controls.crop_reset_btn.clone();
         let webcam_bg_mode_buttons = layout_controls.bg_mode_buttons.clone();
 
@@ -993,6 +1000,7 @@ impl FloatingInspectorWidget {
             cursor_keystrokes_section,
             cursor_keystrokes_sw,
             voice_enhance_sw,
+            echo_cancellation_sw,
             webcam_crop_reset_btn,
             webcam_bg_mode_buttons,
             effects_controls,
@@ -1674,6 +1682,14 @@ impl FloatingInspectorWidget {
                 .voice_enhance_sw
                 .set_active(voice_enhance);
         }
+        let echo_cancel = doc_echo_cancellation_enabled(doc);
+        if self.audio_controls.echo_cancellation_sw.is_active() != echo_cancel {
+            self.audio_controls
+                .echo_cancellation_sw
+                .set_active(echo_cancel);
+        }
+        let has_ref = openscreen_core::take_sounds::doc_has_aec_reference(doc);
+        self.audio_controls.echo_cancellation_hint.set_visible(!has_ref);
     }
 
     pub fn cursor_size_scale(&self) -> &gtk4::Scale {
@@ -7769,6 +7785,7 @@ fn build_audio_page(
     reg: &LocaleRegistry,
     session: EditSession,
     on_voice_enhance: Rc<dyn Fn(bool)>,
+    on_echo_cancellation: Rc<dyn Fn(bool)>,
 ) -> (gtk4::Box, AudioControls) {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     page.append(&make_facet_header(
@@ -7829,6 +7846,64 @@ fn build_audio_page(
     ve_row.append(&ve_lbl);
     ve_row.append(&voice_enhance_sw);
     page.append(&ve_row);
+
+    let aec_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let aec_lbl = gtk4::Label::new(Some(&cat.t_or(
+        "settings.audio.echoCancellation",
+        "Speaker echo cancellation",
+    )));
+    aec_lbl.add_css_class("heading");
+    aec_lbl.set_hexpand(true);
+    aec_lbl.set_xalign(0.0);
+    reg.bind_label(
+        &aec_lbl,
+        "settings.audio.echoCancellation",
+        "Speaker echo cancellation",
+    );
+    let echo_cancellation_sw = gtk4::Switch::new();
+    echo_cancellation_sw.set_widget_name("insp.audio.echo_cancellation");
+    echo_cancellation_sw.set_active(doc_echo_cancellation_enabled(&session.doc.borrow()));
+    echo_cancellation_sw.set_tooltip_text(Some(&cat.t_or(
+        "settings.audio.echoCancellationHint",
+        "Remove speaker bleed from your microphone without ducking system audio",
+    )));
+    {
+        let cb = Rc::clone(&on_echo_cancellation);
+        let sess = session.clone();
+        echo_cancellation_sw.connect_state_set(move |_sw, requested| {
+            if sess.syncing.get() {
+                return gtk4::glib::Propagation::Proceed;
+            }
+            sess.commit("Speaker echo cancellation", |d| {
+                set_legacy_editor_field(d, "echoCancellation", serde_json::json!(requested));
+                true
+            });
+            cb(requested);
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    aec_row.append(&aec_lbl);
+    aec_row.append(&echo_cancellation_sw);
+    page.append(&aec_row);
+
+    let echo_cancellation_hint = gtk4::Label::new(Some(&cat.t_or(
+        "settings.audio.echoCancellationNoRef",
+        "No system audio reference in this recording",
+    )));
+    echo_cancellation_hint.add_css_class("caption");
+    echo_cancellation_hint.add_css_class("openscreen-muted");
+    echo_cancellation_hint.set_xalign(0.0);
+    echo_cancellation_hint.set_wrap(true);
+    reg.bind_label(
+        &echo_cancellation_hint,
+        "settings.audio.echoCancellationNoRef",
+        "No system audio reference in this recording",
+    );
+    echo_cancellation_hint.set_visible(!openscreen_core::take_sounds::doc_has_aec_reference(
+        &session.doc.borrow(),
+    ));
+    page.append(&echo_cancellation_hint);
+
     let old_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     page.append(&old_box);
 
@@ -7838,6 +7913,8 @@ fn build_audio_page(
             clip_box,
             old_box,
             voice_enhance_sw,
+            echo_cancellation_sw,
+            echo_cancellation_hint,
         },
     )
 }

@@ -1158,6 +1158,28 @@ public enum OpenScreenAppServices {
 // MARK: - OpenScreenDocument Transcript Extensions (`os_app_transcript_*`)
 
 public extension OpenScreenDocument {
+    /// True when at least one clip has a separated `-voice.wav` + `-system.wav` AEC reference.
+    func hasAecReference() -> Bool {
+        os_document_has_aec_reference(handle)
+    }
+
+    /// Non-blocking poll/trigger of pure-Rust AEC3 computation for this document.
+    func pollAecStatus() throws -> AecDocStatusDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_aec_poll_doc_json(handle, &owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(AecDocStatusDTO.self, from: data)
+    }
+
+    /// Synchronous AEC3 barrier ensuring `-voice-aec.wav` is freshly written before STT or export.
+    @discardableResult
+    func ensureAecReadyJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_aec_ensure_doc_json(handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
     /// The timeline item `id`, ready for the `pasteRegion` command. `nil` when it cannot be copied.
     func copyRegion(id: String) -> [String: Any]? {
         var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)

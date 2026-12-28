@@ -108,6 +108,8 @@ pub struct WgcCaptureConfig {
     pub has_display_bounds: bool,
     pub capture_system_audio: bool,
     pub capture_mic: bool,
+    #[serde(default)]
+    pub capture_aec_reference: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub microphone_device_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -158,6 +160,7 @@ impl Default for WgcCaptureConfig {
             has_display_bounds: false,
             capture_system_audio: false,
             capture_mic: false,
+            capture_aec_reference: false,
             microphone_device_id: String::new(),
             microphone_device_name: String::new(),
             microphone_gain: 1.0,

@@ -717,6 +717,22 @@ public struct PersistedNativeSettingsDTO: Codable, Equatable, Sendable {
     }
 }
 
+public struct AecReportDTO: Codable, Equatable, Sendable {
+    public let estimatedDelayMs: Double
+    public let clockDriftPpm: Double
+    public let erleDb: Double
+    public let wallMs: UInt64
+    public let bypassed: Bool
+}
+
+public struct AecDocStatusDTO: Codable, Equatable, Sendable {
+    public let ready: Bool
+    public let computing: Bool
+    public let anyApplicable: Bool
+    public let lastReport: AecReportDTO?
+    public let lastError: String?
+}
+
 public struct SttProbeStatusDTO: Codable, Equatable, Sendable {
     public let serverBin: String?
     public let whisperModelPresent: Bool

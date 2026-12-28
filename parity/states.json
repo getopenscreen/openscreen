@@ -348,6 +348,37 @@
 				"export-ffprobe-parity",
 				"hotkeys-keystrokes-ssot"
 			]
+		},
+		{
+			"id": "CamCutoutPro",
+			"group": "Capture & Audio",
+			"surface": "CamCutoutPro · Bundled Pro Webcam Cutout (Guided Filter, Edge Decontamination & Blur Bleed Fix)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx",
+				"crates/compositor/src/segmentation.rs",
+				"crates/compositor/src/shaders.hlsl",
+				"crates/compositor/src/shaders.metal",
+				"crates/compositor/src/vk_shaders/layer.wgsl",
+				"crates/compositor/src/compositor_windows.rs",
+				"crates/compositor/src/compositor_macos.rs",
+				"crates/compositor/src/compositor_linux.rs",
+				"crates/compositor/src/timeline_walk.rs",
+				"crates/openscreen-app/src/settings_store.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift"
+			],
+			"preconditions": {
+				"editMode": true,
+				"hasWebcamTrack": true
+			},
+			"requiredControls": [],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": [
+				"webcam-cutout-pro-parity",
+				"export-ffprobe-parity"
+			]
 		}
 	]
 }

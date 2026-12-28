@@ -85,6 +85,10 @@
 		{
 			"id": "hotkeys-keystrokes-ssot",
 			"description": "Configurable global recording hotkeys register/rebind/reset cleanly across all 3 OSes with a non-focusable 1.8s status toast, and opt-in sanitized keystrokes (blocking OS secure-input/password fields and bare typing) render bit-for-bit identically in Preview and Export via crates/compositor."
+		},
+		{
+			"id": "webcam-cutout-pro-parity",
+			"description": "Bundled Apache-2.0 PP-HumanSegV2-Lite 320x192 segmentation + RGBA16Float Color Guided Filter + in-shader edge color decontamination + mask-weighted background blur + motion-adaptive temporal EMA + async ping-pong capture must run identically in preview and export across Windows, macOS, and Linux with zero opt-in popups and zero foreground blur bleed."
 		}
 	]
 }

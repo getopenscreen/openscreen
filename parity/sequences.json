@@ -239,6 +239,65 @@
 			]
 		},
 		{
+			"id": "CAM-CUTOUT-PRO",
+			"group": "Capture & Audio",
+			"surface": "Pro Webcam Cutout (Bundled PP-HumanSegV2-Lite, Color Guided Filter, Edge Decontamination, Blur Bleed Fix & Preview == Export Parity)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx",
+				"crates/compositor/src/segmentation.rs",
+				"crates/compositor/src/shaders.hlsl",
+				"crates/compositor/src/shaders.metal",
+				"crates/compositor/src/vk_shaders/layer.wgsl",
+				"crates/compositor/src/compositor_windows.rs",
+				"crates/compositor/src/compositor_macos.rs",
+				"crates/compositor/src/compositor_linux.rs",
+				"crates/compositor/src/timeline_walk.rs",
+				"crates/compositor/src/live.rs",
+				"crates/openscreen-app/src/settings_store.rs",
+				"crates/openscreen-win/src/compositor_bridge.rs",
+				"crates/openscreen-win/src/mac_bridge.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Models/AppServicesStore.swift"
+			],
+			"platforms": ["macos", "windows", "linux"],
+			"preconditions": {
+				"editMode": true,
+				"hasWebcamTrack": true
+			},
+			"actions": [
+				{
+					"id": "cam-cutout-pro-bundled-offline",
+					"type": "click",
+					"description": "Enable Webcam Cutout on a fresh offline install without downloading any external model",
+					"expect": "Bundled Apache-2.0 pp_humansegv2_lite_320x192.onnx activates immediately with zero opt-in popup or network access"
+				},
+				{
+					"id": "cam-cutout-pro-sharp-no-halo",
+					"type": "verify",
+					"description": "Switch between Cutout (transparent) and Custom Background over contrasting dark and light wallpapers while raising hands and showing hair/glasses edges",
+					"expect": "RGBA16Float RGB Color Guided Filter snaps cleanly to hair, hands, and glasses while 8-tap in-shader edge color decontamination eliminates bright/colored background halos"
+				},
+				{
+					"id": "cam-cutout-pro-blur-no-bleed",
+					"type": "verify",
+					"description": "Switch to Background Blur at high intensity (0.75-1.0) with a bright foreground subject against a dark background",
+					"expect": "Mask-weighted Vogel background blur clamped to NV12 valid_uv produces smooth background bokeh with zero bright foreground bleed aura"
+				},
+				{
+					"id": "cam-cutout-pro-temporal-and-export-parity",
+					"type": "export",
+					"description": "Play through static and fast-motion camera frames, scrub across a clip switch, and export MP4; compare exported frames against preview frames",
+					"expect": "Motion-adaptive temporal EMA prevents static edge boiling without motion ghosting, reset_segmentation_temporal keeps seek/clip switches deterministic, and Preview == Export matches bit-for-bit across all 3 OSes"
+				}
+			],
+			"rubric": ["webcam-cutout-pro-parity", "export-ffprobe-parity", "smooth-scrub-no-freeze"],
+			"assertions": {
+				"minDurationSec": 3,
+				"maxFrozenFrameRun": 2
+			}
+		},
+		{
 			"id": "J3",
 			"group": "Timeline & Preview",
 			"surface": "J3 · Timeline Ruler & Empty-Lane Smooth Scrubbing",

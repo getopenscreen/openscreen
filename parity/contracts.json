@@ -689,6 +689,51 @@
 					"max": 1
 				}
 			}
+		},
+		{
+			"id": "webcam-cutout-pro-shaders",
+			"commandId": "webcam.cutout_pro.shaders",
+			"states": ["CamCutoutPro"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/compositor/src/shaders.hlsl"],
+					"pattern": "Texture2D<float4>\\s+texMask[\\s\\S]*eval_webcam_mask[\\s\\S]*decontaminate_webcam_edge[\\s\\S]*blur_webcam_bg",
+					"min": 1,
+					"forbid": ["Texture2D<float>\\s+texMask"]
+				},
+				"macos": {
+					"files": ["crates/compositor/src/shaders.metal"],
+					"pattern": "eval_webcam_mask[\\s\\S]*decontaminate_webcam_edge[\\s\\S]*blur_webcam_bg",
+					"min": 1
+				},
+				"linux": {
+					"files": ["crates/compositor/src/vk_shaders/layer.wgsl"],
+					"pattern": "eval_webcam_mask[\\s\\S]*decontaminate_webcam_edge[\\s\\S]*blur_webcam_bg",
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "webcam-cutout-pro-pipeline",
+			"commandId": "webcam.cutout_pro.pipeline",
+			"states": ["CamCutoutPro"],
+			"platforms": {
+				"windows": {
+					"files": ["crates/compositor/src/compositor_windows.rs"],
+					"pattern": "capture_webcam_rgb_nonblocking[\\s\\S]*set_webcam_mask_rgba16f[\\s\\S]*reset_segmentation_temporal",
+					"min": 1
+				},
+				"macos": {
+					"files": ["crates/compositor/src/compositor_macos.rs"],
+					"pattern": "capture_webcam_rgb_nonblocking[\\s\\S]*set_webcam_mask_rgba16f[\\s\\S]*reset_segmentation_temporal",
+					"min": 1
+				},
+				"linux": {
+					"files": ["crates/compositor/src/compositor_linux.rs"],
+					"pattern": "capture_webcam_rgb_nonblocking[\\s\\S]*set_webcam_mask_rgba16f[\\s\\S]*reset_segmentation_temporal",
+					"min": 1
+				}
+			}
 		}
 	],
 	"interactions": [],

@@ -356,7 +356,6 @@ public struct FloatingInspectorView: View {
             Spacer()
 
             if controller.selectedFacet == .transcript && !showCaptionsSubpane {
-                let fr = i18n.currentLocale.hasPrefix("fr")
                 Button {
                     showCaptionsSubpane = true
                 } label: {
@@ -401,7 +400,6 @@ public struct FloatingInspectorView: View {
                 .buttonStyle(.osPlain)
                 .help(osNative: i18n.string("inspector.backToTranscript"))
             } else {
-                let fr = i18n.currentLocale.hasPrefix("fr")
                 Button {
                     showFacetHelpPopover.toggle()
                 } label: {
@@ -2236,7 +2234,6 @@ public struct FloatingInspectorView: View {
 
         case let .layoutRegion(id):
             if let region = (controller.document.layoutRegions ?? []).first(where: { $0.id == id }) {
-                let isFrench = i18n.currentLocale.hasPrefix("fr")
                 VStack(alignment: .leading, spacing: 14) {
                     liveSpanReadoutRow(
                         for: .layoutRegion(id: id),
@@ -2904,7 +2901,6 @@ public struct FloatingInspectorView: View {
 
                         Spacer(minLength: 4)
 
-                        let isFr = i18n.currentLocale.hasPrefix("fr")
                         ForEach([
                             ("left", "text.alignleft", i18n.pick(en: "Align left", fr: "Aligner à gauche", fa: "چپ‌چین")),
                             ("center", "text.aligncenter", i18n.pick(en: "Align center", fr: "Centrer", fa: "وسط‌چین")),

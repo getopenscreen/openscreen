@@ -1332,7 +1332,6 @@ public struct V4TimelineView: View {
     }
 
     private func annotationsLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
-        let fr = i18n.currentLocale.hasPrefix("fr")
         return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
             ForEach(controller.coalescedAnnotationPills) { pill in
@@ -1411,7 +1410,6 @@ public struct V4TimelineView: View {
     }
 
     private func speedLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
-        let fr = i18n.currentLocale.hasPrefix("fr")
         return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
             ForEach(Array(controller.document.timeline.speedRanges.enumerated()), id: \.offset) { idx, spd in
@@ -1580,7 +1578,6 @@ public struct V4TimelineView: View {
     }
 
     private func zoomLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
-        let fr = i18n.currentLocale.hasPrefix("fr")
         return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)
             ForEach(controller.coalescedZoomPills) { pill in
@@ -1682,7 +1679,6 @@ public struct V4TimelineView: View {
 
     private func layoutLane(height: CGFloat, palette p: ResolvedThemePalette) -> some View {
         let regions = controller.document.layoutRegions ?? []
-        let fr = i18n.currentLocale.hasPrefix("fr")
 
         return ZStack(alignment: .leading) {
             laneBackdrop(height: height, palette: p)

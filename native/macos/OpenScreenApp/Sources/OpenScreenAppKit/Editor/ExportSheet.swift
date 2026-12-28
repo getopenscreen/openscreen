@@ -928,17 +928,17 @@ public struct ExportSheetView: View {
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        exportDoneUtilityButtons(url: url, isFr: isFr)
+                        exportDoneUtilityButtons(url: url, isFr: isFr, palette: p)
                         if coordinator.savedWithCredit {
-                            exportDoneShareOnXButton()
+                            exportDoneShareOnXButton(palette: p)
                         }
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            exportDoneUtilityButtons(url: url, isFr: isFr)
+                            exportDoneUtilityButtons(url: url, isFr: isFr, palette: p)
                         }
                         if coordinator.savedWithCredit {
-                            exportDoneShareOnXButton()
+                            exportDoneShareOnXButton(palette: p)
                         }
                     }
                 }
@@ -1021,7 +1021,7 @@ public struct ExportSheetView: View {
     }
 
     @ViewBuilder
-    private func exportDoneUtilityButtons(url: URL, isFr: Bool) -> some View {
+    private func exportDoneUtilityButtons(url: URL, isFr: Bool, palette p: ResolvedThemePalette) -> some View {
         Button {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } label: {
@@ -1029,18 +1029,31 @@ public struct ExportSheetView: View {
                 LucideIconView("folder-open", size: 13, strokeWidth: 2.0, fallback: "folder")
                 Text(i18n.string("export.revealFinder", fallback: isFr ? "Afficher dans le Finder" : "Show in folder"))
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(p.fg)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .buttonStyle(.osBordered)
+        .buttonStyle(.osPlain)
 
-        Button(i18n.string("recordings.open")) {
+        Button {
             NSWorkspace.shared.open(url)
+        } label: {
+            Text(i18n.string("recordings.open"))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(p.fg)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
         }
-        .font(.system(size: 12, weight: .medium))
-        .fixedSize(horizontal: true, vertical: false)
-        .buttonStyle(.osBordered)
+        .buttonStyle(.osPlain)
 
         Button {
             NativeFileActions.copyFilePath(url.path, i18n: i18n, services: services)
@@ -1049,14 +1062,19 @@ public struct ExportSheetView: View {
                 LucideIconView("copy", size: 12.5, strokeWidth: 2.0, fallback: "doc.on.doc")
                 Text(i18n.string("editor.contextMenu.copyFilePath", fallback: "Copy file path"))
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(p.fg)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .buttonStyle(.osBordered)
+        .buttonStyle(.osPlain)
     }
 
-    private func exportDoneShareOnXButton() -> some View {
+    private func exportDoneShareOnXButton(palette p: ResolvedThemePalette) -> some View {
         Button {
             coordinator.shareExportOnX()
         } label: {
@@ -1064,11 +1082,16 @@ public struct ExportSheetView: View {
                 LucideIconView("share-2", size: 12.5, strokeWidth: 2.0, fallback: "square.and.arrow.up")
                 Text(i18n.string("editor.exportDialog.shareOnX", fallback: "Share on X"))
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(p.fgEmphasis)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.brand.opacity(0.55), lineWidth: 1))
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .buttonStyle(.osBordered)
+        .buttonStyle(.osPlain)
     }
 
     private func exportChoiceButton(

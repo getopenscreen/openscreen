@@ -662,9 +662,9 @@ pub fn apply_style_preset_to_doc(doc: &mut AxcutDocument, style: &StylePresetApp
         );
 
         let cursor_size_mult = if style.cursor_size > 10.0 {
-            (f64::from(style.cursor_size) / 50.0).clamp(1.5, 6.0)
+            (f64::from(style.cursor_size) / 50.0).clamp(0.5, 6.0)
         } else {
-            f64::from(style.cursor_size).clamp(1.5, 6.0)
+            f64::from(style.cursor_size).clamp(0.5, 6.0)
         };
         obj.insert("cursorSize".into(), serde_json::json!(cursor_size_mult));
         obj.insert("cursorTheme".into(), serde_json::json!(style.cursor_theme));
@@ -1942,5 +1942,69 @@ mod tests {
         assert!(extracted.click_bounce);
         assert!((extracted.bg_blur_pct - 50.0).abs() < 1e-4);
         assert!((extracted.motion_blur_pct - 40.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn cursor_size_min_is_half_and_default_stays_3_6() {
+        let mut doc = create_empty_document("p_cur", "Cursor Range", "2026-01-01T00:00:00Z");
+        let mut style = extract_style_preset_from_doc(&doc);
+
+        style.cursor_size = 3.6;
+        apply_style_preset_to_doc(&mut doc, &style);
+        assert!(
+            (doc.legacy_editor.as_ref().unwrap()["cursorSize"]
+                .as_f64()
+                .unwrap()
+                - 3.6)
+                .abs()
+                < 1e-5
+        );
+        assert!((extract_style_preset_from_doc(&doc).cursor_size - 3.6).abs() < 1e-5);
+
+        style.cursor_size = 0.5;
+        apply_style_preset_to_doc(&mut doc, &style);
+        assert!(
+            (doc.legacy_editor.as_ref().unwrap()["cursorSize"]
+                .as_f64()
+                .unwrap()
+                - 0.5)
+                .abs()
+                < 1e-6
+        );
+        assert!((extract_style_preset_from_doc(&doc).cursor_size - 0.5).abs() < 1e-5);
+
+        style.cursor_size = 0.1;
+        apply_style_preset_to_doc(&mut doc, &style);
+        assert!(
+            (doc.legacy_editor.as_ref().unwrap()["cursorSize"]
+                .as_f64()
+                .unwrap()
+                - 0.5)
+                .abs()
+                < 1e-6
+        );
+
+        // Legacy >10.0 px scale (25 px / 50 = 0.5x) also clamps cleanly to 0.5..=6.0.
+        style.cursor_size = 25.0;
+        apply_style_preset_to_doc(&mut doc, &style);
+        assert!(
+            (doc.legacy_editor.as_ref().unwrap()["cursorSize"]
+                .as_f64()
+                .unwrap()
+                - 0.5)
+                .abs()
+                < 1e-6
+        );
+
+        style.cursor_size = 9.0;
+        apply_style_preset_to_doc(&mut doc, &style);
+        assert!(
+            (doc.legacy_editor.as_ref().unwrap()["cursorSize"]
+                .as_f64()
+                .unwrap()
+                - 6.0)
+                .abs()
+                < 1e-6
+        );
     }
 }

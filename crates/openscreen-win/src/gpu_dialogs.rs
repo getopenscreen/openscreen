@@ -50,6 +50,9 @@ impl ZeroCopyGpuPipeline {
                 true,
             )?;
 
+            let settings_header = (state.dialog == ActiveDialog::Settings)
+                .then(|| crate::dialogs_layout::settings_dialog_header_layout(state, dialog_rect));
+
             let (dlg_title, dlg_subtitle, title_icon): (&str, Option<String>, Option<VectorIcon>) =
                 match state.dialog {
                     ActiveDialog::Export => (
@@ -63,34 +66,7 @@ impl ZeroCopyGpuPipeline {
                     ),
                     ActiveDialog::Settings => (
                         if state.locale.starts_with("fr") { "Paramètres IA" } else { "AI Settings" },
-                        Some(
-                            match state.settings_tab {
-                                crate::ui_model::SettingsTab::Llm
-                                | crate::ui_model::SettingsTab::SafeStorageMigration => {
-                                    if state.locale.starts_with("fr") {
-                                        "Connectez OpenCode, Claude Code, Codex, Antigravity, DeepSeek ou un agent ACP via OpenScreen Live MCP."
-                                    } else {
-                                        "Connect OpenCode, Claude Code, Codex, Antigravity, DeepSeek, or a custom ACP agent via OpenScreen Live MCP."
-                                    }
-                                }
-                                crate::ui_model::SettingsTab::VoiceLipSync => {
-                                    if let Some(need) = crate::narration_media::setup_needed(state) {
-                                        crate::narration_media::hint(need, state)
-                                    } else if state.locale.starts_with("fr") {
-                                        "Clé fal.ai pour Voix, Lip-Sync & Traduction des sous-titres. Le lip-sync utilise la caméra du clip ou votre vidéo de référence."
-                                    } else {
-                                        "fal.ai key for Voice, Lip-Sync & Caption Translation. Lip-sync uses the clip’s camera first, then your reference video."
-                                    }
-                                }
-                                crate::ui_model::SettingsTab::AudioStt => {
-                                    "Local Whisper speech-to-text models, default language, and custom terms."
-                                }
-                                crate::ui_model::SettingsTab::Mcp => {
-                                    "Connect Claude Code, Codex, and local MCP clients over loopback HTTP."
-                                }
-                            }
-                            .to_string(),
-                        ),
+                        None,
                         None,
                     ),
                     ActiveDialog::EditClip => {
@@ -182,7 +158,16 @@ impl ZeroCopyGpuPipeline {
                 tokens.fg_emphasis,
                 &state.locale,
             )?;
-            if let Some(sub) = dlg_subtitle {
+            if let Some(ref hdr) = settings_header {
+                self.draw_text_wrapped_top(
+                    &hdr.subtitle,
+                    hdr.subtitle_rect,
+                    12.5,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    tokens.muted,
+                    &state.locale,
+                )?;
+            } else if let Some(sub) = dlg_subtitle {
                 self.draw_text(
                     &sub,
                     RectF {
@@ -218,12 +203,15 @@ impl ZeroCopyGpuPipeline {
                 }
             } else if state.dialog == ActiveDialog::Settings {
                 // Sleek segmented 4-tab bar track behind `dlg.set.tab.*`
-                let track_r = RectF {
-                    x: dialog_rect.x + 24.0,
-                    y: dialog_rect.y + 80.0,
-                    width: (dialog_rect.width - 48.0).max(200.0),
-                    height: 38.0,
-                };
+                let track_r = settings_header
+                    .as_ref()
+                    .map(|h| h.track_rect)
+                    .unwrap_or(RectF {
+                        x: dialog_rect.x + 24.0,
+                        y: dialog_rect.y + 80.0,
+                        width: (dialog_rect.width - 48.0).max(200.0),
+                        height: 38.0,
+                    });
                 let track_bg = self.make_brush(tokens.surface_2)?;
                 let track_bd = self.make_brush(tokens.border)?;
                 self.fill_round(track_r, 11.0, &track_bg);

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use gtk4::gdk;
 use gtk4::prelude::*;
-use openscreen_acp::{PermissionScope, RegistryAgentSpec};
+use openscreen_acp::{ModeOption, ModelOption, PermissionScope, RegistryAgentSpec};
 use openscreen_app::acp_runtime::{
     detect_harnesses_for_app, fetch_registry_catalog, install_managed_opencode, load_acp_config,
     save_acp_config, AcpChatController, AcpConnectOutcome, AcpConnectRequest,
@@ -128,9 +128,47 @@ struct AcpPanelCtx {
     connect_harness_slot: ConnectHarnessSlot,
 }
 
+struct UiSyncGuard {
+    flag: Rc<Cell<bool>>,
+    prev: bool,
+}
+
+impl Drop for UiSyncGuard {
+    fn drop(&mut self) {
+        self.flag.set(self.prev);
+    }
+}
+
 impl AcpPanelCtx {
     fn is_fr(&self) -> bool {
         self.catalog.borrow().locale.starts_with("fr")
+    }
+
+    fn configured_harness_id(&self) -> Option<String> {
+        self.acp_config.borrow().harness_id.clone()
+    }
+
+    fn with_ui_sync<R>(&self, f: impl FnOnce() -> R) -> R {
+        let prev = self.dropdown_syncing.replace(true);
+        let _guard = UiSyncGuard {
+            flag: Rc::clone(&self.dropdown_syncing),
+            prev,
+        };
+        f()
+    }
+
+    fn trigger_connect_harness(&self, harness_id: String, force_use_fal: bool) {
+        let cb = self.connect_harness_slot.borrow().clone();
+        if let Some(cb) = cb {
+            cb(harness_id, force_use_fal);
+        }
+    }
+
+    fn trigger_rebuild_wizard(&self) {
+        let f = self.rebuild_wizard_slot.borrow().clone();
+        if let Some(f) = f {
+            f();
+        }
     }
 
     fn is_connected(&self) -> bool {
@@ -1097,7 +1135,7 @@ impl ChatStripPanelWidget {
             let det = Rc::clone(&trigger_detect);
             switch_harness_btn.connect_clicked(move |_| {
                 if c.stack.visible_child_name().as_deref() == Some("wizard") {
-                    if c.acp_config.borrow().harness_id.is_some() {
+                    if c.configured_harness_id().is_some() {
                         c.stack.set_visible_child_name("chat");
                         refresh_header_and_dropdowns(&c);
                         refresh_chat_messages(&c);
@@ -1112,6 +1150,9 @@ impl ChatStripPanelWidget {
         {
             let c = ctx.clone();
             allow_edits_switch.connect_active_notify(move |sw| {
+                if c.dropdown_syncing.get() {
+                    return;
+                }
                 let mut cfg = load_acp_config(&c.config_dir);
                 cfg.allow_openscreen_edits = sw.is_active();
                 let _ = save_acp_config(&c.config_dir, &cfg);
@@ -1295,8 +1336,8 @@ impl ChatStripPanelWidget {
                 if let Some(snap) = snap {
                     *c.doc.borrow_mut() = snap.doc_before;
                     (c.on_doc_mutated)();
-                    c.undo_ai_btn
-                        .set_visible(!c.reducer.borrow().undo_stack.is_empty());
+                    let has_undo = !c.reducer.borrow().undo_stack.is_empty();
+                    c.undo_ai_btn.set_visible(has_undo);
                     c.status_label.set_visible(true);
                     c.status_label.set_text(if c.is_fr() {
                         "Dernier tour IA annulé."
@@ -1348,11 +1389,9 @@ impl ChatStripPanelWidget {
                     let _ = st.save(&c.config_dir);
                 }
                 load_active_session_into_view(&c, &dd_ref);
-                if let Some(hid) = c.acp_config.borrow().harness_id.clone() {
+                if let Some(hid) = c.configured_harness_id() {
                     if !cfg!(test) {
-                        if let Some(cb) = c.connect_harness_slot.borrow().as_ref() {
-                            cb(hid, false);
-                        }
+                        c.trigger_connect_harness(hid, false);
                     }
                 }
             });
@@ -1376,10 +1415,8 @@ impl ChatStripPanelWidget {
 
                 // If disconnected, prompt the user to connect (or reconnect saved harness).
                 if !c.is_connected() {
-                    if let Some(hid) = c.acp_config.borrow().harness_id.clone() {
-                        if let Some(cb) = c.connect_harness_slot.borrow().as_ref() {
-                            cb(hid, false);
-                        }
+                    if let Some(hid) = c.configured_harness_id() {
+                        c.trigger_connect_harness(hid, false);
                         c.status_label.set_visible(true);
                         c.status_label.set_text(if c.is_fr() {
                             "Connexion à l'agent ACP… renvoyez votre message une fois connecté."
@@ -1510,18 +1547,23 @@ impl ChatStripPanelWidget {
                 if any_rebuild || c_poll.live_widgets.borrow().is_none() {
                     refresh_chat_messages(&c_poll);
                 } else if any_text || any_thought {
-                    if let Some(lw) = c_poll.live_widgets.borrow().as_ref() {
-                        let red = c_poll.reducer.borrow();
-                        if let Some(turn) = &red.live_turn {
-                            if any_text {
-                                let markup = markdown_to_pango_markup(&turn.assistant_text);
-                                lw.assistant_label.set_markup(&markup);
-                                lw.assistant_label.set_visible(!turn.assistant_text.is_empty());
-                            }
-                            if any_thought {
-                                lw.thought_label.set_text(&turn.thought_text);
-                                lw.thought_expander.set_visible(!turn.thought_text.trim().is_empty());
-                            }
+                    let lw = c_poll.live_widgets.borrow().clone();
+                    let live_snap = c_poll.reducer.borrow().live_turn.as_ref().map(|turn| {
+                        (
+                            any_text.then(|| turn.assistant_text.clone()),
+                            any_thought.then(|| turn.thought_text.clone()),
+                        )
+                    });
+                    if let (Some(lw), Some((text_opt, thought_opt))) = (lw, live_snap) {
+                        if let Some(assistant_text) = text_opt {
+                            let markup = markdown_to_pango_markup(&assistant_text);
+                            lw.assistant_label.set_markup(&markup);
+                            lw.assistant_label.set_visible(!assistant_text.is_empty());
+                        }
+                        if let Some(thought_text) = thought_opt {
+                            lw.thought_label.set_text(&thought_text);
+                            lw.thought_expander
+                                .set_visible(!thought_text.trim().is_empty());
                         }
                     }
                 }
@@ -1538,17 +1580,16 @@ impl ChatStripPanelWidget {
                 if !w.get_visible() || cfg!(test) {
                     return;
                 }
-                if c_vis.detection.borrow().is_none() {
+                let needs_detect = c_vis.detection.borrow().is_none();
+                if needs_detect {
                     det();
                 }
                 if c_vis.stack.visible_child_name().as_deref() == Some("chat")
                     && !c_vis.is_connected()
                     && !c_vis.connecting.get()
                 {
-                    if let Some(hid) = c_vis.acp_config.borrow().harness_id.clone() {
-                        if let Some(cb) = c_vis.connect_harness_slot.borrow().as_ref() {
-                            cb(hid, false);
-                        }
+                    if let Some(hid) = c_vis.configured_harness_id() {
+                        c_vis.trigger_connect_harness(hid, false);
                     }
                 }
             });
@@ -1605,8 +1646,19 @@ impl ChatStripPanelWidget {
             locale_reg,
             applied_width: Cell::new(0),
         };
-        panel.refresh(&panel.ctx.catalog.borrow().clone());
+        let init_catalog = panel.ctx.catalog.borrow().clone();
+        panel.refresh(&init_catalog);
         panel
+    }
+
+    /// Populate agent-advertised model & mode dropdown options and refresh the header controls.
+    pub fn set_advertised_options(&self, models: Vec<ModelOption>, modes: Vec<ModeOption>) {
+        {
+            let mut red = self.ctx.reducer.borrow_mut();
+            red.models = models;
+            red.modes = modes;
+        }
+        refresh_header_and_dropdowns(&self.ctx);
     }
 
     /// Cleanly disconnect the active ACP child process and its ephemeral Live MCP server.
@@ -1659,11 +1711,15 @@ impl ChatStripPanelWidget {
             .set_tooltip_text(Some(&catalog.t_or("editor.chat.send", "Send")));
 
         let latest_cfg = load_acp_config(&self.ctx.config_dir);
-        let prev_harness = self.ctx.acp_config.borrow().harness_id.clone();
-        let prev_fal = self.ctx.acp_config.borrow().use_fal_with_opencode;
+        let (prev_harness, prev_fal) = {
+            let cur = self.ctx.acp_config.borrow();
+            (cur.harness_id.clone(), cur.use_fal_with_opencode)
+        };
         *self.ctx.acp_config.borrow_mut() = latest_cfg.clone();
-        self.allow_edits_switch
-            .set_active(latest_cfg.allow_openscreen_edits);
+        self.ctx.with_ui_sync(|| {
+            self.allow_edits_switch
+                .set_active(latest_cfg.allow_openscreen_edits);
+        });
 
         // Refresh detection snapshot with latest `fal.ai` key state so Wizard stays in sync.
         let snap = detect_harnesses_for_app(
@@ -1685,9 +1741,7 @@ impl ChatStripPanelWidget {
             self.stack.set_visible_child_name("chat");
             if self.root.get_visible() && !cfg!(test) {
                 if let Some(hid) = latest_cfg.harness_id.clone() {
-                    if let Some(cb) = self.ctx.connect_harness_slot.borrow().as_ref() {
-                        cb(hid, false);
-                    }
+                    self.ctx.trigger_connect_harness(hid, false);
                 }
             }
         }
@@ -1711,7 +1765,8 @@ fn rebuild_wizard_cards(ctx: &AcpPanelCtx) {
 
     let fr = ctx.is_fr();
     let cfg = ctx.acp_config.borrow().clone();
-    let Some(snap) = ctx.detection.borrow().clone() else {
+    let snap = ctx.detection.borrow().clone();
+    let Some(snap) = snap else {
         let loading = gtk4::Label::new(Some(if fr {
             "Détection des agents ACP…"
         } else {
@@ -1948,9 +2003,7 @@ fn rebuild_wizard_cards(ctx: &AcpPanelCtx) {
                         has_fal_api_key(c.vault.as_ref()),
                     );
                     *c.detection.borrow_mut() = Some(snap);
-                    if let Some(f) = c.rebuild_wizard_slot.borrow().clone() {
-                        f();
-                    }
+                    c.trigger_rebuild_wizard();
                 });
             }
 
@@ -1997,9 +2050,7 @@ fn rebuild_wizard_cards(ctx: &AcpPanelCtx) {
                         });
                         return;
                     }
-                    if let Some(cb) = c.connect_harness_slot.borrow().clone() {
-                        cb(hid.clone(), false);
-                    }
+                    c.trigger_connect_harness(hid.clone(), false);
                 });
             }
             act_row.append(&connect_btn);
@@ -2029,9 +2080,7 @@ fn rebuild_wizard_cards(ctx: &AcpPanelCtx) {
                     } else {
                         "Downloading and verifying OpenCode (SHA-256)…"
                     });
-                    if let Some(f) = c.rebuild_wizard_slot.borrow().clone() {
-                        f();
-                    }
+                    c.trigger_rebuild_wizard();
 
                     let dir_w = c.config_dir.clone();
                     let (tx, rx) = mpsc::channel::<Result<PathBuf, String>>();
@@ -2066,18 +2115,14 @@ fn rebuild_wizard_cards(ctx: &AcpPanelCtx) {
                                 } else {
                                     "✓ Installed & SHA-256 verified OpenCode. Click Connect."
                                 });
-                                if let Some(f) = c_poll.rebuild_wizard_slot.borrow().clone() {
-                                    f();
-                                }
+                                c_poll.trigger_rebuild_wizard();
                                 gtk4::glib::ControlFlow::Break
                             }
                             Ok(Err(err)) => {
                                 c_poll.installing_opencode.set(false);
                                 c_poll.wizard_status_label.set_visible(true);
                                 c_poll.wizard_status_label.set_text(&err);
-                                if let Some(f) = c_poll.rebuild_wizard_slot.borrow().clone() {
-                                    f();
-                                }
+                                c_poll.trigger_rebuild_wizard();
                                 gtk4::glib::ControlFlow::Break
                             }
                             Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
@@ -2232,9 +2277,7 @@ fn rebuild_registry_list(ctx: &AcpPanelCtx) {
                 } else {
                     format!("Configured {spec_name} in Custom ACP.")
                 });
-                if let Some(f) = c.rebuild_wizard_slot.borrow().clone() {
-                    f();
-                }
+                c.trigger_rebuild_wizard();
             });
         }
         row_card.append(&use_btn);
@@ -2252,7 +2295,36 @@ fn rebuild_registry_list(ctx: &AcpPanelCtx) {
 fn refresh_header_and_dropdowns(ctx: &AcpPanelCtx) {
     let fr = ctx.is_fr();
     let cfg = ctx.acp_config.borrow().clone();
-    let red = ctx.reducer.borrow();
+    let (
+        connected_agent_name,
+        has_undo,
+        model_labels,
+        selected_model_idx,
+        mode_labels,
+        selected_mode_idx,
+    ) = {
+        let red = ctx.reducer.borrow();
+        let model_labels: Vec<String> = red.models.iter().map(|m| m.name.clone()).collect();
+        let selected_model_idx = red
+            .selected_model_id
+            .as_deref()
+            .and_then(|id| red.models.iter().position(|m| m.id == id))
+            .unwrap_or(0) as u32;
+        let mode_labels: Vec<String> = red.modes.iter().map(|m| m.name.clone()).collect();
+        let selected_mode_idx = red
+            .selected_mode_id
+            .as_deref()
+            .and_then(|id| red.modes.iter().position(|m| m.id == id))
+            .unwrap_or(0) as u32;
+        (
+            red.connected_agent_name.clone(),
+            !red.undo_stack.is_empty(),
+            model_labels,
+            selected_model_idx,
+            mode_labels,
+            selected_mode_idx,
+        )
+    };
     let connected = ctx.is_connected();
 
     let pill_text = if ctx.connecting.get() {
@@ -2267,9 +2339,7 @@ fn refresh_header_and_dropdowns(ctx: &AcpPanelCtx) {
             format!("● Connecting {name}…")
         }
     } else if connected {
-        let name = red
-            .connected_agent_name
-            .clone()
+        let name = connected_agent_name
             .or_else(|| cfg.harness_id.as_deref().map(harness_display_label))
             .unwrap_or_else(|| "ACP".to_string());
         format!("● {name}")
@@ -2296,46 +2366,37 @@ fn refresh_header_and_dropdowns(ctx: &AcpPanelCtx) {
         "openscreen-badge-muted"
     });
 
-    ctx.undo_ai_btn.set_visible(!red.undo_stack.is_empty());
+    ctx.undo_ai_btn.set_visible(has_undo);
 
     // Populate Model & Mode dropdowns only when advertised by the ACP agent.
-    let prev = ctx.dropdown_syncing.replace(true);
-    let has_models = !red.models.is_empty();
-    if has_models {
-        let labels: Vec<&str> = red.models.iter().map(|m| m.name.as_str()).collect();
-        ctx.model_dropdown
-            .set_model(Some(&gtk4::StringList::new(&labels)));
-        let sel = red
-            .selected_model_id
-            .as_deref()
-            .and_then(|id| red.models.iter().position(|m| m.id == id))
-            .unwrap_or(0) as u32;
-        ctx.model_dropdown.set_selected(sel);
-    }
-    ctx.model_dropdown.set_visible(has_models);
+    ctx.with_ui_sync(|| {
+        let has_models = !model_labels.is_empty();
+        if has_models {
+            let labels: Vec<&str> = model_labels.iter().map(String::as_str).collect();
+            ctx.model_dropdown
+                .set_model(Some(&gtk4::StringList::new(&labels)));
+            ctx.model_dropdown.set_selected(selected_model_idx);
+        }
+        ctx.model_dropdown.set_visible(has_models);
 
-    let has_modes = !red.modes.is_empty();
-    if has_modes {
-        let labels: Vec<&str> = red.modes.iter().map(|m| m.name.as_str()).collect();
-        ctx.mode_dropdown
-            .set_model(Some(&gtk4::StringList::new(&labels)));
-        let sel = red
-            .selected_mode_id
-            .as_deref()
-            .and_then(|id| red.modes.iter().position(|m| m.id == id))
-            .unwrap_or(0) as u32;
-        ctx.mode_dropdown.set_selected(sel);
-    }
-    ctx.mode_dropdown.set_visible(has_modes);
-    ctx.model_mode_row.set_visible(has_models || has_modes);
-    ctx.dropdown_syncing.set(prev);
+        let has_modes = !mode_labels.is_empty();
+        if has_modes {
+            let labels: Vec<&str> = mode_labels.iter().map(String::as_str).collect();
+            ctx.mode_dropdown
+                .set_model(Some(&gtk4::StringList::new(&labels)));
+            ctx.mode_dropdown.set_selected(selected_mode_idx);
+        }
+        ctx.mode_dropdown.set_visible(has_modes);
+        ctx.model_mode_row.set_visible(has_models || has_modes);
+    });
 }
 
 fn refresh_auth_banner(ctx: &AcpPanelCtx) {
     while let Some(ch) = ctx.banner_box.first_child() {
         ctx.banner_box.remove(&ch);
     }
-    let Some(banner) = ctx.reducer.borrow().active_banner.clone() else {
+    let banner = ctx.reducer.borrow().active_banner.clone();
+    let Some(banner) = banner else {
         ctx.banner_box.set_visible(false);
         return;
     };
@@ -2430,9 +2491,7 @@ fn refresh_auth_banner(ctx: &AcpPanelCtx) {
                 *c.detection.borrow_mut() = Some(snap);
 
                 if oc_ready && has_fal {
-                    if let Some(cb) = c.connect_harness_slot.borrow().clone() {
-                        cb("opencode".to_string(), true);
-                    }
+                    c.trigger_connect_harness("opencode".to_string(), true);
                 } else {
                     c.stack.set_visible_child_name("wizard");
                     c.wizard_status_label.set_visible(true);
@@ -2574,7 +2633,7 @@ fn refresh_chat_messages(ctx: &AcpPanelCtx) {
 
     // Show quick Reconnect bar if configured harness is currently disconnected.
     if !ctx.is_connected() && !ctx.connecting.get() {
-        if let Some(hid) = ctx.acp_config.borrow().harness_id.clone() {
+        if let Some(hid) = ctx.configured_harness_id() {
             let reconn_card = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
             reconn_card.add_css_class("openscreen-card");
             let info = gtk4::Label::new(Some(&if fr {
@@ -2591,9 +2650,7 @@ fn refresh_chat_messages(ctx: &AcpPanelCtx) {
             {
                 let c = ctx.clone();
                 btn.connect_clicked(move |_| {
-                    if let Some(cb) = c.connect_harness_slot.borrow().clone() {
-                        cb(hid.clone(), false);
-                    }
+                    c.trigger_connect_harness(hid.clone(), false);
                 });
             }
             reconn_card.append(&info);
@@ -3091,11 +3148,9 @@ fn rebuild_history_popover(
                 }
                 load_active_session_into_view(&ctx_c, &dd_c);
                 pop_c.popdown();
-                if let Some(hid) = ctx_c.acp_config.borrow().harness_id.clone() {
+                if let Some(hid) = ctx_c.configured_harness_id() {
                     if !cfg!(test) {
-                        if let Some(cb) = ctx_c.connect_harness_slot.borrow().clone() {
-                            cb(hid, false);
-                        }
+                        ctx_c.trigger_connect_harness(hid, false);
                     }
                 }
             });

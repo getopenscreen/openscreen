@@ -1082,7 +1082,7 @@ public struct EditorCompositionSettings: Equatable, Sendable {
         webcamShadow = appearance.camShadow
         cursorTheme = CursorAssetCatalog.shared.normalizedThemeId(appearance.cursorTheme)
         let rawSize = Double(appearance.cursorSize)
-        cursorScale = max(1.5, min(6.0, rawSize > 10.0 ? rawSize / 50.0 : rawSize))
+        cursorScale = max(0.5, min(6.0, rawSize > 10.0 ? rawSize / 50.0 : rawSize))
         cursorSmoothing = appearance.cursorSmooth ? 0.3 : 0.0
         cursor3D = appearance.cursor3d
         cursorClickBounce = appearance.clickBounce ? 1.0 : 0.0

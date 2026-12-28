@@ -24,10 +24,11 @@ use serde::{Deserialize, Serialize};
 use openscreen_acp::{
     build_enriched_search_paths, build_openscreen_system_prompt, compose_prompt_text,
     detect_custom_harness, detect_harness_with_env, detect_sandbox_kind, fetch_acp_registry_json,
-    opencode_managed_install_spec, prepare_opencode_fal_config, verify_sha256_hex, AcpClientHandle,
-    AcpEvent, AcpLaunchSpec, AuthMethodInfo, DetectionSource, HarnessDetectionStatus, HarnessId,
-    InitializeResult, McpServerSpec, ModeOption, ModelOption, ProjectContextSummary,
-    RegistryAgentSpec, SandboxKind, SearchEnv, TargetOs,
+    opencode_managed_install_spec, parse_checksum_manifest_for_asset, prepare_opencode_fal_config,
+    resolve_checksum_from_spec, verify_sha256_hex, AcpClientHandle, AcpEvent, AcpLaunchSpec,
+    AuthMethodInfo, DetectionSource, HarnessDetectionStatus, HarnessId, InitializeResult,
+    McpServerSpec, ModeOption, ModelOption, ProjectContextSummary, RegistryAgentSpec, SandboxKind,
+    SearchEnv, TargetOs,
 };
 
 use crate::mcp_runtime::AcpLiveMcpHandle;
@@ -215,39 +216,10 @@ pub fn fetch_registry_catalog() -> Result<Vec<RegistryAgentSpec>> {
     fetch_acp_registry_json(None)
 }
 
-/// Parse a `checksums.txt` manifest (GNU `sha256sum` or BSD style) to extract
-/// the 64-character hex SHA-256 digest for `asset_filename`.
+/// Parse a `SHA256SUMS` or `checksums.txt` manifest (GNU `sha256sum` or BSD style)
+/// to extract the 64-character hex SHA-256 digest for `asset_filename`.
 pub fn parse_checksums_txt_for_asset(raw: &str, asset_filename: &str) -> Option<String> {
-    let target = asset_filename.trim();
-    if target.is_empty() {
-        return None;
-    }
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(hash) = parts.next() else {
-            continue;
-        };
-        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            continue;
-        }
-        let Some(file_tok) = parts.next() else {
-            continue;
-        };
-        let cleaned_file = file_tok
-            .trim_start_matches('*')
-            .trim_start_matches("./")
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("");
-        if cleaned_file.eq_ignore_ascii_case(target) {
-            return Some(hash.to_ascii_lowercase());
-        }
-    }
-    None
+    parse_checksum_manifest_for_asset(raw, asset_filename)
 }
 
 fn find_extracted_binary(root: &Path, binary_name: &str) -> Option<PathBuf> {
@@ -310,10 +282,10 @@ fn extract_archive_to_dir(archive_path: &Path, archive_format: &str, dest_dir: &
                         "-NoProfile",
                         "-NonInteractive",
                         "-Command",
-                        "Expand-Archive -Force -LiteralPath $args[0] -DestinationPath $args[1]",
+                        "Expand-Archive -Force -LiteralPath $env:OPENSCREEN_ARCHIVE_SRC -DestinationPath $env:OPENSCREEN_ARCHIVE_DST",
                     ])
-                    .arg(archive_path)
-                    .arg(dest_dir)
+                    .env("OPENSCREEN_ARCHIVE_SRC", archive_path)
+                    .env("OPENSCREEN_ARCHIVE_DST", dest_dir)
                     .creation_flags(CREATE_NO_WINDOW)
                     .stdin(Stdio::null())
                     .output()
@@ -409,21 +381,9 @@ pub fn install_managed_opencode(config_dir: &Path) -> Result<PathBuf> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("invalid OpenCode download URL"))?;
 
-    let checksums_bytes = crate::updater::fetch_url_bytes(&spec.checksums_url, 20)
-        .with_context(|| {
-            format!(
-                "failed to download OpenCode checksums from {} (check internet connectivity)",
-                spec.checksums_url
-            )
-        })?;
-    let checksums_text = String::from_utf8(checksums_bytes)
-        .context("OpenCode checksums.txt response was not valid UTF-8")?;
-    let expected_sha256 = parse_checksums_txt_for_asset(&checksums_text, asset_filename)
-        .ok_or_else(|| {
-            anyhow!(
-                "OpenCode checksums.txt did not contain a SHA-256 entry for `{asset_filename}`"
-            )
-        })?;
+    let expected_sha256 = resolve_checksum_from_spec(&spec, asset_filename, |url| {
+        crate::updater::fetch_url_bytes(url, 20)
+    })?;
 
     let install_dir = config_dir.join("tools").join("opencode");
     fs::create_dir_all(&install_dir)
@@ -1173,5 +1133,156 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 *./opencode-lin
         let dbg = format!("{req:?}");
         assert!(!dbg.contains("fal_super_secret_do_not_log_999"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    /// Minimal valid uncompressed (STORE, method 0) ZIP archive containing one file.
+    fn build_stored_zip(entry_name: &str, data: &[u8]) -> Vec<u8> {
+        // Standard IEEE 802.3 CRC-32.
+        let mut crc: u32 = 0xffff_ffff;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        let crc = !crc;
+        let name_bytes = entry_name.as_bytes();
+        let name_len = name_bytes.len() as u16;
+        let data_len = data.len() as u32;
+
+        let mut out = Vec::new();
+        // Local file header.
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method = STORE
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        let cd_offset = out.len() as u32;
+        // Central directory header.
+        out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method = STORE
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        out.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        out.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+        out.extend_from_slice(name_bytes);
+
+        let cd_size = (out.len() as u32) - cd_offset;
+        // End of central directory.
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk num
+        out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+        out.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+        out.extend_from_slice(&1u16.to_le_bytes()); // total entries
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        out
+    }
+
+    #[test]
+    fn extract_archive_and_locate_opencode_binary_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("os_acp_arc_{}", next_unique_id("z")));
+        fs::create_dir_all(&dir).unwrap();
+
+        let bin_name = if cfg!(windows) {
+            "opencode.exe"
+        } else {
+            "opencode"
+        };
+        let payload = b"#!/bin/sh\necho opencode-smoke\n";
+
+        // Test `.zip` extraction (used on Windows and macOS, plus Linux when `unzip` is present).
+        let should_test_zip = cfg!(any(windows, target_os = "macos"))
+            || Command::new("unzip")
+                .arg("-v")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+        if should_test_zip {
+            let zip_bytes = build_stored_zip(bin_name, payload);
+            let zip_path = dir.join("opencode-test.zip");
+            fs::write(&zip_path, &zip_bytes).unwrap();
+
+            let extract_dir = dir.join("extracted-zip");
+            extract_archive_to_dir(&zip_path, "zip", &extract_dir).unwrap();
+            let found =
+                find_extracted_binary(&extract_dir, bin_name).expect("extracted zip binary");
+            assert_eq!(fs::read(&found).unwrap(), payload);
+        }
+
+        // Test `.tar.gz` extraction (used on Linux, and supported on all OSes with `tar`).
+        let src_dir = dir.join("src-tar");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join(bin_name), payload).unwrap();
+        let tgz_path = dir.join("opencode-test.tar.gz");
+        let tar_pack = Command::new("tar")
+            .arg("-czf")
+            .arg(&tgz_path)
+            .arg("-C")
+            .arg(&src_dir)
+            .arg(bin_name)
+            .stdin(Stdio::null())
+            .output();
+        if let Ok(out) = tar_pack {
+            if out.status.success() {
+                let extract_dir = dir.join("extracted-tgz");
+                extract_archive_to_dir(&tgz_path, "tar.gz", &extract_dir).unwrap();
+                let found = find_extracted_binary(&extract_dir, bin_name)
+                    .expect("extracted tar.gz binary");
+                assert_eq!(fs::read(&found).unwrap(), payload);
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "live network check against anomalyco/opencode GitHub release SHA256SUMS"]
+    fn live_opencode_sha256sums_smoke() {
+        for (os, arch) in [
+            (TargetOs::Windows, "x86_64"),
+            (TargetOs::Windows, "aarch64"),
+            (TargetOs::MacOs, "aarch64"),
+            (TargetOs::MacOs, "x86_64"),
+            (TargetOs::Linux, "x86_64"),
+            (TargetOs::Linux, "aarch64"),
+        ] {
+            let spec = opencode_managed_install_spec(os, arch).unwrap();
+            let asset = spec.download_url.rsplit('/').next().unwrap();
+            let sha = resolve_checksum_from_spec(&spec, asset, |url| {
+                crate::updater::fetch_url_bytes(url, 20)
+            })
+            .unwrap_or_else(|e| panic!("failed resolving SHA256SUMS for {asset}: {e:#}"));
+            assert_eq!(sha.len(), 64, "invalid sha256 length for {asset}: {sha}");
+            assert!(sha.chars().all(|c| c.is_ascii_hexdigit()));
+            println!("LIVE OK: {asset} -> {sha}");
+        }
     }
 }

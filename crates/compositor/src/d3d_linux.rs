@@ -179,7 +179,7 @@ async fn create_async(want: Backend) -> Result<Gpu> {
         info.device_type,
         info.backend,
         got,
-        if dmabuf_export { "actif" } else { "indisponible" }
+        if dmabuf_export { "active" } else { "unavailable" }
     );
     Ok(Gpu {
         device,

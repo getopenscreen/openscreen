@@ -19,6 +19,7 @@ struct TranscriptWritingView: View {
         VStack(spacing: 7) {
             if let clip = narration.sheet?.untranscribed, !narration.busy {
                 Button {
+                    guard services.confirmSttModelDownloadIfNeeded(i18n: i18n) else { return }
                     let language = services.settings.ttsAudioConfig.sttLanguage
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     narration.transcribe(clipID: clip, language: language.isEmpty ? "auto" : language)

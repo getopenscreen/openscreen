@@ -649,7 +649,8 @@ impl ZeroCopyGpuPipeline {
         );
 
         let close_r = local(hud.close_btn);
-        let close_hov = is_hov(&HudHitAction::CloseHud) && !locked;
+        let close_locked = hud.is_action_locked(&HudHitAction::CloseHud);
+        let close_hov = is_hov(&HudHitAction::CloseHud) && !close_locked;
         if close_hov {
             self.fill_round(close_r, r_btn, &quit_hover_b);
         }
@@ -658,7 +659,7 @@ impl ZeroCopyGpuPipeline {
             close_r.x + close_r.width * 0.5,
             close_r.y + close_r.height * 0.5,
             14.5,
-            dim(if close_hov { red_col } else { muted }, locked),
+            dim(if close_hov { red_col } else { muted }, close_locked),
         );
 
         // ── 2. Floating Popover (`Source Selector` / `Device Settings` / `Language Menu`) ──

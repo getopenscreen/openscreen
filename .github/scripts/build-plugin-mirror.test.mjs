@@ -19,6 +19,8 @@ beforeEach(() => {
 		'{ "name": "openscreen", "version": "2.4.0", "network": { "hosts": ["github.com"] } }\n',
 	);
 	write(".mcp.json", '{ "mcpServers": {} }\n');
+	write(".claude-plugin/icon.png", "png");
+	write(".codex-plugin/plugin.json", '{ "interface": { "logo": "./.claude-plugin/icon.png" } }\n');
 	write("scripts/server.mjs", "#!/usr/bin/env node\n");
 	write("evals/README.md", "graders\n");
 	write("skills/demo/scripts/capture.mjs", "export {};\n");
@@ -56,6 +58,8 @@ describe("buildPluginMirror", () => {
 		const out = join(dir, "out");
 		const files = buildPluginMirror(join(dir, "plugin"), out, { edition: "full" });
 		expect(files).toContain(".mcp.json");
+		expect(files).toContain(".codex-plugin/plugin.json");
+		expect(files).toContain(".claude-plugin/icon.png");
 		expect(files).toContain("skills/demo/scripts/capture.mjs");
 		expect(existsSync(join(out, "evals"))).toBe(false);
 		expect(readFileSync(join(out, "skills/demo/SKILL.md"), "utf8")).toContain(
@@ -65,6 +69,13 @@ describe("buildPluginMirror", () => {
 
 	it("refuses directory text that still points at what the edition drops", () => {
 		write("skills/demo/SKILL.md", "Run capture.mjs.\n");
+		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
+			/still mentions/,
+		);
+	});
+
+	it("refuses directory text that names the icon", () => {
+		write("skills/demo/SKILL.md", "See .claude-plugin/icon.png.\n");
 		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
 			/still mentions/,
 		);

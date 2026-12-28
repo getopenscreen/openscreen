@@ -1064,7 +1064,7 @@ pub(super) fn read_effective_editor_settings(doc: &AxcutDocument) -> EffectiveEd
             auto_hide: get_bool("cursorAutoHide", false),
             theme: cursor_theme,
             as_arrow,
-            size: get_f64("cursorSize", 1.5, 6.0, 3.6),
+            size: get_f64("cursorSize", 0.5, 6.0, 3.6),
             smoothing: get_f64("cursorSmoothing", 0.0, 1.0, 0.3),
             motion_blur: get_f64("cursorMotionBlur", 0.0, 1.0, 0.35),
             click_bounce: get_f64("cursorClickBounce", 0.0, 2.0, 1.0),

@@ -484,18 +484,8 @@ impl WgcCaptureProcess {
             if let Some(h) = stderr_thread {
                 let _ = h.join();
             }
-            let err_tail = stderr_lines
-                .lock()
-                .map(|v| {
-                    v.iter()
-                        .rev()
-                        .find(|l| l.contains("ERROR:"))
-                        .cloned()
-                        .or_else(|| v.last().cloned())
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-            bail!("wgc-capture failed to start ({status_desc}): {err_tail}");
+            let lines = stderr_lines.lock().map(|v| v.clone()).unwrap_or_default();
+            return Err(format_wgc_start_failure(&status_desc, &lines));
         }
 
         Ok(Self {
@@ -550,18 +540,15 @@ impl WgcCaptureProcess {
     pub fn has_exited_unexpectedly(&mut self) -> Option<String> {
         match self.child.try_wait() {
             Ok(Some(status)) => {
-                let err_tail = self
+                let lines = self
                     .stderr_lines
                     .lock()
-                    .ok()
-                    .and_then(|v| {
-                        v.iter()
-                            .rev()
-                            .find(|l| l.contains("ERROR:"))
-                            .cloned()
-                            .or_else(|| v.last().cloned())
-                    })
+                    .map(|v| v.clone())
                     .unwrap_or_default();
+                if is_windows_microphone_blocked_stderr(&lines) {
+                    return Some(WindowsMicrophoneBlockedError.to_string());
+                }
+                let err_tail = select_stderr_error_tail(&lines);
                 Some(format!("wgc-capture exited unexpectedly ({status}): {err_tail}"))
             }
             _ => None,
@@ -2040,6 +2027,97 @@ pub use openscreen_app::auto_zoom::{
     plan_auto_zooms_from_cursor_json, plan_auto_zooms_from_cursor_str,
 };
 
+/// Windows Settings URI that opens Privacy & security > Microphone directly.
+pub const WINDOWS_MIC_PRIVACY_SETTINGS_URL: &str = "ms-settings:privacy-microphone";
+
+/// Returned when `wgc-capture.exe` fails because Windows privacy settings blocked
+/// microphone access (`E_ACCESSDENIED` / `hr=0x80070005`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowsMicrophoneBlockedError;
+
+impl std::fmt::Display for WindowsMicrophoneBlockedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(windows_microphone_blocked_message("en"))
+    }
+}
+
+impl std::error::Error for WindowsMicrophoneBlockedError {}
+
+/// Localized status/banner text when Windows privacy settings refuse the microphone.
+pub fn windows_microphone_blocked_message(locale: &str) -> &'static str {
+    if locale.starts_with("fr") {
+        "Windows bloque le micro. Autorisez-le ou coupez le micro pour enregistrer."
+    } else {
+        "Windows is blocking the microphone. Allow it, or turn the microphone off to record."
+    }
+}
+
+/// Localized confirmation prompt offering to open Windows Microphone privacy settings.
+pub fn windows_microphone_blocked_prompt(locale: &str) -> &'static str {
+    if locale.starts_with("fr") {
+        "Windows bloque le micro. Autorisez-le ou coupez le micro pour enregistrer.\n\nOuvrir les paramètres de confidentialité du micro Windows maintenant ?"
+    } else {
+        "Windows is blocking the microphone. Allow it, or turn the microphone off to record.\n\nOpen Windows Microphone privacy settings now?"
+    }
+}
+
+/// Localized fallback instructions if `ms-settings:privacy-microphone` fails to launch.
+pub fn windows_microphone_settings_failed_message(locale: &str) -> &'static str {
+    if locale.starts_with("fr") {
+        "Impossible d'ouvrir les paramètres. Dans Windows, allez dans Confidentialité et sécurité > Microphone."
+    } else {
+        "Could not open the settings. In Windows, go to Privacy & security > Microphone."
+    }
+}
+
+/// Inspects ALL captured stderr lines from `wgc-capture.exe` to detect `E_ACCESSDENIED`
+/// (`0x80070005`) specifically on microphone capture (handling both legacy
+/// `Initialize(loopback)` + `Failed to initialize WASAPI microphone capture` output and
+/// the explicit `Microphone access denied` diagnostic, even when followed by trailing
+/// `ERROR:` lines).
+pub fn is_windows_microphone_blocked_stderr(lines: &[String]) -> bool {
+    let mut has_access_denied = false;
+    let mut has_microphone_context = false;
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("hr=0x80070005") || lower.contains("0x80070005") {
+            has_access_denied = true;
+        }
+        if lower.contains("microphone access denied")
+            || lower.contains("wasapi microphone capture")
+            || lower.contains("iaudioclient::initialize(microphone)")
+        {
+            has_microphone_context = true;
+        }
+    }
+    has_access_denied && has_microphone_context
+}
+
+fn select_stderr_error_tail(lines: &[String]) -> String {
+    lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("ERROR:"))
+        .cloned()
+        .or_else(|| lines.last().cloned())
+        .unwrap_or_default()
+}
+
+/// Format a `wgc-capture.exe` startup failure from all captured stderr lines, preserving
+/// `WindowsMicrophoneBlockedError` whenever Windows privacy denied microphone access.
+pub fn format_wgc_start_failure(status_desc: &str, stderr_lines: &[String]) -> anyhow::Error {
+    if is_windows_microphone_blocked_stderr(stderr_lines) {
+        return anyhow::Error::new(WindowsMicrophoneBlockedError);
+    }
+    let err_tail = select_stderr_error_tail(stderr_lines);
+    anyhow::anyhow!("wgc-capture failed to start ({status_desc}): {err_tail}")
+}
+
+/// Returns `true` when `err` represents a Windows privacy blocked-microphone failure.
+pub fn is_windows_microphone_blocked_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<WindowsMicrophoneBlockedError>().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2419,5 +2497,63 @@ mod tests {
             "truncated MP4 without moov must be rejected before attaching cameraTrack"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_microphone_blocked_detects_access_denied_across_multiline_stderr_with_trailing_errors()
+    {
+        // Legacy wgc-capture stderr where hr=0x80070005 is on an earlier line and followed
+        // by multiple subsequent ERROR: lines (keeping only the last ERROR: line would miss it).
+        let legacy_multiline = vec![
+            "INFO: Starting WGC capture".to_string(),
+            "ERROR: IAudioClient::Initialize(loopback) failed (hr=0x80070005)".to_string(),
+            "ERROR: Failed to initialize WASAPI microphone capture".to_string(),
+            "ERROR: Capture pipeline aborted before first frame".to_string(),
+        ];
+        assert!(is_windows_microphone_blocked_stderr(&legacy_multiline));
+        let err = format_wgc_start_failure("exited with 1", &legacy_multiline);
+        assert!(is_windows_microphone_blocked_error(&err));
+        assert_eq!(err.to_string(), windows_microphone_blocked_message("en"));
+
+        // Updated wgc-capture diagnostic with explicit microphone privacy message + trailing ERROR.
+        let new_diagnostic = vec![
+            "ERROR: Microphone access denied by Windows privacy settings (hr=0x80070005)"
+                .to_string(),
+            "ERROR: Failed to initialize WASAPI microphone capture".to_string(),
+            "ERROR: Exiting with code 1".to_string(),
+        ];
+        assert!(is_windows_microphone_blocked_stderr(&new_diagnostic));
+        assert!(is_windows_microphone_blocked_error(
+            &format_wgc_start_failure("exited with 1", &new_diagnostic)
+        ));
+
+        // Refused system audio loopback must NOT be misclassified as blocked microphone.
+        let loopback_denied = vec![
+            "ERROR: IAudioClient::Initialize(loopback) failed (hr=0x80070005)".to_string(),
+            "ERROR: Failed to initialize WASAPI loopback capture".to_string(),
+        ];
+        assert!(!is_windows_microphone_blocked_stderr(&loopback_denied));
+        let loopback_err = format_wgc_start_failure("exited with 1", &loopback_denied);
+        assert!(!is_windows_microphone_blocked_error(&loopback_err));
+        assert!(loopback_err
+            .to_string()
+            .contains("Failed to initialize WASAPI loopback capture"));
+
+        // Non-E_ACCESSDENIED microphone failure (e.g. device in use) must NOT trigger privacy UX.
+        let mic_in_use = vec![
+            "ERROR: IAudioClient::Initialize(microphone) failed (hr=0x8889000a)".to_string(),
+            "ERROR: Failed to initialize WASAPI microphone capture".to_string(),
+        ];
+        assert!(!is_windows_microphone_blocked_stderr(&mic_in_use));
+        assert!(!is_windows_microphone_blocked_error(
+            &format_wgc_start_failure("exited with 1", &mic_in_use)
+        ));
+
+        // Localized EN / FR messages and privacy URI.
+        assert_eq!(WINDOWS_MIC_PRIVACY_SETTINGS_URL, "ms-settings:privacy-microphone");
+        assert!(windows_microphone_blocked_message("fr").contains("micro"));
+        assert!(windows_microphone_blocked_prompt("en").contains("Microphone privacy settings"));
+        assert!(windows_microphone_settings_failed_message("en")
+            .contains("Privacy & security > Microphone"));
     }
 }

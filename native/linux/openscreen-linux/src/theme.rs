@@ -978,6 +978,11 @@ window.openscreen-hud-window {{
     background-color: transparent;
     box-shadow: none;
 }}
+window.openscreen-hud-panel {{
+    background-color: {osd_popover_bg};
+    color: #e6e9ef;
+    box-shadow: none;
+}}
 .openscreen-hud-bar,
 .osd.openscreen-hud-bar {{
     background-color: {osd_bg};
@@ -987,6 +992,17 @@ window.openscreen-hud-window {{
     padding: 6px {r_hud_pad}px;
     color: #f5f7fa;
     box-shadow: {hud_bar_shadow};
+}}
+/* Hyprland draws its own border and corner rounding around every floating window;
+   draw the bar and settings panel square and flat inside the compositor's frame. */
+.openscreen-hud-bar.openscreen-hud-framed,
+.osd.openscreen-hud-bar.openscreen-hud-framed,
+window.openscreen-hud-panel.openscreen-hud-framed,
+popover.openscreen-hud-popover.openscreen-hud-framed > contents,
+.openscreen-popover-surface.openscreen-hud-framed {{
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
 }}
 .openscreen-hud-bar-vertical,
 .osd.openscreen-hud-bar-vertical {{

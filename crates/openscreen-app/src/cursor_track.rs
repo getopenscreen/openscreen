@@ -436,8 +436,9 @@ pub fn build_cursor_track(
 }
 
 /// Return deduplicated candidate sidecar file paths for `video_path`, following
-/// `<video_path>.cursor.json` first and sibling `<stem>.cursor.json` conventions used across
-/// `auto_zoom.rs` and `scene_assets.rs`.
+/// `<video_path>.cursor.json` first, sibling `<stem>.cursor.json` conventions used across
+/// `auto_zoom.rs` and `scene_assets.rs`, and `<video_path>.pointer.json` (painted-in system
+/// cursor telemetry on Hyprland, used for auto-zoom/agent activity without drawing a second cursor).
 pub fn sidecar_candidates_for(video_path: &Path) -> Vec<PathBuf> {
     let resolved = if video_path.is_absolute() {
         video_path.to_path_buf()
@@ -446,7 +447,7 @@ pub fn sidecar_candidates_for(video_path: &Path) -> Vec<PathBuf> {
             &video_path.to_string_lossy(),
         ))
     };
-    let mut candidates = Vec::with_capacity(3);
+    let mut candidates = Vec::with_capacity(4);
     let direct = PathBuf::from(format!("{}.cursor.json", resolved.display()));
     candidates.push(direct);
 
@@ -462,6 +463,10 @@ pub fn sidecar_candidates_for(video_path: &Path) -> Vec<PathBuf> {
         if !candidates.contains(&sibling) {
             candidates.push(sibling);
         }
+    }
+    let pointer = PathBuf::from(format!("{}.pointer.json", resolved.display()));
+    if !candidates.contains(&pointer) {
+        candidates.push(pointer);
     }
     candidates
 }
@@ -837,6 +842,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(probe_asset_cursor_telemetry(Some(&sibling_vid)), Some(true));
+
+        // 7. Painted-in `<video>.pointer.json` fallback (Hyprland system-cursor takes).
+        let pointer_vid = dir.join("painted.mp4");
+        std::fs::write(&pointer_vid, b"stub").unwrap();
+        std::fs::write(
+            format!("{}.pointer.json", pointer_vid.display()),
+            r#"{"version":2,"samples":[{"timeMs":10,"cx":0.25,"cy":0.75,"interactionType":"click"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(probe_asset_cursor_telemetry(Some(&pointer_vid)), Some(true));
+        let ptr_status = read_cursor_track_from_video_path(Some(&pointer_vid), &clips, &[], &opts);
+        match ptr_status {
+            CursorReadStatus::Ok(rep) => {
+                assert_eq!(rep.sample_count, 1);
+                assert_eq!(rep.points[0].kind.as_deref(), Some("click"));
+            }
+            other => panic!("expected Ok from .pointer.json, got {other:?}"),
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -280,6 +280,54 @@
 					"forbid": ["translate_segments_via_llm"]
 				}
 			}
+		},
+		{
+			"id": "linux-pipewire-4k60-perf",
+			"commandId": "cap.linux_pipewire_4k60",
+			"states": [],
+			"platforms": {
+				"linux": {
+					"files": ["electron/native/pipewire-capture/src/dmabuf_import.rs"],
+					"pattern": "fn dmabuf_size\\(",
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "linux-pipewire-sse41-sws",
+			"commandId": "cap.linux_pipewire_sws_sse41",
+			"states": [],
+			"platforms": {
+				"linux": {
+					"files": ["electron/native/pipewire-capture/src/shim.rs"],
+					"pattern": "stream_copy_sse41",
+					"min": 1
+				}
+			}
+		},
+		{
+			"id": "linux-device-settings-release",
+			"commandId": "hud.linux_device_settings_release",
+			"states": [],
+			"platforms": {
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/widgets/hud.rs"],
+					"pattern": "release_device_settings_streams\\(",
+					"min": 3
+				}
+			}
+		},
+		{
+			"id": "linux-hyprland-gating",
+			"commandId": "hud.linux_hyprland_ipc_gating",
+			"states": [],
+			"platforms": {
+				"linux": {
+					"files": ["native/linux/openscreen-linux/src/hyprland.rs"],
+					"pattern": "HYPRLAND_INSTANCE_SIGNATURE",
+					"min": 1
+				}
+			}
 		}
 	],
 	"interactions": [],

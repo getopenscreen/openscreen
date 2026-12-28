@@ -47,6 +47,15 @@ impl CursorCaptureMode {
         }
     }
 
+    pub fn parse_mode(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "metadata" => Some(Self::Metadata),
+            "embedded" => Some(Self::Embedded),
+            "hidden" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+
     pub fn to_portal(self) -> PortalCursorMode {
         match self {
             Self::Metadata => PortalCursorMode::Metadata,
@@ -108,6 +117,13 @@ pub struct NativeLinuxRecordingRequest {
     pub sample_interval_ms: Option<u64>,
     #[serde(default)]
     pub defer_start: bool,
+    /// One-shot token from a discarded Hyprland take's `source-selected`, for Restart only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_token: Option<String>,
+    /// Ask for a persistent ScreenCast grant so Restart can replay without stalling behind
+    /// xdg-desktop-portal-hyprland's 25 s session close. Only set under Hyprland.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub persist_grant: bool,
     #[serde(default)]
     pub probe_only: bool,
     pub video: VideoCaptureConfig,
@@ -153,6 +169,8 @@ impl Default for NativeLinuxRecordingRequest {
             cursor_mode: Some(CursorCaptureMode::Metadata.as_str().to_string()),
             sample_interval_ms: Some(16),
             defer_start: false,
+            restore_token: None,
+            persist_grant: false,
             probe_only: false,
             video: VideoCaptureConfig {
                 fps: 60,
@@ -206,6 +224,8 @@ pub enum PipeWireHelperEvent {
         position_x: Option<i32>,
         #[serde(default)]
         position_y: Option<i32>,
+        #[serde(default)]
+        restore_token: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     StreamStarted {
@@ -219,6 +239,8 @@ pub enum PipeWireHelperEvent {
         position_x: Option<i32>,
         #[serde(default)]
         position_y: Option<i32>,
+        #[serde(default)]
+        restore_token: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     CursorSample {
@@ -386,6 +408,8 @@ pub struct FinishedRecording {
 #[derive(Debug, Default)]
 struct CaptureSessionShared {
     source_selected: bool,
+    negotiated_cursor_mode: Option<CursorCaptureMode>,
+    restore_token: Option<String>,
     capture_started_ms: Option<u64>,
     stream_width: i32,
     stream_height: i32,
@@ -723,10 +747,23 @@ impl PipeWireCaptureProcess {
                         {
                             let mut st = shared_out.lock().expect("capture shared mutex");
                             match &ev {
-                                PipeWireHelperEvent::SourceSelected { source_kind, .. } => {
+                                PipeWireHelperEvent::Ready { cursor_mode, .. } => {
+                                    if let Some(parsed) = CursorCaptureMode::parse_mode(cursor_mode)
+                                    {
+                                        st.negotiated_cursor_mode = Some(parsed);
+                                    }
+                                }
+                                PipeWireHelperEvent::SourceSelected {
+                                    source_kind,
+                                    restore_token,
+                                    ..
+                                } => {
                                     st.source_selected = true;
                                     if source_kind.is_some() {
                                         st.source_kind = source_kind.clone();
+                                    }
+                                    if restore_token.is_some() {
+                                        st.restore_token = restore_token.clone();
                                     }
                                 }
                                 PipeWireHelperEvent::StreamStarted {
@@ -951,6 +988,21 @@ impl PipeWireCaptureProcess {
             .source_selected
     }
 
+    pub fn restore_token(&self) -> Option<String> {
+        self.shared
+            .lock()
+            .expect("restore token mutex")
+            .restore_token
+            .clone()
+    }
+
+    pub fn negotiated_cursor_mode(&self) -> Option<CursorCaptureMode> {
+        self.shared
+            .lock()
+            .expect("negotiated cursor mode mutex")
+            .negotiated_cursor_mode
+    }
+
     pub fn last_error(&self) -> Option<String> {
         self.shared.lock().expect("err mutex").last_error.clone()
     }
@@ -1006,27 +1058,38 @@ impl PipeWireCaptureProcess {
                     .unwrap_or_else(|| "No recording was written".into())
             );
         }
-        let (samples, assets, width, height, fps, source_kind, stopped_dur_ms) = {
-            let st = self.shared.lock().expect("finalize mutex");
-            (
-                st.samples.clone(),
-                st.assets.values().cloned().collect::<Vec<_>>(),
-                st.stream_width,
-                st.stream_height,
-                st.stream_fps,
-                st.source_kind.clone(),
-                st.stopped_duration_ms,
-            )
-        };
+        let (samples, assets, negotiated_cursor_mode, width, height, fps, source_kind, stopped_dur_ms) =
+            {
+                let st = self.shared.lock().expect("finalize mutex");
+                (
+                    st.samples.clone(),
+                    st.assets.values().cloned().collect::<Vec<_>>(),
+                    st.negotiated_cursor_mode,
+                    st.stream_width,
+                    st.stream_height,
+                    st.stream_fps,
+                    st.source_kind.clone(),
+                    st.stopped_duration_ms,
+                )
+            };
 
+        // When the portal painted the cursor into the pixels (`embedded`) yet the helper
+        // still collected positions (Hyprland IPC), keep them in `<video>.pointer.json`
+        // rather than `.cursor.json`: auto-zoom and click sounds consume them, while the
+        // compositor sees `painted_in = true` and draws no second cursor over the first.
         let cursor_sidecar_path = if !samples.is_empty() && !self.output_path.as_os_str().is_empty()
         {
-            let path = cursor_sidecar_path_for(&self.output_path);
+            let painted_in = negotiated_cursor_mode == Some(CursorCaptureMode::Embedded);
+            let path = if painted_in {
+                pointer_sidecar_path_for(&self.output_path)
+            } else {
+                cursor_sidecar_path_for(&self.output_path)
+            };
             let sidecar = CursorSidecarV2 {
                 version: 2,
                 provider: "pipewire",
                 samples,
-                assets,
+                assets: if painted_in { Vec::new() } else { assets },
             };
             if let Ok(json) = serde_json::to_string_pretty(&sidecar) {
                 let _ = std::fs::write(&path, json);
@@ -1091,6 +1154,7 @@ pub fn delete_take(screen_path: &Path, webcam_path: Option<&Path>) {
     if !screen_path.as_os_str().is_empty() {
         let _ = std::fs::remove_file(screen_path);
         let _ = std::fs::remove_file(cursor_sidecar_path_for(screen_path));
+        let _ = std::fs::remove_file(pointer_sidecar_path_for(screen_path));
         for sound in openscreen_app::take_sounds::files(screen_path) {
             let _ = std::fs::remove_file(sound);
         }
@@ -1103,6 +1167,13 @@ pub fn delete_take(screen_path: &Path, webcam_path: Option<&Path>) {
 pub fn cursor_sidecar_path_for(screen_path: &Path) -> PathBuf {
     let mut os = screen_path.as_os_str().to_os_string();
     os.push(".cursor.json");
+    PathBuf::from(os)
+}
+
+/// Painted-in pointer telemetry sidecar (`<video>.pointer.json`, Hyprland embedded-cursor takes).
+pub fn pointer_sidecar_path_for(screen_path: &Path) -> PathBuf {
+    let mut os = screen_path.as_os_str().to_os_string();
+    os.push(".pointer.json");
     PathBuf::from(os)
 }
 
@@ -1582,6 +1653,9 @@ impl LiveMicLevelMeter {
         let pid_slot = Arc::clone(&child_pid);
 
         let worker = std::thread::spawn(move || {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
             let resolved_dev = device_name
                 .as_deref()
                 .map(str::trim)
@@ -1615,11 +1689,19 @@ impl LiveMicLevelMeter {
             else {
                 return;
             };
-            *pid_slot.lock().expect("vu pid mutex") = Some(child.id());
+            {
+                let mut guard = pid_slot.lock().expect("vu pid mutex");
+                if stop.load(Ordering::Acquire) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                *guard = Some(child.id());
+            }
 
             if let Some(mut stdout) = child.stdout.take() {
                 let mut buf = [0u8; 2048];
-                while !stop.load(Ordering::Relaxed) {
+                while !stop.load(Ordering::Acquire) {
                     match stdout.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
@@ -1644,6 +1726,7 @@ impl LiveMicLevelMeter {
             }
             let _ = child.kill();
             let _ = child.wait();
+            *pid_slot.lock().expect("vu pid clear mutex") = None;
         });
 
         Self {
@@ -1659,7 +1742,7 @@ impl LiveMicLevelMeter {
     }
 
     pub fn stop(&self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        self.stop_flag.store(true, Ordering::Release);
         if let Some(pid) = *self.child_pid.lock().expect("vu stop mutex") {
             // SAFETY: terminating our own child process `parec`/`pw-record`.
             unsafe {
@@ -2020,5 +2103,64 @@ Source #52
         assert!(no_preview
             .join(" ")
             .contains("-input_format mjpeg -video_size 1280x720 -framerate 30 -i /dev/video2"));
+    }
+
+    #[test]
+    fn hyprland_restore_token_persist_grant_and_pointer_sidecar_contracts() {
+        // Default request omits restoreToken and persistGrant so GNOME/KDE/X11 stay unpersisted.
+        let default_req = NativeLinuxRecordingRequest::default();
+        let default_json = serde_json::to_value(&default_req).unwrap();
+        assert!(default_json.get("restoreToken").is_none());
+        assert!(default_json.get("persistGrant").is_none());
+
+        // Hyprland restart request serializes both restoreToken and persistGrant cleanly.
+        let hypr_req = NativeLinuxRecordingRequest {
+            restore_token: Some("tok-hypr-1".into()),
+            persist_grant: true,
+            ..Default::default()
+        };
+        let hypr_json = serde_json::to_value(&hypr_req).unwrap();
+        assert_eq!(hypr_json["restoreToken"], "tok-hypr-1");
+        assert_eq!(hypr_json["persistGrant"], true);
+
+        // SourceSelected parses optional restoreToken from helper NDJSON.
+        let ev = parse_helper_event_line(
+            r#"{"event":"source-selected","timestampMs":10,"nodeId":42,"sourceKind":"monitor","restoreToken":"tok-next"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev,
+            PipeWireHelperEvent::SourceSelected {
+                restore_token: Some(ref t),
+                ..
+            } if t == "tok-next"
+        ));
+
+        // Cursor mode parsing handles hidden (Hyprland IPC) + metadata + embedded.
+        assert_eq!(
+            CursorCaptureMode::parse_mode("hidden"),
+            Some(CursorCaptureMode::Hidden)
+        );
+        assert_eq!(
+            CursorCaptureMode::parse_mode("embedded"),
+            Some(CursorCaptureMode::Embedded)
+        );
+        assert_eq!(
+            CursorCaptureMode::parse_mode("metadata"),
+            Some(CursorCaptureMode::Metadata)
+        );
+
+        // delete_take removes video, .cursor.json, and .pointer.json alike.
+        let tmp = std::env::temp_dir().join(format!("os_ptr_del_{}", next_unique_id("d")));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let vid = tmp.join("take.mp4");
+        let ptr = pointer_sidecar_path_for(&vid);
+        std::fs::write(&vid, b"mp4").unwrap();
+        std::fs::write(&ptr, b"{}").unwrap();
+        assert!(ptr.is_file());
+        delete_take(&vid, None);
+        assert!(!vid.exists());
+        assert!(!ptr.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

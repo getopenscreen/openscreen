@@ -10,6 +10,7 @@ pub mod compositor_bridge;
 pub mod desktop;
 pub mod exporter;
 pub mod gpu_surface;
+pub mod hyprland;
 pub mod i18n;
 pub mod icons;
 pub mod secrets_linux;

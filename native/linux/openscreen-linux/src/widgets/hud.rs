@@ -307,6 +307,87 @@ fn hud_orientation_image(vertical: bool, size_px: i32, color_hex: &str) -> gtk4:
     hud_svg_image(&svg, size_px, "object-rotate-right-symbolic")
 }
 
+/// Pure SSOT guard coordinating recording start / restart exclusivity and one-shot
+/// Hyprland ScreenCast restore-token replay (#1406).
+///
+/// Restart clears `recording` before the next take begins waiting on the portal;
+/// without this guard a Record press in that window spawns overlapping capture
+/// helpers that stall behind `xdg-desktop-portal-hyprland`'s picker.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RecordingStartGuard {
+    restarting: bool,
+    countdown_active: bool,
+    recording_active: bool,
+    capture_in_flight: bool,
+    pending_restart_restore_token: Option<String>,
+}
+
+impl RecordingStartGuard {
+    /// Returns `true` only when idle with no restart, countdown, or capture in flight.
+    pub fn can_start_fresh(&self) -> bool {
+        !self.restarting
+            && !self.countdown_active
+            && !self.recording_active
+            && !self.capture_in_flight
+    }
+
+    pub fn is_restarting(&self) -> bool {
+        self.restarting
+    }
+
+    /// Enter Restart transition. Returns `false` if a restart is already in flight.
+    /// Retains `restore_token` in memory ONLY when `persist_for_hyprland` is `true`.
+    pub fn begin_restart(
+        &mut self,
+        restore_token: Option<String>,
+        persist_for_hyprland: bool,
+    ) -> bool {
+        if self.restarting {
+            return false;
+        }
+        self.restarting = true;
+        self.recording_active = false;
+        self.capture_in_flight = false;
+        self.countdown_active = false;
+        self.pending_restart_restore_token = if persist_for_hyprland {
+            restore_token.filter(|t| !t.trim().is_empty())
+        } else {
+            None
+        };
+        true
+    }
+
+    /// Spend the in-memory restore token. Always clears it so a fresh recording never
+    /// silently replays a previous source; returns `Some(token)` only for `is_restart == true`.
+    pub fn consume_restore_token(&mut self, is_restart: bool) -> Option<String> {
+        let token = self.pending_restart_restore_token.take();
+        if is_restart {
+            token
+        } else {
+            None
+        }
+    }
+
+    pub fn mark_capture_spawned(&mut self) {
+        self.capture_in_flight = true;
+        self.countdown_active = true;
+    }
+
+    pub fn mark_recording_started(&mut self) {
+        self.restarting = false;
+        self.countdown_active = false;
+        self.recording_active = true;
+        self.capture_in_flight = true;
+    }
+
+    pub fn mark_idle(&mut self) {
+        self.restarting = false;
+        self.countdown_active = false;
+        self.recording_active = false;
+        self.capture_in_flight = false;
+    }
+}
+
 struct HudRuntimeState {
     vertical: bool,
     system_audio: bool,
@@ -323,6 +404,7 @@ struct HudRuntimeState {
     recordings_dir: Option<PathBuf>,
     locale: String,
     capture: Option<PipeWireCaptureProcess>,
+    start_guard: RecordingStartGuard,
     countdown_active: bool,
     countdown_remaining: u8,
     countdown_progress: f64,
@@ -331,6 +413,60 @@ struct HudRuntimeState {
     mic_meter: Option<LiveMicLevelMeter>,
     mic_level: f32,
     cam_stream: Option<LiveCameraPreviewStream>,
+}
+
+/// Cross-Linux cleanup: immediately stop polling and release both the PipeWire/PulseAudio
+/// microphone VU meter and the V4L2 camera preview stream when Device Settings closes or hides.
+fn release_device_settings_streams(st: &mut HudRuntimeState) {
+    st.popover_open = false;
+    if let Some(id) = st.popover_poll_source.take() {
+        id.remove();
+    }
+    st.mic_meter = None;
+    st.mic_level = 0.0;
+    st.cam_stream = None;
+}
+
+fn measure_hyprland_size(widget: &impl IsA<gtk4::Widget>) -> crate::hyprland::Size {
+    let (_, nat_w, _, _) = widget.measure(gtk4::Orientation::Horizontal, -1);
+    let (_, nat_h, _, _) = widget.measure(gtk4::Orientation::Vertical, -1);
+    let w = widget.width().max(nat_w).max(40);
+    let h = widget.height().max(nat_h).max(40);
+    crate::hyprland::Size {
+        width: w,
+        height: h,
+    }
+}
+
+fn spawn_hyprland_bar_placement(bar_size: crate::hyprland::Size, also_place_panel: bool) {
+    if !crate::hyprland::runs_under_hyprland() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(40));
+            if crate::hyprland::place_hud_bar_env(bar_size) {
+                if also_place_panel {
+                    let _ = crate::hyprland::place_hud_panel_env(bar_size);
+                }
+                return;
+            }
+        }
+    });
+}
+
+fn spawn_hyprland_panel_placement(bar_size: crate::hyprland::Size) {
+    if !crate::hyprland::runs_under_hyprland() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(40));
+            if crate::hyprland::place_hud_panel_env(bar_size) {
+                return;
+            }
+        }
+    });
 }
 
 pub struct HudWindowWidget {
@@ -383,7 +519,8 @@ pub struct HudWindowWidget {
     real_mics: Vec<AudioInputDevice>,
     real_cams: Vec<WebcamDevice>,
     config_dir: PathBuf,
-    begin_recording: Rc<dyn Fn()>,
+    begin_recording: Rc<dyn Fn(bool)>,
+    settings_panel_win: Option<gtk4::Window>,
     runtime: Rc<RefCell<HudRuntimeState>>,
     quit_guard: Rc<RefCell<RecordingQuitGuard>>,
     close_hud_fn: Rc<dyn Fn()>,
@@ -450,6 +587,7 @@ impl HudWindowWidget {
             recordings_dir: initial_rec_dir.clone(),
             locale: catalog.locale.clone(),
             capture: None,
+            start_guard: RecordingStartGuard::default(),
             countdown_active: false,
             countdown_remaining: 0,
             countdown_progress: 1.0,
@@ -460,9 +598,15 @@ impl HudWindowWidget {
             cam_stream: None,
         }));
 
+        let hyprland_active = crate::hyprland::runs_under_hyprland();
+        let hud_title = if hyprland_active {
+            crate::hyprland::HUD_BAR_TITLE
+        } else {
+            "OpenScreen"
+        };
         let window = gtk4::Window::builder()
             .application(app)
-            .title("OpenScreen")
+            .title(hud_title)
             .decorated(false)
             .resizable(false)
             .build();
@@ -472,10 +616,11 @@ impl HudWindowWidget {
         let policy = Rc::new(RefCell::new(HudWaylandPolicy::new(detect_session_kind())));
 
         let outer_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-        outer_vbox.set_margin_top(6);
-        outer_vbox.set_margin_bottom(6);
-        outer_vbox.set_margin_start(6);
-        outer_vbox.set_margin_end(6);
+        let outer_margin = if hyprland_active { 0 } else { 6 };
+        outer_vbox.set_margin_top(outer_margin);
+        outer_vbox.set_margin_bottom(outer_margin);
+        outer_vbox.set_margin_start(outer_margin);
+        outer_vbox.set_margin_end(outer_margin);
 
         let status_notice = gtk4::Label::new(None);
         status_notice.add_css_class("osd");
@@ -486,6 +631,9 @@ impl HudWindowWidget {
         let bar_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         bar_box.add_css_class("osd");
         bar_box.add_css_class("openscreen-hud-bar");
+        if hyprland_active {
+            bar_box.add_css_class("openscreen-hud-framed");
+        }
 
         // 1. Drag handle (6 dots matching v2.5 HudIcons.tsx)
         let drag_handle = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -631,7 +779,42 @@ impl HudWindowWidget {
         let pop_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         pop_box.add_css_class("openscreen-popover-surface");
         pop_box.set_width_request(340);
-        pop_box.set_margin_bottom(6);
+        pop_box.set_margin_bottom(if hyprland_active { 0 } else { 6 });
+        if hyprland_active {
+            settings_popover.add_css_class("openscreen-hud-framed");
+            pop_box.add_css_class("openscreen-hud-framed");
+        }
+
+        // Under Hyprland, host Device Settings in a dedicated floating toplevel placed next to the
+        // bar over Hyprland's IPC (`PANEL_RULE` + `place_hud_panel_env`) so it never clips or lands
+        // behind maximized/fullscreen windows. GNOME, KDE, Sway, and X11 keep `settings_popover`.
+        let settings_panel_win: Option<gtk4::Window> = if hyprland_active {
+            let panel_win = gtk4::Window::builder()
+                .application(app)
+                .title(crate::hyprland::HUD_PANEL_TITLE)
+                .decorated(false)
+                .resizable(false)
+                .build();
+            panel_win.add_css_class("openscreen-hud-window");
+            panel_win.add_css_class("openscreen-hud-panel");
+            panel_win.add_css_class("openscreen-hud-framed");
+            panel_win.set_hide_on_close(true);
+            Some(panel_win)
+        } else {
+            None
+        };
+
+        let close_device_settings_ui: Rc<dyn Fn()> = {
+            let pop_ref = settings_popover.clone();
+            let panel_ref = settings_panel_win.clone();
+            Rc::new(move || {
+                if let Some(panel) = panel_ref.as_ref() {
+                    panel.set_visible(false);
+                } else {
+                    pop_ref.popdown();
+                }
+            })
+        };
 
         let pop_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let pop_title = gtk4::Label::new(Some(
@@ -650,8 +833,8 @@ impl HudWindowWidget {
             "window-close-symbolic",
         )));
         {
-            let pop_ref = settings_popover.clone();
-            pop_close.connect_clicked(move |_| pop_ref.popdown());
+            let close_ui = Rc::clone(&close_device_settings_ui);
+            pop_close.connect_clicked(move |_| close_ui());
         }
         pop_hdr.append(&pop_title);
         pop_hdr.append(&pop_close);
@@ -900,11 +1083,11 @@ impl HudWindowWidget {
         check_updates_sep.set_visible(show_update_check);
         check_updates_btn.set_visible(show_update_check);
         {
-            let pop_ref = settings_popover.clone();
+            let close_ui = Rc::clone(&close_device_settings_ui);
             let win_weak = window.downgrade();
             let rt_ref = Rc::clone(&runtime);
             check_updates_btn.connect_clicked(move |_| {
-                pop_ref.popdown();
+                close_ui();
                 if let Some(w) = win_weak.upgrade() {
                     let cat = LocaleCatalog::load_default(&rt_ref.borrow().locale);
                     super::header_bar::present_update_check_dialog(&w, &cat, hud_install_channel);
@@ -924,19 +1107,17 @@ impl HudWindowWidget {
         pop_scroll.set_max_content_height(480);
         pop_scroll.set_child(Some(&pop_box));
 
-        settings_popover.set_child(Some(&pop_scroll));
-        settings_btn.set_popover(Some(&settings_popover));
-
-        // Start/stop live Mic VU meter & V4L2 camera preview when popover opens/closes.
+        // Start/stop live Mic VU meter & V4L2 camera preview when Device Settings opens/closes.
         // Tracks a single `popover_poll_source` so reopening never leaks duplicate 50 ms timers.
-        {
+        let on_device_settings_opened: Rc<dyn Fn()> = {
             let rt_ref = Rc::clone(&runtime);
             let vu_ref = mic_vu_area.clone();
             let mic_hint = vu_hint.text();
             let no_signal = if is_fr_init { "Aucun signal" } else { "No signal" };
             let cam_area_ref = popover_cam_area.clone();
-            let pop_scroll_ref = pop_scroll;
-            settings_popover.connect_show(move |_| {
+            let pop_scroll_ref = pop_scroll.clone();
+            let vu_hint_ref = vu_hint.clone();
+            Rc::new(move || {
                 pop_scroll_ref.vadjustment().set_value(0.0);
                 {
                     let mut st = rt_ref.borrow_mut();
@@ -957,7 +1138,7 @@ impl HudWindowWidget {
                 }
                 let rt_poll = Rc::clone(&rt_ref);
                 let vu_poll = vu_ref.clone();
-                let hint = vu_hint.clone();
+                let hint = vu_hint_ref.clone();
                 let active_text = mic_hint.clone();
                 let cam_poll = cam_area_ref.clone();
                 let src_id = glib::timeout_add_local(Duration::from_millis(50), move || {
@@ -986,24 +1167,96 @@ impl HudWindowWidget {
                     glib::ControlFlow::Continue
                 });
                 rt_ref.borrow_mut().popover_poll_source = Some(src_id);
-            });
-        }
-        {
+            })
+        };
+
+        let on_device_settings_closed: Rc<dyn Fn()> = {
             let rt_ref = Rc::clone(&runtime);
             let vu_ref = mic_vu_area.clone();
-            settings_popover.connect_closed(move |_| {
+            Rc::new(move || {
                 {
                     let mut st = rt_ref.borrow_mut();
-                    st.popover_open = false;
-                    if let Some(id) = st.popover_poll_source.take() {
-                        id.remove();
-                    }
-                    st.mic_meter = None;
-                    st.mic_level = 0.0;
-                    // Floating camera preview window is disabled on Linux; release preview stream on close.
-                    st.cam_stream = None;
+                    release_device_settings_streams(&mut st);
                 }
                 vu_ref.queue_draw();
+            })
+        };
+
+        if let Some(panel_win) = settings_panel_win.as_ref() {
+            panel_win.set_child(Some(&pop_scroll));
+            {
+                let open_fn = Rc::clone(&on_device_settings_opened);
+                panel_win.connect_show(move |_| open_fn());
+            }
+            {
+                let close_fn = Rc::clone(&on_device_settings_closed);
+                panel_win.connect_hide(move |_| close_fn());
+            }
+            {
+                let esc = gtk4::EventControllerKey::new();
+                let panel_esc = panel_win.clone();
+                esc.connect_key_pressed(move |_, keyval, _, _| {
+                    if keyval == gdk::Key::Escape {
+                        panel_esc.set_visible(false);
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+                panel_win.add_controller(esc);
+            }
+            {
+                let panel_ref = panel_win.clone();
+                let win_ref = window.clone();
+                let bar_ref = bar_box.clone();
+                settings_btn.set_create_popup_func(move |_| {
+                    if panel_ref.is_visible() {
+                        panel_ref.set_visible(false);
+                    } else {
+                        let bar_size = measure_hyprland_size(&bar_ref);
+                        let panel_size = measure_hyprland_size(&panel_ref);
+                        let _ = crate::hyprland::preset_hud_panel_env(panel_size, bar_size);
+                        if win_ref.is_visible() {
+                            panel_ref.present();
+                            spawn_hyprland_panel_placement(bar_size);
+                        }
+                    }
+                });
+            }
+        } else {
+            settings_popover.set_child(Some(&pop_scroll));
+            settings_btn.set_popover(Some(&settings_popover));
+            {
+                let open_fn = Rc::clone(&on_device_settings_opened);
+                settings_popover.connect_show(move |_| open_fn());
+            }
+            {
+                let close_fn = Rc::clone(&on_device_settings_closed);
+                settings_popover.connect_closed(move |_| close_fn());
+            }
+            {
+                let close_fn = Rc::clone(&on_device_settings_closed);
+                settings_popover.connect_hide(move |_| close_fn());
+            }
+        }
+
+        // Cross-Linux safety: hiding the HUD always closes Device Settings and releases
+        // camera + mic meter handles so nothing keeps `/dev/video*` or PipeWire streams open.
+        {
+            let close_ui = Rc::clone(&close_device_settings_ui);
+            let close_streams = Rc::clone(&on_device_settings_closed);
+            window.connect_hide(move |_| {
+                close_ui();
+                close_streams();
+            });
+        }
+        if hyprland_active {
+            let bar_ref = bar_box.clone();
+            let panel_opt = settings_panel_win.clone();
+            window.connect_show(move |_| {
+                let bar_size = measure_hyprland_size(&bar_ref);
+                let _ = crate::hyprland::preset_hud_bar_env(bar_size);
+                let panel_visible = panel_opt.as_ref().is_some_and(|w| w.is_visible());
+                spawn_hyprland_bar_placement(bar_size, panel_visible);
             });
         }
 
@@ -1569,6 +1822,9 @@ impl HudWindowWidget {
 
         let lang_popover = gtk4::Popover::new();
         lang_popover.add_css_class("openscreen-hud-popover");
+        if hyprland_active {
+            lang_popover.add_css_class("openscreen-hud-framed");
+        }
         lang_popover.set_position(gtk4::PositionType::Top);
         let lang_scroll = gtk4::ScrolledWindow::new();
         lang_scroll.set_min_content_width(210);
@@ -1811,9 +2067,20 @@ impl HudWindowWidget {
 
         // Floating 3..2..1 Centered Countdown Overlay with animated circular progress ring (`Escape` cancels)
         let cd_geom = CountdownOverlayGeometry::DEFAULT;
+        if hyprland_active {
+            let _ = crate::hyprland::preset_undecorated_window_env(
+                crate::hyprland::COUNTDOWN_RULE,
+                crate::hyprland::COUNTDOWN_TITLE,
+            );
+        }
+        let countdown_title = if hyprland_active {
+            crate::hyprland::COUNTDOWN_TITLE
+        } else {
+            "Countdown"
+        };
         let countdown_win = gtk4::Window::builder()
             .application(app)
-            .title("Countdown")
+            .title(countdown_title)
             .decorated(false)
             .resizable(false)
             .default_width(cd_geom.panel_w)
@@ -1851,6 +2118,7 @@ impl HudWindowWidget {
                 if keyval == gdk::Key::Escape {
                     let mut st = rt_ref.borrow_mut();
                     st.countdown_active = false;
+                    st.start_guard.mark_idle();
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
@@ -2019,6 +2287,7 @@ impl HudWindowWidget {
                 quit_btn.clone().upcast(),
             ];
             let orient_btn_ref = orient_btn.clone();
+            let panel_win_ref = settings_panel_win.clone();
             orient_btn.connect_clicked(move |_| {
                 let vert = {
                     let mut st = rt_ref.borrow_mut();
@@ -2084,9 +2353,22 @@ impl HudWindowWidget {
                 // then clamp its X11 screen position into the active monitor work area (LIN-A3 / LIN-10).
                 win_ref.set_default_size(-1, -1);
                 let win_clamp = win_ref.downgrade();
+                let bar_reanchor = bar_ref.downgrade();
+                let panel_reanchor = panel_win_ref.as_ref().map(glib::object::ObjectExt::downgrade);
                 glib::idle_add_local_once(move || {
                     if let Some(w) = win_clamp.upgrade() {
                         clamp_x11_hud_window_to_monitor(&w);
+                        if hyprland_active {
+                            if let Some(bar_w) = bar_reanchor.upgrade() {
+                                let bar_size = measure_hyprland_size(&bar_w);
+                                let _ = crate::hyprland::preset_hud_bar_env(bar_size);
+                                let panel_open = panel_reanchor
+                                    .as_ref()
+                                    .and_then(glib::WeakRef::upgrade)
+                                    .is_some_and(|p| p.is_visible());
+                                spawn_hyprland_bar_placement(bar_size, panel_open);
+                            }
+                        }
                     }
                 });
             });
@@ -2331,9 +2613,11 @@ impl HudWindowWidget {
             })
         };
 
-        // Start a real PipeWire capture session (with optional 3s countdown)
+        // Start a real PipeWire capture session (with optional 3s countdown).
+        // `is_restart`: true only when invoked by Restart take, which replays the one-shot
+        // Hyprland restore token and bypasses the fresh-start guard held by Restart itself.
         let quit_guard = Rc::new(RefCell::new(RecordingQuitGuard::default()));
-        let begin_recording_session: Rc<dyn Fn()> = {
+        let begin_recording_session: Rc<dyn Fn(bool)> = {
             let pol_ref = Rc::clone(&policy);
             let rt_ref = Rc::clone(&runtime);
             let qg_ref = Rc::clone(&quit_guard);
@@ -2345,12 +2629,21 @@ impl HudWindowWidget {
             let cd_lbl_ref = countdown_label.clone();
             let cd_ring_ref = countdown_ring_area.clone();
             let toggle_cb = Rc::clone(&opts.on_toggle_record);
+            let close_settings_ui = Rc::clone(&close_device_settings_ui);
             let hud = window.downgrade();
 
-            Rc::new(move || {
-                if rt_ref.borrow().capture.is_some() {
-                    return;
-                }
+            Rc::new(move |is_restart: bool| {
+                let restore_token = {
+                    let mut st = rt_ref.borrow_mut();
+                    if st.capture.is_some() {
+                        return;
+                    }
+                    if !is_restart && !st.start_guard.can_start_fresh() {
+                        return;
+                    }
+                    st.start_guard.consume_restore_token(is_restart)
+                };
+                close_settings_ui();
                 qg_ref.borrow_mut().reset();
                 let rec_dir = {
                     let st = rt_ref.borrow();
@@ -2369,6 +2662,7 @@ impl HudWindowWidget {
                     .ok()
                     .and_then(|info| low_recording_space_mib(info.attribute_uint64("filesystem::free")));
                 if let Some(mib) = low_space {
+                    rt_ref.borrow_mut().start_guard.mark_idle();
                     let catalog = LocaleCatalog::load_default(&rt_ref.borrow().locale);
                     gtk4::AlertDialog::builder()
                         .message(catalog.t_with(
@@ -2461,6 +2755,8 @@ impl HudWindowWidget {
                     ),
                     sample_interval_ms: Some(16),
                     defer_start: true,
+                    restore_token,
+                    persist_grant: hyprland_active,
                     probe_only: false,
                     video: VideoCaptureConfig {
                         fps: 60,
@@ -2479,7 +2775,9 @@ impl HudWindowWidget {
                 if let Some(helper) = discover_pipewire_helper() {
                     match PipeWireCaptureProcess::spawn_with_webcam(&helper, &req, cam_cfg) {
                         Ok(proc) => {
-                            rt_ref.borrow_mut().capture = Some(proc);
+                            let mut st = rt_ref.borrow_mut();
+                            st.capture = Some(proc);
+                            st.start_guard.mark_capture_spawned();
                             notice_ref.set_visible(false);
                         }
                         Err(err) => {
@@ -2488,6 +2786,7 @@ impl HudWindowWidget {
                             pol_ref.borrow_mut().recording = false;
                             {
                                 let mut st = rt_ref.borrow_mut();
+                                st.start_guard.mark_idle();
                                 if st.popover_open && st.cam_stream.is_none() {
                                     if let Some(dev) = st.selected_camera.clone() {
                                         st.cam_stream =
@@ -2500,6 +2799,7 @@ impl HudWindowWidget {
                         }
                     }
                 } else {
+                    rt_ref.borrow_mut().start_guard.mark_idle();
                     notice_ref.set_text("openscreen-pipewire-helper not found");
                     notice_ref.set_visible(true);
                     return;
@@ -2559,6 +2859,7 @@ impl HudWindowWidget {
                         let cancelled = is_portal_cancelled_error(code.as_deref(), &msg);
                         let is_fr = st.locale.starts_with("fr");
                         st.countdown_active = false;
+                        st.start_guard.mark_idle();
                         st.capture = None;
                         cd_w.set_visible(false);
                         pol_poll.borrow_mut().recording = false;
@@ -2599,6 +2900,7 @@ impl HudWindowWidget {
                             .unwrap_or(true);
                         let is_fr = st.locale.starts_with("fr");
                         st.countdown_active = false;
+                        st.start_guard.mark_idle();
                         st.capture = None;
                         cd_w.set_visible(false);
                         pol_poll.borrow_mut().recording = false;
@@ -2642,6 +2944,12 @@ impl HudWindowWidget {
                             let mut ticks = cd_ticks.borrow_mut();
                             if use_cd && *ticks == 0 && st.countdown_remaining == 3 {
                                 st.countdown_progress = 1.0;
+                                if hyprland_active {
+                                    let _ = crate::hyprland::preset_undecorated_window_env(
+                                        crate::hyprland::COUNTDOWN_RULE,
+                                        crate::hyprland::COUNTDOWN_TITLE,
+                                    );
+                                }
                                 cd_w.present();
                                 let cd_center = cd_w.downgrade();
                                 let hud_anchor = hud_ref.clone();
@@ -2685,6 +2993,7 @@ impl HudWindowWidget {
                                     st.countdown_active = false;
                                     if let Some(cap) = st.capture.as_mut() {
                                         if let Err(e) = cap.start_deferred_recording() {
+                                            st.start_guard.mark_idle();
                                             pol_poll.borrow_mut().show_bar();
                                             if let Some(w) = hud_ref.upgrade() {
                                                 w.present();
@@ -2695,6 +3004,7 @@ impl HudWindowWidget {
                                             return glib::ControlFlow::Break;
                                         }
                                     }
+                                    st.start_guard.mark_recording_started();
                                     pol_poll.borrow_mut().recording = true;
                                     vis_poll(true, false);
                                     lbl_poll.set_text("00:00");
@@ -2733,13 +3043,14 @@ impl HudWindowWidget {
             record_btn.connect_clicked(move |_| {
                 let was_recording = pol_ref.borrow().recording;
                 if !was_recording {
-                    start_fn();
+                    start_fn(false);
                 } else {
                     pol_ref.borrow_mut().recording = false;
                     vis_fn(false, false);
                     toggle_cb(false);
                     let (cap_opt, auto_zoom, add_to_proj) = {
                         let mut st = rt_ref.borrow_mut();
+                        st.start_guard.mark_idle();
                         (st.capture.take(), st.auto_zoom, st.add_to_current_project)
                     };
                     if let Some(mut cap) = cap_opt {
@@ -2795,12 +3106,19 @@ impl HudWindowWidget {
             restart_btn.connect_clicked(move |_| {
                 let (cap, auto_zoom, add_to_proj) = {
                     let mut st = rt_ref.borrow_mut();
+                    let restore_token = st
+                        .capture
+                        .as_ref()
+                        .and_then(PipeWireCaptureProcess::restore_token);
+                    if !st.start_guard.begin_restart(restore_token, hyprland_active) {
+                        return;
+                    }
                     (st.capture.take(), st.auto_zoom, st.add_to_current_project)
                 };
                 // Finished rather than deleted: it is all there is if the new take cannot start.
                 let mut replaced = cap.and_then(|mut cap| cap.stop_and_finalize(auto_zoom).ok());
                 pol_ref.borrow_mut().recording = false;
-                start_fn();
+                start_fn(true);
 
                 let rt_ref = Rc::clone(&rt_ref);
                 let vis_fn = Rc::clone(&vis_fn);
@@ -2815,6 +3133,9 @@ impl HudWindowWidget {
                         .map(|c| c.is_capture_started());
                     if started == Some(false) {
                         return glib::ControlFlow::Continue;
+                    }
+                    if started.is_none() {
+                        rt_ref.borrow_mut().start_guard.mark_idle();
                     }
                     if let Some(take) = replaced.take() {
                         if started.is_some() {
@@ -2843,6 +3164,7 @@ impl HudWindowWidget {
                 {
                     let mut st = rt_ref.borrow_mut();
                     st.countdown_active = false;
+                    st.start_guard.mark_idle();
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
@@ -2878,6 +3200,7 @@ impl HudWindowWidget {
                 if !pol_ref.borrow().recording {
                     let mut st = rt_ref.borrow_mut();
                     st.countdown_active = false;
+                    st.start_guard.mark_idle();
                     if let Some(mut cap) = st.capture.take() {
                         cap.cancel_and_cleanup();
                     }
@@ -2918,14 +3241,21 @@ impl HudWindowWidget {
             let cam_w = floating_camera_win.clone();
             let notes_w = notes_win.clone();
             let cd_w = countdown_win.clone();
+            let panel_w = settings_panel_win.clone();
             let rt_ref = Rc::clone(&runtime);
             Rc::new(move || {
                 force_ref.set(true);
-                if let Some(mut cap) = rt_ref.borrow_mut().capture.take() {
-                    cap.cancel_and_cleanup();
+                {
+                    let mut st = rt_ref.borrow_mut();
+                    st.start_guard.mark_idle();
+                    if let Some(mut cap) = st.capture.take() {
+                        cap.cancel_and_cleanup();
+                    }
+                    release_device_settings_streams(&mut st);
                 }
-                rt_ref.borrow_mut().mic_meter = None;
-                rt_ref.borrow_mut().cam_stream = None;
+                if let Some(panel) = panel_w.as_ref() {
+                    panel.close();
+                }
                 cam_w.close();
                 notes_w.close();
                 cd_w.close();
@@ -2988,6 +3318,7 @@ impl HudWindowWidget {
                                     {
                                         let mut st = rt_r.borrow_mut();
                                         st.countdown_active = false;
+                                        st.start_guard.mark_idle();
                                         if let Some(mut cap) = st.capture.take() {
                                             cap.cancel_and_cleanup();
                                         }
@@ -3005,6 +3336,7 @@ impl HudWindowWidget {
                                     let (cap_opt, auto_zoom, add_to_proj) = {
                                         let mut st = rt_r.borrow_mut();
                                         st.countdown_active = false;
+                                        st.start_guard.mark_idle();
                                         (
                                             st.capture.take(),
                                             st.auto_zoom,
@@ -3151,6 +3483,9 @@ impl HudWindowWidget {
         apply_interactive_cursors(&window);
         apply_interactive_cursors(&floating_camera_win);
         apply_interactive_cursors(&notes_win);
+        if let Some(panel) = settings_panel_win.as_ref() {
+            apply_interactive_cursors(panel);
+        }
 
         Self {
             window,
@@ -3203,6 +3538,7 @@ impl HudWindowWidget {
             real_cams,
             config_dir: opts.config_dir,
             begin_recording: begin_recording_session,
+            settings_panel_win,
             runtime,
             quit_guard,
             close_hud_fn: close_hud,
@@ -3320,7 +3656,7 @@ impl HudWindowWidget {
         self.camera_toggle_btn.set_active(options.camera);
         if options.camera && cam_changed && self.camera_toggle_btn.is_active() {
             let mut st = self.runtime.borrow_mut();
-            if st.cam_stream.is_none() {
+            if st.popover_open && st.cam_stream.is_none() {
                 if let Some(dev) = st.selected_camera.clone() {
                     st.cam_stream = Some(LiveCameraPreviewStream::start(dev, 320, 180));
                 }
@@ -3334,10 +3670,16 @@ impl HudWindowWidget {
     /// Immediately trigger recording capture (opening the XDG `ScreenCast` portal on Wayland,
     /// or capturing the display on X11) if the HUD is currently idle.
     pub fn start_recording_now(&self) -> bool {
-        if self.policy.borrow().recording || self.runtime.borrow().capture.is_some() {
+        if self.policy.borrow().recording {
             return false;
         }
-        (self.begin_recording)();
+        {
+            let st = self.runtime.borrow();
+            if st.capture.is_some() || !st.start_guard.can_start_fresh() {
+                return false;
+            }
+        }
+        (self.begin_recording)(false);
         true
     }
 
@@ -3352,8 +3694,12 @@ impl HudWindowWidget {
             let pol_ref = Rc::clone(&self.policy);
             let rt_ref = Rc::clone(&self.runtime);
             glib::idle_add_local_once(move || {
-                if !pol_ref.borrow().recording && rt_ref.borrow().capture.is_none() {
-                    start_fn();
+                let can_start = !pol_ref.borrow().recording && {
+                    let st = rt_ref.borrow();
+                    st.capture.is_none() && st.start_guard.can_start_fresh()
+                };
+                if can_start {
+                    start_fn(false);
                 }
             });
         }
@@ -3379,8 +3725,20 @@ impl HudWindowWidget {
     pub fn restore_wayland_safe(&self) {
         let cmd = self.policy.borrow_mut().show_bar();
         if cmd == HudWindowCommand::ShowAndPresent {
-            self.window.set_visible(true);
-            self.window.present();
+            if crate::hyprland::runs_under_hyprland() {
+                let bar_size = measure_hyprland_size(&self.bar_box);
+                let _ = crate::hyprland::preset_hud_bar_env(bar_size);
+                self.window.set_visible(true);
+                self.window.present();
+                let panel_open = self
+                    .settings_panel_win
+                    .as_ref()
+                    .is_some_and(|w| w.is_visible());
+                spawn_hyprland_bar_placement(bar_size, panel_open);
+            } else {
+                self.window.set_visible(true);
+                self.window.present();
+            }
         }
         // Floating live camera preview window remains disabled on Linux.
         self.floating_camera_win.set_visible(false);
@@ -4062,5 +4420,48 @@ mod tests {
             RecordingQuitChoice::from_response("close"),
             RecordingQuitChoice::Cancel
         );
+    }
+
+    #[test]
+    fn recording_start_guard_blocks_record_during_restart_and_spends_restore_token_once() {
+        let mut guard = RecordingStartGuard::default();
+        assert!(guard.can_start_fresh());
+
+        // Start a normal take: fresh start drops any stale token and blocks re-entry.
+        assert_eq!(guard.consume_restore_token(false), None);
+        guard.mark_capture_spawned();
+        assert!(!guard.can_start_fresh());
+        guard.mark_recording_started();
+        assert!(!guard.can_start_fresh());
+
+        // Restart under Hyprland retains the one-shot restore token and blocks Record + duplicate Restart.
+        assert!(guard.begin_restart(Some("hypr-tok-1".into()), true));
+        assert!(guard.is_restarting());
+        assert!(
+            !guard.can_start_fresh(),
+            "Record presses must be ignored while Restart is in progress"
+        );
+        assert!(
+            !guard.begin_restart(Some("hypr-tok-2".into()), true),
+            "Duplicate Restart press while restarting must be ignored"
+        );
+
+        // Restart start consumes the token once; a subsequent fresh start never sees it.
+        assert_eq!(
+            guard.consume_restore_token(true).as_deref(),
+            Some("hypr-tok-1")
+        );
+        assert_eq!(guard.consume_restore_token(true), None);
+        guard.mark_capture_spawned();
+        assert!(!guard.can_start_fresh());
+        guard.mark_recording_started();
+        assert!(!guard.is_restarting());
+
+        // Outside Hyprland (GNOME/KDE/X11), Restart keeps no restore token and still guards presses.
+        assert!(guard.begin_restart(Some("ignored-non-hypr".into()), false));
+        assert!(!guard.can_start_fresh());
+        assert_eq!(guard.consume_restore_token(true), None);
+        guard.mark_idle();
+        assert!(guard.can_start_fresh());
     }
 }

@@ -89,9 +89,23 @@ impl CursorMode {
     }
 
     /// A video take can keep recording with the system cursor if the portal
-    /// cannot supply an editable one. Cursor-only clients and probes still
-    /// require the metadata they asked for.
-    pub fn resolve_for_recording(self, offered: &[CursorMode]) -> Result<CursorMode, PortalError> {
+    /// cannot supply an editable one, or use HIDDEN when the compositor reports
+    /// the pointer itself (`host_reports_pointer`, Hyprland's IPC): the pointer
+    /// stays out of the pixels and the samples come from there, so the editor
+    /// still draws the editable cursor the user asked for. Cursor-only clients
+    /// and probes still require the metadata they asked for.
+    pub fn resolve_for_recording(
+        self,
+        offered: &[CursorMode],
+        host_reports_pointer: bool,
+    ) -> Result<CursorMode, PortalError> {
+        if self == Self::Metadata
+            && host_reports_pointer
+            && !offered.contains(&Self::Metadata)
+            && offered.contains(&Self::Hidden)
+        {
+            return Ok(Self::Hidden);
+        }
         if offered == [Self::Hidden] && self != Self::Hidden {
             return Err(PortalError::RecordingCursorUnsupported);
         }
@@ -148,12 +162,15 @@ pub struct PortalStream {
     /// `None` when the portal omits it — older backends do, and the spec makes
     /// it optional. Absent means "unknown", never "monitor".
     pub source_kind: Option<SourceKind>,
+    /// Replays this grant without the picker. Only Restart may use it — see
+    /// `negotiate`.
+    pub restore_token: Option<String>,
 }
 
 #[derive(Debug)]
 pub enum PortalError {
     /// The compositor's portal does not offer METADATA cursor mode and the
-    /// request cannot use an EMBEDDED cursor instead.
+    /// request cannot use an EMBEDDED or host-reported HIDDEN cursor instead.
     CursorMetadataUnsupported,
     /// The portal has neither cursor mode used for normal video recording.
     RecordingCursorUnsupported,
@@ -374,7 +391,12 @@ fn is_refusal(error: &ashpd::Error) -> bool {
 /// ashpd has no `Drop` impl for sessions and holds its D-Bus connection in a
 /// process-global `OnceLock`, so the portal session stays open until this
 /// process exits — which is exactly the lifetime we want.
-pub async fn negotiate(cursor_mode: CursorMode) -> Result<PortalStream, PortalError> {
+pub async fn negotiate(
+    cursor_mode: CursorMode,
+    monitors_only: bool,
+    restore_token: Option<&str>,
+    persist_grant: bool,
+) -> Result<PortalStream, PortalError> {
     let proxy = Screencast::new()
         .await
         .map_err(|error| screencast_error("ScreenCast", error))?;
@@ -410,8 +432,15 @@ pub async fn negotiate(cursor_mode: CursorMode) -> Result<PortalStream, PortalEr
         .map_err(|error| failed("CreateSession", error))?;
 
     // Monitors and windows both; the picker decides which. Virtual sources are
-    // excluded — a virtual monitor has no cursor to report.
-    let types: BitFlags<SourceType> = SourceType::Monitor | SourceType::Window;
+    // excluded — a virtual monitor has no cursor to report. Monitors only when the
+    // pointer's positions come from the compositor (`monitors_only`): they can be
+    // placed in a monitor, never in a window the portal does not name, and a window
+    // recorded without the pointer in its pixels would have no cursor at all.
+    let types: BitFlags<SourceType> = if monitors_only {
+        SourceType::Monitor.into()
+    } else {
+        SourceType::Monitor | SourceType::Window
+    };
     if !has_cursor_modes {
         select_sources_without_cursor_mode(&proxy, &session, types).await?;
     } else {
@@ -421,19 +450,37 @@ pub async fn negotiate(cursor_mode: CursorMode) -> Result<PortalStream, PortalEr
                 cursor_mode.to_portal(),
                 types,
                 false,
-                // NO RESTORE TOKEN, AND NOTHING TO PERSIST. This used to replay a
-                // token from the previous run so the picker would not reappear —
-                // and that is precisely how "record this window" produced a
-                // recording of the whole screen. A token is bound to the source it
-                // was minted for, so once any monitor had been approved the portal
-                // restored that monitor on every later run and never raised the
-                // picker again; the app had no way to ask for anything else,
-                // because `SelectSources` cannot name a source. The picker IS the
-                // source chooser on Wayland, so suppressing it removed the only
-                // control the user had. Asking every time is the cost of letting
-                // them choose at all.
-                None,
-                PersistMode::DoNot,
+                // A TOKEN ONLY EVER REPLAYS THE SOURCE IT WAS MINTED FOR, which is
+                // why a fresh recording never gets one: a token replayed on every
+                // run used to turn "record this window" into a recording of the
+                // whole screen, because the picker — the only source chooser
+                // Wayland has — never came back. Restart is the one caller that
+                // wants exactly that: the same source again, and no second picker.
+                // That picker is not just a nuisance there. On Hyprland it opens
+                // while the portal is still closing the discarded take's session,
+                // that close stalls for its full 25 s timeout, and the picker waits
+                // behind it — so the take is deleted and nothing appears.
+                //
+                // Persistent because a transient grant belongs to the process that
+                // asked for it, and every take is a new helper. The caller keeps
+                // the token in memory and hands it back once, for one Restart —
+                // and asks for it only where that stall was seen (Hyprland). Every
+                // other desktop keeps the non-persisted grant it always had: no
+                // token, no permission-store entry, and Restart raises the picker.
+                //
+                // THE GRANT ITSELF OUTLIVES THE TAKE, which is the cost. The portal
+                // keeps a persisted grant until the user revokes it, and nothing
+                // here revokes one: stop, discard and Restart all leave it, so each
+                // Hyprland take can leave a screen-share grant behind. The app never
+                // replays it on its own — only the token kept in memory for one
+                // Restart does — but it stays in the portal's store until cleared
+                // there. ScreenCast has no call that revokes a grant.
+                restore_token,
+                if persist_grant {
+                    PersistMode::ExplicitlyRevoked
+                } else {
+                    PersistMode::DoNot
+                },
             )
             .await
             .map_err(|error| failed("SelectSources", error))?
@@ -475,6 +522,7 @@ pub async fn negotiate(cursor_mode: CursorMode) -> Result<PortalStream, PortalEr
         position: stream.position(),
         size: stream.size(),
         source_kind: stream.source_type().map(SourceKind::from_portal),
+        restore_token: streams.restore_token().map(str::to_owned),
     })
 }
 
@@ -485,6 +533,28 @@ mod tests {
     #[test]
     fn embedded_falls_back_to_metadata_when_the_portal_lacks_it() {
         assert_eq!(Embedded.resolve(&[Metadata, Hidden]), Metadata);
+        assert_eq!(
+            Embedded
+                .resolve_for_recording(&[Metadata, Hidden], false)
+                .unwrap(),
+            Metadata
+        );
+    }
+
+    #[test]
+    fn metadata_falls_back_to_embedded_when_recording_video() {
+        // xdg-desktop-portal-hyprland's offer without host pointer IPC.
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Embedded, Hidden], false)
+                .unwrap(),
+            Embedded
+        );
+    }
+
+    #[test]
+    fn a_cursor_only_session_keeps_metadata_for_negotiation_to_refuse() {
+        assert_eq!(Metadata.resolve(&[Embedded, Hidden]), Metadata);
     }
 
     #[test]
@@ -499,23 +569,58 @@ mod tests {
     #[test]
     fn an_offered_mode_is_kept() {
         assert_eq!(Embedded.resolve(&[Metadata, Embedded]), Embedded);
+        assert_eq!(Metadata.resolve(&[Metadata, Embedded]), Metadata);
         assert_eq!(Metadata.resolve(&[Metadata]), Metadata);
+    }
+
+    #[test]
+    fn metadata_goes_hidden_when_the_compositor_reports_the_pointer() {
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Embedded, Hidden], true)
+                .unwrap(),
+            Hidden
+        );
+        // Nothing to keep the pointer out of without video, and no HIDDEN to ask for.
+        assert_eq!(Metadata.resolve(&[Embedded, Hidden]), Metadata);
+        assert_eq!(
+            Metadata.resolve_for_recording(&[Embedded], true).unwrap(),
+            Embedded
+        );
+        // A portal with METADATA reports the pointer itself.
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Metadata, Hidden], true)
+                .unwrap(),
+            Metadata
+        );
+        // The system cursor stays painted in.
+        assert_eq!(
+            Embedded
+                .resolve_for_recording(&[Embedded, Hidden], true)
+                .unwrap(),
+            Embedded
+        );
     }
 
     #[test]
     fn video_falls_back_to_embedded_only_if_the_portal_offers_it() {
         assert_eq!(
-            Metadata.resolve_for_recording(&[Hidden, Embedded]).unwrap(),
+            Metadata
+                .resolve_for_recording(&[Hidden, Embedded], false)
+                .unwrap(),
             Embedded
         );
         assert_eq!(
             Metadata
-                .resolve_for_recording(&[Embedded, Metadata])
+                .resolve_for_recording(&[Embedded, Metadata], false)
                 .unwrap(),
             Metadata
         );
         assert_eq!(
-            Embedded.resolve_for_recording(&[Metadata]).unwrap(),
+            Embedded
+                .resolve_for_recording(&[Metadata], false)
+                .unwrap(),
             Metadata
         );
     }
@@ -523,10 +628,13 @@ mod tests {
     #[test]
     fn a_hidden_only_portal_rejects_both_recording_modes() {
         for mode in [Metadata, Embedded] {
-            let error = mode.resolve_for_recording(&[Hidden]).unwrap_err();
+            let error = mode.resolve_for_recording(&[Hidden], false).unwrap_err();
             assert_eq!(error.code(), "recording-cursor-mode-unsupported");
         }
-        assert_eq!(Hidden.resolve_for_recording(&[Hidden]).unwrap(), Hidden);
+        assert_eq!(
+            Hidden.resolve_for_recording(&[Hidden], false).unwrap(),
+            Hidden
+        );
     }
 
     #[test]
@@ -546,6 +654,6 @@ mod tests {
     #[test]
     fn a_miss_without_a_fallback_is_left_for_negotiation_to_refuse() {
         assert_eq!(Embedded.resolve(&[Hidden]), Embedded);
-        assert_eq!(Metadata.resolve(&[Embedded]), Metadata);
+        assert_eq!(Metadata.resolve(&[Hidden]), Metadata);
     }
 }

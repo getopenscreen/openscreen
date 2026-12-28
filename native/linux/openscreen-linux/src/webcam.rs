@@ -149,6 +149,9 @@ impl LiveCameraPreviewStream {
         let pid_slot = Arc::clone(&child_pid);
 
         let worker = std::thread::spawn(move || {
+            if stop_ref.load(Ordering::Acquire) {
+                return;
+            }
             let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
             let vf = format!("hflip,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}");
             let Ok(mut child) = Command::new(ffmpeg)
@@ -171,13 +174,21 @@ impl LiveCameraPreviewStream {
             else {
                 return;
             };
-            *pid_slot.lock().expect("cam pid mutex") = Some(child.id());
+            {
+                let mut guard = pid_slot.lock().expect("cam pid mutex");
+                if stop_ref.load(Ordering::Acquire) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                *guard = Some(child.id());
+            }
 
             let frame_bytes = (width as usize) * (height as usize) * 4;
             if let Some(mut stdout) = child.stdout.take() {
                 let mut buf = vec![0u8; frame_bytes];
                 let mut seq = 0u64;
-                while !stop_ref.load(Ordering::Relaxed) {
+                while !stop_ref.load(Ordering::Acquire) {
                     if stdout.read_exact(&mut buf).is_err() {
                         break;
                     }
@@ -193,6 +204,7 @@ impl LiveCameraPreviewStream {
             }
             let _ = child.kill();
             let _ = child.wait();
+            *pid_slot.lock().expect("cam pid clear mutex") = None;
         });
 
         Self {
@@ -208,7 +220,7 @@ impl LiveCameraPreviewStream {
     }
 
     pub fn stop(&self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        self.stop_flag.store(true, Ordering::Release);
         if let Some(pid) = *self.child_pid.lock().expect("cam stop mutex") {
             // SAFETY: terminating our own `ffmpeg` camera preview child process.
             unsafe {

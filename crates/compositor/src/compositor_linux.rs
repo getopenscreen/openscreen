@@ -2630,6 +2630,18 @@ impl Compositor {
             return Ok(());
         }
 
+        // Fast-path for lookahead-prefetched deterministic export: skip lazy `enable_segmentation`,
+        // `capture_webcam_rgb`, and synchronous ORT completely.
+        if self.seg_deterministic.get() {
+            let cur_id = self.seg_webcam_frame_id.get();
+            if cur_id.is_some()
+                && cur_id == self.seg_last_frame_id.get()
+                && self.webcam_mask.borrow().is_some()
+            {
+                return Ok(());
+            }
+        }
+
         // Demarrage paresseux, pilote par la scene : personne n'a a appeler
         // `enable_segmentation` a la main, et un modele introuvable eteint l'effet
         // au lieu de faire tomber le rendu.
@@ -2765,6 +2777,11 @@ impl Compositor {
         self.seg_webcam_frame_id.set(id);
     }
 
+    pub fn mark_segmentation_mask_supplied(&self, frame_id: u64) {
+        self.seg_last_frame_id.set(Some(frame_id));
+        self.seg_mask_fresh.set(true);
+    }
+
     pub fn set_segmentation_mask_ready_callback(
         &self,
         cb: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -2897,12 +2914,18 @@ impl Compositor {
             .and_then(|s| s.webcam_effect.as_ref())
             .is_some_and(|e| e.needs_ai_segmentation());
         if wants_seg && lp.has_webcam && !webcam.is_null() {
-            // `nv12_srvs` dereference `data[0]` sans verifier la frame elle-meme,
-            // d'ou le garde de nullite au-dessus (meme condition que le draw PiP).
-            if std::ptr::eq(screen, webcam) {
-                self.pump_segmentation(&sy, &su, &sv, w_valid)?;
-            } else if let Ok((wy, wu, wv)) = self.nv12_srvs(webcam) {
-                self.pump_segmentation(&wy, &wu, &wv, w_valid)?;
+            let deterministic_hit = self.seg_deterministic.get()
+                && self.seg_webcam_frame_id.get().is_some()
+                && self.seg_webcam_frame_id.get() == self.seg_last_frame_id.get()
+                && self.webcam_mask.borrow().is_some();
+            if !deterministic_hit {
+                // `nv12_srvs` dereference `data[0]` sans verifier la frame elle-meme,
+                // d'ou le garde de nullite au-dessus (meme condition que le draw PiP).
+                if std::ptr::eq(screen, webcam) {
+                    self.pump_segmentation(&sy, &su, &sv, w_valid)?;
+                } else if let Ok((wy, wu, wv)) = self.nv12_srvs(webcam) {
+                    self.pump_segmentation(&wy, &wu, &wv, w_valid)?;
+                }
             }
         }
 

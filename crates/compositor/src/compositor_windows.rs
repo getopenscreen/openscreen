@@ -2391,6 +2391,19 @@ impl Compositor {
             return Ok(());
         }
 
+        // Fast-path for lookahead-prefetched deterministic export: the mask for this webcam frame
+        // was already uploaded via `set_webcam_mask_rgba16f` + `mark_segmentation_mask_supplied`,
+        // so skip lazy `enable_segmentation`, `capture_webcam_rgb`, and synchronous ORT completely.
+        if self.seg_deterministic.get() {
+            let cur_id = self.seg_webcam_frame_id.get();
+            if cur_id.is_some()
+                && cur_id == self.seg_last_frame_id.get()
+                && self.webcam_mask.borrow().is_some()
+            {
+                return Ok(());
+            }
+        }
+
         // Démarrage paresseux, piloté par la scène : personne n'a à appeler
         // `enable_segmentation` à la main, et un modèle introuvable éteint l'effet au lieu
         // de faire tomber le rendu.
@@ -2532,6 +2545,13 @@ impl Compositor {
     /// Tag the decoded webcam frame identity for deterministic export deduplication.
     pub fn set_segmentation_webcam_frame_id(&self, id: Option<u64>) {
         self.seg_webcam_frame_id.set(id);
+    }
+
+    /// Mark the current `RGBA16Float` webcam mask as already supplied for `frame_id` (used by
+    /// `ExportSegmentationPrefetch` so `compose_frame` skips `capture_webcam_rgb` and sync ORT).
+    pub fn mark_segmentation_mask_supplied(&self, frame_id: u64) {
+        self.seg_last_frame_id.set(Some(frame_id));
+        self.seg_mask_fresh.set(true);
     }
 
     pub fn set_segmentation_mask_ready_callback(

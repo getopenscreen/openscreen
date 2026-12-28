@@ -37,6 +37,7 @@ pub mod cursor_sdf;
 pub mod encoder_probe;
 pub mod export_control;
 pub mod export_probe;
+pub(crate) mod export_seg_prefetch;
 pub mod ffi;
 pub mod frame_geometry;
 pub mod gif_export;

@@ -17,6 +17,7 @@ use crate::compositor::Compositor;
 use crate::config::Cfg;
 use crate::cursor::CursorTrack;
 use crate::d3d::Gpu;
+use crate::export_seg_prefetch::{ClipPrefetchSpec, ExportSegmentationPrefetch};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::ffi::AVFrame;
 use crate::frame_geometry::webcam_is_real;
@@ -404,7 +405,7 @@ pub(crate) unsafe fn decode_seek_forward(
 /// Whether the frame a clip-start seek landed on (`current`) can stand in at
 /// `target`, or `None` when only the first frame can tell. `hold_tail_sec` is how
 /// far past the last frame the hold may reach.
-fn accepts_clip_start(current: f64, target: f64, hold_tail_sec: f64) -> Option<bool> {
+pub(crate) fn accepts_clip_start(current: f64, target: f64, hold_tail_sec: f64) -> Option<bool> {
     if current <= target && target - current <= hold_tail_sec + 1e-6 {
         return Some(true);
     }
@@ -422,7 +423,7 @@ fn accepts_clip_start(current: f64, target: f64, hold_tail_sec: f64) -> Option<b
 /// first window is the tail margin; each later one doubles, so a stream held
 /// without bound finds its last frame in a few seeks even when it delivered
 /// nothing for minutes.
-fn next_look_behind(back: f64, from: f64, hole_reach_sec: f64) -> Option<f64> {
+pub(crate) fn next_look_behind(back: f64, from: f64, hole_reach_sec: f64) -> Option<f64> {
     if from <= 0.0 || back >= hole_reach_sec {
         return None;
     }
@@ -592,6 +593,34 @@ unsafe fn walk_timeline(
     comp.reset_segmentation_temporal();
     let mut webcam_frame_seq: u64 = 0;
 
+    // Lookahead deterministic AI webcam segmentation pool: spawned ONLY for full exports when the
+    // scene requests AI segmentation (zero overhead when Cutout is OFF or Chroma Key is ON!) and
+    // at least one clip has an independent camera stream.
+    let seg_model_path = only.is_none().then(|| {
+        scene
+            .as_ref()
+            .and_then(|s| s.webcam_effect.as_ref())
+            .filter(|e| e.needs_ai_segmentation())
+            .and_then(|e| e.model_path.as_deref())
+    }).flatten();
+    let mut seg_prefetch = if let Some(model_path) = seg_model_path {
+        if clips.iter().any(|c| clip_webcam_path(c).is_some())
+            && crate::segmentation::runtime_available()
+        {
+            match ExportSegmentationPrefetch::spawn(std::path::Path::new(model_path)) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    eprintln!("[segmentation] lookahead pool disabled (sync fallback): {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     'clips: for (clip_index, clip) in clips.iter().enumerate() {
         comp.reset_segmentation_temporal();
         webcam_frame_seq = webcam_frame_seq.wrapping_add(1);
@@ -733,6 +762,7 @@ unsafe fn walk_timeline(
         {
             bail!("Cannot export clip {}: the screen video has no readable frame at the clip's start.", clip_index + 1);
         }
+        let mut last_supplied_seg_seq: Option<u64> = None;
         if let Some(wdec) = wdec.as_deref_mut() {
             let webcam_start = (clip.source_start_sec - clip.webcam_offset_sec).max(0.0);
             let webcam_error = format!(
@@ -746,6 +776,19 @@ unsafe fn walk_timeline(
             {
                 bail!(webcam_error);
             }
+            if let (Some(prefetch), Some(wpath)) = (seg_prefetch.as_mut(), webcam_path) {
+                prefetch.start_clip(ClipPrefetchSpec {
+                    webcam_path: wpath.to_string(),
+                    webcam_start,
+                    initial_pts_sec: wdec.cur_time_sec(),
+                    webcam_offset_sec: clip.webcam_offset_sec,
+                    speed_segments: speed_segments.clone(),
+                    out_fps,
+                    base_seq: webcam_frame_seq,
+                });
+            }
+        } else if let Some(prefetch) = seg_prefetch.as_mut() {
+            prefetch.stop_clip();
         }
 
         if cursor_enabled {
@@ -853,6 +896,7 @@ unsafe fn walk_timeline(
                     return Ok(FrameWalk::EndClip);
                 }
                 let mut webcam_has_frame = false;
+                let mut webcam_pts_sec = 0.0f64;
                 let wf = if let Some(wdec) = wdec.as_deref_mut() {
                     let advanced = {
                         let _p =
@@ -871,6 +915,7 @@ unsafe fn walk_timeline(
                         webcam_frame_seq = webcam_frame_seq.wrapping_add(1);
                     }
                     webcam_has_frame = true;
+                    webcam_pts_sec = wdec.cur_time_sec();
                     let wf = wdec.cur_frame();
                     if wf.is_null() {
                         return Ok(FrameWalk::EndClip);
@@ -880,6 +925,25 @@ unsafe fn walk_timeline(
                     sf
                 };
 
+                if webcam_has_frame {
+                    if let Some(prefetch) = seg_prefetch.as_mut() {
+                        if last_supplied_seg_seq != Some(webcam_frame_seq) {
+                            if let Some(mask) =
+                                prefetch.take_mask_for(webcam_frame_seq, webcam_pts_sec)
+                            {
+                                comp.set_webcam_mask_rgba16f(
+                                    &mask.gf_rgba16f,
+                                    mask.width,
+                                    mask.height,
+                                )?;
+                                comp.mark_segmentation_mask_supplied(webcam_frame_seq);
+                                last_supplied_seg_seq = Some(webcam_frame_seq);
+                            } else {
+                                prefetch.stop_clip();
+                            }
+                        }
+                    }
+                }
                 comp.set_segmentation_webcam_frame_id(if webcam_has_frame {
                     Some(webcam_frame_seq)
                 } else {

@@ -307,7 +307,7 @@ pub fn parse_wgc_stdout_events(lines: &[String]) -> Option<WgcStopResult> {
 /// Removes a take's video and every file recorded next to it.
 pub fn delete_take(screen_path: &Path, webcam_path: Option<&Path>) {
     let _ = std::fs::remove_file(screen_path);
-    for sidecar in ["cursor.json", "session.json"] {
+    for sidecar in ["cursor.json", "session.json", "markers.json", "keys.json"] {
         let _ = std::fs::remove_file(format!("{}.{sidecar}", screen_path.display()));
     }
     for sound in openscreen_app::take_sounds::files(screen_path) {
@@ -780,6 +780,16 @@ struct RawCursorEvent {
     bounds: Option<RawCursorBounds>,
     #[serde(default)]
     asset: Option<RawCursorAsset>,
+    #[serde(default)]
+    vk: u32,
+    #[serde(default)]
+    modifiers: u8,
+    #[serde(default)]
+    extended: bool,
+    #[serde(default)]
+    pressed_at_ms: Option<u64>,
+    #[serde(default)]
+    secure_input: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -848,6 +858,7 @@ impl CaptureTiming {
 struct CursorAccumulator {
     samples: Vec<(Instant, SavedCursorSample)>,
     assets: BTreeMap<String, SavedCursorAsset>,
+    key_events: Vec<(Instant, u16, u8, bool, Option<u64>, bool)>,
 }
 
 impl CursorAccumulator {
@@ -886,6 +897,8 @@ pub struct CursorSamplerSession {
     child: Child,
     acc: Arc<Mutex<CursorAccumulator>>,
     reader_thread: Option<JoinHandle<()>>,
+    write_cursor: bool,
+    write_keys: bool,
 }
 
 impl CursorSamplerSession {
@@ -895,12 +908,28 @@ impl CursorSamplerSession {
         fallback_bounds: (i32, i32, u32, u32),
         window_handle: Option<&str>,
     ) -> Result<Self> {
+        Self::spawn_with_options(exe_path, fallback_bounds, window_handle, true, false, None)
+    }
+
+    /// Spawn `cursor-sampler.exe 16 [windowHandle] [--keys]` supporting both cursor+keys and
+    /// keys-only (system cursor mode, PR #1633) sessions, plus an optional live keystroke label callback.
+    pub fn spawn_with_options(
+        exe_path: &Path,
+        fallback_bounds: (i32, i32, u32, u32),
+        window_handle: Option<&str>,
+        write_cursor: bool,
+        capture_keys: bool,
+        on_live_key: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    ) -> Result<Self> {
         let mut cmd = Command::new(exe_path);
         cmd.arg("16");
         if let Some(hwnd) = window_handle {
             if !hwnd.trim().is_empty() {
                 cmd.arg(hwnd);
             }
+        }
+        if capture_keys {
+            cmd.arg("--keys");
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -940,7 +969,39 @@ impl CursorSamplerSession {
                         }
                         continue;
                     }
-                    if ev.ev_type != "sample" {
+                    if ev.ev_type == "key" {
+                        if capture_keys {
+                            let vk = ev.vk as u16;
+                            if let Ok(mut guard) = acc_c.lock() {
+                                if guard.key_events.len() < 20_000 {
+                                    guard.key_events.push((
+                                        received_at,
+                                        vk,
+                                        ev.modifiers,
+                                        ev.extended,
+                                        ev.pressed_at_ms,
+                                        ev.secure_input,
+                                    ));
+                                }
+                            }
+                            if let Some(ref cb) = on_live_key {
+                                if let Some(sanitized) =
+                                    openscreen_core::keystrokes::sanitize_keystroke_event(
+                                        0,
+                                        vk,
+                                        ev.modifiers,
+                                        ev.secure_input,
+                                        false,
+                                        false,
+                                    )
+                                {
+                                    cb(sanitized.label);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if ev.ev_type != "sample" || !write_cursor {
                         continue;
                     }
                     if !ready_sent {
@@ -1012,6 +1073,8 @@ impl CursorSamplerSession {
             child,
             acc,
             reader_thread,
+            write_cursor,
+            write_keys: capture_keys,
         })
     }
 
@@ -1024,23 +1087,57 @@ impl CursorSamplerSession {
     }
 
     /// Discard samples outside the take, including encoder shutdown and pauses.
+    /// Also writes sanitized `<screen_path>.keys.json` when keystroke capture was enabled (PR #1633).
     pub fn stop_and_write(
         mut self,
         screen_path: &Path,
         timing: &CaptureTiming,
-    ) -> Result<PathBuf> {
+    ) -> Result<Option<PathBuf>> {
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(h) = self.reader_thread.take() {
             let _ = h.join();
         }
 
-        let sidecar_path = PathBuf::from(format!("{}.cursor.json", screen_path.display()));
         let mut guard = self.acc.lock().map_err(|_| anyhow::anyhow!("cursor lock poisoned"))?;
-        let file_obj = std::mem::take(&mut *guard).into_recording(timing);
-        let bytes = serde_json::to_vec(&file_obj)?;
-        std::fs::write(&sidecar_path, bytes)?;
-        Ok(sidecar_path)
+        let taken = std::mem::take(&mut *guard);
+        let raw_keys = taken.key_events.clone();
+
+        if self.write_keys && !raw_keys.is_empty() {
+            let mut ks_events = Vec::new();
+            for (at, vk, mods, _ext, _pressed, secure) in raw_keys {
+                if let Some(ms) = timing.playback_ms(at) {
+                    if let Some(ev) = openscreen_core::keystrokes::sanitize_keystroke_event(
+                        ms.round().max(0.0) as u64,
+                        vk,
+                        mods,
+                        secure,
+                        false,
+                        false,
+                    ) {
+                        ks_events.push(ev);
+                    }
+                }
+            }
+            if !ks_events.is_empty() {
+                let track = openscreen_core::keystrokes::KeystrokeTrack {
+                    version: openscreen_core::keystrokes::KEYSTROKES_SIDECAR_VERSION,
+                    platform: "windows".into(),
+                    events: ks_events,
+                };
+                let _ = openscreen_core::keystrokes::write_keystrokes_sidecar(screen_path, &track);
+            }
+        }
+
+        if self.write_cursor {
+            let sidecar_path = PathBuf::from(format!("{}.cursor.json", screen_path.display()));
+            let file_obj = taken.into_recording(timing);
+            let bytes = serde_json::to_vec(&file_obj)?;
+            std::fs::write(&sidecar_path, bytes)?;
+            Ok(Some(sidecar_path))
+        } else {
+            Ok(None)
+        }
     }
 }
 

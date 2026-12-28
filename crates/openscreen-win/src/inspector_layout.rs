@@ -4010,6 +4010,148 @@ pub(crate) fn build_inspector_controls(
                     y += (rows as f32) * 30.0 + 6.0;
                 }
             }
+
+            // Keystroke overlay controls (PR #1633, SSOT compositor Preview == Export, non-destructive)
+            y += 10.0;
+            controls.push(PanelControl {
+                id: "cur.keystrokes.hdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state
+                    .tr("editor.inspector.keystrokes.title", "Keystrokes")
+                    .to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            let ks = &state.keystroke_settings;
+            controls.push(PanelControl {
+                id: "cur.keystrokes.show".into(),
+                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                kind: PanelControlKind::ToggleRow,
+                label: state
+                    .tr("editor.inspector.keystrokes.show", "Show keystrokes")
+                    .to_string(),
+                value_label: if ks.show_keystrokes { "On" } else { "Off" }.into(),
+                active: ks.show_keystrokes,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ToggleShowKeystrokes,
+            });
+            y += 38.0;
+            if ks.show_keystrokes {
+                use openscreen_core::keystrokes::{KeystrokePosition, KeystrokeSize, KeystrokeTheme};
+                controls.push(PanelControl {
+                    id: "cur.keystrokes.posHdr".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 16.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state
+                        .tr("editor.inspector.keystrokes.position", "Position")
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 20.0;
+                let pw = (iw - 12.0) / 3.0;
+                for (pi, &(pos, lbl)) in [
+                    (KeystrokePosition::TopLeft, "Top L"),
+                    (KeystrokePosition::TopCenter, "Top C"),
+                    (KeystrokePosition::TopRight, "Top R"),
+                    (KeystrokePosition::BottomLeft, "Bot L"),
+                    (KeystrokePosition::BottomCenter, "Bot C"),
+                    (KeystrokePosition::BottomRight, "Bot R"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let col = pi % 3;
+                    let row = pi / 3;
+                    controls.push(PanelControl {
+                        id: format!("cur.keystrokes.pos.{}", pos.as_str()),
+                        rect: RectF {
+                            x: ix + (col as f32) * (pw + 6.0),
+                            y: y + (row as f32) * 28.0,
+                            width: pw,
+                            height: 24.0,
+                        },
+                        kind: PanelControlKind::SegmentedTab,
+                        label: lbl.into(),
+                        value_label: String::new(),
+                        active: ks.position == pos,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetKeystrokePosition(pos),
+                    });
+                }
+                y += 60.0;
+
+                let sw = (iw - 12.0) / 3.0;
+                for (si, &(sz, lbl)) in [
+                    (KeystrokeSize::Small, "Small"),
+                    (KeystrokeSize::Medium, "Medium"),
+                    (KeystrokeSize::Large, "Large"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    controls.push(PanelControl {
+                        id: format!("cur.keystrokes.size.{}", sz.as_str()),
+                        rect: RectF {
+                            x: ix + (si as f32) * (sw + 6.0),
+                            y,
+                            width: sw,
+                            height: 26.0,
+                        },
+                        kind: PanelControlKind::SegmentedTab,
+                        label: lbl.into(),
+                        value_label: String::new(),
+                        active: ks.size == sz,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetKeystrokeSize(sz),
+                    });
+                }
+                y += 32.0;
+
+                for (ti, &(th, lbl)) in [
+                    (KeystrokeTheme::Dark, "Dark"),
+                    (KeystrokeTheme::Light, "Light"),
+                    (KeystrokeTheme::Glass, "Glass"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    controls.push(PanelControl {
+                        id: format!("cur.keystrokes.theme.{}", th.as_str()),
+                        rect: RectF {
+                            x: ix + (ti as f32) * (sw + 6.0),
+                            y,
+                            width: sw,
+                            height: 26.0,
+                        },
+                        kind: PanelControlKind::SegmentedTab,
+                        label: lbl.into(),
+                        value_label: String::new(),
+                        active: ks.theme == th,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetKeystrokeTheme(th),
+                    });
+                }
+                y += 34.0;
+            }
         }
         InspectorFacet::Transcript => {
             match state.transcript_subtab {
@@ -5177,7 +5319,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
     let device_step = device_h + 4.0;
     let expanded_extra = (state.rec_mic as u8 + state.rec_camera as u8) as f32 * device_step;
     let avail_h = (max_y - y - expanded_extra).max(180.0);
-    let row_h = (avail_h / 9.0).clamp(28.0, 56.0);
+    let row_h = (avail_h / 10.0).clamp(26.0, 52.0);
     let mut out = Vec::new();
 
     // Row 1: Source -> `Choose what to record ▾` (opens 660×540 visual SourceModal)
@@ -5393,6 +5535,18 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             state.rec_countdown_sec > 0,
             VectorIcon::Clock,
             InspectorControlAction::RecToggleCountdown,
+        ),
+        (
+            "rec.keystrokes",
+            state.tr("editor.rec.keystrokeOverlay", "Show keystrokes"),
+            if state.rec_keystrokes_enabled {
+                state.tr("editor.rec.on", "On")
+            } else {
+                state.tr("editor.rec.off", "Off")
+            },
+            state.rec_keystrokes_enabled,
+            VectorIcon::Keyboard,
+            InspectorControlAction::RecToggleKeystrokes,
         ),
     ] {
         // The system cursor leaves no positions to zoom on.

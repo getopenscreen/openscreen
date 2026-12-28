@@ -138,6 +138,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         ("hud.pause_btn", hud.pause_btn),
         ("hud.restart_btn", hud.restart_btn),
         ("hud.cancel_btn", hud.cancel_btn),
+        ("hud.marker_btn", hud.marker_btn),
     ] {
         assert!(
             rect_positive(r),
@@ -189,6 +190,13 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         .any(|it| matches!(it.action, HudPopoverAction::ToggleAutoZoom) && rect_positive(it.rect))
     {
         wired.insert("hud.dev.auto_zoom_toggle".into());
+    }
+    if hud
+        .popover_items
+        .iter()
+        .any(|it| matches!(it.action, HudPopoverAction::ToggleKeystrokes) && rect_positive(it.rect))
+    {
+        wired.insert("hud.dev.keystrokes_toggle".into());
     }
     if hud
         .popover_items
@@ -399,6 +407,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         "rec.cam_device_select",
         "rec.editable_cursor_toggle",
         "rec.auto_zoom_toggle",
+        "rec.keystrokes_toggle",
         "rec.hide_desktop_icons_toggle",
         "rec.countdown_toggle",
         "rec.folder_picker",
@@ -417,6 +426,15 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         2.0,
         openscreen_core::document::LayoutPreset::DualFrame,
     );
+    if let Some(first_clip) = state.doc.timeline.clips.first() {
+        state.doc.markers.push(openscreen_core::markers::AxcutTimelineMarker {
+            id: "mkr_parity_1".into(),
+            asset_id: first_clip.asset_id.clone(),
+            t_ms: (first_clip.source_start_sec * 1000.0) + 1200.0,
+            label: Some("Parity Flag".into()),
+            color: None,
+        });
+    }
     let tl_layout = compute_editor_layout(&state, w, h);
     assert!(rect_visible_in(tl_layout.stage, w, h));
     assert!(rect_visible_in(tl_layout.transport_play_btn, w, h));
@@ -469,6 +487,23 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
     if rect_positive(tl_layout.lane_speed_rect) { wired.insert("tl.lane.speed".into()); }
     if rect_positive(tl_layout.lane_ann_rect) { wired.insert("tl.lane.annotations".into()); }
     if rect_positive(tl_layout.lane_audio_rect) { wired.insert("tl.lane.audio".into()); }
+    if let Some(mkr) = tl_layout.timeline_markers.first() {
+        assert!(
+            rect_visible_in(mkr.rect, w, h),
+            "[{locale}] timeline marker out of bounds: {:?}",
+            mkr.rect
+        );
+        assert!(matches!(
+            hit_test_editor_ui(
+                &state,
+                &tl_layout,
+                mkr.rect.x + mkr.rect.width * 0.5,
+                mkr.rect.y + mkr.rect.height * 0.5,
+            ),
+            Some(UiControlHit::TimelineMarker { .. })
+        ));
+        wired.insert("tl.markers".into());
+    }
     wired.insert("tl.zoom_and_navigator".into());
 
     // ── 6. Inspector Facets, Captions & AI Chat ──
@@ -490,6 +525,17 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
             "[{locale}] Inspector facet {facet:?} produced 0 controls"
         );
     }
+    state.facet = InspectorFacet::Cursor;
+    let cur_layout = compute_editor_layout(&state, w, h);
+    assert!(
+        cur_layout
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "cur.keystrokes.show" && rect_positive(c.rect)),
+        "[{locale}] Cursor facet must expose `cur.keystrokes.show`"
+    );
+    wired.insert("cur.keystrokes".into());
+
     state.facet = InspectorFacet::Transcript;
     state.transcript_subtab = TranscriptSubtab::Captions;
     let cap_layout = compute_editor_layout(&state, w, h);
@@ -865,6 +911,7 @@ fn collect_windows_wired_ids(locale: &str) -> BTreeSet<String> {
         (ActiveDialog::Settings, Some(SettingsTab::Mcp), "dlg.settings.mcp"),
         (ActiveDialog::Settings, Some(SettingsTab::AudioStt), "dlg.settings.stt"),
         (ActiveDialog::Settings, Some(SettingsTab::VoiceLipSync), "dlg.settings.voice"),
+        (ActiveDialog::Settings, Some(SettingsTab::Hotkeys), "dlg.settings.hotkeys"),
         (ActiveDialog::ManageRecordings, None, "dlg.recordings.full"),
         (ActiveDialog::Shortcuts, None, "dlg.shortcuts.full"),
         (ActiveDialog::OpenProject, None, "dlg.projects.full"),

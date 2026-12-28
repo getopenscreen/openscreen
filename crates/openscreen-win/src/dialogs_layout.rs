@@ -570,7 +570,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let tab_h = 30.0_f32;
             let tab_pad = 4.0_f32;
             let tab_gap = 4.0_f32;
-            let tab_inner_w = (track_w - tab_pad * 2.0 - tab_gap * 3.0).max(360.0);
+            let tab_inner_w = (track_w - tab_pad * 2.0 - tab_gap * 4.0).max(360.0);
 
             ctrls.push(PanelControl {
                 id: "dlg.closeX".into(),
@@ -598,9 +598,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 other => other,
             };
             let tab_specs = [
-                ("dlg.set.tab.mcp", "MCP", SettingsTab::Mcp, 0.11),
-                ("dlg.set.tab.chat", tr("ACP Harness", "Harnais ACP"), SettingsTab::Llm, 0.22),
-                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt, 0.21),
+                ("dlg.set.tab.mcp", "MCP", SettingsTab::Mcp, 0.09),
+                ("dlg.set.tab.chat", tr("ACP Harness", "Harnais ACP"), SettingsTab::Llm, 0.19),
+                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt, 0.19),
                 (
                     "dlg.set.tab.voice",
                     tr(
@@ -608,15 +608,21 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         "Voix, Lip-Sync & Traduction",
                     ),
                     SettingsTab::VoiceLipSync,
-                    0.46,
+                    0.38,
+                ),
+                (
+                    "dlg.set.tab.hotkeys",
+                    tr("Hotkeys", "Raccourcis"),
+                    SettingsTab::Hotkeys,
+                    0.15,
                 ),
             ];
             let mut tx = track_x + tab_pad;
             for (ti, (tab_id, tab_lbl, tab_kind, frac)) in tab_specs.into_iter().enumerate() {
                 let tw = if ti + 1 == tab_specs.len() {
-                    (track_x + track_w - tab_pad - tx).max(70.0)
+                    (track_x + track_w - tab_pad - tx).max(64.0)
                 } else {
-                    (tab_inner_w * frac).round().max(64.0)
+                    (tab_inner_w * frac).round().max(52.0)
                 };
                 ctrls.push(PanelControl {
                     id: tab_id.into(),
@@ -1898,6 +1904,161 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     y += 46.0;
                 }
 
+                SettingsTab::Hotkeys => {
+                    // Tab 5 — Configurable Global Recording Hotkeys (#1809)
+                    let active_sc = state.shortcuts_draft.as_ref().unwrap_or(&state.shortcuts);
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.hotkeys.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: tr(
+                            "Global Recording Hotkeys",
+                            "Raccourcis globaux d'enregistrement",
+                        )
+                        .into(),
+                        value_label: tr(
+                            "Work while OpenScreen is in the background",
+                            "Actifs en arrière-plan",
+                        )
+                        .into(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 30.0;
+
+                    if let Some(ref err_msg) = state.shortcut_conflict_error {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.hotkeys.err".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: err_msg.clone(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 34.0;
+                    }
+                    if let Some((_, other_act, _)) = state.shortcut_pending_swap {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.hotkeys.swapPrompt".into(),
+                            rect: RectF { x: ix, y, width: iw - 132.0, height: 28.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: format!("⚠ Already used by {}", other_act.label()),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::None,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.hotkeys.swapOk".into(),
+                            rect: RectF { x: ix + iw - 126.0, y, width: 58.0, height: 28.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: tr("Swap", "Échanger").into(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ShortcutsSwapConflict,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.hotkeys.swapNo".into(),
+                            rect: RectF { x: ix + iw - 62.0, y, width: 62.0, height: 28.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ShortcutsCancelConflict,
+                        });
+                        y += 36.0;
+                    }
+
+                    for (i, &sc_act) in
+                        crate::shortcuts_store::ShortcutActionId::global_actions().iter().enumerate()
+                    {
+                        let capturing = state.capturing_shortcut == Some(sc_act);
+                        let modified = active_sc.is_modified(sc_act);
+                        let keycap = if capturing {
+                            tr("Press key…", "Appuyez sur une touche…").to_owned()
+                        } else {
+                            active_sc.binding_for(sc_act).format_keycap()
+                        };
+                        let row_w = if modified { iw - 32.0 } else { iw };
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.set.hotkeys.{i}"),
+                            rect: RectF { x: ix, y, width: row_w, height: 36.0 },
+                            kind: PanelControlKind::KeycapRow,
+                            label: sc_act.label().into(),
+                            value_label: keycap,
+                            active: capturing,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ShortcutBeginCapture(sc_act),
+                        });
+                        if modified {
+                            body_ctrls.push(PanelControl {
+                                id: format!("dlg.set.hotkeys.oneReset.{i}"),
+                                rect: RectF {
+                                    x: ix + iw - 28.0,
+                                    y: y + 5.0,
+                                    width: 26.0,
+                                    height: 26.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: "↺".into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::ResetIconButton,
+                                action: InspectorControlAction::ShortcutsResetSingle(sc_act),
+                            });
+                        }
+                        y += 44.0;
+                    }
+
+                    y += 10.0;
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.hotkeys.reset".into(),
+                        rect: RectF { x: ix, y, width: 158.0, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: state.tr("shortcuts.reset", "Reset to defaults").to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::GhostIconButton(
+                            crate::lucide_data::VectorIcon::RotateCcw,
+                        ),
+                        action: InspectorControlAction::ShortcutsResetGlobalDefaults,
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.hotkeys.save".into(),
+                        rect: RectF { x: ix + iw - 104.0, y, width: 104.0, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: state.tr("common.actions.save", "Save").to_string(),
+                        value_label: String::new(),
+                        active: state.shortcuts_draft.is_some(),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ShortcutsSaveDraft,
+                    });
+                    y += 42.0;
+                }
+
             }
 
             let content_h = (y - start_y + 18.0).max(0.0);
@@ -2754,10 +2915,12 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             }
 
             body_ctrls.push(PanelControl {
-                id: "dlg.sc.cfgHdr".into(),
+                id: "dlg.sc.globalHdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
                 kind: PanelControlKind::SectionHeader,
-                label: state.tr("shortcuts.configurable", "Configurable").to_string(),
+                label: state
+                    .tr("shortcuts.globalRecording", "Recording & Global")
+                    .to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
@@ -2765,8 +2928,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::None,
             });
-            y += 28.0;
-            for (i, &sc_act) in crate::shortcuts_store::ShortcutActionId::all().iter().enumerate() {
+            y += 26.0;
+            let mut row_idx = 0usize;
+            for &sc_act in crate::shortcuts_store::ShortcutActionId::global_actions() {
                 let capturing = state.capturing_shortcut == Some(sc_act);
                 let modified = active_sc.is_modified(sc_act);
                 let keycap = if capturing {
@@ -2776,7 +2940,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 };
                 let row_w = if modified { iw - 30.0 } else { iw };
                 body_ctrls.push(PanelControl {
-                    id: format!("dlg.sc.{i}"),
+                    id: format!("dlg.sc.{row_idx}"),
                     rect: RectF { x: ix, y, width: row_w, height: 34.0 },
                     kind: PanelControlKind::KeycapRow,
                     label: sc_act.label().into(),
@@ -2789,7 +2953,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 });
                 if modified {
                     body_ctrls.push(PanelControl {
-                        id: format!("dlg.sc.oneReset.{i}"),
+                        id: format!("dlg.sc.oneReset.{row_idx}"),
                         rect: RectF { x: ix + iw - 26.0, y: y + 4.0, width: 26.0, height: 26.0 },
                         kind: PanelControlKind::PillButton,
                         label: "↺".into(),
@@ -2801,7 +2965,61 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         action: InspectorControlAction::ShortcutsResetSingle(sc_act),
                     });
                 }
-                y += 42.0;
+                row_idx += 1;
+                y += 40.0;
+            }
+            y += 8.0;
+
+            body_ctrls.push(PanelControl {
+                id: "dlg.sc.cfgHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("shortcuts.configurable", "Configurable").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 26.0;
+            for &sc_act in crate::shortcuts_store::ShortcutActionId::editor_actions() {
+                let capturing = state.capturing_shortcut == Some(sc_act);
+                let modified = active_sc.is_modified(sc_act);
+                let keycap = if capturing {
+                    "Press key...".to_owned()
+                } else {
+                    active_sc.binding_for(sc_act).format_keycap()
+                };
+                let row_w = if modified { iw - 30.0 } else { iw };
+                body_ctrls.push(PanelControl {
+                    id: format!("dlg.sc.{row_idx}"),
+                    rect: RectF { x: ix, y, width: row_w, height: 34.0 },
+                    kind: PanelControlKind::KeycapRow,
+                    label: sc_act.label().into(),
+                    value_label: keycap,
+                    active: capturing,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ShortcutBeginCapture(sc_act),
+                });
+                if modified {
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.sc.oneReset.{row_idx}"),
+                        rect: RectF { x: ix + iw - 26.0, y: y + 4.0, width: 26.0, height: 26.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "↺".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::ResetIconButton,
+                        action: InspectorControlAction::ShortcutsResetSingle(sc_act),
+                    });
+                }
+                row_idx += 1;
+                y += 40.0;
             }
             y += 12.0;
             body_ctrls.push(PanelControl {
@@ -4050,6 +4268,14 @@ pub(crate) fn settings_dialog_subtitle(state: &EditorPilotState) -> String {
         }
         SettingsTab::Mcp => {
             "Connect Claude Code, Codex, and local MCP clients over loopback HTTP.".to_string()
+        }
+        SettingsTab::Hotkeys => {
+            if fr {
+                "Configurez les raccourcis globaux d'enregistrement et de repères actifs en arrière-plan."
+            } else {
+                "Configure global recording and marker hotkeys that work while OpenScreen is in the background."
+            }
+            .to_string()
         }
     }
 }

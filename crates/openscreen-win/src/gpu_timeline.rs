@@ -631,6 +631,89 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
+        // Mid-recording & user timeline markers on the ruler (PR #1575)
+        if state.mode == EditorWorkspaceMode::Edit && !layout.timeline_markers.is_empty() {
+            let mkr_brand = self.make_brush(tokens.brand)?;
+            let mkr_selected = self.make_brush(RgbaColor::from_hex(0xf59e0b, 1.0))?;
+            let mkr_line_bg = self.make_brush(tokens.brand.with_alpha(0.75))?;
+            let mkr_sel_line = self.make_brush(RgbaColor::from_hex(0xf59e0b, 0.90))?;
+            for mkr in &layout.timeline_markers {
+                let is_sel = state.selected_marker_id.as_deref() == Some(mkr.id.as_str());
+                let is_hov_mkr = is_hov(mkr.rect);
+                let mx = mkr.x.round() + 0.5;
+                // Full-height 2px hairline across the ruler
+                self.d2d_context.DrawLine(
+                    D2D_POINT_2F {
+                        x: mx,
+                        y: layout.scrub_track.y + 2.0,
+                    },
+                    D2D_POINT_2F {
+                        x: mx,
+                        y: ruler_bot_y,
+                    },
+                    if is_sel || is_hov_mkr {
+                        &mkr_sel_line
+                    } else {
+                        &mkr_line_bg
+                    },
+                    2.0,
+                    None,
+                );
+                // Crisp bookmark flag cap at top of ruler
+                let cap_r = RectF {
+                    x: mx - 4.5,
+                    y: layout.scrub_track.y + 2.0,
+                    width: 9.0,
+                    height: 9.0,
+                };
+                self.fill_round(
+                    cap_r,
+                    2.5,
+                    if is_sel || is_hov_mkr {
+                        &mkr_selected
+                    } else {
+                        &mkr_brand
+                    },
+                );
+                if is_hov_mkr || is_sel {
+                    let tip = match mkr.label.as_deref() {
+                        Some(lbl) if !lbl.is_empty() => format!("{} · {}", mkr.formatted_time, lbl),
+                        _ => format!("Marker {}", mkr.formatted_time),
+                    };
+                    let tip_w = self.measure_text_width(
+                        &tip,
+                        10.5,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        FontFamilyKind::UiTabular,
+                        &state.locale,
+                    ) + 12.0;
+                    let tip_x = (mx - tip_w * 0.5).clamp(
+                        layout.scrub_track.x,
+                        (layout.scrub_track.x + layout.scrub_track.width - tip_w)
+                            .max(layout.scrub_track.x),
+                    );
+                    let tip_r = RectF {
+                        x: tip_x,
+                        y: layout.scrub_track.y + 12.0,
+                        width: tip_w,
+                        height: 17.0,
+                    };
+                    let tip_bg = self.make_brush(RgbaColor::from_hex(0x0f172a, 0.92))?;
+                    self.fill_round(tip_r, 4.0, &tip_bg);
+                    self.draw_text(
+                        &tip,
+                        tip_r,
+                        10.5,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        FontFamilyKind::UiTabular,
+                        TextAlignKind::Center,
+                        RgbaColor::from_hex(0xf8fafc, 1.0),
+                        &state.locale,
+                    )?;
+                }
+            }
+        }
+
         // A short dock scrolls underneath the fixed ruler and navigator. Always
         // pop the clip, including on an early return from DirectWrite or D2D.
         struct TrackClip<'a>(&'a windows::Win32::Graphics::Direct2D::ID2D1DeviceContext);

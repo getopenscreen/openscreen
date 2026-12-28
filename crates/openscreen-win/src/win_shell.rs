@@ -26,8 +26,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateBitmap, CreateDIBSection, DeleteObject,
-    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, BITMAPINFO,
-    BITMAPV5HEADER, BI_BITFIELDS, DIB_RGB_COLORS, HDC, MONITORINFO,
+    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
+    BITMAPINFO, BITMAPV5HEADER, BI_BITFIELDS, DIB_RGB_COLORS, HDC, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -36,8 +36,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR, GCS_CURSORPOS,
@@ -45,9 +45,9 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey,
-    HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_UP,
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN,
+    VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, ShellExecuteW, Shell_NotifyIconW, HDROP, NIF_ICON,
@@ -64,13 +64,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageTimeoutW, ShowWindow, SMTO_ABORTIFHUNG,
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, GWL_EXSTYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
-    IDC_SIZEWE, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_NOACTIVATE, MF_SEPARATOR,
-    MF_STRING, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXICON,
-    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSCREEN, SM_CYSIZEFRAME,
-    SM_CYSMICON, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, ICONINFO,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
+    MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
+    NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSCREEN,
+    SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSCREEN, SM_CYSIZEFRAME, SM_CYSMICON,
+    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
     SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOWPLACEMENT, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
     WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
@@ -137,15 +138,22 @@ use crate::win_gpu::{DirectCompositionPresenter, ZeroCopyGpuPipeline};
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
 const HOTKEY_CANCEL_COUNTDOWN_ID: i32 = 2;
+const HOTKEY_START_REC_ID: i32 = 3;
+const HOTKEY_PAUSE_RESUME_ID: i32 = 4;
+const HOTKEY_STOP_REC_ID: i32 = 5;
+const HOTKEY_ADD_MARKER_ID: i32 = 6;
 const WM_APP_MCP_LIVE: u32 = WM_APP + 42;
 const WM_TRAY_ICON: u32 = WM_APP + 101;
 const WM_APP_CAPTURE_STOPPED: u32 = WM_APP + 102;
 const WM_APP_DEVICES_READY: u32 = WM_APP + 103;
 const WM_APP_THUMBS_READY: u32 = WM_APP + 104;
 const WM_APP_SOURCES_READY: u32 = WM_APP + 105;
+const WM_APP_LIVE_KEYSTROKE: u32 = WM_APP + 106;
 const TRAY_UID: u32 = 1;
 const COUNTDOWN_W_DIP: f32 = 420.0;
 const COUNTDOWN_H_DIP: f32 = 260.0;
+const STATUS_PILL_W_DIP: f32 = 420.0;
+const STATUS_PILL_H_DIP: f32 = 54.0;
 
 #[allow(clippy::large_enum_variant)]
 enum McpLiveRequest {
@@ -533,7 +541,11 @@ fn handle_mcp_start_recording(
     ctx: &mut EditorWindowCtx,
     request: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    if ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() || ctx.hud.saving {
+    if ctx.capture.is_some()
+        || ctx.rec_countdown_pending.is_some()
+        || ctx.rec_marquee_pending.is_some()
+        || ctx.hud.saving
+    {
         return Err(
             "A recording is already in progress. Call stopRecording or waitForRecording first."
                 .into(),
@@ -1269,6 +1281,245 @@ impl CharSuppressor {
     }
 }
 
+fn monitor_work_area_and_id_at_cursor() -> (i64, (f32, f32, f32, f32), f32) {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_ok() {
+            let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !hmon.is_invalid() && GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let mut dpi_x = 96u32;
+                let mut dpi_y = 96u32;
+                let scale = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+                    .is_ok()
+                    && dpi_x >= 96
+                {
+                    dpi_x as f32 / 96.0
+                } else {
+                    1.0
+                };
+                let r = mi.rcWork;
+                return (
+                    hmon.0 as isize as i64,
+                    (
+                        r.left as f32,
+                        r.top as f32,
+                        (r.right - r.left).max(320) as f32,
+                        (r.bottom - r.top).max(240) as f32,
+                    ),
+                    scale,
+                );
+            }
+        }
+    }
+    (0, primary_work_area(), 1.0)
+}
+
+fn hud_current_monitor_id(hwnd: HWND) -> Option<i64> {
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if hmon.is_invalid() {
+        None
+    } else {
+        Some(hmon.0 as isize as i64)
+    }
+}
+
+fn move_hud_to_cursor_display(ctx: &mut EditorWindowCtx) {
+    let is_dragging = ctx.hud_drag.is_some();
+    let is_minimized = unsafe { IsIconic(ctx.hud_hwnd) }.as_bool();
+    let cur_mon = hud_current_monitor_id(ctx.hud_hwnd).unwrap_or(-1);
+    let (target_mon, (wx, wy, ww, wh), target_scale) = monitor_work_area_and_id_at_cursor();
+    if !openscreen_app::hud_bounds::should_move_hud_to_cursor_display(
+        cur_mon,
+        target_mon,
+        is_dragging,
+        is_minimized,
+        false,
+    ) {
+        return;
+    }
+    let scale = target_scale.max(1.0);
+    ctx.hud
+        .move_to_work_area(wx / scale, wy / scale, ww / scale, wh / scale);
+    let px_x = (ctx.hud.bounds.x * scale).round() as i32;
+    let px_y = (ctx.hud.bounds.y * scale).round() as i32;
+    let px_w = (ctx.hud.bounds.width * scale).round().max(2.0) as i32;
+    let px_h = (ctx.hud.bounds.height * scale).round().max(2.0) as i32;
+    unsafe {
+        let _ = SetWindowPos(
+            ctx.hud_hwnd,
+            HWND_TOPMOST,
+            px_x,
+            px_y,
+            px_w,
+            px_h,
+            SWP_NOACTIVATE,
+        );
+    }
+    if (px_w as u32) != ctx.hud_presenter.width || (px_h as u32) != ctx.hud_presenter.height {
+        let _ = ctx
+            .hud_presenter
+            .resize(&ctx.gpu, (px_w as u32).max(2), (px_h as u32).max(2));
+    }
+    sync_hud_popover(ctx);
+    ctx.hud_needs_paint = true;
+}
+
+fn global_hotkey_id_for_action(act: crate::shortcuts_store::ShortcutActionId) -> Option<i32> {
+    use crate::shortcuts_store::ShortcutActionId as A;
+    match act {
+        A::ToggleRecording => Some(HOTKEY_TOGGLE_ID),
+        A::StartRecording => Some(HOTKEY_START_REC_ID),
+        A::PauseResumeRecording => Some(HOTKEY_PAUSE_RESUME_ID),
+        A::StopRecording => Some(HOTKEY_STOP_REC_ID),
+        A::AddMarker => Some(HOTKEY_ADD_MARKER_ID),
+        _ => None,
+    }
+}
+
+fn unregister_all_global_hotkeys(editor_hwnd: HWND) {
+    unsafe {
+        for id in [
+            HOTKEY_TOGGLE_ID,
+            HOTKEY_START_REC_ID,
+            HOTKEY_PAUSE_RESUME_ID,
+            HOTKEY_STOP_REC_ID,
+            HOTKEY_ADD_MARKER_ID,
+        ] {
+            let _ = UnregisterHotKey(editor_hwnd, id);
+        }
+    }
+}
+
+fn register_all_global_hotkeys(
+    editor_hwnd: HWND,
+    shortcuts: &crate::shortcuts_store::ShortcutMap,
+) -> Vec<String> {
+    unregister_all_global_hotkeys(editor_hwnd);
+    let mut failed = Vec::new();
+    for &act in crate::shortcuts_store::ShortcutActionId::global_actions() {
+        let Some(hk_id) = global_hotkey_id_for_action(act) else {
+            continue;
+        };
+        let b = shortcuts.binding_for(act);
+        if !b.is_valid_global_binding() {
+            continue;
+        }
+        let mut mods = HOT_KEY_MODIFIERS(0);
+        if b.ctrl {
+            mods |= MOD_CONTROL;
+        }
+        if b.shift {
+            mods |= MOD_SHIFT;
+        }
+        if b.alt {
+            mods |= MOD_ALT;
+        }
+        if unsafe { RegisterHotKey(editor_hwnd, hk_id, mods, u32::from(b.vk)) }.is_err() {
+            failed.push(format!("{} ({})", act.label(), b.format_keycap()));
+        }
+    }
+    failed
+}
+
+fn show_status_pill(
+    ctx: &mut EditorWindowCtx,
+    message: &str,
+    shortcut_badge: Option<&str>,
+    accent: &str,
+    duration_ms: u64,
+) {
+    let (_mon, (wx, wy, ww, wh), scale) = monitor_work_area_and_id_at_cursor();
+    let sc = scale.max(1.0);
+    let px_w = (STATUS_PILL_W_DIP * sc).round().max(120.0) as i32;
+    let px_h = (STATUS_PILL_H_DIP * sc).round().max(32.0) as i32;
+    let px_x = (wx + (ww - px_w as f32) * 0.5).round() as i32;
+    let px_y = (wy + 28.0 * sc).min(wy + wh - px_h as f32 - 16.0).round() as i32;
+    unsafe {
+        let _ = SetWindowPos(
+            ctx.status_pill_hwnd,
+            HWND_TOPMOST,
+            px_x,
+            px_y,
+            px_w,
+            px_h,
+            SWP_NOACTIVATE,
+        );
+    }
+    if (px_w as u32) != ctx.status_pill_presenter.width
+        || (px_h as u32) != ctx.status_pill_presenter.height
+    {
+        let _ = ctx
+            .status_pill_presenter
+            .resize(&ctx.gpu, (px_w as u32).max(2), (px_h as u32).max(2));
+    }
+    let dpi = window_dpi(ctx.status_pill_hwnd);
+    if let Err(err) = ctx.gpu.render_status_pill_to_presenter(
+        &ctx.status_pill_presenter,
+        message,
+        shortcut_badge,
+        accent,
+        &ctx.state.locale,
+        dpi,
+    ) {
+        eprintln!("[win_shell] render_status_pill_to_presenter failed: {err:#}");
+    }
+    unsafe {
+        let _ = ShowWindow(ctx.status_pill_hwnd, SW_SHOWNOACTIVATE);
+    }
+    ctx.status_pill_expires_at = Some(Instant::now() + Duration::from_millis(duration_ms.max(400)));
+}
+
+fn show_hotkey_notice_toast(
+    ctx: &mut EditorWindowCtx,
+    kind: openscreen_app::hud_bounds::HotkeyNoticeKind,
+    action: Option<crate::shortcuts_store::ShortcutActionId>,
+) {
+    let badge = action.map(|a| ctx.state.shortcuts.binding_for(a).format_keycap());
+    let payload = openscreen_app::hud_bounds::build_hotkey_notice(
+        kind,
+        badge.as_deref(),
+        &ctx.state.locale,
+    );
+    show_status_pill(
+        ctx,
+        &payload.message,
+        payload.shortcut_label.as_deref(),
+        &payload.accent,
+        payload.duration_ms,
+    );
+}
+
+fn add_live_recording_marker(
+    ctx: &mut EditorWindowCtx,
+    from_hotkey: bool,
+) {
+    let Some(cap) = ctx.capture.as_ref() else {
+        return;
+    };
+    let elapsed_ms = cap.process.active_elapsed_sec() * 1000.0;
+    let paused = ctx.hud.paused || cap.process.is_paused();
+    if let Some(count) = ctx.marker_session.stamp(
+        elapsed_ms,
+        true,
+        paused,
+        ctx.hud.saving,
+        false,
+        None,
+    ) {
+        ctx.hud.marker_count = count;
+        ctx.hud_needs_paint = true;
+        show_hotkey_notice_toast(
+            ctx,
+            openscreen_app::hud_bounds::HotkeyNoticeKind::MarkerAdded { count },
+            from_hotkey.then_some(crate::shortcuts_store::ShortcutActionId::AddMarker),
+        );
+    }
+}
+
 fn hud_monitor_work_area(hwnd: HWND) -> (f32, crate::ui_model::RectF) {
     let scale = (window_dpi(hwnd) / 96.0).max(1.0);
     let work = unsafe {
@@ -1737,6 +1988,11 @@ struct EditorWindowCtx {
     countdown_hwnd: HWND,
     countdown_presenter: DirectCompositionPresenter,
     countdown_tick_started_at: Instant,
+    status_pill_hwnd: HWND,
+    status_pill_presenter: DirectCompositionPresenter,
+    status_pill_expires_at: Option<Instant>,
+    live_keystroke_queue: Arc<Mutex<VecDeque<String>>>,
+    marker_session: openscreen_app::hud_bounds::RecordingMarkerSession,
     app_icon_big: HICON,
     app_icon_small: HICON,
     tray_icon_idle: HICON,
@@ -1787,6 +2043,7 @@ struct EditorWindowCtx {
     avatar_video: Option<avatar_video::Capture>,
     avatar_best_frame: Option<crate::camera_preview::LiveCameraFrame>,
     rec_countdown_pending: Option<(RecTargetMode, bool, Instant)>,
+    rec_marquee_pending: Option<(RecTargetMode, bool, Instant)>,
     notes_hwnd: Option<HWND>,
     notes_edit_hwnd: Option<HWND>,
     mic_ctrl: MicMeterController,
@@ -2039,6 +2296,7 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
     let want_stream = ctx.capture.is_none()
         && !ctx.hud.saving
         && ctx.rec_countdown_pending.is_none()
+        && ctx.rec_marquee_pending.is_none()
         && ctx.state.rec_cam_device_idx < ctx.state.rec_cam_devices.len()
         && (ctx.cam_preview.visible
             || (editor_vis && ctx.state.mode == EditorWorkspaceMode::Rec && ctx.state.rec_camera)
@@ -2080,50 +2338,53 @@ fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
     }
 }
 
-fn position_countdown_window(ctx: &mut EditorWindowCtx) {
-    let (cx, cy) = if let Some(src) = ctx.state.rec_sources.get(ctx.state.rec_source_idx) {
-        if src.source_type != "window" && src.width > 0 && src.height > 0 {
-            (src.x + (src.width as i32) / 2, src.y + (src.height as i32) / 2)
-        } else {
-            let (wx, wy, ww, wh) = primary_work_area();
-            ((wx + ww * 0.5).round() as i32, (wy + wh * 0.5).round() as i32)
+fn target_recording_bounds_px(ctx: &EditorWindowCtx) -> (i32, i32, i32, i32) {
+    if let Some(src) = ctx.state.rec_sources.get(ctx.state.rec_source_idx) {
+        if src.source_type == "window" {
+            if let Ok(raw_hwnd) = src.id.trim().parse::<isize>() {
+                if raw_hwnd != 0 {
+                    let mut rc = RECT::default();
+                    if unsafe { GetWindowRect(HWND(raw_hwnd as *mut c_void), &mut rc) }.is_ok()
+                        && rc.right > rc.left + 32
+                        && rc.bottom > rc.top + 32
+                    {
+                        return (rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+                    }
+                }
+            }
+            if src.width > 32 && src.height > 32 {
+                return (src.x, src.y, src.width as i32, src.height as i32);
+            }
+        } else if src.width > 0 && src.height > 0 {
+            return (src.x, src.y, src.width as i32, src.height as i32);
         }
-    } else {
-        let (wx, wy, ww, wh) = primary_work_area();
-        ((wx + ww * 0.5).round() as i32, (wy + wh * 0.5).round() as i32)
-    };
-    let mut scale = (window_dpi(ctx.countdown_hwnd) / 96.0).max(1.0);
-    let mut w = (COUNTDOWN_W_DIP * scale).round().max(64.0) as i32;
-    let mut h = (COUNTDOWN_H_DIP * scale).round().max(64.0) as i32;
+    }
+    let (wx, wy, ww, wh) = primary_work_area();
+    (
+        wx.round() as i32,
+        wy.round() as i32,
+        ww.round().max(320.0) as i32,
+        wh.round().max(240.0) as i32,
+    )
+}
+
+fn position_countdown_window(ctx: &mut EditorWindowCtx) {
+    // PR #1632: Bound the countdown + marquee overlay to the FULL target display or window
+    // so both the centered countdown digit and the post-countdown marquee border ring align
+    // with the exact screen/window being captured.
+    let (rx, ry, rw, rh) = target_recording_bounds_px(ctx);
+    let w = rw.max(64);
+    let h = rh.max(64);
     unsafe {
         let _ = SetWindowPos(
             ctx.countdown_hwnd,
-            None,
-            cx - w / 2,
-            cy - h / 2,
+            HWND_TOPMOST,
+            rx,
+            ry,
             w,
             h,
-            SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOACTIVATE,
         );
-    }
-    // Re-query DPI after placing the window on the target monitor so mixed-DPI multi-monitor
-    // setups size and center the countdown ring using the destination monitor's scale.
-    let target_scale = (window_dpi(ctx.countdown_hwnd) / 96.0).max(1.0);
-    if (target_scale - scale).abs() > 1e-3 {
-        scale = target_scale;
-        w = (COUNTDOWN_W_DIP * scale).round().max(64.0) as i32;
-        h = (COUNTDOWN_H_DIP * scale).round().max(64.0) as i32;
-        unsafe {
-            let _ = SetWindowPos(
-                ctx.countdown_hwnd,
-                None,
-                cx - w / 2,
-                cy - h / 2,
-                w,
-                h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
     }
     if (w as u32) != ctx.countdown_presenter.width || (h as u32) != ctx.countdown_presenter.height
     {
@@ -2134,8 +2395,14 @@ fn position_countdown_window(ctx: &mut EditorWindowCtx) {
 }
 
 fn cancel_countdown(ctx: &mut EditorWindowCtx) {
-    if ctx.rec_countdown_pending.take().is_some() {
+    let had_cd = ctx.rec_countdown_pending.take().is_some();
+    let had_mq = ctx.rec_marquee_pending.take().is_some();
+    if had_cd || had_mq {
         ctx.state.rec_countdown_remaining = None;
+        let cd_dpi = window_dpi(ctx.countdown_hwnd);
+        let _ = ctx
+            .gpu
+            .render_clear_to_presenter(&ctx.countdown_presenter, cd_dpi);
         unsafe {
             let _ = UnregisterHotKey(ctx.editor_hwnd, HOTKEY_CANCEL_COUNTDOWN_ID);
             let _ = ShowWindow(ctx.countdown_hwnd, SW_HIDE);
@@ -2183,6 +2450,7 @@ fn show_main_window(ctx: &mut EditorWindowCtx) {
     unsafe {
         let editor_vis = IsWindowVisible(ctx.editor_hwnd).as_bool();
         if ctx.capture.is_some() || !editor_vis {
+            move_hud_to_cursor_display(ctx);
             ctx.hud.visible = true;
             ctx.hud_needs_paint = true;
             let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
@@ -2772,7 +3040,10 @@ fn handle_quit_while_recording(ctx: &mut EditorWindowCtx) -> bool {
             }
         }
         QuitRecordingAction::DiscardAndQuit => {
-            if ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() {
+            if ctx.capture.is_some()
+                || ctx.rec_countdown_pending.is_some()
+                || ctx.rec_marquee_pending.is_some()
+            {
                 cancel_wgc_recording(ctx.hud_hwnd, ctx);
             }
             false
@@ -2788,7 +3059,7 @@ fn request_app_quit(ctx: &mut EditorWindowCtx) {
     if ask_before_quitting(ctx) {
         return;
     }
-    if ctx.rec_countdown_pending.is_some() {
+    if ctx.rec_countdown_pending.is_some() || ctx.rec_marquee_pending.is_some() {
         cancel_countdown(ctx);
     }
     persist_editor_window_bounds(ctx.editor_hwnd, &ctx.state.settings_dir);
@@ -2906,7 +3177,9 @@ fn start_background_update_thread(
 /// Click-only installer handoff matching v2.5.0: NEVER called on app quit.
 fn trigger_windows_update_install(hwnd: HWND, ctx: &mut EditorWindowCtx) {
     let readiness = openscreen_app::updater::InstallReadiness {
-        recording: ctx.capture.is_some() || ctx.rec_countdown_pending.is_some(),
+        recording: ctx.capture.is_some()
+            || ctx.rec_countdown_pending.is_some()
+            || ctx.rec_marquee_pending.is_some(),
         editor_has_unsaved_changes: ctx.state.dirty,
         in_applications_folder: true,
         is_windows: true,
@@ -3155,8 +3428,8 @@ impl Win32PilotSession {
         let client_w = (client_rect.right - client_rect.left).max(2) as u32;
         let client_h = (client_rect.bottom - client_rect.top).max(2) as u32;
 
-        let init_scale = window_dpi(editor_hwnd) / 96.0;
-        let (wx, wy, ww, wh) = primary_work_area();
+        let (_cursor_mon, (wx, wy, ww, wh), cursor_scale) = monitor_work_area_and_id_at_cursor();
+        let init_scale = cursor_scale.max(1.0);
         let mut hud = HudPilotState::bottom_centered_in_work_area(
             wx / init_scale,
             wy / init_scale,
@@ -3178,6 +3451,7 @@ impl Win32PilotSession {
         hud.camera_enabled = state.rec_camera;
         hud.editable_cursor = state.rec_editable_cursor;
         hud.auto_zoom_enabled = state.rec_auto_zoom;
+        hud.keystrokes_enabled = state.rec_keystrokes_enabled;
         hud.managed_install_channel = state.install_channel.platform_owns_updates();
         hud.countdown_sec = state.rec_countdown_sec;
         hud.camera_quality = state.rec_camera_quality.clone();
@@ -3288,6 +3562,40 @@ impl Win32PilotSession {
             );
         }
 
+        let sp_px_w = (STATUS_PILL_W_DIP * init_scale).round().max(120.0) as i32;
+        let sp_px_h = (STATUS_PILL_H_DIP * init_scale).round().max(32.0) as i32;
+        let status_pill_hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_LAYERED
+                    | WS_EX_NOREDIRECTIONBITMAP,
+                cd_cls,
+                w!("OpenScreen Status Pill"),
+                WS_POPUP,
+                0,
+                0,
+                sp_px_w,
+                sp_px_h,
+                None,
+                None,
+                hinstance,
+                None,
+            )?
+        };
+        unsafe {
+            let pref = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                status_pill_hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&pref as *const _) as *const c_void,
+                std::mem::size_of_val(&pref) as u32,
+            );
+        }
+        let _ = apply_hud_content_protection(status_pill_hwnd, hud.content_protection_enabled);
+
         apply_window_app_icons(editor_hwnd, app_icon_big, app_icon_small);
         apply_window_app_icons(hud_hwnd, app_icon_big, app_icon_small);
         apply_window_app_icons(cam_preview_hwnd, app_icon_big, app_icon_small);
@@ -3315,6 +3623,8 @@ impl Win32PilotSession {
             gpu.attach_hwnd(cam_preview_hwnd, cam_px_w as u32, cam_px_h as u32)?;
         let countdown_presenter =
             gpu.attach_hwnd(countdown_hwnd, cd_px_w as u32, cd_px_h as u32)?;
+        let status_pill_presenter =
+            gpu.attach_hwnd(status_pill_hwnd, sp_px_w as u32, sp_px_h as u32)?;
         let scale = window_dpi(editor_hwnd) / 96.0;
         let init_layout =
             compute_editor_layout(&state, client_w as f32 / scale, client_h as f32 / scale);
@@ -3380,6 +3690,11 @@ impl Win32PilotSession {
             countdown_hwnd,
             countdown_presenter,
             countdown_tick_started_at: Instant::now(),
+            status_pill_hwnd,
+            status_pill_presenter,
+            status_pill_expires_at: None,
+            live_keystroke_queue: Arc::new(Mutex::new(VecDeque::new())),
+            marker_session: openscreen_app::hud_bounds::RecordingMarkerSession::new(),
             app_icon_big,
             app_icon_small,
             tray_icon_idle,
@@ -3435,6 +3750,7 @@ impl Win32PilotSession {
             avatar_video: None,
             avatar_best_frame: None,
             rec_countdown_pending: None,
+            rec_marquee_pending: None,
             notes_hwnd: None,
             notes_edit_hwnd: None,
             mic_ctrl: MicMeterController::new()?,
@@ -3522,7 +3838,10 @@ impl Win32PilotSession {
             }
             paint_hud_window(hud_hwnd, &ctx.gpu, &ctx.hud_presenter, &ctx.hud, None);
             start_background_update_thread(Arc::clone(&ctx.ai_job), ctx.state.install_channel);
-            let _ = RegisterHotKey(editor_hwnd, HOTKEY_TOGGLE_ID, MOD_CONTROL | MOD_SHIFT, 0x4F);
+            let failed_hk = register_all_global_hotkeys(editor_hwnd, &ctx.state.shortcuts);
+            if !failed_hk.is_empty() {
+                eprintln!("[win_shell] some global hotkeys could not be registered: {failed_hk:?}");
+            }
             register_tray_icon(editor_hwnd, ctx.tray_icon_idle, "OpenScreen");
             // Round 15.5: Pre-fetch live ElevenLabs voices off-thread when configured so the user's
             // personal / Professional Voice Clone is ready immediately on first interaction.
@@ -4548,19 +4867,37 @@ impl Win32PilotSession {
             }
         }
 
-        // Advance playback clock smoothly when playing & update floating countdown, mic meter & live camera.
+        // Advance playback clock smoothly when playing & update floating countdown, marquee, mic meter & live camera.
         let now = Instant::now();
+        if let Some(exp) = self.ctx.status_pill_expires_at {
+            if now >= exp {
+                self.ctx.status_pill_expires_at = None;
+                let sp_dpi = window_dpi(self.ctx.status_pill_hwnd);
+                let _ = self
+                    .ctx
+                    .gpu
+                    .render_clear_to_presenter(&self.ctx.status_pill_presenter, sp_dpi);
+                unsafe {
+                    let _ = ShowWindow(self.ctx.status_pill_hwnd, SW_HIDE);
+                }
+            }
+        }
         if let Some((target_mode, from_editor, deadline)) = self.ctx.rec_countdown_pending {
             if now >= deadline {
+                // PR #1632: Transition from countdown digit directly into the ~1.3s target-display
+                // marquee sweep (total 1.4s with fade-out margin) BEFORE arming WGC capture.
                 self.ctx.rec_countdown_pending = None;
                 self.ctx.state.rec_countdown_remaining = None;
-                unsafe {
-                    let _ = UnregisterHotKey(self.editor_hwnd, HOTKEY_CANCEL_COUNTDOWN_ID);
-                    let _ = ShowWindow(self.ctx.countdown_hwnd, SW_HIDE);
+                self.ctx.rec_marquee_pending = Some((target_mode, from_editor, now));
+                let cd_dpi = window_dpi(self.ctx.countdown_hwnd);
+                if let Err(err) = self.ctx.gpu.render_marquee_to_presenter(
+                    &self.ctx.countdown_presenter,
+                    0,
+                    cd_dpi,
+                ) {
+                    eprintln!("[win_shell] render_marquee_to_presenter failed: {err:#}");
                 }
                 self.ctx.needs_render = true;
-                start_wgc_recording_now(self.editor_hwnd, &mut self.ctx, target_mode, from_editor);
-                settle_replaced_take(&mut self.ctx);
             } else {
                 let rem_secs_f = deadline.saturating_duration_since(now).as_secs_f32();
                 let rem = rem_secs_f.ceil().clamp(1.0, 9.0) as u8;
@@ -4579,6 +4916,35 @@ impl Win32PilotSession {
                     cd_dpi,
                 ) {
                     eprintln!("[win_shell] render_countdown_to_presenter failed: {err:#}");
+                }
+            }
+        } else if let Some((target_mode, from_editor, marquee_start)) = self.ctx.rec_marquee_pending
+        {
+            let elapsed_ms = now.saturating_duration_since(marquee_start).as_millis() as u64;
+            if elapsed_ms >= openscreen_app::hud_bounds::RECORDING_MARQUEE_TOTAL_MS {
+                // PR #1632 invariant: atomically clear the overlay backbuffer and hide the window
+                // BEFORE frame 1 of WGC capture arms.
+                self.ctx.rec_marquee_pending = None;
+                let cd_dpi = window_dpi(self.ctx.countdown_hwnd);
+                let _ = self
+                    .ctx
+                    .gpu
+                    .render_clear_to_presenter(&self.ctx.countdown_presenter, cd_dpi);
+                unsafe {
+                    let _ = UnregisterHotKey(self.editor_hwnd, HOTKEY_CANCEL_COUNTDOWN_ID);
+                    let _ = ShowWindow(self.ctx.countdown_hwnd, SW_HIDE);
+                }
+                self.ctx.needs_render = true;
+                start_wgc_recording_now(self.editor_hwnd, &mut self.ctx, target_mode, from_editor);
+                settle_replaced_take(&mut self.ctx);
+            } else {
+                let cd_dpi = window_dpi(self.ctx.countdown_hwnd);
+                if let Err(err) = self.ctx.gpu.render_marquee_to_presenter(
+                    &self.ctx.countdown_presenter,
+                    elapsed_ms,
+                    cd_dpi,
+                ) {
+                    eprintln!("[win_shell] render_marquee_to_presenter failed: {err:#}");
                 }
             }
         }
@@ -5168,6 +5534,8 @@ impl Win32PilotSession {
                 // Idle, stationary drag, active export, or HUD-only: event-driven ~0% CPU wait
                 // waking immediately on Win32 input, background video worker completion, or camera arrival!
                 let mut timeout_ms = if self.ctx.rec_countdown_pending.is_some()
+                    || self.ctx.rec_marquee_pending.is_some()
+                    || self.ctx.status_pill_expires_at.is_some()
                     || hud_vis
                     || self.ctx.capture.is_some()
                     || self.ctx.hud.saving
@@ -5231,10 +5599,11 @@ impl Drop for Win32PilotSession {
             let _ = child.kill();
         }
         unsafe {
-            let _ = UnregisterHotKey(self.editor_hwnd, HOTKEY_TOGGLE_ID);
+            unregister_all_global_hotkeys(self.editor_hwnd);
             let _ = UnregisterHotKey(self.editor_hwnd, HOTKEY_CANCEL_COUNTDOWN_ID);
             let _ = DestroyWindow(self.ctx.cam_preview_hwnd);
             let _ = DestroyWindow(self.ctx.countdown_hwnd);
+            let _ = DestroyWindow(self.ctx.status_pill_hwnd);
             remove_tray_icon(self.editor_hwnd);
             if !self.ctx.tray_icon_idle.0.is_null() {
                 let _ = DestroyIcon(self.ctx.tray_icon_idle);
@@ -5626,6 +5995,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     );
                     let _ = SetForegroundWindow(hwnd);
                 } else {
+                    move_hud_to_cursor_display(ctx);
                     ctx.hud.visible = true;
                     ctx.hud.recompute_layout();
                     let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
@@ -5877,10 +6247,111 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_HOTKEY if wparam.0 as i32 == HOTKEY_TOGGLE_ID => {
                 show_main_window(ctx);
+                show_hotkey_notice_toast(
+                    ctx,
+                    openscreen_app::hud_bounds::HotkeyNoticeKind::ToggleHud,
+                    Some(crate::shortcuts_store::ShortcutActionId::ToggleRecording),
+                );
                 return LRESULT(0);
             }
             WM_HOTKEY if wparam.0 as i32 == HOTKEY_CANCEL_COUNTDOWN_ID => {
                 cancel_countdown(ctx);
+                return LRESULT(0);
+            }
+            WM_HOTKEY if wparam.0 as i32 == HOTKEY_START_REC_ID => {
+                if ctx.capture.is_none()
+                    && ctx.rec_countdown_pending.is_none()
+                    && ctx.rec_marquee_pending.is_none()
+                    && !ctx.hud.saving
+                {
+                    if !ctx.hud.source_chosen {
+                        if ctx.state.rec_sources.is_empty() {
+                            refresh_hardware_devices(&mut ctx.state);
+                        }
+                        if let Some((idx, src)) = ctx
+                            .state
+                            .rec_sources
+                            .iter()
+                            .enumerate()
+                            .find(|(_, s)| s.source_type != "window" && s.is_primary)
+                            .or_else(|| ctx.state.rec_sources.iter().enumerate().next())
+                        {
+                            ctx.state.rec_source_idx = idx;
+                            ctx.state.rec_source_chosen = true;
+                            ctx.hud.source_chosen = true;
+                            ctx.hud.source_label = format_hud_source_label(&src.label);
+                            ctx.hud.recompute_layout();
+                        }
+                    }
+                    if ctx.hud.source_chosen {
+                        show_hotkey_notice_toast(
+                            ctx,
+                            openscreen_app::hud_bounds::HotkeyNoticeKind::Started,
+                            Some(crate::shortcuts_store::ShortcutActionId::StartRecording),
+                        );
+                        start_wgc_recording(hwnd, ctx, RecTargetMode::NewProject, false);
+                    } else {
+                        show_main_window(ctx);
+                        show_hotkey_notice_toast(
+                            ctx,
+                            openscreen_app::hud_bounds::HotkeyNoticeKind::SelectSource,
+                            Some(crate::shortcuts_store::ShortcutActionId::StartRecording),
+                        );
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_HOTKEY if wparam.0 as i32 == HOTKEY_PAUSE_RESUME_ID => {
+                if ctx.capture.is_some() && !ctx.hud.saving {
+                    let was_paused = ctx.hud.paused;
+                    execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::PauseResume);
+                    let kind = if was_paused {
+                        openscreen_app::hud_bounds::HotkeyNoticeKind::Resumed
+                    } else {
+                        openscreen_app::hud_bounds::HotkeyNoticeKind::Paused
+                    };
+                    show_hotkey_notice_toast(
+                        ctx,
+                        kind,
+                        Some(crate::shortcuts_store::ShortcutActionId::PauseResumeRecording),
+                    );
+                }
+                return LRESULT(0);
+            }
+            WM_HOTKEY if wparam.0 as i32 == HOTKEY_STOP_REC_ID => {
+                if ctx.rec_countdown_pending.is_some() || ctx.rec_marquee_pending.is_some() {
+                    cancel_countdown(ctx);
+                } else if ctx.capture.is_some() && !ctx.hud.saving {
+                    show_hotkey_notice_toast(
+                        ctx,
+                        openscreen_app::hud_bounds::HotkeyNoticeKind::Stopped,
+                        Some(crate::shortcuts_store::ShortcutActionId::StopRecording),
+                    );
+                    finish_wgc_recording(hwnd, ctx, false);
+                }
+                return LRESULT(0);
+            }
+            WM_HOTKEY if wparam.0 as i32 == HOTKEY_ADD_MARKER_ID => {
+                add_live_recording_marker(ctx, true);
+                return LRESULT(0);
+            }
+            WM_APP_LIVE_KEYSTROKE => {
+                let latest = ctx
+                    .live_keystroke_queue
+                    .lock()
+                    .ok()
+                    .and_then(|mut q| {
+                        let mut last = None;
+                        while let Some(lbl) = q.pop_front() {
+                            last = Some(lbl);
+                        }
+                        last
+                    });
+                if let Some(label) = latest {
+                    if ctx.capture.is_some() && !ctx.hud.paused && ctx.state.rec_keystrokes_enabled {
+                        show_status_pill(ctx, &label, None, "neutral", 1_200);
+                    }
+                }
                 return LRESULT(0);
             }
             notes_window::WM_NOTES_WINDOW_CLOSED => {
@@ -6611,40 +7082,43 @@ unsafe extern "system" fn editor_wnd_proc(
                 ctx.needs_render = true;
                 let repeat = lparam.0 & (1 << 30) != 0;
                 if narration_input::key(ctx,vk,ctrl,shift,alt,repeat) { return LRESULT(0); }
-                if ctx.state.dialog == ActiveDialog::Shortcuts {
+                let in_shortcut_capture_ui = ctx.state.dialog == ActiveDialog::Shortcuts
+                    || (ctx.state.dialog == ActiveDialog::Settings
+                        && ctx.state.settings_tab == SettingsTab::Hotkeys);
+                if in_shortcut_capture_ui {
                     if let Some(cap_act) = ctx.state.capturing_shortcut {
                         if matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C) {
                             return LRESULT(0);
                         }
                         if vk == VK_ESCAPE.0 {
                             ctx.state.capturing_shortcut = None;
+                            let _ = register_all_global_hotkeys(hwnd, &ctx.state.shortcuts);
                             return LRESULT(0);
                         }
                         let binding = crate::shortcuts_store::ShortcutBinding { vk, ctrl, shift, alt };
-                        if let Some(fixed_lbl) =
-                            crate::shortcuts_store::fixed_shortcut_conflict_label(binding)
-                        {
-                            ctx.state.shortcut_conflict_error = Some(format!(
-                                "Cannot bind {}: reserved by {fixed_lbl}",
-                                binding.format_keycap()
-                            ));
-                            ctx.state.shortcut_pending_swap = None;
-                            return LRESULT(0);
-                        }
                         let draft = ctx
                             .state
                             .shortcuts_draft
                             .get_or_insert_with(|| ctx.state.shortcuts.clone());
-                        if let Some(other) = draft.find_conflict(cap_act, binding) {
-                            ctx.state.shortcut_conflict_error = None;
-                            ctx.state.shortcut_pending_swap = Some((cap_act, other, binding));
-                            ctx.state.capturing_shortcut = None;
-                            return LRESULT(0);
+                        match draft.validate_rebind(cap_act, binding) {
+                            Ok(None) => {
+                                draft.bindings.insert(cap_act, binding);
+                                ctx.state.shortcut_conflict_error = None;
+                                ctx.state.shortcut_pending_swap = None;
+                                ctx.state.capturing_shortcut = None;
+                                let _ = register_all_global_hotkeys(hwnd, &ctx.state.shortcuts);
+                            }
+                            Ok(Some(other)) => {
+                                ctx.state.shortcut_conflict_error = None;
+                                ctx.state.shortcut_pending_swap = Some((cap_act, other, binding));
+                                ctx.state.capturing_shortcut = None;
+                                let _ = register_all_global_hotkeys(hwnd, &ctx.state.shortcuts);
+                            }
+                            Err(err) => {
+                                ctx.state.shortcut_conflict_error = Some(err.to_string());
+                                ctx.state.shortcut_pending_swap = None;
+                            }
                         }
-                        draft.bindings.insert(cap_act, binding);
-                        ctx.state.shortcut_conflict_error = None;
-                        ctx.state.shortcut_pending_swap = None;
-                        ctx.state.capturing_shortcut = None;
                         return LRESULT(0);
                     }
                 }
@@ -7366,6 +7840,48 @@ unsafe extern "system" fn editor_wnd_proc(
                                 }
                                 return LRESULT(0);
                             }
+                            ShortcutActionId::StartRecording => {
+                                if ctx.capture.is_none()
+                                    && ctx.rec_countdown_pending.is_none()
+                                    && ctx.rec_marquee_pending.is_none()
+                                {
+                                    start_wgc_recording(
+                                        hwnd,
+                                        ctx,
+                                        RecTargetMode::AddToCurrentProject,
+                                        true,
+                                    );
+                                }
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::PauseResumeRecording => {
+                                if ctx.capture.is_some() && !ctx.hud.saving {
+                                    execute_hud_action(ctx.hud_hwnd, ctx, HudHitAction::PauseResume);
+                                }
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::StopRecording => {
+                                if ctx.rec_countdown_pending.is_some()
+                                    || ctx.rec_marquee_pending.is_some()
+                                {
+                                    cancel_countdown(ctx);
+                                } else if ctx.capture.is_some() && !ctx.hud.saving {
+                                    finish_wgc_recording(hwnd, ctx, false);
+                                }
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::AddMarker => {
+                                if ctx.capture.is_some() {
+                                    add_live_recording_marker(ctx, true);
+                                } else {
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::AddTimelineMarkerAtPlayhead,
+                                    );
+                                    ctx.layout_dirty = true;
+                                    ctx.needs_render = true;
+                                }
+                                return LRESULT(0);
+                            }
                             ShortcutActionId::AddZoom => {
                                 handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddZoom));
                                 return LRESULT(0);
@@ -7600,7 +8116,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         return LRESULT(0);
                     }
-                    if ctx.rec_countdown_pending.is_some() {
+                    if ctx.rec_countdown_pending.is_some() || ctx.rec_marquee_pending.is_some() {
                         cancel_countdown(ctx);
                         return LRESULT(0);
                     }
@@ -7687,6 +8203,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.state.shortcut_pending_swap = None;
                         ctx.state.dialog = ActiveDialog::None;
                         ctx.state.dialog_scroll_y = 0.0;
+                        let _ = register_all_global_hotkeys(hwnd, &ctx.state.shortcuts);
                     } else if ctx.state.dialog != ActiveDialog::None {
                         if ctx.state.dialog == ActiveDialog::Export {
                             ctx.state.reset_export_modal_state();
@@ -7698,7 +8215,9 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.state.focused_input = None;
                         ctx.state.dialog = ctx.state.transcript_review.after(ctx.state.dialog);
                         ctx.state.dialog_scroll_y = 0.0;
-                        ctx.state.capturing_shortcut = None;
+                        if ctx.state.capturing_shortcut.take().is_some() {
+                            let _ = register_all_global_hotkeys(hwnd, &ctx.state.shortcuts);
+                        }
                     } else if ctx.state.clip_picker_open {
                         ctx.state.clip_picker_open = false;
                     } else if ctx.state.app_menu_open {
@@ -7722,6 +8241,15 @@ unsafe extern "system" fn editor_wnd_proc(
                 {
                     return LRESULT(0);
                 } else if (vk == VK_DELETE.0 || vk == VK_BACK.0) && ctx.state.focused_input.is_none() {
+                    if let Some(marker_id) = ctx.state.selected_marker_id.clone() {
+                        ctx.state.apply_panel_action(
+                            InspectorControlAction::RemoveTimelineMarker(marker_id),
+                        );
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                        ctx.uia_deferred = true;
+                        return LRESULT(0);
+                    }
                     if let Some(scid) = ctx.state.selected_inserted_clip_id.clone() {
                         handle_ui_hit(
                             hwnd,
@@ -8546,6 +9074,17 @@ unsafe extern "system" fn editor_wnd_proc(
                         } else {
                             ctx.state.open_dropdown = None;
                         }
+                    } else if let Some(mkr) = layout
+                        .timeline_markers
+                        .iter()
+                        .find(|m| m.rect.contains(x, y))
+                    {
+                        ctx.state.open_marker_context_menu(
+                            mkr.id.clone(),
+                            &mkr.formatted_time,
+                            x,
+                            y,
+                        );
                     } else if ctx.state.open_level_context_menu(&layout, x, y) {
                     } else if let Some(pill) = layout
                         .pills
@@ -12273,6 +12812,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::RecToggleCamera
                             | InspectorControlAction::RecToggleEditableCursor
                             | InspectorControlAction::RecToggleAutoZoom
+                            | InspectorControlAction::RecToggleKeystrokes
                             | InspectorControlAction::RecToggleHideIcons
                             | InspectorControlAction::SelectRecMicDevice(_)
                             | InspectorControlAction::SelectRecCamDevice(_)
@@ -12289,6 +12829,31 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.input_all_selected = false;
                     }
                     ctx.state.apply_panel_action(other.clone());
+                    match other {
+                        InspectorControlAction::ShortcutBeginCapture(_) => {
+                            if ctx.state.capturing_shortcut.is_some() {
+                                unregister_all_global_hotkeys(hwnd);
+                            } else {
+                                let _ = register_all_global_hotkeys(hwnd, &ctx.state.shortcuts);
+                            }
+                        }
+                        InspectorControlAction::ShortcutsSaveDraft
+                        | InspectorControlAction::ShortcutsCancelDraft
+                        | InspectorControlAction::ShortcutsResetDefaults
+                        | InspectorControlAction::ShortcutsResetGlobalDefaults
+                        | InspectorControlAction::ShortcutsSwapConflict
+                        | InspectorControlAction::ShortcutsCancelConflict
+                        | InspectorControlAction::DialogCancel => {
+                            let failed = register_all_global_hotkeys(hwnd, &ctx.state.shortcuts);
+                            if !failed.is_empty() {
+                                ctx.state.status_banner = Some(format!(
+                                    "Could not register global hotkeys: {}",
+                                    failed.join(", ")
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
                     ctx.uia_deferred = true;
                     if (ctx.state.timeline_sec - prev_t).abs() > 1e-4 || ctx.state.scene_dirty {
                         if let Ok(mut g) = ctx.audio.lock() {
@@ -12328,6 +12893,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::RecToggleCamera
                             | InspectorControlAction::RecToggleEditableCursor
                             | InspectorControlAction::RecToggleAutoZoom
+                            | InspectorControlAction::RecToggleKeystrokes
                             | InspectorControlAction::RecToggleCountdown
                             | InspectorControlAction::SelectRecMicDevice(_)
                             | InspectorControlAction::SelectRecCamDevice(_)
@@ -12337,6 +12903,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ctx.hud.camera_enabled = ctx.state.rec_camera;
                         ctx.hud.editable_cursor = ctx.state.rec_editable_cursor;
                         ctx.hud.auto_zoom_enabled = ctx.state.rec_auto_zoom;
+                        ctx.hud.keystrokes_enabled = ctx.state.rec_keystrokes_enabled;
                         ctx.hud.countdown_sec = ctx.state.rec_countdown_sec;
                         ctx.hud.recompute_layout();
                         sync_hud_popover(ctx);
@@ -12708,12 +13275,20 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
         }
         UiControlHit::TimelinePill { id, kind } => {
+            ctx.state.selected_marker_id = None;
             if kind == TimelinePillKind::Clip {
                 narration_input::select_clip(ctx, &id, false);
             } else {
                 ctx.state.selected_id = Some(id);
                 ctx.state.inspector_open = true;
             }
+            ctx.uia_deferred = true;
+        }
+        UiControlHit::TimelineMarker { id, raw_sec } => {
+            ctx.state.selected_marker_id = Some(id);
+            seek_timeline_lock_free(ctx, raw_sec);
+            ctx.layout_dirty = true;
+            ctx.needs_render = true;
             ctx.uia_deferred = true;
         }
         UiControlHit::LevelStretchButton(idx) => {
@@ -12822,6 +13397,17 @@ fn execute_dropdown_action(
                 sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 ctx.audio_clock.request_seek(ctx.state.timeline_sec);
             }
+        }
+        DropdownOptionAction::ContextJumpToMarker(id) => {
+            ctx.state
+                .apply_panel_action(InspectorControlAction::JumpToTimelineMarker(id));
+            seek_timeline_lock_free(ctx, ctx.state.timeline_sec);
+        }
+        DropdownOptionAction::ContextDeleteMarker(id) => {
+            ctx.state
+                .apply_panel_action(InspectorControlAction::RemoveTimelineMarker(id));
+            ctx.layout_dirty = true;
+            ctx.needs_render = true;
         }
         DropdownOptionAction::ContextDuplicateItem(id) => {
             ctx.state.selected_id = Some(id);
@@ -14385,7 +14971,11 @@ fn start_wgc_recording(
     target_mode: RecTargetMode,
     launched_from_editor: bool,
 ) {
-    if ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() || ctx.hud.saving {
+    if ctx.capture.is_some()
+        || ctx.rec_countdown_pending.is_some()
+        || ctx.rec_marquee_pending.is_some()
+        || ctx.hud.saving
+    {
         return;
     }
     // Never leave a stale Source Picker / modal dialog open across recording start (`DEF-7a`).
@@ -14675,13 +15265,36 @@ fn start_wgc_recording_inner(
         software_encoder_adapters: String::new(),
     };
 
-    // Spawn sibling `cursor-sampler.exe` before WGC when Editable Cursor is enabled
-    let cursor_sampler = if editable_cursor {
+    // Spawn sibling `cursor-sampler.exe` before WGC when Editable Cursor OR Keystroke Overlay is enabled.
+    let capture_keys = ctx.state.rec_keystrokes_enabled;
+    let cursor_sampler = if editable_cursor || capture_keys {
+        let live_q = Arc::clone(&ctx.live_keystroke_queue);
+        let notify_hwnd_raw = editor_hwnd.0 as isize;
+        let on_live_key: Option<Arc<dyn Fn(String) + Send + Sync>> = if capture_keys {
+            Some(Arc::new(move |label: String| {
+                if let Ok(mut q) = live_q.lock() {
+                    q.push_back(label);
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(notify_hwnd_raw as *mut c_void),
+                        WM_APP_LIVE_KEYSTROKE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }))
+        } else {
+            None
+        };
         resolve_cursor_sampler_exe().and_then(|cs_exe| {
-            match CursorSamplerSession::spawn(
+            match CursorSamplerSession::spawn_with_options(
                 &cs_exe,
                 (dx, dy, dw.max(1) as u32, dh.max(1) as u32),
                 window_handle.as_deref(),
+                editable_cursor,
+                capture_keys,
+                on_live_key,
             ) {
                 Ok(s) => Some(s),
                 Err(err) => {
@@ -14693,6 +15306,9 @@ fn start_wgc_recording_inner(
     } else {
         None
     };
+
+    ctx.marker_session.reset_for_new_take();
+    ctx.hud.marker_count = 0;
 
     // Close any open HUD popover & hide Editor before starting capture so the recording is clean.
     ctx.hud.open_popover = HudPopoverKind::None;
@@ -14825,13 +15441,24 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx, restart: b
 
     let out_slot = Arc::clone(&ctx.pending_stop_out);
     let notify_hwnd = editor_hwnd.0 as isize;
+    let pending_markers = ctx.marker_session.entries().to_vec();
+    ctx.marker_session.reset_for_new_take();
+    ctx.hud.marker_count = 0;
     std::thread::Builder::new()
         .name("openscreen-capture-stop".to_string())
         .spawn(move || {
             let stop_res = cap.process.stop(None).map_err(|e| format!("{e:#}"));
+            if !pending_markers.is_empty() {
+                if let Err(err) = openscreen_core::markers::write_markers_sidecar(
+                    &cap.screen_path,
+                    &pending_markers,
+                ) {
+                    eprintln!("[win_shell] markers sidecar write failed: {err:#}");
+                }
+            }
             let cursor_path = if let Some(cs) = cap.cursor_sampler {
                 match cs.stop_and_write(&cap.screen_path, &timing) {
-                    Ok(p) => Some(p),
+                    Ok(p) => p,
                     Err(err) => {
                         eprintln!("[win_shell] cursor-sampler write failed: {err:#}");
                         None
@@ -14941,7 +15568,10 @@ fn complete_wgc_recording_stop(
                         append_non_overlapping_zooms(&mut new_doc.zoom_ranges, auto_zooms);
                     }
                 }
-                // Configure default v2.5.0 appearance (`aspectRatio: "auto"`) & enable webcam layer if captured.
+                // Configure default v2.5.0 appearance (`aspectRatio: "auto"`) & enable webcam/keystrokes if captured.
+                let has_keys_sidecar =
+                    openscreen_core::keystrokes::keystrokes_sidecar_path(&res.screen_path)
+                        .is_file();
                 let mut legacy = serde_json::json!({
                     "wallpaper": openscreen_core::scene::DEFAULT_WALLPAPER,
                     "padding": 50,
@@ -14952,6 +15582,7 @@ fn complete_wgc_recording_stop(
                     "cursorTheme": "default",
                     "recordingMuted": false,
                     "showWebcam": res.webcam_path.is_some(),
+                    "showKeystrokes": has_keys_sidecar,
                 });
                 if res.webcam_path.is_some() {
                     if let Some(obj) = legacy.as_object_mut() {
@@ -15146,13 +15777,15 @@ fn complete_wgc_recording_stop(
 }
 
 fn cancel_wgc_recording(hud_hwnd: HWND, ctx: &mut EditorWindowCtx) {
-    if ctx.rec_countdown_pending.is_some() {
+    if ctx.rec_countdown_pending.is_some() || ctx.rec_marquee_pending.is_some() {
         cancel_countdown(ctx);
         return;
     }
     let Some(cap) = ctx.capture.take() else {
         return;
     };
+    ctx.marker_session.reset_for_new_take();
+    ctx.hud.marker_count = 0;
     ctx.cam_shm = None;
     ctx.last_cam_frame_seq = 0;
     if let Some(cs) = cap.cursor_sampler {
@@ -15208,7 +15841,7 @@ fn start_replacement_take(ctx: &mut EditorWindowCtx, replaced: CompletedCaptureS
 
 /// Deletes the replaced take once the new one records, or opens it when there is no new one.
 fn settle_replaced_take(ctx: &mut EditorWindowCtx) {
-    if ctx.rec_countdown_pending.is_some() {
+    if ctx.rec_countdown_pending.is_some() || ctx.rec_marquee_pending.is_some() {
         return;
     }
     let Some(replaced) = ctx.replaced_take.take() else {
@@ -15245,6 +15878,7 @@ fn map_hud_uia_action(hud: &HudPilotState, automation_id: &str) -> Option<HudHit
         "hud.pause" => Some(HudHitAction::PauseResume),
         "hud.restart" => Some(HudHitAction::RestartRecord),
         "hud.cancel" => Some(HudHitAction::CancelRecord),
+        "hud.marker" => Some(HudHitAction::AddMarker),
         "hud.openStudio" => Some(if hud.recording {
             HudHitAction::PauseResume
         } else {
@@ -15377,7 +16011,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             sync_live_camera_stream(ctx);
         },
         HudHitAction::ToggleRecord => {
-            if ctx.rec_countdown_pending.is_some() {
+            if ctx.rec_countdown_pending.is_some() || ctx.rec_marquee_pending.is_some() {
                 cancel_countdown(ctx);
             } else if ctx.capture.is_some() {
                 finish_wgc_recording(ctx.editor_hwnd, ctx, false);
@@ -15423,6 +16057,9 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
         }
         HudHitAction::CancelRecord => {
             cancel_wgc_recording(hwnd, ctx);
+        }
+        HudHitAction::AddMarker => {
+            add_live_recording_marker(ctx, false);
         }
         HudHitAction::UpdateAvailable => {
             trigger_windows_update_install(ctx.editor_hwnd, ctx);
@@ -15559,6 +16196,15 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 ctx.hud_needs_paint = true;
                 ctx.needs_render = true;
             }
+            HudPopoverAction::ToggleKeystrokes => {
+                ctx.state
+                    .apply_panel_action(InspectorControlAction::RecToggleKeystrokes);
+                ctx.hud.keystrokes_enabled = ctx.state.rec_keystrokes_enabled;
+                persist_editor_settings(&ctx.state);
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+                ctx.needs_render = true;
+            }
             HudPopoverAction::CheckForUpdates => {
                 if !ctx.hud.managed_install_channel && ctx.capture.is_none() {
                     spawn_update_check(ctx);
@@ -15607,6 +16253,7 @@ unsafe extern "system" fn hud_wnd_proc(
                     );
                     let _ = SetForegroundWindow(hwnd);
                 } else {
+                    move_hud_to_cursor_display(ctx);
                     ctx.hud.visible = true;
                     ctx.hud.recompute_layout();
                     let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
@@ -15733,7 +16380,7 @@ unsafe extern "system" fn hud_wnd_proc(
                 return LRESULT(0);
             }
             WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-                if ctx.rec_countdown_pending.is_some() {
+                if ctx.rec_countdown_pending.is_some() || ctx.rec_marquee_pending.is_some() {
                     cancel_countdown(ctx);
                     return LRESULT(0);
                 }
@@ -15862,6 +16509,7 @@ unsafe extern "system" fn cam_preview_wnd_proc(
                     );
                     let _ = SetForegroundWindow(hwnd);
                 } else {
+                    move_hud_to_cursor_display(ctx);
                     ctx.hud.visible = true;
                     ctx.hud.recompute_layout();
                     let _ = ShowWindow(ctx.hud_hwnd, SW_SHOW);
@@ -16146,7 +16794,10 @@ fn open_project_from_dialog(ctx: &mut EditorWindowCtx) {
 
 /// Show the editor and open a project another launch handed over, once unsaved changes are settled.
 fn open_received_project(ctx: &mut EditorWindowCtx, path: PathBuf) {
-    let recording = ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() || ctx.hud.saving;
+    let recording = ctx.capture.is_some()
+        || ctx.rec_countdown_pending.is_some()
+        || ctx.rec_marquee_pending.is_some()
+        || ctx.hud.saving;
     let editor_hwnd = ctx.editor_hwnd;
     unsafe {
         if !recording {

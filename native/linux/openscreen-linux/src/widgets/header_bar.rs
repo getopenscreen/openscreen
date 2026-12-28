@@ -119,7 +119,14 @@ impl HeaderBarWidget {
         // OpenScreen Logo + Wordmark Dropdown Menu
         let wordmark_btn = gtk4::MenuButton::new();
         wordmark_btn.add_css_class("flat");
-        wordmark_btn.set_tooltip_text(Some("OpenScreen menu"));
+        wordmark_btn.set_tooltip_text(Some(
+            &initial_locale.t_or("editor.topbar.openScreenMenu", "OpenScreen menu"),
+        ));
+        locale_reg.bind_tooltip(
+            &wordmark_btn,
+            "editor.topbar.openScreenMenu",
+            "OpenScreen menu",
+        );
         let wm_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         wm_inner.append(&brand_logo_image(20));
         let wm_lbl = gtk4::Label::new(Some("OpenScreen"));
@@ -675,8 +682,13 @@ impl HeaderBarWidget {
         let presets_btn = gtk4::MenuButton::new();
         presets_btn.add_css_class("flat");
         presets_btn.set_tooltip_text(Some(
-            &initial_locale.t_or("settings.stylePresets.menuLabel", "Style Presets"),
+            &initial_locale.t_or("settings.stylePresets.menuLabel", "Style presets"),
         ));
+        locale_reg.bind_tooltip(
+            &presets_btn,
+            "settings.stylePresets.menuLabel",
+            "Style presets",
+        );
         let pres_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         pres_inner.append(&lucide_image(
             VectorIcon::SwatchBook,

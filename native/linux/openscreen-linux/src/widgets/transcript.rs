@@ -626,67 +626,101 @@ impl TranscriptPaneWidget {
 
     pub(super) fn apply_locale(&self) {
         let p = &self.ui;
-        let fr = p.fr();
-        let choose =
-            |french: &'static str, english: &'static str| if fr { french } else { english };
-        let (help_tip, help_title, help_body) = transcript_help_strings(fr);
-        p.help.set_content(help_tip, help_title, help_body);
-        p.more
-            .set_tooltip_text(Some(choose("Autres options", "More options")));
-        p.restore
-            .set_label(choose("Restaurer les originaux…", "Restore originals…"));
+        let cat = p.catalog.borrow().clone();
+        let fr = cat.locale.starts_with("fr");
+        let fa = cat.locale.starts_with("fa");
+        let choose = |french: &'static str, persian: &'static str, english: &'static str| {
+            if fr {
+                french
+            } else if fa {
+                persian
+            } else {
+                english
+            }
+        };
+        let help_tip = cat.t_or("settings.panes.help", choose("Aide sur l’édition de la transcription", "راهنما", "Transcript editing help"));
+        let help_title = cat.t_or("settings.transcript.title", "Transcript");
+        let help_body = cat.t_or(
+            "settings.transcript.help",
+            if fr {
+                "Écrivez dans le temps disponible. Clic droit pour insérer un clip, sélectionnez du texte pour couper la vidéo. Ctrl+Z annule la dernière modification."
+            } else {
+                "Type within the available time. Right-click to insert a clip or select text to cut video. Ctrl+Z undoes the last edit."
+            },
+        );
+        p.help.set_content(&help_tip, &help_title, &help_body);
+        p.more.set_tooltip_text(Some(choose("Autres options", "گزینه‌های بیشتر", "More options")));
+        p.restore.set_label(choose(
+            "Restaurer les originaux…",
+            "بازگرداندن نسخه‌های اصلی…",
+            "Restore originals…",
+        ));
         p.preferences.set_label(choose(
             "Voix et synchronisation labiale",
+            "صدا و همگام‌سازی لب",
             "Voice & Lip-Sync",
         ));
-        p.title.set_text(choose("Transcription", "Transcript"));
+        p.title.set_text(&cat.t_or("settings.transcript.title", "Transcript"));
         p.captions.set_label("CC");
-        p.captions.set_tooltip_text(Some(choose(
-            "Afficher les sous-titres dans la vidéo",
-            "Show captions on video",
+        p.captions.set_tooltip_text(Some(&cat.t_or(
+            "settings.captions.show",
+            choose(
+                "Afficher les sous-titres dans la vidéo",
+                "نمایش زیرنویس",
+                "Show captions on video",
+            ),
         )));
-        p.transcribe.set_label(choose(
-            "Transcrire avec Whisper en local",
-            "Transcribe with local Whisper",
-        ));
-        p.insert.set_label(choose("Insérer un clip", "Insert clip"));
-        p.cut.set_label(choose("Couper la vidéo", "Cut video"));
+        let transcribe_lbl = cat.t_or(
+            "settings.transcript.transcribeNow",
+            choose(
+                "Transcrire avec Whisper en local",
+                "تبدیل گفتار به متن",
+                "Transcribe with local Whisper",
+            ),
+        );
+        p.transcribe.set_label(&transcribe_lbl);
+        p.insert
+            .set_label(choose("Insérer un clip", "درج کلیپ", "Insert clip"));
+        p.cut
+            .set_label(choose("Couper la vidéo", "برش ویدیو", "Cut video"));
         p.insert.set_tooltip_text(Some(choose(
             "Ajouter du temps sur une image fixe",
+            "افزودن زمان روی فریم ثابت",
             "Add time on a still frame",
         )));
         p.generate.set_label(&p.generate_label());
-        p.mic_label.set_text(p.mic_text());
-        p.remove
-            .set_label(choose("Supprimer le clip inséré", "Delete inserted clip"));
-        p.progress_bar
-            .set_text(Some(choose("Transcription…", "Transcribing…")));
-        for (button, french, english) in [
-            (
-                &p.transcribe,
-                "Transcrire avec Whisper en local",
-                "Transcribe with local Whisper",
-            ),
-            (
-                &p.preferences,
-                "Voix et synchronisation labiale",
-                "Voice & Lip-Sync",
-            ),
-            (&p.cut, "Couper la vidéo", "Cut video"),
-            (&p.mic, "Enregistrer votre voix", "Record your voice"),
-            (
-                &p.remove,
-                "Retirer ce clip et son temps",
-                "Remove this clip and its time",
-            ),
-            (
-                &p.generate,
-                "Vérifier les médias à générer",
-                "Review media to generate",
-            ),
-        ] {
-            button.set_tooltip_text(Some(choose(french, english)));
-        }
+        p.mic_label.set_text(&p.mic_text());
+        p.remove.set_label(choose(
+            "Supprimer le clip inséré",
+            "حذف کلیپ درج‌شده",
+            "Delete inserted clip",
+        ));
+        p.progress_bar.set_text(Some(&cat.t_or(
+            "settings.transcript.transcribing",
+            choose("Transcription…", "در حال تبدیل گفتار به متن…", "Transcribing…"),
+        )));
+        p.transcribe.set_tooltip_text(Some(&transcribe_lbl));
+        p.preferences.set_tooltip_text(Some(choose(
+            "Voix et synchronisation labiale",
+            "صدا و همگام‌سازی لب",
+            "Voice & Lip-Sync",
+        )));
+        p.cut
+            .set_tooltip_text(Some(choose("Couper la vidéo", "برش ویدیو", "Cut video")));
+        p.mic.set_tooltip_text(Some(&cat.t_or(
+            "timeline.audio.record",
+            choose("Enregistrer votre voix", "ضبط گویندگی", "Record your voice"),
+        )));
+        p.remove.set_tooltip_text(Some(choose(
+            "Retirer ce clip et son temps",
+            "حذف این کلیپ و زمان آن",
+            "Remove this clip and its time",
+        )));
+        p.generate.set_tooltip_text(Some(choose(
+            "Vérifier les médias à générer",
+            "بررسی رسانه‌ها برای تولید",
+            "Review media to generate",
+        )));
         p.ink.queue_draw();
         p.update_silence_button();
         p.show_menu();
@@ -732,26 +766,21 @@ impl Pane {
         self.catalog.borrow().locale.starts_with("fr")
     }
     fn generate_label(&self) -> String {
-        let fr = self.fr();
+        let cat = self.catalog.borrow();
         if self.cursor.borrow().generating() {
-            return if fr { "Annuler" } else { "Cancel" }.to_string();
+            return cat.t_or("common.actions.cancel", "Cancel");
         }
         if self.cursor.borrow().recording.is_some() {
-            return if fr { "Terminer" } else { "Done" }.to_string();
+            return cat.t_or("common.actions.done", "Done");
         }
-        let text = if fr {
-            "✧ Générer…"
-        } else {
-            "✧ Generate…"
-        };
-        text.into()
+        cat.t_or("editor.transcript.generate", "✧ Generate…")
     }
-    fn mic_text(&self) -> &'static str {
-        match (self.cursor.borrow().taking(), self.fr()) {
-            (true, true) => "Annuler",
-            (true, false) => "Cancel",
-            (false, true) => "Enregistrer",
-            (false, false) => "Record",
+    fn mic_text(&self) -> String {
+        let cat = self.catalog.borrow();
+        if self.cursor.borrow().taking() {
+            cat.t_or("common.actions.cancel", "Cancel")
+        } else {
+            cat.t_or("editor.topbar.modes.rec", "Record")
         }
     }
     fn message(&self, text: &str) {
@@ -872,13 +901,13 @@ impl Pane {
         self.mic_icon.set_visible(!taking);
         self.mic.set_has_tooltip(!taking);
         self.generate.set_visible(!taking || recording);
-        self.mic_label.set_text(self.mic_text());
+        self.mic_label.set_text(&self.mic_text());
         if transcribing {
-            self.progress_bar.set_text(Some(if self.fr() {
-                "Transcription…"
-            } else {
-                "Transcribing…"
-            }));
+            let text = self
+                .catalog
+                .borrow()
+                .t_or("settings.transcript.transcribing", "Transcribing…");
+            self.progress_bar.set_text(Some(&text));
             self.progress_bar.pulse();
         }
         self.captions.set_sensitive(!generating);

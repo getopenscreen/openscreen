@@ -983,7 +983,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         "input-keyboard-symbolic",
     ));
     let ks_lbl = gtk4::Label::new(Some(&cat_init.t_or(
-        "editor.rec.keystrokeOverlay",
+        "editor.inspector.keystrokes.show",
         if cat_init.locale.starts_with("fr") {
             "Afficher les touches"
         } else {
@@ -1000,7 +1000,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         locale_reg.bind_custom(move |c| {
             if let Some(l) = lw.upgrade() {
                 l.set_text(&c.t_or(
-                    "editor.rec.keystrokeOverlay",
+                    "editor.inspector.keystrokes.show",
                     if c.locale.starts_with("fr") {
                         "Afficher les touches"
                     } else {

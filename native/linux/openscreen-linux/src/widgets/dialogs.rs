@@ -551,7 +551,7 @@ pub fn build_export_dialog_with_options(
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t_or("editor.exportDialog.title", "Export"));
     dialog.set_content_width(680);
-    dialog.set_content_height(520);
+    dialog.set_content_height(612);
 
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     // `adw::Dialog` already renders the modal card frame; avoid a nested `.openscreen-modal-card` double border.
@@ -608,8 +608,9 @@ pub fn build_export_dialog_with_options(
     body_scroll.set_propagate_natural_height(false);
     body_scroll.set_min_content_height(0);
     body_scroll.set_vexpand(true);
-    let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     body_box.set_margin_end(4);
+    body_box.set_margin_bottom(6);
     body_scroll.set_child(Some(&body_box));
     export_body_stack.add_named(&body_scroll, Some("form"));
     content.append(&export_body_stack);
@@ -905,8 +906,14 @@ pub fn build_export_dialog_with_options(
 
     // Output path + Browse button
     let dest_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    dest_row.set_vexpand(false);
+    dest_row.set_valign(gtk4::Align::Center);
+    dest_row.set_height_request(36);
     let destination = gtk4::Entry::new();
     destination.set_hexpand(true);
+    destination.set_vexpand(false);
+    destination.set_valign(gtk4::Align::Center);
+    destination.set_height_request(36);
     destination.set_placeholder_text(Some(if fr {
         "Fichier de sortie"
     } else {
@@ -5565,7 +5572,8 @@ fn build_shortcuts_editor_panel(
         let cap_ref = Rc::clone(&capturing);
         let ref_rows = Rc::clone(&refresh_rows);
         Rc::new(move || {
-            if cap_ref.borrow_mut().take().is_some() {
+            let was_capturing = cap_ref.try_borrow_mut().ok().and_then(|mut g| g.take()).is_some();
+            if was_capturing {
                 set_global_shortcuts_suspended(false);
                 ref_rows();
             }
@@ -5705,7 +5713,8 @@ fn build_shortcuts_editor_panel(
         let ref_rows = Rc::clone(&refresh_rows);
         let commit = Rc::clone(&commit_draft);
         swap_ok_btn.connect_clicked(move |_| {
-            if let Some((action, _other, binding)) = pend.borrow_mut().take() {
+            let pending = pend.borrow_mut().take();
+            if let Some((action, _other, binding)) = pending {
                 if draft_ref
                     .borrow_mut()
                     .rebind_validated(action, binding)
@@ -5735,8 +5744,10 @@ fn build_shortcuts_editor_panel(
     {
         let cap_ref = Rc::clone(&capturing);
         dialog.connect_closed(move |_| {
-            if cap_ref.borrow_mut().take().is_some() {
-                set_global_shortcuts_suspended(false);
+            if let Ok(mut guard) = cap_ref.try_borrow_mut() {
+                if guard.take().is_some() {
+                    set_global_shortcuts_suspended(false);
+                }
             }
         });
     }
@@ -5773,7 +5784,10 @@ fn build_shortcuts_editor_panel(
                             state.contains(gdk::ModifierType::SHIFT_MASK),
                             state.contains(gdk::ModifierType::ALT_MASK),
                         );
-                        match draft_ref.borrow().validate_rebind(action, binding) {
+                        // Drop the immutable borrow of `draft_ref` BEFORE matching so `Ok(None)`
+                        // can call `draft_ref.borrow_mut()` without panicking (`BorrowMutError`).
+                        let validation = draft_ref.borrow().validate_rebind(action, binding);
+                        match validation {
                             Err(ShortcutRebindError::ModifierRequiredForGlobal) => {
                                 err_l.set_text(if fr {
                                     "⚠ Les raccourcis globaux nécessitent Ctrl, Alt ou Shift (ou F1–F12)."
@@ -5918,15 +5932,19 @@ fn build_shortcuts_editor_panel(
         let save_btn = gtk4::Button::with_label(&catalog.t_or("common.actions.save", "Save"));
         save_btn.add_css_class("openscreen-export-btn");
         {
+            let cancel_cap = Rc::clone(&cancel_capture);
             let dlg = dialog.clone();
             cancel_btn.connect_clicked(move |_| {
+                cancel_cap();
                 dlg.close();
             });
         }
         {
+            let cancel_cap = Rc::clone(&cancel_capture);
             let commit = Rc::clone(&commit_draft);
             let dlg = dialog.clone();
             save_btn.connect_clicked(move |_| {
+                cancel_cap();
                 commit();
                 dlg.close();
             });

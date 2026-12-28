@@ -639,6 +639,7 @@ pub struct OpenScreenAppWindow {
     pub on_doc_changed: Rc<dyn Fn()>,
     pub on_seek: Rc<dyn Fn(f64)>,
     pub on_toggle_play: Rc<dyn Fn()>,
+    app_locale_reg: Rc<LocaleRegistry>,
     export_active: Rc<Cell<bool>>,
     frame_clock_id: Rc<RefCell<Option<gtk4::TickCallbackId>>>,
     _frame_clock_starter: VoidCallback,
@@ -766,7 +767,8 @@ impl OpenScreenAppWindow {
         let export_active = Rc::new(Cell::new(false));
         let frame_clock_id: Rc<RefCell<Option<gtk4::TickCallbackId>>> = Rc::new(RefCell::new(None));
         let last_playing_tick = Rc::new(Cell::new(false));
-        let rtl_flag = Rc::new(RefCell::new(catalog.borrow().rtl));
+        // Chronological timeline stays strictly LTR even in RTL locales (`I18N-RTL-FA`).
+        let rtl_flag = Rc::new(RefCell::new(false));
         let dirty_flag = Rc::new(RefCell::new(false));
         let history = Rc::new(RefCell::new(CommandHistory::new(50)));
         let perf = PerfTelemetry::from_env();
@@ -2970,7 +2972,7 @@ impl OpenScreenAppWindow {
                     Rc::new(move |code| {
                         let next = LocaleCatalog::load_default(&code);
                         apply_gtk_locale_direction(&next);
-                        *rtl_ref.borrow_mut() = next.rtl;
+                        *rtl_ref.borrow_mut() = false;
                         *cat_ref.borrow_mut() = next.clone();
                         reg_ref.apply(&next);
                         if let Some(i) = insp_slot.borrow().as_ref() {
@@ -3692,6 +3694,7 @@ impl OpenScreenAppWindow {
             on_doc_changed,
             on_seek,
             on_toggle_play: do_toggle_play,
+            app_locale_reg,
             export_active,
             frame_clock_id,
             _frame_clock_starter: ensure_frame_clock,
@@ -3708,6 +3711,17 @@ impl OpenScreenAppWindow {
             mcp_capture_shared,
             mcp_capture_stop_cb,
         })
+    }
+
+    /// Apply a live locale update across the entire Studio window (header, inspector,
+    /// transcript, timeline, chat, and media/record tabs) while keeping the timeline LTR.
+    pub fn apply_locale(&self, next: &LocaleCatalog) {
+        *self.catalog.borrow_mut() = next.clone();
+        self.app_locale_reg.apply(next);
+        self.inspector.apply_locale(next);
+        self.header.apply_locale(next, *self.dirty.borrow());
+        self.timeline.apply_locale(next);
+        self.chat.refresh(next);
     }
 
     /// Attach a guard invoked when the user tries to close the editor while recording (#1785).

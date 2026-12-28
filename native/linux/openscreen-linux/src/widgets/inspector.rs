@@ -8806,12 +8806,12 @@ fn build_cursor_page(
         "input-keyboard-symbolic",
     ));
     let ks_lbl = gtk4::Label::new(Some(
-        &cat.t_or("editor.rec.keystrokeOverlay", "Show keystrokes"),
+        &cat.t_or("editor.inspector.keystrokes.show", "Show keystrokes"),
     ));
     ks_lbl.add_css_class("heading");
     ks_lbl.set_hexpand(true);
     ks_lbl.set_xalign(0.0);
-    reg.bind_label(&ks_lbl, "editor.rec.keystrokeOverlay", "Show keystrokes");
+    reg.bind_label(&ks_lbl, "editor.inspector.keystrokes.show", "Show keystrokes");
     let keystrokes_show_sw = gtk4::Switch::new();
     keystrokes_show_sw.set_active(init_ks.show_keystrokes);
     ks_hdr.append(&ks_lbl);
@@ -8833,10 +8833,13 @@ fn build_cursor_page(
     }
 
     // Position (6-anchor 3x2 grid)
-    let ks_pos_lbl = gtk4::Label::new(Some(&cat.t_or("settings.captions.position", "Position")));
+    let ks_pos_lbl = gtk4::Label::new(Some(
+        &cat.t_or("editor.inspector.keystrokes.position", "Position"),
+    ));
     ks_pos_lbl.add_css_class("caption");
     ks_pos_lbl.add_css_class("openscreen-muted");
     ks_pos_lbl.set_xalign(0.0);
+    reg.bind_label(&ks_pos_lbl, "editor.inspector.keystrokes.position", "Position");
     keystrokes_body.append(&ks_pos_lbl);
 
     let ks_pos_grid = gtk4::Grid::new();
@@ -8881,22 +8884,26 @@ fn build_cursor_page(
     keystrokes_body.append(&ks_pos_grid);
 
     // Size (Small / Medium / Large)
-    let ks_size_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.size", "Size")));
+    let ks_size_lbl = gtk4::Label::new(Some(
+        &cat.t_or("editor.inspector.keystrokes.size", "Size"),
+    ));
     ks_size_lbl.add_css_class("caption");
     ks_size_lbl.add_css_class("openscreen-muted");
     ks_size_lbl.set_xalign(0.0);
+    reg.bind_label(&ks_size_lbl, "editor.inspector.keystrokes.size", "Size");
     keystrokes_body.append(&ks_size_lbl);
 
     let ks_size_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     ks_size_row.set_homogeneous(true);
     let mut first_ks_size: Option<gtk4::ToggleButton> = None;
     let mut keystrokes_size_buttons = Vec::new();
-    for (sz, lbl) in [
-        (KeystrokeSize::Small, "Small"),
-        (KeystrokeSize::Medium, "Medium"),
-        (KeystrokeSize::Large, "Large"),
+    for (sz, key, lbl) in [
+        (KeystrokeSize::Small, "editor.inspector.keystrokes.small", "Small"),
+        (KeystrokeSize::Medium, "editor.inspector.keystrokes.medium", "Medium"),
+        (KeystrokeSize::Large, "editor.inspector.keystrokes.large", "Large"),
     ] {
-        let b = gtk4::ToggleButton::with_label(lbl);
+        let b = gtk4::ToggleButton::with_label(&cat.t_or(key, lbl));
+        reg.bind_toggle(&b, key, lbl);
         b.add_css_class("openscreen-seg-btn");
         if let Some(f) = &first_ks_size {
             b.set_group(Some(f));
@@ -8923,22 +8930,26 @@ fn build_cursor_page(
     keystrokes_body.append(&ks_size_row);
 
     // Theme (Dark / Light / Glass)
-    let ks_theme_lbl = gtk4::Label::new(Some(&cat.t_or("settings.cursor.theme", "Theme")));
+    let ks_theme_lbl = gtk4::Label::new(Some(
+        &cat.t_or("editor.inspector.keystrokes.theme", "Theme"),
+    ));
     ks_theme_lbl.add_css_class("caption");
     ks_theme_lbl.add_css_class("openscreen-muted");
     ks_theme_lbl.set_xalign(0.0);
+    reg.bind_label(&ks_theme_lbl, "editor.inspector.keystrokes.theme", "Theme");
     keystrokes_body.append(&ks_theme_lbl);
 
     let ks_theme_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     ks_theme_row.set_homogeneous(true);
     let mut first_ks_theme: Option<gtk4::ToggleButton> = None;
     let mut keystrokes_theme_buttons = Vec::new();
-    for (th, lbl) in [
-        (KeystrokeTheme::Dark, "Dark"),
-        (KeystrokeTheme::Light, "Light"),
-        (KeystrokeTheme::Glass, "Glass"),
+    for (th, key, lbl) in [
+        (KeystrokeTheme::Dark, "editor.inspector.keystrokes.dark", "Dark"),
+        (KeystrokeTheme::Light, "editor.inspector.keystrokes.light", "Light"),
+        (KeystrokeTheme::Glass, "editor.inspector.keystrokes.glass", "Glass"),
     ] {
-        let b = gtk4::ToggleButton::with_label(lbl);
+        let b = gtk4::ToggleButton::with_label(&cat.t_or(key, lbl));
+        reg.bind_toggle(&b, key, lbl);
         b.add_css_class("openscreen-seg-btn");
         if let Some(f) = &first_ks_theme {
             b.set_group(Some(f));

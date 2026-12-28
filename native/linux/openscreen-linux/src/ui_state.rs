@@ -1534,7 +1534,7 @@ impl LinuxEditorState {
             &self.doc,
             self.clock.timeline_sec,
             width_px,
-            self.locale.rtl,
+            false,
             self.timeline_zoom,
         )
     }
@@ -1792,12 +1792,12 @@ mod tests {
         let mut state = LinuxEditorState::new(sample_doc(), ThemeMode::Dark, "ar");
         assert!(state.locale.rtl);
 
-        // RTL timeline reverses seek coordinates
+        // Chronological timeline stays strictly LTR even in RTL locales (`I18N-RTL-FA`).
         let tl = state.timeline_model(1032.0);
-        assert!(tl.rtl);
+        assert!(!tl.rtl);
         assert!(tl.pills.len() >= 2);
-        let seek_left = tl.sec_from_x(16.0 + 250.0, 1032.0);
-        assert!((seek_left - 9.0).abs() < 0.05);
+        let seek_left = tl.sec_from_x(20.0 + 248.0, 1032.0);
+        assert!((seek_left - 3.0).abs() < 0.05);
 
         // Transcript cut + restore + word correction
         assert!(toggle_word_cut(&mut state.doc, "w1"));

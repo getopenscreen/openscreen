@@ -264,6 +264,51 @@ fn builtin_fallback_for_locale(locale: &str, key: &str) -> Option<&'static str> 
         "settings.cursor.title" => "Cursor",
         "settings.transcript.title" => "Transcript",
         "settings.captions.title" => "Captions",
+        "editor.topbar.openScreenMenu" => {
+            if fr {
+                "Menu OpenScreen"
+            } else if fa {
+                "منوی OpenScreen"
+            } else {
+                "OpenScreen menu"
+            }
+        }
+        "editor.transcript.generate" => {
+            if fr {
+                "✧ Générer…"
+            } else if fa {
+                "✧ تولید…"
+            } else {
+                "✧ Generate…"
+            }
+        }
+        "launch.tooltips.dragBar" => {
+            if fr {
+                "Déplacer la barre d’enregistrement"
+            } else if fa {
+                "کشیدن نوار ضبط"
+            } else {
+                "Drag HUD bar"
+            }
+        }
+        "launch.deviceSettings.noSignal" => {
+            if fr {
+                "Aucun signal"
+            } else if fa {
+                "بدون سیگنال"
+            } else {
+                "No signal"
+            }
+        }
+        "launch.deviceSettings.mutedInSystem" => {
+            if fr {
+                "Coupé dans le système"
+            } else if fa {
+                "در صدای سیستم بی‌صدا شده"
+            } else {
+                "Muted in system audio"
+            }
+        }
         "launch.record" => "Record",
         "launch.openStudio" => "Open Studio",
         "launch.hideBar" => "Hide bar",
@@ -329,7 +374,8 @@ impl LocaleCatalog {
     }
 
     pub fn t_or<'a>(&'a self, key: &str, fallback: &'a str) -> String {
-        self.bundle.get(key, fallback).to_string()
+        let resolved_fallback = builtin_fallback_for_locale(&self.locale, key).unwrap_or(fallback);
+        self.bundle.get(key, resolved_fallback).to_string()
     }
 
     pub fn t_with(&self, key: &str, vars: &[(&str, &str)]) -> String {

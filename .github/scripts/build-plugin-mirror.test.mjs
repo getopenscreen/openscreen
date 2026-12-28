@@ -18,6 +18,7 @@ beforeEach(() => {
 		".claude-plugin/plugin.json",
 		'{ "name": "openscreen", "version": "2.4.0", "network": { "hosts": ["github.com"] } }\n',
 	);
+	write(".claude-plugin/icon.png", "icon");
 	write(".mcp.json", '{ "mcpServers": {} }\n');
 	write(".codex-plugin/plugin.json", '{ "interface": { "logo": "./.claude-plugin/icon.png" } }\n');
 	write("scripts/server.mjs", "#!/usr/bin/env node\n");
@@ -43,7 +44,11 @@ describe("buildPluginMirror", () => {
 	it("ships the skills alone in the directory edition", () => {
 		const out = join(dir, "out");
 		const files = buildPluginMirror(join(dir, "plugin"), out, { license: join(dir, "LICENSE") });
-		expect(files).toEqual([".claude-plugin/plugin.json", "LICENSE", "skills/demo/SKILL.md"]);
+		expect(files).toEqual([
+			join(".claude-plugin", "plugin.json"),
+			"LICENSE",
+			join("skills", "demo", "SKILL.md"),
+		]);
 		expect(JSON.parse(readFileSync(join(out, ".claude-plugin/plugin.json"), "utf8"))).toEqual({
 			name: "openscreen",
 			version: "2.4.0",
@@ -57,8 +62,9 @@ describe("buildPluginMirror", () => {
 		const out = join(dir, "out");
 		const files = buildPluginMirror(join(dir, "plugin"), out, { edition: "full" });
 		expect(files).toContain(".mcp.json");
-		expect(files).toContain(".codex-plugin/plugin.json");
-		expect(files).toContain("skills/demo/scripts/capture.mjs");
+		expect(files).toContain(join(".claude-plugin", "icon.png"));
+		expect(files).toContain(join(".codex-plugin", "plugin.json"));
+		expect(files).toContain(join("skills", "demo", "scripts", "capture.mjs"));
 		expect(existsSync(join(out, "evals"))).toBe(false);
 		expect(readFileSync(join(out, "skills/demo/SKILL.md"), "utf8")).toContain(
 			"<!-- directory-plugin",
@@ -114,6 +120,15 @@ describe("buildPluginMirror", () => {
 		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(
 			/still mentions/,
 		);
+	});
+
+	it.each([
+		"preview.PNG",
+		"poster.webp",
+		"font.woff2",
+	])("rejects unexpected assets like %s", (file) => {
+		write(`skills/demo/${file}`, "fixture");
+		expect(() => buildPluginMirror(join(dir, "plugin"), join(dir, "out"))).toThrow(file);
 	});
 
 	it("refuses a file the directory does not accept", () => {

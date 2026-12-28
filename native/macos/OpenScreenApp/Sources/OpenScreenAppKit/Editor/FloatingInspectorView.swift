@@ -1261,38 +1261,115 @@ public struct FloatingInspectorView: View {
                     }
                 }
 
-                // Camera background (`Original`/`Cutout`/`Blur`/`Custom`): ONLY shown when ONNX Runtime + model are present (P1-12)
-                if services.onnxSegmentationAvailable {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(i18n.string("inspector.cameraBackground")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                // Camera background (`Original`/`Cutout`/`Blur`/`Custom`) with AI | Green screen keying (#1321)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(i18n.string("inspector.cameraBackground")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                    HStack(spacing: 6) {
+                        camBgTile(i18n.string("inspector.camBgOriginal"), tag: "None", icon: "square-dashed", fallback: "square.dashed", palette: p)
+                        camBgTile(i18n.string("inspector.camBgCutout"), tag: "Transparent", icon: "user", fallback: "person", palette: p)
+                        camBgTile(i18n.string("inspector.camBgBlur"), tag: "Blur", icon: "sun", fallback: "aqi.medium", palette: p)
+                        camBgTile(i18n.string("inspector.camBgCustom"), tag: "Custom", icon: "image", fallback: "photo", palette: p)
+                    }
+
+                    if controller.composition.webcamBackgroundMode != "None" {
+                        let isChromaKey = !services.onnxSegmentationAvailable
+                            || controller.composition.webcamKeyingMethod.lowercased() == "chromakey"
+                            || controller.composition.webcamKeyingMethod.lowercased() == "greenscreen"
                         HStack(spacing: 6) {
-                            camBgTile(i18n.string("inspector.camBgOriginal"), tag: "None", icon: "square-dashed", fallback: "square.dashed", palette: p)
-                            camBgTile(i18n.string("inspector.camBgCutout"), tag: "Transparent", icon: "user", fallback: "person", palette: p)
-                            camBgTile(i18n.string("inspector.camBgBlur"), tag: "Blur", icon: "sun", fallback: "aqi.medium", palette: p)
-                            camBgTile(i18n.string("inspector.camBgCustom"), tag: "Custom", icon: "image", fallback: "photo", palette: p)
+                            Text(i18n.string("settings.layout.keyingMethod", fallback: "Keying"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.muted)
+                            Spacer(minLength: 6)
+                            HStack(spacing: 2) {
+                                Button {
+                                    guard services.onnxSegmentationAvailable else { return }
+                                    controller.mutateComposition { $0.webcamKeyingMethod = "ai" }
+                                } label: {
+                                    Text(i18n.string("settings.layout.keyingAi", fallback: "AI"))
+                                        .font(.system(size: 11, weight: !isChromaKey ? .semibold : .medium))
+                                        .foregroundStyle(!isChromaKey ? p.fgEmphasis : p.muted)
+                                        .padding(.horizontal, 9)
+                                        .frame(minHeight: 22)
+                                        .background(!isChromaKey ? p.surface1 : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.osPlain)
+                                .disabled(!services.onnxSegmentationAvailable)
+                                .opacity(services.onnxSegmentationAvailable ? 1.0 : 0.45)
+
+                                Button {
+                                    controller.mutateComposition { $0.webcamKeyingMethod = "chromakey" }
+                                } label: {
+                                    Text(i18n.string("settings.layout.keyingGreenScreen", fallback: "Green screen"))
+                                        .font(.system(size: 11, weight: isChromaKey ? .semibold : .medium))
+                                        .foregroundStyle(isChromaKey ? p.fgEmphasis : p.muted)
+                                        .padding(.horizontal, 9)
+                                        .frame(minHeight: 22)
+                                        .background(isChromaKey ? p.surface1 : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.osPlain)
+                            }
+                            .padding(2)
+                            .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                         }
 
-                        if controller.composition.webcamBackgroundMode == "Blur" {
+                        if isChromaKey {
+                            HStack(spacing: 8) {
+                                Text(i18n.string("settings.layout.webcamChromaKeyColor", fallback: "Key color"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(p.muted)
+                                Spacer(minLength: 6)
+                                HStack(spacing: 6) {
+                                    ForEach(["#00FF00", "#0000FF", "#FF00FF"], id: \.self) { hex in
+                                        let active = controller.composition.webcamChromaKeyColor.caseInsensitiveCompare(hex) == .orderedSame
+                                        Button {
+                                            controller.mutateComposition { $0.webcamChromaKeyColor = hex }
+                                        } label: {
+                                            Circle()
+                                                .fill(Color(hex: hex))
+                                                .frame(width: 18, height: 18)
+                                                .overlay(
+                                                    Circle().stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1)
+                                                )
+                                        }
+                                        .buttonStyle(.osPlain)
+                                        .help(osNative: hex)
+                                    }
+                                }
+                            }
+
                             sliderRow(
-                                i18n.string("inspector.blurIntensity"),
-                                value: $controller.composition.webcamBlurIntensity,
-                                range: 0...1,
+                                i18n.string("settings.layout.webcamChromaKeySensitivity", fallback: "Sensitivity"),
+                                value: $controller.composition.webcamChromaKeySimilarity,
+                                range: 0.05...0.95,
                                 suffix: "%",
                                 scale: 100,
-                                resetValue: 0.5,
+                                resetValue: 0.40,
                                 undoComposition: true,
                                 palette: p
                             )
-                        } else if controller.composition.webcamBackgroundMode == "Custom" {
-                            camCustomBgPicker(palette: p)
                         }
                     }
-                    .onAppear {
-                        syncCamBgCustomTab(from: controller.composition.webcamWallpaper)
+
+                    if controller.composition.webcamBackgroundMode == "Blur" {
+                        sliderRow(
+                            i18n.string("inspector.blurIntensity"),
+                            value: $controller.composition.webcamBlurIntensity,
+                            range: 0...1,
+                            suffix: "%",
+                            scale: 100,
+                            resetValue: 0.5,
+                            undoComposition: true,
+                            palette: p
+                        )
+                    } else if controller.composition.webcamBackgroundMode == "Custom" {
+                        camCustomBgPicker(palette: p)
                     }
-                    .onChange(of: controller.composition.webcamWallpaper) { newValue in
-                        syncCamBgCustomTab(from: newValue)
-                    }
+                }
+                .onAppear {
+                    syncCamBgCustomTab(from: controller.composition.webcamWallpaper)
+                }
+                .onChange(of: controller.composition.webcamWallpaper) { newValue in
+                    syncCamBgCustomTab(from: newValue)
                 }
 
                 // Interactive Webcam crop framing box (`lay.framing_crop_interactive`)
@@ -1683,7 +1760,12 @@ public struct FloatingInspectorView: View {
     private func camBgTile(_ label: String, tag: String, icon: String, fallback: String, palette p: ResolvedThemePalette) -> some View {
         let active = controller.composition.webcamBackgroundMode == tag || (tag == "Transparent" && controller.composition.webcamBackgroundMode == "Cutout")
         return Button {
-            controller.mutateComposition { $0.webcamBackgroundMode = tag }
+            controller.mutateComposition { comp in
+                comp.webcamBackgroundMode = tag
+                if tag != "None" && !services.onnxSegmentationAvailable {
+                    comp.webcamKeyingMethod = "chromakey"
+                }
+            }
         } label: {
             VStack(spacing: 4) {
                 LucideIconView(icon, size: 15, strokeWidth: 1.9, fallback: fallback)
@@ -1928,6 +2010,7 @@ public struct FloatingInspectorView: View {
     private func cursorPane(palette p: ResolvedThemePalette) -> some View {
         let catalog = CursorAssetCatalog.shared
         let normalizedTheme = catalog.normalizedThemeId(controller.composition.cursorTheme)
+        let isTouchCursor = (normalizedTheme == "touch")
         let recordedTypes = controller.recordedCursorTypes
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -1958,6 +2041,9 @@ public struct FloatingInspectorView: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
                         ForEach(catalog.themes) { theme in
                             let active = normalizedTheme == theme.id
+                            let tooltip = theme.id == "touch"
+                                ? i18n.string("settings.cursor.themeTouch", fallback: "Touch")
+                                : theme.label
                             Button {
                                 controller.mutateComposition { $0.cursorTheme = theme.id }
                             } label: {
@@ -1969,6 +2055,11 @@ public struct FloatingInspectorView: View {
                                             .antialiased(true)
                                             .scaledToFit()
                                             .frame(width: 22, height: 22)
+                                    } else if theme.id == "touch" {
+                                        Circle()
+                                            .fill(Color.white.opacity(0.68))
+                                            .overlay(Circle().stroke(Color.black.opacity(0.28), lineWidth: 1.0))
+                                            .frame(width: 17, height: 17)
                                     } else {
                                         StageCursorArrowShape()
                                             .fill(Color.black)
@@ -1981,23 +2072,38 @@ public struct FloatingInspectorView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: active ? 1.5 : 1))
                             }
                             .buttonStyle(.osPlain)
-                            .help(osNative: theme.label)
+                            .help(osNative: tooltip)
                         }
                     }
                 }
 
-                HStack {
-                    Text(i18n.string("inspector.cursor3d")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { controller.composition.cursor3D },
-                        set: { val in controller.mutateComposition { $0.cursor3D = val } }
-                    ))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
-                    .osInteractiveCursor()
+                if isTouchCursor {
+                    HStack {
+                        Text(i18n.string("settings.cursor.touchTrail", fallback: "Drag trail"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { controller.composition.cursorTouchTrail },
+                            set: { val in controller.mutateComposition { $0.cursorTouchTrail = val } }
+                        ))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                        .osInteractiveCursor()
+                    }
+                } else {
+                    HStack {
+                        Text(i18n.string("inspector.cursor3d")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { controller.composition.cursor3D },
+                            set: { val in controller.mutateComposition { $0.cursor3D = val } }
+                        ))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                        .osInteractiveCursor()
+                    }
                 }
 
-                if !recordedTypes.isEmpty {
+                if !isTouchCursor && !recordedTypes.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(i18n.string("inspector.cursorTypes")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
@@ -2060,29 +2166,31 @@ public struct FloatingInspectorView: View {
 
                 sliderRow(i18n.string("inspector.size"), value: $controller.composition.cursorScale, range: 0.5...6.0, suffix: "×", scale: 1, resetValue: 3.6, undoComposition: true, palette: p)
                 sliderRow(i18n.string("inspector.smoothing"), value: $controller.composition.cursorSmoothing, range: 0...1, suffix: "%", scale: 100, resetValue: 0.3, undoComposition: true, palette: p)
-                sliderRow(i18n.string("inspector.motionBlur"), value: $controller.composition.cursorMotionBlur, range: 0...1, suffix: "%", scale: 100, resetValue: 0.35, undoComposition: true, palette: p)
+                if !isTouchCursor {
+                    sliderRow(i18n.string("inspector.motionBlur"), value: $controller.composition.cursorMotionBlur, range: 0...1, suffix: "%", scale: 100, resetValue: 0.35, undoComposition: true, palette: p)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(i18n.string("inspector.clickBounce")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
-                    HStack(spacing: 5) {
-                        ForEach([
-                            (0.0, i18n.string("inspector.levelNone")),
-                            (1.0, i18n.string("inspector.levelLight")),
-                            (2.0, i18n.string("inspector.levelStrong")),
-                        ], id: \.0) { level, label in
-                            let active = abs(controller.composition.cursorClickBounce - level) < 0.05
-                            Button {
-                                controller.mutateComposition { $0.cursorClickBounce = level }
-                            } label: {
-                                Text(label)
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
-                                    .frame(maxWidth: .infinity, minHeight: 28)
-                                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
-                                    .contentShape(Rectangle())
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(i18n.string("inspector.clickBounce")).font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                        HStack(spacing: 5) {
+                            ForEach([
+                                (0.0, i18n.string("inspector.levelNone")),
+                                (1.0, i18n.string("inspector.levelLight")),
+                                (2.0, i18n.string("inspector.levelStrong")),
+                            ], id: \.0) { level, label in
+                                let active = abs(controller.composition.cursorClickBounce - level) < 0.05
+                                Button {
+                                    controller.mutateComposition { $0.cursorClickBounce = level }
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                        .frame(maxWidth: .infinity, minHeight: 28)
+                                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.osPlain)
                             }
-                            .buttonStyle(.osPlain)
                         }
                     }
                 }

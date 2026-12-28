@@ -301,6 +301,9 @@ public final class NativeExportCoordinator: ObservableObject {
     @Published public var progressSnapshot: ExportProgressSnapshot = ExportProgressSnapshot()
     @Published public var statusText: String = ""
     @Published public var exportedURL: URL?
+    /// True iff the most recently completed export was rendered with the opt-in
+    /// `"Made with OpenScreen"` credit enabled (`#1702`), gating the Share on X button.
+    @Published public var savedWithCredit: Bool = false
     @Published public var lastVideoDurationSec: Double = 0.0
     @Published public var lastWallDurationSec: Double = 0.0
     @Published public var showStarPrompt: Bool = false
@@ -337,6 +340,14 @@ public final class NativeExportCoordinator: ObservableObject {
         showStarPrompt = false
     }
 
+    public func shareExportOnX() {
+        let raw = (try? OpenScreenEngine.madeWithShareURL())
+            ?? "https://x.com/intent/tweet?text=Made%20with%20OpenScreen&url=https%3A%2F%2Fgithub.com%2Fgetopenscreen%2Fopenscreen"
+        if let url = URL(string: raw) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     public func cancel() {
         activeRender?.cancel()
         activeRender = nil
@@ -355,6 +366,7 @@ public final class NativeExportCoordinator: ObservableObject {
         fps: Int,
         gifLoop: Bool,
         gifSizePreset: NativeGifSizePreset = .medium,
+        includeCredit: Bool = false,
         destinationURL: URL
     ) {
         cancel()
@@ -363,6 +375,7 @@ public final class NativeExportCoordinator: ObservableObject {
         progress = 0
         errorMessage = nil
         exportedURL = nil
+        savedWithCredit = false
         showStarPrompt = false
         lastVideoDurationSec = 0.0
         lastWallDurationSec = 0.0
@@ -382,7 +395,9 @@ public final class NativeExportCoordinator: ObservableObject {
         )
         do {
             let snapshot = try controller.makeSnapshot()
-            let plan = try OpenScreenDocument(json: snapshot).exportPlan(config)
+            let basePlanDoc = try OpenScreenDocument(json: snapshot)
+            let planDoc = includeCredit ? (try basePlanDoc.clonedWithMadeWithCredit()) : basePlanDoc
+            let plan = try planDoc.exportPlan(config)
             lastExportPlan = plan
             let total = max(1, plan.totalFrames)
             lastVideoDurationSec = max(0.0, plan.totalDurationSec)
@@ -412,13 +427,19 @@ public final class NativeExportCoordinator: ObservableObject {
             exportTask = Task { [weak self] in
                 do {
                     try await Task.detached(priority: .userInitiated) {
-                        try job.render(snapshot: snapshot, config: config, loopGIF: gifLoop)
+                        try job.render(
+                            snapshot: snapshot,
+                            config: config,
+                            loopGIF: gifLoop,
+                            includeCredit: includeCredit
+                        )
                     }.value
                     guard !Task.isCancelled, let self else { return }
                     let elapsed = max(0.0, CACurrentMediaTime() - self.exportStartTime)
                     self.progressSnapshot.finish(elapsedSec: elapsed)
                     self.progress = 1.0
                     self.lastWallDurationSec = elapsed
+                    self.savedWithCredit = includeCredit
                     self.exportedURL = destinationURL
                     self.recordSuccessfulExport()
                     self.statusText = LocalizationManager.shared.string("export.complete")
@@ -745,6 +766,29 @@ public struct ExportSheetView: View {
                         .osInteractiveCursor()
                 }
             }
+
+            // Opt-in "Made with OpenScreen" export credit toggle (`dlg.export.made_with_credit`, #1702)
+            HStack {
+                Text(i18n.string(
+                    "editor.exportDialog.madeWithCredit",
+                    fallback: "“Made with OpenScreen” credit"
+                ))
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(p.fg)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { services.exportCreditEnabled },
+                    set: { val in
+                        services.exportCreditEnabled = val
+                        controller.onPreviewNeedsRender?()
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(p.brand)
+                .osInteractiveCursor()
+            }
         }
     }
 
@@ -882,23 +926,21 @@ public struct ExportSheetView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                HStack(spacing: 8) {
-                    Button {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    } label: {
-                        HStack(spacing: 6) {
-                            LucideIconView("folder-open", size: 13, strokeWidth: 2.0, fallback: "folder")
-                            Text(i18n.string("export.revealFinder", fallback: isFr ? "Afficher dans le Finder" : "Show in folder"))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        exportDoneUtilityButtons(url: url, isFr: isFr)
+                        if coordinator.savedWithCredit {
+                            exportDoneShareOnXButton()
                         }
-                        .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(.osBordered)
-
-                    Button(i18n.string("recordings.open")) {
-                        NSWorkspace.shared.open(url)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            exportDoneUtilityButtons(url: url, isFr: isFr)
+                        }
+                        if coordinator.savedWithCredit {
+                            exportDoneShareOnXButton()
+                        }
                     }
-                    .font(.system(size: 12, weight: .medium))
-                    .buttonStyle(.osBordered)
                 }
 
                 if coordinator.showStarPrompt {
@@ -978,6 +1020,53 @@ public struct ExportSheetView: View {
         }
     }
 
+    @ViewBuilder
+    private func exportDoneUtilityButtons(url: URL, isFr: Bool) -> some View {
+        Button {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } label: {
+            HStack(spacing: 6) {
+                LucideIconView("folder-open", size: 13, strokeWidth: 2.0, fallback: "folder")
+                Text(i18n.string("export.revealFinder", fallback: isFr ? "Afficher dans le Finder" : "Show in folder"))
+                    .lineLimit(1)
+            }
+            .font(.system(size: 12, weight: .medium))
+        }
+        .buttonStyle(.osBordered)
+
+        Button(i18n.string("recordings.open")) {
+            NSWorkspace.shared.open(url)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .buttonStyle(.osBordered)
+
+        Button {
+            NativeFileActions.copyFilePath(url.path, i18n: i18n, services: services)
+        } label: {
+            HStack(spacing: 5) {
+                LucideIconView("copy", size: 12.5, strokeWidth: 2.0, fallback: "doc.on.doc")
+                Text(i18n.string("editor.contextMenu.copyFilePath", fallback: "Copy file path"))
+                    .lineLimit(1)
+            }
+            .font(.system(size: 12, weight: .medium))
+        }
+        .buttonStyle(.osBordered)
+    }
+
+    private func exportDoneShareOnXButton() -> some View {
+        Button {
+            coordinator.shareExportOnX()
+        } label: {
+            HStack(spacing: 5) {
+                LucideIconView("share-2", size: 12.5, strokeWidth: 2.0, fallback: "square.and.arrow.up")
+                Text(i18n.string("editor.exportDialog.shareOnX", fallback: "Share on X"))
+                    .lineLimit(1)
+            }
+            .font(.system(size: 12, weight: .semibold))
+        }
+        .buttonStyle(.osBordered)
+    }
+
     private func exportChoiceButton(
         icon: String?,
         fallback: String,
@@ -1032,6 +1121,7 @@ public struct ExportSheetView: View {
                 fps: fps,
                 gifLoop: gifLoop,
                 gifSizePreset: gifSizePreset,
+                includeCredit: services.exportCreditEnabled,
                 destinationURL: url
             )
         }

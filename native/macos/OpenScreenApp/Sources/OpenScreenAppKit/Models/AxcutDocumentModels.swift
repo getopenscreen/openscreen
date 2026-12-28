@@ -817,6 +817,12 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var webcamRoundness: Double? = nil
     public var webcamAnchor: String = "BottomRight"
     public var webcamBackgroundMode: String = "None"
+    /// Keying method when `webcamBackgroundMode != "None"`: `"ai"` (ONNX) or `"chromakey"` (GPU green screen, #1321).
+    public var webcamKeyingMethod: String = "ai"
+    /// Target chroma key color hex (`#00FF00`, `#0000FF`, `#FF00FF`, #1321).
+    public var webcamChromaKeyColor: String = "#00FF00"
+    /// Chroma key sensitivity / similarity threshold (`0.01...0.95`, default `0.40`, #1321).
+    public var webcamChromaKeySimilarity: Double = 0.40
     public var webcamBlurIntensity: Double = 0.5
     public var webcamWallpaper: String = "#10b981"
     public var webcamShadow: String = "Medium"
@@ -841,6 +847,8 @@ public struct EditorCompositionSettings: Equatable, Sendable {
     public var cursorSmoothing: Double = 0.3
     public var cursorMotionBlur: Double = 0.35
     public var cursor3D: Bool = false
+    /// Tapered drag trail drawn behind the `"touch"` cursor theme while dragging (#1417).
+    public var cursorTouchTrail: Bool = false
     public var clickHighlight: Bool = true
     public var cursorClickBounce: Double = 1.0
     public var clickImpact: Bool = false

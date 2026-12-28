@@ -18,8 +18,14 @@ public final class NativeRenderJob: @unchecked Sendable {
 
     public func cancel() { os_mac_export_cancel(control) }
 
-    public func render(snapshot: String, config: ExportConfigDTO, loopGIF: Bool) throws {
-        let document = try OpenScreenDocument(json: snapshot)
+    public func render(
+        snapshot: String,
+        config: ExportConfigDTO,
+        loopGIF: Bool,
+        includeCredit: Bool = false
+    ) throws {
+        let baseDocument = try OpenScreenDocument(json: snapshot)
+        let document = includeCredit ? try baseDocument.clonedWithMadeWithCredit() : baseDocument
         let json = String(decoding: try JSONEncoder().encode(config), as: UTF8.self)
         try json.withCString { ptr in
             try checkStatus(os_mac_export_run(

@@ -948,6 +948,39 @@ public enum OpenScreenAppServices {
         return consumeOwnedString(owned)
     }
 
+    /// Atomically saves a raw copy of a media file without re-encoding (`#1817`).
+    public static func saveRawCopy(from sourcePath: String, to destinationPath: String) throws {
+        try sourcePath.withCString { srcPtr in
+            try destinationPath.withCString { dstPtr in
+                try checkStatus(
+                    os_app_save_raw_copy(
+                        srcPtr,
+                        sourcePath.utf8.count,
+                        dstPtr,
+                        destinationPath.utf8.count
+                    )
+                )
+            }
+        }
+    }
+
+    /// Returns the newest primary recording in `recordingsDir`, or `nil` when none exists (`#1817`).
+    public static func latestRecordingPath(in recordingsDir: URL) throws -> URL? {
+        let dir = recordingsDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        let status = dir.withCString { ptr in
+            os_app_latest_recording_path(ptr, dir.utf8.count, &owned)
+        }
+        if status.code == NotFound {
+            os_str_free(status.message)
+            os_str_free(owned)
+            return nil
+        }
+        try checkStatus(status)
+        let path = consumeOwnedString(owned)
+        return path.isEmpty ? nil : URL(fileURLWithPath: path)
+    }
+
     // MARK: Canonical UI Catalogs & Shortcut Defaults / Conflicts
 
     public static func uiCatalogsJSON() throws -> String {
@@ -1272,6 +1305,38 @@ public extension OpenScreenDocument {
         let json = consumeOwnedString(owned)
         guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
         return try bridgeDecoder.decode([ProjectedTimelineMarkerDTO].self, from: data)
+    }
+
+    /// Pure-Rust adaptive RMS silence scan across timeline clip audio without requiring Whisper (`#1721`).
+    func detectAudioSilences() throws -> AudioSilenceScanResultDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_detect_audio_silences_json(handle, &owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(AudioSilenceScanResultDTO.self, from: data)
+    }
+
+    /// Computes zoom-aware timeline clip (and optionally added-sound) waveforms for the visible viewport (`#1715`).
+    func clipWavesViewport(
+        pxPerSec: Double,
+        visibleStartSec: Double,
+        visibleEndSec: Double,
+        includeAdded: Bool = true
+    ) throws -> [ClipWaveDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(
+            os_app_clip_waves_viewport_json(
+                handle,
+                pxPerSec,
+                visibleStartSec,
+                visibleEndSec,
+                includeAdded,
+                &owned
+            )
+        )
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([ClipWaveDTO].self, from: data)
     }
 }
 

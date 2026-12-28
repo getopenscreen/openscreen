@@ -1768,6 +1768,71 @@ public struct EditorShellView: View {
                                         selectedMediaAssetId = (selectedMediaAssetId == asset.id) ? nil : asset.id
                                     }
                                     .draggable(LibraryVideo(projectId: controller.document.project.id, assetId: asset.id))
+                                    .contextMenu {
+                                        if asset.kind == .video {
+                                            Button(i18n.string(
+                                                "editor.mediaStage.addToTimeline",
+                                                fallback: i18n.pick(en: "Add to timeline", fr: "Ajouter au montage", fa: "افزودن به خط زمان")
+                                            )) {
+                                                controller.appendVideoAsset(asset.id)
+                                            }
+                                            Divider()
+                                        }
+                                        if !asset.originalPath.isEmpty {
+                                            Button(i18n.string(
+                                                "editor.contextMenu.revealInFinder",
+                                                fallback: "Reveal in Finder"
+                                            )) {
+                                                NativeFileActions.revealInFinder(
+                                                    path: asset.originalPath,
+                                                    i18n: i18n,
+                                                    services: services
+                                                )
+                                            }
+                                            if let camPath = asset.cameraTrack?.sourcePath, !camPath.isEmpty {
+                                                Button(i18n.string(
+                                                    "editor.contextMenu.showWebcamInFolder",
+                                                    fallback: "Show webcam file in folder"
+                                                )) {
+                                                    NativeFileActions.revealInFinder(
+                                                        path: camPath,
+                                                        i18n: i18n,
+                                                        services: services
+                                                    )
+                                                }
+                                            }
+                                            Button(i18n.string(
+                                                "editor.contextMenu.copyFilePath",
+                                                fallback: "Copy file path"
+                                            )) {
+                                                NativeFileActions.copyFilePath(
+                                                    asset.originalPath,
+                                                    i18n: i18n,
+                                                    services: services
+                                                )
+                                            }
+                                            Button(i18n.string(
+                                                "editor.contextMenu.saveRawCopy",
+                                                fallback: "Save a copy of the original…"
+                                            )) {
+                                                NativeFileActions.saveRawCopyWithPanel(
+                                                    sourcePath: asset.originalPath,
+                                                    i18n: i18n,
+                                                    services: services
+                                                )
+                                            }
+                                            Divider()
+                                        }
+                                        Button(
+                                            i18n.string(
+                                                "editor.contextMenu.delete",
+                                                fallback: i18n.pick(en: "Delete", fr: "Supprimer", fa: "حذف")
+                                            ),
+                                            role: .destructive
+                                        ) {
+                                            assetPendingDelete = asset
+                                        }
+                                    }
                                     .overlay(alignment: .topTrailing) {
                                         Button { controller.appendVideoAsset(asset.id) } label: {
                                             Image(systemName: "plus")

@@ -90,27 +90,65 @@ final class UiSpecParityTests: XCTestCase {
         controller.setRecordingFillMode(.fit)
         XCTAssertFalse(controller.composition.formatFollowCursor)
 
-        // 3. Menu bar tray context menu gating (recording vs idle, managed vs unmanaged)
+        // 3. Menu bar tray context menu gating (recording vs idle, managed vs unmanaged, recordings folder)
         let en = LocalizationManager(locale: "en")
+        let recDir = tmpDir.appendingPathComponent("recordings", isDirectory: true)
+        try FileManager.default.createDirectory(at: recDir, withIntermediateDirectories: true)
+        let sampleRec = recDir.appendingPathComponent("capture_01.mp4")
+        try Data([0x00, 0x00, 0x00, 0x18]).write(to: sampleRec)
+
         let recMenu = MenuBarStatusController.shared.buildContextMenu(
             isRecording: true,
             i18n: en,
-            isManagedChannel: false
+            isManagedChannel: false,
+            recordingsDirectory: recDir
         )
         XCTAssertEqual(recMenu.items.count, 1)
         let managedMenu = MenuBarStatusController.shared.buildContextMenu(
             isRecording: false,
             i18n: en,
-            isManagedChannel: true
+            isManagedChannel: true,
+            recordingsDirectory: recDir
         )
         let unmanagedMenu = MenuBarStatusController.shared.buildContextMenu(
             isRecording: false,
             i18n: en,
-            isManagedChannel: false
+            isManagedChannel: false,
+            recordingsDirectory: recDir
         )
         let checkTitle = en.string("menu.checkUpdates")
         XCTAssertFalse(managedMenu.items.contains { $0.title == checkTitle })
         XCTAssertTrue(unmanagedMenu.items.contains { $0.title == checkTitle })
+        let openFolderTitle = en.string("common.actions.openRecordingsFolder", fallback: "Open Recordings Folder")
+        let revealLatestTitle = en.string("common.actions.revealLatestRecording", fallback: "Reveal Latest Recording")
+        XCTAssertTrue(unmanagedMenu.items.contains { $0.title == openFolderTitle })
+        XCTAssertTrue(unmanagedMenu.items.contains { $0.title == revealLatestTitle })
+
+        // 3b. Chantier E live parity contracts (chroma key, touch trail, transport clock, export credit)
+        let isolatedServices = AppServicesStore(configDir: tmpDir, secretStore: InMemorySecretStore(), environment: [:])
+        XCTAssertEqual(isolatedServices.transportClockMode, .timeline)
+        isolatedServices.toggleTransportClockMode()
+        XCTAssertEqual(isolatedServices.transportClockMode, .output)
+        let readout = controller.transportClockReadout(rawSec: 0.0, mode: isolatedServices.transportClockMode)
+        XCTAssertEqual(readout.mode, .output)
+
+        XCTAssertFalse(isolatedServices.exportCreditEnabled)
+        isolatedServices.exportCreditEnabled = true
+        XCTAssertTrue(isolatedServices.exportCreditEnabled)
+        let shareURL = try OpenScreenEngine.madeWithShareURL()
+        XCTAssertTrue(shareURL.contains("x.com"))
+
+        controller.mutateComposition { comp in
+            comp.webcamBackgroundMode = "Transparent"
+            comp.webcamKeyingMethod = "chromakey"
+            comp.webcamChromaKeyColor = "#00FF00"
+            comp.webcamChromaKeySimilarity = 0.45
+            comp.cursorTheme = "touch"
+            comp.cursorTouchTrail = true
+        }
+        let chromaScene = try XCTUnwrap(controller.buildSceneJSON())
+        XCTAssertTrue(chromaScene.contains("\"touch\""))
+        XCTAssertTrue(chromaScene.contains("\"touchTrail\":true"))
 
         // 4. Unified ACP Chat timeline state, wizard badge classification, permission scopes & auth remediation
         let openCodeReady = AcpHarnessEntryDTO(
@@ -260,6 +298,7 @@ final class UiSpecParityTests: XCTestCase {
             "media.record_cta",
             "media.card_grid",
             "media.card_add",
+            "media.card_context_menu",
             "media.empty_state",
             "media.drawer.detail",
             "media.drawer.vocab_and_regen",
@@ -288,7 +327,9 @@ final class UiSpecParityTests: XCTestCase {
             "stage.canvas",
             "stage.empty_state",
             "stage.play_pause",
+            "tl.transport_clock_toggle",
             "tl.auto_enhance_menu",
+            "tl.auto_enhance.cut_audio_silences",
             "tl.add_trim",
             "tl.add_annotation",
             "tl.import_audio",
@@ -299,6 +340,7 @@ final class UiSpecParityTests: XCTestCase {
             "tl.split_clip",
             "tl.clear_timeline",
             "tl.lane.clips",
+            "tl.clip_context_menu",
             "tl.lane.layout",
             "tl.lane.zoom",
             "tl.lane.trim",
@@ -314,16 +356,19 @@ final class UiSpecParityTests: XCTestCase {
             "fx.frame_and_polish",
             "lay.presets_and_transform",
             "lay.onnx_bg_mode",
+            "lay.bg_keying_method",
             "lay.framing_crop_interactive",
             "aud.controls",
             "insp.audio.echo_cancellation",
             "cur.controls",
+            "cur.touch_trail",
             "cur.click_sound",
             "cur.types_override",
             "cur.keystrokes",
             "sel.zoom_full",
             "sel.audio_full",
             "tr.continuous_editor",
+            "tr.remove_all_silences",
             "cap.style_and_position",
             "cap.translate_and_export",
             "chat.composer_and_controls",
@@ -334,7 +379,9 @@ final class UiSpecParityTests: XCTestCase {
             // 7. Modals
             "dlg.export.mp4_options",
             "dlg.export.gif_options",
+            "dlg.export.made_with_credit",
             "dlg.export.post_actions",
+            "dlg.export.share_on_x",
             "dlg.settings.mcp",
             "dlg.settings.acp_harness",
             "dlg.settings.stt",
@@ -349,6 +396,7 @@ final class UiSpecParityTests: XCTestCase {
             // 8. Menu Bar Tray
             "tray.stop_recording",
             "tray.open",
+            "tray.recordings_folder",
             "tray.update_now",
             "tray.check_updates",
             "tray.permissions",

@@ -159,26 +159,52 @@ struct LevelLane {
         return Double(path.last!.y)
     }
 
-    /// Scales the visible portion of `peaks` live with the level line, matching `LevelLane::wave`.
-    func wave(_ peaks: [Double]) -> [Double] {
-        guard !peaks.isEmpty else { return [] }
+    /// Scales the visible portion of `peaks` (spanning `[startFrac, endFrac]` of the clip card)
+    /// live with the level line, matching `LevelLane::wave` and zoom-aware peaks (`#1715`).
+    func waveSpan(
+        _ peaks: [Double],
+        startFrac: Double = 0.0,
+        endFrac: Double = 1.0
+    ) -> (samples: [Double], xStart: CGFloat, width: CGFloat) {
+        guard !peaks.isEmpty else { return ([], rect.minX, 0) }
         let count = Double(peaks.count)
         let from = edges[0], to = edges[1]
         let span = max(1e-9, to - from)
-        func at(_ sec: Double) -> Double { min(count, max(0.0, (sec - from) / span * count)) }
-        let first = Int(at(seen[0]).rounded(.down))
-        let last = Int(at(seen[1]).rounded(.up))
-        guard first < last else { return [] }
-        if muted { return Array(repeating: 0.0, count: last - first) }
-        let ySpan = max(1e-6, Double(floor - ceiling))
+        let sFrac = min(1.0, max(0.0, startFrac))
+        let eFrac = min(1.0, max(sFrac + 1e-6, endFrac))
+        let waveFrom = from + sFrac * span
+        let waveTo = from + eFrac * span
+        let waveSpan = max(1e-9, waveTo - waveFrom)
+        let visFrom = max(seen[0], waveFrom)
+        let visTo = min(seen[1], waveTo)
+        guard visTo > visFrom + 1e-9 else { return ([], rect.minX, 0) }
+        func at(_ sec: Double) -> Double { min(count, max(0.0, (sec - waveFrom) / waveSpan * count)) }
+        let first = Int(at(visFrom).rounded(.down))
+        let last = Int(at(visTo).rounded(.up))
+        guard first < last else { return ([], rect.minX, 0) }
         let seenSpan = max(1e-9, seen[1] - seen[0])
-        return (first..<last).map { i in
-            let sec = from + (Double(i) + 0.5) / count * span
+        let drawFromSec = waveFrom + (Double(first) / count) * waveSpan
+        let drawToSec = waveFrom + (Double(last) / count) * waveSpan
+        let xStart = rect.minX + CGFloat((drawFromSec - seen[0]) / seenSpan) * rect.width
+        let xEnd = rect.minX + CGFloat((drawToSec - seen[0]) / seenSpan) * rect.width
+        let drawWidth = max(0, xEnd - xStart)
+        if muted {
+            return (Array(repeating: 0.0, count: last - first), xStart, drawWidth)
+        }
+        let ySpan = max(1e-6, Double(floor - ceiling))
+        let samples = (first..<last).map { i in
+            let sec = waveFrom + (Double(i) + 0.5) / count * waveSpan
             let x = Double(rect.minX) + ((sec - seen[0]) / seenSpan) * Double(rect.width)
             let y = pathY(atX: x)
             let level = min(1.0, max(0.0, (Double(floor) - y) / ySpan))
             return min(1.0, peaks[i] * (0.62 * level / 0.5))
         }
+        return (samples, xStart, drawWidth)
+    }
+
+    /// Scales the visible portion of `peaks` live with the level line, matching `LevelLane::wave`.
+    func wave(_ peaks: [Double]) -> [Double] {
+        waveSpan(peaks, startFrac: 0.0, endFrac: 1.0).samples
     }
 
     /// Cuts line segments around open keyframe rings so the inside of each ring stays transparent.
@@ -694,16 +720,17 @@ struct LevelLines: View {
         }
         guard let wave else { return }
         let peaks = isSystem ? wave.others : wave.levels
-        let scaled = lane.wave(peaks)
-        guard scaled.count > 1 else { return }
+        let span = lane.waveSpan(peaks, startFrac: wave.startFrac, endFrac: wave.endFrac)
+        guard span.samples.count > 1, span.width > 0.5 else { return }
         var shifted = context
-        shifted.translateBy(x: lane.rect.minX, y: 0)
+        shifted.clip(to: Path(CGRect(x: lane.rect.minX, y: 0, width: lane.rect.width, height: size.height)))
+        shifted.translateBy(x: span.xStart, y: 0)
         ClipWaveform.draw(
-            scaled,
+            span.samples,
             in: shifted,
-            width: lane.rect.width,
-            base: lane.floor,
-            height: lane.ceiling - lane.floor,
+            width: Double(span.width),
+            base: Double(lane.floor),
+            height: Double(lane.ceiling - lane.floor),
             ink: isSystem ? .white : Self.ink,
             area: isSystem ? 0.38 : (isClip ? 0.16 : 0.28),
             line: isSystem ? 0.60 : (isClip ? 0.40 : 0.62)

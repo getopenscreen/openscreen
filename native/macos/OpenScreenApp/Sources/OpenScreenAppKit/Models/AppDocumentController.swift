@@ -516,6 +516,7 @@ public final class AppDocumentController: ObservableObject {
     @Published public var lastCommandLabel: String?
     @Published public var lastError: String?
     @Published var mediaError: String?
+    @Published public private(set) var isScanningAudioSilences: Bool = false
     @Published public var cursorSamples: [RecordedCursorSample] = [] {
         didSet {
             primaryCursorIndex = cursorSamples.isEmpty ? nil : CursorTrackIndex(samples: cursorSamples)
@@ -1107,6 +1108,19 @@ public final class AppDocumentController: ObservableObject {
             }
         }()
         legacy["webcamBackgroundMode"] = .string(camBgNorm)
+        let keyingNorm: String = {
+            let lower = comp.webcamKeyingMethod.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return (lower == "chromakey" || lower == "greenscreen") ? "chromakey" : "ai"
+        }()
+        legacy["webcamKeyingMethod"] = .string(keyingNorm)
+        legacy["webcamChromaKeyColor"] = .string(comp.webcamChromaKeyColor.uppercased())
+        legacy["webcamChromaKeySimilarity"] = .double(min(0.95, max(0.01, comp.webcamChromaKeySimilarity)))
+        if legacy["webcamChromaKeySmoothness"] == nil {
+            legacy["webcamChromaKeySmoothness"] = .double(0.15)
+        }
+        if legacy["webcamChromaKeySpill"] == nil {
+            legacy["webcamChromaKeySpill"] = .double(0.50)
+        }
         legacy["webcamBlurIntensity"] = .double(max(0.0, min(1.0, comp.webcamBlurIntensity)))
         legacy["webcamWallpaper"] = .string(comp.webcamWallpaper)
         let camShadowVal: Double = {
@@ -1137,6 +1151,7 @@ public final class AppDocumentController: ObservableObject {
         legacy["cursorSmoothing"] = .double(comp.cursorSmoothing)
         legacy["cursorMotionBlur"] = .double(comp.cursorMotionBlur)
         legacy["cursorModel3d"] = .bool(comp.cursor3D)
+        legacy["cursorTouchTrail"] = .bool(comp.cursorTouchTrail)
         legacy["cursorClickBounce"] = .double(comp.cursorClickBounce)
         legacy["cursorClickImpact"] = .bool(comp.clickImpact)
         legacy["cursorClickSound"] = .bool(comp.cursorClickSound)
@@ -1265,10 +1280,26 @@ public final class AppDocumentController: ObservableObject {
         if case let .string(camBg) = legacy["webcamBackgroundMode"] {
             switch camBg.lowercased() {
             case "transparent", "cutout": next.webcamBackgroundMode = "Transparent"
+            case "chromakey", "greenscreen":
+                next.webcamBackgroundMode = "Transparent"
+                next.webcamKeyingMethod = "chromakey"
             case "blur": next.webcamBackgroundMode = "Blur"
             case "custom": next.webcamBackgroundMode = "Custom"
             default: next.webcamBackgroundMode = "None"
             }
+        }
+        if case let .string(keying) = legacy["webcamKeyingMethod"] {
+            let lower = keying.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            next.webcamKeyingMethod = (lower == "chromakey" || lower == "greenscreen") ? "chromakey" : "ai"
+        }
+        if case let .string(keyColor) = legacy["webcamChromaKeyColor"] {
+            let trimmed = keyColor.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if trimmed.count == 7, trimmed.hasPrefix("#") {
+                next.webcamChromaKeyColor = trimmed
+            }
+        }
+        if let sim = num("webcamChromaKeySimilarity") {
+            next.webcamChromaKeySimilarity = min(0.95, max(0.01, sim))
         }
         if let wb = num("webcamBlurIntensity") {
             next.webcamBlurIntensity = max(0.0, min(1.0, wb))
@@ -1325,6 +1356,12 @@ public final class AppDocumentController: ObservableObject {
         if let sm = num("cursorSmoothing") { next.cursorSmoothing = max(0.0, min(1.0, sm)) }
         if let mb = num("cursorMotionBlur") { next.cursorMotionBlur = max(0.0, min(1.0, mb)) }
         if case let .bool(m3d) = legacy["cursorModel3d"] { next.cursor3D = m3d }
+        if case let .bool(trail) = legacy["cursorTouchTrail"] {
+            next.cursorTouchTrail = trail
+        } else if case let .object(cursorObj) = legacy["cursor"],
+                  case let .bool(trail) = cursorObj["touchTrail"] {
+            next.cursorTouchTrail = trail
+        }
         if let cb = num("cursorClickBounce") {
             next.cursorClickBounce = max(0.0, min(2.0, cb))
         } else if case let .bool(cbBool) = legacy["cursorClickBounce"] {
@@ -3896,5 +3933,164 @@ public final class AppDocumentController: ObservableObject {
                 "theme": settings.theme.rawValue,
             ],
         ])
+    }
+
+    // MARK: - Chantier E: Transport Clock, Transcript & Audio Silences (#1806, #1807, #1721)
+
+    /// Authoritative Rust transport clock readout (`raw` timeline vs exported `output` time, #1806).
+    public func transportClockReadout(
+        rawSec: Double,
+        mode: TransportClockModeDTO
+    ) -> TransportClockReadoutDTO {
+        if let dto = try? coreDocument?.transportClockReadout(
+            rawSec: rawSec,
+            outputMode: mode.isOutput
+        ) {
+            return dto
+        }
+        let totalRaw = totalDurationSec
+        let curRaw = min(max(0.0, rawSec), max(0.0, totalRaw))
+        let totalOut = programmeTime(totalRaw)
+        let curOut = programmeTime(curRaw)
+        return TransportClockReadoutDTO(
+            mode: mode,
+            shownCurrentSec: mode.isOutput ? curOut : curRaw,
+            shownTotalSec: mode.isOutput ? totalOut : totalRaw,
+            rawCurrentSec: curRaw,
+            rawTotalSec: totalRaw,
+            outputCurrentSec: curOut,
+            outputTotalSec: totalOut
+        )
+    }
+
+    /// Number of remaining uncut `[silence]` pills in the transcript (#1807).
+    public var transcriptSilenceCount: Int {
+        coreDocument?.transcriptSilenceCount() ?? 0
+    }
+
+    /// Removes every remaining uncut `[silence]` pill in the transcript in one atomic Undo step (#1807).
+    @discardableResult
+    public func removeAllTranscriptSilences() -> Int {
+        let count = transcriptSilenceCount
+        guard count > 0 else { return 0 }
+        guard applyCoreCommand(["type": "removeAllTranscriptSilences"]) != nil else {
+            return 0
+        }
+        narration.reload(self)
+        syncTransportAfterEdit()
+        return count
+    }
+
+    /// Pure-audio adaptive silence detection & atomic cut application (#1721).
+    /// Runs `os_app_detect_audio_silences_json` off the main thread on a snapshot document
+    /// and guards against project switches or clip additions while scanning.
+    public func cutAudioSilencesFromAudio(
+        i18n: LocalizationManager = .shared,
+        onComplete: ((String) -> Void)? = nil
+    ) {
+        guard !isScanningAudioSilences else { return }
+        guard !document.timeline.clips.isEmpty else {
+            let msg = i18n.string(
+                "timeline.toolbar.noRecordedSound",
+                fallback: "No recorded sound to cut silences from"
+            )
+            onComplete?(msg)
+            return
+        }
+        guard let snapshotJSON = try? makeSnapshot() else {
+            let msg = i18n.string(
+                "timeline.toolbar.silenceDetectionFailed",
+                fallback: "Silence detection failed"
+            )
+            onComplete?(msg)
+            return
+        }
+
+        let expectedProjectId = document.project.id
+        let expectedClipCount = document.timeline.clips.count
+        isScanningAudioSilences = true
+
+        Task { @MainActor [weak self] in
+            let scanResult: Result<AudioSilenceScanResultDTO, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    let scratch = try OpenScreenDocument(json: snapshotJSON)
+                    return try scratch.detectAudioSilences()
+                }
+            }.value
+            guard let self else { return }
+            self.isScanningAudioSilences = false
+            switch scanResult {
+            case let .failure(error):
+                self.lastError = error.localizedDescription
+                let msg = i18n.string(
+                    "timeline.toolbar.silenceDetectionFailed",
+                    fallback: "Silence detection failed"
+                )
+                onComplete?(msg)
+            case let .success(scan):
+                guard self.document.project.id == expectedProjectId,
+                      self.document.timeline.clips.count == expectedClipCount else {
+                    let msg = i18n.string(
+                        "timeline.toolbar.silenceCutsNewRecording",
+                        fallback: "No silences cut: a recording was added during the analysis. Run again."
+                    )
+                    onComplete?(msg)
+                    return
+                }
+                if scan.cuts.isEmpty {
+                    let msg = scan.skippedReason == "no_audio"
+                        ? i18n.string(
+                            "timeline.toolbar.noRecordedSound",
+                            fallback: "No recorded sound to cut silences from"
+                        )
+                        : i18n.string(
+                            "timeline.toolbar.noSilences",
+                            fallback: "No silences to cut"
+                        )
+                    onComplete?(msg)
+                    return
+                }
+                let encodedCuts: [[String: Any]] = scan.cuts.map { cut in
+                    var item: [String: Any] = [
+                        "assetId": cut.assetId,
+                        "startSec": cut.startSec,
+                        "endSec": cut.endSec,
+                        "reason": cut.reason,
+                    ]
+                    if let clipId = cut.clipId {
+                        item["clipId"] = clipId
+                    }
+                    return item
+                }
+                guard self.applyCoreCommand([
+                    "type": "applyAudioSilenceCuts",
+                    "cuts": encodedCuts,
+                ]) != nil else {
+                    let msg = i18n.string(
+                        "timeline.toolbar.silenceDetectionFailed",
+                        fallback: "Silence detection failed"
+                    )
+                    onComplete?(msg)
+                    return
+                }
+                self.narration.reload(self)
+                self.syncTransportAfterEdit()
+                let count = scan.cuts.count
+                let durLabel = String(format: "%.1f", max(0.0, scan.totalCutSec))
+                let template = count == 1
+                    ? i18n.string(
+                        "timeline.toolbar.cutSilence",
+                        fallback: "Cut {{count}} silence ({{duration}} s)"
+                    )
+                    : i18n.string(
+                        "timeline.toolbar.cutSilencePlural",
+                        fallback: "Cut {{count}} silences ({{duration}} s)"
+                    )
+                let msg = template
+                    .replacingOccurrences(of: "{{count}}", with: "\(count)")
+                    .replacingOccurrences(of: "{{duration}}", with: durLabel)
+                onComplete?(msg)
+            }
+        }
     }
 }

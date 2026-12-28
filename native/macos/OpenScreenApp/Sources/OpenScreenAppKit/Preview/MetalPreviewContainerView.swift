@@ -1582,6 +1582,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
         var exportObserver: NSObjectProtocol?
         var previewCompositor: NativePreviewCompositor?
         var lastSyncedCoreRevision: UInt64 = 0
+        var lastSyncedExportCredit: Bool = false
         var lastCompositorWidth: UInt32 = 0
         var lastCompositorHeight: UInt32 = 0
         var lastCompositorFps: Double = 0
@@ -1731,6 +1732,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
     public func makeNSView(context: Context) -> MetalZeroCopyHostView {
         let host = MetalZeroCopyHostView(frame: .zero)
         let ctrl = controller
+        let svc = services
         let screenPlayer = previewPlayer
         let camPlayer = cameraPlayer
         let coord = context.coordinator
@@ -1766,7 +1768,7 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             }
         }
 
-        let presentFrame: @MainActor () -> Void = { [weak host, weak ctrl, weak coord] in
+        let presentFrame: @MainActor () -> Void = { [weak host, weak ctrl, weak coord, weak svc] in
             guard let host, let ctrl, let coord else { return }
             let tickStart = CACurrentMediaTime()
             guard !NativeExportCoordinator.isAnyExportActive else { return }
@@ -1848,11 +1850,17 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 if ctrl.currentCoreDocument == nil {
                     ctrl.syncCoreDocumentFromModel()
                 }
+                let creditOn = svc?.settings.exportCredit ?? false
                 if let coreDoc = ctrl.currentCoreDocument,
                    coord.lastSyncedCoreRevision != ctrl.coreDocumentRevision
+                    || coord.lastSyncedExportCredit != creditOn
                     || abs(coord.lastCompositorFps - clipFps) > 0.01 {
-                    if (try? compositor.syncDocument(coreDoc, fps: clipFps)) != nil {
+                    let syncDoc: OpenScreenDocument = creditOn
+                        ? ((try? coreDoc.clonedWithMadeWithCredit()) ?? coreDoc)
+                        : coreDoc
+                    if (try? compositor.syncDocument(syncDoc, fps: clipFps)) != nil {
                         coord.lastSyncedCoreRevision = ctrl.coreDocumentRevision
+                        coord.lastSyncedExportCredit = creditOn
                         coord.lastCompositorFps = clipFps
                         coord.asyncPollAttempts = 0
                         coord.shaderEffectsSettled = (ctrl.document.shaderEffects?.isEmpty ?? true)
@@ -2243,6 +2251,9 @@ public struct MetalPreviewContainerView: View {
             }
             .onChange(of: controller.composition.layoutPreset) { _ in
                 syncPlayheadDerivedOverlays(at: controller.timelineSec)
+            }
+            .onChange(of: services.settings.exportCredit) { _ in
+                controller.onPreviewNeedsRender?()
             }
             .onChange(of: controller.document.project.id) { _ in
                 if controller.isEmptyProject {

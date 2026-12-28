@@ -1653,7 +1653,7 @@ final class OpenScreenAppTests: XCTestCase {
             ]
           }],
           "timeline": {
-            "clips": [{ "id": "c1", "assetId": "a1", "sourceStartSec": 0.0, "sourceEndSec": 10.0, "timelineStartSec": 0.0, "timelineEndSec": 10.0, "origin": "system", "reason": "Screen" }],
+            "clips": [{ "id": "c1", "assetId": "a1", "sourceStartSec": 0.0, "sourceEndSec": 10.0, "timelineStartSec": 0.0, "timelineEndSec": 10.0, "wordRefs": [], "origin": "system", "reason": "Screen" }],
             "gaps": [], "trimRanges": [], "muteRanges": [], "speedRanges": [], "captionRanges": []
           },
           "annotations": [], "zoomRanges": [], "audioTracks": []

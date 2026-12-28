@@ -2778,23 +2778,20 @@ impl HudPilotState {
                     });
                 }
                 y += 34.0;
-                if show_aec {
-                    if y + 28.0 >= vis_top && y <= vis_bot {
-                        self.popover_items.push(HudPopoverItem {
-                            id: "hud.device.echo_cancellation".into(),
-                            label: if self.active_locale.starts_with("fr") {
-                                "Annulation d’écho haut-parleur".into()
-                            } else {
-                                "Speaker echo cancellation".into()
-                            },
-                            sublabel: String::new(),
-                            rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
-                            active: self.echo_cancellation_enabled,
-                            kind: HudPopoverItemKind::ToggleRow,
-                            action: HudPopoverAction::ToggleEchoCancellation,
-                        });
-                    }
-                    y += 34.0;
+                if show_aec && y + 28.0 >= vis_top && y <= vis_bot {
+                    self.popover_items.push(HudPopoverItem {
+                        id: "hud.device.echo_cancellation".into(),
+                        label: if self.active_locale.starts_with("fr") {
+                            "Annulation d’écho haut-parleur".into()
+                        } else {
+                            "Speaker echo cancellation".into()
+                        },
+                        sublabel: String::new(),
+                        rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                        active: self.echo_cancellation_enabled,
+                        kind: HudPopoverItemKind::ToggleRow,
+                        action: HudPopoverAction::ToggleEchoCancellation,
+                    });
                 }
                 if show_check_updates {
                     self.popover_items.push(HudPopoverItem {

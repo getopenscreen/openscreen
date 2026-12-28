@@ -1022,7 +1022,7 @@ public struct FloatingInspectorView: View {
             controller.mutateComposition { $0.framePreset = preset }
         } label: {
             LucideIconView(icon, size: 16, strokeWidth: 1.9, fallback: fallback)
-                .foregroundStyle(active ? p.brand : p.fg2)
+                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
                 .frame(maxWidth: .infinity, minHeight: 36)
                 .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
@@ -1580,7 +1580,7 @@ public struct FloatingInspectorView: View {
         palette p: ResolvedThemePalette
     ) -> some View {
         let strokeColor = active ? p.brand : p.muted.opacity(0.85)
-        let fillColor = active ? p.brand : p.fg2.opacity(0.85)
+        let fillColor = active ? p.fgEmphasis : p.fg2.opacity(0.85)
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 3, style: .continuous)
                 .stroke(strokeColor, lineWidth: 1.75)
@@ -3000,7 +3000,7 @@ public struct FloatingInspectorView: View {
                             } label: {
                                 Text(item.glyph)
                                     .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(active ? p.brand : p.fg2)
+                                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
                                     .frame(maxWidth: .infinity, minHeight: 30)
                                     .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
                                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
@@ -3688,7 +3688,7 @@ private struct CustomGradientPopoverView: View {
                         } label: {
                             Text("\(Int(a))°")
                                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(active ? p.brand : p.fg2)
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4)
                                 .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6, style: .continuous))

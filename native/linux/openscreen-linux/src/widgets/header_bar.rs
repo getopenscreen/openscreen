@@ -894,7 +894,7 @@ impl HeaderBarWidget {
                         ok_btn.set_child(Some(&lucide_image(
                             VectorIcon::Check,
                             14,
-                            "#10b981",
+                            crate::theme::BRAND_HEX,
                             "object-select-symbolic",
                         )));
                         {

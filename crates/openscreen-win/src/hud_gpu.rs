@@ -119,9 +119,9 @@ impl ZeroCopyGpuPipeline {
         let div_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.22 } else { 0.10 }))?;
         let hover_wash_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.16 } else { 0.10 }))?;
         let quit_hover_b = self.make_brush(RgbaColor::from_hex(0xf87171, if opaque { 0.30 } else { 0.18 }))?;
-        let brand_b = self.make_brush(RgbaColor::from_hex(0x10b981, 1.0))?;
-        let brand_hov_b = self.make_brush(RgbaColor::from_hex(0x0e9e6e, 1.0))?;
-        let brand_soft_b = self.make_brush(RgbaColor::from_hex(0x10b981, if opaque { 0.32 } else { 0.18 }))?;
+        let brand_b = self.make_brush(crate::theme::BRAND)?;
+        let brand_hov_b = self.make_brush(crate::theme::ThemeTokens::dark().brand_lo)?;
+        let brand_soft_b = self.make_brush(crate::theme::BRAND.with_alpha(if opaque { 0.32 } else { 0.18 }))?;
         let rec_sq_b = self.make_brush(RgbaColor::from_hex(0x302227, if opaque { 1.0 } else { 0.92 }))?;
         let rec_sq_hov_b = self.make_brush(RgbaColor::from_hex(0x42262d, if opaque { 1.0 } else { 0.96 }))?;
         let rec_brd_b = self.make_brush(RgbaColor::from_hex(0x472d34, 1.0))?;
@@ -134,7 +134,7 @@ impl ZeroCopyGpuPipeline {
         let aux_muted = RgbaColor::from_hex(0x9aa3ae, 1.0);
         let gear_muted = RgbaColor::from_hex(0x5c6672, 1.0);
         let dark_ink = RgbaColor::from_hex(0x08090d, 1.0);
-        let brand_col = RgbaColor::from_hex(0x10b981, 1.0);
+        let brand_col = crate::theme::BRAND;
         let red_col = RgbaColor::from_hex(0xf87171, 1.0);
         let amber_col = RgbaColor::from_hex(0xfbbf24, 1.0);
 
@@ -353,7 +353,7 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // 6. Editable Cursor pill (SOLID mint `#10b981` + dark ink cursor when On)
+        // 6. Editable Cursor pill (solid brand green + dark ink cursor when On)
         let cur_r = local(hud.cursor_btn);
         let cur_hov = is_hov(&HudHitAction::ToggleCursor) && !locked;
         if hud.editable_cursor {
@@ -791,17 +791,17 @@ impl ZeroCopyGpuPipeline {
 
         let sh_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.45))?;
         let row_hov_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.16 } else { 0.08 }))?;
-        let row_act_b = self.make_brush(RgbaColor::from_hex(0x10b981, if opaque { 0.30 } else { 0.16 }))?;
+        let row_act_b = self.make_brush(crate::theme::BRAND.with_alpha(if opaque { 0.30 } else { 0.16 }))?;
         let card_bg = self.make_brush(RgbaColor::from_hex(0x12161d, if opaque { 1.0 } else { 0.92 }))?;
         let card_brd = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.24 } else { 0.08 }))?;
-        let brand_b = self.make_brush(RgbaColor::from_hex(0x10b981, 1.0))?;
+        let brand_b = self.make_brush(crate::theme::BRAND)?;
         let seg_off_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.10))?;
         let pv_bg = self.make_brush(RgbaColor::from_hex(0x0d1014, 1.0))?;
 
         let fg_hi = RgbaColor::from_hex(0xf5f7fa, 1.0);
         let fg_2 = RgbaColor::from_hex(0xcbd5e1, 1.0);
         let muted = RgbaColor::from_hex(0x8c95a6, 1.0);
-        let brand_col = RgbaColor::from_hex(0x10b981, 1.0);
+        let brand_col = crate::theme::BRAND;
 
         // Elevated shadow + Fluent 2 translucent popover (`r=8px`, 1px directional specular border,
         // auto-opaque in accessibility fallback)
@@ -897,7 +897,7 @@ impl ZeroCopyGpuPipeline {
                         muted,
                         &hud.active_locale,
                     )?;
-                    // 12-segment green `#10b981` live WASAPI VU meter (matching `HudDeviceSettings.tsx:11`)
+                    // 12-segment green live WASAPI VU meter (matching `HudDeviceSettings.tsx:11`)
                     let segs = 12usize;
                     let lit = ((hud.mic_level.clamp(0.0, 1.0) * segs as f32).round() as usize).min(segs);
                     let bar_x = mr.x + 76.0;

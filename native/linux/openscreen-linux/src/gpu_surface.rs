@@ -1273,13 +1273,13 @@ impl InteractivePreviewStage {
                             (fx + z.focus.cx * fw - rw * 0.5).clamp(fx, (fx + fw - rw).max(fx));
                         let ry =
                             (fy + z.focus.cy * fh - rh * 0.5).clamp(fy, (fy + fh - rh).max(fy));
-                        cr.set_source_rgba(0.06, 0.72, 0.50, 0.78);
+                        crate::theme::set_brand_source(cr, 0.78);
                         cr.set_line_width(1.6);
                         rounded_rect(cr, rx, ry, rw, rh, 6.0);
                         let _ = cr.stroke();
                         let fcx = rx + rw * 0.5;
                         let fcy = ry + rh * 0.5;
-                        cr.set_source_rgba(0.06, 0.72, 0.50, 0.94);
+                        crate::theme::set_brand_source(cr, 0.94);
                         cr.set_line_width(1.6);
                         cr.arc(fcx, fcy, 10.0, 0.0, std::f64::consts::TAU);
                         let _ = cr.stroke();

@@ -109,7 +109,7 @@ public struct SourceSelectorView: View {
                                         } else {
                                             Image(systemName: source.kind == .display ? "display" : "macwindow")
                                                 .font(.title)
-                                                .foregroundStyle(selected ? Color(hex: "#10b981") : .secondary)
+                                                .foregroundStyle(selected ? ResolvedThemePalette.brandGreen : .secondary)
                                         }
                                     }
                                     Text(source.title)
@@ -127,7 +127,7 @@ public struct SourceSelectorView: View {
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10)
-                                        .stroke(selected ? Color(hex: "#10b981") : Color.secondary.opacity(0.25), lineWidth: selected ? 2 : 1)
+                                        .stroke(selected ? ResolvedThemePalette.brandGreen : Color.secondary.opacity(0.25), lineWidth: selected ? 2 : 1)
                                 )
                             }
                             .buttonStyle(.osPlain)
@@ -146,7 +146,7 @@ public struct SourceSelectorView: View {
                     onSelectAndClose(capture.selectedSource)
                 }
                 .buttonStyle(.osBorderedProminent)
-                .tint(Color(hex: "#10b981"))
+                .tint(ResolvedThemePalette.brandGreen)
                 .disabled(capture.selectedSource == nil)
             }
         }
@@ -385,7 +385,7 @@ private struct CountdownOverlayView: View {
                 Circle()
                     .trim(from: 0, to: ringProgress)
                     .stroke(
-                        Color(hex: "#10b981"),
+                        ResolvedThemePalette.brandGreen,
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))

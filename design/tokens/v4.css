@@ -47,18 +47,18 @@
 	--meta: #6b7a90;
 	--dim: #b6c2d1;
 
-	/* mint brand */
-	--brand: #10b981;
-	--brand-lo: #059669;
-	--brand-glow: rgba(16, 185, 129, 0.35);
-	--brand-soft: rgba(16, 185, 129, 0.10);
-	--accent: #10b981;
-	--accent-on: #04221a;
-	--accent-soft: rgba(16, 185, 129, 0.10);
-	--accent-wash: rgba(16, 185, 129, 0.06);
-	--accent-border: rgba(16, 185, 129, 0.26);
-	--accent-ring: rgba(16, 185, 129, 0.28);
-	--accent-stripe: rgba(16, 185, 129, 0.30);
+	/* OpenScreen green */
+	--brand: #009c65;
+	--brand-lo: #27aa76;
+	--brand-glow: rgba(0, 156, 101, 0.35);
+	--brand-soft: rgba(0, 156, 101, 0.10);
+	--accent: #009c65;
+	--accent-on: #0a0d12;
+	--accent-soft: rgba(0, 156, 101, 0.10);
+	--accent-wash: rgba(0, 156, 101, 0.06);
+	--accent-border: rgba(0, 156, 101, 0.26);
+	--accent-ring: rgba(0, 156, 101, 0.28);
+	--accent-stripe: rgba(0, 156, 101, 0.30);
 
 	/* timeline playhead — deliberately NOT the mint accent. The scrub cursor
 	   crosses every lane, including the accent-coloured zoom pills, so it needs
@@ -179,7 +179,7 @@
 	--elev-card-soft: 0 1px 2px rgba(15, 23, 42, 0.03);
 	--elev-pop: 0 8px 24px -8px rgba(15, 23, 42, 0.10), 0 2px 4px rgba(15, 23, 42, 0.04);
 
-	--focus-ring: 0 0 0 3px rgba(16, 185, 129, 0.18);
+	--focus-ring: 0 0 0 3px rgba(0, 156, 101, 0.18);
 
 	--motion-fast: 120ms;
 	--motion-base: 180ms;
@@ -208,17 +208,17 @@
 	--meta: #7a8491;
 	--dim: #1c2029;
 
-	--brand: #10b981;
-	--brand-lo: #34d399;
-	--brand-glow: rgba(16, 185, 129, 0.40);
-	--brand-soft: rgba(16, 185, 129, 0.14);
-	--accent: #10b981;
+	--brand: #009c65;
+	--brand-lo: #27aa76;
+	--brand-glow: rgba(0, 156, 101, 0.40);
+	--brand-soft: rgba(0, 156, 101, 0.14);
+	--accent: #009c65;
 	--accent-on: #0a0d12;
-	--accent-soft: rgba(16, 185, 129, 0.14);
-	--accent-wash: rgba(16, 185, 129, 0.06);
-	--accent-border: rgba(16, 185, 129, 0.26);
-	--accent-ring: rgba(16, 185, 129, 0.32);
-	--accent-stripe: rgba(16, 185, 129, 0.34);
+	--accent-soft: rgba(0, 156, 101, 0.14);
+	--accent-wash: rgba(0, 156, 101, 0.06);
+	--accent-border: rgba(0, 156, 101, 0.26);
+	--accent-ring: rgba(0, 156, 101, 0.32);
+	--accent-stripe: rgba(0, 156, 101, 0.34);
 
 	--danger: #f87171;
 	--danger-lo: #ef4444;
@@ -263,5 +263,5 @@
 	--elev-card: 0 1px 2px rgba(0, 0, 0, 0.40), 0 4px 12px -4px rgba(0, 0, 0, 0.50);
 	--elev-card-soft: 0 1px 2px rgba(0, 0, 0, 0.30);
 	--elev-pop: 0 8px 24px -8px rgba(0, 0, 0, 0.60);
-	--focus-ring: 0 0 0 3px rgba(16, 185, 129, 0.30);
+	--focus-ring: 0 0 0 3px rgba(0, 156, 101, 0.30);
 }

@@ -707,8 +707,7 @@ private struct EditorTopBarContentView: View, Equatable {
     }
 }
 
-/// Official OpenScreen brand emblem (`src/assets/openscreen-mark.png`) matching v2.5.0
-/// (`02_editor_dark.png` & `03_wordmark_menu.png`), with vector fallback if the PNG is absent.
+/// Official OpenScreen brand emblem (`src/assets/openscreen-mark.png`), with vector fallback if the PNG is absent.
 public struct OpenScreenBrandMark: View {
     public let size: CGFloat
 
@@ -725,13 +724,10 @@ public struct OpenScreenBrandMark: View {
                     .antialiased(true)
                     .scaledToFit()
             } else {
-                ZStack {
-                    Circle()
-                        .fill(Color(hex: "#0d261d"))
-                    Circle()
-                        .stroke(Color(hex: "#10b981"), lineWidth: size * 0.14)
-                        .padding(size * 0.08)
-                }
+                Image(systemName: "camera.aperture")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(ResolvedThemePalette.brandGreen)
             }
         }
         .frame(width: size, height: size)

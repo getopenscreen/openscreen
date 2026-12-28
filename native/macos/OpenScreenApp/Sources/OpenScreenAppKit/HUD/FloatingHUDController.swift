@@ -1554,7 +1554,7 @@ public struct FloatingHUDView: View {
 
     private let idleFg = Color.white.opacity(0.86)
     private let titleFg = Color.white.opacity(0.96)
-    private let mint = Color(hex: "#10b981")
+    private let mint = ResolvedThemePalette.brandGreen
     private let mintOn = Color(hex: "#08090d")
     private let red = Color(hex: "#f87171")
     private let amber = Color(hex: "#fbbf24")
@@ -1753,7 +1753,7 @@ public struct FloatingHUDView: View {
             .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
             .opacity(locked ? 0.5 : 1.0)
 
-            // Editable Cursor toggle (solid mint #10b981 pill with filled dark arrow cursor)
+            // Editable Cursor toggle (solid green pill with filled dark arrow cursor)
             Button {
                 capture.captureEditableCursor.toggle()
                 hud.editableCursor = capture.captureEditableCursor
@@ -1993,7 +1993,7 @@ public struct FloatingHUDView: View {
         icon: String,
         fallback: String,
         active: Bool,
-        activeFg: Color = Color(hex: "#10b981"),
+        activeFg: Color = ResolvedThemePalette.brandGreen,
         size: CGFloat = 34,
         dangerHover: Bool = false,
         useSystemSymbolOnly: Bool = false,
@@ -2034,7 +2034,7 @@ private struct FloatingHUDPopoverContentView: View {
     private let idleFg = Color.white.opacity(0.86)
     private let secondaryFg = Color.white.opacity(0.74)
     private let titleFg = Color.white.opacity(0.96)
-    private let mint = Color(hex: "#10b981")
+    private let mint = ResolvedThemePalette.brandGreen
     private let amber = Color(hex: "#fbbf24")
 
     var body: some View {

@@ -2262,7 +2262,7 @@ impl ZeroCopyGpuPipeline {
         )?;
         }
 
-        // Export CTA button (`#10b981` fill when project has clips; muted/disabled when empty `P2-10`)
+        // Export CTA button (`brand` fill when project has clips; muted/disabled when empty `P2-10`)
         let can_export = !state.doc.timeline.clips.is_empty();
         let export_hover = can_export && is_hov(layout.export_btn);
         if can_export && tokens.mode == ThemeMode::Dark && !profile.accessibility.prefers_opaque() {
@@ -2554,7 +2554,7 @@ impl ZeroCopyGpuPipeline {
                         },
                         FontFamilyKind::Ui,
                         TextAlignKind::Natural,
-                        if is_cur { tokens.brand } else { tokens.fg },
+                        if is_cur { tokens.fg_emphasis } else { tokens.fg },
                         &state.locale,
                     )?;
                 } else {
@@ -3035,7 +3035,7 @@ impl ZeroCopyGpuPipeline {
         let a = alpha.clamp(0.0, 1.0);
         let screen_b = self.make_brush(RgbaColor::from_hex(0x1f3a36, 0.92 * a))?;
         let frame_brd_b = self.make_brush(RgbaColor::from_hex(0x3a524d, 0.85 * a))?;
-        let brand_b = self.make_brush(RgbaColor::from_hex(0x10b981, a))?;
+        let brand_b = self.make_brush(crate::theme::BRAND.with_alpha(a))?;
         self.fill_round(scheme_r, 3.0, &screen_b);
         self.stroke_round(scheme_r, 3.0, &frame_brd_b, 1.0);
         match preset {
@@ -6701,7 +6701,7 @@ impl ZeroCopyGpuPipeline {
                                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                     FontFamilyKind::Ui,
                                     TextAlignKind::Center,
-                                    if ctrl.active { tokens.brand } else { tokens.muted },
+                                    if ctrl.active { tokens.fg_emphasis } else { tokens.muted },
                                     &state.locale,
                                 )?;
                             }
@@ -7030,7 +7030,7 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             TextAlignKind::Center,
-                            if ctrl.active { tokens.brand } else { tokens.fg },
+                            if ctrl.active { tokens.fg_emphasis } else { tokens.fg },
                             &state.locale,
                         )?;
                         self.draw_text(
@@ -7199,7 +7199,7 @@ impl ZeroCopyGpuPipeline {
                         } else {
                             self.stroke_round(ctrl.rect, 9.0, &border_b, 1.0);
                         }
-                        let col = if ctrl.active { tokens.brand } else { tokens.fg_2 };
+                        let col = if ctrl.active { tokens.fg_emphasis } else { tokens.fg_2 };
                         let st_b = self.make_brush(col)?;
                         let cx = ctrl.rect.x + ctrl.rect.width * 0.5;
                         let cy = ctrl.rect.y + ctrl.rect.height * 0.5;
@@ -8296,7 +8296,7 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             TextAlignKind::Center,
-                            if ctrl.active { tokens.brand } else { tokens.muted },
+                            if ctrl.active { tokens.fg_emphasis } else { tokens.muted },
                             &state.locale,
                         )?;
                         let sep_y = ctrl.rect.y + ctrl.rect.height - 0.5;
@@ -9652,7 +9652,7 @@ impl ZeroCopyGpuPipeline {
 
         // Crisp 1.5px white border
         let white_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.92))?;
-        let active_b = self.make_brush(RgbaColor::from_hex(0x10b981, 1.0))?;
+        let active_b = self.make_brush(crate::theme::BRAND)?;
         self.d2d_context
             .DrawRectangle(&d2d_rect(crop), &white_b, 1.5, None);
 
@@ -12828,8 +12828,8 @@ mod perf_regression_tests {
     fn win_p0_3_cached_gradient_playhead_and_bitmap_brushes_reuse_com_objects() {
         let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
 
-        let top = RgbaColor::from_hex(0x64c99c, 1.0);
-        let bot = RgbaColor::from_hex(0x1db982, 1.0);
+        let top = crate::theme::ThemeMode::Dark.clip_highlight();
+        let bot = crate::theme::BRAND;
         let (b1, b2) = unsafe {
             let g1 = gpu
                 .make_linear_gradient_brush(

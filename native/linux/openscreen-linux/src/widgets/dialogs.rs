@@ -622,7 +622,7 @@ pub fn build_export_dialog_with_export_hook(
     mp4_box.append(&lucide_image(
         VectorIcon::Film,
         16,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "video-x-generic-symbolic",
     ));
     mp4_box.append(&gtk4::Label::new(Some(
@@ -640,7 +640,7 @@ pub fn build_export_dialog_with_export_hook(
     gif_box.append(&lucide_image(
         VectorIcon::Image,
         16,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "image-x-generic-symbolic",
     ));
     gif_box.append(&gtk4::Label::new(Some(
@@ -989,7 +989,7 @@ pub fn build_export_dialog_with_export_hook(
     done_title_row.append(&lucide_image(
         VectorIcon::Check,
         16,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "emblem-ok-symbolic",
     ));
     let done_title_lbl = gtk4::Label::new(Some(&catalog.t_or(
@@ -1027,7 +1027,7 @@ pub fn build_export_dialog_with_export_hook(
     rev_box.append(&lucide_image(
         VectorIcon::FolderOpen,
         14,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "folder-open-symbolic",
     ));
     rev_box.append(&gtk4::Label::new(Some(&catalog.t_or(
@@ -1951,7 +1951,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
     play_icon_box.append(&lucide_image(
         VectorIcon::Play,
         14,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "media-playback-start-symbolic",
     ));
     let play_lbl = gtk4::Label::new(Some(if fr { "Lire" } else { "Play" }));
@@ -2039,8 +2039,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
             let x0 = (s / orig).clamp(0.0, 1.0) * wf;
             let x1 = (e / orig).clamp(0.0, 1.0) * wf;
             let g = gtk4::cairo::LinearGradient::new(x0, bar_y, x1, bar_y);
-            g.add_color_stop_rgb(0.0, 0.28, 0.82, 0.58);
-            g.add_color_stop_rgb(1.0, 0.16, 0.68, 0.48);
+            crate::theme::set_clip_gradient(&g);
             let _ = cr.set_source(&g);
             cr.rectangle(x0, bar_y, (x1 - x0).max(12.0), bar_h);
             let _ = cr.fill();
@@ -2075,7 +2074,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
                 icon_b.append(&lucide_image(
                     VectorIcon::Pause,
                     14,
-                    "#10b981",
+                    crate::theme::BRAND_HEX,
                     "media-playback-pause-symbolic",
                 ));
                 lbl_b.set_text("Pause");
@@ -2083,7 +2082,7 @@ pub fn build_edit_clip_dialog(deps: EditClipDialogDeps, catalog: &LocaleCatalog)
                 icon_b.append(&lucide_image(
                     VectorIcon::Play,
                     14,
-                    "#10b981",
+                    crate::theme::BRAND_HEX,
                     "media-playback-start-symbolic",
                 ));
                 lbl_b.set_text(if fr { "Lire" } else { "Play" });
@@ -3442,7 +3441,7 @@ pub fn build_ai_settings_dialog(
     acp_chk_box.append(&lucide_image(
         VectorIcon::RefreshCw,
         14,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "view-refresh-symbolic",
     ));
     acp_chk_box.append(&gtk4::Label::new(Some(if fr {
@@ -5306,7 +5305,7 @@ pub fn build_shortcuts_dialog(
     sc_hdr.append(&lucide_image(
         VectorIcon::Keyboard,
         16,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "preferences-desktop-keyboard-shortcuts-symbolic",
     ));
     let sc_title = gtk4::Label::new(Some(&title));

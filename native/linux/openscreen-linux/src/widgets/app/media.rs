@@ -593,8 +593,7 @@ fn draw_arrange_strip(
         cr.arc(x0 + r, cy + r, r, 180.0 * deg, 270.0 * deg);
         cr.close_path();
         let g = gtk4::cairo::LinearGradient::new(x0, cy, x0, cy + ch);
-        g.add_color_stop_rgb(0.0, 0.36, 0.84, 0.60);
-        g.add_color_stop_rgb(1.0, 0.16, 0.69, 0.48);
+        crate::theme::set_clip_gradient(&g);
         let _ = cr.set_source(&g);
         let _ = cr.fill();
 
@@ -621,16 +620,16 @@ fn draw_arrange_strip(
         cr.arc(zx + zr, zy + zh - zr, zr, 90.0 * deg, 180.0 * deg);
         cr.arc(zx + zr, zy + zr, zr, 180.0 * deg, 270.0 * deg);
         cr.close_path();
-        cr.set_source_rgba(0.063, 0.725, 0.506, 0.12);
+        crate::theme::set_brand_source(cr, 0.12);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.063, 0.725, 0.506, 0.78);
+        crate::theme::set_brand_source(cr, 0.78);
         cr.set_line_width(1.75);
         cr.set_dash(&[6.0, 4.0], 0.0);
         let _ = cr.stroke();
         cr.set_dash(&[], 0.0);
 
         let marker_x = hx.clamp(margin, margin + usable);
-        cr.set_source_rgba(0.063, 0.725, 0.506, 0.28);
+        crate::theme::set_brand_source(cr, 0.28);
         cr.rectangle(marker_x - 5.0, zy - 2.0, 10.0, zh + 4.0);
         let _ = cr.fill();
         cr.set_source_rgba(0.20, 0.92, 0.66, 0.98);
@@ -1124,7 +1123,7 @@ pub fn build_media_tab(deps: MediaTabDeps) -> MediaTabWidget {
     regen_inner.append(&lucide_image(
         VectorIcon::RefreshCw,
         14,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "view-refresh-symbolic",
     ));
     let detail_regen_lbl = gtk4::Label::new(Some(

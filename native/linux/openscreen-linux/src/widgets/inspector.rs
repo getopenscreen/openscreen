@@ -5983,17 +5983,18 @@ fn draw_camera_preset_pictogram(
     preset: &str,
     active: bool,
 ) {
+    use crate::theme::{RgbaColorGtkExt, BRAND};
     let fw = 24.0_f64.min(w - 6.0);
     let fh = 15.0_f64.min(h - 6.0);
     let fx = (w - fw) * 0.5;
     let fy = (h - fh) * 0.5;
     let (sr, sg, sb, sa) = if active {
-        (0.20, 0.83, 0.60, 0.96)
+        BRAND.with_alpha(0.96).to_cairo_tuple()
     } else {
         (0.62, 0.68, 0.76, 0.82)
     };
     let (fr, fg, fb, fa) = if active {
-        (0.20, 0.83, 0.60, 0.92)
+        BRAND.with_alpha(0.92).to_cairo_tuple()
     } else {
         (0.24, 0.62, 0.49, 0.78)
     };
@@ -6097,7 +6098,7 @@ fn draw_camera_anchor_pictogram(
     };
     rounded_rect_cairo(cr, dx, dy, dw, dh, 0.8);
     if active {
-        cr.set_source_rgba(0.20, 0.83, 0.60, 0.96);
+        crate::theme::set_brand_source(cr, 0.96);
     } else {
         cr.set_source_rgba(fg.0, fg.1, fg.2, fg.3);
     }
@@ -7329,7 +7330,7 @@ fn build_layout_page(
                 let _ = cr.stroke();
             }
 
-            cr.set_source_rgba(0.06, 0.72, 0.50, 0.96);
+            crate::theme::set_brand_source(cr, 0.96);
             cr.set_line_width(2.0);
             cr.rectangle(rx + 1.0, ry + 1.0, (rw - 2.0).max(8.0), (rh - 2.0).max(8.0));
             let _ = cr.stroke();
@@ -7345,7 +7346,7 @@ fn build_layout_page(
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
                 cr.rectangle(hx, hy, hs, hs);
                 let _ = cr.fill();
-                cr.set_source_rgba(0.06, 0.72, 0.50, 1.0);
+                crate::theme::set_brand_source(cr, 1.0);
                 cr.set_line_width(1.2);
                 cr.rectangle(hx, hy, hs, hs);
                 let _ = cr.stroke();

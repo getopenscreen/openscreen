@@ -268,7 +268,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     rec_mic_pill.append(&lucide_image(
         VectorIcon::Mic,
         14,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "audio-input-microphone-symbolic",
     ));
     let rec_mic_eq_overlay = gtk4::DrawingArea::new();
@@ -502,7 +502,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         } else {
             VectorIcon::VolumeX
         },
-        if init_sys_audio { "#10b981" } else { "#8b95a3" },
+        if init_sys_audio { crate::theme::BRAND_HEX } else { "#8b95a3" },
         "audio-volume-high-symbolic",
         "editor.rec.systemAudio",
         "System audio",
@@ -519,7 +519,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 } else {
                     VectorIcon::VolumeX
                 },
-                if on { "#10b981" } else { "#8b95a3" },
+                if on { crate::theme::BRAND_HEX } else { "#8b95a3" },
                 "audio-volume-high-symbolic",
             );
         });
@@ -535,7 +535,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         } else {
             VectorIcon::MicOff
         },
-        if init_mic { "#10b981" } else { "#8b95a3" },
+        if init_mic { crate::theme::BRAND_HEX } else { "#8b95a3" },
         "audio-input-microphone-symbolic",
         "editor.rec.microphone",
         "Microphone",
@@ -596,7 +596,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         eq_row.append(&lucide_image(
             VectorIcon::AudioLines,
             14,
-            "#10b981",
+            crate::theme::BRAND_HEX,
             "audio-input-microphone-symbolic",
         ));
         eq_row.append(&rec_mic_eq_inline);
@@ -741,7 +741,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 } else {
                     VectorIcon::MicOff
                 },
-                if on { "#10b981" } else { "#8b95a3" },
+                if on { crate::theme::BRAND_HEX } else { "#8b95a3" },
                 "audio-input-microphone-symbolic",
             );
             dev_box.set_visible(on);
@@ -770,7 +770,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
         } else {
             VectorIcon::CameraOff
         },
-        if init_cam { "#10b981" } else { "#8b95a3" },
+        if init_cam { crate::theme::BRAND_HEX } else { "#8b95a3" },
         "camera-web-symbolic",
         "editor.rec.camera",
         "Camera",
@@ -827,7 +827,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 } else {
                     VectorIcon::CameraOff
                 },
-                if on { "#10b981" } else { "#8b95a3" },
+                if on { crate::theme::BRAND_HEX } else { "#8b95a3" },
                 "camera-web-symbolic",
             );
             dev_box.set_visible(on && has_cams);
@@ -854,7 +854,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     );
     let (cur_row, cur_icon_slot) = make_row_shell(
         VectorIcon::MousePointer2,
-        if init_cursor { "#10b981" } else { "#8b95a3" },
+        if init_cursor { crate::theme::BRAND_HEX } else { "#8b95a3" },
         "input-mouse-symbolic",
         "editor.rec.editableCursor",
         "Editable cursor",
@@ -867,7 +867,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 &slot,
                 VectorIcon::MousePointer2,
                 if sw.is_active() {
-                    "#10b981"
+                    crate::theme::BRAND_HEX
                 } else {
                     "#8b95a3"
                 },
@@ -882,7 +882,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     let auto_zoom_btn = make_switch(init_auto_zoom);
     let (az_row, az_icon_slot) = make_row_shell(
         VectorIcon::ZoomIn,
-        if init_auto_zoom { "#10b981" } else { "#8b95a3" },
+        if init_auto_zoom { crate::theme::BRAND_HEX } else { "#8b95a3" },
         "zoom-in-symbolic",
         "editor.rec.autoZoom",
         "Auto-zoom after recording",
@@ -895,7 +895,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 &slot,
                 VectorIcon::ZoomIn,
                 if sw.is_active() {
-                    "#10b981"
+                    crate::theme::BRAND_HEX
                 } else {
                     "#8b95a3"
                 },
@@ -915,7 +915,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     cd_icon_slot.append(&lucide_image(
         VectorIcon::Clock,
         16,
-        if init_countdown { "#10b981" } else { "#8b95a3" },
+        if init_countdown { crate::theme::BRAND_HEX } else { "#8b95a3" },
         "alarm-symbolic",
     ));
     let cd_lbl = gtk4::Label::new(Some(&format!(
@@ -947,7 +947,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
             set_icon_slot(
                 &slot,
                 VectorIcon::Clock,
-                if on { "#10b981" } else { "#8b95a3" },
+                if on { crate::theme::BRAND_HEX } else { "#8b95a3" },
                 "alarm-symbolic",
             );
             let sec = if on { 3 } else { 0 };
@@ -1097,7 +1097,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
     add_icon_slot.append(&lucide_image(
         VectorIcon::Plus,
         16,
-        "#10b981",
+        crate::theme::BRAND_HEX,
         "list-add-symbolic",
     ));
     let add_to_proj_lbl = gtk4::Label::new(Some(if cat_init.locale.starts_with("fr") {
@@ -1128,7 +1128,7 @@ pub fn build_record_tab(deps: RecordTabDeps) -> RecordTabWidget {
                 &slot,
                 VectorIcon::Plus,
                 if sw.is_active() {
-                    "#10b981"
+                    crate::theme::BRAND_HEX
                 } else {
                     "#8b95a3"
                 },
@@ -1379,7 +1379,7 @@ pub(crate) fn draw_mic_equalizer(cr: &gtk4::cairo::Context, w: f64, h: f64, leve
             } else if i >= 8 {
                 cr.set_source_rgba(0.961, 0.620, 0.043, 0.95);
             } else {
-                cr.set_source_rgba(0.063, 0.725, 0.506, 0.95);
+                crate::theme::set_brand_source(cr, 0.95);
             }
         } else {
             cr.set_source_rgba(0.55, 0.60, 0.68, 0.26);
@@ -1447,10 +1447,10 @@ fn draw_rec_camera_preview(
     // Centered mint halo + localized status while camera initializes (or if unavailable)
     let cx = w * 0.5;
     let cy = h * 0.46;
-    cr.set_source_rgba(0.063, 0.725, 0.506, 0.14);
+    crate::theme::set_brand_source(cr, 0.14);
     cr.arc(cx, cy, 46.0, 0.0, std::f64::consts::TAU);
     let _ = cr.fill();
-    cr.set_source_rgba(0.063, 0.725, 0.506, 0.55);
+    crate::theme::set_brand_source(cr, 0.55);
     cr.set_line_width(1.5);
     cr.arc(cx, cy, 36.0, 0.0, std::f64::consts::TAU);
     let _ = cr.stroke();

@@ -1708,7 +1708,7 @@ public struct EditClipModalView: View {
 
                         // Kept range fill
                         RoundedRectangle(cornerRadius: 8)
-                            .fill(LinearGradient(colors: [Color(hex: "#4ade9e"), Color(hex: "#10b981")], startPoint: .top, endPoint: .bottom))
+                            .fill(LinearGradient(colors: [p.clipHighlight, p.brand], startPoint: .top, endPoint: .bottom))
                             .frame(width: bw, height: 34)
                             .offset(x: x0)
                             .allowsHitTesting(false)

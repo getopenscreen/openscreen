@@ -945,10 +945,7 @@ impl ZeroCopyGpuPipeline {
                     ThemeMode::Light => RgbaColor::from_hex(0xa78bfa, 1.0),
                 }
             } else if pill.kind == TimelinePillKind::Clip {
-                match tokens.mode {
-                    ThemeMode::Dark => RgbaColor::from_hex(0x64c99c, 1.0),
-                    ThemeMode::Light => RgbaColor::from_hex(0x6ee0ad, 1.0),
-                }
+                tokens.mode.clip_highlight()
             } else {
                 candy_top_color(base_col, 0.28)
             };
@@ -956,11 +953,6 @@ impl ZeroCopyGpuPipeline {
                 match tokens.mode {
                     ThemeMode::Dark => RgbaColor::from_hex(0x7c3aed, 1.0),
                     ThemeMode::Light => RgbaColor::from_hex(0x6d28d9, 1.0),
-                }
-            } else if pill.kind == TimelinePillKind::Clip {
-                match tokens.mode {
-                    ThemeMode::Dark => RgbaColor::from_hex(0x1db982, 1.0),
-                    ThemeMode::Light => RgbaColor::from_hex(0x16b37d, 1.0),
                 }
             } else {
                 base_col
@@ -984,7 +976,7 @@ impl ZeroCopyGpuPipeline {
                     }, radius + spread, &shadow);
                 }
             }
-            // Soft colored drop glow matching CSS `--candy-glow` (`0 2px 12px rgba(16,185,129,0.25)`):
+            // Soft colored drop glow matching CSS `--candy-glow`:
             // 2-layer emerald halo extends through the 6px inter-clip gap and 5px beneath clip cards.
             if pill.kind == TimelinePillKind::Clip {
                 let outer_a = if tokens.mode == ThemeMode::Dark { 0.16 } else { 0.06 };

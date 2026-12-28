@@ -2481,7 +2481,7 @@ fn draw_navigator_cairo(
         let x2 = to_nav_x(clip.timeline_end_sec);
         let left = x1.min(x2);
         let w = (x1 - x2).abs().max(2.0);
-        cr.set_source_rgba(0.16, 0.72, 0.50, 0.28);
+        crate::theme::set_brand_source(cr, 0.28);
         cr.rectangle(left, trough_y + trough_h - 4.0, w, 3.0);
         let _ = cr.fill();
     }
@@ -2813,7 +2813,8 @@ fn draw_timeline_static_lanes_fitted(
             let (top, bottom, edge) = if pill.inserted {
                 ((0.75, 0.52, 0.99), (0.49, 0.23, 0.93), (0.85, 0.71, 1.0))
             } else {
-                ((0.36, 0.84, 0.60), (0.16, 0.69, 0.48), (0.45, 0.94, 0.70))
+                let (top, bottom) = pill_lane_colors(pill.lane, is_light);
+                (top, bottom, top)
             };
             g.add_color_stop_rgb(0.0, top.0, top.1, top.2);
             g.add_color_stop_rgb(1.0, bottom.0, bottom.1, bottom.2);
@@ -2846,7 +2847,7 @@ fn draw_timeline_static_lanes_fitted(
         let _ = cr.set_source(&g);
         if pill.lane == TimelineTrackLane::Layout {
             let _ = cr.fill_preserve();
-            cr.set_source_rgba(0.20, 0.83, 0.60, if is_light { 0.45 } else { 0.28 });
+            crate::theme::set_brand_source(cr, if is_light { 0.45 } else { 0.28 });
             cr.set_line_width(1.0);
             let _ = cr.stroke();
         } else {
@@ -2929,7 +2930,7 @@ fn draw_timeline_static_lanes_fitted(
                 TimelineTrackLane::Layout => {
                     // Mini layout screen badge (solid emerald for Camera only, outlined+dot for PiP)
                     if pill.label.eq_ignore_ascii_case("camera only") {
-                        cr.set_source_rgba(0.20, 0.83, 0.60, 0.95);
+                        crate::theme::set_brand_source(cr, 0.95);
                         rounded_rect_path(cr, ix - 4.5, cy - 3.4, 9.0, 6.8, 1.5);
                         let _ = cr.fill();
                     } else {
@@ -3068,7 +3069,17 @@ pub(super) fn pill_lane_colors(
             }
         }
         TimelineTrackLane::ShaderEffect => ((0.70, 0.42, 0.96), (0.55, 0.28, 0.85)),
-        TimelineTrackLane::Clip => ((0.36, 0.84, 0.60), (0.16, 0.69, 0.48)),
+        TimelineTrackLane::Clip => {
+            use crate::theme::{RgbaColorGtkExt, ThemeMode, BRAND};
+            let mode = if is_light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            let (r, g, b, _) = mode.clip_highlight().to_cairo_tuple();
+            let (br, bg, bb, _) = BRAND.to_cairo_tuple();
+            ((r, g, b), (br, bg, bb))
+        }
     }
 }
 

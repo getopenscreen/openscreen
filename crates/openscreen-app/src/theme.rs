@@ -57,6 +57,20 @@ impl RgbaColor {
     }
 }
 
+/// Shared native accent. Project colors (backgrounds, annotations, etc.) are separate.
+pub const BRAND: RgbaColor = RgbaColor::from_hex(0x009c65, 1.0);
+const BRAND_HOVER: RgbaColor = RgbaColor::from_hex(0x27aa76, 1.0);
+
+impl ThemeMode {
+    /// The lower stop stays on the official green in both themes.
+    pub const fn clip_highlight(self) -> RgbaColor {
+        match self {
+            Self::Dark => RgbaColor::from_hex(0x69c998, 1.0),
+            Self::Light => RgbaColor::from_hex(0x73e0a9, 1.0),
+        }
+    }
+}
+
 /// Exact palette and layout metrics from `design/tokens/v4.css` (Light & Dark themes).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,11 +143,11 @@ impl ThemeTokens {
             fg_emphasis: RgbaColor::from_hex(0x020617, 1.0),
             muted: RgbaColor::from_hex(0x64748b, 1.0),
             meta: RgbaColor::from_hex(0x6b7a90, 1.0),
-            brand: RgbaColor::from_hex(0x10b981, 1.0),
-            brand_lo: RgbaColor::from_hex(0x059669, 1.0),
-            accent_on: RgbaColor::from_hex(0x04221a, 1.0),
-            accent_soft: RgbaColor::from_hex(0x10b981, 0.12),
-            accent_border: RgbaColor::from_hex(0x10b981, 0.28),
+            brand: BRAND,
+            brand_lo: BRAND_HOVER,
+            accent_on: RgbaColor::from_hex(0x0a0d12, 1.0),
+            accent_soft: BRAND.with_alpha(0.12),
+            accent_border: BRAND.with_alpha(0.28),
             playhead: RgbaColor::from_hex(0x6c55ff, 1.0),
             zoom: RgbaColor::from_hex(0x3b82f6, 1.0),
             annotation: RgbaColor::from_hex(0xeab308, 1.0),
@@ -173,11 +187,11 @@ impl ThemeTokens {
             fg_emphasis: RgbaColor::from_hex(0xffffff, 1.0),
             muted: RgbaColor::from_hex(0x8b95a3, 1.0),
             meta: RgbaColor::from_hex(0x7a8491, 1.0),
-            brand: RgbaColor::from_hex(0x10b981, 1.0),
-            brand_lo: RgbaColor::from_hex(0x34d399, 1.0),
+            brand: BRAND,
+            brand_lo: BRAND_HOVER,
             accent_on: RgbaColor::from_hex(0x0a0d12, 1.0),
-            accent_soft: RgbaColor::from_hex(0x10b981, 0.14),
-            accent_border: RgbaColor::from_hex(0x10b981, 0.30),
+            accent_soft: BRAND.with_alpha(0.14),
+            accent_border: BRAND.with_alpha(0.30),
             playhead: RgbaColor::from_hex(0x6c55ff, 1.0),
             zoom: RgbaColor::from_hex(0x3b82f6, 1.0),
             annotation: RgbaColor::from_hex(0xfbbf24, 1.0),
@@ -701,6 +715,19 @@ fn flatten_json_strings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brand_matches_the_mark_and_keeps_dark_ink_in_both_themes() {
+        let mark = include_str!("../../../src/assets/openscreen-mark.svg");
+        assert!(mark.contains(r##"fill="#009C65""##));
+        for tokens in [ThemeTokens::light(), ThemeTokens::dark()] {
+            assert_eq!(tokens.brand, RgbaColor::from_hex(0x009c65, 1.0));
+            assert_eq!(tokens.accent_on, RgbaColor::from_hex(0x0a0d12, 1.0));
+            assert_eq!(tokens.accent_soft.with_alpha(1.0), tokens.brand);
+            assert_eq!(tokens.accent_border.with_alpha(1.0), tokens.brand);
+            assert!(tokens.mode.clip_highlight().g > tokens.brand.g);
+        }
+    }
 
     #[test]
     fn promoted_semantic_pill_colors_and_json_backwards_compatibility() {

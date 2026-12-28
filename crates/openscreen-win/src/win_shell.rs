@@ -1063,11 +1063,9 @@ pub fn set_hud_click_through(hwnd: HWND, click_through: bool) {
 }
 
 fn default_hud_source_label(locale: &str) -> String {
-    if locale.starts_with("fr") {
-        "Écran".into()
-    } else {
-        "Screen".into()
-    }
+    crate::ui_model::cached_locale_bundle(locale)
+        .get("launch.sourceSelector.defaultSourceName", "Screen")
+        .to_string()
 }
 
 fn format_hud_source_label(raw: &str) -> String {
@@ -1087,18 +1085,7 @@ fn format_hud_source_label(raw: &str) -> String {
 
 fn sync_hud_locale_and_persist(ctx: &mut EditorWindowCtx, code: &str) {
     ctx.state.set_locale(code);
-    ctx.hud.active_locale = ctx.state.locale.clone();
-    ctx.hud.locale_label = ctx
-        .state
-        .locale
-        .split('-')
-        .next()
-        .unwrap_or("en")
-        .to_ascii_uppercase();
-    if !ctx.hud.source_chosen {
-        ctx.hud.source_label = default_hud_source_label(&ctx.hud.active_locale);
-    }
-    ctx.hud.recompute_layout();
+    ctx.hud.set_locale(&ctx.state.locale);
     ctx.hud_needs_paint = true;
     ctx.needs_render = true;
     persist_editor_settings(&ctx.state);
@@ -3520,12 +3507,11 @@ impl Win32PilotSession {
         if state.rec_source_chosen {
             if let Some(src) = state.rec_sources.get(state.rec_source_idx) {
                 hud.source_label = format_hud_source_label(&src.label);
-                hud.recompute_layout();
             }
         } else {
             hud.source_label = default_hud_source_label(&hud.active_locale);
-            hud.recompute_layout();
         }
+        hud.recompute_layout();
         let hud_px_x = (hud.bounds.x * init_scale).round() as i32;
         let hud_px_y = (hud.bounds.y * init_scale).round() as i32;
         let hud_px_w = (hud.bounds.width * init_scale).round().max(2.0) as i32;
@@ -5845,7 +5831,7 @@ fn ensure_cached_layout(
         ctx.layout_dirty = false;
     } else if let Some((_, _, _, ref mut lay_rc)) = ctx.cached_layout {
         // Keep time-dependent layout fields live in O(1) without deep-cloning `EditorLayout`!
-        let next_ph = compute_playhead_x(&ctx.state, lay_rc.scrub_track, lay_rc.rtl);
+        let next_ph = compute_playhead_x(&ctx.state, lay_rc.scrub_track, false);
         let need_ph = (lay_rc.playhead_x - next_ph).abs() > 1e-4;
         let need_ov = !ctx.state.doc.annotations.is_empty()
             && ctx.cached_layout_overlays_sec != Some(ctx.state.timeline_sec);
@@ -8619,7 +8605,8 @@ unsafe extern "system" fn editor_wnd_proc(
                     let dur = raw_timeline_duration_sec(&ctx.state.doc).max(1.0);
                     let vis_span = (dur / (ctx.state.timeline_zoom.max(1.0) as f64)).max(0.25);
                     let track_w = layout.scrub_track.width.max(1.0);
-                    let dir = if layout.rtl { -1.0_f64 } else { 1.0_f64 };
+                    // Timeline drags always move chronologically LTR (`0:00 -> duration`) in all locales.
+                    let dir = 1.0_f64;
                     match drag {
                         ActiveDrag::TimelineScrub => {}
                         ActiveDrag::TimelineNav {
@@ -10210,13 +10197,8 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     height: thumb.height + 6.0,
                 };
                 if layout.nav_left_grip.is_some_and(|g| g.contains(x, y)) {
-                    let mode = if layout.rtl {
-                        crate::ui_model::TimelineNavDragMode::ResizeRight
-                    } else {
-                        crate::ui_model::TimelineNavDragMode::ResizeLeft
-                    };
                     ctx.state.active_drag = Some(ActiveDrag::TimelineNav {
-                        mode,
+                        mode: crate::ui_model::TimelineNavDragMode::ResizeLeft,
                         anchor_x: x,
                         orig_zoom: ctx.state.timeline_zoom,
                         orig_scroll_x: ctx.state.timeline_scroll_x,
@@ -10224,13 +10206,8 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     unsafe { SetCapture(hwnd) };
                     started_direct_drag = true;
                 } else if layout.nav_right_grip.is_some_and(|g| g.contains(x, y)) {
-                    let mode = if layout.rtl {
-                        crate::ui_model::TimelineNavDragMode::ResizeLeft
-                    } else {
-                        crate::ui_model::TimelineNavDragMode::ResizeRight
-                    };
                     ctx.state.active_drag = Some(ActiveDrag::TimelineNav {
-                        mode,
+                        mode: crate::ui_model::TimelineNavDragMode::ResizeRight,
                         anchor_x: x,
                         orig_zoom: ctx.state.timeline_zoom,
                         orig_scroll_x: ctx.state.timeline_scroll_x,
@@ -10250,8 +10227,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     let dur = raw_timeline_duration_sec(&ctx.state.doc).max(1.0);
                     let vis_span = (dur / (ctx.state.timeline_zoom.max(1.0) as f64)).max(0.25);
                     let max_s = (dur - vis_span).max(0.0);
-                    let raw_frac = ((x - groove.x) / groove.width.max(1.0)).clamp(0.0, 1.0);
-                    let frac = if layout.rtl { 1.0 - raw_frac } else { raw_frac } as f64;
+                    let frac = ((x - groove.x) / groove.width.max(1.0)).clamp(0.0, 1.0) as f64;
                     let centered = (frac * dur - vis_span * 0.5).clamp(0.0, max_s) as f32;
                     ctx.state.timeline_scroll_x = centered;
                     ctx.state.active_drag = Some(ActiveDrag::TimelineNav {
@@ -10349,7 +10325,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                     } else if !on_clip_badge && pill.kind != TimelinePillKind::Clip {
                         let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
                         let pill = crate::pill_ops::member_under_pointer(&ctx.state, &layout, pill, x);
-                        if let Some(drag) = crate::pill_ops::begin_pointer(&ctx.state.doc, &pill, x, y, layout.rtl, alt) {
+                        if let Some(drag) = crate::pill_ops::begin_pointer(&ctx.state.doc, &pill, x, y, false, alt) {
                             ctx.drag_undo_snapshot = Some(("Edit timeline region", ctx.state.doc.clone()));
                             ctx.state.active_drag = Some(drag);
                             // Select the dragged pill immediately (`WIN-03`) so the open Inspector
@@ -16562,11 +16538,10 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                     spawn_update_check(ctx);
                     ctx.hud.checking_for_updates = true;
                     ctx.hud.status_notice = Some(
-                        if ctx.hud.active_locale.starts_with("fr") {
-                            "Recherche de mises à jour…".into()
-                        } else {
-                            "Checking for updates…".into()
-                        },
+                        ctx.hud.tr(
+                            "launch.deviceSettings.checkingForUpdates",
+                            "Checking for updates…",
+                        ),
                     );
                     ctx.hud.open_popover = HudPopoverKind::None;
                     sync_hud_popover(ctx);

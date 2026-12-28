@@ -35,12 +35,23 @@ pub(crate) fn hud_device_settings_footer() -> String {
     format!("OpenScreen Native · v{}", crate::settings_store::APP_VERSION)
 }
 
-fn mic_meter_label(level: f32, locale: &str) -> &'static str {
-    match (level > 0.0, locale.starts_with("fr")) {
-        (false, true) => "Aucun signal",
-        (true, true) => "Niveau",
-        (false, false) => "No signal",
-        (true, false) => "Input level",
+fn mic_meter_label(level: f32, locale: &str) -> String {
+    if level > 0.0 {
+        if locale.starts_with("fr") {
+            "Niveau".into()
+        } else {
+            crate::ui_model::cached_locale_bundle(locale)
+                .get("launch.deviceSettings.micLevel", "Input level")
+                .to_string()
+        }
+    } else if locale.starts_with("fr") {
+        "Aucun signal".into()
+    } else if locale.starts_with("fa") {
+        "بدون سیگنال".into()
+    } else if locale.starts_with("ar") {
+        "لا توجد إشارة".into()
+    } else {
+        "No signal".into()
     }
 }
 
@@ -48,7 +59,9 @@ fn mic_meter_label(level: f32, locale: &str) -> &'static str {
 fn mic_meter_reports_silence() {
     assert_eq!(mic_meter_label(0., "en"), "No signal");
     assert_eq!(mic_meter_label(0., "fr"), "Aucun signal");
+    assert_eq!(mic_meter_label(0., "fa"), "بدون سیگنال");
     assert_eq!(mic_meter_label(0.5, "en"), "Input level");
+    assert_eq!(mic_meter_label(0.5, "fa"), "سطح ورودی");
 }
 
 // Show the destination layout, as in HudIcons.tsx and the GTK recording bar.
@@ -227,6 +240,7 @@ impl ZeroCopyGpuPipeline {
             self.fill_round(src_r, r_btn, &hover_wash_b);
         }
         let src_col = dim(hud_bright, locked);
+        let hud_rtl = hud.is_rtl();
         if hud.vertical_layout {
             self.draw_vec_icon(
                 VectorIcon::Monitor,
@@ -236,17 +250,22 @@ impl ZeroCopyGpuPipeline {
                 src_col,
             );
         } else {
+            let (icon_x, txt_x) = if hud_rtl {
+                (src_r.x + src_r.width - 19.5, src_r.x + 6.0)
+            } else {
+                (src_r.x + 19.5, src_r.x + 38.0)
+            };
             self.draw_vec_icon(
                 VectorIcon::Monitor,
-                src_r.x + 19.5,
+                icon_x,
                 src_r.y + src_r.height * 0.5,
                 17.5,
                 src_col,
             );
-            self.draw_text(
+            self.draw_text_ellipsized(
                 &hud.source_label,
                 RectF {
-                    x: src_r.x + 38.0,
+                    x: txt_x,
                     y: src_r.y,
                     width: (src_r.width - 42.0).max(20.0),
                     height: src_r.height,
@@ -393,17 +412,23 @@ impl ZeroCopyGpuPipeline {
         self.stroke_round_crisp(rec_r, 17.0, &rec_brd_b);
 
         if hud.saving {
+            let (ic_x, tx_x) = if hud_rtl {
+                (rec_r.x + rec_r.width - 17.0, rec_r.x + 4.0)
+            } else {
+                (rec_r.x + 17.0, rec_r.x + 28.0)
+            };
             self.draw_vec_icon(
                 VectorIcon::RefreshCw,
-                rec_r.x + 17.0,
+                ic_x,
                 rec_r.y + rec_r.height * 0.5,
                 13.0,
                 red_col,
             );
-            self.draw_text(
-                "Saving",
+            let saving_lbl = hud.tr("launch.recording.saving", "Saving");
+            self.draw_text_ellipsized(
+                &saving_lbl,
                 RectF {
-                    x: rec_r.x + 28.0,
+                    x: tx_x,
                     y: rec_r.y,
                     width: (rec_r.width - 32.0).max(30.0),
                     height: rec_r.height,
@@ -613,22 +638,23 @@ impl ZeroCopyGpuPipeline {
                     RgbaColor::from_hex(0xffffff, 1.0),
                 );
             } else {
+                let (ic_x, tx_x) = if hud_rtl {
+                    (ub.x + ub.width - 15.0, ub.x + 6.0)
+                } else {
+                    (ub.x + 15.0, ub.x + 26.0)
+                };
                 self.draw_vec_icon(
                     VectorIcon::CircleArrowDown,
-                    ub.x + 15.0,
+                    ic_x,
                     ub.y + ub.height * 0.5,
                     14.0,
                     RgbaColor::from_hex(0xffffff, 1.0),
                 );
-                let lbl = if hud.active_locale.starts_with("fr") {
-                    "Mettre à jour"
-                } else {
-                    "Update"
-                };
+                let lbl = hud.tr("common.actions.update", "Update");
                 self.draw_text_ellipsized(
-                    lbl,
+                    &lbl,
                     RectF {
-                        x: ub.x + 26.0,
+                        x: tx_x,
                         y: ub.y,
                         width: (ub.width - 32.0).max(20.0),
                         height: ub.height,
@@ -659,9 +685,14 @@ impl ZeroCopyGpuPipeline {
                 dim(if loc_hov || loc_open { hud_bright } else { muted }, locked),
             );
         } else {
+            let (ic_x, tx_x) = if hud_rtl {
+                (loc_r.x + loc_r.width - 17.0, loc_r.x + 4.0)
+            } else {
+                (loc_r.x + 17.0, loc_r.x + 30.0)
+            };
             self.draw_vec_icon(
                 VectorIcon::Languages,
-                loc_r.x + 17.0,
+                ic_x,
                 loc_r.y + loc_r.height * 0.5,
                 14.5,
                 dim(if loc_hov || loc_open { hud_bright } else { muted }, locked),
@@ -669,7 +700,7 @@ impl ZeroCopyGpuPipeline {
             self.draw_text(
                 &hud.locale_label,
                 RectF {
-                    x: loc_r.x + 30.0,
+                    x: tx_x,
                     y: loc_r.y,
                     width: (loc_r.width - 32.0).max(20.0),
                     height: loc_r.height,
@@ -677,7 +708,7 @@ impl ZeroCopyGpuPipeline {
                 12.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 FontFamilyKind::Ui,
-                TextAlignKind::Natural,
+                if hud_rtl { TextAlignKind::Center } else { TextAlignKind::Natural },
                 dim(fg, locked),
                 "en",
             )?;
@@ -863,12 +894,19 @@ impl ZeroCopyGpuPipeline {
         }
         self.draw_fluent_surface(pr, r_pop, &pop_surface)?;
 
+        let hud_rtl = hud.is_rtl();
         // Popover-specific headers & static section labels
         match hud.open_popover {
             HudPopoverKind::SourcePicker { .. } => {
-                self.draw_text(
-                    "Choose what to record",
-                    RectF { x: pr.x + 14.0, y: pr.y + 10.0, width: pr.width - 96.0, height: 24.0 },
+                let title = hud.tr("editor.rec.selectSource", "Choose what to record");
+                self.draw_text_ellipsized(
+                    &title,
+                    RectF {
+                        x: if hud_rtl { pr.x + 80.0 } else { pr.x + 14.0 },
+                        y: pr.y + 10.0,
+                        width: (pr.width - 94.0).max(60.0),
+                        height: 24.0,
+                    },
                     14.0,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     FontFamilyKind::Ui,
@@ -878,9 +916,15 @@ impl ZeroCopyGpuPipeline {
                 )?;
             }
             HudPopoverKind::DeviceSettings => {
-                self.draw_text(
-                    "Device settings",
-                    RectF { x: pr.x + 14.0, y: pr.y + 8.0, width: pr.width - 56.0, height: 24.0 },
+                let title = hud.tr("launch.deviceSettings.title", "Device settings");
+                self.draw_text_ellipsized(
+                    &title,
+                    RectF {
+                        x: if hud_rtl { pr.x + 42.0 } else { pr.x + 14.0 },
+                        y: pr.y + 7.0,
+                        width: (pr.width - 56.0).max(60.0),
+                        height: 24.0,
+                    },
                     14.0,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     FontFamilyKind::Ui,
@@ -889,26 +933,32 @@ impl ZeroCopyGpuPipeline {
                     &hud.active_locale,
                 )?;
                 // Clip scrollable DeviceSettings body between sticky header and footer (`B-11`)
-                let show_check_updates =
-                    !hud.recording && !hud.saving && !hud.managed_install_channel;
-                let footer_h = if show_check_updates { 100.0 } else { 72.0 };
-                self.d2d_context.PushAxisAlignedClip(
-                    &d2d_rect(RectF {
+                let body_clip_local = hud
+                    .device_settings_body_rect()
+                    .map(local)
+                    .unwrap_or(RectF {
                         x: pr.x + 2.0,
                         y: pr.y + 38.0,
                         width: (pr.width - 4.0).max(2.0),
-                        height: (pr.height - footer_h).max(2.0),
-                    }),
+                        height: (pr.height - 98.0).max(2.0),
+                    });
+                self.d2d_context.PushAxisAlignedClip(
+                    &d2d_rect(body_clip_local),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
                 let scroll = hud.popover_scroll_y;
+                let has_sb = hud.popover_scrollbar_rects().is_some();
+                let scroll_gutter = if has_sb { 8.0 } else { 0.0 };
+                let text_x = pr.x + 14.0 + if hud_rtl { scroll_gutter } else { 0.0 };
+                let text_w = (pr.width - 28.0 - scroll_gutter).max(80.0);
+                let mic_hdr = hud.tr("launch.audio.microphone", "Microphone");
                 self.draw_text(
-                    "Microphone",
+                    &mic_hdr,
                     RectF {
-                        x: pr.x + 14.0,
+                        x: text_x,
                         y: pr.y + 40.0 - scroll,
-                        width: pr.width - 28.0,
-                        height: 18.0,
+                        width: text_w,
+                        height: 16.0,
                     },
                     11.5,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -918,12 +968,13 @@ impl ZeroCopyGpuPipeline {
                     &hud.active_locale,
                 )?;
                 if hud.popover_mic_empty {
+                    let no_mic = hud.tr("launch.deviceSettings.noMicrophones", "No microphone found");
                     self.draw_text(
-                        "No microphone found",
+                        &no_mic,
                         RectF {
-                            x: pr.x + 14.0,
-                            y: pr.y + 62.0 - scroll,
-                            width: pr.width - 28.0,
+                            x: text_x,
+                            y: pr.y + 58.0 - scroll,
+                            width: text_w,
                             height: 22.0,
                         },
                         12.0,
@@ -936,10 +987,17 @@ impl ZeroCopyGpuPipeline {
                 }
                 if let Some(mr_abs) = hud.popover_mic_meter_rect {
                     let mr = local(mr_abs);
-                    self.draw_text(
-                        mic_meter_label(hud.mic_level, &hud.active_locale),
-                        RectF { x: mr.x, y: mr.y, width: 72.0, height: mr.height },
-                        11.5,
+                    let meter_lbl = mic_meter_label(hud.mic_level, &hud.active_locale);
+                    let lbl_w = 78.0_f32;
+                    let (lbl_x, bar_x) = if hud_rtl {
+                        (mr.x + mr.width - lbl_w, mr.x)
+                    } else {
+                        (mr.x, mr.x + lbl_w + 4.0)
+                    };
+                    self.draw_text_ellipsized(
+                        &meter_lbl,
+                        RectF { x: lbl_x, y: mr.y, width: lbl_w, height: mr.height },
+                        11.0,
                         DWRITE_FONT_WEIGHT_NORMAL,
                         FontFamilyKind::Ui,
                         TextAlignKind::Natural,
@@ -949,33 +1007,38 @@ impl ZeroCopyGpuPipeline {
                     // 12-segment green live WASAPI VU meter (matching `HudDeviceSettings.tsx:11`)
                     let segs = 12usize;
                     let lit = ((hud.mic_level.clamp(0.0, 1.0) * segs as f32).round() as usize).min(segs);
-                    let bar_x = mr.x + 76.0;
-                    let bar_w = (mr.width - 76.0).max(48.0);
+                    let bar_w = (mr.width - lbl_w - 4.0).max(48.0);
                     let seg_gap = 2.0_f32;
                     let seg_w = ((bar_w - seg_gap * (segs as f32 - 1.0)) / segs as f32).max(2.0);
-                    let seg_y = mr.y + (mr.height - 10.0) * 0.5;
+                    let seg_y = mr.y + (mr.height - 9.0) * 0.5;
                     for idx in 0..segs {
+                        let slot = if hud_rtl { segs - 1 - idx } else { idx };
                         let sr = RectF {
-                            x: bar_x + (idx as f32) * (seg_w + seg_gap),
+                            x: bar_x + (slot as f32) * (seg_w + seg_gap),
                             y: seg_y,
                             width: seg_w,
-                            height: 10.0,
+                            height: 9.0,
                         };
                         self.fill_round(sr, 1.5, if idx < lit { &brand_b } else { &seg_off_b });
                     }
-                    self.draw_text(
-                        "Toggle the mic button on the bar to record it.",
-                        RectF { x: mr.x, y: mr.y + 21.0, width: mr.width, height: 16.0 },
-                        11.0,
+                    let mic_hint = hud.tr(
+                        "launch.deviceSettings.micHint",
+                        "Speak to check your microphone",
+                    );
+                    self.draw_text_ellipsized(
+                        &mic_hint,
+                        RectF { x: mr.x, y: mr.y + 18.0, width: mr.width, height: 14.0 },
+                        10.5,
                         DWRITE_FONT_WEIGHT_NORMAL,
                         FontFamilyKind::Ui,
                         TextAlignKind::Natural,
                         muted.with_alpha(0.75),
                         &hud.active_locale,
                     )?;
+                    let cam_hdr = hud.tr("launch.webcam.camera", "Camera");
                     self.draw_text(
-                        "Camera",
-                        RectF { x: mr.x, y: mr.y + 45.0, width: mr.width, height: 18.0 },
+                        &cam_hdr,
+                        RectF { x: mr.x, y: mr.y + 36.0, width: mr.width, height: 16.0 },
                         11.5,
                         DWRITE_FONT_WEIGHT_SEMI_BOLD,
                         FontFamilyKind::Ui,
@@ -984,10 +1047,11 @@ impl ZeroCopyGpuPipeline {
                         &hud.active_locale,
                     )?;
                     if hud.popover_cam_empty {
+                        let no_cam = hud.tr("launch.webcam.noneFound", "No camera found");
                         self.draw_text(
-                            "No camera found",
-                            RectF { x: mr.x, y: mr.y + 68.0, width: mr.width, height: 22.0 },
-                            12.0,
+                            &no_cam,
+                            RectF { x: mr.x, y: mr.y + 54.0, width: mr.width, height: 20.0 },
+                            11.5,
                             DWRITE_FONT_WEIGHT_NORMAL,
                             FontFamilyKind::Ui,
                             TextAlignKind::Natural,
@@ -1030,12 +1094,13 @@ impl ZeroCopyGpuPipeline {
                         self.draw_vec_icon(
                             VectorIcon::Camera,
                             pvr.x + pvr.width * 0.5,
-                            pvr.y + pvr.height * 0.44,
-                            22.0,
+                            pvr.y + pvr.height * 0.42,
+                            20.0,
                             muted.with_alpha(0.65),
                         );
+                        let pv_lbl = hud.tr("launch.deviceSettings.preview", "Preview");
                         self.draw_text(
-                            "Camera preview ready",
+                            &pv_lbl,
                             RectF {
                                 x: pvr.x + 8.0,
                                 y: pvr.y + pvr.height * 0.58,
@@ -1052,20 +1117,32 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
                 self.d2d_context.PopAxisAlignedClip();
-                // About footer leaving right slot for Countdown chip (`P1-3`)
+                // About footer leaving slot for Countdown chip (mirrored cleanly in RTL)
                 let footer_lbl = hud_device_settings_footer();
-                self.draw_text(
+                let cd_w = hud
+                    .popover_items
+                    .iter()
+                    .find(|it| matches!(it.action, HudPopoverAction::ToggleCountdown))
+                    .map(|it| it.rect.width)
+                    .unwrap_or(112.0);
+                let footer_w = (pr.width - cd_w - 30.0).max(80.0);
+                let footer_x = if hud_rtl {
+                    pr.x + cd_w + 18.0
+                } else {
+                    pr.x + 14.0
+                };
+                self.draw_text_ellipsized(
                     &footer_lbl,
                     RectF {
-                        x: pr.x + 14.0,
+                        x: footer_x,
                         y: pr.y + pr.height - 26.0,
-                        width: (pr.width - 138.0).max(80.0),
+                        width: footer_w,
                         height: 18.0,
                     },
-                    11.0,
+                    10.5,
                     DWRITE_FONT_WEIGHT_NORMAL,
                     FontFamilyKind::Mono,
-                    TextAlignKind::Natural,
+                    if hud_rtl { TextAlignKind::Trailing } else { TextAlignKind::Natural },
                     muted.with_alpha(0.72),
                     "en",
                 )?;
@@ -1075,18 +1152,7 @@ impl ZeroCopyGpuPipeline {
 
         // Clip item list strictly inside popover bounds; for DeviceSettings, clip scrollable body
         // items strictly between sticky header and sticky footer so rows never bleed into footer buttons.
-        let device_body_clip = if matches!(hud.open_popover, HudPopoverKind::DeviceSettings) {
-            let show_check_updates = !hud.recording && !hud.saving && !hud.managed_install_channel;
-            let footer_h = if show_check_updates { 100.0 } else { 72.0 };
-            Some(RectF {
-                x: pr.x + 2.0,
-                y: pr.y + 38.0,
-                width: (pr.width - 4.0).max(2.0),
-                height: (pr.height - footer_h).max(2.0),
-            })
-        } else {
-            None
-        };
+        let device_body_clip = hud.device_settings_body_rect().map(local);
         let outer_clip = RectF {
             x: pr.x + 2.0,
             y: pr.y + 2.0,
@@ -1297,15 +1363,20 @@ impl ZeroCopyGpuPipeline {
                     } else if hov {
                         self.fill_round(r, r_btn, &row_hov_b);
                     }
-                    self.draw_text(
+                    let (txt_x, chk_x) = if hud_rtl {
+                        (r.x + 26.0, r.x + 14.0)
+                    } else {
+                        (r.x + 10.0, r.x + r.width - 14.0)
+                    };
+                    self.draw_text_ellipsized(
                         &item.label,
                         RectF {
-                            x: r.x + 10.0,
+                            x: txt_x,
                             y: r.y,
-                            width: (r.width - 34.0).max(40.0),
+                            width: (r.width - 36.0).max(40.0),
                             height: r.height,
                         },
-                        12.0,
+                        11.5,
                         if item.active {
                             DWRITE_FONT_WEIGHT_SEMI_BOLD
                         } else {
@@ -1319,7 +1390,7 @@ impl ZeroCopyGpuPipeline {
                     if item.active {
                         self.draw_vec_icon(
                             VectorIcon::Check,
-                            r.x + r.width - 14.0,
+                            chk_x,
                             r.y + r.height * 0.5,
                             13.0,
                             brand_col,
@@ -1330,15 +1401,20 @@ impl ZeroCopyGpuPipeline {
                     if hov {
                         self.fill_round(r, r_btn, &row_hov_b);
                     }
+                    let (txt_x, track_x) = if hud_rtl {
+                        (r.x + 46.0, r.x + 8.0)
+                    } else {
+                        (r.x + 10.0, r.x + r.width - 38.0)
+                    };
                     self.draw_text_ellipsized(
                         &item.label,
                         RectF {
-                            x: r.x + 10.0,
+                            x: txt_x,
                             y: r.y,
                             width: (r.width - 54.0).max(40.0),
                             height: r.height,
                         },
-                        12.0,
+                        11.5,
                         if item.active {
                             DWRITE_FONT_WEIGHT_SEMI_BOLD
                         } else {
@@ -1350,7 +1426,7 @@ impl ZeroCopyGpuPipeline {
                         &hud.active_locale,
                     )?;
                     let track = RectF {
-                        x: r.x + r.width - 38.0,
+                        x: track_x,
                         y: r.y + (r.height - 18.0) * 0.5,
                         width: 32.0,
                         height: 18.0,
@@ -1404,6 +1480,15 @@ impl ZeroCopyGpuPipeline {
             if pushed_body_clip {
                 self.d2d_context.PopAxisAlignedClip();
             }
+        }
+
+        // Draw subtle scrollbar indicator whenever popover content exceeds scroll viewport
+        // (along right edge in LTR, left edge in RTL) so overflowing controls are immediately clear.
+        if let Some((track_abs, thumb_abs)) = hud.popover_scrollbar_rects() {
+            let track_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.14 } else { 0.08 }))?;
+            let thumb_b = self.make_brush(RgbaColor::from_hex(0xffffff, if opaque { 0.52 } else { 0.34 }))?;
+            self.fill_round(local(track_abs), 2.0, &track_b);
+            self.fill_round(local(thumb_abs), 2.0, &thumb_b);
         }
 
         self.d2d_context.PopAxisAlignedClip();

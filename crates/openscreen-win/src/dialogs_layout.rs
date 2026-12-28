@@ -74,8 +74,28 @@ pub(crate) fn format_hms(total_seconds: f64) -> String {
 
 /// Shared vertical offset inside the Export modal where the inline status card
 /// (CPU notice / progress bar / Done / Error) begins, matching `build_dialog_layout`.
+/// Includes +42px for the `dlg.exportCredit` toggle row above the status card:
+/// - MP4: 91 + 64 + 23 + 67 + 23 + 45 + 42 = 355.0
+/// - GIF (2 size rows): 91 + 64 + 23 + 45 + 23 + 116 + 36 + 26 + 42 = 466.0
 pub(crate) const fn export_status_anchor_y(is_gif: bool) -> f32 {
-    if is_gif { 424.0 } else { 313.0 }
+    if is_gif { 466.0 } else { 355.0 }
+}
+
+/// Exact status-card anchor offset for the active Export modal state, accounting for
+/// non-upscaling GIF exports whose size preset grid collapses to a single row.
+pub(crate) fn export_status_anchor_y_for_state(state: &EditorPilotState) -> f32 {
+    let is_gif = state.export_format == "gif";
+    if !is_gif {
+        return export_status_anchor_y(false);
+    }
+    let (gif_base_w, gif_base_h) = openscreen_core::scene::compute_export_dimensions(
+        &state.doc,
+        "Source",
+        Some(&state.aspect_ratio),
+    );
+    let gif_choices = openscreen_core::export::compute_gif_size_choices(gif_base_w, gif_base_h);
+    let size_rows = gif_choices.len().div_ceil(2).max(1);
+    export_status_anchor_y(true) - (2usize.saturating_sub(size_rows) as f32) * 56.0
 }
 
 pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayoutResult {

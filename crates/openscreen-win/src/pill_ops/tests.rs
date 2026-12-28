@@ -498,9 +498,7 @@ fn clip_reorder_accounts_for_hidden_clips_and_direction_on_a_zoomed_ruler() {
         st.timeline_scroll_x = 4.;
         let ui = compute_editor_layout(&st, 1460., 920.);
         assert_eq!(ui.rtl, lang == "ar");
-        let at = |frac: f32| {
-            ui.scrub_track.x + ui.scrub_track.width * if ui.rtl { 1. - frac } else { frac }
-        };
+        let at = |frac: f32| ui.scrub_track.x + ui.scrub_track.width * frac;
         let now = std::time::Instant::now();
         let mut drag = ClipReorder::new(&st, &ui, 2, at(0.8));
         drag.update(at(0.20), now);

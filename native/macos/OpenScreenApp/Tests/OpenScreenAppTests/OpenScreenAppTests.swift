@@ -1455,6 +1455,21 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertNotNil(recTray, "rec-button.png must resolve cleanly")
         XCTAssertEqual(recTray?.isTemplate, false)
 
+        // 1b. Unified native brand green (#009C65) across Swift fallbacks and Rust theme SSOT
+        for (label, color) in [
+            ("brandGreen", ResolvedThemePalette.brandGreen),
+            ("rustDark.brand", ResolvedThemePalette.loadFromRust(darkMode: true).brand),
+            ("rustLight.brand", ResolvedThemePalette.loadFromRust(darkMode: false).brand),
+            ("tokensDark.brand", OpenScreenThemeTokens.dark.brand),
+            ("tokensLight.brand", OpenScreenThemeTokens.light.brand),
+        ] {
+            let srgb = NSColor(color).usingColorSpace(.sRGB)
+            XCTAssertNotNil(srgb, "\(label) must convert to sRGB")
+            XCTAssertEqual(Int(round((srgb?.redComponent ?? -1) * 255)), 0x00, "\(label) R mismatch")
+            XCTAssertEqual(Int(round((srgb?.greenComponent ?? -1) * 255)), 0x9c, "\(label) G mismatch")
+            XCTAssertEqual(Int(round((srgb?.blueComponent ?? -1) * 255)), 0x65, "\(label) B mismatch")
+        }
+
         // 2. Canonical 8 cursor themes come from Rust CURSOR_THEME_IDS with real PNG sprites
         let catalog = CursorAssetCatalog.shared
         let expectedIds = [

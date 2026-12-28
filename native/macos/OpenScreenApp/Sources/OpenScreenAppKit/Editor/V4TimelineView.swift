@@ -2345,8 +2345,8 @@ public struct V4TimelineView: View {
                 let showEditButton = w > 40
                 let showDeleteButton = w >= 76
                 let cornerRadius = min(12, w / 3)
-                let color = hold ? Color(hex: "#b789f4") : Color(hex: "#58d4a2")
-                let base = hold ? Color(hex: "#9361e3") : Color(hex: "#34b883")
+                let color = hold ? Color(hex: "#b789f4") : p.clipHighlight
+                let base = hold ? Color(hex: "#9361e3") : p.brand
                 let hasOthers = !(controller.narration.waves.first { $0.clipId == clip.id }?.others.isEmpty ?? true)
                 let voiceLaneH = hasOthers ? ((height - stripH) * 0.5).rounded() : (height - stripH)
                 let isClipOverlayActive = hoveredClipId == clip.id

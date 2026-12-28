@@ -315,7 +315,7 @@ pub(super) fn paint(p: &Pane, cr: &gtk4::cairo::Context, width: i32) {
     };
     match writing {
         Some(Mode::Insert) => cr.set_source_rgb(0.96, 0.62, 0.04),
-        Some(Mode::Overtype) => cr.set_source_rgb(0.063, 0.725, 0.506),
+        Some(Mode::Overtype) => crate::theme::set_brand_source(cr, 1.0),
         None => cr.set_source_rgb(0.58, 0.51, 1.),
     }
     cr.rectangle(

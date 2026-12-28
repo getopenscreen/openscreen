@@ -12,10 +12,27 @@ use openscreen_app::lucide_data::VectorIcon;
 pub use openscreen_app::theme::{
     concentric_inner, design_profile_for, AccessibilityPrefs, CornerRadiusScale, DesignPlatform,
     DesignProfile, InkPolarity, PillWeight, RgbaColor, SurfaceMaterial, ThemeMode, ThemeTokens,
-    TintedGlassSpec,
+    TintedGlassSpec, BRAND,
 };
 
 use crate::icons::lucide_image;
+
+/// Static SVG paint for Lucide icons. Checked against the shared theme below.
+pub const BRAND_HEX: &str = "#009c65";
+
+pub fn set_brand_source(cr: &gtk4::cairo::Context, alpha: f64) {
+    let (r, g, b, _) = BRAND.to_cairo_tuple();
+    cr.set_source_rgba(r, g, b, alpha);
+}
+
+/// Shared by the trim dialog and the media arrangement strip.
+pub fn set_clip_gradient(gradient: &gtk4::cairo::LinearGradient) {
+    let mode = ACTIVE_THEME_MODE.with(Cell::get);
+    let (r, g, b, _) = mode.clip_highlight().to_cairo_tuple();
+    gradient.add_color_stop_rgb(0.0, r, g, b);
+    let (r, g, b, _) = BRAND.to_cairo_tuple();
+    gradient.add_color_stop_rgb(1.0, r, g, b);
+}
 
 /// Marker CSS class for widgets whose pointer cursor is managed dynamically via
 /// `EventControllerMotion` (timeline canvas, crop canvases, transcript gutter/text, stage).
@@ -331,7 +348,7 @@ impl ThemeTokensGtkExt for ThemeTokens {
         let rec_start_shadow = if opaque {
             "none"
         } else {
-            "0 6px 20px rgba(16, 185, 129, 0.24)"
+            "0 6px 20px rgba(0, 156, 101, 0.24)"
         };
         let pill_active_bg = self
             .brand
@@ -608,7 +625,7 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 .openscreen-seg-pill:checked {{
     background-color: {accent_soft};
     border: {panel_border_w} solid {accent_border};
-    color: {brand};
+    color: {fg_emph};
     font-weight: 600;
 }}
 .openscreen-modal-card {{
@@ -700,7 +717,7 @@ headerbar .openscreen-mode-pill button.toggle:checked,
 .openscreen-rec-toggle:checked {{
     background-color: {accent_soft};
     border: {panel_border_w} solid {accent_border};
-    color: {brand};
+    color: {fg_emph};
 }}
 .openscreen-rec-picker-btn {{
     background-color: {surface_2};
@@ -873,7 +890,7 @@ switch:checked {{
 .openscreen-rail button.toggle:checked {{
     background-color: {accent_soft};
     border-color: {accent_border};
-    color: {brand};
+    color: {fg_emph};
 }}
 .openscreen-stage {{
     background-color: {bg};
@@ -901,7 +918,7 @@ switch:checked {{
 }}
 .openscreen-badge-accent {{
     background-color: {accent_soft};
-    color: {brand};
+    color: {fg_emph};
     border: {panel_border_w} solid {accent_border};
     border-radius: {r_badge}px;
     font-weight: 600;
@@ -1184,7 +1201,7 @@ window.osd.openscreen-camera-bubble,
     border-radius: 9999px;
 }}
 .openscreen-hotkey-toast-dot-mint {{
-    background-color: #10b981;
+    background-color: {hud_brand};
 }}
 .openscreen-hotkey-toast-dot-amber {{
     background-color: #fbbf24;
@@ -1370,7 +1387,7 @@ button.os-pill-active {{
     box-shadow: none;
     border: {panel_border_w} solid {pill_active_border};
     border-radius: {r_control}px;
-    color: {brand};
+    color: {fg_emph};
     font-weight: 600;
 }}
 .openscreen-transcript-menu button.os-pill-active:hover,
@@ -1762,7 +1779,13 @@ mod tests {
         assert!(css.contains(".openscreen-rec-preview"));
         assert!(css.contains(".openscreen-rec-start-btn"));
         assert!(css.contains(".os-pill-active"));
-        assert!(css.contains("#10b981"));
+        assert_eq!(BRAND.to_css_rgba(), BRAND_HEX);
+        assert!(css.contains(BRAND_HEX));
+        let legacy_mint = concat!("#", "10b981");
+        assert!(
+            !css.contains(legacy_mint),
+            "GTK CSS must not leak legacy mint green"
+        );
         assert!(css.contains(".openscreen-badge-ai"));
         assert!(css.contains(".openscreen-card-ai"));
         assert!(css.contains(".openscreen-badge-paid"));

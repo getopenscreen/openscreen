@@ -541,7 +541,7 @@ impl ChatStripPanelWidget {
         ca_box.append(&lucide_image(
             VectorIcon::RefreshCw,
             13,
-            "#10b981",
+            crate::theme::BRAND_HEX,
             "view-refresh-symbolic",
         ));
         let ca_lbl = gtk4::Label::new(Some(if fr_init {

@@ -4807,9 +4807,18 @@ mod tests {
         assert!(ico_bytes.len() > 22, "icon.ico too small");
         assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0], "valid ICO header signature");
         let count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]);
+        assert_eq!(
+            count, 10,
+            "official icon.ico must contain all 10 multi-resolution entries (got {count})"
+        );
         assert!(
-            count >= 5,
-            "official icon.ico must contain multi-resolution entries (got {count})"
+            crate::bitmap_cache::OPENSCREEN_MARK_PNG.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "embedded openscreen-mark.png must be a valid PNG"
+        );
+        assert_eq!(
+            crate::theme::BRAND,
+            crate::theme::RgbaColor::from_hex(0x009c65, 1.0),
+            "Windows native brand green must match canonical #009C65"
         );
     }
 

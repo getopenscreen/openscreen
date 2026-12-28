@@ -77,6 +77,14 @@
 		{
 			"id": "i18n-rtl-unclipped",
 			"description": "Switching live to Persian (fa) or another RTL locale must update layout direction across Editor, Inspector, floating HUD/popovers, and modals with zero clipped RTL glyphs, right-aligned Windows RTL tooltips and empty chat caret, macOS traffic-light clearance on the physical left, and chronologically LTR timeline tracks."
+		},
+		{
+			"id": "hud-marquee-markers-ssot",
+			"description": "HUD launches and reactivates on the active cursor display, target-display countdown + ~1.3s marquee ring clear atomically before frame 1, and mid-recording markers stamp pause-excluded timestamps to .markers.json and jump/remove with Undo/Redo on the timeline."
+		},
+		{
+			"id": "hotkeys-keystrokes-ssot",
+			"description": "Configurable global recording hotkeys register/rebind/reset cleanly across all 3 OSes with a non-focusable 1.8s status toast, and opt-in sanitized keystrokes (blocking OS secure-input/password fields and bare typing) render bit-for-bit identically in Preview and Export via crates/compositor."
 		}
 	]
 }

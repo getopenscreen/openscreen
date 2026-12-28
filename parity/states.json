@@ -29,7 +29,10 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": ["picker", "direct-import"]
+			"rubric": [
+				"picker",
+				"direct-import"
+			]
 		},
 		{
 			"id": "TRReview",
@@ -73,7 +76,9 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": ["transcript-linked"]
+			"rubric": [
+				"transcript-linked"
+			]
 		},
 		{
 			"id": "TRWriting",
@@ -106,7 +111,9 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": ["transcript-playhead"]
+			"rubric": [
+				"transcript-playhead"
+			]
 		},
 		{
 			"id": "ACPChat",
@@ -175,7 +182,9 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": ["acp-wizard-and-live-chat"]
+			"rubric": [
+				"acp-wizard-and-live-chat"
+			]
 		},
 		{
 			"id": "I18N-RTL-FA",
@@ -217,7 +226,128 @@
 			],
 			"visibilityRules": [],
 			"platformExceptions": [],
-			"rubric": ["os-chrome", "i18n-rtl-unclipped"]
+			"rubric": [
+				"os-chrome",
+				"i18n-rtl-unclipped"
+			]
+		},
+		{
+			"id": "CaptureHud",
+			"group": "Capture & HUD",
+			"surface": "CaptureHud · Cursor-Display HUD (#1820), Target-Display Countdown + Marquee (#1632) & Mid-Recording Markers (#1575)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/markers.rs",
+				"crates/openscreen-app/src/hud_bounds.rs",
+				"crates/openscreen-app/src/ui_spec.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/src/hud_gpu.rs",
+				"crates/openscreen-win/src/gpu_timeline.rs",
+				"crates/openscreen-win/tests/ui_spec_parity.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/FloatingHUDController.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/SourceSelectorAndOverlays.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/V4TimelineView.swift",
+				"native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift",
+				"native/linux/openscreen-linux/src/widgets/hud.rs",
+				"native/linux/openscreen-linux/src/widgets/timeline.rs",
+				"native/linux/openscreen-linux/src/ui_parity.rs"
+			],
+			"preconditions": {
+				"launchMode": "hud"
+			},
+			"requiredControls": [
+				{
+					"id": "hud.marker_btn",
+					"cardinality": 1,
+					"labels": {
+						"en": "Add marker"
+					}
+				},
+				{
+					"id": "tl.markers",
+					"cardinality": 1,
+					"labels": {
+						"en": "Recording markers"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": [
+				"os-chrome",
+				"os-capture-api",
+				"hud-no-clip-teleport",
+				"hud-marquee-markers-ssot"
+			]
+		},
+		{
+			"id": "HotkeysKeystrokes",
+			"group": "Capture & HUD",
+			"surface": "HotkeysKeystrokes · Global Recording Hotkeys (#1809) & Compositor Keystroke Overlay (#1633)",
+			"priority": "P0",
+			"gate": "release-blocker",
+			"watchPaths": [
+				"crates/openscreen-core/src/keystrokes.rs",
+				"crates/openscreen-core/src/scene.rs",
+				"crates/compositor/src/scene.rs",
+				"crates/openscreen-app/src/shortcuts_store.rs",
+				"crates/openscreen-app/src/settings_store.rs",
+				"crates/openscreen-app/src/scene_assets.rs",
+				"crates/openscreen-win/src/win_shell.rs",
+				"crates/openscreen-win/src/dialogs_layout.rs",
+				"crates/openscreen-win/src/inspector_layout.rs",
+				"crates/openscreen-win/tests/ui_spec_parity.rs",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/HUD/GlobalShortcutManager.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/SettingsView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Editor/FloatingInspectorView.swift",
+				"native/macos/OpenScreenApp/Sources/OpenScreenAppKit/Capture/NativeScreenCaptureManager.swift",
+				"native/macos/OpenScreenApp/Tests/OpenScreenAppTests/UiSpecParityTests.swift",
+				"native/linux/openscreen-linux/src/desktop.rs",
+				"native/linux/openscreen-linux/src/widgets/dialogs.rs",
+				"native/linux/openscreen-linux/src/widgets/inspector.rs",
+				"native/linux/openscreen-linux/src/ui_parity.rs"
+			],
+			"preconditions": {
+				"editMode": true
+			},
+			"requiredControls": [
+				{
+					"id": "dlg.settings.hotkeys",
+					"cardinality": 1,
+					"labels": {
+						"en": "Hotkeys"
+					}
+				},
+				{
+					"id": "hud.dev.keystrokes_toggle",
+					"cardinality": 1,
+					"labels": {
+						"en": "Show keystrokes"
+					}
+				},
+				{
+					"id": "rec.keystrokes_toggle",
+					"cardinality": 1,
+					"labels": {
+						"en": "Show keystrokes"
+					}
+				},
+				{
+					"id": "cur.keystrokes",
+					"cardinality": 1,
+					"labels": {
+						"en": "Keystrokes"
+					}
+				}
+			],
+			"visibilityRules": [],
+			"platformExceptions": [],
+			"rubric": [
+				"os-chrome",
+				"export-ffprobe-parity",
+				"hotkeys-keystrokes-ssot"
+			]
 		}
 	]
 }

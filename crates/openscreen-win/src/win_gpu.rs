@@ -2897,8 +2897,17 @@ impl ZeroCopyGpuPipeline {
         )?;
         let mut metrics = DWRITE_TEXT_METRICS::default();
         let _ = text_layout.GetMetrics(&mut metrics);
-        let text_w = metrics.widthIncludingTrailingWhitespace.ceil().min(text_wrap_w).max(12.0);
+        let text_w = (metrics.widthIncludingTrailingWhitespace.ceil() + 1.0)
+            .min(text_wrap_w)
+            .max(12.0);
         let text_h = metrics.height.ceil().max(16.0);
+        // Under RTL, `text_layout` is right-aligned against `text_wrap_w`. Fetch a layout
+        // bounded to `text_w` so right-aligned RTL glyphs stay inside the shrunk tooltip box.
+        let draw_layout = if text_w + 0.5 < text_wrap_w {
+            self.create_text_layout(&spec.text, &state.locale, 12.0, text_w, 180.0)?
+        } else {
+            text_layout
+        };
 
         let content_w = text_w + chip_reserve;
         let content_h = text_h.max(chip.map_or(0.0, |(_, _, ch)| ch));
@@ -2993,7 +3002,7 @@ impl ZeroCopyGpuPipeline {
                 x: tip_r.x + pad_x,
                 y: text_y,
             },
-            &text_layout,
+            &draw_layout,
             &fg_b,
             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP,
         );
@@ -4393,11 +4402,7 @@ impl ZeroCopyGpuPipeline {
                 } else {
                     DWRITE_FONT_WEIGHT_MEDIUM
                 };
-                let align = match cap_cfg.anchor_h.as_str() {
-                    "left" => TextAlignKind::Natural,
-                    "right" => TextAlignKind::Trailing,
-                    _ => TextAlignKind::Center,
-                };
+                let align = Self::caption_anchor_text_align(cap_cfg.anchor_h.as_str(), &state.locale);
                 self.draw_text(
                     &cue.text,
                     RectF {
@@ -11598,9 +11603,10 @@ impl ZeroCopyGpuPipeline {
                         inner.y + (inner.height - caret_h) * 0.5
                     };
                     let cb = self.make_brush(tokens.brand)?;
+                    let caret_x = Self::empty_text_box_caret_x(inner, &state.locale);
                     self.d2d_context.DrawLine(
-                        D2D_POINT_2F { x: inner.x + 0.5, y: cy0 },
-                        D2D_POINT_2F { x: inner.x + 0.5, y: cy0 + caret_h },
+                        D2D_POINT_2F { x: caret_x, y: cy0 },
+                        D2D_POINT_2F { x: caret_x, y: cy0 + caret_h },
                         &cb,
                         1.6,
                         None,
@@ -11699,6 +11705,40 @@ impl ZeroCopyGpuPipeline {
         Ok(())
     }
 
+    /// Resolve physical left/right caption anchor alignment for DirectWrite's logical
+    /// `TextAlignKind` so `"left"` stays physically left and `"right"` stays physically right
+    /// even when the UI locale is RTL.
+    pub(crate) fn caption_anchor_text_align(anchor_h: &str, locale: &str) -> TextAlignKind {
+        let rtl = is_rtl_locale(locale);
+        match anchor_h {
+            "left" => {
+                if rtl {
+                    TextAlignKind::Trailing
+                } else {
+                    TextAlignKind::Natural
+                }
+            }
+            "right" => {
+                if rtl {
+                    TextAlignKind::Natural
+                } else {
+                    TextAlignKind::Trailing
+                }
+            }
+            _ => TextAlignKind::Center,
+        }
+    }
+
+    /// X coordinate of the blinking caret when an editable text box is empty: left edge for
+    /// LTR locales and right reading edge for RTL locales (matching DirectWrite `Natural`).
+    pub(crate) fn empty_text_box_caret_x(inner: RectF, locale: &str) -> f32 {
+        if is_rtl_locale(locale) {
+            (inner.x + inner.width - 1.0).max(inner.x + 0.5)
+        } else {
+            inner.x + 0.5
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn get_or_create_styled_text_layout(
         &self,
@@ -11778,22 +11818,13 @@ impl ZeroCopyGpuPipeline {
             } else {
                 DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
             })?;
+            // DirectWrite alignment is already logical relative to reading direction:
+            // under DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, LEADING is the right edge
+            // and TRAILING is the left edge.
             let text_align = match align {
                 TextAlignKind::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                TextAlignKind::Trailing => {
-                    if rtl {
-                        DWRITE_TEXT_ALIGNMENT_LEADING
-                    } else {
-                        DWRITE_TEXT_ALIGNMENT_TRAILING
-                    }
-                }
-                TextAlignKind::Natural => {
-                    if rtl {
-                        DWRITE_TEXT_ALIGNMENT_TRAILING
-                    } else {
-                        DWRITE_TEXT_ALIGNMENT_LEADING
-                    }
-                }
+                TextAlignKind::Trailing => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                TextAlignKind::Natural => DWRITE_TEXT_ALIGNMENT_LEADING,
             };
             layout.SetTextAlignment(text_align)?;
             match wrap_mode {

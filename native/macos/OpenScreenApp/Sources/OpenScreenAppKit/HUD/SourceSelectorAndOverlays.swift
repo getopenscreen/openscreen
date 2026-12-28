@@ -152,6 +152,7 @@ public struct SourceSelectorView: View {
         }
         .padding(20)
         .frame(width: 600, height: 450)
+        .environment(\.layoutDirection, i18n.layoutDirection)
         .osDefaultCursor()
         .task {
             await capture.refreshShareableSources()
@@ -1528,6 +1529,7 @@ private struct NotesTeleprompterView: View {
         }
         .frame(minWidth: 460, idealWidth: 484, minHeight: 280, idealHeight: 348)
         .background(toolbarBg)
+        .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(isDark ? .dark : .light)
         .osDefaultCursor()
         .onReceive(timer) { _ in

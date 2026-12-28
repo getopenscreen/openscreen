@@ -1359,6 +1359,193 @@ final class InteractionBehaviorTests: XCTestCase {
             0.0,
             accuracy: 0.001
         )
+
+        // RTL zoomed scrub/overlay/span coordinates stay aligned with physical track geometry.
+        XCTAssertEqual(
+            V4TimelineView.scrubOverlayLocalX(
+                timeSec: 18.0,
+                scrollOffsetPx: scrollPx4x,
+                pixelsPerSecond: pps4x,
+                usableTrackWidth: trackWidth,
+                isRTL: true
+            ),
+            0.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            V4TimelineView.scrubOverlayLocalX(
+                timeSec: 12.0,
+                scrollOffsetPx: scrollPx4x,
+                pixelsPerSecond: pps4x,
+                usableTrackWidth: trackWidth,
+                isRTL: true
+            ),
+            trackWidth,
+            accuracy: 0.001
+        )
+        let rtlStartX = V4TimelineView.trackSpanX(
+            startSec: 2.0,
+            width: 300,
+            scrollOffsetPx: 0,
+            pixelsPerSecond: 100,
+            usableTrackWidth: 1000,
+            isRTL: true
+        )
+        XCTAssertEqual(rtlStartX, 500, accuracy: 0.001)
+        let roundTripped = V4TimelineView.scrubTimeSec(
+            viewportX: insetLeft + V4TimelineView.scrubOverlayLocalX(
+                timeSec: 15.0,
+                scrollOffsetPx: scrollPx4x,
+                pixelsPerSecond: pps4x,
+                usableTrackWidth: trackWidth,
+                isRTL: true
+            ),
+            trackInsetLeft: insetLeft,
+            scrollOffsetPx: scrollPx4x,
+            pixelsPerSecond: pps4x,
+            timelineDuration: duration,
+            usableTrackWidth: trackWidth,
+            isRTL: true
+        )
+        XCTAssertEqual(roundTripped, 15.0, accuracy: 0.001)
+
+        // Sub-1 px/sec regression (e.g. 30-minute project on a 900pt track -> 0.5 px/sec):
+        // forward and inverse coordinate helpers must preserve scales below 1.0 px/sec.
+        let longDuration = 1800.0
+        let longTrackWidth: CGFloat = 900.0
+        let subOnePps = Double(longTrackWidth) / longDuration // 0.5 px/sec
+        XCTAssertEqual(
+            V4TimelineView.trackPointX(
+                timeSec: 900.0,
+                scrollOffsetPx: 0,
+                pixelsPerSecond: subOnePps,
+                usableTrackWidth: longTrackWidth,
+                isRTL: false
+            ),
+            450.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            V4TimelineView.trackSpanX(
+                startSec: 600.0,
+                width: 150.0,
+                scrollOffsetPx: 0,
+                pixelsPerSecond: subOnePps,
+                usableTrackWidth: longTrackWidth,
+                isRTL: false
+            ),
+            300.0,
+            accuracy: 0.001
+        )
+        let subOneScrubX = insetLeft + V4TimelineView.scrubOverlayLocalX(
+            timeSec: 1200.0,
+            scrollOffsetPx: 0,
+            pixelsPerSecond: subOnePps,
+            usableTrackWidth: longTrackWidth,
+            isRTL: false
+        )
+        XCTAssertEqual(subOneScrubX, insetLeft + 600.0, accuracy: 0.001)
+        XCTAssertEqual(
+            V4TimelineView.scrubTimeSec(
+                viewportX: subOneScrubX,
+                trackInsetLeft: insetLeft,
+                scrollOffsetPx: 0,
+                pixelsPerSecond: subOnePps,
+                timelineDuration: longDuration,
+                usableTrackWidth: longTrackWidth,
+                isRTL: false
+            ),
+            1200.0,
+            accuracy: 0.001
+        )
+        let subOneRtlX = insetLeft + V4TimelineView.scrubOverlayLocalX(
+            timeSec: 1200.0,
+            scrollOffsetPx: 0,
+            pixelsPerSecond: subOnePps,
+            usableTrackWidth: longTrackWidth,
+            isRTL: true
+        )
+        XCTAssertEqual(subOneRtlX, insetLeft + 300.0, accuracy: 0.001)
+        XCTAssertEqual(
+            V4TimelineView.scrubTimeSec(
+                viewportX: subOneRtlX,
+                trackInsetLeft: insetLeft,
+                scrollOffsetPx: 0,
+                pixelsPerSecond: subOnePps,
+                timelineDuration: longDuration,
+                usableTrackWidth: longTrackWidth,
+                isRTL: true
+            ),
+            1200.0,
+            accuracy: 0.001
+        )
+    }
+
+    @MainActor
+    func testPersianRTLLayoutDirectionAndTopBarTrafficLightClearance() throws {
+        _ = NSApplication.shared
+        // Wide (ZStack) branch: physical left traffic-light clearance swaps to .trailing in RTL.
+        let wide = EditorTopBarLayout.compute(
+            availableWidth: 1440,
+            baseTabWidth: 88,
+            showChatButton: true,
+            hasUpdatePill: false,
+            isFrench: false,
+            leadingInset: 90,
+            trailingInset: 16
+        )
+        XCTAssertFalse(wide.useBalancedHStack)
+        XCTAssertEqual(wide.horizontalInsets(isRTL: false).leading, wide.leadingInset)
+        XCTAssertEqual(wide.horizontalInsets(isRTL: false).trailing, wide.trailingInset)
+        XCTAssertEqual(wide.horizontalInsets(isRTL: true).leading, wide.trailingInset)
+        XCTAssertEqual(wide.horizontalInsets(isRTL: true).trailing, wide.leadingInset)
+
+        // Compact (balanced HStack) branch: same physical left clearance guarantee in RTL.
+        let compact = EditorTopBarLayout.compute(
+            availableWidth: 960,
+            baseTabWidth: 88,
+            showChatButton: true,
+            hasUpdatePill: true,
+            isFrench: true,
+            leadingInset: 90,
+            trailingInset: 16
+        )
+        XCTAssertTrue(compact.useBalancedHStack)
+        XCTAssertEqual(compact.horizontalInsets(isRTL: false).leading, compact.leadingInset)
+        XCTAssertEqual(compact.horizontalInsets(isRTL: false).trailing, compact.trailingInset)
+        XCTAssertEqual(compact.horizontalInsets(isRTL: true).leading, compact.trailingInset)
+        XCTAssertEqual(compact.horizontalInsets(isRTL: true).trailing, compact.leadingInset)
+
+        // Live locale switch updates layoutDirection across floating views without layout collapse.
+        let configDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("os3-rtl-views-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: configDir) }
+
+        let i18n = LocalizationManager(locale: "en")
+        let services = AppServicesStore(configDir: configDir, secretStore: InMemorySecretStore())
+        XCTAssertEqual(i18n.layoutDirection, .leftToRight)
+
+        let permissionsHost = NSHostingView(rootView: PermissionsView(i18n: i18n, services: services))
+        permissionsHost.frame = NSRect(x: 0, y: 0, width: 600, height: 420)
+        permissionsHost.layoutSubtreeIfNeeded()
+
+        let selectorHost = NSHostingView(rootView: SourceSelectorView(i18n: i18n, onSelectAndClose: { _ in }))
+        selectorHost.frame = NSRect(x: 0, y: 0, width: 600, height: 450)
+        selectorHost.layoutSubtreeIfNeeded()
+
+        i18n.currentLocale = "fa"
+        XCTAssertTrue(i18n.isRTL)
+        XCTAssertEqual(i18n.layoutDirection, .rightToLeft)
+        XCTAssertEqual(i18n.appKitLayoutDirection, .rightToLeft)
+        permissionsHost.layoutSubtreeIfNeeded()
+        selectorHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(permissionsHost.fittingSize.width, 0)
+        XCTAssertGreaterThan(selectorHost.fittingSize.width, 0)
+
+        i18n.currentLocale = "en"
+        XCTAssertFalse(i18n.isRTL)
+        XCTAssertEqual(i18n.layoutDirection, .leftToRight)
     }
 
     func testTimelineEmptyBackgroundAndRulerMouseDragScrubPlayhead() throws {

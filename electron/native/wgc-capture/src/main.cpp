@@ -51,6 +51,7 @@ struct CaptureConfig {
     bool hasDisplayBounds = false;
     bool captureSystemAudio = false;
     bool captureMic = false;
+    bool captureAecReference = false;
     bool captureCursor = false;
     bool webcamEnabled = false;
     bool preferSoftwareEncoder = false;
@@ -587,6 +588,7 @@ bool parseConfig(const std::string& json, CaptureConfig& config) {
     config.hasDisplayBounds = findBool(json, "hasDisplayBounds", false);
     config.captureSystemAudio = findBool(json, "captureSystemAudio", false);
     config.captureMic = findBool(json, "captureMic", false);
+    config.captureAecReference = findBool(json, "captureAecReference", false);
     config.captureCursor = findBool(json, "captureCursor", false);
     config.webcamEnabled = findBool(json, "webcamEnabled", false);
     config.preferSoftwareEncoder = findBool(json, "preferSoftwareEncoder", false);
@@ -878,8 +880,12 @@ int wmain(int argc, wchar_t* argv[]) {
     // into the recording's system-audio track, which mic-only never touches.
     // Non-fatal: a recording with no output device to keep alive, or one where
     // another app holds it exclusively, is unaffected either way.
+    const bool wantAecReferenceOnly =
+        config.captureMic && !config.captureSystemAudio && config.captureAecReference;
+    bool captureLoopbackActive = config.captureSystemAudio;
     const bool renderKeepAliveEnabled =
-        !config.captureSystemAudio && readEnvInt("OPENSCREEN_WGC_DISABLE_AUDIO_KEEPALIVE", 0) != 1;
+        !config.captureSystemAudio && !wantAecReferenceOnly &&
+        readEnvInt("OPENSCREEN_WGC_DISABLE_AUDIO_KEEPALIVE", 0) != 1;
     WasapiRenderKeepAlive renderKeepAlive;
     bool renderKeepAliveActive = false;
     const auto stopRenderKeepAliveIfActive = [&]() {
@@ -892,13 +898,20 @@ int wmain(int argc, wchar_t* argv[]) {
     AudioInputFormat encoderAudioFormat{};
     AudioInputFormat systemAudioFormat{};
     AudioInputFormat microphoneAudioFormat{};
-    if (config.captureSystemAudio) {
+    if (config.captureSystemAudio || wantAecReferenceOnly) {
         if (!loopbackCapture.initializeSystemLoopback()) {
-            std::cerr << "ERROR: Failed to initialize WASAPI loopback capture" << std::endl;
-            return 1;
+            if (config.captureSystemAudio) {
+                std::cerr << "ERROR: Failed to initialize WASAPI loopback capture" << std::endl;
+                return 1;
+            }
+            std::cerr << "WARNING: Could not initialize WASAPI loopback for AEC reference; continuing mic-only"
+                      << std::endl;
+            captureLoopbackActive = false;
+        } else {
+            captureLoopbackActive = true;
+            systemAudioFormat = loopbackCapture.inputFormat();
+            audioFormat = &loopbackCapture.inputFormat();
         }
-        systemAudioFormat = loopbackCapture.inputFormat();
-        audioFormat = &loopbackCapture.inputFormat();
     }
     if (config.captureMic) {
         if (!microphoneCapture.initializeMicrophone(
@@ -1561,8 +1574,8 @@ int wmain(int argc, wchar_t* argv[]) {
         if (!audioFormat) {
             sourceFormat = makeAacCompatibleAudioFormat(AudioInputFormat{});
         }
-        if (!voiceWriter.open(stem + L"-voice.wav", sourceFormat) ||
-            !systemWriter.open(stem + L"-system.wav", sourceFormat)) {
+        if (!voiceWriter.open(stem + L"-voice.wav", sourceFormat, 1) ||
+            !systemWriter.open(stem + L"-system.wav", sourceFormat, 2)) {
             std::cerr << "WARNING: Could not keep the voice apart from the system sound" << std::endl;
         }
     }
@@ -1575,9 +1588,9 @@ int wmain(int argc, wchar_t* argv[]) {
 
         audioMixer = std::make_unique<AudioMixer>(
             encoderAudioFormat,
-            config.captureSystemAudio ? systemAudioFormat : encoderAudioFormat,
+            captureLoopbackActive ? systemAudioFormat : encoderAudioFormat,
             config.captureMic ? microphoneAudioFormat : encoderAudioFormat,
-            config.captureSystemAudio,
+            captureLoopbackActive,
             config.captureMic,
             config.microphoneGain,
             [&](const BYTE* data, DWORD byteCount, int64_t timestampHns, int64_t durationHns) {
@@ -1590,7 +1603,8 @@ int wmain(int argc, wchar_t* argv[]) {
             },
             [&](bool microphone, const BYTE* data, DWORD byteCount, double gain) {
                 (microphone ? voiceWriter : systemWriter).write(data, byteCount, gain);
-            });
+            },
+            config.captureSystemAudio);
 
         if (!audioMixer->start()) {
             std::cerr << "ERROR: Failed to start native audio mixer" << std::endl;
@@ -1618,7 +1632,7 @@ int wmain(int argc, wchar_t* argv[]) {
             }
         }
 
-        if (config.captureSystemAudio) {
+        if (captureLoopbackActive) {
             if (!loopbackCapture.start([&](
                     const BYTE* data,
                     DWORD byteCount,
@@ -1633,10 +1647,14 @@ int wmain(int argc, wchar_t* argv[]) {
 
                     audioMixer->pushSystem(data, byteCount, precedingGapFrames);
                 })) {
-                std::cerr << "ERROR: Failed to start WASAPI loopback capture" << std::endl;
-                microphoneCapture.stop();
-                audioMixer->stop();
-                return false;
+                if (config.captureSystemAudio) {
+                    std::cerr << "ERROR: Failed to start WASAPI loopback capture" << std::endl;
+                    microphoneCapture.stop();
+                    audioMixer->stop();
+                    return false;
+                }
+                std::cerr << "WARNING: Failed to start WASAPI loopback for AEC reference; continuing mic-only"
+                          << std::endl;
             }
         }
 

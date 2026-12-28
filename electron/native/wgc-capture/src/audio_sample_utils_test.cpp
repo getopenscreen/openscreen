@@ -3263,26 +3263,35 @@ int main(int argc, char** argv) {
     }
 
 #ifndef OS920_PRISTINE_REGRESSION
-    // The voice is kept apart from the system sound, on the clock of the mix.
+    // The voice (48 kHz mono) and system sound (48 kHz stereo) are kept apart on the clock of the mix,
+    // and captureAecReference writes system audio only to -system.wav without mixing it into output.
     {
         const AudioInputFormat pcm = makeFormat(MFAudioFormat_PCM, 48000, 2, 16);
-        const std::filesystem::path path =
+        const std::filesystem::path voicePath =
             std::filesystem::temp_directory_path() /
             ("openscreen-voice-" + std::to_string(GetCurrentProcessId()) + ".wav");
+        const std::filesystem::path sysPath =
+            std::filesystem::temp_directory_path() /
+            ("openscreen-system-" + std::to_string(GetCurrentProcessId()) + ".wav");
         SourceWavWriter voice;
-        const bool opened = voice.open(path.wstring(), pcm);
+        SourceWavWriter system;
+        const bool opened = voice.open(voicePath.wstring(), pcm, 1) && system.open(sysPath.wstring(), pcm, 2);
         size_t mixedBytes = 0;
+        int16_t mixedMin = 0;
         AudioMixer mixer(
             pcm, pcm, pcm, true, true, 2.0,
-            [&](const BYTE*, DWORD byteCount, int64_t, int64_t) {
+            [&](const BYTE* outData, DWORD byteCount, int64_t, int64_t) {
                 mixedBytes += byteCount;
+                const auto* s = reinterpret_cast<const int16_t*>(outData);
+                for (size_t i = 0; i < byteCount / 2; ++i) {
+                    mixedMin = std::min(mixedMin, s[i]);
+                }
                 return true;
             },
             [&](bool microphone, const BYTE* data, DWORD byteCount, double gain) {
-                if (microphone) {
-                    voice.write(data, byteCount, gain);
-                }
-            });
+                (microphone ? voice : system).write(data, byteCount, gain);
+            },
+            false /* mixSystemIntoOutput: AEC reference-only mode */);
         const std::vector<int16_t> spoken(9600, 1000);
         const std::vector<int16_t> played(9600, -7000);
         mixer.start();
@@ -3294,32 +3303,51 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         mixer.stop();
         voice.close();
-        std::ifstream file(path, std::ios::binary);
-        const std::vector<char> wav((std::istreambuf_iterator<char>(file)), {});
-        file.close();
-        std::filesystem::remove(path);
-        uint32_t rate = 0;
-        uint32_t bytes = 0;
-        int16_t loudest = 0;
-        int16_t lowest = 0;
-        if (wav.size() > 44) {
-            std::memcpy(&rate, wav.data() + 24, 4);
-            std::memcpy(&bytes, wav.data() + 40, 4);
-            for (size_t at = 44; at + 2 <= wav.size(); at += 2) {
+        system.close();
+
+        auto readWav = [](const std::filesystem::path& p) {
+            std::ifstream f(p, std::ios::binary);
+            std::vector<char> d((std::istreambuf_iterator<char>(f)), {});
+            f.close();
+            std::filesystem::remove(p);
+            return d;
+        };
+        const auto vWav = readWav(voicePath);
+        const auto sWav = readWav(sysPath);
+        uint16_t vCh = 0, sCh = 0;
+        uint32_t vRate = 0, sRate = 0, vBytes = 0, sBytes = 0;
+        int16_t vLoudest = 0, vLowest = 0, sLowest = 0;
+        if (vWav.size() > 44 && sWav.size() > 44) {
+            std::memcpy(&vCh, vWav.data() + 22, 2);
+            std::memcpy(&vRate, vWav.data() + 24, 4);
+            std::memcpy(&vBytes, vWav.data() + 40, 4);
+            std::memcpy(&sCh, sWav.data() + 22, 2);
+            std::memcpy(&sRate, sWav.data() + 24, 4);
+            std::memcpy(&sBytes, sWav.data() + 40, 4);
+            for (size_t at = 44; at + 2 <= vWav.size(); at += 2) {
                 int16_t sample = 0;
-                std::memcpy(&sample, wav.data() + at, 2);
-                loudest = std::max(loudest, sample);
-                lowest = std::min(lowest, sample);
+                std::memcpy(&sample, vWav.data() + at, 2);
+                vLoudest = std::max(vLoudest, sample);
+                vLowest = std::min(vLowest, sample);
+            }
+            for (size_t at = 44; at + 2 <= sWav.size(); at += 2) {
+                int16_t sample = 0;
+                std::memcpy(&sample, sWav.data() + at, 2);
+                sLowest = std::min(sLowest, sample);
             }
         }
-        // Stereo 48 kHz to mono 16 kHz: six samples become one.
+        // Stereo 48 kHz input -> mono 48 kHz voice (half bytes) and stereo 48 kHz system (same bytes).
+        // With mixSystemIntoOutput=false, system (-7000) is present in -system.wav but absent from mixed output.
         expect(
-            "voice-kept-apart",
-            opened && rate == 16000 && bytes + 44 == wav.size() && bytes * 6 == mixedBytes &&
-                loudest == 2000 && lowest == 0,
-            "rate=" + std::to_string(rate) + " bytes=" + std::to_string(bytes) + " mixed=" +
-                std::to_string(mixedBytes) + " range=" + std::to_string(lowest) + ".." +
-                std::to_string(loudest));
+            "voice-kept-apart-48khz-and-aec-ref",
+            opened && vCh == 1 && vRate == 48000 && vBytes + 44 == vWav.size() &&
+                vBytes * 2 == mixedBytes && vLoudest == 2000 && vLowest == 0 &&
+                sCh == 2 && sRate == 48000 && sBytes + 44 == sWav.size() &&
+                sBytes == mixedBytes && sLowest == -7000 && mixedMin >= 0,
+            "vRate=" + std::to_string(vRate) + " vCh=" + std::to_string(vCh) +
+                " sRate=" + std::to_string(sRate) + " sCh=" + std::to_string(sCh) +
+                " vBytes=" + std::to_string(vBytes) + " sBytes=" + std::to_string(sBytes) +
+                " mixed=" + std::to_string(mixedBytes) + " mixedMin=" + std::to_string(mixedMin));
     }
 #endif
 

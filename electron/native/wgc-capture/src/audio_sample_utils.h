@@ -222,12 +222,13 @@ void mixAudioInPlace(
     double sourceGain = 1.0);
 
 // One capture source on its own, next to the take that mixes them all: only the
-// voice is transcribed, and the timeline draws the voice apart from the rest.
-// Mono PCM16 at about 16 kHz. A source that was off leaves an empty file, which
-// says so.
+// voice is transcribed, the timeline draws the voice apart from the rest, and
+// AEC3 cancels speaker echo against the full-band 48 kHz reference.
+// Voice is written as 48 kHz mono PCM16; system is written as 48 kHz stereo PCM16.
+// A source that was off leaves an empty file, which says so.
 class SourceWavWriter {
 public:
-    bool open(const std::wstring& path, const AudioInputFormat& format);
+    bool open(const std::wstring& path, const AudioInputFormat& format, UINT32 outputChannels = 1);
     void write(const BYTE* data, DWORD byteCount, double gain);
     void close();
     ~SourceWavWriter() { close(); }
@@ -235,9 +236,8 @@ public:
 private:
     std::ofstream file_;
     AudioInputFormat format_{};
+    UINT32 outputChannels_ = 1;
     UINT32 factor_ = 1;
-    UINT32 pendingFrames_ = 0;
-    double pending_ = 0.0;
     uint32_t dataBytes_ = 0;
     std::vector<int16_t> samples_;
 };
@@ -256,7 +256,8 @@ public:
         bool includeMicrophone,
         double microphoneGain,
         OutputCallback output,
-        SourceCallback source = nullptr);
+        SourceCallback source = nullptr,
+        bool mixSystemIntoOutput = true);
     ~AudioMixer();
 
     AudioMixer(const AudioMixer&) = delete;
@@ -293,6 +294,7 @@ private:
     AudioInputFormat microphoneFormat_{};
     bool includeSystem_ = false;
     bool includeMicrophone_ = false;
+    bool mixSystemIntoOutput_ = true;
     double microphoneGain_ = 1.0;
     OutputCallback output_;
     SourceCallback source_;

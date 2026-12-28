@@ -1025,7 +1025,12 @@ public struct ManageRecordingsModalView: View {
                                     .controlSize(.small)
 
                                     Button(i18n.string("recordings.import")) {
-                                        controller.importVideoAsset(url: URL(fileURLWithPath: entry.primaryPath))
+                                        let url = URL(fileURLWithPath: entry.primaryPath)
+                                        if services.settings.ttsAudioConfig.autoTranscribeImport,
+                                           AppDocumentController.probeAudioTrackMetadata(at: url) != nil {
+                                            _ = services.confirmSttModelDownloadIfNeeded(i18n: i18n)
+                                        }
+                                        controller.importVideoAsset(url: url)
                                         closeEditorModal(onClose, fallback: dismiss)
                                     }
                                     .buttonStyle(.osBordered)

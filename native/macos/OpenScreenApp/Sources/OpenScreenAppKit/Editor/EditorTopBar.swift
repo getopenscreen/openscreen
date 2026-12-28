@@ -200,6 +200,14 @@ public struct EditorTopBar: View {
         return 20
     }
 
+    static func horizontalInsets(
+        leadingInset: CGFloat,
+        trailingInset: CGFloat,
+        isRTL: Bool
+    ) -> (leading: CGFloat, trailing: CGFloat) {
+        isRTL ? (trailingInset, leadingInset) : (leadingInset, trailingInset)
+    }
+
     public var body: some View {
         let p = services.palette
         let snapshot = EditorTopBarSnapshot(
@@ -361,8 +369,8 @@ private struct EditorTopBarContentView: View, Equatable {
                             capsuleDivider: capsuleDivider
                         )
                     }
-                    .padding(.leading, i18n.isRTL ? layout.trailingInset : layout.leadingInset)
-                    .padding(.trailing, i18n.isRTL ? layout.leadingInset : layout.trailingInset)
+                    .padding(.leading, EditorTopBar.horizontalInsets(leadingInset: layout.leadingInset, trailingInset: layout.trailingInset, isRTL: i18n.isRTL).leading)
+                    .padding(.trailing, EditorTopBar.horizontalInsets(leadingInset: layout.leadingInset, trailingInset: layout.trailingInset, isRTL: i18n.isRTL).trailing)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ZStack {
@@ -370,6 +378,11 @@ private struct EditorTopBarContentView: View, Equatable {
                             layout: layout,
                             palette: p,
                             capsuleMutedFg: capsuleMutedFg
+                        )
+                        let edgeInsets = EditorTopBar.horizontalInsets(
+                            leadingInset: layout.leadingInset,
+                            trailingInset: layout.trailingInset,
+                            isRTL: i18n.isRTL
                         )
                         HStack(spacing: 0) {
                             leftCluster(
@@ -388,8 +401,8 @@ private struct EditorTopBarContentView: View, Equatable {
                                 capsuleDivider: capsuleDivider
                             )
                         }
-                        .padding(.leading, i18n.isRTL ? layout.trailingInset : layout.leadingInset)
-                        .padding(.trailing, i18n.isRTL ? layout.leadingInset : layout.trailingInset)
+                        .padding(.leading, edgeInsets.leading)
+                        .padding(.trailing, edgeInsets.trailing)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

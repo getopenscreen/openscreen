@@ -2829,6 +2829,9 @@ impl HudPilotState {
     }
 
     pub fn is_action_locked(&self, act: &HudHitAction) -> bool {
+        if matches!(act, HudHitAction::CloseHud) {
+            return false;
+        }
         if self.saving {
             return true;
         }
@@ -2844,7 +2847,7 @@ impl HudPilotState {
                 | HudHitAction::OpenDeviceSettings
                 | HudHitAction::ToggleCursor
                 | HudHitAction::ToggleLanguageMenu
-                | HudHitAction::CloseHud
+                | HudHitAction::OpenStudio
         )
     }
 
@@ -4687,7 +4690,7 @@ impl EditorPilotState {
         let cursor_size_pct = legacy
             .and_then(|m| m.get("cursorSize"))
             .and_then(|v| v.as_f64())
-            .map(|c| ((c as f32) * 50.0).clamp(75.0, 300.0))
+            .map(|c| ((c as f32) * 50.0).clamp(25.0, 300.0))
             .unwrap_or(180.0);
         let legacy_stt_vocab = legacy
             .and_then(|m| m.get("sttVocabulary"))
@@ -4713,7 +4716,7 @@ impl EditorPilotState {
             dialog: ActiveDialog::None,
             settings_tab: SettingsTab::Llm,
             whisper_model_idx: 1,
-            auto_transcribe_import: true,
+            auto_transcribe_import: false,
             timeline_sec: 0.0,
             playing: false,
             dirty: false,
@@ -7133,7 +7136,7 @@ impl EditorPilotState {
         {
             self.cursor_theme = t.to_owned();
         }
-        self.cursor_size_pct = a.cursor_size.clamp(75.0, 300.0);
+        self.cursor_size_pct = a.cursor_size.clamp(25.0, 300.0);
         self.cursor_smoothing = a.cursor_smooth;
         self.cursor_3d = a.cursor_3d;
         self.cursor_click_bounce = a.click_bounce;
@@ -7810,7 +7813,7 @@ impl EditorPilotState {
             .unwrap_or("default")
             .to_string();
         if let Some(csz) = legacy.and_then(|m| m.get("cursorSize")).and_then(|v| v.as_f64()) {
-            self.cursor_size_pct = ((csz as f32) * 50.0).clamp(75.0, 300.0);
+            self.cursor_size_pct = ((csz as f32) * 50.0).clamp(25.0, 300.0);
         } else {
             self.cursor_size_pct = 180.0;
         }
@@ -8733,7 +8736,7 @@ impl EditorPilotState {
                 self.scene_dirty = true;
             }
             InspectorControlAction::SetCursorSize(v) => {
-                self.cursor_size_pct = v.clamp(75.0, 300.0);
+                self.cursor_size_pct = v.clamp(25.0, 300.0);
                 set_legacy_editor_field(
                     &mut self.doc,
                     "cursorSize",
@@ -12929,9 +12932,25 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         let px = chat_panel_rect.x + 14.0;
         let pw = (chat_panel_rect.width - 28.0).max(120.0);
         let fr = state.locale.starts_with("fr");
+        let chrome = crate::acp_ui::compute_acp_chat_chrome_layout(
+            crate::acp_ui::AcpChatChromeInput {
+                body_top: feed_top,
+                body_bottom: dock_top,
+                plan_entry_count: state.acp.active_plan.len(),
+                has_permission: !state.acp.pending_permissions.is_empty(),
+                auth_banner_has_login: state
+                    .acp
+                    .auth_banner
+                    .as_ref()
+                    .map(|b| b.login_command.is_some()),
+                has_confirm_revert: state.chat_confirm_revert_idx.is_some(),
+            },
+        );
+        feed_top = chrome.feed_top;
+        dock_top = chrome.feed_bottom;
 
-        // 1. Compact Plan Checklist Strip pinned at top of chat body when emitted
-        if !state.acp.active_plan.is_empty() {
+        // 1. Compact Plan Checklist Strip pinned at top of chat body (auto-hides when tight)
+        if let Some((plan_y, plan_h)) = chrome.plan_slot {
             let shown_entries: Vec<(String, String)> = state
                 .acp
                 .active_plan
@@ -12939,36 +12958,29 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 .take(4)
                 .map(|e| (e.status.clone(), e.content.clone()))
                 .collect();
-            let plan_h = 24.0 + (shown_entries.len() as f32) * 16.0;
-            if feed_top + plan_h + 60.0 < dock_top {
-                chat_controls.push(PanelControl {
-                    id: "chat.plan".into(),
-                    rect: RectF {
-                        x: px,
-                        y: feed_top,
-                        width: pw,
-                        height: plan_h,
-                    },
-                    kind: PanelControlKind::SectionHeader,
-                    label: "Plan".into(),
-                    value_label: format!("{}", state.acp.active_plan.len()),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::AcpPlanStrip {
-                        entries: shown_entries,
-                    },
-                    action: InspectorControlAction::None,
-                });
-                feed_top += plan_h + 8.0;
-            }
+            chat_controls.push(PanelControl {
+                id: "chat.plan".into(),
+                rect: RectF {
+                    x: px,
+                    y: plan_y,
+                    width: pw,
+                    height: plan_h,
+                },
+                kind: PanelControlKind::SectionHeader,
+                label: "Plan".into(),
+                value_label: format!("{}", state.acp.active_plan.len()),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::AcpPlanStrip {
+                    entries: shown_entries,
+                },
+                action: InspectorControlAction::None,
+            });
         }
 
         // 2. Pinned footer action bar (Undo AI / Confirm Revert + Switch harness)
-        let bar_h = 26.0_f32;
-        if dock_top - bar_h - 6.0 > feed_top + 40.0 {
-            dock_top -= bar_h + 4.0;
-            let by = dock_top;
+        if let Some((by, bar_h)) = chrome.footer_slot {
             if state.chat_confirm_revert_idx.is_some() {
                 chat_controls.push(PanelControl {
                     id: "chat.revertConfirm".into(),
@@ -13034,173 +13046,181 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             }
         }
 
-        // 3. Pinned Interactive Permission Request Card (Allow / Deny)
-        if let Some(perm) = state.acp.pending_permissions.first() {
-            let card_h = 98.0_f32;
-            if dock_top - card_h - 6.0 > feed_top + 28.0 {
-                dock_top -= card_h + 6.0;
-                let cy_card = dock_top;
-                let count_tag = if state.acp.pending_permissions.len() > 1 {
-                    format!("1/{}", state.acp.pending_permissions.len())
-                } else {
-                    String::new()
-                };
-                chat_controls.push(PanelControl {
-                    id: "chat.perm.card".into(),
-                    rect: RectF { x: px, y: cy_card, width: pw, height: card_h },
-                    kind: PanelControlKind::SectionHeader,
-                    label: perm.title.clone(),
-                    value_label: count_tag,
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::AcpPermissionCard {
-                        scope: perm.scope,
-                        tool_name: perm.tool_name.clone(),
-                        description: perm.description.clone().unwrap_or_default(),
-                    },
-                    action: InspectorControlAction::None,
-                });
-                let btn_y = cy_card + card_h - 32.0;
-                let bw = ((pw - 26.0) * 0.5).max(60.0);
-                chat_controls.push(PanelControl {
-                    id: "chat.perm.allow".into(),
-                    rect: RectF { x: px + 10.0, y: btn_y, width: bw, height: 24.0 },
-                    kind: PanelControlKind::ActionButton,
-                    label: if fr { "Autoriser".into() } else { "Allow".into() },
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::AcpRespondPermission {
-                        request_id: perm.request_id.clone(),
-                        allow: true,
-                    },
-                });
-                chat_controls.push(PanelControl {
-                    id: "chat.perm.deny".into(),
-                    rect: RectF { x: px + 16.0 + bw, y: btn_y, width: bw, height: 24.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: if fr { "Refuser".into() } else { "Deny".into() },
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::DangerOutline,
-                    action: InspectorControlAction::AcpRespondPermission {
-                        request_id: perm.request_id.clone(),
-                        allow: false,
-                    },
-                });
-            }
+        // 3. Pinned Interactive Permission Request Card (Allow / Deny — Priority 1)
+        if let (Some(perm), Some((cy_card, card_h))) =
+            (state.acp.pending_permissions.first(), chrome.perm_slot)
+        {
+            let count_tag = if state.acp.pending_permissions.len() > 1 {
+                format!("1/{}", state.acp.pending_permissions.len())
+            } else {
+                String::new()
+            };
+            chat_controls.push(PanelControl {
+                id: "chat.perm.card".into(),
+                rect: RectF { x: px, y: cy_card, width: pw, height: card_h },
+                kind: PanelControlKind::SectionHeader,
+                label: perm.title.clone(),
+                value_label: count_tag,
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::AcpPermissionCard {
+                    scope: perm.scope,
+                    tool_name: perm.tool_name.clone(),
+                    description: perm.description.clone().unwrap_or_default(),
+                },
+                action: InspectorControlAction::None,
+            });
+            let btn_h = 24.0_f32.min(card_h);
+            let btn_y = if card_h >= 94.0 {
+                cy_card + card_h - 32.0
+            } else {
+                (cy_card + card_h - btn_h - 4.0).max(cy_card)
+            };
+            let bw = ((pw - 26.0) * 0.5).max(60.0);
+            chat_controls.push(PanelControl {
+                id: "chat.perm.allow".into(),
+                rect: RectF { x: px + 10.0, y: btn_y, width: bw, height: btn_h },
+                kind: PanelControlKind::ActionButton,
+                label: if fr { "Autoriser".into() } else { "Allow".into() },
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::AcpRespondPermission {
+                    request_id: perm.request_id.clone(),
+                    allow: true,
+                },
+            });
+            chat_controls.push(PanelControl {
+                id: "chat.perm.deny".into(),
+                rect: RectF { x: px + 16.0 + bw, y: btn_y, width: bw, height: btn_h },
+                kind: PanelControlKind::PillButton,
+                label: if fr { "Refuser".into() } else { "Deny".into() },
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DangerOutline,
+                action: InspectorControlAction::AcpRespondPermission {
+                    request_id: perm.request_id.clone(),
+                    allow: false,
+                },
+            });
         }
 
-        // 4. Pinned Auth / Quota Remediation Banner
-        if let Some(ref banner) = state.acp.auth_banner {
+        // 4. Pinned Auth / Quota Remediation Banner (Priority 2)
+        if let (Some(banner), Some((cy_card, card_h))) =
+            (state.acp.auth_banner.as_ref(), chrome.auth_slot)
+        {
             let has_login = banner.login_command.is_some();
-            let card_h = if has_login { 114.0_f32 } else { 90.0_f32 };
-            if dock_top - card_h - 6.0 > feed_top + 24.0 {
-                dock_top -= card_h + 6.0;
-                let cy_card = dock_top;
-                let sub = match banner.login_command.as_deref() {
-                    Some(cmd) => format!("{} · Run: `{cmd}`", banner.message),
-                    None => banner.message.clone(),
-                };
-                chat_controls.push(PanelControl {
-                    id: "chat.auth.card".into(),
-                    rect: RectF { x: px, y: cy_card, width: pw, height: card_h },
-                    kind: PanelControlKind::SectionHeader,
-                    label: banner.title.clone(),
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::AcpStatusBanner {
-                        tone: if banner.is_quota {
-                            crate::acp_ui::AcpBannerTone::Warning
-                        } else {
-                            crate::acp_ui::AcpBannerTone::Error
-                        },
-                        subtitle: sub,
+            let sub = match banner.login_command.as_deref() {
+                Some(cmd) => format!("{} · Run: `{cmd}`", banner.message),
+                None => banner.message.clone(),
+            };
+            chat_controls.push(PanelControl {
+                id: "chat.auth.card".into(),
+                rect: RectF { x: px, y: cy_card, width: pw, height: card_h },
+                kind: PanelControlKind::SectionHeader,
+                label: banner.title.clone(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::AcpStatusBanner {
+                    tone: if banner.is_quota {
+                        crate::acp_ui::AcpBannerTone::Warning
+                    } else {
+                        crate::acp_ui::AcpBannerTone::Error
                     },
-                    action: InspectorControlAction::None,
-                });
+                    subtitle: sub,
+                },
+                action: InspectorControlAction::None,
+            });
+            chat_controls.push(PanelControl {
+                id: "chat.auth.dismiss".into(),
+                rect: RectF {
+                    x: px + pw - 26.0,
+                    y: cy_card + 4.0,
+                    width: 22.0,
+                    height: 22.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::GhostButton,
+                action: InspectorControlAction::AcpDismissAuthBanner,
+            });
+            let btn_h = 24.0_f32;
+            let row_y = if card_h >= 86.0 {
+                cy_card + card_h - 32.0
+            } else {
+                (cy_card + card_h - btn_h - 4.0).max(cy_card + 24.0)
+            };
+            let copy_y = if card_h >= 110.0 {
+                row_y - 28.0
+            } else {
+                row_y - 26.0
+            };
+            if has_login && copy_y >= cy_card + 28.0 {
+                let cmd_lbl = banner.login_command.as_deref().unwrap_or("");
                 chat_controls.push(PanelControl {
-                    id: "chat.auth.dismiss".into(),
+                    id: "chat.auth.copyLogin".into(),
                     rect: RectF {
-                        x: px + pw - 26.0,
-                        y: cy_card + 4.0,
-                        width: 22.0,
+                        x: px + 10.0,
+                        y: copy_y,
+                        width: (pw - 20.0).max(80.0),
                         height: 22.0,
                     },
                     kind: PanelControlKind::PillButton,
-                    label: "×".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::GhostButton,
-                    action: InspectorControlAction::AcpDismissAuthBanner,
-                });
-                let mut row_y = cy_card + card_h - 32.0;
-                if has_login {
-                    let cmd_lbl = banner.login_command.as_deref().unwrap_or("");
-                    chat_controls.push(PanelControl {
-                        id: "chat.auth.copyLogin".into(),
-                        rect: RectF {
-                            x: px + 10.0,
-                            y: row_y - 28.0,
-                            width: (pw - 20.0).max(80.0),
-                            height: 22.0,
-                        },
-                        kind: PanelControlKind::PillButton,
-                        label: format!("Copy `{cmd_lbl}`"),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::AcpCopyAuthLoginCommand,
-                    });
-                }
-                let wiz_w = 88.0_f32.min((pw - 26.0) * 0.36);
-                let fal_w = (pw - 26.0 - wiz_w).max(80.0);
-                chat_controls.push(PanelControl {
-                    id: "chat.auth.switchOpenCodeFal".into(),
-                    rect: RectF { x: px + 10.0, y: row_y, width: fal_w, height: 24.0 },
-                    kind: PanelControlKind::ActionButton,
-                    label: if fr {
-                        "OpenCode + fal.ai".into()
-                    } else {
-                        "Switch to OpenCode + fal.ai".into()
-                    },
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::AcpSwitchToOpenCodeFal,
-                });
-                chat_controls.push(PanelControl {
-                    id: "chat.auth.openWizard".into(),
-                    rect: RectF {
-                        x: px + 16.0 + fal_w,
-                        y: row_y,
-                        width: wiz_w,
-                        height: 24.0,
-                    },
-                    kind: PanelControlKind::PillButton,
-                    label: if fr { "Assistant".into() } else { "Open Wizard".into() },
+                    label: format!("Copy `{cmd_lbl}`"),
                     value_label: String::new(),
                     active: false,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::AcpOpenWizard,
+                    action: InspectorControlAction::AcpCopyAuthLoginCommand,
                 });
-                let _ = &mut row_y;
             }
+            let wiz_w = 88.0_f32.min((pw - 26.0) * 0.36);
+            let fal_w = (pw - 26.0 - wiz_w).max(80.0);
+            chat_controls.push(PanelControl {
+                id: "chat.auth.switchOpenCodeFal".into(),
+                rect: RectF { x: px + 10.0, y: row_y, width: fal_w, height: btn_h },
+                kind: PanelControlKind::ActionButton,
+                label: if fr {
+                    "OpenCode + fal.ai".into()
+                } else {
+                    "Switch to OpenCode + fal.ai".into()
+                },
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::AcpSwitchToOpenCodeFal,
+            });
+            chat_controls.push(PanelControl {
+                id: "chat.auth.openWizard".into(),
+                rect: RectF {
+                    x: px + 16.0 + fal_w,
+                    y: row_y,
+                    width: wiz_w,
+                    height: btn_h,
+                },
+                kind: PanelControlKind::PillButton,
+                label: if fr { "Assistant".into() } else { "Open Wizard".into() },
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::AcpOpenWizard,
+            });
         }
     }
 
@@ -13247,6 +13267,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 .clamp(0.0, (chat_content_height - chat_messages_rect.height).max(0.0));
             let fr = state.locale.starts_with("fr");
             for row in rows {
+                if chat_messages_rect.height <= 4.0 {
+                    break;
+                }
                 let screen_y = chat_messages_rect.y + row.y - effective_chat_scroll;
                 if screen_y + row.height < chat_messages_rect.y - 2.0
                     || screen_y > chat_messages_rect.y + chat_messages_rect.height + 2.0
@@ -15697,7 +15720,7 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
         InspectorControlAction::SetAudioTrackFadeOutMs(_) => {
             Some(InspectorControlAction::SetAudioTrackFadeOutMs((frac * 5000.0).round() as u32))
         }
-        InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(75.0 + frac * 225.0)),
+        InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(25.0 + frac * 275.0)),
         InspectorControlAction::SetCursorMotionBlur(_) => {
             Some(InspectorControlAction::SetCursorMotionBlur(frac * 100.0))
         }

@@ -749,6 +749,7 @@ final class NarrationModel: ObservableObject {
         guard let take = stopTake(), let controller else { return }
         let url = take.file.url
         controller.seek(to: take.at)
+        let allowStt = AppServicesStore.shared.confirmSttModelDownloadIfNeeded(i18n: .shared)
         operation = fr ? "Transcription de votre voix…" : "Turning your voice into text…"
         hearing = true
         recognition = Task {
@@ -756,7 +757,7 @@ final class NarrationModel: ObservableObject {
             await take.file.stop()
             let seconds = (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.fileFormat.sampleRate } ?? 0
             var heard: Any?
-            if let snapshot = try? controller.makeSnapshot() {
+            if allowStt, let snapshot = try? controller.makeSnapshot() {
                 let raw = try? await Task.detached {
                     let document = try OpenScreenDocument(json: snapshot)
                     return try NarrationCursor().step(document: document, request: ["hear": url.path])

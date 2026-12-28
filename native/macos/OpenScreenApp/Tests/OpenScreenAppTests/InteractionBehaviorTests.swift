@@ -1408,6 +1408,101 @@ final class InteractionBehaviorTests: XCTestCase {
             isRTL: true
         )
         XCTAssertEqual(roundTripped, 15.0, accuracy: 0.001)
+
+        // Sub-1.0 pixelsPerSecond (e.g. 2400s project fitting into a 1200pt track -> 0.5 pt/s)
+        // must not clamp to 1.0, or clips and the playhead disappear off the right edge.
+        let longDuration = 2400.0
+        let fitWidth: CGFloat = 1200.0
+        let subOnePps = 0.5
+        XCTAssertEqual(
+            V4TimelineView.trackPointX(
+                timeSec: 1500.0,
+                scrollOffsetPx: 0,
+                pixelsPerSecond: subOnePps,
+                usableTrackWidth: fitWidth,
+                isRTL: false
+            ),
+            750.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            V4TimelineView.trackSpanX(
+                startSec: 1200.0,
+                width: 120.0,
+                scrollOffsetPx: 0,
+                pixelsPerSecond: subOnePps,
+                usableTrackWidth: fitWidth,
+                isRTL: false
+            ),
+            600.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            V4TimelineView.scrubTimeSec(
+                viewportX: insetLeft + V4TimelineView.scrubOverlayLocalX(
+                    timeSec: 1500.0,
+                    scrollOffsetPx: 0,
+                    pixelsPerSecond: subOnePps,
+                    usableTrackWidth: fitWidth,
+                    isRTL: false
+                ),
+                trackInsetLeft: insetLeft,
+                scrollOffsetPx: 0,
+                pixelsPerSecond: subOnePps,
+                timelineDuration: longDuration,
+                usableTrackWidth: fitWidth,
+                isRTL: false
+            ),
+            1500.0,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            V4TimelineView.scrubTimeSec(
+                viewportX: insetLeft + V4TimelineView.scrubOverlayLocalX(
+                    timeSec: 1500.0,
+                    scrollOffsetPx: 0,
+                    pixelsPerSecond: subOnePps,
+                    usableTrackWidth: fitWidth,
+                    isRTL: true
+                ),
+                trackInsetLeft: insetLeft,
+                scrollOffsetPx: 0,
+                pixelsPerSecond: subOnePps,
+                timelineDuration: longDuration,
+                usableTrackWidth: fitWidth,
+                isRTL: true
+            ),
+            1500.0,
+            accuracy: 0.001
+        )
+    }
+
+    @MainActor
+    func testRTLLayoutDirectionAndTopBarClearance() {
+        let ltrInsets = EditorTopBar.horizontalInsets(leadingInset: 90, trailingInset: 14, isRTL: false)
+        XCTAssertEqual(ltrInsets.leading, 90)
+        XCTAssertEqual(ltrInsets.trailing, 14)
+
+        // In RTL SwiftUI mirrors .leading/.trailing, so swapping keeps traffic-light clearance on the physical left.
+        let rtlInsets = EditorTopBar.horizontalInsets(leadingInset: 90, trailingInset: 14, isRTL: true)
+        XCTAssertEqual(rtlInsets.leading, 14)
+        XCTAssertEqual(rtlInsets.trailing, 90)
+
+        let i18n = LocalizationManager(locale: "en")
+        XCTAssertFalse(i18n.isRTL)
+        XCTAssertEqual(i18n.layoutDirection, .leftToRight)
+
+        i18n.currentLocale = "fa"
+        XCTAssertTrue(i18n.isRTL)
+        XCTAssertEqual(i18n.layoutDirection, .rightToLeft)
+
+        i18n.currentLocale = "ar"
+        XCTAssertTrue(i18n.isRTL)
+        XCTAssertEqual(i18n.layoutDirection, .rightToLeft)
+
+        i18n.currentLocale = "en"
+        XCTAssertFalse(i18n.isRTL)
+        XCTAssertEqual(i18n.layoutDirection, .leftToRight)
     }
 
     func testTimelineEmptyBackgroundAndRulerMouseDragScrubPlayhead() throws {

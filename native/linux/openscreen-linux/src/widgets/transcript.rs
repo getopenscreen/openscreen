@@ -34,6 +34,40 @@ pub fn should_dismiss_menu_on_click(inside_view: bool, inside_menu: bool) -> boo
     !inside_view && !inside_menu
 }
 
+/// Compute clamped `(margin_start, margin_top)` for the Transcript floating action menu
+/// so right-clicking a word near the right edge keeps `[Insert clip | Delete inserted clip]`
+/// 100% inside the Transcript pane without clipping behind the right Inspector rail.
+pub fn clamp_transcript_menu_position(
+    anchor_x: i32,
+    anchor_y: i32,
+    line_height: i32,
+    menu_width: i32,
+    menu_height: i32,
+    pane_width: i32,
+    pane_height: i32,
+) -> (i32, i32) {
+    const EDGE_PAD: i32 = 6;
+    const GAP_Y: i32 = 5;
+    const CARET_OFFSET_X: i32 = 12;
+
+    let eff_menu_w = menu_width.max(0);
+    let eff_menu_h = menu_height.max(1);
+    let max_x = (pane_width - eff_menu_w - EDGE_PAD).max(EDGE_PAD);
+    let margin_start = (anchor_x - CARET_OFFSET_X).clamp(EDGE_PAD, max_x);
+
+    let below_y = anchor_y + line_height.max(0) + GAP_Y;
+    let fits_below = below_y + eff_menu_h + EDGE_PAD <= pane_height;
+    let margin_top = if fits_below {
+        below_y.max(EDGE_PAD)
+    } else {
+        let above_y = anchor_y - eff_menu_h - GAP_Y;
+        let max_y = (pane_height - eff_menu_h - EDGE_PAD).max(EDGE_PAD);
+        above_y.clamp(EDGE_PAD, max_y)
+    };
+
+    (margin_start, margin_top)
+}
+
 /// Resolve the cursor name over the Transcript `TextView` (cut markers -> `"pointer"`,
 /// margin or locked state -> `"default"`, editable text prose -> `"text"`).
 pub fn transcript_hover_cursor_name(
@@ -84,7 +118,7 @@ struct Pane {
     history: Rc<RefCell<CommandHistory>>,
     catalog: Rc<RefCell<LocaleCatalog>>,
     settings: PathBuf,
-    open_preferences: Rc<dyn Fn()>,
+    open_preferences: Rc<dyn Fn() -> libadwaita::Dialog>,
     vault: Rc<LinuxSecretServiceStore>,
     audio: Rc<LiveAudioWorker>,
     seek: Rc<dyn Fn(f64)>,
@@ -177,7 +211,7 @@ impl TranscriptPaneWidget {
         on_doc_changed: Rc<dyn Fn()>,
         vault: Rc<LinuxSecretServiceStore>,
         audio: Rc<LiveAudioWorker>,
-        open_preferences: Rc<dyn Fn()>,
+        open_preferences: Rc<dyn Fn() -> libadwaita::Dialog>,
     ) -> Self {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         root.set_vexpand(true);
@@ -206,7 +240,7 @@ impl TranscriptPaneWidget {
         preferences.set_tooltip_text(Some("Voice & Lip-Sync"));
         set_interactive_cursor(&preferences);
         let on_settings = Rc::clone(&open_preferences);
-        preferences.connect_clicked(move |_| on_settings());
+        preferences.connect_clicked(move |_| drop(on_settings()));
         let more = gtk4::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .build();
@@ -268,6 +302,7 @@ impl TranscriptPaneWidget {
         menu.append(&remove);
         menu.append(&cut);
         overlay.add_overlay(&menu);
+        overlay.set_clip_overlay(&menu, true);
         root.append(&overlay);
         let status_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         status_box.add_css_class("openscreen-card");
@@ -510,6 +545,10 @@ impl TranscriptPaneWidget {
 
     pub fn insert_button(&self) -> &gtk4::Button {
         &self.ui.insert
+    }
+
+    pub fn remove_button(&self) -> &gtk4::Button {
+        &self.ui.remove
     }
 
     pub fn cut_button(&self) -> &gtk4::Button {
@@ -820,16 +859,40 @@ impl Pane {
             return;
         }
         let (x, y, h) = self.position(caret);
-        let (_, width, _, _) = self.menu.measure(gtk4::Orientation::Horizontal, -1);
-        self.menu
-            .set_margin_start((x - 12).min(self.view.width() - width - 3).max(3));
-        self.menu
-            .set_margin_top(if y + h + 52 < self.view.height() {
-                (y + h + 5).max(0)
-            } else {
-                (y - 49).max(0)
-            });
-        self.menu.set_visible(y + h >= 0 && y < self.view.height());
+        let overlay_w = self.menu.parent().map_or(0, |p| p.width());
+        let overlay_h = self.menu.parent().map_or(0, |p| p.height());
+        let pane_w = if overlay_w > 0 {
+            self.view.width().min(overlay_w)
+        } else {
+            self.view.width()
+        };
+        let pane_h = if overlay_h > 0 {
+            self.view.height().min(overlay_h)
+        } else {
+            self.view.height()
+        };
+        if y + h < 0 || y >= pane_h || pane_w <= 0 {
+            self.menu.set_visible(false);
+            return;
+        }
+        // Make the menu visible BEFORE measuring: in GTK4, `gtk_widget_measure()`
+        // returns 0 for hidden widgets, which previously bypassed right-edge clamping
+        // and let `[Insert clip | Delete inserted clip]` overflow behind the Inspector rail.
+        self.menu.set_orientation(gtk4::Orientation::Horizontal);
+        self.menu.set_visible(true);
+        let (min_w, nat_w, _, _) = self.menu.measure(gtk4::Orientation::Horizontal, -1);
+        let mut menu_w = nat_w.max(min_w);
+        if pane_w > 12 && menu_w > pane_w - 12 {
+            self.menu.set_orientation(gtk4::Orientation::Vertical);
+            let (vmin_w, vnat_w, _, _) = self.menu.measure(gtk4::Orientation::Horizontal, -1);
+            menu_w = vnat_w.max(vmin_w);
+        }
+        let (min_h, nat_h, _, _) = self.menu.measure(gtk4::Orientation::Vertical, -1);
+        let menu_h = nat_h.max(min_h).max(36);
+        let (margin_start, margin_top) =
+            clamp_transcript_menu_position(x, y, h, menu_w, menu_h, pane_w, pane_h);
+        self.menu.set_margin_start(margin_start);
+        self.menu.set_margin_top(margin_top);
     }
     fn place_from_buffer(&self) {
         if self.locked() || self.programmatic.get() {
@@ -1361,8 +1424,35 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_span, Editor, Mode, Sheet};
+    use super::{changed_span, clamp_transcript_menu_position, Editor, Mode, Sheet};
     use openscreen_core::document::{create_empty_document, AxcutClip, RegionOrigin};
+
+    #[test]
+    fn transcript_menu_position_clamps_within_pane_width_and_flips_vertically() {
+        // Right-clicking near the right edge of a 360px Transcript pane with a 250px
+        // `[Insert clip | Delete inserted clip]` menu must clamp strictly inside [6 .. 354].
+        let (mx, my) = clamp_transcript_menu_position(335, 120, 22, 250, 38, 360, 520);
+        assert_eq!(mx, 104);
+        assert!(mx + 250 <= 360 - 6);
+        assert_eq!(my, 147);
+
+        // Right-clicking near the left edge respects the left gutter padding.
+        let (lx, _) = clamp_transcript_menu_position(8, 80, 20, 220, 38, 360, 520);
+        assert_eq!(lx, 6);
+
+        // Clicking in the middle positions near caret minus offset.
+        let (cx, _) = clamp_transcript_menu_position(90, 80, 20, 140, 38, 360, 520);
+        assert_eq!(cx, 78);
+
+        // Menu wider than pane never yields negative margin_start.
+        let (wx, _) = clamp_transcript_menu_position(200, 80, 20, 300, 38, 260, 520);
+        assert_eq!(wx, 6);
+
+        // Near bottom edge flips above the caret line without going negative.
+        let (_, by) = clamp_transcript_menu_position(120, 490, 22, 200, 40, 360, 520);
+        assert_eq!(by, 445);
+        assert!(by + 40 <= 520 - 6);
+    }
 
     #[test]
     fn placement_always_defaults_to_overtype() {

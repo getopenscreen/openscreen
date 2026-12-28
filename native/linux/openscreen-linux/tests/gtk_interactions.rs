@@ -54,8 +54,11 @@ use openscreen_linux::widgets::timeline::{
     fit_lanes, nav_hover_cursor_name, timeline_hover_cursor_name, TimelineEdit,
     TimelinePressTarget,
 };
+use openscreen_linux::widgets::inspector::{
+    doc_has_camera_track, resolve_webcam_crop_preview_state, WebcamCropPreviewState,
+};
 use openscreen_linux::widgets::transcript::{
-    should_dismiss_menu_on_click, transcript_hover_cursor_name,
+    clamp_transcript_menu_position, should_dismiss_menu_on_click, transcript_hover_cursor_name,
 };
 
 fn init_gtk_app() -> Option<adw::Application> {
@@ -412,6 +415,8 @@ fn gtk4_interactive_behaviors_under_xvfb() {
     check_hud_orientation_pivot_inspector_margin_and_edit_clip_720p_layout(&app);
     check_responsive_window_resize_and_dialogs_across_resolutions(&app);
     check_acp_chat_panel_and_settings_wizard(&app);
+    check_acp_chat_reopen_with_persisted_harness_never_panics(&app);
+    check_camera_layout_webcam_crop_preview_state(&app);
     check_restart_keeps_the_take_until_the_next_one_records(&app);
 }
 
@@ -516,6 +521,177 @@ fn check_acp_chat_panel_and_settings_wizard(app: &adw::Application) {
     // 4. Clean disconnect & shutdown are idempotent with zero panics or leaks.
     win.chat.disconnect();
     win.chat.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Regression test for RC12 P0 blocker (`ACP-CHAT` SIGABRT: `RefCell already borrowed`
+/// at `chat_panel.rs:891:31`): restarting OpenScreen with a persisted harness in
+/// `acp-config.json` (`claude-code` or `custom`), reopening the Chat panel, switching
+/// harness / model / mode, creating a new session, submitting while disconnected, and
+/// closing + reopening Chat must NEVER double-borrow any `RefCell`.
+fn check_acp_chat_reopen_with_persisted_harness_never_panics(app: &adw::Application) {
+    use openscreen_acp::{ModeOption, ModelOption};
+    use openscreen_app::acp_runtime::{load_acp_config, save_acp_config, AcpHarnessConfig};
+
+    for (harness_id, custom_cmd) in [
+        ("claude-code", None),
+        ("custom", Some("/nonexistent/openscreen-rc13-acp-dummy")),
+    ] {
+        let root = std::env::temp_dir().join(format!(
+            "os_gtk_acp_reopen_{harness_id}_{}",
+            next_unique_id("r")
+        ));
+        let cfg_dir = root.join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+
+        let persisted = AcpHarnessConfig {
+            harness_id: Some(harness_id.to_string()),
+            custom_command: custom_cmd.map(str::to_string),
+            allow_openscreen_edits: true,
+            ..AcpHarnessConfig::default()
+        };
+        save_acp_config(&cfg_dir, &persisted).expect("persist acp-config.json");
+
+        // Simulate app restart: construct fresh OpenScreenAppWindow reading persisted `acp-config.json`.
+        let doc = make_two_clip_transcribed_doc();
+        let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
+        assert_eq!(
+            win.chat.stack.visible_child_name().as_deref(),
+            Some("chat"),
+            "persisted harness `{harness_id}` should land on chat page"
+        );
+
+        // Open Chat panel -> fires `root.connect_visible_notify` -> `connect_harness` (RC12 crash site!).
+        win.header.chat_toggle_btn.set_active(true);
+        assert!(win.chat.root.get_visible());
+
+        // Populate agent-advertised models & modes and switch both dropdowns without re-entrant panics.
+        win.chat.set_advertised_options(
+            vec![
+                ModelOption {
+                    id: "model-alpha".into(),
+                    name: "Model Alpha".into(),
+                    description: None,
+                },
+                ModelOption {
+                    id: "model-beta".into(),
+                    name: "Model Beta".into(),
+                    description: None,
+                },
+            ],
+            vec![
+                ModeOption {
+                    id: "ask".into(),
+                    name: "Ask".into(),
+                    description: None,
+                },
+                ModeOption {
+                    id: "edit".into(),
+                    name: "Edit".into(),
+                    description: None,
+                },
+            ],
+        );
+        assert!(win.chat.acp_model_mode_row.get_visible());
+        win.chat.model_dropdown.set_selected(1);
+        win.chat.mode_dropdown.set_selected(1);
+        let reloaded = load_acp_config(&cfg_dir);
+        assert_eq!(reloaded.model_id.as_deref(), Some("model-beta"));
+        assert_eq!(reloaded.mode_id.as_deref(), Some("edit"));
+
+        // Switch to Wizard -> toggle edits -> switch back to Chat -> refresh -> new session -> send while disconnected.
+        win.chat.switch_harness_btn.emit_clicked();
+        assert_eq!(win.chat.stack.visible_child_name().as_deref(), Some("wizard"));
+        win.chat.allow_edits_switch.set_active(false);
+        win.chat.allow_edits_switch.set_active(true);
+        win.chat.switch_harness_btn.emit_clicked();
+        assert_eq!(win.chat.stack.visible_child_name().as_deref(), Some("chat"));
+
+        win.chat.refresh(&LocaleCatalog::load_default("en"));
+        win.chat.new_session_btn.emit_clicked();
+        win.chat.disconnect();
+        win.chat.composer.buffer().set_text("trim silences");
+        win.chat.send_btn.emit_clicked();
+
+        // Close and reopen the Chat panel -> must NEVER panic on second visible_notify!
+        win.header.chat_toggle_btn.set_active(false);
+        assert!(!win.chat.root.get_visible());
+        win.chat.disconnect();
+        win.header.chat_toggle_btn.set_active(true);
+        assert!(win.chat.root.get_visible());
+
+        win.chat.disconnect();
+        win.chat.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Regression test for RC12 `CAP-CAM`: Camera Layout `Webcam crop` box must never display
+/// the `"No webcam"` placeholder when an active clip has a webcam track, and must transition
+/// cleanly from `Loading` to `LiveFrame` when a decoded webcam frame arrives on the stage.
+fn check_camera_layout_webcam_crop_preview_state(app: &adw::Application) {
+    let root = std::env::temp_dir().join(format!("os_gtk_camcrop_{}", next_unique_id("cc")));
+    let mut doc = make_two_clip_transcribed_doc();
+    doc.assets[0].camera_track = Some(openscreen_core::document::AxcutCameraTrack {
+        source_path: "/tmp/nonexistent-cam-preview.mp4".into(),
+        offset_ms: 0,
+        visible: true,
+        ..Default::default()
+    });
+    assert!(doc_has_camera_track(&doc));
+
+    let win = OpenScreenAppWindow::build(app, Some(doc), root.clone());
+    // Select Camera Layout facet in Inspector.
+    if let Some((_, layout_btn)) = win
+        .inspector
+        .rail_facet_buttons
+        .iter()
+        .find(|(f, _)| *f == openscreen_linux::ui_state::InspectorFacet::Layout)
+    {
+        layout_btn.set_active(true);
+    }
+
+    // Notice card `no-webcam-notice` must be hidden whenever a webcam track exists.
+    let mut insp_widgets = Vec::new();
+    collect_widgets(&win.inspector.root, &mut insp_widgets);
+    let notice = insp_widgets
+        .iter()
+        .find(|w| w.widget_name() == "no-webcam-notice")
+        .expect("no-webcam-notice widget");
+    assert!(
+        !notice.get_visible(),
+        "no-webcam-notice must stay hidden when project has a webcam track"
+    );
+
+    // Before first decoded webcam frame arrives, crop box is in `Loading` state (never `NoWebcam`).
+    assert_eq!(
+        resolve_webcam_crop_preview_state(
+            win.stage.latest_webcam.borrow().is_some(),
+            doc_has_camera_track(&win.doc.borrow())
+        ),
+        WebcamCropPreviewState::Loading
+    );
+
+    // Once `stage.update_decoded_frames` delivers a webcam frame, crop box enters `LiveFrame`!
+    let fake_cam = openscreen_linux::video_player::DecodedFrame {
+        width: 16,
+        height: 9,
+        pts_sec: 0.0,
+        bgra: std::sync::Arc::new(vec![0x80; 16 * 9 * 4]),
+        seq: 77,
+    };
+    assert!(win
+        .stage
+        .update_decoded_frames(None, Some(fake_cam), std::sync::Arc::new(Vec::new())));
+    win.inspector.queue_webcam_crop_redraw();
+    assert_eq!(
+        resolve_webcam_crop_preview_state(
+            win.stage.latest_webcam.borrow().is_some(),
+            doc_has_camera_track(&win.doc.borrow())
+        ),
+        WebcamCropPreviewState::LiveFrame
+    );
+
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1222,6 +1398,31 @@ fn check_transcript_selection_and_writing_surface(app: &adw::Application) {
     tp.simulate_focus_and_place(0);
     assert!(!tp.floating_menu().is_visible());
     assert_eq!(tp.insert_button().label().as_deref(), Some("Insert clip"));
+
+    // 4b. RC12 J7 regression: `[Insert clip | Delete inserted clip]` floating popup measures its
+    //     real non-zero width when made visible before `measure()` and clamps strictly inside the
+    //     Transcript pane so it never overflows behind the right Inspector rail.
+    tp.insert_button().set_visible(true);
+    tp.remove_button().set_visible(true);
+    tp.cut_button().set_visible(false);
+    tp.floating_menu().set_visible(true);
+    let (min_w, nat_w, _, _) = tp
+        .floating_menu()
+        .measure(gtk4::Orientation::Horizontal, -1);
+    let menu_w = nat_w.max(min_w);
+    assert!(
+        menu_w > 120,
+        "visible [Insert clip | Delete inserted clip] menu must measure real width (>120px), got {menu_w}"
+    );
+    let pane_w = 340;
+    let (clamped_x, _) = clamp_transcript_menu_position(325, 100, 20, menu_w, 38, pane_w, 480);
+    assert!(
+        clamped_x >= 6 && clamped_x + menu_w <= pane_w - 6,
+        "clamped menu [{clamped_x}..{}] must stay strictly inside {pane_w}px Transcript pane",
+        clamped_x + menu_w
+    );
+    tp.floating_menu().set_visible(false);
+    tp.remove_button().set_visible(false);
 
     // 5. Escape, focus-leave, and outside-click (even on non-focusable canvas) dismiss the popup.
     assert!(!should_dismiss_menu_on_click(true, false));

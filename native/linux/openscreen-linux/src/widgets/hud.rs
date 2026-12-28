@@ -13,9 +13,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use adw::prelude::*;
 use gtk4::gdk;
 use gtk4::glib;
-use gtk4::prelude::*;
+use libadwaita as adw;
 use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::recordings_store::{default_recordings_dir, low_recording_space_mib};
 use openscreen_app::settings_store::{
@@ -52,6 +53,162 @@ fn capture_delay(session: DesktopSessionKind) -> Duration {
 /// Callback fired when a real recording finishes and is ready to open or append (T-001).
 pub type OnRecordingFinished = Rc<dyn Fn(FinishedRecording, bool)>;
 pub type OnQuit = Rc<dyn Fn(Rc<dyn Fn()>)>;
+type GuardQuitFn = Rc<dyn Fn(Option<gtk4::Widget>, Rc<dyn Fn()>)>;
+
+/// Action chosen by the user when quitting or closing a window during an active recording (#1785).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingQuitChoice {
+    Cancel,
+    DiscardAndQuit,
+    SaveAndQuit,
+}
+
+impl RecordingQuitChoice {
+    pub fn from_response(id: &str) -> Self {
+        match id {
+            "save" => Self::SaveAndQuit,
+            "discard" => Self::DiscardAndQuit,
+            _ => Self::Cancel,
+        }
+    }
+}
+
+/// Immediate decision made when a quit or window-close request arrives (#1785).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingQuitAction {
+    /// No active recording (or quit already confirmed) — close/quit immediately.
+    QuitImmediately,
+    /// Prompt or save-before-quit already in progress — ignore duplicate request.
+    PromptAlreadyOpen,
+    /// Active recording detected — present confirmation dialog before quitting.
+    PromptUser,
+}
+
+/// Next step after the user answers the quit-while-recording confirmation dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingQuitResolution {
+    KeepRecording,
+    DiscardAndQuit,
+    SaveBeforeQuit,
+}
+
+/// Outcome after attempting to stop and finalize the recording during Save & Quit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingQuitSaveOutcome {
+    ProceedToQuit,
+    PromptQuitAnyway,
+}
+
+/// Pure coordinator for the quit-while-recording data-loss guard (#1785).
+#[derive(Debug, Default)]
+pub struct RecordingQuitGuard {
+    prompt_open: bool,
+    saving: bool,
+    confirmed: bool,
+}
+
+impl RecordingQuitGuard {
+    pub fn request_quit(&mut self, recording_active: bool) -> RecordingQuitAction {
+        if self.saving || self.prompt_open {
+            return RecordingQuitAction::PromptAlreadyOpen;
+        }
+        if self.confirmed || !recording_active {
+            return RecordingQuitAction::QuitImmediately;
+        }
+        self.prompt_open = true;
+        RecordingQuitAction::PromptUser
+    }
+
+    pub fn resolve_choice(&mut self, choice: RecordingQuitChoice) -> RecordingQuitResolution {
+        self.prompt_open = false;
+        match choice {
+            RecordingQuitChoice::Cancel => RecordingQuitResolution::KeepRecording,
+            RecordingQuitChoice::DiscardAndQuit => {
+                self.confirmed = true;
+                RecordingQuitResolution::DiscardAndQuit
+            }
+            RecordingQuitChoice::SaveAndQuit => {
+                self.saving = true;
+                RecordingQuitResolution::SaveBeforeQuit
+            }
+        }
+    }
+
+    pub fn finish_save(&mut self, saved_ok: bool) -> RecordingQuitSaveOutcome {
+        self.saving = false;
+        if saved_ok {
+            self.confirmed = true;
+            RecordingQuitSaveOutcome::ProceedToQuit
+        } else {
+            self.prompt_open = true;
+            RecordingQuitSaveOutcome::PromptQuitAnyway
+        }
+    }
+
+    pub fn resolve_save_failure(&mut self, quit_anyway: bool) -> bool {
+        self.prompt_open = false;
+        if quit_anyway {
+            self.confirmed = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.saving
+    }
+
+    pub fn is_prompt_open(&self) -> bool {
+        self.prompt_open
+    }
+
+    pub fn reset(&mut self) {
+        self.prompt_open = false;
+        self.saving = false;
+        self.confirmed = false;
+    }
+}
+
+/// Build the Libadwaita confirmation dialog shown when quitting/closing during a live recording (#1785).
+pub fn build_recording_quit_dialog(catalog: &LocaleCatalog) -> adw::AlertDialog {
+    let heading = catalog.t("dialogs.recording.quitTitle");
+    let body = catalog.t("dialogs.recording.quitDetail");
+    let cancel = catalog.t("common.actions.cancel");
+    let discard = catalog.t("dialogs.recording.discardAndQuit");
+    let save = catalog.t("dialogs.recording.saveAndQuit");
+    let dlg = adw::AlertDialog::new(Some(&heading), Some(&body));
+    dlg.add_responses(&[
+        ("cancel", &cancel),
+        ("discard", &discard),
+        ("save", &save),
+    ]);
+    dlg.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+    dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    dlg.set_default_response(Some("save"));
+    dlg.set_close_response("cancel");
+    dlg
+}
+
+/// Build the fallback dialog shown if saving the take fails during Save & Quit (#1785).
+pub fn build_recording_quit_save_failed_dialog(
+    catalog: &LocaleCatalog,
+    err: &str,
+) -> adw::AlertDialog {
+    let heading = catalog.t("dialogs.recording.quitSaveFailedTitle");
+    let detail = format!(
+        "{}\n\n{err}",
+        catalog.t("dialogs.recording.quitSaveFailedDetail")
+    );
+    let cancel = catalog.t("common.actions.cancel");
+    let quit_anyway = catalog.t("dialogs.recording.quitAnyway");
+    let dlg = adw::AlertDialog::new(Some(&heading), Some(&detail));
+    dlg.add_responses(&[("cancel", &cancel), ("quit", &quit_anyway)]);
+    dlg.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+    dlg.set_default_response(Some("cancel"));
+    dlg.set_close_response("cancel");
+    dlg
+}
 
 pub struct HudOptions {
     pub config_dir: PathBuf,
@@ -228,6 +385,10 @@ pub struct HudWindowWidget {
     config_dir: PathBuf,
     begin_recording: Rc<dyn Fn()>,
     runtime: Rc<RefCell<HudRuntimeState>>,
+    quit_guard: Rc<RefCell<RecordingQuitGuard>>,
+    close_hud_fn: Rc<dyn Fn()>,
+    guard_quit_fn: GuardQuitFn,
+    on_quit_cb: OnQuit,
 }
 
 impl HudWindowWidget {
@@ -2171,9 +2332,11 @@ impl HudWindowWidget {
         };
 
         // Start a real PipeWire capture session (with optional 3s countdown)
+        let quit_guard = Rc::new(RefCell::new(RecordingQuitGuard::default()));
         let begin_recording_session: Rc<dyn Fn()> = {
             let pol_ref = Rc::clone(&policy);
             let rt_ref = Rc::clone(&runtime);
+            let qg_ref = Rc::clone(&quit_guard);
             let cfg_dir = opts.config_dir.clone();
             let vis_fn = Rc::clone(&apply_recording_visuals);
             let rec_lbl_ref = record_label.clone();
@@ -2188,6 +2351,7 @@ impl HudWindowWidget {
                 if rt_ref.borrow().capture.is_some() {
                     return;
                 }
+                qg_ref.borrow_mut().reset();
                 let rec_dir = {
                     let st = rt_ref.borrow();
                     st.recordings_dir.clone().unwrap_or_else(|| {
@@ -2746,15 +2910,17 @@ impl HudWindowWidget {
             });
         }
 
-        // Wire Quit
-        {
-            let quit_cb = Rc::clone(&opts.on_quit);
+        // Wire Quit (with active-recording data-loss guard #1785)
+        let force_close_hud = Rc::new(Cell::new(false));
+        let close_hud: Rc<dyn Fn()> = {
+            let force_ref = Rc::clone(&force_close_hud);
             let win_ref = window.clone();
             let cam_w = floating_camera_win.clone();
             let notes_w = notes_win.clone();
             let cd_w = countdown_win.clone();
             let rt_ref = Rc::clone(&runtime);
-            let close_hud: Rc<dyn Fn()> = Rc::new(move || {
+            Rc::new(move || {
+                force_ref.set(true);
                 if let Some(mut cap) = rt_ref.borrow_mut().capture.take() {
                     cap.cancel_and_cleanup();
                 }
@@ -2764,8 +2930,222 @@ impl HudWindowWidget {
                 notes_w.close();
                 cd_w.close();
                 win_ref.close();
+            })
+        };
+
+        let guard_quit_fn: GuardQuitFn = {
+            let pol_ref = Rc::clone(&policy);
+            let rt_ref = Rc::clone(&runtime);
+            let qg_ref = Rc::clone(&quit_guard);
+            let vis_fn = Rc::clone(&apply_recording_visuals);
+            let toggle_cb = Rc::clone(&opts.on_toggle_record);
+            let finish_cb = Rc::clone(&opts.on_recording_finished);
+            let notice_ref = status_notice.clone();
+            let win_ref = window.clone();
+            let cd_w = countdown_win.clone();
+
+            Rc::new(move |parent: Option<gtk4::Widget>, proceed: Rc<dyn Fn()>| {
+                let recording_active = pol_ref.borrow().recording
+                    || rt_ref
+                        .borrow()
+                        .capture
+                        .as_ref()
+                        .is_some_and(|c| c.is_capture_started());
+                match qg_ref.borrow_mut().request_quit(recording_active) {
+                    RecordingQuitAction::QuitImmediately => {
+                        proceed();
+                    }
+                    RecordingQuitAction::PromptAlreadyOpen => {}
+                    RecordingQuitAction::PromptUser => {
+                        let locale = rt_ref.borrow().locale.clone();
+                        let cat = LocaleCatalog::load_default(&locale);
+                        let dlg = build_recording_quit_dialog(&cat);
+                        let present_parent = parent
+                            .filter(|w| w.is_visible())
+                            .or_else(|| {
+                                win_ref
+                                    .is_visible()
+                                    .then(|| win_ref.clone().upcast::<gtk4::Widget>())
+                            });
+
+                        let pol_r = Rc::clone(&pol_ref);
+                        let rt_r = Rc::clone(&rt_ref);
+                        let qg_r = Rc::clone(&qg_ref);
+                        let vis_r = Rc::clone(&vis_fn);
+                        let toggle_r = Rc::clone(&toggle_cb);
+                        let finish_r = Rc::clone(&finish_cb);
+                        let notice_r = notice_ref.clone();
+                        let win_r = win_ref.clone();
+                        let cd_r = cd_w.clone();
+                        let proceed_r = Rc::clone(&proceed);
+                        let retry_parent = present_parent.clone();
+
+                        dlg.connect_response(None, move |_, resp| {
+                            let choice = RecordingQuitChoice::from_response(resp);
+                            match qg_r.borrow_mut().resolve_choice(choice) {
+                                RecordingQuitResolution::KeepRecording => {}
+                                RecordingQuitResolution::DiscardAndQuit => {
+                                    {
+                                        let mut st = rt_r.borrow_mut();
+                                        st.countdown_active = false;
+                                        if let Some(mut cap) = st.capture.take() {
+                                            cap.cancel_and_cleanup();
+                                        }
+                                    }
+                                    cd_r.set_visible(false);
+                                    pol_r.borrow_mut().recording = false;
+                                    vis_r(false, false);
+                                    toggle_r(false);
+                                    proceed_r();
+                                }
+                                RecordingQuitResolution::SaveBeforeQuit => {
+                                    pol_r.borrow_mut().recording = false;
+                                    vis_r(false, false);
+                                    toggle_r(false);
+                                    let (cap_opt, auto_zoom, add_to_proj) = {
+                                        let mut st = rt_r.borrow_mut();
+                                        st.countdown_active = false;
+                                        (
+                                            st.capture.take(),
+                                            st.auto_zoom,
+                                            st.add_to_current_project,
+                                        )
+                                    };
+                                    cd_r.set_visible(false);
+                                    let Some(mut cap) = cap_opt else {
+                                        let _ = qg_r.borrow_mut().finish_save(true);
+                                        proceed_r();
+                                        return;
+                                    };
+                                    notice_r.set_text("Saving recording…");
+                                    notice_r.set_visible(true);
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    std::thread::spawn(move || {
+                                        let res = cap
+                                            .stop_and_finalize(auto_zoom)
+                                            .map_err(|e| format!("{e:#}"));
+                                        let _ = tx.send(res);
+                                    });
+                                    let qg_poll = Rc::clone(&qg_r);
+                                    let finish_poll = Rc::clone(&finish_r);
+                                    let notice_poll = notice_r.clone();
+                                    let pol_poll = Rc::clone(&pol_r);
+                                    let win_poll = win_r.clone();
+                                    let proceed_poll = Rc::clone(&proceed_r);
+                                    let cat_poll = cat.clone();
+                                    let err_parent = retry_parent.clone();
+                                    glib::timeout_add_local(
+                                        Duration::from_millis(40),
+                                        move || match rx.try_recv() {
+                                            Ok(Ok(rec)) => {
+                                                notice_poll.set_visible(false);
+                                                finish_poll(rec, add_to_proj);
+                                                let _ = qg_poll.borrow_mut().finish_save(true);
+                                                proceed_poll();
+                                                glib::ControlFlow::Break
+                                            }
+                                            Ok(Err(err_msg)) => {
+                                                let _ = qg_poll.borrow_mut().finish_save(false);
+                                                if pol_poll.borrow_mut().show_bar()
+                                                    == HudWindowCommand::ShowAndPresent
+                                                {
+                                                    win_poll.set_visible(true);
+                                                    win_poll.present();
+                                                }
+                                                notice_poll
+                                                    .set_text(&format!("Save failed: {err_msg}"));
+                                                notice_poll.set_visible(true);
+                                                let fail_dlg =
+                                                    build_recording_quit_save_failed_dialog(
+                                                        &cat_poll, &err_msg,
+                                                    );
+                                                let qg_f = Rc::clone(&qg_poll);
+                                                let proc_f = Rc::clone(&proceed_poll);
+                                                fail_dlg.connect_response(None, move |_, r| {
+                                                    if qg_f
+                                                        .borrow_mut()
+                                                        .resolve_save_failure(r == "quit")
+                                                    {
+                                                        proc_f();
+                                                    }
+                                                });
+                                                let p_ref = err_parent
+                                                    .as_ref()
+                                                    .filter(|w| w.is_visible())
+                                                    .cloned()
+                                                    .or_else(|| {
+                                                        win_poll.is_visible().then(|| {
+                                                            win_poll.clone().upcast::<gtk4::Widget>()
+                                                        })
+                                                    });
+                                                fail_dlg.present(p_ref.as_ref());
+                                                glib::ControlFlow::Break
+                                            }
+                                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                                glib::ControlFlow::Continue
+                                            }
+                                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                                let _ = qg_poll.borrow_mut().finish_save(false);
+                                                let _ = qg_poll
+                                                    .borrow_mut()
+                                                    .resolve_save_failure(false);
+                                                glib::ControlFlow::Break
+                                            }
+                                        },
+                                    );
+                                }
+                            }
+                        });
+                        dlg.present(present_parent.as_ref());
+                    }
+                }
+            })
+        };
+
+        {
+            let quit_cb = Rc::clone(&opts.on_quit);
+            let close_ref = Rc::clone(&close_hud);
+            let guard_ref = Rc::clone(&guard_quit_fn);
+            let win_ref = window.clone();
+            quit_btn.connect_clicked(move |_| {
+                let q = Rc::clone(&quit_cb);
+                let c = Rc::clone(&close_ref);
+                guard_ref(
+                    Some(win_ref.clone().upcast()),
+                    Rc::new(move || q(Rc::clone(&c))),
+                );
             });
-            quit_btn.connect_clicked(move |_| quit_cb(Rc::clone(&close_hud)));
+        }
+
+        // Intercept OS/WM close (Alt+F4) on the HUD window while a recording is active (#1785)
+        {
+            let force_ref = Rc::clone(&force_close_hud);
+            let pol_ref = Rc::clone(&policy);
+            let rt_ref = Rc::clone(&runtime);
+            let guard_ref = Rc::clone(&guard_quit_fn);
+            let quit_cb = Rc::clone(&opts.on_quit);
+            let close_ref = Rc::clone(&close_hud);
+            window.connect_close_request(move |win| {
+                if force_ref.get() {
+                    return glib::Propagation::Proceed;
+                }
+                let recording_active = pol_ref.borrow().recording
+                    || rt_ref
+                        .borrow()
+                        .capture
+                        .as_ref()
+                        .is_some_and(|c| c.is_capture_started());
+                if recording_active {
+                    let q = Rc::clone(&quit_cb);
+                    let c = Rc::clone(&close_ref);
+                    guard_ref(
+                        Some(win.clone().upcast()),
+                        Rc::new(move || q(Rc::clone(&c))),
+                    );
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
         }
 
         apply_interactive_cursors(&window);
@@ -2824,7 +3204,50 @@ impl HudWindowWidget {
             config_dir: opts.config_dir,
             begin_recording: begin_recording_session,
             runtime,
+            quit_guard,
+            close_hud_fn: close_hud,
+            guard_quit_fn,
+            on_quit_cb: opts.on_quit,
         }
+    }
+
+    /// True while a screen recording is actively capturing frames (#1785).
+    pub fn is_recording_active(&self) -> bool {
+        self.policy.borrow().recording
+            || self
+                .runtime
+                .borrow()
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.is_capture_started())
+    }
+
+    /// True while the Save & Quit path is finalizing and persisting the active take (#1785).
+    pub fn is_saving_before_quit(&self) -> bool {
+        self.quit_guard.borrow().is_saving()
+    }
+
+    /// Close the HUD and auxiliary windows directly without re-triggering the recording prompt.
+    pub fn close_without_prompt(&self) {
+        (self.close_hud_fn)();
+    }
+
+    /// Guard a quit or window-close request when a recording is active, running `on_confirmed_quit`
+    /// only after the recording is saved or explicitly discarded (#1785).
+    pub fn guard_recording_quit(
+        &self,
+        parent: Option<&gtk4::Widget>,
+        on_confirmed_quit: Rc<dyn Fn()>,
+    ) {
+        (self.guard_quit_fn)(parent.cloned(), on_confirmed_quit);
+    }
+
+    /// Request application quit (e.g. from the system tray), running the active-recording guard
+    /// first and anchoring any confirmation dialog to `parent` (or the HUD if visible).
+    pub fn request_quit_with_parent(&self, parent: Option<&gtk4::Widget>) {
+        let q = Rc::clone(&self.on_quit_cb);
+        let c = Rc::clone(&self.close_hud_fn);
+        self.guard_recording_quit(parent, Rc::new(move || q(Rc::clone(&c))));
     }
 
     pub fn set_add_to_current_project(&self, append: bool) {
@@ -3543,6 +3966,101 @@ mod tests {
         assert_eq!(
             center_rect_on_monitor(geom.panel_w, geom.panel_h, (1920, 0, 2560, 1440)),
             (1920 + (2560 - 240) / 2, (1440 - 256) / 2)
+        );
+    }
+
+    #[test]
+    fn recording_quit_guard_handles_cancel_discard_save_and_save_failure() {
+        let mut guard = RecordingQuitGuard::default();
+
+        // Idle: quit proceeds immediately without prompting.
+        assert_eq!(guard.request_quit(false), RecordingQuitAction::QuitImmediately);
+
+        // Active recording: prompts once, suppresses duplicate requests while open.
+        assert_eq!(guard.request_quit(true), RecordingQuitAction::PromptUser);
+        assert!(guard.is_prompt_open());
+        assert_eq!(
+            guard.request_quit(true),
+            RecordingQuitAction::PromptAlreadyOpen
+        );
+
+        // Cancel keeps recording active and allows a later quit request to prompt again.
+        assert_eq!(
+            guard.resolve_choice(RecordingQuitChoice::Cancel),
+            RecordingQuitResolution::KeepRecording
+        );
+        assert!(!guard.is_prompt_open());
+        assert!(!guard.is_saving());
+
+        // Discard & Quit confirms quit immediately.
+        assert_eq!(guard.request_quit(true), RecordingQuitAction::PromptUser);
+        assert_eq!(
+            guard.resolve_choice(RecordingQuitChoice::DiscardAndQuit),
+            RecordingQuitResolution::DiscardAndQuit
+        );
+        assert_eq!(guard.request_quit(true), RecordingQuitAction::QuitImmediately);
+
+        // Reset for a fresh recording -> Save & Quit -> success -> proceed.
+        guard.reset();
+        assert_eq!(guard.request_quit(true), RecordingQuitAction::PromptUser);
+        assert_eq!(
+            guard.resolve_choice(RecordingQuitChoice::SaveAndQuit),
+            RecordingQuitResolution::SaveBeforeQuit
+        );
+        assert!(guard.is_saving());
+        assert_eq!(
+            guard.request_quit(true),
+            RecordingQuitAction::PromptAlreadyOpen
+        );
+        assert_eq!(
+            guard.finish_save(true),
+            RecordingQuitSaveOutcome::ProceedToQuit
+        );
+        assert!(!guard.is_saving());
+        assert_eq!(guard.request_quit(true), RecordingQuitAction::QuitImmediately);
+
+        // Save failure prompts Quit Anyway vs Cancel; Cancel stays, Quit Anyway quits.
+        guard.reset();
+        assert_eq!(guard.request_quit(true), RecordingQuitAction::PromptUser);
+        assert_eq!(
+            guard.resolve_choice(RecordingQuitChoice::SaveAndQuit),
+            RecordingQuitResolution::SaveBeforeQuit
+        );
+        assert_eq!(
+            guard.finish_save(false),
+            RecordingQuitSaveOutcome::PromptQuitAnyway
+        );
+        assert!(guard.is_prompt_open());
+        assert!(!guard.resolve_save_failure(false));
+        assert!(!guard.is_prompt_open());
+
+        assert_eq!(guard.request_quit(true), RecordingQuitAction::PromptUser);
+        assert_eq!(
+            guard.resolve_choice(RecordingQuitChoice::SaveAndQuit),
+            RecordingQuitResolution::SaveBeforeQuit
+        );
+        assert_eq!(
+            guard.finish_save(false),
+            RecordingQuitSaveOutcome::PromptQuitAnyway
+        );
+        assert!(guard.resolve_save_failure(true));
+        assert_eq!(guard.request_quit(true), RecordingQuitAction::QuitImmediately);
+
+        assert_eq!(
+            RecordingQuitChoice::from_response("save"),
+            RecordingQuitChoice::SaveAndQuit
+        );
+        assert_eq!(
+            RecordingQuitChoice::from_response("discard"),
+            RecordingQuitChoice::DiscardAndQuit
+        );
+        assert_eq!(
+            RecordingQuitChoice::from_response("cancel"),
+            RecordingQuitChoice::Cancel
+        );
+        assert_eq!(
+            RecordingQuitChoice::from_response("close"),
+            RecordingQuitChoice::Cancel
         );
     }
 }

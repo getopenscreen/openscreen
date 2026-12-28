@@ -157,7 +157,7 @@ fn set_editor_settings_schema(layout_enum: &Value) -> Value {
                 "type": "array",
                 "items": { "type": "string", "enum": CURSOR_KIND_IDS }
             },
-            "size": { "type": "number", "minimum": 1.5, "maximum": 6 },
+            "size": { "type": "number", "minimum": 0.5, "maximum": 6 },
             "smoothing": { "type": "number", "minimum": 0, "maximum": 1 },
             "motionBlur": { "type": "number", "minimum": 0, "maximum": 1 },
             "clickBounce": { "type": "number", "minimum": 0, "maximum": 2 },
@@ -4456,7 +4456,7 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
             applied_keys.push("cursor.asArrow".into());
         }
         for (ck, lk, min, max) in [
-            ("size", "cursorSize", 1.5, 6.0),
+            ("size", "cursorSize", 0.5, 6.0),
             ("smoothing", "cursorSmoothing", 0.0, 1.0),
             ("motionBlur", "cursorMotionBlur", 0.0, 1.0),
             ("clickBounce", "cursorClickBounce", 0.0, 2.0),
@@ -5568,6 +5568,28 @@ mod tests {
         let es_val: Value = serde_json::from_str(&es.first_text()).unwrap();
         assert_eq!(es_val["settings"]["padding"], 30.0);
         assert!(es_val["inactive"]["wallpaperMotion"].is_string());
+
+        // Cursor size range accepts down to 0.5× (#1847) and rejects < 0.5× or > 6.0×
+        let cs_min = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({ "projectId": pid, "cursor": { "size": 0.5 } }),
+        );
+        assert!(!cs_min.is_error, "{}", cs_min.first_text());
+        let cs_min_val: Value = serde_json::from_str(&cs_min.first_text()).unwrap();
+        assert_eq!(cs_min_val["settings"]["cursor"]["size"], 0.5);
+        assert!(call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({ "projectId": pid, "cursor": { "size": 0.4 } }),
+        )
+        .is_error);
+        assert!(call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({ "projectId": pid, "cursor": { "size": 6.1 } }),
+        )
+        .is_error);
 
         // Style presets: list + apply built-in factory preset without touching content
         let lp_res = call_tool(&ctx, "listStylePresets", &json!({ "projectId": pid }));

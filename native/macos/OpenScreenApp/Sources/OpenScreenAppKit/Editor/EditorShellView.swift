@@ -1202,6 +1202,10 @@ public struct EditorShellView: View {
             return
         }
 
+        guard services.confirmSttModelDownloadIfNeeded(i18n: i18n) else {
+            return
+        }
+
         mediaTranscribingAssetId = asset.id
 
         let projectId = controller.document.project.id
@@ -2221,6 +2225,10 @@ public struct EditorShellView: View {
         panel.allowedContentTypes = [.mpeg4Movie, .quickTimeMovie, .movie]
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
+            if services.settings.ttsAudioConfig.autoTranscribeImport,
+               AppDocumentController.probeAudioTrackMetadata(at: url) != nil {
+                _ = services.confirmSttModelDownloadIfNeeded(i18n: i18n)
+            }
             controller.importVideoAsset(url: url)
         }
     }
@@ -2917,6 +2925,75 @@ public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     public func hide() {
         AppServicesStore.shared.detachLiveEditorController(controller)
         window?.orderOut(nil)
+    }
+
+    public enum RecordingQuitChoice: Equatable, Sendable {
+        case proceed
+        case saveAndQuit
+        case discardAndQuit
+        case cancel
+    }
+
+    /// Guards application quit when a screen recording is active or still finalizing (#1785).
+    /// Returns both the user's choice and the corresponding `NSApplication.TerminateReply`.
+    public static func decideQuitWhileRecording(
+        isRecording: Bool,
+        isSaving: Bool = false,
+        quitSaveInFlight: Bool = false,
+        i18n: LocalizationManager? = nil,
+        runAlert: ((NSAlert) -> NSApplication.ModalResponse)? = nil
+    ) -> (choice: RecordingQuitChoice, reply: NSApplication.TerminateReply) {
+        if quitSaveInFlight {
+            return (.saveAndQuit, .terminateLater)
+        }
+        guard isRecording || isSaving else {
+            return (.proceed, .terminateNow)
+        }
+        let resolvedI18n = i18n ?? .shared
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = resolvedI18n.string("recording.quitTitle")
+        alert.informativeText = resolvedI18n.string("recording.quitDetail")
+        alert.addButton(withTitle: resolvedI18n.string("recording.saveAndQuit"))
+        alert.addButton(withTitle: resolvedI18n.string("recording.discardAndQuit"))
+        alert.addButton(withTitle: resolvedI18n.string("settings.cancel"))
+        let response: NSApplication.ModalResponse
+        if let runAlert {
+            response = runAlert(alert)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            response = alert.runModal()
+        }
+        switch response {
+        case .alertFirstButtonReturn:
+            return (.saveAndQuit, .terminateLater)
+        case .alertSecondButtonReturn:
+            return (.discardAndQuit, .terminateNow)
+        default:
+            return (.cancel, .terminateCancel)
+        }
+    }
+
+    /// Asks whether to quit anyway if finalizing the recording failed during Save & Quit (#1785).
+    public static func confirmQuitAfterRecordingSaveFailure(
+        i18n: LocalizationManager? = nil,
+        runAlert: ((NSAlert) -> NSApplication.ModalResponse)? = nil
+    ) -> Bool {
+        let resolvedI18n = i18n ?? .shared
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = resolvedI18n.string("recording.quitSaveFailedTitle")
+        alert.informativeText = resolvedI18n.string("recording.quitSaveFailedDetail")
+        alert.addButton(withTitle: resolvedI18n.string("recording.quitAnyway"))
+        alert.addButton(withTitle: resolvedI18n.string("settings.cancel"))
+        let response: NSApplication.ModalResponse
+        if let runAlert {
+            response = runAlert(alert)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            response = alert.runModal()
+        }
+        return response == .alertFirstButtonReturn
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool { confirmClosing() }

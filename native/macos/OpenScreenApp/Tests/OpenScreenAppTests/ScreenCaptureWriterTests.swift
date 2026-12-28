@@ -694,6 +694,88 @@ final class ScreenCaptureWriterTests: XCTestCase {
         }
     }
 
+    /// Regression test for #1788 / PR #1802:
+    /// 44.1 kHz microphone buffers resampled to the 48 kHz mix timeline must align their
+    /// endpoints on the 48 kHz grid (`endFrame - startFrame`) so contiguous 512-sample buffers
+    /// produce zero 1-frame silent holes, while a genuine 1-sample source gap still survives.
+    func testOffRate44100HzContiguousBuffersProduceZeroSilentFrameGaps() throws {
+        let audioSink = RecordingAudioSink()
+        let clock = TestClock(.zero)
+        let mixer = CaptureAudioTrackMixer(
+            input: audioSink,
+            includesSystemAudio: false,
+            includesMicrophone: true,
+            microphoneGain: 1.0,
+            clock: { clock.now }
+        )
+        mixer.beginTimeline(at: clock.now)
+
+        // 512 frames at 44.1 kHz span ~557.28 frames at 48 kHz. Rounding each buffer length
+        // independently to 557 left a 1-frame silent hole before the third contiguous buffer.
+        for start in [0, 512, 1024, 1537] {
+            mixer.ingest(
+                try makeMono16BitIntegerMicBuffer(
+                    frames: 512,
+                    sampleRate: 44_100,
+                    amplitude: 0.5,
+                    at: CMTime(value: Int64(start), timescale: 44_100)
+                ),
+                from: .microphone
+            )
+        }
+        clock.advance(seconds: 0.05)
+        mixer.finish(atSourceTime: clock.now)
+
+        let samples = try extractMixedPCM16Samples(from: audioSink.buffers)
+        let channelCount = 2
+        // First 3 buffers cover 48 kHz frames 0..<1672. The 4th starts at 1673,
+        // leaving one genuine timestamp gap at frame 1672 that must survive conversion.
+        XCTAssertGreaterThanOrEqual(samples.count, 1674 * channelCount)
+        guard samples.count >= 1674 * channelCount else { return }
+        let silentFrames = (0..<1672).filter { samples[$0 * channelCount] == 0 }
+        XCTAssertEqual(silentFrames, [], "Contiguous 44.1 kHz buffers must not leave silent 1-frame holes")
+        XCTAssertEqual(samples[1672 * channelCount], 0, "Genuine 1-sample timestamp gap must survive")
+        XCTAssertNotEqual(samples[1673 * channelCount], 0)
+
+        // Longer ~1.2 s contiguous 44.1 kHz stream (105 × 512 frames): previously ticked ~1/s.
+        let longSink = RecordingAudioSink()
+        let longClock = TestClock(.zero)
+        let longMixer = CaptureAudioTrackMixer(
+            input: longSink,
+            includesSystemAudio: false,
+            includesMicrophone: true,
+            microphoneGain: 1.0,
+            clock: { longClock.now }
+        )
+        longMixer.beginTimeline(at: longClock.now)
+        for idx in 0..<105 {
+            let startSamples = Int64(idx * 512)
+            let pts = CMTime(value: startSamples, timescale: 44_100)
+            longClock.set(pts)
+            longMixer.ingest(
+                try makeMono16BitIntegerMicBuffer(
+                    frames: 512,
+                    sampleRate: 44_100,
+                    amplitude: 0.5,
+                    at: pts
+                ),
+                from: .microphone
+            )
+        }
+        let endTime = CMTime(value: Int64(105 * 512), timescale: 44_100)
+        longClock.set(endTime)
+        longMixer.finish(atSourceTime: endTime)
+
+        let longSamples = try extractMixedPCM16Samples(from: longSink.buffers)
+        let coveredFrames = longSamples.count / channelCount
+        XCTAssertGreaterThan(coveredFrames, 55_000)
+        let longSilent = (0..<coveredFrames).filter { longSamples[$0 * channelCount] == 0 }
+        XCTAssertEqual(longSilent, [], "Continuous 1.2 s 44.1 kHz stream must have zero silent ticks")
+        let report = longMixer.deliveryReport(for: .microphone)
+        XCTAssertEqual(report.longestHoleSeconds, 0, accuracy: 1e-9)
+        XCTAssertEqual(report.undeliveredSeconds, 0, accuracy: 1e-9)
+    }
+
     // MARK: - Sample Buffer Fixture Helpers
 
     private func makeTempMP4URL(prefix: String) -> URL {
@@ -1024,5 +1106,117 @@ final class ScreenCaptureWriterTests: XCTestCase {
         )
         XCTAssertEqual(CMSampleBufferSetDataReady(buffer), noErr)
         return buffer
+    }
+
+    private func makeMono16BitIntegerMicBuffer(
+        frames frameCount: Int,
+        sampleRate: Int,
+        amplitude: Float,
+        at presentationTime: CMTime
+    ) throws -> CMSampleBuffer {
+        let bytesPerSample = MemoryLayout<Int16>.size
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Float64(sampleRate),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: UInt32(bytesPerSample),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(bytesPerSample),
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 16,
+            mReserved: 0
+        )
+        var formatDescOut: CMAudioFormatDescription?
+        XCTAssertEqual(
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &formatDescOut
+            ),
+            noErr
+        )
+        let formatDesc = try XCTUnwrap(formatDescOut)
+
+        var sampleBufferOut: CMSampleBuffer?
+        XCTAssertEqual(
+            CMAudioSampleBufferCreateWithPacketDescriptions(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: nil,
+                dataReady: false,
+                makeDataReadyCallback: nil,
+                refcon: nil,
+                formatDescription: formatDesc,
+                sampleCount: frameCount,
+                presentationTimeStamp: presentationTime,
+                packetDescriptions: nil,
+                sampleBufferOut: &sampleBufferOut
+            ),
+            noErr
+        )
+        let buffer = try XCTUnwrap(sampleBufferOut)
+
+        var pcm = [Int16](repeating: 0, count: frameCount)
+        for frame in 0..<frameCount {
+            let sign: Float = frame % 2 == 0 ? 1 : -1
+            pcm[frame] = Int16((amplitude * sign * 32_767.0).rounded())
+        }
+        let totalBytes = pcm.count * bytesPerSample
+        try pcm.withUnsafeMutableBytes { raw in
+            let base = try XCTUnwrap(raw.baseAddress)
+            let bufferList = AudioBufferList.allocate(maximumBuffers: 1)
+            defer { free(bufferList.unsafeMutablePointer) }
+            bufferList[0] = AudioBuffer(
+                mNumberChannels: 1,
+                mDataByteSize: UInt32(totalBytes),
+                mData: base
+            )
+            XCTAssertEqual(
+                CMSampleBufferSetDataBufferFromAudioBufferList(
+                    buffer,
+                    blockBufferAllocator: kCFAllocatorDefault,
+                    blockBufferMemoryAllocator: kCFAllocatorDefault,
+                    flags: 0,
+                    bufferList: bufferList.unsafePointer
+                ),
+                noErr
+            )
+        }
+        XCTAssertEqual(CMSampleBufferSetDataReady(buffer), noErr)
+        return buffer
+    }
+
+    private func extractMixedPCM16Samples(from buffers: [CMSampleBuffer]) throws -> [Int16] {
+        var expectedPTS: CMTime?
+        var allSamples: [Int16] = []
+        for buffer in buffers {
+            let pts = CMSampleBufferGetPresentationTimeStamp(buffer)
+            let count = CMSampleBufferGetNumSamples(buffer)
+            if let expectedPTS {
+                XCTAssertEqual(CMTimeCompare(pts, expectedPTS), 0, "Emitted audio chunks must be contiguous")
+            }
+            expectedPTS = CMTimeAdd(pts, CMTime(value: Int64(count), timescale: 48_000))
+            let block = try XCTUnwrap(CMSampleBufferGetDataBuffer(buffer))
+            let byteLength = CMBlockBufferGetDataLength(block)
+            var bytes = [UInt8](repeating: 0, count: byteLength)
+            let status = bytes.withUnsafeMutableBytes { raw in
+                CMBlockBufferCopyDataBytes(
+                    block,
+                    atOffset: 0,
+                    dataLength: byteLength,
+                    destination: raw.baseAddress!
+                )
+            }
+            XCTAssertEqual(status, kCMBlockBufferNoErr)
+            bytes.withUnsafeBytes { raw in
+                let ints = raw.bindMemory(to: Int16.self)
+                allSamples.append(contentsOf: ints)
+            }
+        }
+        return allSamples
     }
 }

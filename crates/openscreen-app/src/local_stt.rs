@@ -237,11 +237,33 @@ pub fn discover_local_vad_model(config_or_models_dir: &Path) -> Option<PathBuf> 
     None
 }
 
+/// Return `true` when at least one DTW-safe local Whisper model (`ggml-small*.bin`)
+/// is already installed under `config_or_models_dir` (or platform fallback dirs).
+/// Interactive callers use this to gate the first-time ~265 MB model download behind
+/// an explicit user confirmation prompt (#1733).
+pub fn has_any_installed_whisper_model(config_or_models_dir: &Path) -> bool {
+    discover_local_whisper_model(config_or_models_dir, None).is_some()
+}
+
+/// Approximate combined download size in bytes for the canonical Whisper Small +
+/// Silero VAD models (`WHISPER_MODEL` + `SILERO_VAD_MODEL`).
+pub const fn stt_model_download_bytes() -> u64 {
+    WHISPER_MODEL.approximate_bytes + SILERO_VAD_MODEL.approximate_bytes
+}
+
+/// Approximate combined download size in rounded decimal megabytes (~265 MB) for the
+/// canonical Whisper Small + Silero VAD models, for opt-in download confirmation prompts (#1733).
+pub const fn stt_model_download_size_mb() -> u64 {
+    (stt_model_download_bytes() + 500_000) / 1_000_000
+}
+
 /// Ensure a DTW-safe Whisper Small model (and Silero VAD model) are present on
 /// disk before spawning `whisper-stt-server`. On a fresh install (or when only
-/// incompatible Tiny/Base/Medium models are present), automatically downloads
-/// the pinned `ggml-small-q8_0.bin` and `ggml-silero-v6.2.0.bin` with SHA-256
-/// verification into `<config>/stt-models/whisper-ggml/`.
+/// incompatible Tiny/Base/Medium models are present), downloads the pinned
+/// `ggml-small-q8_0.bin` and `ggml-silero-v6.2.0.bin` with SHA-256 verification
+/// into `<config>/stt-models/whisper-ggml/`. Interactive UI callers should check
+/// [`has_any_installed_whisper_model`] and confirm [`stt_model_download_size_mb`]
+/// with the user before triggering a first-time download.
 pub fn ensure_local_stt_models(
     config_dir: &Path,
     configured_model: Option<&str>,
@@ -944,6 +966,35 @@ mod tests {
             discover_local_whisper_model_in_dirs(&other_dirs, None),
             Some(xdg_cfg_model)
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn opt_in_stt_model_helpers_report_size_and_installed_state() {
+        assert_eq!(
+            stt_model_download_bytes(),
+            WHISPER_MODEL.approximate_bytes + SILERO_VAD_MODEL.approximate_bytes
+        );
+        assert_eq!(stt_model_download_size_mb(), 265);
+
+        let base = std::env::temp_dir().join(format!(
+            "openscreen_optin_stt_helper_test_{}",
+            openscreen_core::store::next_unique_id("optin")
+        ));
+        let ggml_dir = base.join("stt-models").join(WHISPER_MODEL.cache_dir);
+        std::fs::create_dir_all(&ggml_dir).unwrap();
+
+        // Incompatible tiny/base files must not count as an installed DTW-safe Whisper model.
+        std::fs::write(ggml_dir.join("ggml-base.bin"), b"base").unwrap();
+        let scoped_dirs = base_whisper_search_dirs(&base);
+        assert!(discover_local_whisper_model_in_dirs(&scoped_dirs, None).is_none());
+        #[cfg(not(target_os = "linux"))]
+        assert!(!has_any_installed_whisper_model(&base));
+
+        // Once the canonical Small model is present, the helper reports it as installed.
+        std::fs::write(ggml_dir.join(WHISPER_MODEL.file), b"small").unwrap();
+        assert!(has_any_installed_whisper_model(&base));
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -2899,6 +2899,14 @@ impl ZeroCopyGpuPipeline {
         let _ = text_layout.GetMetrics(&mut metrics);
         let text_w = metrics.widthIncludingTrailingWhitespace.ceil().min(text_wrap_w).max(12.0);
         let text_h = metrics.height.ceil().max(16.0);
+        // Recreate the layout to the shrunk box width so RTL right-aligned text stays inside the tooltip.
+        let text_layout = self.create_text_layout(
+            &spec.text,
+            &state.locale,
+            12.0,
+            text_w,
+            180.0,
+        )?;
 
         let content_w = text_w + chip_reserve;
         let content_h = text_h.max(chip.map_or(0.0, |(_, _, ch)| ch));
@@ -11348,6 +11356,43 @@ impl ZeroCopyGpuPipeline {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn draw_text_wrapped_top(
+        &self,
+        text: &str,
+        rect: RectF,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        color: RgbaColor,
+        locale: &str,
+    ) -> Result<()> {
+        if rect.width <= 2.0 || rect.height <= 2.0 {
+            return Ok(());
+        }
+        let layout = self.create_styled_text_layout(
+            text,
+            locale,
+            font_size,
+            weight,
+            FontFamilyKind::Ui,
+            TextAlignKind::Natural,
+            TextWrapMode::WrapTop,
+            rect.width,
+            rect.height,
+        )?;
+        let brush = self.make_brush(color)?;
+        self.d2d_context.DrawTextLayout(
+            D2D_POINT_2F {
+                x: rect.x,
+                y: rect.y,
+            },
+            &layout,
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn get_or_create_text_format(
         &self,
         locale: &str,
@@ -11572,10 +11617,15 @@ impl ZeroCopyGpuPipeline {
                     } else {
                         inner.y + (inner.height - caret_h) * 0.5
                     };
+                    let caret_x = if is_rtl_locale(&state.locale) {
+                        (inner.x + inner.width - 0.5).max(inner.x + 0.5)
+                    } else {
+                        inner.x + 0.5
+                    };
                     let cb = self.make_brush(tokens.brand)?;
                     self.d2d_context.DrawLine(
-                        D2D_POINT_2F { x: inner.x + 0.5, y: cy0 },
-                        D2D_POINT_2F { x: inner.x + 0.5, y: cy0 + caret_h },
+                        D2D_POINT_2F { x: caret_x, y: cy0 },
+                        D2D_POINT_2F { x: caret_x, y: cy0 + caret_h },
                         &cb,
                         1.6,
                         None,

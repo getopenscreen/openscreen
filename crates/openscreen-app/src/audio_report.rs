@@ -13,7 +13,7 @@ use std::f64::consts::PI;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use anyhow::{bail, Context, Result};
@@ -57,6 +57,14 @@ const CHUNK_FRAMES: usize = 16_384;
 /// Output sample rate used when rendering a project mix WAV.
 pub const MIX_OUTPUT_SAMPLE_RATE: u32 = 48_000;
 const MIX_OUTPUT_CHANNELS: usize = 2;
+/// Maximum audio window (in seconds) decoded in a single `decode_clip_audio` /
+/// FFmpeg / WAV chunk call: 20 s @ 48 kHz stereo f32 = 7.68 MB per planar buffer
+/// (keeping peak RAM strictly < 25 MB even for multi-hour recordings).
+pub const MAX_DECODE_WINDOW_SEC: f64 = 20.0;
+/// Streaming mix output chunk size in frames (1 s @ 48 kHz stereo f32 = 384 KB).
+const MIX_STREAM_CHUNK_FRAMES: usize = 48_000;
+/// Maximum active per-asset decoded windows retained simultaneously in the mixer cache.
+const MAX_CACHED_ASSET_WINDOWS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -564,59 +572,256 @@ fn decode_sample(layout: WavLayout, bytes: &[u8]) -> f64 {
     }
 }
 
+/// Clamp a requested `[start_sec, end_sec]` audio span against a known finite
+/// `media_duration_sec` and sanitize NaN/infinite/negative/oversized bounds.
+///
+/// Guarantees that omitted `end_sec` and oversized `end_sec` (e.g. `86_400.0` or
+/// `999_999.0`) clamp identically to the finite `media_duration_sec`.
+pub fn resolve_bounded_span(
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+    media_duration_sec: Option<f64>,
+) -> Option<(f64, f64)> {
+    let start = start_sec
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
+        .max(0.0);
+    let known_dur = media_duration_sec.filter(|d| d.is_finite() && *d > 0.0);
+    let requested_end = end_sec.filter(|v| v.is_finite()).map(|v| v.max(0.0));
+
+    let end = match (requested_end, known_dur) {
+        (Some(req), Some(dur)) => req.min(dur),
+        (None, Some(dur)) => dur,
+        (Some(req), None) => req,
+        (None, None) => return None,
+    };
+
+    if end <= start {
+        Some((start, start))
+    } else {
+        Some((start, end))
+    }
+}
+
+/// Split a finite `[start_sec, end_sec)` span into consecutive decode windows each
+/// strictly no wider than `max_window_sec`.
+pub fn plan_decode_windows(
+    start_sec: f64,
+    end_sec: f64,
+    max_window_sec: f64,
+) -> Vec<(f64, f64)> {
+    if !start_sec.is_finite()
+        || !end_sec.is_finite()
+        || !max_window_sec.is_finite()
+        || max_window_sec <= 0.0
+        || end_sec <= start_sec
+    {
+        return Vec::new();
+    }
+    let start = start_sec.max(0.0);
+    let mut windows = Vec::new();
+    let mut cur = start;
+    while cur + 1e-6 < end_sec {
+        let next = (cur + max_window_sec).min(end_sec);
+        windows.push((cur, next));
+        cur = next;
+    }
+    windows
+}
+
+/// Measure audio across consecutive decoded stereo chunks using a single continuous
+/// [`AudioMeter`] so ITU-R BS.1770-4 LUFS, 4x oversampled true peak, RMS, and
+/// silences spanning chunk boundaries match single-pass measurement identically.
+pub fn measure_chunked_stereo_windows<F>(
+    sample_rate: u32,
+    windows: &[(f64, f64)],
+    mut decode_window: F,
+) -> Result<AudioReport>
+where
+    F: FnMut(f64, f64) -> Result<Option<(Vec<f32>, Vec<f32>)>>,
+{
+    let mut meter = AudioMeter::new(sample_rate, 2);
+    for &(w_start, w_end) in windows {
+        let Some((left, right)) = decode_window(w_start, w_end)? else {
+            break;
+        };
+        let frames = left.len().min(right.len());
+        for i in 0..frames {
+            meter.push(&[left[i] as f64, right[i] as f64]);
+        }
+    }
+    Ok(meter.finish())
+}
+
+fn validate_window_bounds(start_sec: Option<f64>, end_sec: Option<f64>) -> Result<()> {
+    if let Some(s) = start_sec {
+        if !s.is_finite() || s < 0.0 {
+            bail!("`startSec` must be finite and >= 0 (got {s})");
+        }
+    }
+    if let Some(e) = end_sec {
+        if !e.is_finite() || e < 0.0 {
+            bail!("`endSec` must be finite and >= 0 (got {e})");
+        }
+    }
+    if let (Some(s), Some(e)) = (start_sec, end_sec) {
+        if e < s {
+            bail!("`endSec` ({e}) must be >= `startSec` ({s})");
+        }
+    }
+    Ok(())
+}
+
+fn wav_layout_duration_sec(layout: WavLayout) -> f64 {
+    let frame_bytes = (layout.bytes_per_sample * usize::from(layout.channels)) as u64;
+    if frame_bytes == 0 || layout.sample_rate == 0 {
+        return 0.0;
+    }
+    let total_frames = layout.data_bytes / frame_bytes;
+    (total_frames as f64) / (layout.sample_rate as f64)
+}
+
 /// Stream-measure loudness, true peak, RMS, and silence spans of a WAV file in O(1) memory.
 pub fn measure_wav(path: &Path) -> Result<AudioReport> {
+    measure_wav_window(path, None, None)
+}
+
+/// Stream-measure a bounded `[start_sec, end_sec)` window of a WAV file in O(1) memory.
+/// Omitted or oversized `end_sec` (e.g. `86_400.0` or `999_999.0`) clamps cleanly to EOF.
+pub fn measure_wav_window(
+    path: &Path,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+) -> Result<AudioReport> {
+    validate_window_bounds(start_sec, end_sec)?;
     let mut file = File::open(path)
         .with_context(|| format!("Failed to open WAV file {}", path.display()))?;
     let file_bytes = file.metadata()?.len();
     let layout = read_wav_layout_from_file(&mut file, file_bytes)?;
 
     let frame_bytes = layout.bytes_per_sample * usize::from(layout.channels);
+    let total_frames = layout.data_bytes / (frame_bytes as u64);
+    let file_dur = (total_frames as f64) / (layout.sample_rate as f64);
+    let (win_start, win_end) =
+        resolve_bounded_span(start_sec, end_sec, Some(file_dur)).unwrap_or((0.0, 0.0));
+
+    let start_frame = ((win_start * (layout.sample_rate as f64)).floor().max(0.0) as u64)
+        .min(total_frames);
+    let end_frame = if end_sec.is_none() || win_end >= file_dur - 1e-9 {
+        total_frames
+    } else {
+        ((win_end * (layout.sample_rate as f64)).round().max(0.0) as u64)
+            .min(total_frames)
+            .max(start_frame)
+    };
+
     let mut meter = AudioMeter::new(layout.sample_rate, layout.channels);
-    let mut frame = vec![0.0_f64; usize::from(layout.channels)];
-    let mut chunk = vec![0u8; CHUNK_FRAMES * frame_bytes];
+    if end_frame > start_frame {
+        let mut frame = vec![0.0_f64; usize::from(layout.channels)];
+        let mut chunk = vec![0u8; CHUNK_FRAMES * frame_bytes];
+        let mut remaining = (end_frame - start_frame) * (frame_bytes as u64);
+        file.seek(SeekFrom::Start(
+            layout.data_start + start_frame * (frame_bytes as u64),
+        ))?;
 
-    let aligned_bytes = layout.data_bytes - (layout.data_bytes % frame_bytes as u64);
-    let mut remaining = aligned_bytes;
-    file.seek(SeekFrom::Start(layout.data_start))?;
-
-    let mut carry = 0usize;
-    while remaining > 0 {
-        let to_read = (chunk.len() - carry).min(remaining as usize);
-        let n = file.read(&mut chunk[carry..carry + to_read])?;
-        if n == 0 {
-            break;
-        }
-        remaining -= n as u64;
-        let filled = carry + n;
-        let whole = filled - (filled % frame_bytes);
-        let mut at = 0usize;
-        while at < whole {
-            for (c, sample) in frame.iter_mut().enumerate().take(usize::from(layout.channels)) {
-                let off = at + c * layout.bytes_per_sample;
-                *sample = decode_sample(layout, &chunk[off..off + layout.bytes_per_sample]);
+        let mut carry = 0usize;
+        while remaining > 0 {
+            let to_read = (chunk.len() - carry).min(remaining as usize);
+            let n = file.read(&mut chunk[carry..carry + to_read])?;
+            if n == 0 {
+                break;
             }
-            meter.push(&frame);
-            at += frame_bytes;
-        }
-        carry = filled - whole;
-        if carry > 0 {
-            chunk.copy_within(whole..filled, 0);
+            remaining -= n as u64;
+            let filled = carry + n;
+            let whole = filled - (filled % frame_bytes);
+            let mut at = 0usize;
+            while at < whole {
+                for (c, sample) in frame
+                    .iter_mut()
+                    .enumerate()
+                    .take(usize::from(layout.channels))
+                {
+                    let off = at + c * layout.bytes_per_sample;
+                    *sample = decode_sample(layout, &chunk[off..off + layout.bytes_per_sample]);
+                }
+                meter.push(&frame);
+                at += frame_bytes;
+            }
+            carry = filled - whole;
+            if carry > 0 {
+                chunk.copy_within(whole..filled, 0);
+            }
         }
     }
-    Ok(meter.finish())
+
+    let mut report = meter.finish();
+    let actual_start_sec = (start_frame as f64) / (layout.sample_rate as f64);
+    if actual_start_sec > 0.0 {
+        for span in &mut report.silences {
+            span.start_sec += actual_start_sec;
+            span.end_sec += actual_start_sec;
+        }
+    }
+    Ok(report)
 }
 
-/// Measure any local audio or video file (WAV directly; other containers via FFmpeg to temp WAV).
+/// Measure any local audio or video file in O(1) bounded memory (WAV directly;
+/// other containers streamed via FFmpeg pipe or bounded compositor chunks).
 pub fn measure_media_audio(path: &Path) -> Result<AudioReport> {
+    measure_media_audio_window(path, None, None)
+}
+
+/// Measure a bounded `[start_sec, end_sec)` window of any local audio/video file.
+/// Omitted or oversized `end_sec` (e.g. `86_400.0` or `999_999.0`) clamps cleanly
+/// to the real finite media duration and NEVER allocates unbounded PCM buffers.
+pub fn measure_media_audio_window(
+    path: &Path,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+) -> Result<AudioReport> {
+    validate_window_bounds(start_sec, end_sec)?;
     if !path.is_file() {
         bail!("Audio/media file not found: {}", path.display());
     }
     if is_wav_file(path) {
-        return measure_wav(path);
+        return measure_wav_window(path, start_sec, end_sec);
     }
+
+    let probed_dur = crate::media_probe::probe_media_metadata(path)
+        .and_then(|info| info.duration_sec)
+        .filter(|d| d.is_finite() && *d > 0.0);
+    let win_start = start_sec.unwrap_or(0.0).max(0.0);
+
+    if let Some(dur) = probed_dur {
+        if win_start >= dur {
+            return Ok(AudioMeter::new(MIX_OUTPUT_SAMPLE_RATE, 2).finish());
+        }
+    }
+
+    if resolve_ffmpeg().is_ok() {
+        return measure_media_via_ffmpeg_pipe(path, win_start, end_sec, probed_dur);
+    }
+
+    #[cfg(feature = "compositor-bridge")]
+    {
+        measure_media_via_compositor_chunks(path, start_sec, end_sec, probed_dur)
+    }
+
+    #[cfg(not(feature = "compositor-bridge"))]
+    {
+        Err(anyhow::anyhow!(
+            "FFmpeg binary not found on PATH or bundled app paths"
+        ))
+    }
+}
+
+fn measure_media_via_ffmpeg_pipe(
+    path: &Path,
+    start_sec: f64,
+    end_sec: Option<f64>,
+    probed_dur: Option<f64>,
+) -> Result<AudioReport> {
     let ffmpeg = resolve_ffmpeg()?;
-    let tmp_wav = temp_wav_path("measure");
     let mut cmd = Command::new(&ffmpeg);
     settings_store::configure_hidden_command(&mut cmd);
     cmd.args([
@@ -624,33 +829,162 @@ pub fn measure_media_audio(path: &Path) -> Result<AudioReport> {
         "-nostdin",
         "-v",
         "error",
-        "-y",
         "-protocol_whitelist",
         "file",
-        "-i",
-    ])
-    .arg(path)
-    .args(["-vn", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"])
-    .arg(&tmp_wav);
-    let out = cmd
-        .output()
+    ]);
+    if start_sec > 5.0 {
+        let pre = (start_sec - 2.0).max(0.0);
+        cmd.args(["-ss", &format!("{pre:.6}"), "-i"])
+            .arg(path)
+            .args(["-ss", &format!("{:.6}", start_sec - pre)]);
+    } else {
+        cmd.arg("-i").arg(path);
+        if start_sec > 0.0 {
+            cmd.args(["-ss", &format!("{start_sec:.6}")]);
+        }
+    }
+    if let Some(req_end) = end_sec {
+        let clamped_end = probed_dur.map_or(req_end, |d| req_end.min(d));
+        let need_t = probed_dur.is_none_or(|d| clamped_end + 1e-3 < d);
+        if need_t {
+            let span = (clamped_end - start_sec).max(0.0);
+            if span <= 0.0 {
+                return Ok(AudioMeter::new(MIX_OUTPUT_SAMPLE_RATE, 2).finish());
+            }
+            cmd.args(["-t", &format!("{span:.6}")]);
+        }
+    }
+    cmd.args(["-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
         .with_context(|| format!("Failed to spawn FFmpeg to decode {}", path.display()))?;
-    if !out.status.success() {
-        let _ = std::fs::remove_file(&tmp_wav);
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let mut stdout = child
+        .stdout
+        .take()
+        .context("Failed to capture FFmpeg stdout")?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .context("Failed to capture FFmpeg stderr")?;
+
+    let mut meter = AudioMeter::new(MIX_OUTPUT_SAMPLE_RATE, 2);
+    let mut read_err: Option<std::io::Error> = None;
+    let stderr_text = std::thread::scope(|scope| {
+        let err_handle = scope.spawn(move || {
+            let mut err_buf = Vec::new();
+            let _ = stderr.read_to_end(&mut err_buf);
+            String::from_utf8_lossy(&err_buf).trim().to_string()
+        });
+
+        let mut buf = vec![0u8; CHUNK_FRAMES * 8];
+        let mut carry = 0usize;
+        loop {
+            match stdout.read(&mut buf[carry..]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let filled = carry + n;
+                    let whole = filled - (filled % 8);
+                    let (frames, _) = buf[..whole].as_chunks::<8>();
+                    for chunk in frames {
+                        let l =
+                            f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64;
+                        let r =
+                            f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as f64;
+                        meter.push(&[l, r]);
+                    }
+                    carry = filled - whole;
+                    if carry > 0 {
+                        buf.copy_within(whole..filled, 0);
+                    }
+                }
+                Err(err) => {
+                    read_err = Some(err);
+                    break;
+                }
+            }
+        }
+        err_handle.join().unwrap_or_default()
+    });
+
+    let status = child.wait()?;
+    if let Some(err) = read_err {
+        return Err(err).with_context(|| {
+            format!("Failed reading FFmpeg audio stream from {}", path.display())
+        });
+    }
+    if !status.success() {
         bail!(
             "FFmpeg failed to extract audio from {}: {}",
             path.display(),
-            if stderr.is_empty() {
-                format!("exit status {}", out.status)
+            if stderr_text.is_empty() {
+                format!("exit status {status}")
             } else {
-                stderr
+                stderr_text
             }
         );
     }
-    let res = measure_wav(&tmp_wav);
-    let _ = std::fs::remove_file(&tmp_wav);
-    res
+
+    let mut report = meter.finish();
+    if start_sec > 0.0 {
+        for span in &mut report.silences {
+            span.start_sec += start_sec;
+            span.end_sec += start_sec;
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(feature = "compositor-bridge")]
+fn measure_media_via_compositor_chunks(
+    path: &Path,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+    probed_dur: Option<f64>,
+) -> Result<AudioReport> {
+    let Some(known_dur) = probed_dur.filter(|d| d.is_finite() && *d > 0.0) else {
+        bail!(
+            "Could not determine finite audio duration for {} without FFmpeg",
+            path.display()
+        );
+    };
+    let Some((win_start, win_end)) = resolve_bounded_span(start_sec, end_sec, Some(known_dur))
+    else {
+        return Ok(AudioMeter::new(MIX_OUTPUT_SAMPLE_RATE, 2).finish());
+    };
+    let windows = plan_decode_windows(win_start, win_end, MAX_DECODE_WINDOW_SEC);
+    if windows.is_empty() {
+        return Ok(AudioMeter::new(MIX_OUTPUT_SAMPLE_RATE, 2).finish());
+    }
+    let path_str = path.to_string_lossy().into_owned();
+    let mut saw_audio = false;
+    let mut report =
+        measure_chunked_stereo_windows(MIX_OUTPUT_SAMPLE_RATE, &windows, |w_start, w_end| {
+            debug_assert!(w_end - w_start <= MAX_DECODE_WINDOW_SEC + 1e-6);
+            match openscreen_compositor::audio::decode_clip_audio(&path_str, w_start, w_end)? {
+                None => Ok(None),
+                Some(planar) => {
+                    saw_audio = true;
+                    let mut planes = planar.into_iter();
+                    let left = planes.next().unwrap_or_default();
+                    let right = planes.next().unwrap_or_else(|| left.clone());
+                    Ok(Some((left, right)))
+                }
+            }
+        })?;
+    if !saw_audio {
+        bail!("No decodable audio stream found in {}", path.display());
+    }
+    if win_start > 0.0 {
+        for span in &mut report.silences {
+            span.start_sec += win_start;
+            span.end_sec += win_start;
+        }
+    }
+    Ok(report)
 }
 
 /// Map programme-clock silence spans back onto the document's RAW ruler seconds, splitting
@@ -711,18 +1045,40 @@ pub fn map_silences_to_ruler(doc: &AxcutDocument, silences: &[SilenceSpan]) -> V
     out
 }
 
-/// Render a project's mixed audio into a temp WAV, measure it, map silences to ruler seconds,
-/// and remove the temp WAV.
+/// Stream-measure a project's mixed audio in bounded O(1) RAM and map silences
+/// back onto ruler seconds (never writes temporary WAVs or allocates unbounded PCM).
 pub fn measure_document_audio(doc: &AxcutDocument, audio_id: Option<&str>) -> Result<AudioReport> {
-    let tmp_wav = temp_wav_path("doc-report");
-    let render_res = render_document_audio_wav(doc, &tmp_wav, audio_id);
-    if let Err(err) = render_res {
-        let _ = std::fs::remove_file(&tmp_wav);
-        return Err(err);
+    measure_document_audio_window(doc, audio_id, None, None)
+}
+
+/// Stream-measure a bounded `[start_sec, end_sec)` programme window of a project's
+/// mixed audio (or one soloed `audio_id` track). Omitted or oversized `end_sec`
+/// (e.g. `86_400.0` or `999_999.0`) clamps safely to the real programme duration.
+pub fn measure_document_audio_window(
+    doc: &AxcutDocument,
+    audio_id: Option<&str>,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+) -> Result<AudioReport> {
+    validate_window_bounds(start_sec, end_sec)?;
+    let mut meter = AudioMeter::new(MIX_OUTPUT_SAMPLE_RATE, MIX_OUTPUT_CHANNELS as u16);
+    let (win_start_sec, _frames) =
+        stream_document_audio_mix(doc, audio_id, start_sec, end_sec, |left, right| {
+            let frames = left.len().min(right.len());
+            for i in 0..frames {
+                let l = left[i].clamp(-1.0, 1.0) as f64;
+                let r = right[i].clamp(-1.0, 1.0) as f64;
+                meter.push(&[l, r]);
+            }
+            Ok(())
+        })?;
+    let mut report = meter.finish();
+    if win_start_sec > 0.0 {
+        for span in &mut report.silences {
+            span.start_sec += win_start_sec;
+            span.end_sec += win_start_sec;
+        }
     }
-    let measured = measure_wav(&tmp_wav);
-    let _ = std::fs::remove_file(&tmp_wav);
-    let mut report = measured?;
     report.silences = map_silences_to_ruler(doc, &report.silences);
     Ok(report)
 }
@@ -732,13 +1088,41 @@ pub fn render_document_mix_wav(doc: &AxcutDocument, output_wav: &Path) -> Result
     render_document_audio_wav(doc, output_wav, None)
 }
 
-/// Render either the full mixed programme audio (`audio_id = None`) or a single soloed
-/// imported track (`audio_id = Some(id)`) of `doc` to a 48 kHz stereo 16-bit PCM WAV file.
-pub fn render_document_audio_wav(
+fn resolve_programme_duration_sec(work_doc: &AxcutDocument) -> f64 {
+    let speeds = doc_speed_spans(work_doc);
+    let total_prog_sec = total_programme_duration_sec(
+        &work_doc.timeline.clips,
+        &work_doc.timeline.trim_ranges,
+        &speeds,
+    );
+    let dur = if total_prog_sec > 0.0 {
+        total_prog_sec
+    } else {
+        // Audio-only document fallback: cover tracks up to their max end_ms.
+        work_doc
+            .audio_tracks
+            .iter()
+            .filter(|t| !t.muted)
+            .map(|t| (t.end_ms / 1000.0).max(0.0))
+            .fold(0.0_f64, f64::max)
+    };
+    if dur.is_finite() {
+        dur.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn stream_document_audio_mix<F>(
     doc: &AxcutDocument,
-    output_wav: &Path,
     audio_id: Option<&str>,
-) -> Result<()> {
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+    mut on_chunk: F,
+) -> Result<(f64, usize)>
+where
+    F: FnMut(&[f32], &[f32]) -> Result<()>,
+{
     let mut effective_doc;
     let mute_recording;
     let work_doc: &AxcutDocument = if let Some(target_id) = audio_id {
@@ -757,38 +1141,38 @@ pub fn render_document_audio_wav(
     };
 
     let speeds = doc_speed_spans(work_doc);
-    let total_prog_sec = total_programme_duration_sec(
-        &work_doc.timeline.clips,
-        &work_doc.timeline.trim_ranges,
-        &speeds,
-    );
-    let fallback_dur = if total_prog_sec > 0.0 {
-        total_prog_sec
-    } else {
-        // Audio-only document fallback: cover tracks up to their max end_ms.
-        work_doc
-            .audio_tracks
-            .iter()
-            .filter(|t| !t.muted)
-            .map(|t| (t.end_ms / 1000.0).max(0.0))
-            .fold(0.0_f64, f64::max)
-    };
+    let fallback_dur = resolve_programme_duration_sec(work_doc);
+    let (win_start_sec, win_end_sec) =
+        resolve_bounded_span(start_sec, end_sec, Some(fallback_dur)).unwrap_or((0.0, 0.0));
 
-    let total_frames = (fallback_dur * (MIX_OUTPUT_SAMPLE_RATE as f64))
-        .round()
-        .max(0.0) as usize;
-    let mut out_l = vec![0.0_f32; total_frames];
-    let mut out_r = vec![0.0_f32; total_frames];
+    let sr_f = MIX_OUTPUT_SAMPLE_RATE as f64;
+    let start_frame = (win_start_sec * sr_f).floor().max(0.0) as usize;
+    let end_frame = (win_end_sec * sr_f).round().max(0.0) as usize;
+    let total_frames = end_frame.saturating_sub(start_frame);
 
-    if total_frames > 0 {
-        let mut cache: HashMap<String, Option<StereoPcm48k>> = HashMap::new();
-        let kept = kept_raw_spans(&work_doc.timeline.clips, &work_doc.timeline.trim_ranges);
-        let sr_f = MIX_OUTPUT_SAMPLE_RATE as f64;
-        // Step in <= 5 ms blocks, snapped to exact cut/speed/mute/narration boundaries.
-        const MAX_BLOCK_FRAMES: usize = 240;
+    if total_frames == 0 {
+        return Ok(((start_frame as f64) / sr_f, 0));
+    }
 
-        let mut frame_idx = 0usize;
-        while frame_idx < total_frames {
+    let mut cache = AssetAudioWindowCache::new();
+    let mut voice_mult_cache: HashMap<String, f32> = HashMap::new();
+    let kept = kept_raw_spans(&work_doc.timeline.clips, &work_doc.timeline.trim_ranges);
+    // Step in <= 5 ms blocks, snapped to exact cut/speed/mute/narration boundaries.
+    const MAX_BLOCK_FRAMES: usize = 240;
+
+    let buf_cap = total_frames.min(MIX_STREAM_CHUNK_FRAMES);
+    let mut chunk_l = vec![0.0_f32; buf_cap];
+    let mut chunk_r = vec![0.0_f32; buf_cap];
+
+    let mut abs_frame = start_frame;
+    while abs_frame < end_frame {
+        let chunk_len = (end_frame - abs_frame).min(buf_cap);
+        chunk_l[..chunk_len].fill(0.0);
+        chunk_r[..chunk_len].fill(0.0);
+
+        let mut local = 0usize;
+        while local < chunk_len {
+            let frame_idx = abs_frame + local;
             let prog_sec = (frame_idx as f64) / sr_f;
             let raw_sec = if kept.is_empty() {
                 prog_sec
@@ -805,37 +1189,29 @@ pub fn render_document_audio_wav(
                 .unwrap_or(MAX_BLOCK_FRAMES);
             let block_len = MAX_BLOCK_FRAMES
                 .min(boundary_frames)
-                .min(total_frames - frame_idx)
+                .min(chunk_len - local)
                 .max(1);
 
             let mut plan = resolve_audio_mix(work_doc, raw_sec, mute_recording);
             duck_music(&mut plan);
 
-            // Apply live voice loudness leveling matching `live_mix.rs`.
-            let voice_mult = |asset_id: &str| -> f32 {
-                if let Some((_, heard_as)) = crate::take_sounds::planned(work_doc, asset_id) {
-                    let resolved = settings_store::resolve_bundled_asset_path(&heard_as);
-                    if Path::new(&resolved).is_file() {
-                        return crate::clip_wave::heard_gain(&resolved);
-                    }
-                }
-                1.0
-            };
-
             if !plan.primary_muted && plan.primary_gain > 0.0 {
                 if let (Some(asset_id), Some(src_start)) =
                     (plan.primary_asset_id.as_deref(), plan.source_time_sec)
                 {
-                    let gain = plan.primary_gain * voice_mult(asset_id);
+                    let mult = cached_voice_mult(work_doc, asset_id, &mut voice_mult_cache);
+                    let gain = plan.primary_gain * mult;
                     let rate = plan.playback_rate.max(0.01);
-                    if let Some(pcm) = load_asset_pcm(work_doc, asset_id, &mut cache)? {
-                        mix_block(
-                            pcm,
+                    let src_end = src_start + ((block_len as f64) * rate) / sr_f;
+                    if let Some(window) = cache.window_for(work_doc, asset_id, src_start, src_end)?
+                    {
+                        mix_block_window(
+                            window,
                             src_start,
                             rate,
                             gain,
-                            &mut out_l[frame_idx..frame_idx + block_len],
-                            &mut out_r[frame_idx..frame_idx + block_len],
+                            &mut chunk_l[local..local + block_len],
+                            &mut chunk_r[local..local + block_len],
                         );
                     }
                 }
@@ -847,26 +1223,139 @@ pub fn render_document_audio_wav(
                 }
                 let mut gain = track.gain;
                 if track.kind == AudioSourceKind::Voiceover {
-                    gain *= voice_mult(&track.asset_id);
+                    gain *= cached_voice_mult(work_doc, &track.asset_id, &mut voice_mult_cache);
                 }
                 let rate = track.playback_rate.max(0.01);
-                if let Some(pcm) = load_asset_pcm(work_doc, &track.asset_id, &mut cache)? {
-                    mix_block(
-                        pcm,
-                        track.source_time_sec,
+                let src_start = track.source_time_sec;
+                let src_end = src_start + ((block_len as f64) * rate) / sr_f;
+                if let Some(window) =
+                    cache.window_for(work_doc, &track.asset_id, src_start, src_end)?
+                {
+                    mix_block_window(
+                        window,
+                        src_start,
                         rate,
                         gain,
-                        &mut out_l[frame_idx..frame_idx + block_len],
-                        &mut out_r[frame_idx..frame_idx + block_len],
+                        &mut chunk_l[local..local + block_len],
+                        &mut chunk_r[local..local + block_len],
                     );
                 }
             }
 
-            frame_idx += block_len;
+            local += block_len;
         }
+
+        on_chunk(&chunk_l[..chunk_len], &chunk_r[..chunk_len])?;
+        abs_frame += chunk_len;
     }
 
-    write_stereo_wav_atomic(output_wav, MIX_OUTPUT_SAMPLE_RATE, &out_l, &out_r)
+    Ok(((start_frame as f64) / sr_f, total_frames))
+}
+
+fn cached_voice_mult(
+    work_doc: &AxcutDocument,
+    asset_id: &str,
+    cache: &mut HashMap<String, f32>,
+) -> f32 {
+    if let Some(&v) = cache.get(asset_id) {
+        return v;
+    }
+    let mult = if let Some((_, heard_as)) = crate::take_sounds::planned(work_doc, asset_id) {
+        let resolved = settings_store::resolve_bundled_asset_path(&heard_as);
+        if Path::new(&resolved).is_file() {
+            crate::clip_wave::heard_gain(&resolved)
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+    cache.insert(asset_id.to_owned(), mult);
+    mult
+}
+
+fn build_pcm16_stereo_wav_header(sample_rate: u32, frames: usize) -> [u8; 44] {
+    let data_bytes_u64 = (frames as u64) * (MIX_OUTPUT_CHANNELS as u64) * 2;
+    let data_bytes = u32::try_from(data_bytes_u64).unwrap_or(0xffff_ffff);
+    let riff_size = data_bytes.saturating_add(36);
+
+    let mut header = [0u8; 44];
+    header[0..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    header[8..12].copy_from_slice(b"WAVE");
+    header[12..16].copy_from_slice(b"fmt ");
+    header[16..20].copy_from_slice(&16u32.to_le_bytes());
+    header[20..22].copy_from_slice(&WAVE_FORMAT_PCM.to_le_bytes());
+    header[22..24].copy_from_slice(&(MIX_OUTPUT_CHANNELS as u16).to_le_bytes());
+    header[24..28].copy_from_slice(&sample_rate.to_le_bytes());
+    let byte_rate = sample_rate * (MIX_OUTPUT_CHANNELS as u32) * 2;
+    header[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+    let block_align = (MIX_OUTPUT_CHANNELS as u16) * 2;
+    header[32..34].copy_from_slice(&block_align.to_le_bytes());
+    header[34..36].copy_from_slice(&16u16.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+    header
+}
+
+/// Render either the full mixed programme audio (`audio_id = None`) or a single soloed
+/// imported track (`audio_id = Some(id)`) of `doc` to a 48 kHz stereo 16-bit PCM WAV file
+/// using bounded streaming memory.
+pub fn render_document_audio_wav(
+    doc: &AxcutDocument,
+    output_wav: &Path,
+    audio_id: Option<&str>,
+) -> Result<()> {
+    let parent = output_wav.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let partial = parent.join(format!(
+        ".openscreen-wav-{}-{}.partial.wav",
+        std::process::id(),
+        openscreen_core::store::next_unique_id("wav")
+    ));
+
+    let write_result = (|| -> Result<()> {
+        let mut f = File::create(&partial)?;
+        let placeholder_header = build_pcm16_stereo_wav_header(MIX_OUTPUT_SAMPLE_RATE, 0);
+        f.write_all(&placeholder_header)?;
+
+        let mut pcm_buf = Vec::with_capacity(CHUNK_FRAMES * 4);
+        let mut written_frames = 0usize;
+        stream_document_audio_mix(doc, audio_id, None, None, |left, right| {
+            let frames = left.len().min(right.len());
+            for start in (0..frames).step_by(CHUNK_FRAMES) {
+                let end = (start + CHUNK_FRAMES).min(frames);
+                pcm_buf.clear();
+                for i in start..end {
+                    let ls = (left[i].clamp(-1.0, 1.0) * 32_767.0).round() as i16;
+                    let rs = (right[i].clamp(-1.0, 1.0) * 32_767.0).round() as i16;
+                    pcm_buf.extend_from_slice(&ls.to_le_bytes());
+                    pcm_buf.extend_from_slice(&rs.to_le_bytes());
+                }
+                f.write_all(&pcm_buf)?;
+            }
+            written_frames += frames;
+            Ok(())
+        })?;
+
+        let final_header = build_pcm16_stereo_wav_header(MIX_OUTPUT_SAMPLE_RATE, written_frames);
+        f.seek(SeekFrom::Start(0))?;
+        f.write_all(&final_header)?;
+        f.flush()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&partial);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&partial, output_wav) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(err).with_context(|| {
+            format!("Failed to write output WAV to {}", output_wav.display())
+        });
+    }
+    Ok(())
 }
 
 /// Export the project's mixed audio to `.wav`, `.mp3`, `.m4a`/`.aac`, `.flac`, or `.ogg`.
@@ -987,34 +1476,314 @@ struct StereoPcm48k {
     right: Vec<f32>,
 }
 
-fn mix_block(
-    pcm: &StereoPcm48k,
+struct CachedAudioWindow {
+    start_sec: f64,
+    end_sec: f64,
+    pcm: StereoPcm48k,
+    last_used_tick: u64,
+}
+
+struct AssetAudioState {
+    path: Option<PathBuf>,
+    wav_layout: Option<WavLayout>,
+    known_duration_sec: Option<f64>,
+    has_no_audio: bool,
+    window: Option<CachedAudioWindow>,
+}
+
+struct AssetAudioWindowCache {
+    assets: HashMap<String, AssetAudioState>,
+    tick: u64,
+}
+
+impl AssetAudioWindowCache {
+    fn new() -> Self {
+        Self {
+            assets: HashMap::new(),
+            tick: 0,
+        }
+    }
+
+    fn ensure_asset_state(&mut self, doc: &AxcutDocument, asset_id: &str) -> Result<()> {
+        if self.assets.contains_key(asset_id) {
+            return Ok(());
+        }
+        let state = match resolve_asset_audio_path(doc, asset_id) {
+            None => AssetAudioState {
+                path: None,
+                wav_layout: None,
+                known_duration_sec: None,
+                has_no_audio: true,
+                window: None,
+            },
+            Some(path) => {
+                if !path.is_file() {
+                    bail!(
+                        "Missing source audio media for asset \"{asset_id}\": {}",
+                        path.display()
+                    );
+                }
+                if is_wav_file(&path) {
+                    let mut file = File::open(&path)?;
+                    let file_bytes = file.metadata()?.len();
+                    let layout = read_wav_layout_from_file(&mut file, file_bytes)?;
+                    let dur = wav_layout_duration_sec(layout);
+                    AssetAudioState {
+                        path: Some(path),
+                        wav_layout: Some(layout),
+                        known_duration_sec: (dur > 0.0).then_some(dur),
+                        has_no_audio: dur <= 0.0,
+                        window: None,
+                    }
+                } else {
+                    let probed = crate::media_probe::probe_media_metadata(&path);
+                    let has_no_audio = probed.as_ref().is_some_and(|info| !info.has_audio);
+                    let probed_dur = probed
+                        .and_then(|info| info.duration_sec)
+                        .filter(|d| d.is_finite() && *d > 0.0);
+                    let asset_dur = doc
+                        .assets
+                        .iter()
+                        .find(|a| a.id == asset_id)
+                        .and_then(|a| a.duration_sec)
+                        .filter(|d| d.is_finite() && *d > 0.0);
+                    let ref_dur = max_referenced_source_end_sec(doc, asset_id);
+                    AssetAudioState {
+                        path: Some(path),
+                        wav_layout: None,
+                        known_duration_sec: probed_dur.or(asset_dur).or(ref_dur),
+                        has_no_audio,
+                        window: None,
+                    }
+                }
+            }
+        };
+        self.assets.insert(asset_id.to_owned(), state);
+        Ok(())
+    }
+
+    fn evict_if_full(&mut self, keep_asset_id: &str) {
+        loop {
+            let cached_count = self
+                .assets
+                .values()
+                .filter(|state| state.window.is_some())
+                .count();
+            if cached_count < MAX_CACHED_ASSET_WINDOWS {
+                break;
+            }
+            let oldest_key = self
+                .assets
+                .iter()
+                .filter(|(k, s)| k.as_str() != keep_asset_id && s.window.is_some())
+                .min_by_key(|(_, s)| s.window.as_ref().map_or(u64::MAX, |w| w.last_used_tick))
+                .map(|(k, _)| k.clone());
+            let Some(key) = oldest_key else {
+                break;
+            };
+            if let Some(state) = self.assets.get_mut(&key) {
+                state.window = None;
+            }
+        }
+    }
+
+    fn window_for(
+        &mut self,
+        doc: &AxcutDocument,
+        asset_id: &str,
+        req_start_sec: f64,
+        req_end_sec: f64,
+    ) -> Result<Option<&CachedAudioWindow>> {
+        self.ensure_asset_state(doc, asset_id)?;
+        self.tick = self.tick.wrapping_add(1);
+        let now_tick = self.tick;
+
+        let (needs_decode, path, wav_layout, known_dur) = {
+            let state = self.assets.get_mut(asset_id).expect("asset initialized");
+            if state.has_no_audio {
+                return Ok(None);
+            }
+            if state
+                .known_duration_sec
+                .is_some_and(|dur| req_start_sec >= dur - 1e-6)
+            {
+                return Ok(None);
+            }
+            let eff_req_end = state
+                .known_duration_sec
+                .map_or(req_end_sec, |dur| req_end_sec.min(dur));
+            let one_sample = 1.0 / (MIX_OUTPUT_SAMPLE_RATE as f64);
+            let hit = state.window.as_mut().is_some_and(|w| {
+                let covers_start = req_start_sec >= w.start_sec - 1e-9;
+                let reaches_eof = state
+                    .known_duration_sec
+                    .is_some_and(|dur| w.end_sec >= dur - 1e-6);
+                let covers_end = if reaches_eof {
+                    eff_req_end <= w.end_sec + 1e-6
+                } else {
+                    eff_req_end + one_sample <= w.end_sec
+                };
+                if covers_start && covers_end {
+                    w.last_used_tick = now_tick;
+                    true
+                } else {
+                    false
+                }
+            });
+            if hit {
+                (false, None, None, state.known_duration_sec)
+            } else {
+                (
+                    true,
+                    state.path.clone(),
+                    state.wav_layout,
+                    state.known_duration_sec,
+                )
+            }
+        };
+
+        if needs_decode {
+            let Some(path) = path else {
+                return Ok(None);
+            };
+            let Some((w_start, w_end)) =
+                compute_asset_window_bounds(req_start_sec, known_dur, MAX_DECODE_WINDOW_SEC)
+            else {
+                return Ok(None);
+            };
+
+            // Drop current asset's old window and enforce global cache cap BEFORE
+            // decoding the new window so peak RAM stays strictly < 25 MB.
+            if let Some(state) = self.assets.get_mut(asset_id) {
+                state.window = None;
+            }
+            self.evict_if_full(asset_id);
+
+            let decoded = if let Some(layout) = wav_layout {
+                Some(decode_wav_window_to_stereo_48k(&path, layout, w_start, w_end)?)
+            } else {
+                decode_media_window_to_stereo_48k(&path, w_start, w_end)?
+            };
+
+            let state = self.assets.get_mut(asset_id).expect("asset initialized");
+            match decoded {
+                None => {
+                    state.has_no_audio = true;
+                    return Ok(None);
+                }
+                Some(pcm) => {
+                    state.window = Some(CachedAudioWindow {
+                        start_sec: w_start,
+                        end_sec: w_end,
+                        pcm,
+                        last_used_tick: now_tick,
+                    });
+                }
+            }
+        }
+
+        Ok(self
+            .assets
+            .get(asset_id)
+            .and_then(|state| state.window.as_ref()))
+    }
+}
+
+fn compute_asset_window_bounds(
+    req_start_sec: f64,
+    known_duration_sec: Option<f64>,
+    max_window_sec: f64,
+) -> Option<(f64, f64)> {
+    if !req_start_sec.is_finite() || !max_window_sec.is_finite() || max_window_sec <= 0.0 {
+        return None;
+    }
+    let w_start = req_start_sec.max(0.0);
+    let known = known_duration_sec.filter(|d| d.is_finite() && *d > 0.0);
+    if known.is_some_and(|dur| w_start >= dur - 1e-6) {
+        return None;
+    }
+    // Strictly cap every single decode window to `max_window_sec` (never 86,400s!).
+    let capped_end = w_start + max_window_sec;
+    let w_end = known.map_or(capped_end, |dur| capped_end.min(dur));
+    if w_end <= w_start + 1e-6 {
+        None
+    } else {
+        Some((w_start, w_end))
+    }
+}
+
+fn max_referenced_source_end_sec(doc: &AxcutDocument, asset_id: &str) -> Option<f64> {
+    let mut max_end = 0.0_f64;
+    for clip in &doc.timeline.clips {
+        if clip.asset_id != asset_id {
+            continue;
+        }
+        let end = clip
+            .source_end_sec
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or_else(|| {
+                let tl_len = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.0);
+                clip.source_start_sec.max(0.0) + tl_len
+            });
+        if end.is_finite() {
+            max_end = max_end.max(end);
+        }
+    }
+    for track in &doc.audio_tracks {
+        if track.asset_id != asset_id {
+            continue;
+        }
+        let end = track
+            .source_end_sec
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .or_else(|| {
+                (track.duration_sec.is_finite() && track.duration_sec > 0.0)
+                    .then_some(track.duration_sec)
+            })
+            .unwrap_or_else(|| {
+                let offset = track
+                    .source_start_sec
+                    .unwrap_or((track.offset_ms as f64) / 1000.0)
+                    .max(0.0);
+                let len = ((track.end_ms - track.start_ms) / 1000.0).max(0.0);
+                offset + len
+            });
+        if end.is_finite() {
+            max_end = max_end.max(end);
+        }
+    }
+    (max_end > 0.0).then_some(max_end)
+}
+
+fn mix_block_window(
+    window: &CachedAudioWindow,
     src_start_sec: f64,
     playback_rate: f64,
     gain: f32,
     dst_l: &mut [f32],
     dst_r: &mut [f32],
 ) {
-    let len = pcm.left.len();
+    let len = window.pcm.left.len();
     if len == 0 || dst_l.is_empty() {
         return;
     }
     let sr = MIX_OUTPUT_SAMPLE_RATE as f64;
     let step = playback_rate;
-    let base = src_start_sec * sr;
+    let base = (src_start_sec - window.start_sec) * sr;
     for i in 0..dst_l.len() {
         let pos = base + (i as f64) * step;
-        if pos < 0.0 {
+        if pos < -1e-6 {
             continue;
         }
+        let pos = pos.max(0.0);
         let idx = pos.floor() as usize;
         if idx >= len {
             break;
         }
         let frac = (pos - (idx as f64)) as f32;
         let next = (idx + 1).min(len - 1);
-        let l = pcm.left[idx] + frac * (pcm.left[next] - pcm.left[idx]);
-        let r = pcm.right[idx] + frac * (pcm.right[next] - pcm.right[idx]);
+        let l = window.pcm.left[idx] + frac * (window.pcm.left[next] - window.pcm.left[idx]);
+        let r = window.pcm.right[idx] + frac * (window.pcm.right[next] - window.pcm.right[idx]);
         dst_l[i] += l * gain;
         dst_r[i] += r * gain;
     }
@@ -1034,48 +1803,45 @@ fn resolve_asset_audio_path(doc: &AxcutDocument, asset_id: &str) -> Option<PathB
     Some(PathBuf::from(resolved))
 }
 
-fn load_asset_pcm<'a>(
-    doc: &AxcutDocument,
-    asset_id: &str,
-    cache: &'a mut HashMap<String, Option<StereoPcm48k>>,
-) -> Result<Option<&'a StereoPcm48k>> {
-    if !cache.contains_key(asset_id) {
-        let loaded = match resolve_asset_audio_path(doc, asset_id) {
-            None => None,
-            Some(path) => {
-                if !path.is_file() {
-                    bail!("Missing source audio media for asset \"{asset_id}\": {}", path.display());
-                }
-                decode_file_to_stereo_48k(&path)?
-            }
-        };
-        cache.insert(asset_id.to_owned(), loaded);
+fn decode_media_window_to_stereo_48k(
+    path: &Path,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<Option<StereoPcm48k>> {
+    if !start_sec.is_finite() || !end_sec.is_finite() {
+        return Ok(Some(StereoPcm48k {
+            left: Vec::new(),
+            right: Vec::new(),
+        }));
     }
-    Ok(cache.get(asset_id).and_then(Option::as_ref))
-}
-
-fn decode_file_to_stereo_48k(path: &Path) -> Result<Option<StereoPcm48k>> {
-    if is_wav_file(path) {
-        return decode_wav_to_stereo_48k(path).map(Some);
+    let w_start = start_sec.max(0.0);
+    let w_end = end_sec.min(w_start + MAX_DECODE_WINDOW_SEC);
+    if w_end <= w_start + 1e-6 {
+        return Ok(Some(StereoPcm48k {
+            left: Vec::new(),
+            right: Vec::new(),
+        }));
     }
 
     #[cfg(feature = "compositor-bridge")]
     {
         let path_str = path.to_string_lossy();
-        if let Ok(Some(mut planar)) =
-            openscreen_compositor::audio::decode_clip_audio(&path_str, 0.0, 86_400.0)
-        {
-            let left = planar.first().cloned().unwrap_or_default();
-            let right = if planar.len() >= 2 {
-                planar.swap_remove(1)
-            } else {
-                left.clone()
-            };
-            return Ok(Some(StereoPcm48k { left, right }));
+        match openscreen_compositor::audio::decode_clip_audio(&path_str, w_start, w_end) {
+            Ok(None) => return Ok(None),
+            Ok(Some(planar)) => {
+                let mut planes = planar.into_iter();
+                let left = planes.next().unwrap_or_default();
+                let right = planes.next().unwrap_or_else(|| left.clone());
+                return Ok(Some(StereoPcm48k { left, right }));
+            }
+            Err(_) => {
+                // Fall back to FFmpeg CLI below when the bundled compositor decoder fails.
+            }
         }
     }
 
     let ffmpeg = resolve_ffmpeg()?;
+    let span = w_end - w_start;
     let mut cmd = Command::new(&ffmpeg);
     settings_store::configure_hidden_command(&mut cmd);
     cmd.args([
@@ -1085,10 +1851,30 @@ fn decode_file_to_stereo_48k(path: &Path) -> Result<Option<StereoPcm48k>> {
         "error",
         "-protocol_whitelist",
         "file",
-        "-i",
-    ])
-    .arg(path)
-    .args(["-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "-"]);
+    ]);
+    if w_start > 5.0 {
+        let pre = (w_start - 2.0).max(0.0);
+        cmd.args(["-ss", &format!("{pre:.6}"), "-i"])
+            .arg(path)
+            .args(["-ss", &format!("{:.6}", w_start - pre)]);
+    } else {
+        cmd.arg("-i").arg(path);
+        if w_start > 0.0 {
+            cmd.args(["-ss", &format!("{w_start:.6}")]);
+        }
+    }
+    cmd.args([
+        "-t",
+        &format!("{span:.6}"),
+        "-vn",
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+        "-f",
+        "f32le",
+        "-",
+    ]);
     let out = cmd
         .output()
         .with_context(|| format!("Failed to spawn FFmpeg to decode {}", path.display()))?;
@@ -1105,33 +1891,57 @@ fn decode_file_to_stereo_48k(path: &Path) -> Result<Option<StereoPcm48k>> {
             stderr.trim()
         );
     }
-    let frame_count = out.stdout.len() / 8;
-    let mut left = Vec::with_capacity(frame_count);
-    let mut right = Vec::with_capacity(frame_count);
-    #[allow(clippy::chunks_exact_to_as_chunks)]
-    for chunk in out.stdout.chunks_exact(8) {
+    let (frames, _) = out.stdout.as_chunks::<8>();
+    let mut left = Vec::with_capacity(frames.len());
+    let mut right = Vec::with_capacity(frames.len());
+    for chunk in frames {
         left.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
         right.push(f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));
     }
     Ok(Some(StereoPcm48k { left, right }))
 }
 
-fn decode_wav_to_stereo_48k(path: &Path) -> Result<StereoPcm48k> {
+fn decode_wav_window_to_stereo_48k(
+    path: &Path,
+    layout: WavLayout,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<StereoPcm48k> {
     let mut file = File::open(path)?;
-    let file_bytes = file.metadata()?.len();
-    let layout = read_wav_layout_from_file(&mut file, file_bytes)?;
     let frame_bytes = layout.bytes_per_sample * usize::from(layout.channels);
-    let aligned = layout.data_bytes - (layout.data_bytes % frame_bytes as u64);
-    let frame_count = (aligned / frame_bytes as u64) as usize;
+    let total_src_frames = layout.data_bytes / (frame_bytes as u64);
+    if total_src_frames == 0 || end_sec <= start_sec {
+        return Ok(StereoPcm48k {
+            left: Vec::new(),
+            right: Vec::new(),
+        });
+    }
 
-    let mut raw = vec![0u8; aligned as usize];
-    file.seek(SeekFrom::Start(layout.data_start))?;
+    let sr_src = layout.sample_rate as f64;
+    let w_start = start_sec.max(0.0);
+    let w_end = end_sec.min(w_start + MAX_DECODE_WINDOW_SEC);
+    let src_first = ((w_start * sr_src).floor().max(0.0) as u64).min(total_src_frames);
+    let src_last = ((w_end * sr_src).ceil().max(0.0) as u64 + 1)
+        .min(total_src_frames)
+        .max(src_first);
+    let src_count = (src_last - src_first) as usize;
+    if src_count == 0 {
+        return Ok(StereoPcm48k {
+            left: Vec::new(),
+            right: Vec::new(),
+        });
+    }
+
+    let mut raw = vec![0u8; src_count * frame_bytes];
+    file.seek(SeekFrom::Start(
+        layout.data_start + src_first * (frame_bytes as u64),
+    ))?;
     file.read_exact(&mut raw)?;
 
-    let mut src_l = Vec::with_capacity(frame_count);
-    let mut src_r = Vec::with_capacity(frame_count);
+    let mut src_l = Vec::with_capacity(src_count);
+    let mut src_r = Vec::with_capacity(src_count);
     let ch = usize::from(layout.channels);
-    for f in 0..frame_count {
+    for f in 0..src_count {
         let base = f * frame_bytes;
         let l = decode_sample(layout, &raw[base..base + layout.bytes_per_sample]) as f32;
         let r = if ch >= 2 {
@@ -1144,95 +1954,41 @@ fn decode_wav_to_stereo_48k(path: &Path) -> Result<StereoPcm48k> {
         src_r.push(r);
     }
 
-    if layout.sample_rate == MIX_OUTPUT_SAMPLE_RATE || src_l.is_empty() {
+    let out_len = ((w_end - w_start) * (MIX_OUTPUT_SAMPLE_RATE as f64))
+        .round()
+        .max(0.0) as usize;
+    if layout.sample_rate == MIX_OUTPUT_SAMPLE_RATE {
+        let keep = out_len.min(src_l.len());
+        src_l.truncate(keep);
+        src_r.truncate(keep);
         return Ok(StereoPcm48k {
             left: src_l,
             right: src_r,
         });
     }
 
-    let ratio = (layout.sample_rate as f64) / (MIX_OUTPUT_SAMPLE_RATE as f64);
-    let out_len = ((src_l.len() as f64) / ratio).round().max(1.0) as usize;
     let mut left = Vec::with_capacity(out_len);
     let mut right = Vec::with_capacity(out_len);
     let last = src_l.len() - 1;
+    let out_sr = MIX_OUTPUT_SAMPLE_RATE as f64;
     for i in 0..out_len {
-        let pos = (i as f64) * ratio;
-        let idx = (pos.floor() as usize).min(last);
+        let t = w_start + (i as f64) / out_sr;
+        let rel_pos = t * sr_src - (src_first as f64);
+        if rel_pos < 0.0 {
+            left.push(src_l[0]);
+            right.push(src_r[0]);
+            continue;
+        }
+        let idx = rel_pos.floor() as usize;
+        if idx > last {
+            break;
+        }
         let next = (idx + 1).min(last);
-        let frac = (pos - (idx as f64)) as f32;
+        let frac = (rel_pos - (idx as f64)) as f32;
         left.push(src_l[idx] + frac * (src_l[next] - src_l[idx]));
         right.push(src_r[idx] + frac * (src_r[next] - src_r[idx]));
     }
     Ok(StereoPcm48k { left, right })
-}
-
-fn write_stereo_wav_atomic(
-    output_wav: &Path,
-    sample_rate: u32,
-    left: &[f32],
-    right: &[f32],
-) -> Result<()> {
-    let frames = left.len().min(right.len());
-    let data_bytes_u64 = (frames as u64) * (MIX_OUTPUT_CHANNELS as u64) * 2;
-    let data_bytes = u32::try_from(data_bytes_u64).unwrap_or(0xffff_ffff);
-    let riff_size = data_bytes.saturating_add(36);
-
-    let parent = output_wav.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let partial = parent.join(format!(
-        ".openscreen-wav-{}-{}.partial.wav",
-        std::process::id(),
-        openscreen_core::store::next_unique_id("wav")
-    ));
-
-    let write_result = (|| -> Result<()> {
-        let mut f = File::create(&partial)?;
-        let mut header = [0u8; 44];
-        header[0..4].copy_from_slice(b"RIFF");
-        header[4..8].copy_from_slice(&riff_size.to_le_bytes());
-        header[8..12].copy_from_slice(b"WAVE");
-        header[12..16].copy_from_slice(b"fmt ");
-        header[16..20].copy_from_slice(&16u32.to_le_bytes());
-        header[20..22].copy_from_slice(&WAVE_FORMAT_PCM.to_le_bytes());
-        header[22..24].copy_from_slice(&(MIX_OUTPUT_CHANNELS as u16).to_le_bytes());
-        header[24..28].copy_from_slice(&sample_rate.to_le_bytes());
-        let byte_rate = sample_rate * (MIX_OUTPUT_CHANNELS as u32) * 2;
-        header[28..32].copy_from_slice(&byte_rate.to_le_bytes());
-        let block_align = (MIX_OUTPUT_CHANNELS as u16) * 2;
-        header[32..34].copy_from_slice(&block_align.to_le_bytes());
-        header[34..36].copy_from_slice(&16u16.to_le_bytes());
-        header[36..40].copy_from_slice(b"data");
-        header[40..44].copy_from_slice(&data_bytes.to_le_bytes());
-        f.write_all(&header)?;
-
-        let mut buf = Vec::with_capacity(CHUNK_FRAMES * 4);
-        for start in (0..frames).step_by(CHUNK_FRAMES) {
-            let end = (start + CHUNK_FRAMES).min(frames);
-            buf.clear();
-            for i in start..end {
-                let ls = (left[i].clamp(-1.0, 1.0) * 32_767.0).round() as i16;
-                let rs = (right[i].clamp(-1.0, 1.0) * 32_767.0).round() as i16;
-                buf.extend_from_slice(&ls.to_le_bytes());
-                buf.extend_from_slice(&rs.to_le_bytes());
-            }
-            f.write_all(&buf)?;
-        }
-        f.flush()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_result {
-        let _ = std::fs::remove_file(&partial);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&partial, output_wav) {
-        let _ = std::fs::remove_file(&partial);
-        return Err(err).with_context(|| {
-            format!("Failed to write output WAV to {}", output_wav.display())
-        });
-    }
-    Ok(())
 }
 
 fn is_wav_file(path: &Path) -> bool {
@@ -1681,5 +2437,247 @@ mod tests {
             }
             let _ = std::fs::remove_file(&src);
         }
+    }
+
+    #[test]
+    fn bounded_span_and_window_planner_clamp_omitted_and_oversized_end_sec() {
+        // Omitted endSec and huge endSec (86,400s / 999,999s) must clamp identically.
+        assert_eq!(resolve_bounded_span(None, None, Some(3.5)), Some((0.0, 3.5)));
+        assert_eq!(
+            resolve_bounded_span(Some(0.0), Some(86_400.0), Some(3.5)),
+            Some((0.0, 3.5))
+        );
+        assert_eq!(
+            resolve_bounded_span(Some(0.0), Some(999_999.0), Some(3.5)),
+            Some((0.0, 3.5))
+        );
+        assert_eq!(
+            resolve_bounded_span(Some(10.0), Some(86_400.0), Some(3.5)),
+            Some((10.0, 10.0))
+        );
+
+        // A 2-hour recording splits into <= MAX_DECODE_WINDOW_SEC chunks (never 16.59 GB!).
+        let (s, e) = resolve_bounded_span(None, Some(86_400.0), Some(7_200.0)).unwrap();
+        let windows = plan_decode_windows(s, e, MAX_DECODE_WINDOW_SEC);
+        assert_eq!(windows.len(), 360);
+        for (ws, we) in &windows {
+            assert!(
+                we - ws <= MAX_DECODE_WINDOW_SEC + 1e-9,
+                "window [{ws}, {we}] exceeded MAX_DECODE_WINDOW_SEC"
+            );
+        }
+        assert!((windows.first().unwrap().0 - 0.0).abs() < 1e-9);
+        assert!((windows.last().unwrap().1 - 7_200.0).abs() < 1e-9);
+
+        // Even when duration is unknown or 24h, per-asset decode window never exceeds MAX_DECODE_WINDOW_SEC.
+        let (ws_unknown, we_unknown) =
+            compute_asset_window_bounds(0.0, None, MAX_DECODE_WINDOW_SEC).unwrap();
+        assert!((we_unknown - ws_unknown - MAX_DECODE_WINDOW_SEC).abs() < 1e-9);
+        let (ws_24h, we_24h) =
+            compute_asset_window_bounds(0.0, Some(86_400.0), MAX_DECODE_WINDOW_SEC).unwrap();
+        assert!((we_24h - ws_24h - MAX_DECODE_WINDOW_SEC).abs() < 1e-9);
+        let (ws_short, we_short) =
+            compute_asset_window_bounds(0.0, Some(3.25), MAX_DECODE_WINDOW_SEC).unwrap();
+        assert!((we_short - ws_short - 3.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn chunked_multi_window_accumulation_matches_single_pass_across_boundaries() {
+        let sr = 48_000u32;
+        // 5.0s signal: 1.5s tone + 1.2s silence (crosses 2.0s chunk boundary!) + 2.3s tone.
+        let mut full = tone(-14.0, 1.5, sr, 1_000.0, 0.0);
+        full.extend(silence(1.2, sr));
+        full.extend(tone(-14.0, 2.3, sr, 1_000.0, 0.0));
+
+        // Single-pass reference.
+        let mut ref_meter = AudioMeter::new(sr, 2);
+        for &x in &full {
+            let s = (x as f32) as f64;
+            ref_meter.push(&[s, s]);
+        }
+        let single_pass = ref_meter.finish();
+
+        // Multi-window chunked measurement with 1.0s windows (crossing the silence at 2.0s!).
+        let windows = plan_decode_windows(0.0, 5.0, 1.0);
+        assert_eq!(windows.len(), 5);
+        let chunked = measure_chunked_stereo_windows(sr, &windows, |w_start, w_end| {
+            let a = (w_start * sr as f64).round() as usize;
+            let b = (w_end * sr as f64).round() as usize;
+            let slice: Vec<f32> = full[a..b].iter().map(|&v| v as f32).collect();
+            Ok(Some((slice.clone(), slice)))
+        })
+        .unwrap();
+
+        assert!((chunked.duration_sec - single_pass.duration_sec).abs() < 1e-6);
+        assert!(
+            (chunked.integrated_lufs.unwrap() - single_pass.integrated_lufs.unwrap()).abs() < 1e-6
+        );
+        assert!(
+            (chunked.true_peak_dbtp.unwrap() - single_pass.true_peak_dbtp.unwrap()).abs() < 1e-6
+        );
+        assert!((chunked.rms_dbfs.unwrap() - single_pass.rms_dbfs.unwrap()).abs() < 1e-6);
+        assert_eq!(chunked.silences.len(), 1);
+        assert_eq!(chunked.silences, single_pass.silences);
+        assert!((chunked.silences[0].start_sec - 1.5).abs() < 0.02);
+        assert!((chunked.silences[0].end_sec - 2.7).abs() < 0.02);
+    }
+
+    #[test]
+    fn measure_media_and_document_handle_omitted_and_huge_end_sec_identically() {
+        let mut sig = tone(-14.0, 1.0, 48_000, 1_000.0, 0.0);
+        sig.extend(silence(0.8, 48_000));
+        sig.extend(tone(-14.0, 1.0, 48_000, 1_000.0, 0.0));
+        let wav_path = write_temp_wav(
+            "huge-end-wav",
+            &build_wav(&[&sig, &sig], 48_000, Encoding::S16, false, None),
+        );
+
+        let r_omitted = measure_media_audio(&wav_path).unwrap();
+        let r_86400 = measure_media_audio_window(&wav_path, Some(0.0), Some(86_400.0)).unwrap();
+        let r_999999 = measure_media_audio_window(&wav_path, None, Some(999_999.0)).unwrap();
+        assert_eq!(r_omitted, r_86400);
+        assert_eq!(r_omitted, r_999999);
+        assert!((r_omitted.duration_sec - 2.8).abs() < 0.01);
+        assert_eq!(r_omitted.silences.len(), 1);
+
+        let mut doc = openscreen_core::document::create_empty_document(
+            "aud_huge_end",
+            "Huge EndSec Test",
+            "2026-12-27T00:00:00Z",
+        );
+        doc.assets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "a1",
+                "kind": "video",
+                "label": "clip.wav",
+                "originalPath": wav_path.to_string_lossy().into_owned(),
+                "durationSec": 2.8
+            }))
+            .unwrap(),
+        );
+        doc.timeline.clips.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "c1",
+                "assetId": "a1",
+                "sourceStartSec": 0.0,
+                "sourceEndSec": 2.8,
+                "timelineStartSec": 0.0,
+                "timelineEndSec": 2.8,
+                "origin": "user"
+            }))
+            .unwrap(),
+        );
+
+        let d_omitted = measure_document_audio(&doc, None).unwrap();
+        let d_86400 =
+            measure_document_audio_window(&doc, None, Some(0.0), Some(86_400.0)).unwrap();
+        let d_999999 =
+            measure_document_audio_window(&doc, None, None, Some(999_999.0)).unwrap();
+        assert_eq!(d_omitted, d_86400);
+        assert_eq!(d_omitted, d_999999);
+        assert!((d_omitted.duration_sec - 2.8).abs() < 0.01);
+        // Document mix must match standalone file measurement identically (edge-straddling
+        // 400ms BS.1770 blocks around the 0.8s silence shift integrated LUFS slightly below -14).
+        let doc_lufs = d_omitted.integrated_lufs.unwrap();
+        let wav_lufs = r_omitted.integrated_lufs.unwrap();
+        assert!(
+            (doc_lufs - wav_lufs).abs() < 0.05,
+            "doc LUFS ({doc_lufs:.3}) should match WAV LUFS ({wav_lufs:.3})"
+        );
+        assert!(
+            (-16.0..=-13.5).contains(&doc_lufs),
+            "unexpected doc LUFS: {doc_lufs:.3}"
+        );
+        assert_eq!(d_omitted.silences.len(), 1);
+
+        // Also test a real non-WAV container (.m4a) inside a project document (the exact
+        // RC12 OOM code path where `decode_clip_audio(path, 0.0, 86_400.0)` previously crashed).
+        if resolve_ffmpeg().is_ok() {
+            let m4a_path = std::env::temp_dir().join(format!(
+                "openscreen-ar-nonwav-{}-{}.m4a",
+                std::process::id(),
+                openscreen_core::store::next_unique_id("m")
+            ));
+            export_audio_file(&doc, &m4a_path, "m4a").unwrap();
+
+            let m_omitted = measure_media_audio(&m4a_path).unwrap();
+            let m_86400 =
+                measure_media_audio_window(&m4a_path, Some(0.0), Some(86_400.0)).unwrap();
+            assert!((m_omitted.duration_sec - m_86400.duration_sec).abs() < 0.02);
+            assert!(
+                (m_omitted.integrated_lufs.unwrap() - m_86400.integrated_lufs.unwrap()).abs()
+                    < 0.05
+            );
+
+            doc.assets[0].original_path = m4a_path.to_string_lossy().into_owned();
+            doc.assets[0].duration_sec = None; // verify probing + bounded window without asset duration
+            let dm_omitted = measure_document_audio(&doc, None).unwrap();
+            let dm_86400 =
+                measure_document_audio_window(&doc, None, Some(0.0), Some(86_400.0)).unwrap();
+            assert_eq!(dm_omitted, dm_86400);
+            assert!((dm_omitted.duration_sec - 2.8).abs() < 0.02);
+            assert!(
+                (dm_omitted.integrated_lufs.unwrap() - m_omitted.integrated_lufs.unwrap()).abs()
+                    < 0.5,
+                "doc m4a LUFS ({:?}) vs file m4a LUFS ({:?})",
+                dm_omitted.integrated_lufs,
+                m_omitted.integrated_lufs
+            );
+
+            let _ = std::fs::remove_file(&m4a_path);
+        }
+
+        let _ = std::fs::remove_file(&wav_path);
+    }
+
+    #[test]
+    fn document_mix_streams_across_multiple_decode_windows_accurately() {
+        // 22.0s audio (> MAX_DECODE_WINDOW_SEC = 20.0s) with a 1.5s silence crossing
+        // the 20.0s window boundary (`19.5s..21.0s`).
+        let mut sig = tone(-14.0, 19.5, 48_000, 1_000.0, 0.0);
+        sig.extend(silence(1.5, 48_000));
+        sig.extend(tone(-14.0, 1.0, 48_000, 1_000.0, 0.0));
+        let wav_path = write_temp_wav(
+            "multi-win-22s",
+            &build_wav(&[&sig, &sig], 48_000, Encoding::S16, false, None),
+        );
+
+        let mut doc = openscreen_core::document::create_empty_document(
+            "aud_multi_win",
+            "Multi Window 22s",
+            "2026-12-27T00:00:00Z",
+        );
+        doc.assets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "a1",
+                "kind": "video",
+                "label": "long.wav",
+                "originalPath": wav_path.to_string_lossy().into_owned(),
+                "durationSec": 22.0
+            }))
+            .unwrap(),
+        );
+        doc.timeline.clips.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "c1",
+                "assetId": "a1",
+                "sourceStartSec": 0.0,
+                "sourceEndSec": 22.0,
+                "timelineStartSec": 0.0,
+                "timelineEndSec": 22.0,
+                "origin": "user"
+            }))
+            .unwrap(),
+        );
+
+        let report = measure_document_audio(&doc, None).unwrap();
+        let _ = std::fs::remove_file(&wav_path);
+
+        assert!((report.duration_sec - 22.0).abs() < 0.01);
+        assert!((report.integrated_lufs.unwrap() - (-14.0)).abs() <= 0.5);
+        assert!((report.true_peak_dbtp.unwrap() - (-14.0)).abs() <= 0.2);
+        assert_eq!(report.silences.len(), 1, "silences={:?}", report.silences);
+        assert!((report.silences[0].start_sec - 19.5).abs() < 0.05);
+        assert!((report.silences[0].end_sec - 21.0).abs() < 0.05);
     }
 }

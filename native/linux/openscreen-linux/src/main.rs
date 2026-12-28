@@ -395,6 +395,8 @@ fn main() -> glib::ExitCode {
                     };
                     let h_slot_for_rec = Rc::clone(&h_slot);
                     let h_slot_for_stop = Rc::clone(&h_slot);
+                    let h_slot_for_quit = Rc::clone(&h_slot);
+                    let app_for_rec_quit = app_ref.clone();
                     let win = OpenScreenAppWindow::build_with_project_path(
                         &app_ref,
                         doc_to_use,
@@ -412,6 +414,25 @@ fn main() -> glib::ExitCode {
                                 hud.record_btn.emit_clicked();
                             }
                         }
+                    }));
+                    win.attach_recording_quit_guard(Rc::new(move |parent, close_editor| {
+                        let Some(hud) = h_slot_for_quit.borrow().clone() else {
+                            return false;
+                        };
+                        if !hud.is_recording_active() {
+                            return false;
+                        }
+                        let hud_close = Rc::clone(&hud);
+                        let app_q = app_for_rec_quit.clone();
+                        hud.guard_recording_quit(
+                            Some(parent),
+                            Rc::new(move || {
+                                hud_close.close_without_prompt();
+                                close_editor();
+                                app_q.quit();
+                            }),
+                        );
+                        true
                     }));
                     win.window.present();
                     *ed_slot.borrow_mut() = Some(win);
@@ -452,12 +473,21 @@ fn main() -> glib::ExitCode {
                 },
                 on_recording_finished: {
                     let ed_slot = Rc::clone(&editor_slot);
+                    let h_slot = Rc::clone(&hud_slot);
                     let open_fn = Rc::clone(&open_studio);
                     let root_ref = projects_root.clone();
                     Rc::new(move |rec, add_to_current| {
+                        let quitting = h_slot
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|h| h.is_saving_before_quit());
                         if add_to_current {
                             if let Some(ed) = ed_slot.borrow().as_ref() {
-                                ed.append_finished_recording(&rec);
+                                if quitting {
+                                    ed.append_finished_recording_for_quit(&rec);
+                                } else {
+                                    ed.append_finished_recording(&rec);
+                                }
                                 let pid = ed.doc.borrow().project.id.clone();
                                 let zooms = ed.doc.borrow().zoom_ranges.len();
                                 ed.notify_mcp_recording_finished(&pid, &rec, zooms);
@@ -483,7 +513,9 @@ fn main() -> glib::ExitCode {
                             if let Some(ed) = ed_slot.borrow().as_ref() {
                                 ed.notify_mcp_recording_finished(&pid, &rec, zooms);
                             }
-                            open_fn(Some(saved_doc), Some(saved_path));
+                            if !quitting {
+                                open_fn(Some(saved_doc), Some(saved_path));
+                            }
                         }
                     })
                 },
@@ -750,14 +782,19 @@ fn main() -> glib::ExitCode {
                             }
                         }
                         TrayAction::Quit => {
-                            let app_quit = app_ref.clone();
-                            let quit = Rc::new(move || match &hud_opt {
-                                Some(h) => h.quit_btn.emit_clicked(),
-                                None => app_quit.quit(),
-                            });
-                            match ed_opt {
-                                Some(ed) => ed.guard_unsaved_changes(quit),
-                                None => quit(),
+                            if let Some(h) = hud_opt {
+                                let parent = ed_opt
+                                    .as_ref()
+                                    .filter(|ed| ed.window.is_visible())
+                                    .map(|ed| ed.window.upcast_ref::<gtk4::Widget>());
+                                h.request_quit_with_parent(parent);
+                            } else {
+                                let app_quit = app_ref.clone();
+                                let quit = Rc::new(move || app_quit.quit());
+                                match ed_opt {
+                                    Some(ed) => ed.guard_unsaved_changes(quit),
+                                    None => quit(),
+                                }
                             }
                         }
                     }
@@ -796,6 +833,9 @@ fn main() -> glib::ExitCode {
                 if let Some(file) = file {
                     let Some((doc, path)) = open_launch_file(&file) else {
                         eprintln!("Could not open {}", file.display());
+                        if let Some(ed) = editor {
+                            ed.show_project_open_error(&file.display().to_string());
+                        }
                         return;
                     };
                     let open_fn = Rc::clone(&open_studio);

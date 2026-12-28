@@ -2024,7 +2024,7 @@ public struct FloatingInspectorView: View {
                     }
                 }
 
-                sliderRow(i18n.string("inspector.size"), value: $controller.composition.cursorScale, range: 1.5...6.0, suffix: "×", scale: 1, resetValue: 3.6, undoComposition: true, palette: p)
+                sliderRow(i18n.string("inspector.size"), value: $controller.composition.cursorScale, range: 0.5...6.0, suffix: "×", scale: 1, resetValue: 3.6, undoComposition: true, palette: p)
                 sliderRow(i18n.string("inspector.smoothing"), value: $controller.composition.cursorSmoothing, range: 0...1, suffix: "%", scale: 100, resetValue: 0.3, undoComposition: true, palette: p)
                 sliderRow(i18n.string("inspector.motionBlur"), value: $controller.composition.cursorMotionBlur, range: 0...1, suffix: "%", scale: 100, resetValue: 0.35, undoComposition: true, palette: p)
 

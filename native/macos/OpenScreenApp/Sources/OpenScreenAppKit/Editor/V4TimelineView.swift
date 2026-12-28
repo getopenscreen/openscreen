@@ -225,7 +225,8 @@ public struct V4TimelineView: View {
         usableTrackWidth: CGFloat,
         isRTL: Bool = false
     ) -> CGFloat {
-        let raw = CGFloat(timeSec * max(1.0, pixelsPerSecond)) - scrollOffsetPx
+        let pps = (pixelsPerSecond.isFinite && pixelsPerSecond > 0) ? pixelsPerSecond : 1.0
+        let raw = CGFloat(timeSec * pps) - scrollOffsetPx
         return isRTL ? (usableTrackWidth - raw) : raw
     }
 
@@ -237,7 +238,8 @@ public struct V4TimelineView: View {
         usableTrackWidth: CGFloat,
         isRTL: Bool = false
     ) -> CGFloat {
-        let rawStart = CGFloat(startSec * max(1.0, pixelsPerSecond)) - scrollOffsetPx
+        let pps = (pixelsPerSecond.isFinite && pixelsPerSecond > 0) ? pixelsPerSecond : 1.0
+        let rawStart = CGFloat(startSec * pps) - scrollOffsetPx
         if isRTL {
             return (usableTrackWidth - rawStart) - width
         }
@@ -502,7 +504,7 @@ public struct V4TimelineView: View {
         usableTrackWidth: CGFloat? = nil,
         isRTL: Bool = false
     ) -> Double {
-        let pps = max(1.0, pixelsPerSecond)
+        let pps = (pixelsPerSecond.isFinite && pixelsPerSecond > 0) ? pixelsPerSecond : 1.0
         if isRTL, let width = usableTrackWidth {
             let mirroredX = width - (viewportX - trackInsetLeft)
             let contentX = mirroredX + scrollOffsetPx

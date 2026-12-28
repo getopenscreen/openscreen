@@ -239,7 +239,7 @@ impl Gpu {
         unsafe {
             let _prev = mt.SetMultithreadProtected(true);
             if !mt.GetMultithreadProtected().as_bool() {
-                bail!("SetMultithreadProtected(TRUE) n'a pas pris sur le device partagé");
+                bail!("SetMultithreadProtected(TRUE) did not take effect on the shared device");
             }
         }
         let feature_level = unsafe { device.GetFeatureLevel() };

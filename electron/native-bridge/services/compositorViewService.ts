@@ -146,10 +146,23 @@ function resolveCursorSpritePaths(
 	return resolved;
 }
 
-/** Where the segmentation model sits under `public/`, and therefore under `dist/` once Vite
- *  has copied it. Resolved here rather than in the renderer: the compositor runs in this
- *  process, and the renderer has no business knowing the on-disk layout. */
-const SEGMENTATION_MODEL_ASSET = "mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx";
+/** Where the bundled segmentation models sit under `public/`, and therefore under `dist/`
+ *  once Vite has copied them. Resolved here rather than in the renderer: the compositor runs in
+ *  this process, and the renderer has no business knowing the on-disk layout. Prefers the
+ *  bundled Apache-2.0 PP-HumanSegV2-Lite 320x192 model and falls back cleanly to the legacy
+ *  MediaPipe landscape model when only the legacy asset is present. */
+const SEGMENTATION_MODEL_ASSETS = [
+	"mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx",
+	"mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
+] as const;
+
+function resolveSegmentationModelPath(): string | null {
+	for (const asset of SEGMENTATION_MODEL_ASSETS) {
+		const resolved = resolveSceneAssetPath(asset);
+		if (resolved) return resolved;
+	}
+	return null;
+}
 
 export function resolveSceneAssetPaths(sceneJson: string): string {
 	try {
@@ -203,7 +216,7 @@ export function resolveSceneAssetPaths(sceneJson: string): string {
 		// compositor rather than failing the scene — same contract as a missing cursor sprite.
 		const effect = scene.webcamEffect;
 		if (effect && typeof effect.mode === "string" && effect.mode !== "none") {
-			const resolved = resolveSceneAssetPath(SEGMENTATION_MODEL_ASSET);
+			const resolved = resolveSegmentationModelPath();
 			if (resolved) {
 				effect.modelPath = resolved;
 				changed = true;
@@ -624,7 +637,7 @@ export class CompositorViewService {
 		}
 		// The model is resolved by this process, not the addon, so it is checked here — and it
 		// is the same lookup `resolveSceneAssetPaths` performs, so the two cannot disagree.
-		return resolveSceneAssetPath(SEGMENTATION_MODEL_ASSET) ? "ready" : "no-model";
+		return resolveSegmentationModelPath() ? "ready" : "no-model";
 	}
 
 	/** Checks an agent-written effect's WGSL in the compositor (`docs/shader-effects.md`, E.3): the
@@ -657,7 +670,7 @@ export class CompositorViewService {
 	 *  `null` when the addon (or this version of it) or the model is missing. */
 	async segmentFrame(rgba: Uint8Array): Promise<Uint8Array | null> {
 		const addon = this.ensureAddon();
-		const modelPath = resolveSceneAssetPath(SEGMENTATION_MODEL_ASSET);
+		const modelPath = resolveSegmentationModelPath();
 		if (!addon?.segmentFrame || !modelPath) {
 			return null;
 		}

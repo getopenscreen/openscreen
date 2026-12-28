@@ -756,6 +756,18 @@ describe("resolveSceneAssetPaths", () => {
 		);
 	});
 
+	it("prefers the bundled PP-HumanSegV2-Lite model when both models are staged", () => {
+		const proPath = path.join(
+			resources,
+			"mediapipe",
+			"selfie_segmentation",
+			"pp_humansegv2_lite_320x192.onnx",
+		);
+		fs.writeFileSync(proPath, "onnx-pro");
+		const out = resolved({ webcamEffect: { mode: "transparent" } });
+		expect(out.webcamEffect.modelPath).toBe(proPath);
+	});
+
 	it("leaves the model path alone when no effect is requested", () => {
 		expect(resolved({ webcamEffect: { mode: "none" } }).webcamEffect.modelPath).toBeUndefined();
 		expect(resolved({ background: { kind: "color", color: "#000" } }).webcamEffect).toBeUndefined();

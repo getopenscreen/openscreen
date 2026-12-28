@@ -93,6 +93,10 @@ foreach ($shape in $DefaultExtraCursorShapes) {
     $PublicAssetMappings += [ordered]@{ Rel = "public/cursors/default/$shape.png"; Src = Join-Path $RepoRoot "public\cursors\default\$shape.png" }
 }
 $PublicAssetMappings += [ordered]@{
+    Rel = "public/mediapipe/selfie_segmentation/pp_humansegv2_lite_320x192.onnx"
+    Src = Join-Path $RepoRoot "public\mediapipe\selfie_segmentation\pp_humansegv2_lite_320x192.onnx"
+}
+$PublicAssetMappings += [ordered]@{
     Rel = "public/mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx"
     Src = Join-Path $RepoRoot "public\mediapipe\selfie_segmentation\selfie_segmentation_landscape.onnx"
 }

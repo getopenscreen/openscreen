@@ -208,15 +208,38 @@ inline float3 sample_yuv_709_limited_level(float2 uv,
     return yuv709_limited(texY.sample(samp, uv, level(0.0)).r, texUV.sample(samp, uv, level(0.0)).rg);
 }
 
+inline float eval_webcam_mask_inv(float2 uv,
+                                  float2 inv_valid_uv,
+                                  float3 rgb,
+                                  texture2d<float, access::sample> texMask)
+{
+    float2 mask_uv = clamp(uv * inv_valid_uv, float2(0.0), float2(1.0));
+    float4 gf = texMask.sample(samp, mask_uv, level(0.0));
+    float raw_m = dot(gf.rgb, rgb) + gf.a;
+    return clamp((raw_m - 0.06) * (1.0 / 0.88), 0.0, 1.0);
+}
+
 inline float eval_webcam_mask(float2 uv,
                               float2 valid_uv,
                               float3 rgb,
                               texture2d<float, access::sample> texMask)
 {
-    float2 mask_uv = clamp(uv / valid_uv, float2(0.0), float2(1.0));
-    float4 gf = texMask.sample(samp, mask_uv, level(0.0));
-    float raw_m = dot(gf.rgb, rgb) + gf.a;
-    return clamp((raw_m - 0.06) / 0.88, 0.0, 1.0);
+    return eval_webcam_mask_inv(uv, 1.0 / valid_uv, rgb, texMask);
+}
+
+inline float3 sample_yuv_level(float2 uv,
+                               texture2d<float, access::sample> texY,
+                               texture2d<float, access::sample> texUV)
+{
+    float4 y = texY.sample(samp, uv, level(0.0));
+    float4 c = texUV.sample(samp, uv, level(0.0));
+    bool full = c.b > 0.5;
+    bool ten_bit = y.a < 0.5;
+    if (y.g > 0.5)
+        return yuv_matrix(y.r, c.rg, float4(1.402, 0.344136, 0.714136, 1.772), full, ten_bit);
+    if (y.b > 0.5)
+        return yuv_matrix(y.r, c.rg, float4(1.4746, 0.164553, 0.571353, 1.8814), full, ten_bit);
+    return full ? yuv709_full(y.r, c.rg) : yuv709_limited(y.r, c.rg);
 }
 
 // `texture2d<float>::sample` rend TOUJOURS un `float4` en MSL, là où le HLSL
@@ -528,16 +551,39 @@ inline float3 decontaminate_webcam_edge(float2 uv,
                                         texture2d<float, access::sample> texMask)
 {
     float2 max_uv = max(valid_uv - texel_uv, float2(0.0));
-    float3 fg_sum = float3(0.0);
-    float w_sum = 0.0;
-    for (int k = 0; k < 8; k++)
+    float2 inv_valid_uv = 1.0 / valid_uv;
+    float2 tap0 = clamp(uv + DECONTAM_OFFSETS[0] * texel_uv, float2(0.0), max_uv);
+    float4 y0 = texY.sample(samp, tap0, level(0.0));
+    float4 c0 = texUV.sample(samp, tap0, level(0.0));
+    bool fast709 = (y0.g <= 0.5 && y0.b <= 0.5 && c0.b <= 0.5);
+    float3 rgb0 = fast709 ? yuv709_limited(y0.r, c0.rg) : sample_yuv_level(tap0, texY, texUV);
+    float a0 = eval_webcam_mask_inv(tap0, inv_valid_uv, rgb0, texMask);
+    float w0 = clamp((a0 - 0.80) * 5.0, 0.0, 1.0);
+    float3 fg_sum = rgb0 * w0;
+    float w_sum = w0;
+    if (fast709)
     {
-        float2 tap_uv = clamp(uv + DECONTAM_OFFSETS[k] * texel_uv, float2(0.0), max_uv);
-        float3 nb_rgb = sample_yuv(tap_uv, texY, texUV);
-        float nb_alpha = eval_webcam_mask(tap_uv, valid_uv, nb_rgb, texMask);
-        float w = clamp((nb_alpha - 0.80) * 5.0, 0.0, 1.0);
-        fg_sum += nb_rgb * w;
-        w_sum += w;
+        for (int k = 1; k < 8; k++)
+        {
+            float2 tap_uv = clamp(uv + DECONTAM_OFFSETS[k] * texel_uv, float2(0.0), max_uv);
+            float3 nb_rgb = sample_yuv_709_limited_level(tap_uv, texY, texUV);
+            float nb_alpha = eval_webcam_mask_inv(tap_uv, inv_valid_uv, nb_rgb, texMask);
+            float w = clamp((nb_alpha - 0.80) * 5.0, 0.0, 1.0);
+            fg_sum += nb_rgb * w;
+            w_sum += w;
+        }
+    }
+    else
+    {
+        for (int k = 1; k < 8; k++)
+        {
+            float2 tap_uv = clamp(uv + DECONTAM_OFFSETS[k] * texel_uv, float2(0.0), max_uv);
+            float3 nb_rgb = sample_yuv_level(tap_uv, texY, texUV);
+            float nb_alpha = eval_webcam_mask_inv(tap_uv, inv_valid_uv, nb_rgb, texMask);
+            float w = clamp((nb_alpha - 0.80) * 5.0, 0.0, 1.0);
+            fg_sum += nb_rgb * w;
+            w_sum += w;
+        }
     }
     if (w_sum > 1e-4)
     {
@@ -573,6 +619,7 @@ inline float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2
     float max_r_px = max(intensity, 0.0) * 22.0 + 1.5;
     float2 texel_uv = valid_uv / max(qpx, float2(1.0));
     float2 max_uv = max(valid_uv - texel_uv, float2(0.0));
+    float2 inv_valid_uv = 1.0 / valid_uv;
     float2 step = max_r_px * texel_uv;
     float noise = fract(52.9829189 * fract(0.06711056 * local_px.x + 0.00583715 * local_px.y));
     float angle = noise * 6.2831853;
@@ -585,7 +632,7 @@ inline float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2
     float4 y0 = texY.sample(samp, uv0, level(0.0));
     float4 c0 = texUV.sample(samp, uv0, level(0.0));
     bool fast709 = (y0.g <= 0.5 && y0.b <= 0.5 && c0.b <= 0.5);
-    float3 rgb0 = fast709 ? yuv709_limited(y0.r, c0.rg) : sample_yuv(uv0, texY, texUV);
+    float3 rgb0 = fast709 ? yuv709_limited(y0.r, c0.rg) : sample_yuv_level(uv0, texY, texUV);
     float m0;
     if (use_chroma)
     {
@@ -593,7 +640,7 @@ inline float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2
     }
     else
     {
-        m0 = eval_webcam_mask(uv0, valid_uv, rgb0, texMask);
+        m0 = eval_webcam_mask_inv(uv0, inv_valid_uv, rgb0, texMask);
     }
     float bg_w0 = w0 * (1.0 - m0);
     float3 sum = rgb0 * bg_w0;
@@ -616,7 +663,7 @@ inline float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2
             }
             else
             {
-                tap_mask = eval_webcam_mask(tap_uv, valid_uv, tap_rgb, texMask);
+                tap_mask = eval_webcam_mask_inv(tap_uv, inv_valid_uv, tap_rgb, texMask);
             }
             float bg_w = w * (1.0 - tap_mask);
             sum += tap_rgb * bg_w;
@@ -633,7 +680,7 @@ inline float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2
             float w = VOGEL_TAPS[k].z;
             float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
             float2 tap_uv = clamp(uv + rot_p * step, float2(0.0), max_uv);
-            float3 tap_rgb = sample_yuv(tap_uv, texY, texUV);
+            float3 tap_rgb = sample_yuv_level(tap_uv, texY, texUV);
             float tap_mask;
             if (use_chroma)
             {
@@ -641,7 +688,7 @@ inline float3 blur_webcam_bg(float2 uv, float2 valid_uv, float intensity, float2
             }
             else
             {
-                tap_mask = eval_webcam_mask(tap_uv, valid_uv, tap_rgb, texMask);
+                tap_mask = eval_webcam_mask_inv(tap_uv, inv_valid_uv, tap_rgb, texMask);
             }
             float bg_w = w * (1.0 - tap_mask);
             sum += tap_rgb * bg_w;
@@ -4298,7 +4345,10 @@ fragment float4 ps_main(VSOut i [[stage_in]],
             }
             else if (effect > 1.5)
             {
-                rgb = mix(blur_webcam_bg(uv_now, valid_uv, layer.fx.w, layer.quad_px, i.local, use_chroma, layer.color.rgb, layer.trail_a, texY, texUV, texMask), rgb, person);
+                if (person < 0.995)
+                {
+                    rgb = mix(blur_webcam_bg(uv_now, valid_uv, layer.fx.w, layer.quad_px, i.local, use_chroma, layer.color.rgb, layer.trail_a, texY, texUV, texMask), rgb, person);
+                }
             }
             else
             {

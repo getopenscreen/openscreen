@@ -27,7 +27,8 @@
 //!    `person = saturate(dot(gf.rgb, rgb) + gf.a)` against full-resolution 1080p/4K webcam RGB!
 
 use anyhow::{bail, Result};
-use std::path::Path;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -274,7 +275,8 @@ fn box_filter_mean(
         return;
     }
     // Fast SIMD-friendly 5-tap separable path for the default `GUIDED_FILTER_RADIUS == 2`:
-    // avoids f64 conversions and auto-vectorizes cleanly under AVX2 / NEON.
+    // avoids f64 conversions and uses fixed-length sub-slices so LLVM elides bounds checks and
+    // auto-vectorizes cleanly under AVX2 / NEON.
     if r == 2 && w >= 5 && h >= 5 {
         let inv = 0.2f32;
         for y in 0..h {
@@ -282,8 +284,14 @@ fn box_filter_mean(
             let out = &mut tmp[y * w..(y + 1) * w];
             out[0] = (row[0] * 3.0 + row[1] + row[2]) * inv;
             out[1] = (row[0] * 2.0 + row[1] + row[2] + row[3]) * inv;
-            for x in 2..w - 2 {
-                out[x] = (row[x - 2] + row[x - 1] + row[x] + row[x + 1] + row[x + 2]) * inv;
+            let mid_out = &mut out[2..w - 2];
+            let s0 = &row[0..w - 4];
+            let s1 = &row[1..w - 3];
+            let s2 = &row[2..w - 2];
+            let s3 = &row[3..w - 1];
+            let s4 = &row[4..w];
+            for i in 0..mid_out.len() {
+                mid_out[i] = (s0[i] + s1[i] + s2[i] + s3[i] + s4[i]) * inv;
             }
             out[w - 2] = (row[w - 4] + row[w - 3] + row[w - 2] + row[w - 1] * 2.0) * inv;
             out[w - 1] = (row[w - 3] + row[w - 2] + row[w - 1] * 3.0) * inv;
@@ -372,10 +380,16 @@ pub fn compute_color_guided_filter_rgba16f(
 
     // Deinterleave RGB8 -> [0, 1] planar channels matching shader `rgb` range
     const INV_255: f32 = 1.0 / 255.0;
-    for i in 0..n {
-        scratch.i_r[i] = rgb[i * 3] as f32 * INV_255;
-        scratch.i_g[i] = rgb[i * 3 + 1] as f32 * INV_255;
-        scratch.i_b[i] = rgb[i * 3 + 2] as f32 * INV_255;
+    for (px, ((ir, ig), ib)) in rgb.as_chunks::<3>().0.iter().zip(
+        scratch
+            .i_r
+            .iter_mut()
+            .zip(scratch.i_g.iter_mut())
+            .zip(scratch.i_b.iter_mut()),
+    ) {
+        *ir = px[0] as f32 * INV_255;
+        *ig = px[1] as f32 * INV_255;
+        *ib = px[2] as f32 * INV_255;
     }
 
     let tmp = &mut scratch.box_tmp;
@@ -480,13 +494,19 @@ pub fn compute_color_guided_filter_rgba16f(
     box_filter_mean(&scratch.a_b, &mut scratch.mean_ab, tmp, col, width, height, radius);
     box_filter_mean(&scratch.b, &mut scratch.mean_bias, tmp, col, width, height, radius);
 
-    out.clear();
-    out.reserve(n * 4);
-    for i in 0..n {
-        out.push(f32_to_f16(scratch.mean_ar[i]));
-        out.push(f32_to_f16(scratch.mean_ag[i]));
-        out.push(f32_to_f16(scratch.mean_ab[i]));
-        out.push(f32_to_f16(scratch.mean_bias[i]));
+    out.resize(n * 4, 0);
+    for (dst, (((&ar, &ag), &ab), &bias)) in out.as_chunks_mut::<4>().0.iter_mut().zip(
+        scratch
+            .mean_ar
+            .iter()
+            .zip(scratch.mean_ag.iter())
+            .zip(scratch.mean_ab.iter())
+            .zip(scratch.mean_bias.iter()),
+    ) {
+        dst[0] = f32_to_f16(ar);
+        dst[1] = f32_to_f16(ag);
+        dst[2] = f32_to_f16(ab);
+        dst[3] = f32_to_f16(bias);
     }
 }
 
@@ -765,10 +785,14 @@ impl Segmenter {
         self.has_temporal = false;
     }
 
-    /// Run ONNX inference + Motion-Adaptive Temporal EMA, storing `[0, 1]` foreground alpha into
-    /// `self.prob_scratch`.
+    /// Run stateless ONNX inference only (no temporal EMA, no Guided Filter), storing raw `[0, 1]`
+    /// foreground probabilities into `self.prob_scratch`.
+    ///
+    /// Because ONNX `session.run` is 100% stateless per frame, offline export can fan frames out
+    /// across multiple parallel sessions and apply `TemporalGuidedPostprocessor` in strict frame
+    /// order to produce bit-for-bit identical masks at multi-core throughput.
     #[cfg(feature = "segmentation")]
-    fn infer_prob_with_ema(&mut self, rgb: &[u8]) -> Result<()> {
+    pub fn infer_raw_prob(&mut self, rgb: &[u8]) -> Result<&[f32]> {
         let w = self.spec.width as usize;
         let h = self.spec.height as usize;
         let n = w * h;
@@ -783,11 +807,15 @@ impl Segmenter {
                 const SCALE: f32 = 2.0 / 255.0;
                 let (r_plane, rest) = self.input_scratch.split_at_mut(n);
                 let (g_plane, b_plane) = rest.split_at_mut(n);
-                for i in 0..n {
-                    let base = i * 3;
-                    r_plane[i] = rgb[base] as f32 * SCALE - 1.0;
-                    g_plane[i] = rgb[base + 1] as f32 * SCALE - 1.0;
-                    b_plane[i] = rgb[base + 2] as f32 * SCALE - 1.0;
+                for (px, ((r, g), b)) in rgb
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(r_plane.iter_mut().zip(g_plane.iter_mut()).zip(b_plane.iter_mut()))
+                {
+                    *r = px[0] as f32 * SCALE - 1.0;
+                    *g = px[1] as f32 * SCALE - 1.0;
+                    *b = px[2] as f32 * SCALE - 1.0;
                 }
                 [1_i64, 3, h as i64, w as i64]
             }
@@ -866,7 +894,19 @@ impl Segmenter {
                 }
             }
         }
+        Ok(&self.prob_scratch)
+    }
 
+    #[cfg(not(feature = "segmentation"))]
+    pub fn infer_raw_prob(&mut self, _rgb: &[u8]) -> Result<&[f32]> {
+        bail!("built without the `segmentation` feature")
+    }
+
+    /// Run ONNX inference + Motion-Adaptive Temporal EMA, storing `[0, 1]` foreground alpha into
+    /// `self.prob_scratch`.
+    #[cfg(feature = "segmentation")]
+    fn infer_prob_with_ema(&mut self, rgb: &[u8]) -> Result<()> {
+        self.infer_raw_prob(rgb)?;
         apply_motion_adaptive_ema(
             rgb,
             &mut self.prob_scratch,
@@ -1067,6 +1107,515 @@ impl Drop for SegmentationWorker {
         self.slot.ready.notify_all();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
+        }
+    }
+}
+
+/// Stateful sequential post-processor converting stateless raw foreground probabilities `[0, 1]`
+/// into `RGBA16Float` Color Guided Filter coefficients via Motion-Adaptive Temporal EMA.
+pub struct TemporalGuidedPostprocessor {
+    width: usize,
+    height: usize,
+    gf_scratch: GuidedFilterScratch,
+    gf_rgba16f_scratch: Vec<u16>,
+    prev_rgb: Vec<u8>,
+    prev_mask: Vec<f32>,
+    has_temporal: bool,
+}
+
+impl TemporalGuidedPostprocessor {
+    pub fn new(width: u32, height: u32) -> Self {
+        let n = (width as usize) * (height as usize);
+        Self {
+            width: width as usize,
+            height: height as usize,
+            gf_scratch: GuidedFilterScratch::default(),
+            gf_rgba16f_scratch: Vec::with_capacity(n * 4),
+            prev_rgb: Vec::with_capacity(n * 3),
+            prev_mask: Vec::with_capacity(n),
+            has_temporal: false,
+        }
+    }
+
+    pub fn reset_temporal(&mut self) {
+        self.has_temporal = false;
+    }
+
+    pub fn process(&mut self, rgb: &[u8], raw_prob: &mut [f32]) -> Vec<u16> {
+        apply_motion_adaptive_ema(
+            rgb,
+            raw_prob,
+            &mut self.prev_rgb,
+            &mut self.prev_mask,
+            &mut self.has_temporal,
+        );
+        compute_color_guided_filter_rgba16f(
+            rgb,
+            raw_prob,
+            self.width,
+            self.height,
+            GUIDED_FILTER_RADIUS,
+            GUIDED_FILTER_EPS,
+            &mut self.gf_scratch,
+            &mut self.gf_rgba16f_scratch,
+        );
+        self.gf_rgba16f_scratch.clone()
+    }
+}
+
+/// One frame queued into [`ParallelSegmenter`] for stateless inference + ordered post-processing.
+pub struct ParallelSegInput {
+    pub clip_gen: u64,
+    pub frame_seq: u64,
+    pub pts_sec: f64,
+    pub reset_temporal: bool,
+    pub rgb: Vec<u8>,
+}
+
+/// Ordered `RGBA16Float` Color Guided Filter output produced by [`ParallelSegmenter`].
+pub struct ParallelSegOutput {
+    pub job_id: u64,
+    pub clip_gen: u64,
+    pub frame_seq: u64,
+    pub pts_sec: f64,
+    pub width: u32,
+    pub height: u32,
+    pub gf_rgba16f: Vec<u16>,
+}
+
+struct InQueue {
+    items: VecDeque<(u64, ParallelSegInput)>,
+    next_job_id: u64,
+    closed: bool,
+}
+
+struct CompletedInference {
+    clip_gen: u64,
+    frame_seq: u64,
+    pts_sec: f64,
+    reset_temporal: bool,
+    rgb: Vec<u8>,
+    raw_prob: Result<Vec<f32>>,
+}
+
+struct MidQueue {
+    completed: BTreeMap<u64, CompletedInference>,
+    active_workers: usize,
+}
+
+struct OutQueue {
+    items: VecDeque<Result<ParallelSegOutput>>,
+    closed: bool,
+}
+
+struct ParallelState {
+    cancel: AtomicBool,
+    max_in_flight: usize,
+    in_flight: Mutex<usize>,
+    permit_cv: Condvar,
+    in_q: Mutex<InQueue>,
+    in_cv: Condvar,
+    mid_q: Mutex<MidQueue>,
+    mid_cv: Condvar,
+    out_q: Mutex<OutQueue>,
+    out_cv: Condvar,
+}
+
+impl ParallelState {
+    fn wake_all(&self) {
+        {
+            let _g = self.in_flight.lock().unwrap();
+            self.permit_cv.notify_all();
+        }
+        {
+            let _g = self.in_q.lock().unwrap();
+            self.in_cv.notify_all();
+        }
+        {
+            let _g = self.mid_q.lock().unwrap();
+            self.mid_cv.notify_all();
+        }
+        {
+            let _g = self.out_q.lock().unwrap();
+            self.out_cv.notify_all();
+        }
+    }
+}
+
+/// Deterministic lookahead segmentation pool for offline exports:
+///
+/// - Fans stateless ONNX `session.run` across `W` parallel worker sessions (1 on CoreML ANE so
+///   Apple's Neural Engine is never contended; `2..=4` on Windows/Linux CPU EP).
+/// - Loads worker `0` synchronously so `input_width()` / `input_height()` / model errors surface
+///   immediately, while workers `1..W` load their own sessions in parallel on background startup
+///   so worker `0` starts inferring frame `0` with zero extra startup latency.
+/// - Reorders completions in a dedicated collector thread and runs Motion-Adaptive Temporal EMA +
+///   RGB Color Guided Filter in strict `job_id` sequence `0, 1, 2, ...` -> **100% bit-for-bit
+///   identical** `RGBA16Float` coefficients to single-threaded `Segmenter::run_guided_rgba16f`.
+/// - Strictly bounds total in-flight frames across all stages (`max_in_flight`) and guarantees
+///   prompt cancellation & thread joining on `Drop`.
+pub struct ParallelSegmenter {
+    state: Arc<ParallelState>,
+    width: u32,
+    height: u32,
+    execution_provider: &'static str,
+    worker_count: usize,
+    workers: Vec<std::thread::JoinHandle<()>>,
+    collector: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ParallelSegmenter {
+    /// Spawn with platform-tuned defaults (`CoreML` -> 1 worker; CPU EP -> `clamp(logical/2, 2, 4)`
+    /// workers × 2 intra-op threads, overridable via `OPENSCREEN_SEG_WORKERS` /
+    /// `OPENSCREEN_SEG_INTRA_THREADS` for benchmarking).
+    pub fn spawn_auto(model_path: &Path) -> Result<Self> {
+        let intra_override = std::env::var("OPENSCREEN_SEG_INTRA_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.clamp(1, 8));
+        let workers_override = std::env::var("OPENSCREEN_SEG_WORKERS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.clamp(1, 8));
+
+        let intra_threads = intra_override.unwrap_or(INTRA_OP_THREADS);
+        let seg0 = Segmenter::load_with_threads(model_path, intra_threads)?;
+        let ep = seg0.execution_provider();
+
+        let workers = if let Some(w) = workers_override {
+            w
+        } else if ep == "CoreML" {
+            // CoreML ANE is a shared hardware accelerator (~5.1 ms/frame = 195 webcam fps = 390
+            // 60fps output fps): 1 dedicated worker hides 100% behind VideoToolbox with zero ANE
+            // contention or extra MLProgram compilation overhead.
+            1
+        } else {
+            let logical = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4);
+            // Leave cores for FFmpeg decode, GPU compose, and HW video encode while scaling small
+            // 320x192 CNN inference nearly linearly across independent sessions.
+            (logical / 2).clamp(2, 4)
+        };
+
+        Self::spawn_from_first(model_path.to_path_buf(), seg0, workers, intra_threads)
+    }
+
+    /// Spawn with explicit `(workers, intra_threads)` — used by unit tests to verify bit-identical
+    /// output against single-threaded `Segmenter::load_with_threads(path, intra_threads)`.
+    ///
+    /// On CoreML, clamps to 1 worker so concurrent sessions never spill from ANE (FP16) onto CPU
+    /// (FP32) and break bit-for-bit determinism.
+    pub fn spawn_with_config(
+        model_path: &Path,
+        workers: usize,
+        intra_threads: usize,
+    ) -> Result<Self> {
+        let intra_threads = intra_threads.max(1);
+        let seg0 = Segmenter::load_with_threads(model_path, intra_threads)?;
+        let workers = if seg0.execution_provider() == "CoreML" {
+            1
+        } else {
+            workers.max(1)
+        };
+        Self::spawn_from_first(model_path.to_path_buf(), seg0, workers, intra_threads)
+    }
+
+    fn spawn_from_first(
+        model_path: PathBuf,
+        seg0: Segmenter,
+        workers: usize,
+        intra_threads: usize,
+    ) -> Result<Self> {
+        let width = seg0.input_width();
+        let height = seg0.input_height();
+        let execution_provider = seg0.execution_provider();
+        let max_in_flight = (workers * 2 + 8).max(12);
+
+        let state = Arc::new(ParallelState {
+            cancel: AtomicBool::new(false),
+            max_in_flight,
+            in_flight: Mutex::new(0),
+            permit_cv: Condvar::new(),
+            in_q: Mutex::new(InQueue {
+                items: VecDeque::new(),
+                next_job_id: 0,
+                closed: false,
+            }),
+            in_cv: Condvar::new(),
+            mid_q: Mutex::new(MidQueue {
+                completed: BTreeMap::new(),
+                active_workers: workers,
+            }),
+            mid_cv: Condvar::new(),
+            out_q: Mutex::new(OutQueue { items: VecDeque::new(), closed: false }),
+            out_cv: Condvar::new(),
+        });
+
+        struct WorkerExitGuard {
+            state: Arc<ParallelState>,
+        }
+        impl Drop for WorkerExitGuard {
+            fn drop(&mut self) {
+                let mut mid = self.state.mid_q.lock().unwrap();
+                mid.active_workers = mid.active_workers.saturating_sub(1);
+                self.state.mid_cv.notify_all();
+            }
+        }
+
+        let run_worker_loop = |mut seg: Segmenter, st: Arc<ParallelState>| loop {
+            let (job_id, job) = {
+                let mut q = st.in_q.lock().unwrap();
+                loop {
+                    if st.cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some(item) = q.items.pop_front() {
+                        break item;
+                    }
+                    if q.closed {
+                        return;
+                    }
+                    q = st.in_cv.wait(q).unwrap();
+                }
+            };
+            if st.cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let raw_prob = seg.infer_raw_prob(&job.rgb).map(|s| s.to_vec());
+            if st.cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let mut mid = st.mid_q.lock().unwrap();
+            mid.completed.insert(
+                job_id,
+                CompletedInference {
+                    clip_gen: job.clip_gen,
+                    frame_seq: job.frame_seq,
+                    pts_sec: job.pts_sec,
+                    reset_temporal: job.reset_temporal,
+                    rgb: job.rgb,
+                    raw_prob,
+                },
+            );
+            st.mid_cv.notify_one();
+        };
+
+        let mut worker_handles = Vec::with_capacity(workers);
+        // Worker 0 starts immediately with the pre-loaded session.
+        {
+            let st = Arc::clone(&state);
+            let h = std::thread::Builder::new()
+                .name("openscreen-seg-w0".into())
+                .spawn(move || {
+                    let _guard = WorkerExitGuard { state: Arc::clone(&st) };
+                    run_worker_loop(seg0, st);
+                })
+                .map_err(|e| anyhow::anyhow!("spawning segmentation worker 0: {e}"))?;
+            worker_handles.push(h);
+        }
+
+        // Workers 1..W load their own sessions in parallel so worker 0 begins frame 0 immediately.
+        for idx in 1..workers {
+            let st = Arc::clone(&state);
+            let path = model_path.clone();
+            let h = std::thread::Builder::new()
+                .name(format!("openscreen-seg-w{idx}"))
+                .spawn(move || {
+                    let _guard = WorkerExitGuard { state: Arc::clone(&st) };
+                    if st.cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match Segmenter::load_with_threads(&path, intra_threads) {
+                        Ok(seg) => run_worker_loop(seg, st),
+                        Err(e) => eprintln!("[segmentation] worker {idx} disabled: {e}"),
+                    }
+                })
+                .map_err(|e| anyhow::anyhow!("spawning segmentation worker {idx}: {e}"))?;
+            worker_handles.push(h);
+        }
+
+        // Ordered collector thread: applies motion-adaptive EMA + RGB Color Guided Filter in
+        // strict `job_id` order (`0, 1, 2, ...`).
+        let collector = {
+            let st = Arc::clone(&state);
+            std::thread::Builder::new()
+                .name("openscreen-seg-collect".into())
+                .spawn(move || {
+                    let mut post = TemporalGuidedPostprocessor::new(width, height);
+                    let mut next_job_id: u64 = 0;
+                    loop {
+                        let completed = {
+                            let mut mid = st.mid_q.lock().unwrap();
+                            loop {
+                                if st.cancel.load(Ordering::Acquire) {
+                                    let mut out = st.out_q.lock().unwrap();
+                                    out.closed = true;
+                                    st.out_cv.notify_all();
+                                    return;
+                                }
+                                if let Some(done) = mid.completed.remove(&next_job_id) {
+                                    break done;
+                                }
+                                if mid.active_workers == 0 {
+                                    let mut out = st.out_q.lock().unwrap();
+                                    out.closed = true;
+                                    st.out_cv.notify_all();
+                                    return;
+                                }
+                                mid = st.mid_cv.wait(mid).unwrap();
+                            }
+                        };
+                        let job_id = next_job_id;
+                        next_job_id += 1;
+
+                        let result = match completed.raw_prob {
+                            Ok(mut raw_prob) => {
+                                if completed.reset_temporal {
+                                    post.reset_temporal();
+                                }
+                                let gf = post.process(&completed.rgb, &mut raw_prob);
+                                Ok(ParallelSegOutput {
+                                    job_id,
+                                    clip_gen: completed.clip_gen,
+                                    frame_seq: completed.frame_seq,
+                                    pts_sec: completed.pts_sec,
+                                    width,
+                                    height,
+                                    gf_rgba16f: gf,
+                                })
+                            }
+                            Err(e) => Err(e),
+                        };
+
+                        let mut out = st.out_q.lock().unwrap();
+                        out.items.push_back(result);
+                        st.out_cv.notify_one();
+                    }
+                })
+                .map_err(|e| anyhow::anyhow!("spawning segmentation collector: {e}"))?
+        };
+
+        Ok(Self {
+            state,
+            width,
+            height,
+            execution_provider,
+            worker_count: workers,
+            workers: worker_handles,
+            collector: Some(collector),
+        })
+    }
+
+    pub fn input_width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn input_height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn execution_provider(&self) -> &'static str {
+        self.execution_provider
+    }
+
+    pub fn worker_count(&self) -> usize {
+        self.worker_count
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.state.cancel.load(Ordering::Acquire)
+    }
+
+    /// Wake any submitter waiting on `max_in_flight` permits (e.g., when cancelling a clip feeder).
+    pub fn wake_submitters(&self) {
+        let _g = self.state.in_flight.lock().unwrap();
+        self.state.permit_cv.notify_all();
+    }
+
+    /// Submit a frame in monotonic `job_id` order (`0, 1, 2, ...`). Blocks when `max_in_flight`
+    /// frames are already pending, or returns `false` immediately if cancelled.
+    pub fn submit(&self, item: ParallelSegInput, item_cancel: Option<&AtomicBool>) -> bool {
+        {
+            let mut in_flight = self.state.in_flight.lock().unwrap();
+            while *in_flight >= self.state.max_in_flight {
+                if self.state.cancel.load(Ordering::Acquire)
+                    || item_cancel.is_some_and(|c| c.load(Ordering::Acquire))
+                {
+                    return false;
+                }
+                in_flight = self.state.permit_cv.wait(in_flight).unwrap();
+            }
+            if self.state.cancel.load(Ordering::Acquire)
+                || item_cancel.is_some_and(|c| c.load(Ordering::Acquire))
+            {
+                return false;
+            }
+            *in_flight += 1;
+        }
+        let mut q = self.state.in_q.lock().unwrap();
+        if q.closed
+            || self.state.cancel.load(Ordering::Acquire)
+            || item_cancel.is_some_and(|c| c.load(Ordering::Acquire))
+        {
+            drop(q);
+            let mut in_flight = self.state.in_flight.lock().unwrap();
+            *in_flight = in_flight.saturating_sub(1);
+            self.state.permit_cv.notify_one();
+            return false;
+        }
+        let job_id = q.next_job_id;
+        q.next_job_id += 1;
+        q.items.push_back((job_id, item));
+        self.state.in_cv.notify_one();
+        true
+    }
+
+    /// Signal that no further frames will be submitted, allowing workers and collector to drain
+    /// cleanly once all in-flight jobs complete.
+    pub fn finish_input(&self) {
+        let mut q = self.state.in_q.lock().unwrap();
+        q.closed = true;
+        self.state.in_cv.notify_all();
+    }
+
+    /// Receive the next ordered `RGBA16Float` mask output, freeing one in-flight permit.
+    pub fn recv(&self) -> Option<Result<ParallelSegOutput>> {
+        let item = {
+            let mut out = self.state.out_q.lock().unwrap();
+            loop {
+                if let Some(res) = out.items.pop_front() {
+                    break Some(res);
+                }
+                if out.closed || self.state.cancel.load(Ordering::Acquire) {
+                    break None;
+                }
+                out = self.state.out_cv.wait(out).unwrap();
+            }
+        };
+        if item.is_some() {
+            let mut in_flight = self.state.in_flight.lock().unwrap();
+            *in_flight = in_flight.saturating_sub(1);
+            self.state.permit_cv.notify_one();
+        }
+        item
+    }
+
+    /// Cancel all pending work and wake every waiting thread immediately.
+    pub fn cancel(&self) {
+        self.state.cancel.store(true, Ordering::Release);
+        self.state.wake_all();
+    }
+}
+
+impl Drop for ParallelSegmenter {
+    fn drop(&mut self) {
+        self.cancel();
+        for h in self.workers.drain(..) {
+            let _ = h.join();
+        }
+        if let Some(c) = self.collector.take() {
+            let _ = c.join();
         }
     }
 }
@@ -1385,5 +1934,123 @@ mod tests {
         seg.reset_temporal();
         let gf2 = seg.run_guided_rgba16f(&frame).expect("run_guided #2").to_vec();
         assert_eq!(gf1, gf2, "reset_temporal must yield bit-identical Preview == Export output");
+    }
+
+    #[cfg(feature = "segmentation")]
+    #[test]
+    fn parallel_segmenter_matches_single_threaded_bit_for_bit() {
+        if skip_without_runtime() {
+            return;
+        }
+        let model = pro_bundled_model();
+        let mut seq = Segmenter::load_with_threads(&model, INTRA_OP_THREADS)
+            .expect("load sequential pro model");
+        let w = seq.input_width() as usize;
+        let h = seq.input_height() as usize;
+
+        // Build 12 varied synthetic RGB frames (gradual motion + abrupt cut at frame 6).
+        let frames: Vec<Vec<u8>> = (0..12)
+            .map(|f| {
+                let mut rgb = vec![0u8; w * h * 3];
+                let cx = (w / 2) as isize + ((f as isize - 6) * 8);
+                let cy = (h / 2) as isize;
+                for y in 0..h {
+                    for x in 0..w {
+                        let idx = (y * w + x) * 3;
+                        let dx = x as isize - cx;
+                        let dy = y as isize - cy;
+                        if dx * dx + dy * dy < 32 * 32 {
+                            rgb[idx] = 210u8.saturating_sub((f * 5) as u8);
+                            rgb[idx + 1] = 165;
+                            rgb[idx + 2] = 135;
+                        } else {
+                            rgb[idx] = (20 + f * 7) as u8;
+                            rgb[idx + 1] = 45;
+                            rgb[idx + 2] = (90 + (y & 31)) as u8;
+                        }
+                    }
+                }
+                rgb
+            })
+            .collect();
+
+        // Reference single-threaded outputs (with a temporal reset at clip cut f == 6).
+        let mut expected = Vec::with_capacity(frames.len());
+        for (i, rgb) in frames.iter().enumerate() {
+            if i == 0 || i == 6 {
+                seq.reset_temporal();
+            }
+            expected.push(seq.run_guided_rgba16f(rgb).expect("seq run").to_vec());
+        }
+
+        // Parallel stateless ORT (3 workers on CPU EP, 1 dedicated ANE worker on CoreML) +
+        // ordered EMA/Guided Filter must match single-threaded reference BIT-FOR-BIT!
+        let par = ParallelSegmenter::spawn_with_config(&model, 3, INTRA_OP_THREADS)
+            .expect("spawn parallel segmenter");
+        let expected_workers = if seq.execution_provider() == "CoreML" { 1 } else { 3 };
+        assert_eq!(par.worker_count(), expected_workers);
+        for (i, rgb) in frames.iter().enumerate() {
+            let ok = par.submit(
+                ParallelSegInput {
+                    clip_gen: if i < 6 { 1 } else { 2 },
+                    frame_seq: (i + 1) as u64,
+                    pts_sec: i as f64 / 30.0,
+                    reset_temporal: i == 0 || i == 6,
+                    rgb: rgb.clone(),
+                },
+                None,
+            );
+            assert!(ok, "submit frame {i}");
+        }
+        par.finish_input();
+
+        for (i, exp) in expected.iter().enumerate() {
+            let got = par
+                .recv()
+                .unwrap_or_else(|| panic!("missing parallel frame {i}"))
+                .unwrap_or_else(|e| panic!("parallel frame {i} failed: {e}"));
+            assert_eq!(got.job_id, i as u64);
+            assert_eq!(got.frame_seq, (i + 1) as u64);
+            assert_eq!(got.width, w as u32);
+            assert_eq!(got.height, h as u32);
+            assert_eq!(
+                &got.gf_rgba16f, exp,
+                "frame {i} RGBA16F coefficients diverged from single-threaded reference!"
+            );
+        }
+        assert!(par.recv().is_none(), "expected EOF after all submitted frames");
+    }
+
+    #[cfg(feature = "segmentation")]
+    #[test]
+    fn parallel_segmenter_drop_cancels_and_joins_cleanly() {
+        if skip_without_runtime() {
+            return;
+        }
+        let model = pro_bundled_model();
+        let par = ParallelSegmenter::spawn_with_config(&model, 3, INTRA_OP_THREADS)
+            .expect("spawn parallel segmenter");
+        let frame = vec![120u8; (par.input_width() * par.input_height() * 3) as usize];
+
+        // Queue several frames without draining and immediately drop -> must cancel & join fast!
+        for i in 0..8u64 {
+            assert!(par.submit(
+                ParallelSegInput {
+                    clip_gen: 1,
+                    frame_seq: i + 1,
+                    pts_sec: i as f64 / 30.0,
+                    reset_temporal: i == 0,
+                    rgb: frame.clone(),
+                },
+                None,
+            ));
+        }
+        let t0 = Instant::now();
+        drop(par);
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "ParallelSegmenter::drop hung for {:?}",
+            t0.elapsed()
+        );
     }
 }

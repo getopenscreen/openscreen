@@ -289,10 +289,11 @@ struct SegCapture {
     height: u32,
 }
 
-/// Texture du masque de segmentation en `RGBA16Float` (ping-pong à 2 slots pour éviter
-/// tout `self.sync()` lors de la mise à jour du masque en preview).
+/// Texture du masque de segmentation en `RGBA16Float` (anneau à 3 slots assorti à
+/// `mac_frames::PIXEL_BUFFER_RING_LEN` pour éviter tout conflit CPU/GPU lors des mises à jour
+/// en preview comme en export pipeliné Metal).
 struct WebcamMask {
-    tex: [metal::Texture; 2],
+    tex: [metal::Texture; 3],
     active: usize,
     width: u32,
     height: u32,
@@ -2767,14 +2768,14 @@ impl Compositor {
                 )
             };
             *slot = Some(WebcamMask {
-                tex: [mk_tex(), mk_tex()],
+                tex: [mk_tex(), mk_tex(), mk_tex()],
                 active: 0,
                 width,
                 height,
             });
         }
         let mask = slot.as_mut().expect("allocated just above");
-        let next = if reusing { 1 - mask.active } else { 0 };
+        let next = if reusing { (mask.active + 1) % 3 } else { 0 };
         mask.tex[next].replace_region(
             metal::MTLRegion {
                 origin: metal::MTLOrigin { x: 0, y: 0, z: 0 },
@@ -2823,6 +2824,18 @@ impl Compositor {
                 self.disable_segmentation();
             }
             return Ok(());
+        }
+
+        // Fast-path for lookahead-prefetched deterministic export: skip lazy `enable_segmentation`,
+        // `capture_webcam_rgb` (`wait_until_completed`), and synchronous ORT completely!
+        if self.seg_deterministic.get() {
+            let cur_id = self.seg_webcam_frame_id.get();
+            if cur_id.is_some()
+                && cur_id == self.seg_last_frame_id.get()
+                && self.webcam_mask.borrow().is_some()
+            {
+                return Ok(());
+            }
         }
 
         // Démarrage paresseux, piloté par la scène : personne n'a à appeler
@@ -2949,6 +2962,11 @@ impl Compositor {
 
     pub fn set_segmentation_webcam_frame_id(&self, id: Option<u64>) {
         self.seg_webcam_frame_id.set(id);
+    }
+
+    pub fn mark_segmentation_mask_supplied(&self, frame_id: u64) {
+        self.seg_last_frame_id.set(Some(frame_id));
+        self.seg_mask_fresh.set(true);
     }
 
     pub fn set_segmentation_mask_ready_callback(

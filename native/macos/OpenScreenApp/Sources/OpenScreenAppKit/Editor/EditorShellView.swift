@@ -1679,7 +1679,6 @@ public struct EditorShellView: View {
 
     private var mediaStage: some View {
         let p = services.palette
-        let isFr = i18n.currentLocale.hasPrefix("fr")
         let videoAssets = controller.document.assets.filter { $0.kind == .video }
         let media = Self.filteredMedia(videoAssets, query: mediaQuery)
         let selectedAsset = selectedMediaAssetId.flatMap { id in

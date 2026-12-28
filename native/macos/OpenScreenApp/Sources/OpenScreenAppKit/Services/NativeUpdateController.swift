@@ -357,7 +357,6 @@ public final class NativeUpdateController: ObservableObject {
     public func checkManuallyAndPresent(i18n: LocalizationManager = .shared) {
         Task { @MainActor in
             let prepared = await checkAndPrepare(silent: false)
-            let isFr = i18n.currentLocale.hasPrefix("fr")
             if let prepared {
                 let alert = NSAlert()
                 alert.alertStyle = .informational

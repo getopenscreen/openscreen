@@ -703,6 +703,22 @@
           ]
         },
         {
+          "id": "media.card_context_menu",
+          "group": "Library",
+          "label": "Media card right-click menu (Reveal in folder, Copy file path, Save raw copy)",
+          "i18nKey": "editor.contextMenu.saveRawCopy",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "options": [
+            "Show in Folder",
+            "Copy File Path",
+            "Save Raw Copy"
+          ]
+        },
+        {
           "id": "media.empty_state",
           "group": "Library",
           "label": "Empty state",
@@ -1003,6 +1019,23 @@
           ]
         },
         {
+          "id": "tl.transport_clock_toggle",
+          "group": "Transport",
+          "label": "Clickable timeline timecode (Timeline / Output duration)",
+          "i18nKey": "editor.transport.output",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_clips"
+          ],
+          "options": [
+            "Timeline",
+            "Output"
+          ],
+          "notes": "Clicking the timeline header timecode toggles between raw timeline time and real exported duration"
+        },
+        {
           "id": "tl.auto_enhance_menu",
           "group": "Toolbar",
           "label": "Auto-enhance popover (Auto-zooms + Smart cuts)",
@@ -1011,6 +1044,19 @@
           "visibility": [
             "when_edit_mode"
           ]
+        },
+        {
+          "id": "tl.auto_enhance.cut_audio_silences",
+          "group": "Toolbar",
+          "label": "Cut silences (from audio) in Auto-enhance",
+          "i18nKey": "timeline.toolbar.cutSilences",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_clips"
+          ],
+          "notes": "Pure-Rust RMS silence detection without requiring Whisper transcript; 1 atomic Undo step"
         },
         {
           "id": "tl.add_trim",
@@ -1112,6 +1158,24 @@
           "visibility": [
             "when_edit_mode"
           ]
+        },
+        {
+          "id": "tl.clip_context_menu",
+          "group": "Tracks",
+          "label": "Clip grip strip right-click menu (Reveal, Copy path, Save raw copy)",
+          "i18nKey": "editor.contextMenu.saveRawCopy",
+          "kind": "menu",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_clips"
+          ],
+          "options": [
+            "Show in Folder",
+            "Copy File Path",
+            "Save Raw Copy"
+          ],
+          "notes": "Triggered ONLY from the clip header/grip strip; never overrides J5 volume curve right-click"
         },
         {
           "id": "tl.lane.layout",
@@ -1274,7 +1338,7 @@
         {
           "id": "lay.onnx_bg_mode",
           "group": "Camera / Layout",
-          "label": "Webcam AI background mode (Original / Cutout / Blur / Custom)",
+          "label": "Webcam background mode (Original / Cutout / Blur / Custom)",
           "kind": "tab",
           "scope": "all",
           "visibility": [
@@ -1287,6 +1351,23 @@
             "Blur",
             "Custom"
           ]
+        },
+        {
+          "id": "lay.bg_keying_method",
+          "group": "Camera / Layout",
+          "label": "Background keying toggle (AI / Green screen) + key color & sensitivity",
+          "i18nKey": "settings.layout.keyingMethod",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_camera"
+          ],
+          "options": [
+            "AI",
+            "Green screen"
+          ],
+          "notes": "Lives strictly inside the existing Camera Background section without duplicating Cutout/Blur/Custom"
         },
         {
           "id": "lay.framing_crop_interactive",
@@ -1311,13 +1392,26 @@
         {
           "id": "cur.controls",
           "group": "Cursor",
-          "label": "Show, Auto-hide, Style grid, Size, Smoothing, Motion blur, Click bounce, Impact",
+          "label": "Show, Auto-hide, Style grid (incl. Touch), Size, Smoothing, Motion blur, Click bounce, Impact",
           "kind": "slider",
           "scope": "all",
           "visibility": [
             "when_edit_mode",
             "when_has_cursor"
           ]
+        },
+        {
+          "id": "cur.touch_trail",
+          "group": "Cursor",
+          "label": "Touch cursor drag trail toggle",
+          "i18nKey": "settings.cursor.touchTrail",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode",
+            "when_has_cursor"
+          ],
+          "notes": "Replaces 3D toggle when Touch cursor style is active"
         },
         {
           "id": "cur.click_sound",
@@ -1381,6 +1475,18 @@
           "visibility": [
             "when_edit_mode"
           ]
+        },
+        {
+          "id": "tr.remove_all_silences",
+          "group": "Transcript",
+          "label": "1-click Remove all silences button",
+          "i18nKey": "settings.transcript.removeAllSilences",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_edit_mode"
+          ],
+          "notes": "Cuts all remaining [silence] pills atomically in 1 Undo step"
         },
         {
           "id": "cap.style_and_position",
@@ -1496,14 +1602,38 @@
           "notes": "Must use identical 15/20/25/30 FPS on all 3 OSes"
         },
         {
+          "id": "dlg.export.made_with_credit",
+          "group": "Export",
+          "label": "Optional 'Made with OpenScreen' credit toggle",
+          "i18nKey": "editor.exportDialog.madeWithCredit",
+          "kind": "toggle",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "notes": "Opt-in (OFF by default); appends 3s end-credit via SSOT compositor without modifying saved project"
+        },
+        {
           "id": "dlg.export.post_actions",
           "group": "Export",
-          "label": "Post-export Reveal in folder + Open file",
+          "label": "Post-export Reveal in folder, Copy file path + Open file",
           "kind": "button",
           "scope": "all",
           "visibility": [
             "always"
           ]
+        },
+        {
+          "id": "dlg.export.share_on_x",
+          "group": "Export",
+          "label": "Share on X button on Export completion card",
+          "i18nKey": "editor.exportDialog.shareOnX",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "always"
+          ],
+          "notes": "Shown on export completion card when exported with Made with OpenScreen credit enabled"
         },
         {
           "id": "dlg.settings.mcp",
@@ -1642,6 +1772,17 @@
           "id": "tray.open",
           "group": "Idle Menu",
           "label": "Open OpenScreen",
+          "kind": "button",
+          "scope": "all",
+          "visibility": [
+            "when_idle"
+          ]
+        },
+        {
+          "id": "tray.recordings_folder",
+          "group": "Idle Menu",
+          "label": "Open Recordings Folder & Reveal Latest Recording",
+          "i18nKey": "common.actions.openRecordingsFolder",
           "kind": "button",
           "scope": "all",
           "visibility": [

@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "گفتاری تشخیص داده نشد",
 		"smartCutsFailed": "تبدیل گفتار به متن ناموفق بود. از بخش رسانه دوباره امتحان کنید",
 		"addAudioTooltip": "افزودن صدا",
-		"addedWord": "واژهٔ «{{word}}» اضافه شد و صدایی ندارد"
+		"addedWord": "واژهٔ «{{word}}» اضافه شد و صدایی ندارد",
+		"cutSilences": "برش سکوت‌ها",
+		"cutSilencesHint": "بر اساس صدای ضبط‌شده",
+		"cutSilence": "{{count}} سکوت برش داده شد ({{duration}} ثانیه)",
+		"cutSilencePlural": "{{count}} سکوت برش داده شد ({{duration}} ثانیه)",
+		"noSilences": "سکوتی برای برش نیست",
+		"noRecordedSound": "صدای ضبط‌شده‌ای برای برش سکوت وجود ندارد",
+		"silenceDetectionFailed": "تشخیص سکوت ناموفق بود",
+		"silenceCutsVoiceover": "هیچ سکوتی برش نخورد: تایم‌لاین اکنون گویندگی دارد",
+		"silenceCutsNewRecording": "هیچ سکوتی برش نخورد: در حین تحلیل یک ضبط اضافه شد. «برش سکوت‌ها» را دوباره اجرا کنید"
 	},
 	"audio": {
 		"addVoiceover": "افزودن گویندگی",

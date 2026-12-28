@@ -222,7 +222,9 @@
 		"noReadableFrames": "No se ha exportado ningún fotograma. Comprueba que los clips contengan vídeo legible antes de volver a exportar.",
 		"cameraEnded": "No se puede exportar el clip {{clip}}: el vídeo de la cámara termina antes del inicio del clip. Vuelve a grabar la cámara o elimina su pista antes de exportar.",
 		"cameraUnreadable": "No se puede exportar el clip {{clip}}: el vídeo de la cámara no tiene ningún fotograma legible al inicio del clip. Vuelve a grabar la cámara o elimina su pista antes de exportar.",
-		"screenUnreadable": "No se puede exportar el clip {{clip}}: no se puede leer el vídeo de pantalla al inicio del clip. Revisa la grabación o ajusta el clip antes de volver a exportar."
+		"screenUnreadable": "No se puede exportar el clip {{clip}}: no se puede leer el vídeo de pantalla al inicio del clip. Revisa la grabación o ajusta el clip antes de volver a exportar.",
+		"madeWithCredit": "Crédito «Made with OpenScreen»",
+		"shareOnX": "Compartir en X"
 	},
 	"inspector": {
 		"resetFocusPoint": "Restablecer punto de enfoque",
@@ -435,7 +437,11 @@
 		"playbackControls": "Controles de reproducción",
 		"play": "Reproducir",
 		"pause": "Pausar",
-		"loop": "Bucle"
+		"loop": "Bucle",
+		"output": "Salida",
+		"outputClock": "Tiempo del vídeo exportado",
+		"outputClockHint": "En el vídeo exportado: {{position}} / {{length}}. Haz clic para mostrar este tiempo",
+		"timelineClockHint": "Tiempo en el vídeo exportado, tras los cortes y los cambios de velocidad. Haz clic para mostrar el tiempo de la línea de tiempo"
 	},
 	"shell": {
 		"aiEditor": "Editor de IA",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "Sin GPU compatible: el renderizado se hace en la CPU, por lo que la reproducción es más lenta.",
 		"exportWarning": "Sin GPU compatible: esta exportación se ejecuta en la CPU y tardará mucho más de lo normal."
+	},
+	"contextMenu": {
+		"showInExplorer": "Mostrar en el Explorador de archivos",
+		"revealInFinder": "Mostrar en Finder",
+		"showInFolder": "Mostrar en carpeta",
+		"showWebcamInFolder": "Mostrar el archivo de la cámara web en la carpeta",
+		"showProjectInFolder": "Mostrar el archivo del proyecto en la carpeta",
+		"copyFilePath": "Copiar la ruta del archivo",
+		"copyProjectPath": "Copiar la ruta del archivo del proyecto",
+		"pathCopied": "Ruta copiada",
+		"copyFailed": "No se pudo copiar la ruta",
+		"revealFailed": "No se pudo mostrar el archivo",
+		"saveRawCopy": "Guardar una copia del original…",
+		"rawCopySaved": "Copia guardada",
+		"rawCopyFailed": "No se pudo guardar la copia",
+		"duplicateClip": "Duplicar clip",
+		"jumpToStart": "Ir al inicio",
+		"mute": "Silenciar",
+		"unmute": "Activar sonido",
+		"delete": "Eliminar",
+		"play": "Reproducir",
+		"pause": "Pausar",
+		"openProject": "Abrir proyecto",
+		"select": "Seleccionar",
+		"deselect": "Deseleccionar"
 	}
 }

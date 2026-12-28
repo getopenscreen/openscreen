@@ -50,7 +50,9 @@
 		"saveDiagnostics": "Сохранить диагностику",
 		"starOnGithub": "Поставить звезду на GitHub",
 		"permissions": "Разрешения…",
-		"closeNotification": "Закрыть уведомление"
+		"closeNotification": "Закрыть уведомление",
+		"openRecordingsFolder": "Открыть папку записей",
+		"revealLatestRecording": "Показать последнюю запись"
 	},
 	"updates": {
 		"available": "Доступен OpenScreen {{latestVersion}}. Установлена версия {{currentVersion}}.",

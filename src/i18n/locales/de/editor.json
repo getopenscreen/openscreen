@@ -222,7 +222,9 @@
 		"noReadableFrames": "Es wurden keine Videobilder exportiert. Prüfe vor dem erneuten Export, ob die Clips lesbare Videos enthalten.",
 		"cameraEnded": "Clip {{clip}} kann nicht exportiert werden: Das Kameravideo endet vor dem Beginn dieses Clips. Nimm das Kameravideo erneut auf oder entferne seine Spur vor dem Export.",
 		"cameraUnreadable": "Clip {{clip}} kann nicht exportiert werden: Das Kameravideo enthält am Clipanfang kein lesbares Bild. Nimm das Kameravideo erneut auf oder entferne seine Spur vor dem Export.",
-		"screenUnreadable": "Clip {{clip}} kann nicht exportiert werden: Das Bildschirmvideo ist am Clipanfang nicht lesbar. Prüfe die Aufnahme oder passe den Clip vor dem erneuten Export an."
+		"screenUnreadable": "Clip {{clip}} kann nicht exportiert werden: Das Bildschirmvideo ist am Clipanfang nicht lesbar. Prüfe die Aufnahme oder passe den Clip vor dem erneuten Export an.",
+		"madeWithCredit": "„Made with OpenScreen“-Hinweis",
+		"shareOnX": "Auf X teilen"
 	},
 	"inspector": {
 		"resetFocusPoint": "Fokuspunkt zurücksetzen",
@@ -435,7 +437,11 @@
 		"playbackControls": "Wiedergabesteuerung",
 		"play": "Wiedergabe",
 		"pause": "Pause",
-		"loop": "Wiederholen"
+		"loop": "Wiederholen",
+		"output": "Ausgabe",
+		"outputClock": "Zeit im exportierten Video",
+		"outputClockHint": "Im exportierten Video: {{position}} / {{length}}. Klicken, um diese Zeit anzuzeigen",
+		"timelineClockHint": "Zeit im exportierten Video nach Schnitten und Tempoänderungen. Klicken, um die Zeit der Zeitleiste anzuzeigen"
 	},
 	"shell": {
 		"aiEditor": "KI-Editor",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "Läuft ohne kompatible GPU — das Rendering erfolgt auf der CPU, die Wiedergabe ist daher langsamer.",
 		"exportWarning": "Keine kompatible GPU: Dieser Export läuft auf der CPU und dauert deutlich länger als üblich."
+	},
+	"contextMenu": {
+		"showInExplorer": "Im Explorer anzeigen",
+		"revealInFinder": "Im Finder anzeigen",
+		"showInFolder": "Im Ordner anzeigen",
+		"showWebcamInFolder": "Webcam-Datei im Ordner anzeigen",
+		"showProjectInFolder": "Projektdatei im Ordner anzeigen",
+		"copyFilePath": "Dateipfad kopieren",
+		"copyProjectPath": "Pfad der Projektdatei kopieren",
+		"pathCopied": "Pfad kopiert",
+		"copyFailed": "Pfad konnte nicht kopiert werden",
+		"revealFailed": "Datei konnte nicht angezeigt werden",
+		"saveRawCopy": "Kopie des Originals speichern…",
+		"rawCopySaved": "Kopie gespeichert",
+		"rawCopyFailed": "Kopie konnte nicht gespeichert werden",
+		"duplicateClip": "Clip duplizieren",
+		"jumpToStart": "Zum Anfang springen",
+		"mute": "Stummschalten",
+		"unmute": "Stummschaltung aufheben",
+		"delete": "Löschen",
+		"play": "Wiedergabe",
+		"pause": "Pause",
+		"openProject": "Projekt öffnen",
+		"select": "Auswählen",
+		"deselect": "Auswahl aufheben"
 	}
 }

@@ -366,6 +366,13 @@ pub enum DocumentCommand {
     RemoveSpeedRange { index: usize },
     #[serde(rename_all = "camelCase")]
     RemoveTrimRange { id: String },
+    /// Remove all remaining uncut `[silence]` pills in the transcript in 1 atomic undo step (`#1807`).
+    RemoveAllTranscriptSilences,
+    /// Apply pure-audio detected silence cuts as trim ranges in 1 atomic undo step (`#1721`).
+    #[serde(rename_all = "camelCase")]
+    ApplyAudioSilenceCuts {
+        cuts: Vec<crate::silence_detect::AudioSilenceCut>,
+    },
     #[serde(rename_all = "camelCase")]
     AddTimelineMarker {
         asset_id: String,
@@ -2130,6 +2137,29 @@ pub fn apply_command_raw(
             Ok(("Update keystroke overlay settings".to_string(), None))
         }
 
+        DocumentCommand::RemoveAllTranscriptSilences => {
+            let cuts = crate::transcript_ops::collect_transcript_silence_cuts(doc);
+            let trims = crate::silence_detect::silence_cuts_to_trim_ranges(&cuts);
+            if trims.is_empty() {
+                bail!("no remaining transcript silences to remove");
+            }
+            let count = trims.len();
+            let first_id = trims.first().map(|t| t.id.clone());
+            doc.timeline.trim_ranges.extend(trims);
+            Ok((format!("Remove all silences ({count})"), first_id))
+        }
+
+        DocumentCommand::ApplyAudioSilenceCuts { cuts } => {
+            let trims = crate::silence_detect::silence_cuts_to_trim_ranges(&cuts);
+            if trims.is_empty() {
+                bail!("no audio silence cuts to apply");
+            }
+            let count = trims.len();
+            let first_id = trims.first().map(|t| t.id.clone());
+            doc.timeline.trim_ranges.extend(trims);
+            Ok((format!("Cut audio silences ({count})"), first_id))
+        }
+
         DocumentCommand::SetLegacyEditorKeys { patch } => {
             let entry = doc
                 .legacy_editor
@@ -3415,6 +3445,68 @@ mod tests {
             doc.legacy_editor.as_ref().unwrap().get("frame"),
             Some(&serde_json::json!("laptop"))
         );
+    }
+
+    #[test]
+    fn remove_all_transcript_silences_and_audio_cuts_are_single_undo_steps() {
+        let mut doc = fixture_doc();
+        // fixture_doc has clip [0..20] and words at [0.1..0.5] and [0.6..1.0],
+        // leaving a long trailing silence [1.0..20.0]. Add a word at [5.0..6.0] so there are 2 silences.
+        for tr in doc.transcripts.iter_mut().chain(doc.transcript.iter_mut()) {
+            tr.words.push(AxcutWord {
+                fragment_of: None,
+                keep_voice: false,
+                camera_requested: None,
+                id: "w3".into(),
+                segment_id: "seg_1".into(),
+                start_sec: 5.0,
+                end_sec: 6.0,
+                text: "later".into(),
+                original_text: None,
+                source: Some(WordSource::Asr),
+            });
+        }
+        assert_eq!(crate::transcript_ops::count_transcript_silences(&doc), 2);
+
+        let before = doc.clone();
+        let mut hist = CommandHistory::default();
+        let outcome = hist
+            .apply(&mut doc, DocumentCommand::RemoveAllTranscriptSilences)
+            .unwrap();
+        assert!(outcome.can_undo);
+        assert_eq!(doc.timeline.trim_ranges.len(), 2);
+        assert_eq!(crate::transcript_ops::count_transcript_silences(&doc), 0);
+
+        // One undo step restores both silences at once.
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc, before);
+        assert_eq!(crate::transcript_ops::count_transcript_silences(&doc), 2);
+
+        // ApplyAudioSilenceCuts also groups multiple cuts into 1 atomic undo step.
+        let audio_cuts = vec![
+            crate::silence_detect::AudioSilenceCut {
+                asset_id: "a1".into(),
+                clip_id: Some("clip_1".into()),
+                start_sec: 2.0,
+                end_sec: 4.5,
+                reason: "Silence".into(),
+            },
+            crate::silence_detect::AudioSilenceCut {
+                asset_id: "a1".into(),
+                clip_id: Some("clip_1".into()),
+                start_sec: 8.0,
+                end_sec: 12.0,
+                reason: "Silence".into(),
+            },
+        ];
+        hist.apply(
+            &mut doc,
+            DocumentCommand::ApplyAudioSilenceCuts { cuts: audio_cuts },
+        )
+        .unwrap();
+        assert_eq!(doc.timeline.trim_ranges.len(), 2);
+        assert!(hist.undo(&mut doc).is_some());
+        assert!(doc.timeline.trim_ranges.is_empty());
     }
 
     #[test]

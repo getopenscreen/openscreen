@@ -50,7 +50,9 @@
 		"saveDiagnostics": "Teşhis Verilerini Kaydet",
 		"starOnGithub": "GitHub'da yıldız ver",
 		"permissions": "İzinler…",
-		"closeNotification": "Bildirimi kapat"
+		"closeNotification": "Bildirimi kapat",
+		"openRecordingsFolder": "Kayıt klasörünü aç",
+		"revealLatestRecording": "Son kaydı göster"
 	},
 	"updates": {
 		"available": "OpenScreen {{latestVersion}} kullanılabilir. Mevcut sürümünüz {{currentVersion}}.",

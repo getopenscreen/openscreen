@@ -383,6 +383,26 @@ struct OsStatus os_app_aec_ensure_doc_json(
     const struct OsDocument *doc,
     struct OsOwnedStr *out_json);
 
+struct OsStatus os_app_detect_audio_silences_json(
+    const struct OsDocument *doc,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_clip_waves_viewport_json(
+    const struct OsDocument *doc,
+    double px_per_sec,
+    double visible_start_sec,
+    double visible_end_sec,
+    bool include_added,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_save_raw_copy(
+    const char *src_ptr,
+    size_t src_len,
+    const char *dst_ptr,
+    size_t dst_len);
+struct OsStatus os_app_latest_recording_path(
+    const char *recordings_dir_ptr,
+    size_t recordings_dir_len,
+    struct OsOwnedStr *out_path);
+
 #ifdef __cplusplus
 }
 #endif

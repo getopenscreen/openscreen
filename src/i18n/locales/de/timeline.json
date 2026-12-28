@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "Keine Sprache erkannt",
 		"smartCutsFailed": "Transkription fehlgeschlagen — starte sie unter „Medien“ neu",
 		"addAudioTooltip": "Audio hinzufügen",
-		"addedWord": "Wort hinzugefügt: „{{word}}“ — kein Audio dahinter"
+		"addedWord": "Wort hinzugefügt: „{{word}}“ — kein Audio dahinter",
+		"cutSilences": "Stille schneiden",
+		"cutSilencesHint": "Aus dem aufgezeichneten Ton",
+		"cutSilence": "{{count}} stille Stelle geschnitten ({{duration}} s)",
+		"cutSilencePlural": "{{count}} stille Stellen geschnitten ({{duration}} s)",
+		"noSilences": "Keine stillen Stellen zu schneiden",
+		"noRecordedSound": "Kein aufgenommener Ton, aus dem sich Stille schneiden lässt",
+		"silenceDetectionFailed": "Stilleerkennung fehlgeschlagen",
+		"silenceCutsVoiceover": "Keine Stille geschnitten: Die Timeline enthält jetzt ein Voiceover",
+		"silenceCutsNewRecording": "Keine Stille geschnitten: Während der Analyse wurde eine Aufnahme hinzugefügt. Führe „Stille schneiden“ erneut aus"
 	},
 	"audio": {
 		"addVoiceover": "Voiceover hinzufügen",

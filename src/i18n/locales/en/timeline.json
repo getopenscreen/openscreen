@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "No speech detected",
 		"smartCutsFailed": "Transcription failed — retry it from Media",
 		"addAudioTooltip": "Add audio",
-		"addedWord": "Added word: \"{{word}}\" — no audio behind it"
+		"addedWord": "Added word: \"{{word}}\" — no audio behind it",
+		"cutSilences": "Cut silences",
+		"cutSilencesHint": "From recorded audio",
+		"cutSilence": "Cut {{count}} silence ({{duration}} s)",
+		"cutSilencePlural": "Cut {{count}} silences ({{duration}} s)",
+		"noSilences": "No silences to cut",
+		"noRecordedSound": "No recorded sound to cut silences from",
+		"silenceDetectionFailed": "Silence detection failed",
+		"silenceCutsVoiceover": "No silences cut: the timeline now has a voiceover",
+		"silenceCutsNewRecording": "No silences cut: a recording was added during the analysis. Run Cut silences again"
 	},
 	"audio": {
 		"addVoiceover": "Add voiceover",

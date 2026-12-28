@@ -88,7 +88,8 @@
 		"audioFiles": "Fichiers audio",
 		"openscreenProject": "Projet OpenScreen",
 		"allFiles": "Tous les fichiers",
-		"selectRecordingsFolder": "Sélectionner le dossier des enregistrements"
+		"selectRecordingsFolder": "Sélectionner le dossier des enregistrements",
+		"saveRawCopy": "Enregistrer une copie de l'original"
 	},
 	"recording": {
 		"lowDiskSpace": "Espace disque insuffisant pour démarrer l'enregistrement (seulement {{availableMb}} Mo disponibles). Libérez de l'espace ou choisissez un autre dossier d'enregistrements, puis réessayez.",

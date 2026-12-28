@@ -4099,6 +4099,12 @@ pub fn plan_frame(input: &FrameGeometryInput) -> FrameGeometry {
     }
 }
 
+pub struct CursorStamp {
+    pub placement: CursorPlacement,
+    pub size_px: f32,
+    pub alpha: f32,
+}
+
 /// Le curseur, prêt à dessiner : où, à quelle taille, avec quelle traînée.
 ///
 /// Extrait de la moitié « dessin » de `compose_frame` pour la même raison que
@@ -4106,6 +4112,7 @@ pub fn plan_frame(input: &FrameGeometryInput) -> FrameGeometry {
 /// entretenir deux copies de ce mapping. Le placement dépend de la coupe source, du zoom,
 /// du padding et de l'inclinaison — autant d'endroits où deux implémentations dérivent.
 pub struct CursorPlan {
+    pub touch_trail: Vec<CursorStamp>,
     pub placement: CursorPlacement,
     /// Placement à `t - trail_frames/FPS`, pour la traînée. `placement` quand il n'y en a pas.
     pub prev_placement: CursorPlacement,
@@ -4176,7 +4183,8 @@ pub fn cursor_alpha(
     if !scene.map(|s| s.cursor.show).unwrap_or(cfg.cursor) || track.painted_in() {
         return 0.0;
     }
-    let idle_alpha = track.opacity_at(t, live.cursor_auto_hide);
+    let touch_held = scene.is_some_and(|s| s.cursor.theme == "touch") && track.pressed_since(t).is_some();
+    let idle_alpha = track.opacity_at(t, live.cursor_auto_hide && !touch_held);
     let zoom_alpha = match scene {
         Some(s) => {
             let clock = crate::regions::ScreenClock::new(&s.speed_regions, s.active_clip_index);
@@ -4273,6 +4281,8 @@ struct CursorPlacer<'a> {
     /// Centre du plan en px de sortie.
     quad_center_px: [f32; 2],
     model3d: bool,
+    /// Touch follows the drag continuously and has no 3D model.
+    touch: bool,
     /// Normalized edge overhang tolerance (`0.0` for strict cut / block slots, `0.06` when free overhang is allowed).
     edge_margin: f32,
 }
@@ -4281,6 +4291,7 @@ impl<'a> CursorPlacer<'a> {
     fn new(g: &'a FrameGeometry, input: &CursorPlanInput<'a>, model3d: bool, edge_margin: f32) -> Self {
         let [rw, rh] = input.render_px;
         let s_px = [g.s_dst[2] * rw, g.s_dst[3] * rh];
+        let touch = input.scene.is_some_and(|s| s.cursor.theme == "touch");
         CursorPlacer {
             g,
             track: input.track,
@@ -4289,7 +4300,8 @@ impl<'a> CursorPlacer<'a> {
             s_px,
             tilt: g.screen_tilt(s_px),
             quad_center_px: [(g.s_dst[0] + g.s_dst[2] * 0.5) * rw, (g.s_dst[1] + g.s_dst[3] * 0.5) * rh],
-            model3d,
+            model3d: model3d && !touch,
+            touch,
             edge_margin,
         }
     }
@@ -4297,8 +4309,13 @@ impl<'a> CursorPlacer<'a> {
     /// La pointe à `t`, posée sur le point cliqué brut à chaque clic (`pinned_at`), pas sur la piste
     /// lissée qui traîne derrière la souris. Sprite plat comme modèle 3D : le rebond, l'anneau
     /// d'impact et `ctx.clicks` se centrent sur ce point brut, la pointe doit s'y trouver.
+    /// Touch is the exception: click pinning would hold the disk at the press origin of a drag.
     fn at(&self, t: f32) -> Option<(f32, f32)> {
-        self.track.pinned_at(t)
+        if self.touch {
+            self.track.at(t)
+        } else {
+            self.track.pinned_at(t)
+        }
     }
 
     /// `None` hors de la coupe courante (zoom serré, hors écran).
@@ -4396,7 +4413,8 @@ pub fn plan_cursor(g: &FrameGeometry, input: &CursorPlanInput) -> Option<CursorP
 
     let cursor_type = input.track.type_at(input.t);
     let sprite = modelled_sprite(input.scene, cursor_type);
-    let model_sprite = sprite.filter(|_| input.live.cursor_model3d);
+    let touch = input.scene.is_some_and(|s| s.cursor.theme == "touch");
+    let model_sprite = sprite.filter(|_| input.live.cursor_model3d && !touch);
     let model3d = model_sprite.is_some();
     let clip_to_bounds = input.scene.is_some_and(|s| s.cursor.clip_to_bounds);
     let is_block_slot = input.scene.is_some_and(|s| {
@@ -4407,13 +4425,16 @@ pub fn plan_cursor(g: &FrameGeometry, input: &CursorPlanInput) -> Option<CursorP
     let (s_px, tilt, quad_center_px) = (placer.s_px, placer.tilt, placer.quad_center_px);
     let place = |cxy: Option<(f32, f32)>, dst: [f32; 4]| placer.place(cxy, dst);
     let placement = place(placer.at(input.t), g.s_dst)?;
+    let pressed = touch && input.track.pressed_since(input.t).is_some();
 
     let lp = input.live;
     // `cursor_bounce_scale` est le clickBounce brut (0..5) : au-delà de 1/0.24 ≈ 4.17, le creux
     // de la pression (0.76) passe sous zéro. Une taille négative retournerait le sprite, donc
     // plancher à 0 — le curseur disparaît le temps du creux, c'est ce qu'une telle amplitude dit.
     // Le curseur modélisé n'a pas de rebond d'échelle : le clic le fait toucher le plan à la place.
-    let bounce = if model3d {
+    let bounce = if touch {
+        if pressed { 0.82 } else { 1.0 }
+    } else if model3d {
         1.0
     } else {
         (1.0 + (input.track.bounce(input.t) - 1.0) * lp.cursor_bounce_scale).max(0.0)
@@ -4456,7 +4477,7 @@ pub fn plan_cursor(g: &FrameGeometry, input: &CursorPlanInput) -> Option<CursorP
             trail_from(input.t - 1.0 / FPS)
         };
         (taps, prev)
-    } else if blur01 <= 0.001 {
+    } else if touch || blur01 <= 0.001 {
         (1, placement)
     } else {
         // Intervalle d'obturateur court, borné à 1 frame (100% blur = 1 frame d'exposition)
@@ -4527,23 +4548,56 @@ pub fn plan_cursor(g: &FrameGeometry, input: &CursorPlanInput) -> Option<CursorP
         Vec::new()
     };
 
+    let mut touch_trail = Vec::new();
+    let trail = touch && input.scene.is_some_and(|s| s.cursor.touch_trail);
+    if let Some(start) = input.track.pressed_since(input.t).filter(|_| trail) {
+        for k in (1..=12).rev() {
+            let age = k as f32 * 0.015;
+            let t = input.t - age;
+            if t < start.max(input.track.visible_since(input.t)) || !input.track.visible_at(t) {
+                continue;
+            }
+            let Some(previous) = place(input.track.at(t), g.s_dst) else {
+                continue;
+            };
+            let a = previous.upright_center();
+            let b = placement.upright_center();
+            if ((a[0] - b[0]) * rw).hypot((a[1] - b[1]) * rh) < 1.0 {
+                continue;
+            }
+            touch_trail.push(CursorStamp {
+                placement: previous,
+                size_px: size_px * (1.0 - age * 2.0),
+                alpha: alpha * 0.18 * (1.0 - age / 0.195),
+            });
+        }
+    }
+
     Some(CursorPlan {
+        touch_trail,
         placement,
         prev_placement,
         size_px,
         taps,
         clip,
         cursor_type: cursor_type.map(str::to_string),
-        alpha,
+        alpha: if touch {
+            alpha * if pressed { 1.0 } else { 0.55 }
+        } else {
+            alpha
+        },
         model: model_sprite.map(|s| {
             let pointing = pointing_factor([s.hotspot_x, s.hotspot_y]);
             cursor_pose(input.track, input.t, lp.cursor_bounce_scale, pointing)
         }),
         impacts,
-        glass: match model_sprite {
-            Some(s) => s.sculpt.as_deref().is_some_and(crate::sculpt::refracts),
-            None => sprite.and_then(|s| s.glass.as_deref()).is_some_and(|n| crate::sculpt::sculpted_shape(n).is_some()),
-        },
+        glass: !touch
+            && match model_sprite {
+                Some(s) => s.sculpt.as_deref().is_some_and(crate::sculpt::refracts),
+                None => sprite
+                    .and_then(|s| s.glass.as_deref())
+                    .is_some_and(|n| crate::sculpt::sculpted_shape(n).is_some()),
+            },
     })
 }
 
@@ -10549,5 +10603,78 @@ mod tests {
         let (q270, _) = g270.screen_render_tilt([1080.0, 960.0]).expect("270 tilt");
         // 270 deg CW puts source TL (0,0) at display BL (-hw, +hh).
         assert!(q270.corners[0].0 < 0.0 && q270.corners[0].1 > 0.0, "q270={:?}", q270.corners);
+    }
+
+    #[test]
+    fn touch_disk_press_trail_and_effect_pointer_are_deterministic() {
+        let cfg = crate::config::all().pop().expect("cfg");
+        let mut scene = Scene::from_json(
+            &serde_json::json!({
+                "clips": [],
+                "layout": {
+                    "preset": "screen-only",
+                    "webcamSize": 1.0,
+                    "webcamShape": "circle",
+                    "webcamMirror": false,
+                    "webcamReactiveZoom": false
+                },
+                "effects": { "padding": 0.0, "blur": false, "shadow": 0.0, "roundnessFrac": 0.0, "motionBlur": 0.0 },
+                "background": { "kind": "color", "color": "#000000" },
+                "zoomRegions": [],
+                "cursor": { "show": true, "size": 1.0, "smoothing": 0.0, "motionBlur": 0.0, "clickBounce": 1.0, "clipToBounds": false, "theme": "touch" },
+                "output": { "width": 1920, "height": 1080, "fps": 60 }
+            })
+            .to_string(),
+        )
+        .expect("touch scene");
+        let track = crate::cursor::CursorTrack::touch_fixture(1.25);
+        let fg = plan_frame(&golden_input(&scene, &cfg));
+        fn make_input<'a>(
+            cfg: &'a Cfg,
+            sc: &'a Scene,
+            tr: &'a crate::cursor::CursorTrack,
+            t: f32,
+        ) -> CursorPlanInput<'a> {
+            CursorPlanInput {
+                render_px: [1920.0, 1080.0],
+                u_max: 1.0,
+                v_max: 1.0,
+                cfg,
+                live: LiveParams {
+                    cursor_model3d: true,
+                    cursor_motion_blur: 1.0,
+                    ..LiveParams::default()
+                },
+                scene: Some(sc),
+                track: tr,
+                t,
+            }
+        }
+        let off = plan_cursor(&fg, &make_input(&cfg, &scene, &track, 0.7)).unwrap();
+        assert!(off.touch_trail.is_empty(), "trail off by default");
+        assert_eq!(off.taps, 1);
+
+        scene.cursor.touch_trail = true;
+        let hover = plan_cursor(&fg, &make_input(&cfg, &scene, &track, 0.1)).unwrap();
+        let held = plan_cursor(&fg, &make_input(&cfg, &scene, &track, 0.7)).unwrap();
+        assert!(held.model.is_none() && !held.glass);
+        assert_eq!(held.taps, 1);
+        assert!((held.size_px / hover.size_px - 0.82).abs() < 1e-5);
+        assert!(held.alpha > hover.alpha);
+        assert_eq!(held.touch_trail.len(), 12);
+        assert!(hover.touch_trail.is_empty());
+        assert!(plan_cursor(&fg, &make_input(&cfg, &scene, &track, 1.3)).unwrap().touch_trail.is_empty());
+        assert!(plan_cursor(&fg, &make_input(&cfg, &scene, &track, 1.2)).unwrap().touch_trail.is_empty(), "stationary hold");
+
+        let long_hold = crate::cursor::CursorTrack::touch_fixture(4.0);
+        let mut inp = make_input(&cfg, &scene, &long_hold, 3.0);
+        inp.live.cursor_auto_hide = true;
+        assert_eq!(plan_cursor(&fg, &inp).unwrap().alpha, 1.0, "held press prevents auto-hide");
+
+        for t in [0.27, 0.3, 0.4] {
+            let inp = make_input(&cfg, &scene, &track, t);
+            let drawn = plan_cursor(&fg, &inp).unwrap().placement.upright_center();
+            assert_eq!(effect_pointer(&fg, &inp).cursor, Some(drawn), "t = {t}");
+        }
     }
 }

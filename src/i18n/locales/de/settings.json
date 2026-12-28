@@ -194,7 +194,9 @@
 		"noClipTranscript": "Kein Transkript für diesen Clip — öffne die Asset-Karte und erzeuge es neu.",
 		"editingHintDev": "Doppelklick auf ein Wort korrigiert es, Backspace schneidet es aus dem Film, Tippen zwischen zwei Wörtern fügt eines hinzu.",
 		"noAudio": "Dieses Medium hat keine Audiospur",
-		"blankedWord": "geleert"
+		"blankedWord": "geleert",
+		"removeAllSilences": "Alle Stillen entfernen ({{n}})",
+		"removeAllSilencesHint": "Schneidet alle [Stille]-Abschnitte in einem Schritt aus dem Film. Strg+Z holt sie zurück."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Eigenes",
 			"none": "Original",
 			"blur": "Unschärfe",
-			"transparent": "Freisteller"
+			"transparent": "Freisteller",
+			"chromakey": "Greenscreen"
 		},
 		"webcamBlurIntensity": "Unschärfe-Stärke",
 		"preset": "Vorgabe",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Kamera-Hintergrund",
 		"helpNoWebcam": "Dieses Projekt hat keine Kamera, deshalb sind die Layout-Regler aus und die Vorgabe zeigt „Keine Webcam“. Dein gespeichertes Layout bleibt erhalten, falls später eine Kamera dazukommt.",
 		"title": "Kamera-Layout",
-		"noWebcam": "Keine Webcam"
+		"noWebcam": "Keine Webcam",
+		"keyingMethod": "Freistellung",
+		"keyingAi": "KI",
+		"keyingGreenScreen": "Greenscreen",
+		"webcamChromaKeyColor": "Schlüsselfarbe",
+		"webcamChromaKeySensitivity": "Empfindlichkeit",
+		"webcamChromaKeySimilarity": "Toleranz",
+		"webcamChromaKeySmoothness": "Kantenweichheit",
+		"webcamChromaKeySpill": "Farbsaum-Unterdrückung"
 	},
 	"textAnimation": {
 		"slideLeft": "Nach links schieben",
@@ -458,7 +469,9 @@
 		"autoHideTip": "Der Cursor blendet sich aus, wenn er stillsteht",
 		"bounceNone": "Keiner",
 		"bounceLight": "Leicht",
-		"bounceStrong": "Stark"
+		"bounceStrong": "Stark",
+		"themeTouch": "Touch",
+		"touchTrail": "Zieh-Spur"
 	},
 	"export": {
 		"gifButton": "GIF exportieren",

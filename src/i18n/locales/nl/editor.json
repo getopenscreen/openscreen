@@ -222,7 +222,9 @@
 		"noReadableFrames": "Er zijn geen videoframes geëxporteerd. Controleer of de clips leesbare video bevatten voordat je opnieuw exporteert.",
 		"cameraEnded": "Kan clip {{clip}} niet exporteren: de cameravideo eindigt voordat deze clip begint. Neem de camera opnieuw op of verwijder het spoor voordat je exporteert.",
 		"cameraUnreadable": "Kan clip {{clip}} niet exporteren: de cameravideo heeft geen leesbaar frame aan het begin van de clip. Neem de camera opnieuw op of verwijder het spoor voordat je exporteert.",
-		"screenUnreadable": "Kan clip {{clip}} niet exporteren: de schermvideo kan aan het begin van de clip niet worden gelezen. Controleer de opname of pas de clip aan voordat je opnieuw exporteert."
+		"screenUnreadable": "Kan clip {{clip}} niet exporteren: de schermvideo kan aan het begin van de clip niet worden gelezen. Controleer de opname of pas de clip aan voordat je opnieuw exporteert.",
+		"madeWithCredit": "Vermelding ‘Made with OpenScreen’",
+		"shareOnX": "Delen op X"
 	},
 	"inspector": {
 		"resetFocusPoint": "Focuspunt herstellen",
@@ -435,7 +437,11 @@
 		"playbackControls": "Afspeelbediening",
 		"play": "Afspelen",
 		"pause": "Pauzeren",
-		"loop": "Herhalen"
+		"loop": "Herhalen",
+		"output": "Uitvoer",
+		"outputClock": "Tijd in de geëxporteerde video",
+		"outputClockHint": "In de geëxporteerde video: {{position}} / {{length}}. Klik om deze tijd te tonen",
+		"timelineClockHint": "Tijd in de geëxporteerde video, na knippen en snelheidswijzigingen. Klik om de tijd van de tijdlijn te tonen"
 	},
 	"shell": {
 		"aiEditor": "AI-editor",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "Zonder compatibele GPU: renderen op de CPU, dus het afspelen is trager.",
 		"exportWarning": "Geen compatibele GPU: deze export draait op de CPU en duurt veel langer dan normaal."
+	},
+	"contextMenu": {
+		"showInExplorer": "Tonen in Verkenner",
+		"revealInFinder": "Tonen in Finder",
+		"showInFolder": "Tonen in map",
+		"showWebcamInFolder": "Webcambestand in map tonen",
+		"showProjectInFolder": "Projectbestand in map tonen",
+		"copyFilePath": "Bestandspad kopiëren",
+		"copyProjectPath": "Pad van projectbestand kopiëren",
+		"pathCopied": "Pad gekopieerd",
+		"copyFailed": "Pad kon niet worden gekopieerd",
+		"revealFailed": "Bestand kon niet worden getoond",
+		"saveRawCopy": "Kopie van het origineel opslaan…",
+		"rawCopySaved": "Kopie opgeslagen",
+		"rawCopyFailed": "Kopie kon niet worden opgeslagen",
+		"duplicateClip": "Clip dupliceren",
+		"jumpToStart": "Naar begin gaan",
+		"mute": "Dempen",
+		"unmute": "Dempen opheffen",
+		"delete": "Verwijderen",
+		"play": "Afspelen",
+		"pause": "Pauzeren",
+		"openProject": "Project openen",
+		"select": "Selecteren",
+		"deselect": "Selectie opheffen"
 	}
 }

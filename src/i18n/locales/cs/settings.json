@@ -194,7 +194,9 @@
 		"noClipTranscript": "Pro tento klip není přepis. Otevřete kartu média a znovu generujte.",
 		"editingHintDev": "Dvojklikem slovo opravte, Backspace ho vystřihne z filmu, psaním mezi dvěma slovy přidáte nové.",
 		"noAudio": "Toto médium nemá zvukovou stopu",
-		"blankedWord": "vynecháno"
+		"blankedWord": "vynecháno",
+		"removeAllSilences": "Odstranit všechna ticha ({{n}})",
+		"removeAllSilencesHint": "Vystřihne všechna [ticho] z filmu jedním krokem. Ctrl+Z je vrátí."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Vlastní",
 			"none": "Původní",
 			"blur": "Rozmazání",
-			"transparent": "Výřez"
+			"transparent": "Výřez",
+			"chromakey": "Zelené plátno"
 		},
 		"webcamBlurIntensity": "Intenzita rozmazání",
 		"preset": "Předvolba",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Pozadí kamery",
 		"helpNoWebcam": "Tento projekt nemá kameru, takže ovládání rozvržení je vypnuto a předvolba zobrazuje „Bez webkamery”. Vaše uložené rozvržení je zachováno pro případ přidání kamery.",
 		"title": "Rozvržení kamery",
-		"noWebcam": "Bez webkamery"
+		"noWebcam": "Bez webkamery",
+		"keyingMethod": "Metoda klíčování",
+		"keyingAi": "AI",
+		"keyingGreenScreen": "Zelené plátno",
+		"webcamChromaKeyColor": "Klíčová barva",
+		"webcamChromaKeySensitivity": "Citlivost",
+		"webcamChromaKeySimilarity": "Tolerance",
+		"webcamChromaKeySmoothness": "Jemnost okrajů",
+		"webcamChromaKeySpill": "Potlačení přesahu"
 	},
 	"textAnimation": {
 		"slideLeft": "Posun doleva",
@@ -458,7 +469,9 @@
 		"autoHideTip": "Kurzor postupně zmizí, když se přestane hýbat",
 		"bounceNone": "Žádný",
 		"bounceLight": "Lehký",
-		"bounceStrong": "Výrazný"
+		"bounceStrong": "Výrazný",
+		"themeTouch": "Dotyk",
+		"touchTrail": "Stopa při tažení"
 	},
 	"export": {
 		"gifButton": "Exportovat GIF",

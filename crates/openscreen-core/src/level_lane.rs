@@ -261,14 +261,30 @@ impl LevelLane {
     /// The part of a curve that is on screen, as tall as it plays: it grows and shrinks with
     /// the line, and lies flat where the line is at the bottom. `peaks` cover the whole clip.
     pub fn wave(&self, peaks: &[f32]) -> Vec<f32> {
+        self.wave_span(peaks, 0.0, 1.0)
+    }
+
+    /// Zoom-aware variant of [`Self::wave`] (`#1715`): `peaks` cover `[start_frac, end_frac]`
+    /// of the clip's source span (`[0.0, 1.0]` for overview waves).
+    pub fn wave_span(&self, peaks: &[f32], start_frac: f32, end_frac: f32) -> Vec<f32> {
+        if peaks.is_empty() {
+            return Vec::new();
+        }
         let count = peaks.len() as f64;
-        let [from, to] = self.edges;
-        let at = |sec: f64| ((sec - from) / (to - from).max(1e-9) * count).clamp(0., count);
+        let [edge_from, edge_to] = self.edges;
+        let edge_span = (edge_to - edge_from).max(1e-9);
+        let sf = (start_frac as f64).clamp(0.0, 1.0);
+        let ef = (end_frac as f64).clamp(sf, 1.0);
+        let from = edge_from + sf * edge_span;
+        let to = (edge_from + ef * edge_span).max(from + 1e-9);
+        let at = |sec: f64| ((sec - from) / (to - from) * count).clamp(0., count);
         let (first, last) = (at(self.seen[0]).floor() as usize, at(self.seen[1]).ceil() as usize);
-        let mut wave: Vec<f32> = (first..last).map(|i| {
-            let sec = from + (i as f64 + 0.5) / count * (to - from);
-            self.wave_height(peaks[i], sec)
-        }).collect();
+        let mut wave: Vec<f32> = (first..last)
+            .map(|i| {
+                let sec = from + (i as f64 + 0.5) / count * (to - from);
+                self.wave_height(peaks[i], sec)
+            })
+            .collect();
         if self.rtl {
             wave.reverse();
         }

@@ -376,13 +376,16 @@ pub fn resolve_scene_assets_in_place(scene_desc: &mut SceneDescription) {
     }
     if let Some(eff) = scene_desc.webcam_effect.as_mut() {
         if eff.mode != "none" {
-            let needs_model = eff
-                .model_path
-                .as_deref()
-                .is_none_or(|p| !Path::new(p).is_file());
-            if needs_model {
-                if let Some(model) = resolve_selfie_segmentation_model() {
-                    eff.model_path = Some(model.to_string_lossy().into_owned());
+            // Green screen chroma-key runs purely on GPU and never needs the ONNX selfie model (`#1321`).
+            if eff.chroma_key.is_none() {
+                let needs_model = eff
+                    .model_path
+                    .as_deref()
+                    .is_none_or(|p| !Path::new(p).is_file());
+                if needs_model {
+                    if let Some(model) = resolve_selfie_segmentation_model() {
+                        eff.model_path = Some(model.to_string_lossy().into_owned());
+                    }
                 }
             }
             if let Some(SceneBackground::Image { ref mut path, .. }) = eff.background {

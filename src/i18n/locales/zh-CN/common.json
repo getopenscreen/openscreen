@@ -50,7 +50,9 @@
 		"saveDiagnostics": "保存诊断信息",
 		"starOnGithub": "在 GitHub 上点星标",
 		"permissions": "权限…",
-		"closeNotification": "关闭通知"
+		"closeNotification": "关闭通知",
+		"openRecordingsFolder": "打开录制文件夹",
+		"revealLatestRecording": "显示最新录制"
 	},
 	"updates": {
 		"available": "OpenScreen {{latestVersion}} 已发布。当前版本为 {{currentVersion}}。",

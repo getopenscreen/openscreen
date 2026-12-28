@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "Nenhuma fala detectada",
 		"smartCutsFailed": "Falha na transcrição — tente de novo em Mídia",
 		"addAudioTooltip": "Adicionar áudio",
-		"addedWord": "Palavra adicionada: \"{{word}}\" — sem áudio por trás"
+		"addedWord": "Palavra adicionada: \"{{word}}\" — sem áudio por trás",
+		"cutSilences": "Cortar silêncios",
+		"cutSilencesHint": "Do áudio gravado",
+		"cutSilence": "{{count}} silêncio cortado ({{duration}} s)",
+		"cutSilencePlural": "{{count}} silêncios cortados ({{duration}} s)",
+		"noSilences": "Nenhum silêncio para cortar",
+		"noRecordedSound": "Nenhum som gravado de onde cortar silêncios",
+		"silenceDetectionFailed": "Falha na detecção de silêncio",
+		"silenceCutsVoiceover": "Nenhum silêncio cortado: a linha do tempo agora tem uma narração",
+		"silenceCutsNewRecording": "Nenhum silêncio cortado: uma gravação foi adicionada durante a análise. Execute “Cortar silêncios” novamente"
 	},
 	"audio": {
 		"addVoiceover": "Adicionar narração",

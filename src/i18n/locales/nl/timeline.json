@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "Geen spraak gedetecteerd",
 		"smartCutsFailed": "Transcriptie mislukt. Probeer opnieuw via Media",
 		"addAudioTooltip": "Audio toevoegen",
-		"addedWord": "Woord toegevoegd: “{{word}}”. Er zit geen audio achter"
+		"addedWord": "Woord toegevoegd: “{{word}}”. Er zit geen audio achter",
+		"cutSilences": "Stiltes wegknippen",
+		"cutSilencesHint": "Op basis van opgenomen audio",
+		"cutSilence": "{{count}} stilte weggeknipt ({{duration}} s)",
+		"cutSilencePlural": "{{count}} stiltes weggeknipt ({{duration}} s)",
+		"noSilences": "Geen stiltes om weg te knippen",
+		"noRecordedSound": "Geen opgenomen geluid waaruit stiltes weggeknipt kunnen worden",
+		"silenceDetectionFailed": "Stilte detecteren mislukt",
+		"silenceCutsVoiceover": "Geen stiltes weggeknipt: de timeline bevat nu een voice-over",
+		"silenceCutsNewRecording": "Geen stiltes weggeknipt: er is tijdens de analyse een opname toegevoegd. Voer “Stiltes wegknippen” opnieuw uit"
 	},
 	"audio": {
 		"addVoiceover": "Voice-over toevoegen",

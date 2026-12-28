@@ -52,7 +52,7 @@ use super::document_view::{
     round_sec_from_ms, settings_for_model, track_group_id, CursorProbeResult, CursorSidecarSample,
     EffectiveEditorSettings, ASPECT_RATIO_PRESETS, CURSOR_KIND_IDS, CURSOR_THEME_ENTRIES,
     DEFAULT_CURSOR_AS_ARROW, FRAME_THEMES, RECORDING_FRAMES, TEXT_FONT_FAMILIES,
-    WALLPAPER_MOTIONS, WEBCAM_ANCHORS, WEBCAM_BACKGROUND_MODES,
+    WALLPAPER_MOTIONS, WEBCAM_ANCHORS, WEBCAM_BACKGROUND_MODES, WEBCAM_KEYING_METHODS,
 };
 use super::{
     apply_project_mutation, project_id_property, require_str, resolve_project_id,
@@ -151,7 +151,7 @@ fn set_editor_settings_schema(layout_enum: &Value) -> Value {
             "autoHide": { "type": "boolean" },
             "theme": {
                 "type": "string",
-                "enum": ["default", "studio-ink", "prism-glow", "pop-coral", "pixel-candy", "star-sprout", "glass-lens"]
+                "enum": ["default", "studio-ink", "prism-glow", "pop-coral", "pixel-candy", "star-sprout", "glass-lens", "touch"]
             },
             "asArrow": {
                 "type": "array",
@@ -164,7 +164,8 @@ fn set_editor_settings_schema(layout_enum: &Value) -> Value {
             "clickImpact": { "type": "boolean" },
             "clickSound": { "type": "boolean" },
             "clickSoundGainDb": { "type": "number", "minimum": -24, "maximum": 0 },
-            "model3d": { "type": "boolean" }
+            "model3d": { "type": "boolean" },
+            "touchTrail": { "type": "boolean" }
         }
     });
     let webcam_crop_region = json!({
@@ -211,6 +212,11 @@ fn set_editor_settings_schema(layout_enum: &Value) -> Value {
         ("webcamCropRegion", webcam_crop_region),
         ("webcamCropPan", webcam_crop_pan),
         ("webcamBackgroundMode", json!({ "type": "string", "enum": WEBCAM_BACKGROUND_MODES })),
+        ("webcamKeyingMethod", json!({ "type": "string", "enum": WEBCAM_KEYING_METHODS })),
+        ("webcamChromaKeyColor", json!({ "type": "string" })),
+        ("webcamChromaKeySimilarity", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
+        ("webcamChromaKeySmoothness", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
+        ("webcamChromaKeySpill", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
         ("webcamWallpaper", json!({ "type": "string" })),
         ("webcamBlurIntensity", json!({ "type": "number", "minimum": 0, "maximum": 1 })),
         ("audioGainDb", json!({ "type": "number", "minimum": -12, "maximum": 12 })),
@@ -4132,6 +4138,11 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
         "webcamCropRegion",
         "webcamCropPan",
         "webcamBackgroundMode",
+        "webcamKeyingMethod",
+        "webcamChromaKeyColor",
+        "webcamChromaKeySimilarity",
+        "webcamChromaKeySmoothness",
+        "webcamChromaKeySpill",
         "webcamWallpaper",
         "webcamBlurIntensity",
         "audioGainDb",
@@ -4217,6 +4228,9 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
     check_bounded("webcamRoundness", 0.0, 1.0, &mut writes, &mut applied_keys)?;
     check_bounded("webcamSizePreset", 15.0, 60.0, &mut writes, &mut applied_keys)?;
     check_bounded("webcamBlurIntensity", 0.0, 1.0, &mut writes, &mut applied_keys)?;
+    check_bounded("webcamChromaKeySimilarity", 0.0, 1.0, &mut writes, &mut applied_keys)?;
+    check_bounded("webcamChromaKeySmoothness", 0.0, 1.0, &mut writes, &mut applied_keys)?;
+    check_bounded("webcamChromaKeySpill", 0.0, 1.0, &mut writes, &mut applied_keys)?;
     check_bounded("audioGainDb", -12.0, 12.0, &mut writes, &mut applied_keys)?;
 
     for bool_key in [
@@ -4379,6 +4393,29 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
         writes.insert("webcamBackgroundMode".into(), json!(s));
         applied_keys.push("webcamBackgroundMode".into());
     }
+    if let Some(v) = patch_obj.get("webcamKeyingMethod") {
+        let s = v
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("`webcamKeyingMethod` must be a string"))?;
+        ensure!(
+            WEBCAM_KEYING_METHODS.contains(&s),
+            "invalid `webcamKeyingMethod` `{s}`; expected ai or chromakey"
+        );
+        writes.insert("webcamKeyingMethod".into(), json!(s));
+        applied_keys.push("webcamKeyingMethod".into());
+    }
+    if let Some(v) = patch_obj.get("webcamChromaKeyColor") {
+        let s = v
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("`webcamChromaKeyColor` must be a hex string"))?
+            .trim();
+        ensure!(
+            s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid `webcamChromaKeyColor` `{s}`; expected #RRGGBB"
+        );
+        writes.insert("webcamChromaKeyColor".into(), json!(s.to_ascii_uppercase()));
+        applied_keys.push("webcamChromaKeyColor".into());
+    }
     if let Some(v) = patch_obj.get("webcamWallpaper") {
         let s = v
             .as_str()
@@ -4405,6 +4442,7 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
             "clickSound",
             "clickSoundGainDb",
             "model3d",
+            "touchTrail",
         ];
         for ck in cobj.keys() {
             ensure!(
@@ -4478,6 +4516,7 @@ fn apply_editor_settings_patch(doc: &mut AxcutDocument, patch_obj: &Map<String, 
             ("clickImpact", "cursorClickImpact"),
             ("clickSound", "cursorClickSound"),
             ("model3d", "cursorModel3d"),
+            ("touchTrail", "cursorTouchTrail"),
         ] {
             if let Some(v) = cobj.get(ck) {
                 let b = v
@@ -4581,6 +4620,8 @@ struct PresetCursorLook {
     motion_blur: f64,
     click_bounce: f64,
     model3d: bool,
+    #[serde(default)]
+    touch_trail: bool,
     as_arrow: Vec<String>,
     click_impact: bool,
     click_sound: bool,
@@ -4653,6 +4694,7 @@ fn factory_preset_look() -> PresetLook {
             motion_blur: 0.35,
             click_bounce: 1.0,
             model3d: false,
+            touch_trail: false,
             as_arrow: DEFAULT_CURSOR_AS_ARROW
                 .iter()
                 .map(|s| (*s).to_owned())
@@ -4695,6 +4737,7 @@ fn preset_look_from_settings(s: &EffectiveEditorSettings) -> PresetLook {
             motion_blur: s.cursor.motion_blur,
             click_bounce: s.cursor.click_bounce,
             model3d: s.cursor.model3d,
+            touch_trail: s.cursor.touch_trail,
             as_arrow: s.cursor.as_arrow.clone(),
             click_impact: s.cursor.click_impact,
             click_sound: s.cursor.click_sound,
@@ -5010,6 +5053,7 @@ fn apply_style_preset_tool(
                 "clickSound": look.cursor.click_sound,
                 "clickSoundGainDb": look.cursor.click_sound_gain_db,
                 "model3d": look.cursor.model3d,
+                "touchTrail": look.cursor.touch_trail,
             }),
         );
 
@@ -5609,6 +5653,79 @@ mod tests {
         assert_eq!(after_doc.timeline.clips, before_clips);
         assert_eq!(read_effective_editor_settings(&after_doc).padding, 50.0);
         validate_document(&after_doc).unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn touch_cursor_and_chroma_key_settings_and_inactive_rules_work() {
+        let (dir, ctx, pid) = setup_project(true, true);
+
+        // 1. Touch cursor theme + Drag trail + pointer-only knobs reported inactive (#1417)
+        let touch_res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "cursor": {
+                    "theme": "touch",
+                    "touchTrail": true,
+                    "model3d": true,
+                    "motionBlur": 0.4,
+                    "clickBounce": 1.2
+                }
+            }),
+        );
+        assert!(!touch_res.is_error, "{}", touch_res.first_text());
+        let tv: Value = serde_json::from_str(&touch_res.first_text()).unwrap();
+        assert_eq!(tv["settings"]["cursor"]["theme"], "touch");
+        assert_eq!(tv["settings"]["cursor"]["touchTrail"], true);
+        assert!(tv["inactive"]["cursor.model3d"].is_string());
+        assert!(tv["inactive"]["cursor.motionBlur"].is_string());
+        assert!(tv["inactive"]["cursor.clickBounce"].is_string());
+        assert!(tv["inactive"]["cursor.touchTrail"].is_null());
+
+        // Switching back to default marks touchTrail inactive
+        let def_res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "cursor": { "theme": "default", "touchTrail": true }
+            }),
+        );
+        assert!(!def_res.is_error, "{}", def_res.first_text());
+        let dv: Value = serde_json::from_str(&def_res.first_text()).unwrap();
+        assert!(dv["inactive"]["cursor.touchTrail"].is_string());
+
+        // 2. Green screen keying inside Cutout/Blur/Custom (#1321)
+        let ck_res = call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({
+                "projectId": pid,
+                "webcamBackgroundMode": "blur",
+                "webcamKeyingMethod": "chromakey",
+                "webcamChromaKeyColor": "#00ff00",
+                "webcamChromaKeySimilarity": 0.45,
+                "webcamChromaKeySmoothness": 0.15,
+                "webcamChromaKeySpill": 0.5
+            }),
+        );
+        assert!(!ck_res.is_error, "{}", ck_res.first_text());
+        let ckv: Value = serde_json::from_str(&ck_res.first_text()).unwrap();
+        assert_eq!(ckv["settings"]["webcamBackgroundMode"], "blur");
+        assert_eq!(ckv["settings"]["webcamKeyingMethod"], "chromakey");
+        assert_eq!(ckv["settings"]["webcamChromaKeyColor"], "#00FF00");
+        assert!(ckv["inactive"]["webcamChromaKeyColor"].is_null());
+
+        // Invalid chroma key hex is refused cleanly
+        assert!(call_tool(
+            &ctx,
+            "setEditorSettings",
+            &json!({ "projectId": pid, "webcamChromaKeyColor": "green" }),
+        )
+        .is_error);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -222,7 +222,9 @@
 		"noReadableFrames": "Không có khung hình video nào được xuất. Hãy kiểm tra các đoạn có chứa video đọc được trước khi xuất lại.",
 		"cameraEnded": "Không thể xuất đoạn {{clip}}: video camera kết thúc trước khi đoạn này bắt đầu. Hãy ghi lại camera hoặc xóa rãnh camera trước khi xuất.",
 		"cameraUnreadable": "Không thể xuất đoạn {{clip}}: video camera không có khung hình đọc được ở đầu đoạn. Hãy ghi lại camera hoặc xóa rãnh camera trước khi xuất.",
-		"screenUnreadable": "Không thể xuất đoạn {{clip}}: không thể đọc video màn hình ở đầu đoạn. Hãy kiểm tra bản ghi hoặc điều chỉnh đoạn trước khi xuất lại."
+		"screenUnreadable": "Không thể xuất đoạn {{clip}}: không thể đọc video màn hình ở đầu đoạn. Hãy kiểm tra bản ghi hoặc điều chỉnh đoạn trước khi xuất lại.",
+		"madeWithCredit": "Ghi công “Made with OpenScreen”",
+		"shareOnX": "Chia sẻ lên X"
 	},
 	"inspector": {
 		"resetFocusPoint": "Đặt lại điểm lấy nét",
@@ -435,7 +437,11 @@
 		"playbackControls": "Điều khiển phát lại",
 		"play": "Phát",
 		"pause": "Tạm dừng",
-		"loop": "Lặp lại"
+		"loop": "Lặp lại",
+		"output": "Đầu ra",
+		"outputClock": "Thời gian trong video xuất ra",
+		"outputClockHint": "Trong video xuất ra: {{position}} / {{length}}. Nhấp để hiển thị thời gian này",
+		"timelineClockHint": "Thời gian trong video xuất ra, sau khi cắt và đổi tốc độ. Nhấp để hiển thị thời gian của dòng thời gian"
 	},
 	"shell": {
 		"aiEditor": "Trình biên tập AI",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "Không có GPU tương thích — kết xuất trên CPU nên phát lại chậm hơn.",
 		"exportWarning": "Không có GPU tương thích: lần xuất này chạy trên CPU và sẽ lâu hơn bình thường rất nhiều."
+	},
+	"contextMenu": {
+		"showInExplorer": "Hiện trong File Explorer",
+		"revealInFinder": "Hiện trong Finder",
+		"showInFolder": "Hiển thị trong thư mục",
+		"showWebcamInFolder": "Hiện tệp webcam trong thư mục",
+		"showProjectInFolder": "Hiện tệp dự án trong thư mục",
+		"copyFilePath": "Sao chép đường dẫn tệp",
+		"copyProjectPath": "Sao chép đường dẫn tệp dự án",
+		"pathCopied": "Đã sao chép đường dẫn",
+		"copyFailed": "Không thể sao chép đường dẫn",
+		"revealFailed": "Không thể hiện tệp",
+		"saveRawCopy": "Lưu bản sao của tệp gốc…",
+		"rawCopySaved": "Đã lưu bản sao",
+		"rawCopyFailed": "Không thể lưu bản sao",
+		"duplicateClip": "Nhân đôi clip",
+		"jumpToStart": "Đến đầu",
+		"mute": "Tắt tiếng",
+		"unmute": "Bật tiếng",
+		"delete": "Xóa",
+		"play": "Phát",
+		"pause": "Tạm dừng",
+		"openProject": "Mở dự án",
+		"select": "Chọn",
+		"deselect": "Bỏ chọn"
 	}
 }

@@ -88,7 +88,8 @@
 		"audioFiles": "Pliki audio",
 		"openscreenProject": "Projekt OpenScreen",
 		"allFiles": "Wszystkie pliki",
-		"selectRecordingsFolder": "Wybierz folder nagrań"
+		"selectRecordingsFolder": "Wybierz folder nagrań",
+		"saveRawCopy": "Zapisz kopię oryginału"
 	},
 	"recording": {
 		"lowDiskSpace": "Za mało miejsca na dysku, aby rozpocząć nagrywanie (wolne tylko {{availableMb}} MB). Zwolnij miejsce lub wybierz inny folder nagrań, a następnie spróbuj ponownie.",

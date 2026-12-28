@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "Nie wykryto mowy",
 		"smartCutsFailed": "Transkrypcja nie powiodła się — ponów ją z sekcji Multimedia",
 		"addAudioTooltip": "Dodaj dźwięk",
-		"addedWord": "Dodano słowo: „{{word}}” — nie ma pod nim dźwięku"
+		"addedWord": "Dodano słowo: „{{word}}” — nie ma pod nim dźwięku",
+		"cutSilences": "Wytnij ciszę",
+		"cutSilencesHint": "Na podstawie zarejestrowanego dźwięku",
+		"cutSilence": "Wycięto {{count}} ciszę ({{duration}} s)",
+		"cutSilencePlural": "Wycięte fragmenty ciszy: {{count}} ({{duration}} s)",
+		"noSilences": "Brak ciszy do wycięcia",
+		"noRecordedSound": "Brak nagranego dźwięku, z którego można wyciąć ciszę",
+		"silenceDetectionFailed": "Wykrywanie ciszy nie powiodło się",
+		"silenceCutsVoiceover": "Nie wycięto ciszy: na osi czasu jest teraz lektor",
+		"silenceCutsNewRecording": "Nie wycięto ciszy: podczas analizy dodano nagranie. Uruchom ponownie „Wytnij ciszę”"
 	},
 	"audio": {
 		"addVoiceover": "Dodaj lektora",

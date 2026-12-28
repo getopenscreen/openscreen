@@ -120,7 +120,16 @@
 		"smartCutsNoSpeech": "未检测到语音",
 		"smartCutsFailed": "转录失败 — 请在“媒体”中重试",
 		"addAudioTooltip": "添加音频",
-		"addedWord": "手动添加的文字：“{{word}}”，没有对应音频"
+		"addedWord": "手动添加的文字：“{{word}}”，没有对应音频",
+		"cutSilences": "剪掉静音",
+		"cutSilencesHint": "基于录制的音频",
+		"cutSilence": "已剪掉 {{count}} 处静音（{{duration}} 秒）",
+		"cutSilencePlural": "已剪掉 {{count}} 处静音（{{duration}} 秒）",
+		"noSilences": "没有可剪掉的静音",
+		"noRecordedSound": "没有已录制的声音可供剪掉静音",
+		"silenceDetectionFailed": "静音检测失败",
+		"silenceCutsVoiceover": "未剪掉静音：时间轴上现在有配音",
+		"silenceCutsNewRecording": "未剪掉静音：分析期间添加了录制内容。请再次运行“剪掉静音”"
 	},
 	"audio": {
 		"addVoiceover": "添加配音",

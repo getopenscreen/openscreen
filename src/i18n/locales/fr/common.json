@@ -50,7 +50,9 @@
 		"saveDiagnostics": "Enregistrer les diagnostics",
 		"starOnGithub": "Mettre une étoile sur GitHub",
 		"permissions": "Autorisations…",
-		"closeNotification": "Fermer la notification"
+		"closeNotification": "Fermer la notification",
+		"openRecordingsFolder": "Ouvrir le dossier des enregistrements",
+		"revealLatestRecording": "Afficher le dernier enregistrement"
 	},
 	"updates": {
 		"available": "OpenScreen {{latestVersion}} est disponible. Vous utilisez la version {{currentVersion}}.",

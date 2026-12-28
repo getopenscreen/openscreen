@@ -1676,6 +1676,87 @@ pub unsafe extern "C" fn os_document_has_aec_reference(doc: *const OsDocument) -
     crate::take_sounds::doc_has_aec_reference(&d.doc)
 }
 
+/// Compute raw and exported timeline clock readouts as JSON (`#1806`).
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_document_transport_clock_json(
+    doc: *const OsDocument,
+    raw_sec: f64,
+    output_mode: bool,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_document_transport_clock_json",
+        );
+    }
+    let mode = if output_mode {
+        crate::audio_live::TransportClockMode::Output
+    } else {
+        crate::audio_live::TransportClockMode::Timeline
+    };
+    let readout = crate::audio_live::transport_clock_readout(&unsafe { &*doc }.doc, raw_sec, mode);
+    match serde_json::to_string(&readout) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Return the number of remaining uncut `[silence]` pills in the document transcript (`#1807`).
+///
+/// # Safety
+/// `doc` may be null (returns `0`) or a valid [`OsDocument`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_document_transcript_silence_count(doc: *const OsDocument) -> usize {
+    if doc.is_null() {
+        return 0;
+    }
+    crate::transcript_ops::count_transcript_silences(&unsafe { &*doc }.doc)
+}
+
+/// Clone `doc` with the optional "Made with OpenScreen" end-credit annotation appended (`#1702`).
+/// Caller must free `*out_doc` with [`os_document_destroy`].
+///
+/// # Safety
+/// `doc` and `out_doc` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_document_clone_with_made_with_credit(
+    doc: *const OsDocument,
+    out_doc: *mut *mut OsDocument,
+) -> OsStatus {
+    if doc.is_null() || out_doc.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_document_clone_with_made_with_credit",
+        );
+    }
+    let cloned = crate::export::with_made_with_credit(&unsafe { &*doc }.doc);
+    unsafe { *out_doc = Box::into_raw(Box::new(OsDocument { doc: cloned })) };
+    OsStatus::ok()
+}
+
+/// Return the prefilled X share intent URL for exports rendered with the OpenScreen credit (`#1702`).
+///
+/// # Safety
+/// `out_url` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_export_made_with_share_url(out_url: *mut OsOwnedStr) -> OsStatus {
+    if out_url.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null out_url in os_export_made_with_share_url",
+        );
+    }
+    unsafe { *out_url = OsOwnedStr::from_string(crate::export::made_with_share_url()) };
+    OsStatus::ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

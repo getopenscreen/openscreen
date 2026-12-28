@@ -194,7 +194,9 @@
 		"noClipTranscript": "Clip này chưa có bản chép lời — mở thẻ tài nguyên và tạo lại.",
 		"editingHintDev": "Nhấp đúp vào một từ để sửa nó, Backspace cắt nó khỏi video, gõ giữa hai từ để thêm một từ mới.",
 		"noAudio": "Media này không có bản âm thanh",
-		"blankedWord": "đã xoá"
+		"blankedWord": "đã xoá",
+		"removeAllSilences": "Xóa tất cả khoảng lặng ({{n}})",
+		"removeAllSilencesHint": "Cắt mọi [khoảng lặng] khỏi video trong một bước. Ctrl+Z để khôi phục."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Tùy chỉnh",
 			"none": "Gốc",
 			"blur": "Làm mờ",
-			"transparent": "Tách nền"
+			"transparent": "Tách nền",
+			"chromakey": "Phông xanh"
 		},
 		"webcamBlurIntensity": "Độ mờ",
 		"preset": "Cài đặt sẵn",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Nền máy ảnh",
 		"helpNoWebcam": "Dự án này không có camera nên các tùy chọn bố cục bị tắt và thiết lập sẵn hiển thị “Không có webcam”. Bố cục đã lưu của bạn vẫn được giữ lại cho khi bạn thêm camera.",
 		"title": "Bố cục camera",
-		"noWebcam": "Không có webcam"
+		"noWebcam": "Không có webcam",
+		"keyingMethod": "Tách nền",
+		"keyingAi": "AI",
+		"keyingGreenScreen": "Phông xanh",
+		"webcamChromaKeyColor": "Màu khóa",
+		"webcamChromaKeySensitivity": "Độ nhạy",
+		"webcamChromaKeySimilarity": "Độ nhạy",
+		"webcamChromaKeySmoothness": "Độ mịn viền",
+		"webcamChromaKeySpill": "Khử ám màu"
 	},
 	"textAnimation": {
 		"slideLeft": "Trượt sang trái",
@@ -458,7 +469,9 @@
 		"autoHideTip": "Con trỏ mờ dần khi ngừng di chuyển",
 		"bounceNone": "Không",
 		"bounceLight": "Nhẹ",
-		"bounceStrong": "Mạnh"
+		"bounceStrong": "Mạnh",
+		"themeTouch": "Chạm",
+		"touchTrail": "Vệt khi kéo"
 	},
 	"export": {
 		"gifButton": "Xuất GIF",

@@ -194,7 +194,9 @@
 		"noClipTranscript": "Brak transkrypcji dla tego klipu — otwórz kartę materiału i wygeneruj ją ponownie.",
 		"editingHintDev": "Kliknij dwukrotnie słowo, aby je poprawić; Backspace wycina je z filmu; wpisz tekst między dwoma słowami, aby dodać nowe.",
 		"noAudio": "Ten materiał nie ma ścieżki dźwiękowej",
-		"blankedWord": "wyciszone"
+		"blankedWord": "wyciszone",
+		"removeAllSilences": "Usuń wszystkie cisze ({{n}})",
+		"removeAllSilencesHint": "Wycina wszystkie [cisze] z filmu jednym krokiem. Ctrl+Z je przywraca."
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -306,7 +308,8 @@
 			"custom": "Własne",
 			"none": "Oryginalne",
 			"blur": "Rozmycie",
-			"transparent": "Wycięcie"
+			"transparent": "Wycięcie",
+			"chromakey": "Zielony ekran"
 		},
 		"webcamBlurIntensity": "Siła rozmycia",
 		"preset": "Ustawienie",
@@ -320,7 +323,15 @@
 		"webcamBackground": "Tło kamery",
 		"helpNoWebcam": "Ten projekt nie ma kamery, więc sterowanie układem jest wyłączone, a ustawienie pokazuje „Brak kamery”. Zapisany układ zostanie zachowany na wypadek dodania kamery.",
 		"title": "Układ kamery",
-		"noWebcam": "Brak kamery"
+		"noWebcam": "Brak kamery",
+		"keyingMethod": "Wycinanie",
+		"keyingAi": "AI",
+		"keyingGreenScreen": "Zielony ekran",
+		"webcamChromaKeyColor": "Kolor kluczowy",
+		"webcamChromaKeySensitivity": "Czułość",
+		"webcamChromaKeySimilarity": "Tolerancja",
+		"webcamChromaKeySmoothness": "Wygładzanie krawędzi",
+		"webcamChromaKeySpill": "Tłumienie poświaty"
 	},
 	"textAnimation": {
 		"slideLeft": "Przesuń w lewo",
@@ -458,7 +469,9 @@
 		"autoHideTip": "Kursor zanika, gdy przestaje się poruszać",
 		"bounceNone": "Brak",
 		"bounceLight": "Lekki",
-		"bounceStrong": "Mocny"
+		"bounceStrong": "Mocny",
+		"themeTouch": "Dotykowy",
+		"touchTrail": "Ślad przeciągania"
 	},
 	"export": {
 		"gifButton": "Eksportuj GIF",

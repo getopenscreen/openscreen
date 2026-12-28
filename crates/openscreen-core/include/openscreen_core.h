@@ -306,6 +306,16 @@ struct OsStatus os_annotation_drag(
     double dy,
     double aspect,
     struct OsAnnotationGeometry *out);
+struct OsStatus os_document_transport_clock_json(
+    const struct OsDocument *doc,
+    double raw_sec,
+    bool output_mode,
+    struct OsOwnedStr *out_json);
+size_t os_document_transcript_silence_count(const struct OsDocument *doc);
+struct OsStatus os_document_clone_with_made_with_credit(
+    const struct OsDocument *doc,
+    struct OsDocument **out_doc);
+struct OsStatus os_export_made_with_share_url(struct OsOwnedStr *out_url);
 
 #ifdef __cplusplus
 }

@@ -222,7 +222,9 @@
 		"noReadableFrames": "動画フレームが書き出されませんでした。クリップに読み取り可能な動画が含まれているか確認してから、再度書き出してください。",
 		"cameraEnded": "クリップ {{clip}} を書き出せません。カメラ動画がクリップの開始前に終了しています。カメラ動画を録画し直すか、カメラトラックを削除してから書き出してください。",
 		"cameraUnreadable": "クリップ {{clip}} を書き出せません。クリップの開始位置に読み取り可能なカメラ映像がありません。カメラ動画を録画し直すか、カメラトラックを削除してから書き出してください。",
-		"screenUnreadable": "クリップ {{clip}} を書き出せません。クリップの開始位置の画面動画を読み取れません。録画を確認するか、クリップを調整してから再度書き出してください。"
+		"screenUnreadable": "クリップ {{clip}} を書き出せません。クリップの開始位置の画面動画を読み取れません。録画を確認するか、クリップを調整してから再度書き出してください。",
+		"madeWithCredit": "「Made with OpenScreen」のクレジット",
+		"shareOnX": "X で共有"
 	},
 	"inspector": {
 		"resetFocusPoint": "フォーカスポイントをリセット",
@@ -435,7 +437,11 @@
 		"playbackControls": "再生コントロール",
 		"play": "再生",
 		"pause": "一時停止",
-		"loop": "ループ"
+		"loop": "ループ",
+		"output": "出力",
+		"outputClock": "エクスポート後の動画の時間",
+		"outputClockHint": "エクスポート後の動画: {{position}} / {{length}}。クリックするとこの時間を表示します",
+		"timelineClockHint": "カットと速度変更を反映した、エクスポート後の動画の時間。クリックするとタイムラインの時間を表示します"
 	},
 	"shell": {
 		"aiEditor": "AI エディター",
@@ -522,5 +528,30 @@
 	"cpuCompositor": {
 		"notice": "対応 GPU がないため CPU で描画しています。再生が遅くなります。",
 		"exportWarning": "対応 GPU がありません。この書き出しは CPU で実行されるため、通常よりはるかに時間がかかります。"
+	},
+	"contextMenu": {
+		"showInExplorer": "エクスプローラーで表示",
+		"revealInFinder": "Finder で表示",
+		"showInFolder": "フォルダに表示",
+		"showWebcamInFolder": "Web カメラのファイルをフォルダーで表示",
+		"showProjectInFolder": "プロジェクトファイルをフォルダーで表示",
+		"copyFilePath": "ファイルパスをコピー",
+		"copyProjectPath": "プロジェクトファイルのパスをコピー",
+		"pathCopied": "パスをコピーしました",
+		"copyFailed": "パスをコピーできませんでした",
+		"revealFailed": "ファイルを表示できませんでした",
+		"saveRawCopy": "元ファイルのコピーを保存…",
+		"rawCopySaved": "コピーを保存しました",
+		"rawCopyFailed": "コピーを保存できませんでした",
+		"duplicateClip": "クリップを複製",
+		"jumpToStart": "先頭へ移動",
+		"mute": "ミュート",
+		"unmute": "ミュート解除",
+		"delete": "削除",
+		"play": "再生",
+		"pause": "一時停止",
+		"openProject": "プロジェクトを開く",
+		"select": "選択",
+		"deselect": "選択解除"
 	}
 }
